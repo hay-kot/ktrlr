@@ -18,7 +18,8 @@ pub const RETAINED_RUNS: usize = 200;
 const PAGE_BYTES: usize = 4 << 20;
 
 /// Each entry upgrades the schema by one `user_version`.
-const MIGRATIONS: &[&str] = &["
+const MIGRATIONS: &[&str] = &[
+    "
 CREATE TABLE runs (
   id TEXT PRIMARY KEY, machine TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL,
   status TEXT NOT NULL CHECK (status IN ('queued','running','succeeded','failed','cancelled')),
@@ -38,10 +39,12 @@ CREATE TABLE log_lines (
   stream TEXT NOT NULL CHECK (stream IN ('stdout','stderr','system')),
   text TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX log_lines_run ON log_lines(run_id, id);
-", "
+",
+    "
 ALTER TABLE runs ADD COLUMN batch_id TEXT;
 CREATE INDEX runs_batch ON runs(batch_id);
-"];
+",
+];
 
 const RUN_COLUMNS: &str = "id, machine, kind, title, status, session_id, task_id, retry_of, batch_id, error, created_at, started_at, ended_at";
 const STEP_COLUMNS: &str = "run_id, idx, title, command, cwd, env, status, exit_code, started_at, ended_at";
@@ -114,7 +117,21 @@ impl RunStore {
     pub fn insert_run(&mut self, run: &Run) -> Result<(), RunError> {
         self.conn.execute(
             &format!("INSERT INTO runs ({RUN_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
-            params![run.id, run.machine, run.kind, run.title, run.status.as_str(), run.links.session_id, run.links.task_id, run.links.retry_of, run.links.batch_id, run.error, run.created_at.0, run.started_at.map(|t| t.0), run.ended_at.map(|t| t.0)],
+            params![
+                run.id,
+                run.machine,
+                run.kind,
+                run.title,
+                run.status.as_str(),
+                run.links.session_id,
+                run.links.task_id,
+                run.links.retry_of,
+                run.links.batch_id,
+                run.error,
+                run.created_at.0,
+                run.started_at.map(|t| t.0),
+                run.ended_at.map(|t| t.0)
+            ],
         )?;
         Ok(())
     }
@@ -132,10 +149,7 @@ impl RunStore {
     }
 
     pub fn get_run(&self, id: &str) -> Result<Run, RunError> {
-        self.conn
-            .query_row(&format!("SELECT {RUN_COLUMNS} FROM runs WHERE id = ?"), params![id], row_to_run)
-            .optional()?
-            .ok_or_else(|| RunError::NotFound(format!("no run {id}")))
+        self.conn.query_row(&format!("SELECT {RUN_COLUMNS} FROM runs WHERE id = ?"), params![id], row_to_run).optional()?.ok_or_else(|| RunError::NotFound(format!("no run {id}")))
     }
 
     /// Runs that match, newest first.
@@ -346,7 +360,19 @@ mod tests {
     use super::*;
 
     fn run(id: &str, status: Status, at: i64) -> Run {
-        Run { id: id.into(), machine: "local".into(), kind: "command".into(), title: format!("run {id}"), status, links: Links::default(), error: None, created_at: Timestamp(at), started_at: None, ended_at: None, tags: Vec::new() }
+        Run {
+            id: id.into(),
+            machine: "local".into(),
+            kind: "command".into(),
+            title: format!("run {id}"),
+            status,
+            links: Links::default(),
+            error: None,
+            created_at: Timestamp(at),
+            started_at: None,
+            ended_at: None,
+            tags: Vec::new(),
+        }
     }
 
     fn step(run_id: &str, idx: u32, status: StepStatus) -> Step {

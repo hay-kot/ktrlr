@@ -112,7 +112,10 @@ impl RenderOnce for Dialog {
         let narrow = self.narrow;
         let (tile, glyph) = if self.danger { (super::danger(), super::danger()) } else { (warm(), c("focus")) };
         let danger = self.danger;
-        let actions = self.actions.map(|(cancel, primary)| (cancel, if danger { primary.destructive() } else { primary })).map(|(cancel, primary)| if narrow { (cancel.fit(), primary.fit()) } else { (cancel.fit(), primary.grow()) });
+        let actions = self
+            .actions
+            .map(|(cancel, primary)| (cancel, if danger { primary.destructive() } else { primary }))
+            .map(|(cancel, primary)| if narrow { (cancel.fit(), primary.fit()) } else { (cancel.fit(), primary.grow()) });
         let dismiss = self.on_dismiss;
         let close = dismiss.clone();
         let scrim_dismiss = dismiss;
@@ -125,7 +128,19 @@ impl RenderOnce for Dialog {
             .border_b_1()
             .border_color(c("border"))
             // The glyph in `focus`, the accent's ink: the warm fill itself is too pale for a glyph on a light theme.
-            .child(div().flex().flex_none().items_center().justify_center().size(z(28.0)).rounded(z(tokens::radius::LG)).bg(Hsla { a: 0.2, ..tile }).border_1().border_color(Hsla { a: 0.34, ..tile }).child(icon(self.icon, 15.0, glyph)))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(z(28.0))
+                    .rounded(z(tokens::radius::LG))
+                    .bg(Hsla { a: 0.2, ..tile })
+                    .border_1()
+                    .border_color(Hsla { a: 0.34, ..tile })
+                    .child(icon(self.icon, 15.0, glyph)),
+            )
             .child(div().flex_1().min_w_0().text_size(z(tokens::text::TITLE)).font_weight(FontWeight::SEMIBOLD).text_color(c("foreground")).child(self.title))
             .children(self.trailing)
             .child(icon_button("dialog-close", Icon::Close, false).when_some(close, |d, close| d.on_click(move |_, window, cx| close(window, cx))));
@@ -147,7 +162,19 @@ impl RenderOnce for Dialog {
             .child(header)
             .child(div().flex().flex_col().gap(z(16.0)).p(z(20.0)).children(self.body))
             .children(self.error)
-            .child(div().flex().items_center().gap(z(12.0)).px(z(20.0)).py(z(16.0)).border_t_1().border_color(c("border")).rounded_b(z(12.0)).when(narrow, |d| d.justify_end()).when_some(actions, |d, (cancel, primary)| d.child(cancel).child(primary)));
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(z(12.0))
+                    .px(z(20.0))
+                    .py(z(16.0))
+                    .border_t_1()
+                    .border_color(c("border"))
+                    .rounded_b(z(12.0))
+                    .when(narrow, |d| d.justify_end())
+                    .when_some(actions, |d, (cancel, primary)| d.child(cancel).child(primary)),
+            );
         deferred(
             div()
                 .id("dialog-scrim")

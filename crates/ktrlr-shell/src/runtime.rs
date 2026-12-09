@@ -15,14 +15,10 @@ use std::{
 
 use anyhow::{Result, anyhow};
 use gpui::{
-    AnyElement, App, BorderStyle, Bounds, ClipboardItem, Corners, Edges, Element, ElementId,
-    Entity, GlobalElementId, Hitbox, Hsla, InspectorElementId, InteractiveElement, IntoElement,
-    LayoutId, PaintQuad, ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement,
-    Styled, StyledText, WeakEntity, Window, div, px, relative, rems, transparent_black,
+    AnyElement, App, BorderStyle, Bounds, ClipboardItem, Corners, Edges, Element, ElementId, Entity, GlobalElementId, Hitbox, Hsla, InspectorElementId, InteractiveElement, IntoElement, LayoutId,
+    PaintQuad, ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement, Styled, StyledText, WeakEntity, Window, div, px, relative, rems, transparent_black,
 };
-use gpui_base::{
-    Button, ColorTokens, TextSelectionHandle, TextSelectionRegistration, TextSelectionRun,
-};
+use gpui_base::{Button, ColorTokens, TextSelectionHandle, TextSelectionRegistration, TextSelectionRun};
 
 use crate::{spec::CallbackId, view::ScriptView};
 
@@ -42,10 +38,7 @@ fn validate_identity(id: &str) -> Result<()> {
              reach outside the data directory"
         ));
     }
-    if let Some(character) = id
-        .chars()
-        .find(|character| !matches!(character, 'a'..='z' | '0'..='9' | '.' | '-' | '_'))
-    {
+    if let Some(character) = id.chars().find(|character| !matches!(character, 'a'..='z' | '0'..='9' | '.' | '-' | '_')) {
         return Err(anyhow!(
             "`{id}` is not a usable application identity: `{character}` is not allowed. \
              Use lower-case letters, digits, `.`, `-` and `_`"
@@ -91,17 +84,12 @@ pub(crate) fn data_home() -> PathBuf {
         return PathBuf::from(explicit);
     }
 
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
 
     if cfg!(target_os = "macos") {
         home.join("Library").join("Application Support")
     } else if cfg!(target_os = "windows") {
-        std::env::var_os("APPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join("AppData").join("Roaming"))
+        std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| home.join("AppData").join("Roaming"))
     } else {
         home.join(".local").join("share")
     }
@@ -126,19 +114,13 @@ fn path_digest(root: &Path) -> u64 {
 /// author what was expected and, when it can tell, where the application
 /// actually is.
 pub fn resolve_app_root(path: &Path, entry: &str) -> Result<PathBuf> {
-    let candidate = if path.is_file() {
-        path.parent().map(Path::to_path_buf).unwrap_or_default()
-    } else {
-        path.to_path_buf()
-    };
+    let candidate = if path.is_file() { path.parent().map(Path::to_path_buf).unwrap_or_default() } else { path.to_path_buf() };
 
     if !candidate.exists() {
         return Err(anyhow!("`{}` does not exist", path.display()));
     }
 
-    let root = candidate
-        .canonicalize()
-        .map_err(|error| anyhow!("cannot read `{}`: {error}", candidate.display()))?;
+    let root = candidate.canonicalize().map_err(|error| anyhow!("cannot read `{}`: {error}", candidate.display()))?;
 
     if root.join(entry).is_file() {
         return Ok(root);
@@ -155,13 +137,7 @@ An application directory must contain {entry},          which default-exports a 
         root.display()
     );
 
-    let nested: Vec<PathBuf> = std::fs::read_dir(root)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|item| item.path())
-        .filter(|path| path.join(entry).is_file())
-        .collect();
+    let nested: Vec<PathBuf> = std::fs::read_dir(root).into_iter().flatten().flatten().map(|item| item.path()).filter(|path| path.join(entry).is_file()).collect();
 
     match nested.as_slice() {
         [] => {}
@@ -206,11 +182,7 @@ pub(crate) struct ApplicationGeneration {
 
 impl ApplicationGeneration {
     pub(crate) fn new(id: u64) -> Rc<Self> {
-        Rc::new(Self {
-            id,
-            active: Cell::new(true),
-            close_deadline: Cell::new(None),
-        })
+        Rc::new(Self { id, active: Cell::new(true), close_deadline: Cell::new(None) })
     }
 
     pub(crate) fn id(&self) -> u64 {
@@ -222,10 +194,7 @@ impl ApplicationGeneration {
     }
 
     pub(crate) fn retire(&self) {
-        tracing::trace!(
-            application_generation = self.id,
-            "retiring shell application generation"
-        );
+        tracing::trace!(application_generation = self.id, "retiring shell application generation");
         self.active.set(false);
     }
 }
@@ -265,12 +234,7 @@ impl<T> CallbackEntry<T> {
 
 impl<T: Clone> Clone for CallbackEntry<T> {
     fn clone(&self) -> Self {
-        Self {
-            value: self.value.clone(),
-            view: self.view.clone(),
-            application: self.application.clone(),
-            registered_in: self.registered_in,
-        }
+        Self { value: self.value.clone(), view: self.view.clone(), application: self.application.clone(), registered_in: self.registered_in }
     }
 }
 
@@ -299,12 +263,7 @@ pub(crate) struct CallbackArena<T> {
 
 impl<T> Default for CallbackArena<T> {
     fn default() -> Self {
-        Self {
-            next_generation: 0,
-            next_callback: 0,
-            building: None,
-            live: HashMap::new(),
-        }
+        Self { next_generation: 0, next_callback: 0, building: None, live: HashMap::new() }
     }
 }
 
@@ -314,9 +273,7 @@ impl<T: Clone> CallbackArena<T> {
     }
 
     pub(crate) fn checkpoint(&self) -> usize {
-        self.building
-            .as_ref()
-            .map_or(0, |(_, entries)| entries.len())
+        self.building.as_ref().map_or(0, |(_, entries)| entries.len())
     }
 
     pub(crate) fn rollback_to(&mut self, checkpoint: usize) {
@@ -329,10 +286,7 @@ impl<T: Clone> CallbackArena<T> {
     /// is discarded rather than committed.
     pub(crate) fn begin(&mut self) -> u64 {
         let generation = self.next_generation;
-        self.next_generation = self
-            .next_generation
-            .checked_add(1)
-            .expect("a shell runtime exhausted its callback generations");
+        self.next_generation = self.next_generation.checked_add(1).expect("a shell runtime exhausted its callback generations");
         self.building = Some((generation, Vec::new()));
         generation
     }
@@ -340,11 +294,7 @@ impl<T: Clone> CallbackArena<T> {
     /// Publishes the open generation, so its handlers become callable.
     pub(crate) fn commit(&mut self) {
         if let Some((generation, entries)) = self.building.take() {
-            self.live.extend(
-                entries
-                    .into_iter()
-                    .map(|(id, entry)| (id, (generation, entry))),
-            );
+            self.live.extend(entries.into_iter().map(|(id, entry)| (id, (generation, entry))));
         }
     }
 
@@ -369,8 +319,7 @@ impl<T: Clone> CallbackArena<T> {
     /// Releases the handlers of one committed generation, called when the
     /// snapshot that owns them is dropped.
     pub(crate) fn retire(&mut self, generation: u64) {
-        self.live
-            .retain(|_, (live_generation, _)| *live_generation != generation);
+        self.live.retain(|_, (live_generation, _)| *live_generation != generation);
     }
 
     /// Retains only callbacks accepted by `keep`, including a generation still
@@ -392,10 +341,7 @@ impl<T: Clone> CallbackArena<T> {
             return CallbackId::MAX;
         };
         let id = self.next_callback;
-        self.next_callback = self
-            .next_callback
-            .checked_add(1)
-            .expect("a shell runtime exhausted its callback ids");
+        self.next_callback = self.next_callback.checked_add(1).expect("a shell runtime exhausted its callback ids");
         entries.push((id, entry));
         id
     }
@@ -519,8 +465,7 @@ pub fn error_banner(message: &str, window: &mut Window, cx: &mut App) -> AnyElem
     let border = token("border", defaults.border);
     let accent = token("destructive", defaults.destructive);
 
-    let copied =
-        window.use_keyed_state(SharedString::from("shell-banner-copied"), cx, |_, _| false);
+    let copied = window.use_keyed_state(SharedString::from("shell-banner-copied"), cx, |_, _| false);
     let is_copied = copied.read(cx).to_owned();
     let payload = format!("This view could not be re-rendered\n\n{message}");
 
@@ -548,27 +493,13 @@ pub fn error_banner(message: &str, window: &mut Window, cx: &mut App) -> AnyElem
                         .flex()
                         .flex_col()
                         .gap(rems(0.125))
-                        .child(
-                            div()
-                                .text_size(rems(0.75))
-                                .line_height(relative(1.4))
-                                .text_color(foreground)
-                                .child(SharedString::from(
-                                    "This view could not be re-rendered; showing the last \
+                        .child(div().text_size(rems(0.75)).line_height(relative(1.4)).text_color(foreground).child(SharedString::from(
+                            "This view could not be re-rendered; showing the last \
                                      version that worked",
-                                )),
-                        )
-                        .child(
-                            div()
-                                .text_size(rems(0.6875))
-                                .line_height(relative(1.45))
-                                .text_color(muted)
-                                .child(SharedString::from(first_line(message))),
-                        ),
+                        )))
+                        .child(div().text_size(rems(0.6875)).line_height(relative(1.45)).text_color(muted).child(SharedString::from(first_line(message)))),
                 )
-                .child(copy_button(
-                    copied, is_copied, payload, foreground, border, muted,
-                )),
+                .child(copy_button(copied, is_copied, payload, foreground, border, muted)),
         )
         .into_any_element()
 }
@@ -606,13 +537,7 @@ fn system_monospace_font() -> &'static str {
 /// has no last good interface to put a banner over. The message belongs where
 /// the interface was supposed to be.
 pub fn error_overlay(message: &str, window: &mut Window, cx: &mut App) -> AnyElement {
-    failure_surface(
-        "This view could not be rendered",
-        message,
-        "Fix the script and save; the view re-renders on the next change.",
-        window,
-        cx,
-    )
+    failure_surface("This view could not be rendered", message, "Fix the script and save; the view re-renders on the next change.", window, cx)
 }
 
 /// The one place a failure becomes an interface.
@@ -630,13 +555,7 @@ pub fn error_overlay(message: &str, window: &mut Window, cx: &mut App) -> AnyEle
 ///
 /// A stack trace exists to be pasted somewhere else, so copying it is a first
 /// class action rather than something the reader retypes.
-pub fn failure_surface(
-    heading: &str,
-    message: &str,
-    recovery: &str,
-    window: &mut Window,
-    cx: &mut App,
-) -> AnyElement {
+pub fn failure_surface(heading: &str, message: &str, recovery: &str, window: &mut Window, cx: &mut App) -> AnyElement {
     let defaults = ColorTokens::default();
     let background = token("background", defaults.background);
     let surface = token("surface", defaults.surface);
@@ -645,16 +564,11 @@ pub fn failure_surface(
     let border = token("border", defaults.border);
     let accent = token("destructive", defaults.destructive);
 
-    let copied =
-        window.use_keyed_state(SharedString::from("shell-failure-copied"), cx, |_, _| false);
+    let copied = window.use_keyed_state(SharedString::from("shell-failure-copied"), cx, |_, _| false);
     let is_copied = copied.read(cx).to_owned();
     let payload = format!("{heading}\n\n{message}");
     let displayed_message = relative_error_paths(message);
-    let selection = window.use_keyed_state(
-        SharedString::from("shell-failure-selection"),
-        cx,
-        |_, cx| TextSelectionHandle::new(displayed_message.clone(), cx),
-    );
+    let selection = window.use_keyed_state(SharedString::from("shell-failure-selection"), cx, |_, cx| TextSelectionHandle::new(displayed_message.clone(), cx));
     let selection = selection.read(cx).clone();
 
     div()
@@ -665,60 +579,37 @@ pub fn failure_surface(
         .bg(background)
         .p(rems(2.))
         .child(
-            div()
-                .flex()
-                .flex_col()
-                .w_full()
-                .max_w(rems(42.))
-                .bg(surface)
-                .border_1()
-                .border_color(border)
-                .child(div().h(px(2.)).w_full().bg(accent))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(rems(0.625))
-                        .p(rems(1.25))
-                        .child(
-                            div()
-                                .text_size(rems(0.875))
-                                .line_height(relative(1.4))
-                                .text_color(foreground)
-                                .child(SharedString::from(heading.to_owned())),
-                        )
-                        .child(
-                            div()
-                                .id("shell-failure-detail")
-                                .max_h(rems(18.))
-                                .overflow_y_scroll()
-                                .font_family(system_monospace_font())
-                                .text_size(rems(0.75))
-                                .line_height(relative(1.5))
-                                .text_color(muted)
-                                .child(FailureDetailText::new(selection, displayed_message)),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(rems(1.))
-                                .pt(rems(0.75))
-                                .border_t_1()
-                                .border_color(border)
-                                .child(
-                                    div()
-                                        .text_size(rems(0.75))
-                                        .line_height(relative(1.5))
-                                        .text_color(muted)
-                                        .child(SharedString::from(recovery.to_owned())),
-                                )
-                                .child(copy_button(
-                                    copied, is_copied, payload, foreground, border, muted,
-                                )),
-                        ),
-                ),
+            div().flex().flex_col().w_full().max_w(rems(42.)).bg(surface).border_1().border_color(border).child(div().h(px(2.)).w_full().bg(accent)).child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(rems(0.625))
+                    .p(rems(1.25))
+                    .child(div().text_size(rems(0.875)).line_height(relative(1.4)).text_color(foreground).child(SharedString::from(heading.to_owned())))
+                    .child(
+                        div()
+                            .id("shell-failure-detail")
+                            .max_h(rems(18.))
+                            .overflow_y_scroll()
+                            .font_family(system_monospace_font())
+                            .text_size(rems(0.75))
+                            .line_height(relative(1.5))
+                            .text_color(muted)
+                            .child(FailureDetailText::new(selection, displayed_message)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(rems(1.))
+                            .pt(rems(0.75))
+                            .border_t_1()
+                            .border_color(border)
+                            .child(div().text_size(rems(0.75)).line_height(relative(1.5)).text_color(muted).child(SharedString::from(recovery.to_owned())))
+                            .child(copy_button(copied, is_copied, payload, foreground, border, muted)),
+                    ),
+            ),
         )
         .into_any_element()
 }
@@ -734,11 +625,7 @@ struct FailureDetailText {
 impl FailureDetailText {
     fn new(selection: TextSelectionHandle, text: impl Into<SharedString>) -> Self {
         let text = text.into();
-        Self {
-            selection,
-            styled_text: StyledText::new(text.clone()),
-            text,
-        }
+        Self { selection, styled_text: StyledText::new(text.clone()), text }
     }
 }
 
@@ -753,93 +640,43 @@ impl Element for FailureDetailText {
         None
     }
 
-    fn request_layout(
-        &mut self,
-        id: Option<&GlobalElementId>,
-        inspector_id: Option<&InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, ()) {
-        self.styled_text
-            .request_layout(id, inspector_id, window, cx)
+    fn request_layout(&mut self, id: Option<&GlobalElementId>, inspector_id: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        self.styled_text.request_layout(id, inspector_id, window, cx)
     }
 
-    fn prepaint(
-        &mut self,
-        id: Option<&GlobalElementId>,
-        inspector_id: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _: &mut (),
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Hitbox {
-        self.styled_text
-            .prepaint(id, inspector_id, bounds, &mut (), window, cx);
+    fn prepaint(&mut self, id: Option<&GlobalElementId>, inspector_id: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) -> Hitbox {
+        self.styled_text.prepaint(id, inspector_id, bounds, &mut (), window, cx);
         let hitbox = window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal);
-        let registration = TextSelectionRegistration::new(hitbox.clone(), bounds)
-            .with_text_bounds(vec![bounds])
-            .with_rendered_element(&self.selection, window, cx);
+        let registration = TextSelectionRegistration::new(hitbox.clone(), bounds).with_text_bounds(vec![bounds]).with_rendered_element(&self.selection, window, cx);
         self.selection.register(registration, window, cx);
         hitbox
     }
 
-    fn paint(
-        &mut self,
-        id: Option<&GlobalElementId>,
-        inspector_id: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _: &mut (),
-        _: &mut Hitbox,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
+    fn paint(&mut self, id: Option<&GlobalElementId>, inspector_id: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), _: &mut Hitbox, window: &mut Window, cx: &mut App) {
         let layout = self.styled_text.layout().clone();
-        let projection = self.selection.update_runs(
-            &[TextSelectionRun::new(
-                self.text.clone(),
-                layout.clone(),
-                bounds,
-            )],
-            cx,
-        );
+        let projection = self.selection.update_runs(&[TextSelectionRun::new(self.text.clone(), layout.clone(), bounds)], cx);
         if let Some(range) = projection.ranges().first().and_then(Clone::clone) {
             paint_selection(&layout, range, window);
         }
-        self.styled_text
-            .paint(id, inspector_id, bounds, &mut (), &mut (), window, cx);
+        self.styled_text.paint(id, inspector_id, bounds, &mut (), &mut (), window, cx);
     }
 }
 
 fn paint_selection(layout: &gpui::TextLayout, range: Range<usize>, window: &mut Window) {
-    let (Some(start), Some(end)) = (
-        layout.position_for_index(range.start),
-        layout.position_for_index(range.end),
-    ) else {
+    let (Some(start), Some(end)) = (layout.position_for_index(range.start), layout.position_for_index(range.end)) else {
         return;
     };
     let line_height = layout.line_height();
     let bounds = layout.bounds();
     let mut quads = Vec::new();
     if start.y == end.y {
-        quads.push(Bounds::from_corners(
-            start,
-            Point::new(end.x, end.y + line_height),
-        ));
+        quads.push(Bounds::from_corners(start, Point::new(end.x, end.y + line_height)));
     } else {
-        quads.push(Bounds::from_corners(
-            start,
-            Point::new(bounds.right(), start.y + line_height),
-        ));
+        quads.push(Bounds::from_corners(start, Point::new(bounds.right(), start.y + line_height)));
         if end.y > start.y + line_height {
-            quads.push(Bounds::from_corners(
-                Point::new(bounds.left(), start.y + line_height),
-                Point::new(bounds.right(), end.y),
-            ));
+            quads.push(Bounds::from_corners(Point::new(bounds.left(), start.y + line_height), Point::new(bounds.right(), end.y)));
         }
-        quads.push(Bounds::from_corners(
-            Point::new(bounds.left(), end.y),
-            Point::new(end.x, end.y + line_height),
-        ));
+        quads.push(Bounds::from_corners(Point::new(bounds.left(), end.y), Point::new(end.x, end.y + line_height)));
     }
     let color = token("primary", ColorTokens::default().primary).opacity(0.28);
     for bounds in quads {
@@ -856,14 +693,7 @@ fn paint_selection(layout: &gpui::TextLayout, range: Range<usize>, window: &mut 
 
 /// Copies the failure, and says so — a copy leaves no visible trace otherwise,
 /// which is exactly when confirmation is worth its space.
-fn copy_button(
-    state: Entity<bool>,
-    copied: bool,
-    payload: String,
-    foreground: Hsla,
-    border: Hsla,
-    muted: Hsla,
-) -> AnyElement {
+fn copy_button(state: Entity<bool>, copied: bool, payload: String, foreground: Hsla, border: Hsla, muted: Hsla) -> AnyElement {
     Button::new("shell-failure-copy")
         .flex()
         .items_center()
@@ -883,11 +713,7 @@ fn copy_button(
                 cx.notify();
             });
         })
-        .child(SharedString::from(if copied {
-            "Copied"
-        } else {
-            "Copy details"
-        }))
+        .child(SharedString::from(if copied { "Copied" } else { "Copy details" }))
         .into_any_element()
 }
 
@@ -902,12 +728,7 @@ mod identity_tests {
     use super::*;
 
     fn callback(value: u32) -> CallbackEntry<u32> {
-        CallbackEntry {
-            value,
-            view: None,
-            application: None,
-            registered_in: None,
-        }
+        CallbackEntry { value, view: None, application: None, registered_in: None }
     }
 
     #[test]
@@ -938,14 +759,8 @@ mod identity_tests {
     #[test]
     fn an_identity_that_could_escape_the_data_directory_is_refused() {
         for escape in ["../other", "..", "a/b", "a\\b", "a..b"] {
-            let error = app_data_dir(escape)
-                .err()
-                .unwrap_or_else(|| panic!("`{escape}` must be refused"))
-                .to_string();
-            assert!(
-                error.contains(escape),
-                "the refusal has to name the id, got: {error}"
-            );
+            let error = app_data_dir(escape).err().unwrap_or_else(|| panic!("`{escape}` must be refused")).to_string();
+            assert!(error.contains(escape), "the refusal has to name the id, got: {error}");
         }
 
         assert!(app_data_dir("").is_err(), "an empty id names nothing");
@@ -992,14 +807,8 @@ mod identity_tests {
     #[test]
     fn error_paths_inside_the_working_directory_are_relative() {
         let root = std::env::current_dir().expect("a working directory");
-        let message = format!(
-            "{}:12: unexpected token",
-            root.join("src/main.js").display()
-        );
-        assert_eq!(
-            relative_error_paths(&message),
-            "src/main.js:12: unexpected token"
-        );
+        let message = format!("{}:12: unexpected token", root.join("src/main.js").display());
+        assert_eq!(relative_error_paths(&message), "src/main.js:12: unexpected token");
 
         let external = "/opt/runtime/internal.js:3: host error";
         assert_eq!(relative_error_paths(external), external);

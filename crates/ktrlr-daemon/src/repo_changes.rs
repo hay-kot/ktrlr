@@ -61,11 +61,8 @@ pub(crate) fn status(input: RepoStatusIn) -> Result<RepoStatusOut, RpcError> {
     let root = one_line(&top);
     let printed = read_git(&root, &["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"])?;
     let all: Vec<&str> = printed.split('\0').filter(|entry| !entry.is_empty()).collect();
-    let mut entries: Vec<StatusEntry> = all
-        .iter()
-        .take(MAX_ENTRIES)
-        .map(|entry| StatusEntry { xy: entry.chars().take(2).collect(), path: entry.chars().skip(3).collect(), add: None, del: None, binary: false })
-        .collect();
+    let mut entries: Vec<StatusEntry> =
+        all.iter().take(MAX_ENTRIES).map(|entry| StatusEntry { xy: entry.chars().take(2).collect(), path: entry.chars().skip(3).collect(), add: None, del: None, binary: false }).collect();
     let has_head = git(&root, &["rev-parse", "--verify", "HEAD"]).is_some_and(|(ok, _, _)| ok);
     if input.counts {
         attach_counts(&root, has_head, &mut entries)?;
@@ -82,7 +79,8 @@ struct Counts {
 fn attach_counts(root: &str, has_head: bool, entries: &mut [StatusEntry]) -> Result<(), RpcError> {
     let mut counts: HashMap<String, Counts> = HashMap::new();
     if entries.iter().any(|entry| entry.xy != "??") {
-        let runs: &[&[&str]] = if has_head { &[&["diff", "HEAD", "--numstat", "-z", "--no-renames"]] } else { &[&["diff", "--cached", "--numstat", "-z", "--no-renames"], &["diff", "--numstat", "-z", "--no-renames"]] };
+        let runs: &[&[&str]] =
+            if has_head { &[&["diff", "HEAD", "--numstat", "-z", "--no-renames"]] } else { &[&["diff", "--cached", "--numstat", "-z", "--no-renames"], &["diff", "--numstat", "-z", "--no-renames"]] };
         for args in runs {
             for row in read_git(root, args)?.split('\0') {
                 let mut parts = row.splitn(3, '\t');
@@ -219,7 +217,11 @@ mod tests {
         assert_eq!(row(&out, "gone").xy, " D");
         assert_eq!((row(&out, "gone").add, row(&out, "gone").del), (Some(0), Some(2)));
         assert_eq!((row(&out, "staged").xy.as_str(), row(&out, "staged").del), ("M ", Some(1)));
-        assert_eq!((row(&out, "dir/new.txt").xy.as_str(), row(&out, "dir/new.txt").add, row(&out, "dir/new.txt").del), ("??", Some(0), Some(0)), "untracked files are listed one by one, with no numstat row");
+        assert_eq!(
+            (row(&out, "dir/new.txt").xy.as_str(), row(&out, "dir/new.txt").add, row(&out, "dir/new.txt").del),
+            ("??", Some(0), Some(0)),
+            "untracked files are listed one by one, with no numstat row"
+        );
 
         let plain = ask_status(&root, false);
         assert!(plain.entries.iter().all(|e| e.add.is_none() && e.del.is_none() && !e.binary), "{:?}", plain.entries);

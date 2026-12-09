@@ -65,13 +65,11 @@ impl DriveView {
     pub(super) fn drop_target(&self, target: Stateful<Div>, project: String, folder: String, cx: &mut Context<Self>) -> Stateful<Div> {
         let (over_project, over_folder) = (project.clone(), folder.clone());
         target
-            .drag_over::<DriveDrag>(move |style, drag, _, _| {
-                if drag.project == over_project && landing(&drag.path, &over_folder).is_some() {
-                    style.border_1().border_color(c(settings::DRAG))
-                } else {
-                    style
-                }
-            })
+            .drag_over::<DriveDrag>(
+                move |style, drag, _, _| {
+                    if drag.project == over_project && landing(&drag.path, &over_folder).is_some() { style.border_1().border_color(c(settings::DRAG)) } else { style }
+                },
+            )
             .on_drop(cx.listener(move |this, drag: &DriveDrag, window, cx| {
                 if drag.project == project {
                     this.drop_into(drag.path.clone(), &folder, window, cx);

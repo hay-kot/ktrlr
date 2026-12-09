@@ -25,14 +25,11 @@ use std::{
 };
 
 use gpui::{App, AppContext as _, Entity, EntityId, FocusHandle, Subscription, Window};
-use gpui_base::{ScrollbarHandle, VirtualListScrollHandle};
 use gpui_base::dock::{DockArea, DockEvent};
-use gpui_base::input::{
-    EditorState, InputBaseState, InputEditorStyle, InputEvent, InputModeKind, InputState, TabSize,
-    TextareaState,
-};
+use gpui_base::input::{EditorState, InputBaseState, InputEditorStyle, InputEvent, InputModeKind, InputState, TabSize, TextareaState};
 use gpui_base::slider::{SliderEvent, SliderScale, SliderState, SliderValue};
 use gpui_base::{CalendarEvent, CalendarState, OtpEvent, OtpState};
+use gpui_base::{ScrollbarHandle, VirtualListScrollHandle};
 
 use crate::{
     dock::{DockChromeSlots, DockContexts, ScriptDockSkin},
@@ -277,11 +274,7 @@ pub(crate) struct EntityRelease {
 
 impl EntityRelease {
     fn empty() -> Self {
-        Self {
-            handles: HashSet::new(),
-            _records: Vec::new(),
-            views: Vec::new(),
-        }
+        Self { handles: HashSet::new(), _records: Vec::new(), views: Vec::new() }
     }
 
     pub(crate) fn contains(&self, handle: EntityHandle) -> bool {
@@ -348,25 +341,12 @@ impl EntityStore {
             next.set(following);
             Some(id)
         })?;
-        Some(Self {
-            id,
-            next_id: 0,
-            records: HashMap::new(),
-        })
+        Some(Self { id, next_id: 0, records: HashMap::new() })
     }
 
     /// Retains a nested script view and returns its script-visible handle.
-    pub(crate) fn create_view(
-        &mut self,
-        view: Entity<ScriptView>,
-        application: Option<Rc<ApplicationGeneration>>,
-        runtime: &Rc<ShellRuntime>,
-    ) -> Result<EntityHandle, EntityLimitError> {
-        self.push(Record::View {
-            view,
-            application,
-            runtime: Rc::downgrade(runtime),
-        })
+    pub(crate) fn create_view(&mut self, view: Entity<ScriptView>, application: Option<Rc<ApplicationGeneration>>, runtime: &Rc<ShellRuntime>) -> Result<EntityHandle, EntityLimitError> {
+        self.push(Record::View { view, application, runtime: Rc::downgrade(runtime) })
     }
 
     /// The nested script view behind a handle, if it is live and belongs here.
@@ -405,11 +385,7 @@ impl EntityStore {
             state.update(cx, |state, cx| state.set_value(value, window, cx));
         }
 
-        self.push(Record::Input {
-            state,
-            application,
-            subscriptions: Vec::new(),
-        })
+        self.push(Record::Input { state, application, subscriptions: Vec::new() })
     }
 
     /// The entity behind an input handle, if it is still live and belongs here.
@@ -455,11 +431,7 @@ impl EntityStore {
             state.update(cx, |state, cx| state.set_value(value, window, cx));
         }
 
-        self.push(Record::Textarea {
-            state,
-            application,
-            subscriptions: Vec::new(),
-        })
+        self.push(Record::Textarea { state, application, subscriptions: Vec::new() })
     }
 
     /// The entity behind a textarea handle, if it is still live and belongs
@@ -483,32 +455,17 @@ impl EntityStore {
     ) -> Result<EntityHandle, EntityLimitError> {
         self.ensure_capacity()?;
         let state = cx.new(|cx| {
-            let mut state = EditorState::new(window, cx)
-                .language(options.language)
-                .line_number(options.line_numbers)
-                .folding(options.folding)
-                .soft_wrap(options.soft_wrap)
-                .tab_size(tab);
+            let mut state = EditorState::new(window, cx).language(options.language).line_number(options.line_numbers).folding(options.folding).soft_wrap(options.soft_wrap).tab_size(tab);
             state.set_readonly(options.readonly, cx);
             state.set_editor_style(style);
             state.set_highlighter_factory(
-                Rc::new(|language| {
-                    crate::syntax::SyntectHighlighter::new(language).map(|highlighter| {
-                        Box::new(highlighter) as Box<dyn gpui_base::input::InputHighlighter>
-                    })
-                }),
+                Rc::new(|language| crate::syntax::SyntectHighlighter::new(language).map(|highlighter| Box::new(highlighter) as Box<dyn gpui_base::input::InputHighlighter>)),
                 cx,
             );
             state
         });
         state.update(cx, |state, cx| state.set_value(options.value, window, cx));
-        self.push(Record::Editor {
-            state,
-            font_family: options.font_family,
-            font_size: options.font_size,
-            application,
-            subscriptions: Vec::new(),
-        })
+        self.push(Record::Editor { state, font_family: options.font_family, font_size: options.font_size, application, subscriptions: Vec::new() })
     }
 
     // HERDR: never resolve an editor as an input or textarea.
@@ -522,11 +479,7 @@ impl EntityStore {
     // HERDR: theme defaults are resolved at render time, not frozen at construction.
     pub(crate) fn editor_font(&self, handle: EntityHandle) -> (Option<String>, Option<f32>) {
         match self.record(handle) {
-            Some(Record::Editor {
-                font_family,
-                font_size,
-                ..
-            }) => (font_family.clone(), *font_size),
+            Some(Record::Editor { font_family, font_size, .. }) => (font_family.clone(), *font_size),
             _ => (None, None),
         }
     }
@@ -559,20 +512,9 @@ impl EntityStore {
         cx: &mut App,
     ) -> Result<EntityHandle, EntityLimitError> {
         self.ensure_capacity()?;
-        let state = cx.new(|_| {
-            SliderState::new()
-                .min(min)
-                .max(max)
-                .step(step)
-                .scale(scale)
-                .default_value(value)
-        });
+        let state = cx.new(|_| SliderState::new().min(min).max(max).step(step).scale(scale).default_value(value));
 
-        self.push(Record::Slider {
-            state,
-            application,
-            subscriptions: Vec::new(),
-        })
+        self.push(Record::Slider { state, application, subscriptions: Vec::new() })
     }
 
     /// The entity behind a slider handle, if it is still live and belongs here.
@@ -610,30 +552,17 @@ impl EntityStore {
             }
         });
 
-        self.push(Record::Otp {
-            state,
-            application,
-            subscriptions: HashMap::new(),
-        })
+        self.push(Record::Otp { state, application, subscriptions: HashMap::new() })
     }
 
     /// Creates a calendar state and returns its handle.
     ///
     /// Needs a window for the same reason [`Self::create_otp`] does: the state
     /// builds a focus handle in its constructor.
-    pub fn create_calendar(
-        &mut self,
-        application: Option<Rc<ApplicationGeneration>>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Result<EntityHandle, EntityLimitError> {
+    pub fn create_calendar(&mut self, application: Option<Rc<ApplicationGeneration>>, window: &mut Window, cx: &mut App) -> Result<EntityHandle, EntityLimitError> {
         self.ensure_capacity()?;
         let state = cx.new(|cx| CalendarState::new(window, cx));
-        self.push(Record::Calendar {
-            state,
-            application,
-            subscriptions: Vec::new(),
-        })
+        self.push(Record::Calendar { state, application, subscriptions: Vec::new() })
     }
 
     /// The entity behind a calendar handle, if it is still live and belongs
@@ -650,21 +579,12 @@ impl EntityStore {
     /// A `Vec` of subscriptions rather than a map keyed by event name, as the
     /// slider's is: `CalendarEvent` has one variant, so there is nothing to
     /// key by and nothing a second registration could mean but "also this".
-    pub fn subscribe_calendar(
-        &mut self,
-        handle: EntityHandle,
-        window: &mut Window,
-        cx: &mut App,
-        handler: impl Fn(&CalendarEvent, &mut Window, &mut App) + 'static,
-    ) -> bool {
+    pub fn subscribe_calendar(&mut self, handle: EntityHandle, window: &mut Window, cx: &mut App, handler: impl Fn(&CalendarEvent, &mut Window, &mut App) + 'static) -> bool {
         let state = match self.record(handle) {
             Some(Record::Calendar { state, .. }) => state.clone(),
             _ => return false,
         };
-        let subscription =
-            window.subscribe(&state, cx, move |_, event: &CalendarEvent, window, cx| {
-                handler(event, window, cx)
-            });
+        let subscription = window.subscribe(&state, cx, move |_, event: &CalendarEvent, window, cx| handler(event, window, cx));
         match self.record_mut(handle) {
             Some(Record::Calendar { subscriptions, .. }) => {
                 // Replaces rather than appends, matching every other `on(...)`
@@ -700,13 +620,7 @@ impl EntityStore {
         let slots = skin.slots();
         let id = id.to_owned();
         let area = cx.new(|cx| DockArea::new(id, version, window, cx).with_renderer(Rc::new(skin)));
-        self.push(Record::Dock {
-            area,
-            slots,
-            contexts,
-            application,
-            subscriptions: Vec::new(),
-        })
+        self.push(Record::Dock { area, slots, contexts, application, subscriptions: Vec::new() })
     }
 
     /// The area behind a dock handle, if it is still live and belongs here.
@@ -739,20 +653,12 @@ impl EntityStore {
     /// One `Vec` and one handler, as the calendar's is: a second registration
     /// means the second handler rather than both, which is what every other
     /// `on(...)` in this API means.
-    pub(crate) fn subscribe_dock(
-        &mut self,
-        handle: EntityHandle,
-        window: &mut Window,
-        cx: &mut App,
-        handler: impl Fn(&DockEvent, &mut Window, &mut App) + 'static,
-    ) -> bool {
+    pub(crate) fn subscribe_dock(&mut self, handle: EntityHandle, window: &mut Window, cx: &mut App, handler: impl Fn(&DockEvent, &mut Window, &mut App) + 'static) -> bool {
         let area = match self.record(handle) {
             Some(Record::Dock { area, .. }) => area.clone(),
             _ => return false,
         };
-        let subscription = window.subscribe(&area, cx, move |_, event: &DockEvent, window, cx| {
-            handler(event, window, cx)
-        });
+        let subscription = window.subscribe(&area, cx, move |_, event: &DockEvent, window, cx| handler(event, window, cx));
         match self.record_mut(handle) {
             Some(Record::Dock { subscriptions, .. }) => {
                 subscriptions.clear();
@@ -779,15 +685,8 @@ impl EntityStore {
     /// [`Self::create_input`] is: a handle created inside `render` would be a
     /// new one on every frame, so the focus a script thought it was tracking
     /// would be dropped by the next repaint.
-    pub fn create_focus(
-        &mut self,
-        application: Option<Rc<ApplicationGeneration>>,
-        cx: &mut App,
-    ) -> Result<EntityHandle, EntityLimitError> {
-        self.push(Record::Focus {
-            handle: cx.focus_handle(),
-            application,
-        })
+    pub fn create_focus(&mut self, application: Option<Rc<ApplicationGeneration>>, cx: &mut App) -> Result<EntityHandle, EntityLimitError> {
+        self.push(Record::Focus { handle: cx.focus_handle(), application })
     }
 
     /// The focus handle behind a handle, if it is still live and belongs here.
@@ -798,15 +697,8 @@ impl EntityStore {
         }
     }
 
-    pub(crate) fn create_scroll(
-        &mut self,
-        application: Option<Rc<ApplicationGeneration>>,
-    ) -> Result<EntityHandle, EntityLimitError> {
-        self.push(Record::Scroll {
-            handle: PlainScrollHandle::default(),
-            layout_scale: Cell::new(1.0),
-            application,
-        })
+    pub(crate) fn create_scroll(&mut self, application: Option<Rc<ApplicationGeneration>>) -> Result<EntityHandle, EntityLimitError> {
+        self.push(Record::Scroll { handle: PlainScrollHandle::default(), layout_scale: Cell::new(1.0), application })
     }
 
     pub(crate) fn scroll(&self, handle: EntityHandle) -> Option<PlainScrollHandle> {
@@ -822,15 +714,8 @@ impl EntityStore {
     /// there would be a new one every frame, and the position the script
     /// thought it was holding — along with any pending `scroll_to_item` — would
     /// be dropped by the next repaint.
-    pub fn create_virtual_scroll(
-        &mut self,
-        application: Option<Rc<ApplicationGeneration>>,
-    ) -> Result<EntityHandle, EntityLimitError> {
-        self.push(Record::VirtualScroll {
-            handle: VirtualListScrollHandle::new(),
-            layout_scale: Cell::new(1.0),
-            application,
-        })
+    pub fn create_virtual_scroll(&mut self, application: Option<Rc<ApplicationGeneration>>) -> Result<EntityHandle, EntityLimitError> {
+        self.push(Record::VirtualScroll { handle: VirtualListScrollHandle::new(), layout_scale: Cell::new(1.0), application })
     }
 
     /// The scroll position behind a handle, if it is still live and belongs
@@ -850,10 +735,7 @@ impl EntityStore {
         }
     }
 
-    pub(crate) fn scroll_geometry(
-        &self,
-        handle: EntityHandle,
-    ) -> Option<(&dyn ScrollbarHandle, &Cell<f32>)> {
+    pub(crate) fn scroll_geometry(&self, handle: EntityHandle) -> Option<(&dyn ScrollbarHandle, &Cell<f32>)> {
         match self.record(handle)? {
             Record::Scroll { handle, layout_scale, .. } => Some((&handle.handle, layout_scale)),
             Record::VirtualScroll { handle, layout_scale, .. } => Some((handle, layout_scale)),
@@ -870,34 +752,17 @@ impl EntityStore {
     /// One method serves both text states: they emit the same [`InputEvent`],
     /// so only the entity's type differs, and that difference is confined to
     /// the two arms that hand it to [`subscribe_to_events`].
-    pub fn subscribe_input(
-        &mut self,
-        handle: EntityHandle,
-        event: InputEventName,
-        window: &mut Window,
-        cx: &mut App,
-        handler: impl Fn(&InputEvent, &mut Window, &mut App) + 'static,
-    ) -> bool {
+    pub fn subscribe_input(&mut self, handle: EntityHandle, event: InputEventName, window: &mut Window, cx: &mut App, handler: impl Fn(&InputEvent, &mut Window, &mut App) + 'static) -> bool {
         let subscription = match self.record(handle) {
-            Some(Record::Input { state, .. }) => {
-                subscribe_to_events(&state.clone(), event, window, cx, handler)
-            }
-            Some(Record::Textarea { state, .. }) => {
-                subscribe_to_events(&state.clone(), event, window, cx, handler)
-            }
+            Some(Record::Input { state, .. }) => subscribe_to_events(&state.clone(), event, window, cx, handler),
+            Some(Record::Textarea { state, .. }) => subscribe_to_events(&state.clone(), event, window, cx, handler),
             // HERDR: code editors emit the same input events.
-            Some(Record::Editor { state, .. }) => {
-                subscribe_to_events(&state.clone(), event, window, cx, handler)
-            }
+            Some(Record::Editor { state, .. }) => subscribe_to_events(&state.clone(), event, window, cx, handler),
             _ => return false,
         };
 
         match self.record_mut(handle) {
-            Some(
-                Record::Input { subscriptions, .. }
-                | Record::Textarea { subscriptions, .. }
-                | Record::Editor { subscriptions, .. },
-            ) => {
+            Some(Record::Input { subscriptions, .. } | Record::Textarea { subscriptions, .. } | Record::Editor { subscriptions, .. }) => {
                 subscriptions.push(subscription);
                 true
             }
@@ -910,14 +775,7 @@ impl EntityStore {
     /// Kept apart from [`Self::subscribe_input`] rather than made generic over
     /// both: a slider event carries a value, and a handler that had to accept
     /// either payload would be a handler that names neither.
-    pub fn subscribe_slider(
-        &mut self,
-        handle: EntityHandle,
-        event: SliderEventName,
-        window: &mut Window,
-        cx: &mut App,
-        handler: impl Fn(SliderValue, &mut Window, &mut App) + 'static,
-    ) -> bool {
+    pub fn subscribe_slider(&mut self, handle: EntityHandle, event: SliderEventName, window: &mut Window, cx: &mut App, handler: impl Fn(SliderValue, &mut Window, &mut App) + 'static) -> bool {
         // Resolved and cloned inside the match so the immutable borrow ends
         // before the subscription is stored through a mutable one.
         let state = match self.record(handle) {
@@ -925,12 +783,11 @@ impl EntityStore {
             _ => return false,
         };
 
-        let subscription =
-            window.subscribe(&state, cx, move |_, emitted: &SliderEvent, window, cx| {
-                if let Some(value) = event.value(emitted) {
-                    handler(value, window, cx);
-                }
-            });
+        let subscription = window.subscribe(&state, cx, move |_, emitted: &SliderEvent, window, cx| {
+            if let Some(value) = event.value(emitted) {
+                handler(value, window, cx);
+            }
+        });
 
         match self.record_mut(handle) {
             Some(Record::Slider { subscriptions, .. }) => {
@@ -948,14 +805,7 @@ impl EntityStore {
     /// and an `OtpState` is not built on it. What a script sees differs too —
     /// there is no `submit`, and completion has its own event rather than
     /// overloading `change`.
-    pub fn subscribe_otp(
-        &mut self,
-        handle: EntityHandle,
-        event: OtpEventName,
-        window: &mut Window,
-        cx: &mut App,
-        handler: impl Fn(&OtpEvent, &mut Window, &mut App) + 'static,
-    ) -> bool {
+    pub fn subscribe_otp(&mut self, handle: EntityHandle, event: OtpEventName, window: &mut Window, cx: &mut App, handler: impl Fn(&OtpEvent, &mut Window, &mut App) + 'static) -> bool {
         // Resolved and cloned inside the match so the immutable borrow ends
         // before the subscription is stored through a mutable one.
         let state = match self.record(handle) {
@@ -972,22 +822,15 @@ impl EntityStore {
 
         let handler: Rc<RefCell<Box<OtpHandler>>> = Rc::new(RefCell::new(Box::new(handler)));
         let dispatch = handler.clone();
-        let subscription =
-            window.subscribe(&state, cx, move |_, emitted: &OtpEvent, window, cx| {
-                if event.matches(emitted) {
-                    dispatch.borrow()(emitted, window, cx);
-                }
-            });
+        let subscription = window.subscribe(&state, cx, move |_, emitted: &OtpEvent, window, cx| {
+            if event.matches(emitted) {
+                dispatch.borrow()(emitted, window, cx);
+            }
+        });
 
         match self.record_mut(handle) {
             Some(Record::Otp { subscriptions, .. }) => {
-                subscriptions.insert(
-                    event,
-                    OtpSubscription {
-                        _subscription: subscription,
-                        handler,
-                    },
-                );
+                subscriptions.insert(event, OtpSubscription { _subscription: subscription, handler });
                 true
             }
             _ => false,
@@ -1018,8 +861,7 @@ impl EntityStore {
         let Some(id) = self.entity_id(handle) else {
             return None;
         };
-        let Some(Record::View { view, .. }) = self.records.get(&id).map(|stored| &stored.record)
-        else {
+        let Some(Record::View { view, .. }) = self.records.get(&id).map(|stored| &stored.record) else {
             return None;
         };
 
@@ -1031,9 +873,7 @@ impl EntityStore {
         loop {
             let mut changed = false;
             for (candidate_id, stored) in &self.records {
-                if removed.contains(candidate_id)
-                    || !stored.owner.is_some_and(|owner| owners.contains(&owner))
-                {
+                if removed.contains(candidate_id) || !stored.owner.is_some_and(|owner| owners.contains(&owner)) {
                     continue;
                 }
                 removed.insert(*candidate_id);
@@ -1061,10 +901,7 @@ impl EntityStore {
     /// Dropping an input record also drops its GPUI subscriptions, so unload
     /// cannot leave a handler (and its persistent JavaScript function) behind
     /// in the runtime-wide store.
-    pub(crate) fn release_application(
-        &mut self,
-        application: &Rc<ApplicationGeneration>,
-    ) -> EntityRelease {
+    pub(crate) fn release_application(&mut self, application: &Rc<ApplicationGeneration>) -> EntityRelease {
         let removed = self.records.iter().filter_map(|(id, stored)| {
             let owner = match &stored.record {
                 Record::View {
@@ -1100,29 +937,19 @@ impl EntityStore {
                     application: owner, ..
                 } => owner,
             };
-            owner
-                .as_ref()
-                .is_some_and(|owner| Rc::ptr_eq(owner, application))
-                .then_some(*id)
+            owner.as_ref().is_some_and(|owner| Rc::ptr_eq(owner, application)).then_some(*id)
         });
         self.take_records(removed.collect())
     }
 
     /// Marks a boundary from which newly retained records can be rolled back.
     pub(crate) fn checkpoint(&self) -> EntityCheckpoint {
-        EntityCheckpoint {
-            next_id: self.next_id,
-        }
+        EntityCheckpoint { next_id: self.next_id }
     }
 
     /// Removes records allocated after `checkpoint` without reusing their ids.
     pub(crate) fn rollback(&mut self, checkpoint: EntityCheckpoint) -> EntityRelease {
-        let removed = self
-            .records
-            .keys()
-            .copied()
-            .filter(|id| *id >= checkpoint.next_id)
-            .collect();
+        let removed = self.records.keys().copied().filter(|id| *id >= checkpoint.next_id).collect();
         self.take_records(removed)
     }
 
@@ -1130,10 +957,7 @@ impl EntityStore {
         if ids.is_empty() {
             return EntityRelease::empty();
         }
-        let handles = ids
-            .iter()
-            .map(|id| (u64::from(self.id) << STORE_SHIFT) | u64::from(*id))
-            .collect();
+        let handles = ids.iter().map(|id| (u64::from(self.id) << STORE_SHIFT) | u64::from(*id)).collect();
         let mut records = Vec::with_capacity(ids.len());
         let mut views = Vec::new();
         for id in ids {
@@ -1144,11 +968,7 @@ impl EntityStore {
                 records.push(stored);
             }
         }
-        EntityRelease {
-            handles,
-            _records: records,
-            views,
-        }
+        EntityRelease { handles, _records: records, views }
     }
 
     /// How many handles are live, for tests that assert the store does not grow
@@ -1173,12 +993,10 @@ impl EntityStore {
         let mut ids: Vec<u32> = self.records.keys().copied().collect();
         ids.sort_unstable();
         ids.iter()
-            .filter_map(
-                |id| match self.records.get(id).map(|stored| &stored.record) {
-                    Some(Record::Focus { handle, .. }) => Some(handle.clone()),
-                    _ => None,
-                },
-            )
+            .filter_map(|id| match self.records.get(id).map(|stored| &stored.record) {
+                Some(Record::Focus { handle, .. }) => Some(handle.clone()),
+                _ => None,
+            })
             .collect()
     }
 
@@ -1189,12 +1007,10 @@ impl EntityStore {
     /// binding, and is not observable from the script side.
     #[cfg(test)]
     pub(crate) fn first_slider(&self) -> Option<Entity<SliderState>> {
-        self.records
-            .values()
-            .find_map(|stored| match &stored.record {
-                Record::Slider { state, .. } => Some(state.clone()),
-                _ => None,
-            })
+        self.records.values().find_map(|stored| match &stored.record {
+            Record::Slider { state, .. } => Some(state.clone()),
+            _ => None,
+        })
     }
 
     /// The first one-time-code state this store holds.
@@ -1204,12 +1020,10 @@ impl EntityStore {
     /// binding, and is not observable from the script side.
     #[cfg(test)]
     pub(crate) fn first_otp(&self) -> Option<Entity<OtpState>> {
-        self.records
-            .values()
-            .find_map(|stored| match &stored.record {
-                Record::Otp { state, .. } => Some(state.clone()),
-                _ => None,
-            })
+        self.records.values().find_map(|stored| match &stored.record {
+            Record::Otp { state, .. } => Some(state.clone()),
+            _ => None,
+        })
     }
 
     /// For the test that asserts a single date is stored as `Date::Single`.
@@ -1219,33 +1033,27 @@ impl EntityStore {
     /// how storing the wrong one went unnoticed.
     #[cfg(test)]
     pub(crate) fn first_calendar(&self) -> Option<Entity<CalendarState>> {
-        self.records
-            .values()
-            .find_map(|stored| match &stored.record {
-                Record::Calendar { state, .. } => Some(state.clone()),
-                _ => None,
-            })
+        self.records.values().find_map(|stored| match &stored.record {
+            Record::Calendar { state, .. } => Some(state.clone()),
+            _ => None,
+        })
     }
 
     // HERDR: test the native editing/readonly behavior behind script handles.
     #[cfg(test)]
     pub(crate) fn first_editor(&self) -> Option<Entity<EditorState>> {
-        self.records
-            .values()
-            .find_map(|stored| match &stored.record {
-                Record::Editor { state, .. } => Some(state.clone()),
-                _ => None,
-            })
+        self.records.values().find_map(|stored| match &stored.record {
+            Record::Editor { state, .. } => Some(state.clone()),
+            _ => None,
+        })
     }
 
     #[cfg(test)]
     pub(crate) fn first_input(&self) -> Option<Entity<InputState>> {
-        self.records
-            .values()
-            .find_map(|stored| match &stored.record {
-                Record::Input { state, .. } => Some(state.clone()),
-                _ => None,
-            })
+        self.records.values().find_map(|stored| match &stored.record {
+            Record::Input { state, .. } => Some(state.clone()),
+            _ => None,
+        })
     }
 
     /// Splits a handle into its entity id, refusing one that names another store.
@@ -1256,19 +1064,14 @@ impl EntityStore {
     fn entity_id(&self, handle: EntityHandle) -> Option<u32> {
         let store = (handle >> STORE_SHIFT) as u32;
         if store != self.id {
-            tracing::error!(
-                "entity handle {handle} belongs to store {store}, not to store {}",
-                self.id
-            );
+            tracing::error!("entity handle {handle} belongs to store {store}, not to store {}", self.id);
             return None;
         }
         Some((handle & ENTITY_ID_MASK) as u32)
     }
 
     fn record(&self, handle: EntityHandle) -> Option<&Record> {
-        self.records
-            .get(&self.entity_id(handle)?)
-            .map(|stored| &stored.record)
+        self.records.get(&self.entity_id(handle)?).map(|stored| &stored.record)
     }
 
     fn record_mut(&mut self, handle: EntityHandle) -> Option<&mut Record> {
@@ -1279,24 +1082,13 @@ impl EntityStore {
     fn push(&mut self, record: Record) -> Result<EntityHandle, EntityLimitError> {
         self.ensure_capacity()?;
         let id = self.next_id;
-        self.next_id = self
-            .next_id
-            .checked_add(1)
-            .expect("a shell runtime cannot create more than 2^32 retained entities");
-        self.records.insert(
-            id,
-            StoredRecord {
-                record,
-                owner: crate::scope::current_view().map(|view| view.entity_id()),
-            },
-        );
+        self.next_id = self.next_id.checked_add(1).expect("a shell runtime cannot create more than 2^32 retained entities");
+        self.records.insert(id, StoredRecord { record, owner: crate::scope::current_view().map(|view| view.entity_id()) });
         Ok((u64::from(self.id) << STORE_SHIFT) | u64::from(id))
     }
 
     fn ensure_capacity(&self) -> Result<(), EntityLimitError> {
-        (self.records.len() < MAX_LIVE_ENTITIES)
-            .then_some(())
-            .ok_or(EntityLimitError)
+        (self.records.len() < MAX_LIVE_ENTITIES).then_some(()).ok_or(EntityLimitError)
     }
 }
 
@@ -1387,8 +1179,7 @@ impl SliderEventName {
     /// The value this event carries, when it is the one subscribed to.
     fn value(self, event: &SliderEvent) -> Option<SliderValue> {
         match (self, event) {
-            (Self::Change, SliderEvent::Change(value))
-            | (Self::Release, SliderEvent::Release(value)) => Some(*value),
+            (Self::Change, SliderEvent::Change(value)) | (Self::Release, SliderEvent::Release(value)) => Some(*value),
             _ => None,
         }
     }
@@ -1422,13 +1213,7 @@ impl OtpEventName {
     pub const NAMES: &'static [&'static str] = &["change", "complete", "focus", "blur"];
 
     fn matches(self, event: &OtpEvent) -> bool {
-        matches!(
-            (self, event),
-            (Self::Change, OtpEvent::Change)
-                | (Self::Complete, OtpEvent::Complete)
-                | (Self::Focus, OtpEvent::Focus)
-                | (Self::Blur, OtpEvent::Blur)
-        )
+        matches!((self, event), (Self::Change, OtpEvent::Change) | (Self::Complete, OtpEvent::Complete) | (Self::Focus, OtpEvent::Focus) | (Self::Blur, OtpEvent::Blur))
     }
 }
 
@@ -1452,18 +1237,13 @@ fn editor_style() -> InputEditorStyle {
 #[cfg(test)]
 mod tests {
     #[gpui::test]
-    fn an_input_paints_with_the_palette_that_is_current_not_the_one_it_was_built_under(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn an_input_paints_with_the_palette_that_is_current_not_the_one_it_was_built_under(cx: &mut gpui::TestAppContext) {
         use gpui::hsla;
 
         // Built with nothing installed, which is what a script that creates its
         // inputs in `init` does: the palette arrives on a task afterwards.
         let style = super::editor_style();
-        assert_eq!(
-            style.foreground.a, 0.,
-            "the shell must project nothing, or base cannot tell unset from chosen"
-        );
+        assert_eq!(style.foreground.a, 0., "the shell must project nothing, or base cannot tell unset from chosen");
 
         cx.update(|cx| {
             let mut dark = gpui_base::SemanticThemeTokens::default();
@@ -1477,11 +1257,7 @@ mod tests {
 
             let mut light = gpui_base::SemanticThemeTokens::default();
             light.colors.foreground = hsla(0., 0., 0.04, 1.0);
-            assert_ne!(
-                style.resolved(&light).caret,
-                resolved.caret,
-                "the same projected style must follow whichever palette is current"
-            );
+            assert_ne!(style.resolved(&light).caret, resolved.caret, "the same projected style must follow whichever palette is current");
             let _ = cx;
         });
     }
@@ -1510,9 +1286,7 @@ mod tests {
     fn live_entity_limit_is_enforced_by_the_store() {
         let mut store = EntityStore::try_new().expect("store id");
         for _ in 0..MAX_LIVE_ENTITIES {
-            store
-                .create_virtual_scroll(None)
-                .expect("the advertised live-entity capacity");
+            store.create_virtual_scroll(None).expect("the advertised live-entity capacity");
         }
 
         let overflow = store.create_virtual_scroll(None);
@@ -1538,21 +1312,15 @@ mod tests {
         let window = cx.add_window(|_, _| gpui::Empty);
         let mut context = VisualTestContext::from_window(*window, cx);
 
-        let first = context
-            .update(|window, cx| store.create_input(None, None, None, window, cx))
-            .expect("room");
+        let first = context.update(|window, cx| store.create_input(None, None, None, window, cx)).expect("room");
         assert!(store.release(first));
-        let second = context
-            .update(|window, cx| store.create_input(None, None, None, window, cx))
-            .expect("room");
+        let second = context.update(|window, cx| store.create_input(None, None, None, window, cx)).expect("room");
         assert_ne!(first, second);
         assert!(store.input(first).is_none());
         assert!(store.input(second).is_some());
 
         store.clear();
-        let third = context
-            .update(|window, cx| store.create_input(None, None, None, window, cx))
-            .expect("room");
+        let third = context.update(|window, cx| store.create_input(None, None, None, window, cx)).expect("room");
         assert_ne!(second, third);
         assert!(store.input(second).is_none());
         assert!(store.input(third).is_some());
@@ -1566,12 +1334,8 @@ mod tests {
         let window = cx.add_window(|_, _| gpui::Empty);
         let mut context = VisualTestContext::from_window(*window, cx);
 
-        let focus = context
-            .update(|_, cx| store.create_focus(None, cx))
-            .expect("room");
-        let input = context
-            .update(|window, cx| store.create_input(None, None, None, window, cx))
-            .expect("room");
+        let focus = context.update(|_, cx| store.create_focus(None, cx)).expect("room");
+        let input = context.update(|window, cx| store.create_input(None, None, None, window, cx)).expect("room");
 
         // The two kinds do not answer for each other, which is what stops a
         // script from rendering an input where it asked for a focus target.
@@ -1594,12 +1358,8 @@ mod tests {
         let window = cx.add_window(|_, _| gpui::Empty);
         let mut context = VisualTestContext::from_window(*window, cx);
 
-        let input = context
-            .update(|window, cx| store.create_input(None, None, None, window, cx))
-            .expect("room");
-        let textarea = context
-            .update(|window, cx| store.create_textarea(None, None, Some(4), None, window, cx))
-            .expect("room");
+        let input = context.update(|window, cx| store.create_input(None, None, None, window, cx)).expect("room");
+        let textarea = context.update(|window, cx| store.create_textarea(None, None, Some(4), None, window, cx)).expect("room");
 
         assert!(store.textarea(input).is_none());
         assert!(store.input(textarea).is_none());
@@ -1607,13 +1367,7 @@ mod tests {
 
         // Subscribing reaches both through the one method, which is the part
         // that would silently stop working if a variant were forgotten there.
-        assert!(context.update(|window, cx| store.subscribe_input(
-            textarea,
-            InputEventName::Change,
-            window,
-            cx,
-            |_, _, _| {}
-        )));
+        assert!(context.update(|window, cx| store.subscribe_input(textarea, InputEventName::Change, window, cx, |_, _, _| {})));
 
         assert!(store.release(textarea));
         assert!(store.textarea(textarea).is_none());
@@ -1628,19 +1382,9 @@ mod tests {
         let window = cx.add_window(|_, _| gpui::Empty);
         let mut context = VisualTestContext::from_window(*window, cx);
 
-        let first = context
-            .update(|window, cx| {
-                store.create_input(None, None, Some(first_application.clone()), window, cx)
-            })
-            .expect("room");
-        let second = context
-            .update(|window, cx| {
-                store.create_input(None, None, Some(second_application.clone()), window, cx)
-            })
-            .expect("room");
-        let focus = context
-            .update(|_, cx| store.create_focus(Some(first_application.clone()), cx))
-            .expect("room");
+        let first = context.update(|window, cx| store.create_input(None, None, Some(first_application.clone()), window, cx)).expect("room");
+        let second = context.update(|window, cx| store.create_input(None, None, Some(second_application.clone()), window, cx)).expect("room");
+        let focus = context.update(|_, cx| store.create_focus(Some(first_application.clone()), cx)).expect("room");
 
         store.release_application(&first_application).retire(cx);
 
@@ -1651,10 +1395,7 @@ mod tests {
 
     #[test]
     fn store_ids_stop_before_the_javascript_safe_namespace_would_wrap() {
-        assert_eq!(
-            allocate_store_id(MAX_STORE_ID),
-            Some((MAX_STORE_ID, MAX_STORE_ID + 1))
-        );
+        assert_eq!(allocate_store_id(MAX_STORE_ID), Some((MAX_STORE_ID, MAX_STORE_ID + 1)));
         assert_eq!(allocate_store_id(MAX_STORE_ID + 1), None);
     }
 }

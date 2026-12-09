@@ -8,19 +8,14 @@ use std::path::Path;
 use std::thread::JoinHandle;
 
 use common::{KTRL, Scratch};
-use ktrlr_daemon::Listener as UnixListener;
 use ktrlr_client::{Launcher, Notice};
+use ktrlr_daemon::Listener as UnixListener;
 use ktrlr_proto::{Paths, Topic};
 use serde_json::{Value, json};
 
 fn paths(s: &Scratch) -> Paths {
     let root = s.dir.path();
-    Paths {
-        config_home: root.join("config"),
-        data_home: root.join("data"),
-        run_dir: root.join("data/run"),
-        socket: root.join("s.sock"),
-    }
+    Paths { config_home: root.join("config"), data_home: root.join("data"), run_dir: root.join("data/run"), socket: root.join("s.sock") }
 }
 
 /// A daemon that answers `hello` with `version` and exits on `daemon.stop`.
@@ -45,12 +40,7 @@ fn fake_daemon(socket: &Path, version: &'static str) -> JoinHandle<bool> {
                     }
                     _ => json!({}),
                 };
-                writeln!(
-                    out,
-                    "{}",
-                    json!({"jsonrpc": "2.0", "id": request["id"], "result": result})
-                )
-                .unwrap();
+                writeln!(out, "{}", json!({"jsonrpc": "2.0", "id": request["id"], "result": result})).unwrap();
             }
         }
         false
@@ -60,8 +50,7 @@ fn fake_daemon(socket: &Path, version: &'static str) -> JoinHandle<bool> {
 #[test]
 fn a_missing_daemon_is_started_with_this_build() {
     let s = Scratch::new();
-    let (_client, connected) =
-        ktrlr_client::connect(&paths(&s), Some(&Launcher::new(KTRL)), "test", None, None).unwrap();
+    let (_client, connected) = ktrlr_client::connect(&paths(&s), Some(&Launcher::new(KTRL)), "test", None, None).unwrap();
     assert!(connected.started);
     assert_eq!(connected.version, ktrlr_client::VERSION);
     assert_eq!(connected.replaced, None);
@@ -71,8 +60,7 @@ fn a_missing_daemon_is_started_with_this_build() {
 fn an_older_daemon_is_stopped_and_replaced() {
     let s = Scratch::new();
     let fake = fake_daemon(&paths(&s).socket, "0.0.1");
-    let (_client, connected) =
-        ktrlr_client::connect(&paths(&s), Some(&Launcher::new(KTRL)), "test", None, None).unwrap();
+    let (_client, connected) = ktrlr_client::connect(&paths(&s), Some(&Launcher::new(KTRL)), "test", None, None).unwrap();
     assert!(fake.join().unwrap(), "the old daemon got daemon.stop");
     assert_eq!(connected.replaced.as_deref(), Some("0.0.1"));
     assert!(connected.started);
@@ -101,8 +89,7 @@ fn a_newer_daemon_is_kept() {
     let s = Scratch::new();
     let socket = paths(&s).socket;
     let _fake = fake_daemon(&socket, "999.0.0");
-    let (_client, connected) =
-        ktrlr_client::connect(&paths(&s), Some(&Launcher::new(KTRL)), "test", None, None).unwrap();
+    let (_client, connected) = ktrlr_client::connect(&paths(&s), Some(&Launcher::new(KTRL)), "test", None, None).unwrap();
     assert!(connected.newer());
     assert!(!connected.started);
     assert_eq!(connected.replaced, None);
@@ -120,9 +107,7 @@ fn a_subscriber_sees_the_snapshot_then_events_from_ktrl() {
     let (reply, mut events) = client.subscribe(vec![Topic::Tasks]).unwrap();
     assert_eq!(reply.snapshot.tasks, Some(vec![]));
     let created = s.json(&["task", "create", "From the CLI", "--type", "epic"]);
-    let Notice::Event(event) = events.next().unwrap() else {
-        panic!("expected an event")
-    };
+    let Notice::Event(event) = events.next().unwrap() else { panic!("expected an event") };
     assert_eq!(event.kind, "task.created");
     // seq counts events of every topic, and the daemon's startup drive.changed can take a number before this one.
     assert!(event.seq > reply.seq, "{} after snapshot {}", event.seq, reply.seq);

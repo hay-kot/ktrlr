@@ -15,17 +15,20 @@ use std::time::Duration;
 use ::plugins::index::{self, BUILT_IN};
 use ::plugins::scan::Plugin;
 use ::plugins::{INDEX_FILE, Index, MANIFEST_FILE, Problem, Registry, Source, problem::kind};
-use ktrlr_ops::agent::plugins::{CollectionAddIn, CollectionListIn, CollectionListOut, CollectionRemoveIn, CollectionRemoveOut, CollectionRow, PluginCollectionAdd, PluginCollectionList, PluginCollectionRemove, InstalledFrom, PluginDetail, PluginDisable, PluginEnable, PluginList, PluginListIn, PluginListOut, PluginOrigin, PluginProblem, PluginRef, PluginRow, PluginShow, PluginState, section, settings_target};
+use ktrlr_ops::agent::plugins::{
+    CollectionAddIn, CollectionListIn, CollectionListOut, CollectionRemoveIn, CollectionRemoveOut, CollectionRow, InstalledFrom, PluginCollectionAdd, PluginCollectionList, PluginCollectionRemove,
+    PluginDetail, PluginDisable, PluginEnable, PluginList, PluginListIn, PluginListOut, PluginOrigin, PluginProblem, PluginRef, PluginRow, PluginShow, PluginState, section, settings_target,
+};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::config::Config;
 use crate::config_file::{self, Watch};
 use crate::paths::expand_home;
 use crate::plugin_db::{Defaults, Install, PluginDb, Seen};
-use crate::config::Config;
 use crate::{Inner, Router, config, lock};
 
 const STATE_FILE: &str = "plugins.json";
@@ -128,7 +131,14 @@ pub(crate) struct Runtime {
 
 impl Runtime {
     pub(crate) fn open(data_home: &Path) -> anyhow::Result<Self> {
-        Ok(Runtime { reloading: Mutex::default(), view: Mutex::default(), db: Mutex::new(PluginDb::open(&data_home.join("plugins.db"))?), watching: Mutex::default(), binding_turn: Mutex::default(), migration: Default::default() })
+        Ok(Runtime {
+            reloading: Mutex::default(),
+            view: Mutex::default(),
+            db: Mutex::new(PluginDb::open(&data_home.join("plugins.db"))?),
+            watching: Mutex::default(),
+            binding_turn: Mutex::default(),
+            migration: Default::default(),
+        })
     }
 }
 
@@ -233,7 +243,10 @@ pub(crate) fn run_root(inner: &Inner, id: &str) -> PathBuf {
 pub(crate) enum Piece<'a> {
     Workflow(&'a str),
     /// `workspace` is the workspace key, `<plugin>:<name>`.
-    Schedule { workspace: &'a str, id: &'a str },
+    Schedule {
+        workspace: &'a str,
+        id: &'a str,
+    },
 }
 
 impl Piece<'_> {
@@ -471,8 +484,11 @@ fn plugin_row(view: &View, plugin: &Plugin) -> PluginRow {
     let row_problem = |problem: &Problem| to_row_problem(problem, Some(&plugin.name));
     let mut problems: Vec<PluginProblem> = plugin.problems.iter().map(row_problem).collect();
     if plugin.loadable {
-        problems.extend(view.piece_problems.iter().filter(|((name, _), _)| *name == plugin.name).map(|((_, piece), message)| row_problem(&Problem::new(kind::PIECE, message.clone()).piece(piece.clone()))));
-        problems.extend(view.job_problems.iter().filter(|((name, _), _)| *name == plugin.name).map(|((_, piece), message)| row_problem(&Problem::new(kind::JOB, message.clone()).piece(piece.clone()))));
+        problems.extend(
+            view.piece_problems.iter().filter(|((name, _), _)| *name == plugin.name).map(|((_, piece), message)| row_problem(&Problem::new(kind::PIECE, message.clone()).piece(piece.clone()))),
+        );
+        problems
+            .extend(view.job_problems.iter().filter(|((name, _), _)| *name == plugin.name).map(|((_, piece), message)| row_problem(&Problem::new(kind::JOB, message.clone()).piece(piece.clone()))));
     }
     let state = if !plugin.loadable {
         PluginState::Problem
@@ -728,10 +744,15 @@ fn read_again(inner: &Arc<Inner>) {
         (view.last_good.clone(), view.switches.clone())
     };
     let sources = sources(&raw_list, &mut last_good);
-    let installs: BTreeMap<String, Install> = lock(&runtime.db).installs().unwrap_or_else(|e| {
-        tracing::error!(error = %e, "cannot read the installs in plugins.db");
-        Vec::new()
-    }).into_iter().map(|install| (install.id.clone(), install)).collect();
+    let installs: BTreeMap<String, Install> = lock(&runtime.db)
+        .installs()
+        .unwrap_or_else(|e| {
+            tracing::error!(error = %e, "cannot read the installs in plugins.db");
+            Vec::new()
+        })
+        .into_iter()
+        .map(|install| (install.id.clone(), install))
+        .collect();
     let mut registry = ::plugins::scan::scan_all(&sources, &installs.values().map(installed_copy).collect::<Vec<_>>());
     ::plugins::requires::check(&mut registry, env!("CARGO_PKG_VERSION"));
     let (switches, switches_error) = read_switches(&inner.options.paths.config_home, &previous_switches);
@@ -1203,7 +1224,8 @@ fn collection_add(inner: &Arc<Inner>, input: &CollectionAddIn) -> Result<Collect
         return Err(RpcError::new(ErrorKind::Invalid, format!("{} is not a folder on this machine; nothing changed", dir.display())));
     }
     if !dir.join(INDEX_FILE).is_file() {
-        return Err(RpcError::new(ErrorKind::Invalid, format!("{} has no {INDEX_FILE}; nothing changed", dir.display())).hint(format!("create {INDEX_FILE} there (schema: 1, name, plugins), or use the default collection")));
+        return Err(RpcError::new(ErrorKind::Invalid, format!("{} has no {INDEX_FILE}; nothing changed", dir.display()))
+            .hint(format!("create {INDEX_FILE} there (schema: 1, name, plugins), or use the default collection")));
     }
     let mut list = current_list(inner);
     if list.iter().any(|listed| same_folder(listed, given)) {
@@ -1466,7 +1488,15 @@ mod tests {
         }
         let section_of = |kind: &str, piece: Option<&str>| to_row_problem(&Problem { kind: kind.to_owned(), message: String::new(), piece: piece.map(str::to_owned) }, Some("lab")).section;
         assert_eq!(
-            [section_of(kind::JOB, Some("workflow:lab:sweep")), section_of(kind::PIECE, Some(&binding)), section_of(kind::PIECE, Some("mod:panel")), section_of(kind::PIECE, Some("skills:skills.yml")), section_of(kind::REQUIRES_PLUGIN, None), section_of(kind::FOLDER_MISSING, None), section_of(kind::PLUGIN_YAML, None)],
+            [
+                section_of(kind::JOB, Some("workflow:lab:sweep")),
+                section_of(kind::PIECE, Some(&binding)),
+                section_of(kind::PIECE, Some("mod:panel")),
+                section_of(kind::PIECE, Some("skills:skills.yml")),
+                section_of(kind::REQUIRES_PLUGIN, None),
+                section_of(kind::FOLDER_MISSING, None),
+                section_of(kind::PLUGIN_YAML, None)
+            ],
             ["jobs", "bindings", "adds", "adds", "problems", "source", "source"],
         );
         let collection = to_row_problem(&Problem::new(kind::INDEX, "bad"), None);
@@ -1577,7 +1607,11 @@ mod tests {
         apply_job_edit(&mut document, &JobEdit { job: "workflow:lab:ci".into(), on: None });
         apply_job_edit(&mut document, &JobEdit { job: "workflow:core:renamed".into(), on: Some(true) });
         apply_job_edit(&mut document, &JobEdit { job: "workflow:bare".into(), on: Some(true) });
-        assert_eq!(document, json!({"plugins": {"lab": {"enabled": true, "jobs": {}}, "core": {"jobs": {"workflow:core:renamed": true}}}, "jobs": {"workflow:bare": true}}), "a bare id waits at the top level for the migration");
+        assert_eq!(
+            document,
+            json!({"plugins": {"lab": {"enabled": true, "jobs": {}}, "core": {"jobs": {"workflow:core:renamed": true}}}, "jobs": {"workflow:bare": true}}),
+            "a bare id waits at the top level for the migration"
+        );
     }
 
     #[test]

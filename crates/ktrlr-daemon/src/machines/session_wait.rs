@@ -82,10 +82,14 @@ pub(crate) fn wait(inner: &Arc<Inner>, input: SessionWaitIn) -> Result<SessionWa
     refresh_if_cold(inner);
     let timeout = Duration::from_secs_f64(input.timeout.unwrap_or(DEFAULT_WAIT_TIMEOUT));
     // `split` reads the link table under the state lock, and a remote lookup is a call to another machine: both go before the lock below.
-    let targets: Vec<(Target, String)> = input.sessions.iter().map(|r| {
-        let (target, id) = split(inner, r);
-        (target, id.to_owned())
-    }).collect();
+    let targets: Vec<(Target, String)> = input
+        .sessions
+        .iter()
+        .map(|r| {
+            let (target, id) = split(inner, r);
+            (target, id.to_owned())
+        })
+        .collect();
     let mut remote = Vec::new();
     // A machine that cannot answer the lookup is the same news as one whose link drops during the wait: the answer names it in offline.
     let mut offline: Vec<String> = Vec::new();
@@ -158,14 +162,10 @@ fn views(watched: &[Watched]) -> Vec<SessionView> {
     watched.iter().filter_map(|w| w.last.clone()).filter_map(|v| serde_json::from_value(v).ok()).collect()
 }
 
-
 /// The machines of watched sessions whose link is not connected: their events stopped, so the copy can no longer change.
 fn down(state: &State, watched: &[Watched]) -> Vec<String> {
-    let mut machines: Vec<String> = watched
-        .iter()
-        .filter_map(|w| w.machine.clone())
-        .filter(|m| state.links.entries.get(m).is_none_or(|entry| super::view(m, entry).link != LinkState::Connected))
-        .collect();
+    let mut machines: Vec<String> =
+        watched.iter().filter_map(|w| w.machine.clone()).filter(|m| state.links.entries.get(m).is_none_or(|entry| super::view(m, entry).link != LinkState::Connected)).collect();
     machines.sort();
     machines.dedup();
     machines

@@ -310,41 +310,57 @@ impl WorkspaceView {
     /// Every machine's own plugins, read once: the picker shows the chosen machine's.
     fn load_plugins(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.plugins_load = Load::Loading;
-        self.load(window, cx, |b| b.plugins(), |this, result, _, cx| {
-            match result {
-                Ok(list) => {
-                    this.plugin_rows = own_plugins(&list);
-                    this.plugins_load = Load::Ready(());
-                    let (rows, remembered) = (this.plugin_rows.clone(), this.remembered_plugins.clone());
-                    this.plugin.update(cx, |p, cx| p.set_plugins(rows, remembered, cx));
+        self.load(
+            window,
+            cx,
+            |b| b.plugins(),
+            |this, result, _, cx| {
+                match result {
+                    Ok(list) => {
+                        this.plugin_rows = own_plugins(&list);
+                        this.plugins_load = Load::Ready(());
+                        let (rows, remembered) = (this.plugin_rows.clone(), this.remembered_plugins.clone());
+                        this.plugin.update(cx, |p, cx| p.set_plugins(rows, remembered, cx));
+                    }
+                    Err(failure) => this.plugins_load = Load::Failed(failure.message.into()),
                 }
-                Err(failure) => this.plugins_load = Load::Failed(failure.message.into()),
-            }
-            cx.notify();
-        });
+                cx.notify();
+            },
+        );
     }
 
     /// The picker's "New plugin..." row: `plugin.new` on the machine, then the picker lists and chooses it.
     fn make_plugin(&mut self, machine: String, name: String, window: &mut Window, cx: &mut Context<Self>) {
         self.failure = None;
         let input = json!({ "machine": machine, "name": name });
-        self.load(window, cx, move |b| b.new_plugin(input), move |this, result, window, cx| {
-            match result {
-                Ok(row) => {
-                    let name = row["name"].as_str().unwrap_or(&name).to_owned();
-                    this.plugin.update(cx, |p, cx| p.made(&machine, &name, window, cx));
-                    this.plugin_rows.push((machine, name));
+        self.load(
+            window,
+            cx,
+            move |b| b.new_plugin(input),
+            move |this, result, window, cx| {
+                match result {
+                    Ok(row) => {
+                        let name = row["name"].as_str().unwrap_or(&name).to_owned();
+                        this.plugin.update(cx, |p, cx| p.made(&machine, &name, window, cx));
+                        this.plugin_rows.push((machine, name));
+                    }
+                    Err(failure) => {
+                        this.plugin.update(cx, |p, cx| p.failed(cx));
+                        this.failure = Some(failure);
+                    }
                 }
-                Err(failure) => {
-                    this.plugin.update(cx, |p, cx| p.failed(cx));
-                    this.failure = Some(failure);
-                }
-            }
-            cx.notify();
-        });
+                cx.notify();
+            },
+        );
     }
 
-    fn load<T: Send + 'static>(&self, window: &Window, cx: &mut Context<Self>, work: impl FnOnce(Arc<dyn Backend>) -> T + Send + 'static, done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static) {
+    fn load<T: Send + 'static>(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(Arc<dyn Backend>) -> T + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         let backend = self.backend.clone();
         let fetch = cx.background_executor().spawn(async move { work(backend) });
         cx.spawn_in(window, async move |this, cx| {
@@ -357,22 +373,27 @@ impl WorkspaceView {
     fn load_detail(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.id.clone() else { return };
         self.load = Load::Loading;
-        self.load(window, cx, move |b| b.show(&id), |this, result, window, cx| {
-            match result {
-                Ok(detail) => {
-                    let first = this.detail.is_none();
-                    this.machine = detail.machine.clone();
-                    this.apply_detail(detail, window, cx);
-                    this.load = Load::Ready(());
-                    this.load_schedules(window, cx);
-                    if first || this.library_load != Load::Ready(()) {
-                        this.load_library(window, cx);
+        self.load(
+            window,
+            cx,
+            move |b| b.show(&id),
+            |this, result, window, cx| {
+                match result {
+                    Ok(detail) => {
+                        let first = this.detail.is_none();
+                        this.machine = detail.machine.clone();
+                        this.apply_detail(detail, window, cx);
+                        this.load = Load::Ready(());
+                        this.load_schedules(window, cx);
+                        if first || this.library_load != Load::Ready(()) {
+                            this.load_library(window, cx);
+                        }
                     }
+                    Err(failure) => this.load = Load::Failed(failure.message.into()),
                 }
-                Err(failure) => this.load = Load::Failed(failure.message.into()),
-            }
-            cx.notify();
-        });
+                cx.notify();
+            },
+        );
     }
 
     /// Runs on every daemon change. A tab restored with the window loads before the daemon answers, or before its scan
@@ -398,21 +419,26 @@ impl WorkspaceView {
         let Some(id) = self.id.clone() else { return };
         self.schedule_changes_seen = crate::daemon::schedule_changes(&id);
         let machine = self.machine.clone();
-        self.load(window, cx, move |b| b.schedules(&machine), move |this, result, _, cx| {
-            if this.id.as_deref() != Some(id.as_str()) {
-                return;
-            }
-            match result {
-                Ok(mut rows) => {
-                    rows.retain(|r| r.workspace == id);
-                    rows.sort_by_key(|r| r.name.to_lowercase());
-                    this.schedules = rows;
-                    this.schedules_load = Load::Ready(());
+        self.load(
+            window,
+            cx,
+            move |b| b.schedules(&machine),
+            move |this, result, _, cx| {
+                if this.id.as_deref() != Some(id.as_str()) {
+                    return;
                 }
-                Err(failure) => this.schedules_load = Load::Failed(failure.message.into()),
-            }
-            cx.notify();
-        });
+                match result {
+                    Ok(mut rows) => {
+                        rows.retain(|r| r.workspace == id);
+                        rows.sort_by_key(|r| r.name.to_lowercase());
+                        this.schedules = rows;
+                        this.schedules_load = Load::Ready(());
+                    }
+                    Err(failure) => this.schedules_load = Load::Failed(failure.message.into()),
+                }
+                cx.notify();
+            },
+        );
     }
 
     /// Whether the Pause and Run now buttons of a schedule take clicks: not for one the manifest disables, and not while one of its actions runs.
@@ -435,24 +461,25 @@ impl WorkspaceView {
         self.schedules_acting.insert(schedule.id.clone());
         self.failure = None;
         cx.notify();
-        let input = if op == SWITCH_OP {
-            json!({ "machine": machine_of(&workspace), "job": schedule.job, "on": !schedule.on })
-        } else {
-            json!({ "workspace": workspace, "schedule": schedule.id })
-        };
+        let input = if op == SWITCH_OP { json!({ "machine": machine_of(&workspace), "job": schedule.job, "on": !schedule.on }) } else { json!({ "workspace": workspace, "schedule": schedule.id }) };
         let mut sent = input.clone();
         if let Some((_, _, key)) = self.schedule_unanswered.as_ref().filter(|(same_op, same, _)| same_op == op && *same == input) {
             sent[KEY_PARAM] = json!(key);
         }
-        self.load(window, cx, move |b| b.schedule_action(op, sent), move |this, result, window, cx| {
-            this.schedules_acting.remove(&schedule.id);
-            this.schedule_unanswered = result.as_ref().err().and_then(|f| f.op_id.clone()).map(|key| (op.to_owned(), input, key));
-            if let Err(failure) = result {
-                this.failure = Some(failure);
-            }
-            this.load_schedules(window, cx);
-            cx.notify();
-        });
+        self.load(
+            window,
+            cx,
+            move |b| b.schedule_action(op, sent),
+            move |this, result, window, cx| {
+                this.schedules_acting.remove(&schedule.id);
+                this.schedule_unanswered = result.as_ref().err().and_then(|f| f.op_id.clone()).map(|key| (op.to_owned(), input, key));
+                if let Err(failure) = result {
+                    this.failure = Some(failure);
+                }
+                this.load_schedules(window, cx);
+                cx.notify();
+            },
+        );
     }
 
     fn schedule_row(&self, index: usize, schedule: &Schedule, cx: &mut Context<Self>) -> Div {
@@ -511,10 +538,28 @@ impl WorkspaceView {
                     .child(dim(last)),
             )
             // Pause and Resume differ in width: a fixed slot keeps Run now in place when the label flips.
-            .child(div().flex().flex_none().w(z(104.0)).child(Button::new(("ws-schedule-pause", index), pause_label, ButtonKind::Secondary).grow().disabled(!actionable).on_click(cx.listener(move |this, _, window, cx| this.schedule_action(pause_op, &pause_id, window, cx)))))
+            .child(
+                div().flex().flex_none().w(z(104.0)).child(
+                    Button::new(("ws-schedule-pause", index), pause_label, ButtonKind::Secondary)
+                        .grow()
+                        .disabled(!actionable)
+                        .on_click(cx.listener(move |this, _, window, cx| this.schedule_action(pause_op, &pause_id, window, cx))),
+                ),
+            )
             // Run here and Stop here differ in width: a fixed slot keeps Run now in place when the label flips.
-            .child(div().flex().flex_none().w(z(96.0)).child(Button::new(("ws-schedule-switch", index), switch_label, ButtonKind::Secondary).grow().disabled(!switchable).on_click(cx.listener(move |this, _, window, cx| this.schedule_action(SWITCH_OP, &switch_id, window, cx)))))
-            .child(Button::new(("ws-schedule-run", index), strings::RUN_NOW, ButtonKind::Secondary).disabled(!actionable).on_click(cx.listener(move |this, _, window, cx| this.schedule_action("schedule.run", &run_id, window, cx))))
+            .child(
+                div().flex().flex_none().w(z(96.0)).child(
+                    Button::new(("ws-schedule-switch", index), switch_label, ButtonKind::Secondary)
+                        .grow()
+                        .disabled(!switchable)
+                        .on_click(cx.listener(move |this, _, window, cx| this.schedule_action(SWITCH_OP, &switch_id, window, cx))),
+                ),
+            )
+            .child(
+                Button::new(("ws-schedule-run", index), strings::RUN_NOW, ButtonKind::Secondary)
+                    .disabled(!actionable)
+                    .on_click(cx.listener(move |this, _, window, cx| this.schedule_action("schedule.run", &run_id, window, cx))),
+            )
     }
 
     fn new_schedule_edit(&mut self, spec: &ScheduleSpec, saved: bool, window: &mut Window, cx: &mut Context<Self>) -> ScheduleEdit {
@@ -594,12 +639,19 @@ impl WorkspaceView {
         let key = edit.key;
         let editable = self.editable();
         let runtime = self.schedules.iter().find(|s| edit.saved && s.id == edit.id.read(cx).value().trim());
-        let (id_focused, name_focused, cron_focused) = (edit.id.read(cx).focus_handle(cx).is_focused(window), edit.name.read(cx).focus_handle(cx).is_focused(window), edit.cron.read(cx).focus_handle(cx).is_focused(window));
+        let (id_focused, name_focused, cron_focused) =
+            (edit.id.read(cx).focus_handle(cx).is_focused(window), edit.name.read(cx).focus_handle(cx).is_focused(window), edit.cron.read(cx).focus_handle(cx).is_focused(window));
         let prompt_focused = edit.prompt.read(cx).focus_handle(cx).is_focused(window);
         let runtime_row = runtime.map(|schedule| self.schedule_row(index, schedule, cx));
         let missed = ui::segmented()
-            .child(ui::segment(("ws-schedule-missed-run", key), strings::MISSED_RUN, None, !edit.skip_missed).on_click(cx.listener(move |this, _, _, cx| this.edit_schedule(key, |e| e.skip_missed = false, cx))))
-            .child(ui::segment(("ws-schedule-missed-skip", key), strings::MISSED_SKIP, None, edit.skip_missed).on_click(cx.listener(move |this, _, _, cx| this.edit_schedule(key, |e| e.skip_missed = true, cx))));
+            .child(
+                ui::segment(("ws-schedule-missed-run", key), strings::MISSED_RUN, None, !edit.skip_missed)
+                    .on_click(cx.listener(move |this, _, _, cx| this.edit_schedule(key, |e| e.skip_missed = false, cx))),
+            )
+            .child(
+                ui::segment(("ws-schedule-missed-skip", key), strings::MISSED_SKIP, None, edit.skip_missed)
+                    .on_click(cx.listener(move |this, _, _, cx| this.edit_schedule(key, |e| e.skip_missed = true, cx))),
+            );
         div()
             .flex()
             .flex_col()
@@ -645,7 +697,11 @@ impl WorkspaceView {
                     )
                     .child(div().flex_1())
                     .when(!self.read_only(), |d| {
-                        d.child(Button::new(("ws-schedule-remove", key), strings::REMOVE_SCHEDULE, ButtonKind::Secondary).disabled(!editable).on_click(cx.listener(move |this, _, _, cx| this.remove_schedule(key, cx))))
+                        d.child(
+                            Button::new(("ws-schedule-remove", key), strings::REMOVE_SCHEDULE, ButtonKind::Secondary)
+                                .disabled(!editable)
+                                .on_click(cx.listener(move |this, _, _, cx| this.remove_schedule(key, cx))),
+                        )
                     }),
             )
     }
@@ -660,17 +716,11 @@ impl WorkspaceView {
         };
         let empty = self.schedule_edits.is_empty().then(|| quiet(if self.load == Load::Ready(()) { strings::NO_SCHEDULES } else { strings::SCHEDULES_LOADING }.to_owned()));
         let cards = div().flex().flex_col().gap(z(10.0)).children(self.schedule_edits.iter().enumerate().map(|(i, e)| self.schedule_card(i, e, window, cx)));
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap(z(10.0))
-            .children(status)
-            .children(empty)
-            .child(cards)
-            .children(problem.map(quiet))
-            .when(!self.read_only(), |d| {
-                d.child(div().flex().child(Button::new("ws-schedule-add", strings::ADD_SCHEDULE, ButtonKind::Secondary).disabled(!self.editable()).on_click(cx.listener(|this, _, window, cx| this.add_schedule(window, cx)))))
-            });
+        let body = div().flex().flex_col().gap(z(10.0)).children(status).children(empty).child(cards).children(problem.map(quiet)).when(!self.read_only(), |d| {
+            d.child(div().flex().child(
+                Button::new("ws-schedule-add", strings::ADD_SCHEDULE, ButtonKind::Secondary).disabled(!self.editable()).on_click(cx.listener(|this, _, window, cx| this.add_schedule(window, cx))),
+            ))
+        });
         Section::new("ws-section-schedules", strings::SCHEDULES, strings::SCHEDULES_ABOUT, body)
     }
 
@@ -690,25 +740,31 @@ impl WorkspaceView {
         self.library_load = Load::Loading;
         let machine = self.machine.clone();
         let asked = machine.clone();
-        self.load(window, cx, move |b| b.library(&asked), move |this, result, window, cx| {
-            if this.machine != machine {
-                return;
-            }
-            match result {
-                Ok(library) => {
-                    this.library = library;
-                    this.library_load = Load::Ready(());
-                    if this.mode != Mode::Edit && this.command.read(cx).value().trim().is_empty()
-                        && let Some(first) = this.library.presets.first().map(|p| p.command.clone())
-                    {
-                        this.command.update(cx, |s, cx| s.set_value(first, window, cx));
-                    }
+        self.load(
+            window,
+            cx,
+            move |b| b.library(&asked),
+            move |this, result, window, cx| {
+                if this.machine != machine {
+                    return;
                 }
-                Err(failure) => this.library_load = Load::Failed(failure.message.into()),
-            }
-            this.sync_preset(cx);
-            cx.notify();
-        });
+                match result {
+                    Ok(library) => {
+                        this.library = library;
+                        this.library_load = Load::Ready(());
+                        if this.mode != Mode::Edit
+                            && this.command.read(cx).value().trim().is_empty()
+                            && let Some(first) = this.library.presets.first().map(|p| p.command.clone())
+                        {
+                            this.command.update(cx, |s, cx| s.set_value(first, window, cx));
+                        }
+                    }
+                    Err(failure) => this.library_load = Load::Failed(failure.message.into()),
+                }
+                this.sync_preset(cx);
+                cx.notify();
+            },
+        );
     }
 
     fn read_only(&self) -> bool {
@@ -743,7 +799,9 @@ impl WorkspaceView {
         }
         let form = self.form(cx);
         match self.mode {
-            Mode::Edit => !form.name.is_empty() && !form.command.is_empty() && self.detail.as_ref().is_some_and(|d| data::update_input(d, &form).is_some()) && data::schedule_problem(&form.schedules).is_none(),
+            Mode::Edit => {
+                !form.name.is_empty() && !form.command.is_empty() && self.detail.as_ref().is_some_and(|d| data::update_input(d, &form).is_some()) && data::schedule_problem(&form.schedules).is_none()
+            }
             Mode::Create => !form.name.is_empty() && !form.command.is_empty() && !self.effective_dir(&form, cx).is_empty() && self.plugin.read(cx).chosen().is_some(),
             Mode::Add => !self.path.read(cx).value().trim().is_empty(),
         }
@@ -762,18 +820,23 @@ impl WorkspaceView {
                 let Some(input) = self.detail.as_ref().and_then(|d| data::update_input(d, &form)) else { return };
                 let id = self.id.clone().unwrap_or_default();
                 let sent = self.keyed(&input);
-                self.load(window, cx, move |b| b.update(sent), move |this, result, window, cx| {
-                    this.busy = false;
-                    this.answered(&input, &result);
-                    match result {
-                        Ok(_) => {
-                            cx.emit(WorkspaceViewEvent::Changed { id, name: form.name });
-                            this.load_detail(window, cx);
+                self.load(
+                    window,
+                    cx,
+                    move |b| b.update(sent),
+                    move |this, result, window, cx| {
+                        this.busy = false;
+                        this.answered(&input, &result);
+                        match result {
+                            Ok(_) => {
+                                cx.emit(WorkspaceViewEvent::Changed { id, name: form.name });
+                                this.load_detail(window, cx);
+                            }
+                            Err(failure) => this.failure = Some(failure),
                         }
-                        Err(failure) => this.failure = Some(failure),
-                    }
-                    cx.notify();
-                });
+                        cx.notify();
+                    },
+                );
             }
             Mode::Create => {
                 let plugin = self.plugin.read(cx).chosen().map(str::to_owned);
@@ -997,7 +1060,8 @@ impl WorkspaceView {
         if in_schedule {
             return false;
         }
-        self.plugin.update(cx, |p, cx| p.handle_key(keystroke, window, cx)) || [self.machines.clone(), self.preset.clone()].into_iter().any(|select| select.update(cx, |s, cx| s.handle_key(keystroke, window, cx)))
+        self.plugin.update(cx, |p, cx| p.handle_key(keystroke, window, cx))
+            || [self.machines.clone(), self.preset.clone()].into_iter().any(|select| select.update(cx, |s, cx| s.handle_key(keystroke, window, cx)))
     }
 
     fn checklist(&self, group: &'static str, pick: Pick, rows: Vec<Check>, empty: &'static str, load: &Load, cx: &mut Context<Self>) -> Div {
@@ -1071,7 +1135,9 @@ impl WorkspaceView {
                 d.child(
                     ui::segmented()
                         .child(ui::icon_segment("ws-new", Icon::Plus, strings::NEW_FOLDER, self.mode == Mode::Create, false).on_click(cx.listener(|this, _, _, cx| this.set_mode(Mode::Create, cx))))
-                        .child(ui::icon_segment("ws-existing", Icon::Folder, strings::EXISTING_FOLDER, self.mode == Mode::Add, false).on_click(cx.listener(|this, _, _, cx| this.set_mode(Mode::Add, cx)))),
+                        .child(
+                            ui::icon_segment("ws-existing", Icon::Folder, strings::EXISTING_FOLDER, self.mode == Mode::Add, false).on_click(cx.listener(|this, _, _, cx| this.set_mode(Mode::Add, cx))),
+                        ),
                 )
             })
     }
@@ -1083,7 +1149,13 @@ impl Render for WorkspaceView {
             self.sync_machines(cx);
         }
         let editable = self.editable();
-        let reason: Option<SharedString> = if self.read_only() { Some(strings::external_reason().into()) } else if !editable { Some("Loading\u{2026}".into()) } else { None };
+        let reason: Option<SharedString> = if self.read_only() {
+            Some(strings::external_reason().into())
+        } else if !editable {
+            Some("Loading\u{2026}".into())
+        } else {
+            None
+        };
         for input in [&self.dir, &self.path, &self.name] {
             input.update(cx, |s, cx| {
                 s.set_editor_style(ui::input_style());
@@ -1110,7 +1182,8 @@ impl Render for WorkspaceView {
         }
         self.preset.update(cx, |s, cx| s.set_disabled(reason.clone(), cx));
         let focused = |field: Field| self.focus_handle_of(field, cx).is_focused(window);
-        let (dir_focused, path_focused, name_focused, command_focused, context_focused) = (focused(Field::Dir), focused(Field::Path), focused(Field::Name), focused(Field::Command), focused(Field::Context));
+        let (dir_focused, path_focused, name_focused, command_focused, context_focused) =
+            (focused(Field::Dir), focused(Field::Path), focused(Field::Name), focused(Field::Command), focused(Field::Context));
         let band = match (&self.failure, &self.load) {
             (Some(failure), _) => Some(error_band(failure.message.clone(), Some(failure.hint.clone().into()))),
             (None, Load::Failed(message)) => Some(error_band(message.clone(), None)),
@@ -1118,7 +1191,8 @@ impl Render for WorkspaceView {
         };
         let problems: Vec<String> = self.detail.as_ref().filter(|_| self.mode == Mode::Edit).map(|d| d.problems.clone()).unwrap_or_default();
         let (mcp_rows, skill_rows) = (self.mcp_rows(), self.skill_rows());
-        let (mcps, skills) = (self.checklist("ws-mcp", Pick::Mcp, mcp_rows, strings::NO_MCPS, &self.library_load, cx), self.checklist("ws-skill", Pick::Skill, skill_rows, strings::NO_SKILLS, &self.library_load, cx));
+        let (mcps, skills) =
+            (self.checklist("ws-mcp", Pick::Mcp, mcp_rows, strings::NO_MCPS, &self.library_load, cx), self.checklist("ws-skill", Pick::Skill, skill_rows, strings::NO_SKILLS, &self.library_load, cx));
         let add = self.mode == Mode::Add;
         let unanswered = self.failure.as_ref().is_some_and(|f| f.op_id.is_some());
         let label = match (self.mode, self.busy, self.failure.is_some()) {
@@ -1221,7 +1295,7 @@ fn preset_item(preset: &data::Preset) -> SelectItem {
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
     use super::data::{McpOption, PackageOption, Preset};
-    use super::{Backend, Check, Detail, Failure, Field, Library, Mode, Pick, Schedule, ScheduleSpec, Target, preset_item, WorkspaceView, checks};
+    use super::{Backend, Check, Detail, Failure, Field, Library, Mode, Pick, Schedule, ScheduleSpec, Target, WorkspaceView, checks, preset_item};
     use crate::ui::Icon;
     use gpui::{AppContext as _, Bounds, Context, Entity, IntoElement, ParentElement as _, Pixels, Render, Styled as _, TestAppContext, VisualTestContext, Window, div, px, size};
     use serde_json::{Value, json};
@@ -1296,7 +1370,20 @@ mod tests {
 
     fn schedule(workspace: &str, id: &str, name: &str) -> Schedule {
         let key = workspace.rsplit('/').next().unwrap_or_default();
-        Schedule { workspace: workspace.into(), id: id.into(), name: name.into(), cron: "0 3 * * *".into(), paused: false, disabled: false, job: format!("schedule:{key}#{id}"), on: true, new: false, stopped: None, next: None, last: None }
+        Schedule {
+            workspace: workspace.into(),
+            id: id.into(),
+            name: name.into(),
+            cron: "0 3 * * *".into(),
+            paused: false,
+            disabled: false,
+            job: format!("schedule:{key}#{id}"),
+            on: true,
+            new: false,
+            stopped: None,
+            next: None,
+            last: None,
+        }
     }
 
     impl Backend for Fake {
@@ -1575,11 +1662,13 @@ mod tests {
         let (view, cx) = open(cx, backend, Target::Create { machine: None, existing: false });
         let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let seen = events.clone();
-        let _subscription = cx.update(|_, cx| cx.subscribe(&view, move |_, event: &super::WorkspaceViewEvent, _| {
-            if let super::WorkspaceViewEvent::PluginUsed { machine, plugin } = event {
-                seen.borrow_mut().push((machine.clone(), plugin.clone()));
-            }
-        }));
+        let _subscription = cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, event: &super::WorkspaceViewEvent, _| {
+                if let super::WorkspaceViewEvent::PluginUsed { machine, plugin } = event {
+                    seen.borrow_mut().push((machine.clone(), plugin.clone()));
+                }
+            })
+        });
         view.update(cx, |v, cx| v.set_remembered_plugins(std::collections::BTreeMap::from([("local".to_owned(), "home".to_owned()), ("box".to_owned(), "gone".to_owned())]), cx));
         let chosen = |cx: &VisualTestContext| cx.read(|cx| view.read(cx).plugin.read(cx).chosen().map(str::to_owned));
         assert_eq!(chosen(cx), Some("home".to_owned()));
@@ -1643,7 +1732,8 @@ mod tests {
 
     #[gpui::test]
     fn the_editor_lists_its_own_workspaces_schedules_by_name_from_its_machine(cx: &mut TestAppContext) {
-        let backend = Fake { schedules: vec![schedule("box/workspace/ops", "z", "Zebra"), schedule("box/workspace/other", "o", "Other"), schedule("box/workspace/ops", "a", "alpha")], ..Fake::default() };
+        let backend =
+            Fake { schedules: vec![schedule("box/workspace/ops", "z", "Zebra"), schedule("box/workspace/other", "o", "Other"), schedule("box/workspace/ops", "a", "alpha")], ..Fake::default() };
         let listed = backend.listed.clone();
         let (view, cx) = open(cx, backend, edit("box/workspace/ops"));
         assert_eq!(*listed.lock().unwrap(), ["box"], "the schedules are the workspace's machine's");
@@ -1665,7 +1755,10 @@ mod tests {
         cx.run_until_parked();
         view.update_in(cx, |v, window, cx| v.schedule_action("schedule.resume", "nightly", window, cx));
         cx.run_until_parked();
-        assert_eq!(*actions.lock().unwrap(), [("schedule.pause".to_owned(), "local/workspace/ops".to_owned(), "a".to_owned()), ("schedule.resume".to_owned(), "local/workspace/ops".to_owned(), "nightly".to_owned())]);
+        assert_eq!(
+            *actions.lock().unwrap(),
+            [("schedule.pause".to_owned(), "local/workspace/ops".to_owned(), "a".to_owned()), ("schedule.resume".to_owned(), "local/workspace/ops".to_owned(), "nightly".to_owned())]
+        );
         assert_eq!(listed.lock().unwrap().len(), 3, "the load, then one reload per action");
         assert!(cx.read(|cx| view.read(cx).schedules_acting.is_empty()));
     }
@@ -1678,19 +1771,16 @@ mod tests {
         let (actions, listed) = (backend.actions.clone(), backend.listed.clone());
         let (view, cx) = open(cx, backend, edit("box/workspace/ops"));
         let rows = cx.read(|cx| view.read(cx).schedules.iter().map(|s| (s.id.clone(), super::strings::runs_on(super::machine_of(&s.workspace), s.stopped.as_deref()))).collect::<Vec<_>>());
-        assert_eq!(rows, [
-            ("fresh".to_owned(), "Not on box: it is new on this machine and not switched on here".to_owned()),
-            ("mine".to_owned(), "Runs on box".to_owned()),
-        ]);
+        assert_eq!(rows, [("fresh".to_owned(), "Not on box: it is new on this machine and not switched on here".to_owned()), ("mine".to_owned(), "Runs on box".to_owned()),]);
         assert_eq!(super::strings::runs_on("local", None), "Runs on this computer");
         view.update_in(cx, |v, window, cx| v.schedule_action(super::SWITCH_OP, "fresh", window, cx));
         cx.run_until_parked();
         view.update_in(cx, |v, window, cx| v.schedule_action(super::SWITCH_OP, "mine", window, cx));
         cx.run_until_parked();
-        assert_eq!(*actions.lock().unwrap(), [
-            ("plugin_job.set".to_owned(), "box".to_owned(), "schedule:ops#fresh=true".to_owned()),
-            ("plugin_job.set".to_owned(), "box".to_owned(), "schedule:ops#mine=false".to_owned()),
-        ]);
+        assert_eq!(
+            *actions.lock().unwrap(),
+            [("plugin_job.set".to_owned(), "box".to_owned(), "schedule:ops#fresh=true".to_owned()), ("plugin_job.set".to_owned(), "box".to_owned(), "schedule:ops#mine=false".to_owned()),]
+        );
         assert_eq!(listed.lock().unwrap().len(), 3, "the list reloads after each switch");
     }
 
@@ -1809,10 +1899,13 @@ mod tests {
         });
         cx.run_until_parked();
         let sent = updated.lock().unwrap().clone();
-        assert_eq!(sent, vec![json!({ "workspace": "local/workspace/ops", "schedules": [
+        assert_eq!(
+            sent,
+            vec![json!({ "workspace": "local/workspace/ops", "schedules": [
             entry("daily"),
             { "id": "weekly", "cron": "0 9 * * 1", "prompt": "Summarise", "disabled": false, "on_missed": "skip" },
-        ] })]);
+        ] })]
+        );
     }
 
     #[gpui::test]

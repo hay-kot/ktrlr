@@ -17,7 +17,10 @@ use serde_json::{Value, json};
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn box_listed(local: &Scratch) {
-    local.write_file("machines.json", &json!({"machines": [{"name": REMOTE, "target": "box.example", "host": "box.example", "state": "connected", "version": "0.1.23", "session": "ktrlr"}]}).to_string());
+    local.write_file(
+        "machines.json",
+        &json!({"machines": [{"name": REMOTE, "target": "box.example", "host": "box.example", "state": "connected", "version": "0.1.23", "session": "ktrlr"}]}).to_string(),
+    );
 }
 
 fn config(argv: &[String], link: Value) -> Value {
@@ -72,7 +75,10 @@ fn a_via_machine_links_through_cores_command_with_the_remote_ktrl_line_last() {
     let machines = Machines::new();
     machines.local.write_file("via.json", &json!(machines.remote.stdio_argv()).to_string());
     let command = format!("{} --app box", machines.local.install_tool("fake-via").display());
-    machines.local.write_file("machines.json", &json!({"machines": [{"name": REMOTE, "target": command, "via": true, "host": "box", "state": "connected", "version": "0.1.23", "session": "ktrlr"}]}).to_string());
+    machines.local.write_file(
+        "machines.json",
+        &json!({"machines": [{"name": REMOTE, "target": command, "via": true, "host": "box", "state": "connected", "version": "0.1.23", "session": "ktrlr"}]}).to_string(),
+    );
 
     let linked = wait_for_link(&machines.local, REMOTE, "connected");
     assert_eq!(linked["target"], command.as_str());
@@ -269,14 +275,19 @@ fn machine_add_goes_on_when_core_already_knows_the_machine() {
 fn a_machine_core_reaches_in_another_session_is_flagged_and_update_adds_it_again() {
     let machines = Machines::new();
     machines.local.write_daemon_json(&config(&machines.remote.stdio_argv(), json!({})));
-    machines.local.write_file("machines.json", &json!({"machines": [{"name": REMOTE, "target": "box.example", "host": "box.example", "state": "connected", "version": "0.1.23", "session": null}]}).to_string());
+    machines
+        .local
+        .write_file("machines.json", &json!({"machines": [{"name": REMOTE, "target": "box.example", "host": "box.example", "state": "connected", "version": "0.1.23", "session": null}]}).to_string());
     // A connect reads core's list again at once.
     machines.local.run(&["machine", "connect", REMOTE]);
     let listed = machines.local.json(&["machine", "list"]);
     let warning = listed["machines"].as_array().unwrap().iter().find(|m| m["name"] == REMOTE).unwrap_or_else(|| panic!("{listed}"))["warning"].as_str().unwrap_or_default().to_owned();
     assert!(warning.contains("session default") && warning.contains("ktrl machine update box"), "{listed}");
 
-    machines.local.write_file("after-add.json", &json!({"machines": [{"name": REMOTE, "target": "box.example", "host": "box.example", "state": "connected", "version": "0.1.23", "session": "ktrlr"}]}).to_string());
+    machines.local.write_file(
+        "after-add.json",
+        &json!({"machines": [{"name": REMOTE, "target": "box.example", "host": "box.example", "state": "connected", "version": "0.1.23", "session": "ktrlr"}]}).to_string(),
+    );
     let updated = machines.local.json(&["machine", "update", REMOTE, "--wait"]);
     let calls = machines.local.hc_calls();
     let rm = calls.find("machine rm box --json").expect(&calls);
@@ -329,7 +340,11 @@ fn machine_rename_moves_the_link_and_keeps_the_machine_id() {
     machines.local.write_file("after-rename.json", &json!({"machines": [{"name": "crate", "target": "box.example", "state": "connected"}]}).to_string());
 
     let renamed = machines.local.json(&["machine", "rename", REMOTE, "crate"]);
-    assert_eq!((renamed["machine"]["name"].as_str(), renamed["machine"]["link"].as_str(), renamed["machine"]["machine_id"].as_str()), (Some("crate"), Some("connected"), Some("m-rename")), "{renamed}");
+    assert_eq!(
+        (renamed["machine"]["name"].as_str(), renamed["machine"]["link"].as_str(), renamed["machine"]["machine_id"].as_str()),
+        (Some("crate"), Some("connected"), Some("m-rename")),
+        "{renamed}"
+    );
     assert_eq!(machine(&machines.local, REMOTE), Value::Null);
     let mut written: Value = serde_json::from_str(&std::fs::read_to_string(machines.local.path("config/daemon.json")).unwrap()).unwrap();
     // The daemon pins its default plugin collection into the file at start; that key is not the rename's.

@@ -31,7 +31,6 @@ pub enum Missed {
     Skip,
 }
 
-
 impl CronSource {
     /// The input key of a `$inputs.<key>` schedule.
     pub fn input(&self) -> Option<&str> {

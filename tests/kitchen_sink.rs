@@ -19,14 +19,10 @@
 //!   real `src/mods.rs` handlers are tested separately).
 
 use gpui::{
-    Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton,
-    PinchEvent, ScrollDelta, ScrollEvent, TestAppContext, TouchPhase, VisualTestContext,
-    WindowBounds, WindowOptions, bounds, point, px, size,
+    Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, PinchEvent, ScrollDelta, ScrollEvent, TestAppContext, TouchPhase, VisualTestContext, WindowBounds,
+    WindowOptions, bounds, point, px, size,
 };
-use ktrlr_shell::{
-    Capabilities, HostModule, HostValue, RenderSnapshot, ScriptView, ShellRoot, ShellRuntime,
-    policy::Policy,
-};
+use ktrlr_shell::{Capabilities, HostModule, HostValue, RenderSnapshot, ScriptView, ShellRoot, ShellRuntime, policy::Policy};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -81,16 +77,10 @@ impl tracing::Subscriber for DiagnosticCollector {
         let mut visitor = Visitor(String::new());
         event.record(&mut visitor);
         let msg = visitor.0;
-        if target == "gpui_shell::script"
-            && (msg.contains("kitchen-sink:expected-console-error")
-                || msg.contains("kitchen-sink:expected-console-warn"))
-        {
+        if target == "gpui_shell::script" && (msg.contains("kitchen-sink:expected-console-error") || msg.contains("kitchen-sink:expected-console-warn")) {
             return;
         }
-        self.issues
-            .lock()
-            .unwrap()
-            .push(format!("[{level} {target}] {msg}"));
+        self.issues.lock().unwrap().push(format!("[{level} {target}] {msg}"));
     }
 
     fn enter(&self, _span: &tracing::span::Id) {}
@@ -104,9 +94,7 @@ fn to_host(value: &Value) -> HostValue {
         Value::Number(n) => HostValue::Number(n.as_f64().unwrap_or(0.0)),
         Value::String(s) => HostValue::Str(s.clone()),
         Value::Array(items) => HostValue::Array(items.iter().map(to_host).collect()),
-        Value::Object(map) => HostValue::Object(
-            map.iter().map(|(k, v)| (k.clone(), to_host(v))).collect(),
-        ),
+        Value::Object(map) => HostValue::Object(map.iter().map(|(k, v)| (k.clone(), to_host(v))).collect()),
     }
 }
 
@@ -117,9 +105,7 @@ fn from_host(value: &HostValue) -> Value {
         HostValue::Number(n) => json!(n),
         HostValue::Str(s) => Value::String(s.clone()),
         HostValue::Array(items) => Value::Array(items.iter().map(from_host).collect()),
-        HostValue::Object(map) => {
-            Value::Object(map.iter().map(|(k, v)| (k.clone(), from_host(v))).collect())
-        }
+        HostValue::Object(map) => Value::Object(map.iter().map(|(k, v)| (k.clone(), from_host(v))).collect()),
     }
 }
 
@@ -312,12 +298,7 @@ fn build_ktrlr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         let state = state.clone();
         module = module.function("shared", move |a| {
             state.borrow_mut().called.insert("shared".into());
-            Ok(state
-                .borrow()
-                .shared
-                .get(a.string(0)?)
-                .map(to_host)
-                .unwrap_or(HostValue::Null))
+            Ok(state.borrow().shared.get(a.string(0)?).map(to_host).unwrap_or(HostValue::Null))
         });
     }
     {
@@ -353,11 +334,7 @@ fn build_ktrlr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         let key = name.to_owned();
         module = module.function(name, move |_| {
             state.borrow_mut().called.insert(key.clone());
-            Ok(if name == "openOverlay" || name == "notify" {
-                "ks-overlay-1".into()
-            } else {
-                HostValue::Null
-            })
+            Ok(if name == "openOverlay" || name == "notify" { "ks-overlay-1".into() } else { HostValue::Null })
         });
     }
 
@@ -384,14 +361,10 @@ fn build_ktrlr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
 
     {
         let state = state.clone();
-        module = module.cancellable_async_function(
-            "watchFolder",
-            HostValue::Array(vec![]),
-            move |_| {
-                state.borrow_mut().called.insert("watchFolder".into());
-                Ok(std::future::pending::<ktrlr_shell::HostResult>())
-            },
-        );
+        module = module.cancellable_async_function("watchFolder", HostValue::Array(vec![]), move |_| {
+            state.borrow_mut().called.insert("watchFolder".into());
+            Ok(std::future::pending::<ktrlr_shell::HostResult>())
+        });
     }
 
     // The app's shared components are Rust elements; a plain box stands in for each.
@@ -407,11 +380,7 @@ impl ScratchDir {
     fn new(tag: &str) -> Self {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "ktrlr-kitchen-sink-{tag}-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+        let dir = std::env::temp_dir().join(format!("ktrlr-kitchen-sink-{tag}-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
         std::fs::create_dir_all(&dir).unwrap();
         Self(dir)
     }
@@ -427,11 +396,7 @@ fn parse_events(tree: &str) -> BTreeSet<String> {
     for line in tree.lines() {
         if let Some((_, rest)) = line.split_once("\"events:") {
             let payload = rest.split_once('"').map(|(p, _)| p).unwrap_or(rest);
-            return payload
-                .split(',')
-                .filter(|token| !token.is_empty())
-                .map(str::to_owned)
-                .collect();
+            return payload.split(',').filter(|token| !token.is_empty()).map(str::to_owned).collect();
         }
     }
     panic!("missing `\"events:...\"` text node in render tree:\n{tree}");
@@ -449,19 +414,14 @@ fn declared_ktrlr_functions() -> BTreeSet<String> {
             names.insert(name.to_owned());
         }
     }
-    assert!(
-        !names.is_empty(),
-        "failed to parse exported functions from defaults/ktrlr.d.ts"
-    );
+    assert!(!names.is_empty(), "failed to parse exported functions from defaults/ktrlr.d.ts");
     names
 }
 
 #[gpui::test]
 fn kitchen_sink_mod_loads_renders_and_handles_events(cx: &mut TestAppContext) {
     let issues = Arc::new(Mutex::new(Vec::<String>::new()));
-    let _guard = tracing::subscriber::set_default(DiagnosticCollector {
-        issues: issues.clone(),
-    });
+    let _guard = tracing::subscriber::set_default(DiagnosticCollector { issues: issues.clone() });
 
     cx.update(ktrlr_shell::init);
 
@@ -469,12 +429,7 @@ fn kitchen_sink_mod_loads_renders_and_handles_events(cx: &mut TestAppContext) {
     let scratch = ScratchDir::new("main");
     let policy = Policy::new()
         .with_application("kitchen-sink")
-        .with_capabilities(
-            Capabilities::new()
-                .storage(true)
-                .clipboard_read(true)
-                .clipboard_write(true),
-        )
+        .with_capabilities(Capabilities::new().storage(true).clipboard_read(true).clipboard_write(true))
         .with_shared_storage_path(scratch.0.join("store.json"))
         .with_host_module(build_ktrlr_stub(stub_state.clone()))
         .expect("ktrlr stub matches defaults/ktrlr.d.ts");
@@ -493,28 +448,12 @@ fn kitchen_sink_mod_loads_renders_and_handles_events(cx: &mut TestAppContext) {
     }
 
     let runtime = ShellRuntime::new_isolated().expect("isolated shell runtime");
-    let window_options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds(
-            point(px(0.), px(0.)),
-            size(px(1000.), px(800.)),
-        ))),
-        ..Default::default()
-    };
-    let window = cx
-        .update(|cx| {
-            cx.open_window(window_options, |window, cx| {
-                runtime
-                    .try_load(&fixture_dir, window, cx)
-                    .expect("kitchen-sink mod failed to load")
-            })
-        })
-        .expect("open headless test window");
+    let window_options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds(point(px(0.), px(0.)), size(px(1000.), px(800.))))), ..Default::default() };
+    let window = cx.update(|cx| cx.open_window(window_options, |window, cx| runtime.try_load(&fixture_dir, window, cx).expect("kitchen-sink mod failed to load"))).expect("open headless test window");
 
     let mut context = VisualTestContext::from_window(window.into(), cx);
     let root: Entity<ShellRoot> = window.root(&mut context).unwrap();
-    let view: Entity<ScriptView> = root.read_with(&context, |r, _| {
-        r.content().clone().downcast().expect("ScriptView")
-    });
+    let view: Entity<ScriptView> = root.read_with(&context, |r, _| r.content().clone().downcast().expect("ScriptView"));
 
     // GPUI reports focus and blur events only in an active test window.
     context.update(|window, _| window.activate_window());
@@ -530,11 +469,7 @@ fn kitchen_sink_mod_loads_renders_and_handles_events(cx: &mut TestAppContext) {
         let build_err = ctx.update(|_, cx| view.read(cx).build_error().map(str::to_owned));
         assert!(build_err.is_none(), "render/build error: {build_err:?}");
         let logged = issues.lock().unwrap().clone();
-        assert!(
-            logged.is_empty(),
-            "JS/render errors or shell warnings logged:\n{}",
-            logged.join("\n")
-        );
+        assert!(logged.is_empty(), "JS/render errors or shell warnings logged:\n{}", logged.join("\n"));
     };
     assert_clean(&mut context);
 
@@ -549,12 +484,7 @@ fn kitchen_sink_mod_loads_renders_and_handles_events(cx: &mut TestAppContext) {
 
     // 1. Hover & pinch over the button, then click and click outside.
     context.simulate_mouse_move(btn_pt, None, Modifiers::default());
-    context.simulate_event(PinchEvent {
-        position: btn_pt,
-        delta: 0.25,
-        modifiers: Modifiers::default(),
-        phase: TouchPhase::Moved,
-    });
+    context.simulate_event(PinchEvent { position: btn_pt, delta: 0.25, modifiers: Modifiers::default(), phase: TouchPhase::Moved });
     context.run_until_parked();
     context.update(|window, cx| window.draw(cx).clear(cx));
 
@@ -579,16 +509,9 @@ fn kitchen_sink_mod_loads_renders_and_handles_events(cx: &mut TestAppContext) {
     context.update(|window, cx| window.draw(cx).clear(cx));
 
     let a_key = Keystroke::parse("a").unwrap();
-    context.simulate_event(KeyDownEvent {
-        keystroke: a_key.clone(),
-        is_held: false,
-        prefer_character_input: false,
-    });
+    context.simulate_event(KeyDownEvent { keystroke: a_key.clone(), is_held: false, prefer_character_input: false });
     context.simulate_event(KeyUpEvent { keystroke: a_key });
-    context.simulate_event(ModifiersChangedEvent {
-        modifiers: Modifiers { shift: true, ..Modifiers::default() },
-        capslock: Default::default(),
-    });
+    context.simulate_event(ModifiersChangedEvent { modifiers: Modifiers { shift: true, ..Modifiers::default() }, capslock: Default::default() });
     context.simulate_keystrokes("ctrl-k");
     context.run_until_parked();
     context.update(|window, cx| window.draw(cx).clear(cx));
@@ -629,12 +552,7 @@ fn kitchen_sink_mod_loads_renders_and_handles_events(cx: &mut TestAppContext) {
         context.executor().advance_clock(Duration::from_millis(5));
         context.run_until_parked();
         context.update(|window, cx| window.draw(cx).clear(cx));
-        tree = context.update(|_, cx| {
-            view.read(cx)
-                .snapshot()
-                .map(RenderSnapshot::debug_tree)
-                .unwrap_or_default()
-        });
+        tree = context.update(|_, cx| view.read(cx).snapshot().map(RenderSnapshot::debug_tree).unwrap_or_default());
         events = parse_events(&tree);
         if events.contains("timer-after") && events.contains("async-done") {
             async_settled = true;
@@ -644,17 +562,11 @@ fn kitchen_sink_mod_loads_renders_and_handles_events(cx: &mut TestAppContext) {
     let expected_ktrlr_fns = declared_ktrlr_functions();
     let called_so_far = stub_state.borrow().called.clone();
     let missing_so_far: Vec<_> = expected_ktrlr_fns.difference(&called_so_far).cloned().collect();
-    assert!(
-        async_settled,
-        "timed out waiting for async ktrlr chain (`async-done`) and timer (`timer-after`) to complete; recorded events: {events:?}; missing ktrlr calls: {missing_so_far:?}"
-    );
+    assert!(async_settled, "timed out waiting for async ktrlr chain (`async-done`) and timer (`timer-after`) to complete; recorded events: {events:?}; missing ktrlr calls: {missing_so_far:?}");
 
     // Confirm the previously conditional Select popup content (`aria_selected` /
     // `aria_active_descendant`) actually rendered at runtime.
-    assert!(
-        tree.contains("\"Option 1\""),
-        "expected Select popup content (`Option 1`) to render at runtime; tree:\n{tree}"
-    );
+    assert!(tree.contains("\"Option 1\""), "expected Select popup content (`Option 1`) to render at runtime; tree:\n{tree}");
 
     // Confirm our event handlers fired with real event payloads by matching exact
     // tokens parsed strictly from the `events:...` text node (never substring
@@ -680,10 +592,7 @@ fn kitchen_sink_mod_loads_renders_and_handles_events(cx: &mut TestAppContext) {
         "input-blur",
         "scroll:-24",
     ] {
-        assert!(
-            events.contains(expected),
-            "expected exact event token `{expected}` in `events:...`; got: {events:?}"
-        );
+        assert!(events.contains(expected), "expected exact event token `{expected}` in `events:...`; got: {events:?}");
     }
 
     // 6. Close the mod and confirm async close(cx) completes cleanly with zero warnings/errors.
@@ -693,22 +602,13 @@ fn kitchen_sink_mod_loads_renders_and_handles_events(cx: &mut TestAppContext) {
     });
     context.executor().advance_clock(Duration::from_millis(5));
     context.run_until_parked();
-    assert_eq!(
-        stub_state.borrow().shared.get("ks-closed"),
-        Some(&json!(true)),
-        "expected async close(cx) to run to completion"
-    );
+    assert_eq!(stub_state.borrow().shared.get("ks-closed"), Some(&json!(true)), "expected async close(cx) to run to completion");
 
     // Confirm every single exported function in defaults/ktrlr.d.ts was executed.
     let expected_ktrlr_fns = declared_ktrlr_functions();
     let called = stub_state.borrow().called.clone();
     let missing: Vec<_> = expected_ktrlr_fns.difference(&called).cloned().collect();
-    assert!(
-        missing.is_empty(),
-        "kitchen-sink did not execute all declared `ktrlr` functions; missing: {missing:?} (called {}/{})",
-        called.len(),
-        expected_ktrlr_fns.len()
-    );
+    assert!(missing.is_empty(), "kitchen-sink did not execute all declared `ktrlr` functions; missing: {missing:?} (called {}/{})", called.len(), expected_ktrlr_fns.len());
 
     assert_clean(&mut context);
     context.update(|window, _| window.remove_window());
@@ -721,16 +621,11 @@ fn kitchen_sink_mod_loads_renders_and_handles_events(cx: &mut TestAppContext) {
 #[gpui::test]
 fn close_js_error_is_captured_by_harness(cx: &mut TestAppContext) {
     let issues = Arc::new(Mutex::new(Vec::<String>::new()));
-    let _guard = tracing::subscriber::set_default(DiagnosticCollector {
-        issues: issues.clone(),
-    });
+    let _guard = tracing::subscriber::set_default(DiagnosticCollector { issues: issues.clone() });
 
     cx.update(ktrlr_shell::init);
     let stub_state = Rc::new(RefCell::new(StubState::default()));
-    let policy = Policy::new()
-        .with_application("kitchen-sink-close-err")
-        .with_host_module(build_ktrlr_stub(stub_state.clone()))
-        .expect("ktrlr stub valid");
+    let policy = Policy::new().with_application("kitchen-sink-close-err").with_host_module(build_ktrlr_stub(stub_state.clone())).expect("ktrlr stub valid");
     ktrlr_shell::policy::set_default(policy);
 
     let scratch = ScratchDir::new("close-err");
@@ -751,13 +646,7 @@ export default class BrokenClose extends View {
     .unwrap();
 
     let runtime = ShellRuntime::new_isolated().expect("runtime");
-    let window = cx
-        .update(|cx| {
-            cx.open_window(WindowOptions::default(), |window, cx| {
-                runtime.try_load(&scratch.0, window, cx).expect("load")
-            })
-        })
-        .expect("open window");
+    let window = cx.update(|cx| cx.open_window(WindowOptions::default(), |window, cx| runtime.try_load(&scratch.0, window, cx).expect("load"))).expect("open window");
     let mut context = VisualTestContext::from_window(window.into(), cx);
     let root: Entity<ShellRoot> = window.root(&mut context).unwrap();
 
@@ -769,10 +658,7 @@ export default class BrokenClose extends View {
 
     assert_eq!(stub_state.borrow().shared.get("ks-closed"), Some(&json!(true)));
     let logged = issues.lock().unwrap().clone();
-    assert!(
-        logged.iter().any(|m| m.contains("close exploded")),
-        "expected DiagnosticCollector to capture View.close JS error, got: {logged:#?}"
-    );
+    assert!(logged.iter().any(|m| m.contains("close exploded")), "expected DiagnosticCollector to capture View.close JS error, got: {logged:#?}");
 
     context.update(|window, _| window.remove_window());
     context.run_until_parked();

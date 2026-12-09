@@ -11,8 +11,8 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_base::input::{InputEvent, InputState};
 
-use super::data::{Found, Hit};
 use super::DriveView;
+use super::data::{Found, Hit};
 use crate::settings::{color as c, z};
 use crate::ui;
 
@@ -109,14 +109,19 @@ impl DriveView {
         }
         let query = self.search.query.clone();
         let (asked_project, asked_query) = (project.clone(), query.clone());
-        self.load(window, cx, move |b| b.search(&project, &query), move |this, result, _, cx| {
-            if this.search.query != asked_query || this.project.as_deref() != Some(&asked_project) {
-                return;
-            }
-            this.search.results = Some(result.map_err(|e| e.message().to_owned()));
-            this.search.selected = this.search.selected.min(this.search.hits().len().saturating_sub(1));
-            cx.notify();
-        });
+        self.load(
+            window,
+            cx,
+            move |b| b.search(&project, &query),
+            move |this, result, _, cx| {
+                if this.search.query != asked_query || this.project.as_deref() != Some(&asked_project) {
+                    return;
+                }
+                this.search.results = Some(result.map_err(|e| e.message().to_owned()));
+                this.search.selected = this.search.selected.min(this.search.hits().len().saturating_sub(1));
+                cx.notify();
+            },
+        );
     }
 
     pub(super) fn searching(&self) -> bool {

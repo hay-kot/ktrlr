@@ -32,17 +32,13 @@ pub(crate) fn write_if_different(path: &Path, data: &[u8]) -> Result<(), Error> 
         Err(e) => return Err(Error::io(format!("read {}", path.display()), e)),
     }
     if let Some(parent) = path.parent() {
-        create_dir_all_private(parent)
-            .map_err(|e| Error::io(format!("create {}", parent.display()), e))?;
+        create_dir_all_private(parent).map_err(|e| Error::io(format!("create {}", parent.display()), e))?;
     }
     let mut options = OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, FILE_MODE);
-    options
-        .open(path)
-        .and_then(|mut file| file.write_all(data))
-        .map_err(|e| Error::io(format!("write {}", path.display()), e))
+    options.open(path).and_then(|mut file| file.write_all(data)).map_err(|e| Error::io(format!("write {}", path.display()), e))
 }
 
 /// Replaces `path` through a temp file in the same directory, so a reader
@@ -54,14 +50,8 @@ pub(crate) fn write_atomic(path: &Path, data: &[u8], mode: u32) -> io::Result<()
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),
     };
-    let base = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let mut tmp = tempfile::Builder::new()
-        .prefix(&format!(".{base}."))
-        .suffix(".tmp")
-        .tempfile_in(dir)?;
+    let base = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut tmp = tempfile::Builder::new().prefix(&format!(".{base}.")).suffix(".tmp").tempfile_in(dir)?;
     set_mode(tmp.as_file(), mode)?;
     tmp.write_all(data)?;
     tmp.as_file().sync_all()?;
@@ -132,17 +122,7 @@ mod tests {
 
     #[test]
     fn valid_slug_rejects_traversal_and_separators() {
-        for slug in [
-            "",
-            ".",
-            "..",
-            "../outside",
-            "/etc/passwd",
-            "a/b",
-            "a/",
-            "a\nb",
-            "a\rb",
-        ] {
+        for slug in ["", ".", "..", "../outside", "/etc/passwd", "a/b", "a/", "a\nb", "a\rb"] {
             assert!(!valid_slug(slug), "{slug:?}");
         }
     }
@@ -161,21 +141,9 @@ mod tests {
         let path = dir.path().join("a/b/file");
         write_if_different(&path, b"x").unwrap();
         let file_mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        let dir_mode = fs::metadata(path.parent().unwrap())
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777;
-        assert_eq!(
-            file_mode & 0o077,
-            0,
-            "new files are not group or world accessible"
-        );
-        assert_eq!(
-            dir_mode & 0o077,
-            0,
-            "new dirs are not group or world accessible"
-        );
+        let dir_mode = fs::metadata(path.parent().unwrap()).unwrap().permissions().mode() & 0o777;
+        assert_eq!(file_mode & 0o077, 0, "new files are not group or world accessible");
+        assert_eq!(dir_mode & 0o077, 0, "new dirs are not group or world accessible");
     }
 
     #[cfg(unix)]
@@ -188,10 +156,7 @@ mod tests {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         write_if_different(&path, b"new").unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"new");
-        assert_eq!(
-            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o644
-        );
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o644);
     }
 
     #[test]
@@ -214,10 +179,7 @@ mod tests {
         fs::write(&path, "old").unwrap();
         write_atomic(&path, b"new", 0o640).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"new");
-        assert_eq!(
-            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o640
-        );
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o640);
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 

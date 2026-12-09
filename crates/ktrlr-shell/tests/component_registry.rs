@@ -1,31 +1,16 @@
 use std::sync::Arc;
 
 use gpui::{AnyElement, IntoElement as _, div};
-use ktrlr_shell::{
-    COMPONENT_REGISTRY_API_VERSION, ComponentDescriptor, ComponentMaterializer, ComponentRegistry,
-    ConstructorDescriptor, MaterializeRequest, RegistryError,
-};
+use ktrlr_shell::{COMPONENT_REGISTRY_API_VERSION, ComponentDescriptor, ComponentMaterializer, ComponentRegistry, ConstructorDescriptor, MaterializeRequest, RegistryError};
 
 #[test]
 fn evolving_registry_enums_are_non_exhaustive() {
     let source = include_str!("../src/component_registry.rs");
-    for declaration in [
-        "pub enum ComponentArgument",
-        "pub enum ArgumentSchema",
-        "pub enum RegistryError",
-    ] {
+    for declaration in ["pub enum ComponentArgument", "pub enum ArgumentSchema", "pub enum RegistryError"] {
         let offset = source.find(declaration).expect("public enum declaration");
         let prefix = &source[..offset];
-        let attribute = prefix
-            .lines()
-            .rev()
-            .find(|line| !line.trim().is_empty())
-            .expect("attribute before public enum");
-        assert_eq!(
-            attribute.trim(),
-            "#[non_exhaustive]",
-            "{declaration} is an evolving public seam"
-        );
+        let attribute = prefix.lines().rev().find(|line| !line.trim().is_empty()).expect("attribute before public enum");
+        assert_eq!(attribute.trim(), "#[non_exhaustive]", "{declaration} is an evolving public seam");
     }
 }
 
@@ -39,19 +24,13 @@ impl ComponentMaterializer for EmptyMaterializer {
 
 fn descriptor(name: &'static str, export: &'static str) -> ComponentDescriptor {
     ComponentDescriptor::new(name, Arc::new(EmptyMaterializer))
-        .with_constructors(vec![ConstructorDescriptor::new(export, Vec::new(), |_| {
-            Ok(ktrlr_shell::ComponentPayload::new(()))
-        })])
+        .with_constructors(vec![ConstructorDescriptor::new(export, Vec::new(), |_| Ok(ktrlr_shell::ComponentPayload::new(())))])
         .with_methods(Vec::new())
 }
 
 #[test]
 fn registry_assigns_stable_ids_and_preserves_registration_order() {
-    let mut registry = ComponentRegistry::new(
-        COMPONENT_REGISTRY_API_VERSION,
-        ktrlr_shell::DEFAULT_COMPONENT_MODULE,
-    )
-    .unwrap();
+    let mut registry = ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, ktrlr_shell::DEFAULT_COMPONENT_MODULE).unwrap();
 
     let button = registry.register(descriptor("Button", "Button")).unwrap();
     let badge = registry.register(descriptor("Badge", "Badge")).unwrap();
@@ -59,23 +38,13 @@ fn registry_assigns_stable_ids_and_preserves_registration_order() {
 
     assert_eq!(button.as_u32(), 0);
     assert_eq!(badge.as_u32(), 1);
-    assert_eq!(
-        frozen
-            .descriptors()
-            .map(|descriptor| descriptor.name())
-            .collect::<Vec<_>>(),
-        ["Button", "Badge"]
-    );
+    assert_eq!(frozen.descriptors().map(|descriptor| descriptor.name()).collect::<Vec<_>>(), ["Button", "Badge"]);
     assert_eq!(frozen.descriptor(button).unwrap().name(), "Button");
 }
 
 #[test]
 fn registry_rejects_duplicate_component_and_export_names() {
-    let mut registry = ComponentRegistry::new(
-        COMPONENT_REGISTRY_API_VERSION,
-        ktrlr_shell::DEFAULT_COMPONENT_MODULE,
-    )
-    .unwrap();
+    let mut registry = ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, ktrlr_shell::DEFAULT_COMPONENT_MODULE).unwrap();
     registry.register(descriptor("Button", "Button")).unwrap();
 
     assert!(matches!(

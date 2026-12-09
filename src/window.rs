@@ -13,20 +13,20 @@ mod layout_facts;
 mod movable;
 mod pane_drag;
 mod pane_size;
+mod plugin_move;
 mod row_window;
 mod section_drag;
-mod plugin_move;
 mod section_ops;
 mod section_size;
 mod session_tree;
 mod titlebar;
 
 use crate::layout::{Axis, Background as Paint, Content, Divider, Fit, HeaderContent, Kind, Line, Node, PaneFrame, Size as Span};
-use crate::model::{self, Tab, Model};
+use crate::layout_sync;
+use crate::model::{self, Model, Tab};
 use crate::mods::{self, Found, Instance, Request};
 use crate::settings;
 use crate::status::Level;
-use crate::layout_sync;
 use crate::terminal::{TerminalEvent, TerminalView, scroll_target};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
@@ -54,8 +54,7 @@ fn traffic_light_divider_inset(n: &Node, axis: Axis, index: usize, macos: bool, 
     }
     let Some([x, _]) = n.traffic_lights else { return 0.0 };
     let shown: Vec<_> = n.children().iter().filter(|child| !child.hidden).collect();
-    let mut edge = n.padding.map_or(0.0, |padding| padding.axes().1)
-        + index as f32 * (n.gap.unwrap_or(0.0) + n.divider.as_ref().map_or(0.0, |line| line.width));
+    let mut edge = n.padding.map_or(0.0, |padding| padding.axes().1) + index as f32 * (n.gap.unwrap_or(0.0) + n.divider.as_ref().map_or(0.0, |line| line.width));
     for child in shown.iter().take(index + 1) {
         let Some(Span::Px { px }) = child.size else { return 0.0 };
         edge += px;
@@ -64,13 +63,19 @@ fn traffic_light_divider_inset(n: &Node, axis: Axis, index: usize, macos: bool, 
         return 0.0;
     }
     // Keep the toolbar continuous above the rail; the divider starts with the content.
-    shown.iter().skip(index).take(2).filter_map(|column| {
-        let header = column.children().iter().find(|child| !child.hidden)?;
-        match header.size {
-            Some(Span::Px { px }) if header.window_drag => Some(px),
-            _ => None,
-        }
-    }).reduce(f32::min).unwrap_or(0.0)
+    shown
+        .iter()
+        .skip(index)
+        .take(2)
+        .filter_map(|column| {
+            let header = column.children().iter().find(|child| !child.hidden)?;
+            match header.size {
+                Some(Span::Px { px }) if header.window_drag => Some(px),
+                _ => None,
+            }
+        })
+        .reduce(f32::min)
+        .unwrap_or(0.0)
 }
 
 /// The plain spaces' colors, with any entry for a daemon session dropped from
@@ -89,11 +94,7 @@ fn drop_daemon_session_colors(daemon_sessions: &HashSet<String>) -> Option<Value
 }
 
 fn separator_line(row: bool, width: f32, color: Hsla, top: f32) -> Div {
-    div().bg(color)
-        .when(row, |d| d.w(px(width)))
-        .when(row && top == 0.0, |d| d.h_full())
-        .when(row && top > 0.0, |d| d.absolute().top(px(top)).bottom_0())
-        .when(!row, |d| d.h(px(width)).w_full())
+    div().bg(color).when(row, |d| d.w(px(width))).when(row && top == 0.0, |d| d.h_full()).when(row && top > 0.0, |d| d.absolute().top(px(top)).bottom_0()).when(!row, |d| d.h(px(width)).w_full())
 }
 
 fn c(name: &str) -> Hsla {
@@ -139,10 +140,7 @@ pub fn shell() -> String {
     }
     if cfg!(windows) {
         let path = std::env::var_os("PATH").unwrap_or_default();
-        return std::env::split_paths(&path)
-            .map(|dir| dir.join("pwsh.exe"))
-            .find(|exe| exe.is_file())
-            .map_or_else(|| "powershell.exe".into(), |exe| exe.to_string_lossy().into_owned());
+        return std::env::split_paths(&path).map(|dir| dir.join("pwsh.exe")).find(|exe| exe.is_file()).map_or_else(|| "powershell.exe".into(), |exe| exe.to_string_lossy().into_owned());
     }
     std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into())
 }
@@ -153,11 +151,7 @@ fn unix_agent_argv(sh: String, cmd: Vec<String>, login: bool) -> Vec<String> {
         // Other shells cannot parse our wrapper: sh uses the same runtime PATH as the
         // installed check (`programs::installed_here`), then the person's shell takes over.
         // Under WSL, keep the inherited guest PATH instead of exporting the Windows PATH.
-        let path = if crate::wsl::active().is_some() {
-            String::new()
-        } else {
-            std::env::var("PATH").map(|p| format!("PATH='{}' ", p.replace('\'', "'\\''"))).unwrap_or_default()
-        };
+        let path = if crate::wsl::active().is_some() { String::new() } else { std::env::var("PATH").map(|p| format!("PATH='{}' ", p.replace('\'', "'\\''"))).unwrap_or_default() };
         let mut run = vec!["/bin/sh".into(), "-c".into(), format!("{path}\"$@\"; exec \"$0\" -i"), sh];
         run.extend(cmd);
         return run;
@@ -266,14 +260,14 @@ fn settings_target(section: Option<String>, anchor: Option<String>, machine: Opt
 fn feature_refusal(name: &str, args: &Value) -> Option<String> {
     use crate::features::{command_owner, mod_owner, refusal};
     let arg = |k: &str| args.get(k).and_then(Value::as_str);
-    refusal(command_owner(name))
-        .or_else(|| match name {
-            "tab.new" | "pane.split" => arg("mod").and_then(|m| refusal(mod_owner(m))),
-            "mod.open" => arg("name").and_then(|m| refusal(mod_owner(m))),
-            "layout.switch" | "layout.clone" => arg("name").filter(|n| !crate::features::layout_enabled(n))
-                .map(|n| format!("the layout {n} belongs to a feature that is turned off (Settings > Features)")),
-            _ => None,
-        })
+    refusal(command_owner(name)).or_else(|| match name {
+        "tab.new" | "pane.split" => arg("mod").and_then(|m| refusal(mod_owner(m))),
+        "mod.open" => arg("name").and_then(|m| refusal(mod_owner(m))),
+        "layout.switch" | "layout.clone" => {
+            arg("name").filter(|n| !crate::features::layout_enabled(n)).map(|n| format!("the layout {n} belongs to a feature that is turned off (Settings > Features)"))
+        }
+        _ => None,
+    })
 }
 
 /// Whether a page of `page_kind` (its tab `page_tab`) may show `space`. Each page shows its own
@@ -953,15 +947,18 @@ fn write_diagram_files(out: &std::path::Path, svgs: &[(usize, Arc<str>)]) -> Res
     std::fs::create_dir_all(out).map_err(|e| format!("cannot write {}: {e}", out.display()))?;
     for (index, svg) in svgs {
         let file = out.join(format!("diagram-{index}.svg"));
-        std::fs::write(&file, svg.as_bytes())
-            .map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+        std::fs::write(&file, svg.as_bytes()).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
     }
     Ok(())
 }
 
 impl AppWindow {
     pub fn new(core: Arc<Core>, requests: async_channel::Receiver<Request>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let file_events = crate::files::watch(&mods::app_dir(), #[cfg(test)] cx.background_executor().clone());
+        let file_events = crate::files::watch(
+            &mods::app_dir(),
+            #[cfg(test)]
+            cx.background_executor().clone(),
+        );
         Self::with_file_events(core, requests, file_events, window, cx)
     }
 
@@ -1143,7 +1140,8 @@ impl AppWindow {
             session_tree_focus: cx.focus_handle(),
             chats_focus: cx.focus_handle(),
             pinned_focus: cx.focus_handle(),
-            code_filter: cx.new(|cx| crate::ui::QueryField::new("code-filter", "Filter", &crate::sessions::filter::GRAMMAR, window, cx).sidebar("Filter by name, or by machine: repo: tag: status: kind:")),
+            code_filter: cx
+                .new(|cx| crate::ui::QueryField::new("code-filter", "Filter", &crate::sessions::filter::GRAMMAR, window, cx).sidebar("Filter by name, or by machine: repo: tag: status: kind:")),
             code_filter_events: None,
             session_tree_keys: false,
             chats_keys: false,
@@ -1221,26 +1219,29 @@ impl AppWindow {
         let daemon_changes = crate::daemon::watch();
         w._tasks.push(cx.spawn_in(window, async move |this, cx| {
             while daemon_changes.recv().await.is_ok() {
-                if this.update_in(cx, |this, window, cx| {
-                    let workspaces = mods::publish_workspaces(startable_workspaces());
-                    let notifications = mods::publish_notifications(this.notifications_value());
-                    let plugins = mods::publish_plugins(crate::daemon::plugin_changes());
-                    // A mod that waits on the daemon (the welcome's Next) reads its state through `updates()`.
-                    let updates = mods::publish_updates(serde_json::to_value(crate::daemon::status()).unwrap_or_default());
-                    if mods::publish_daemon_machines(Value::Array(crate::daemon::with_machines(|m| m.list()))) || workspaces || notifications || plugins || updates {
-                        this.refresh_snapshot_mods(cx);
-                    }
-                    this.ask_plugin_roots(window, cx);
-                    this.ask_migrations(window, cx);
-                    this.settle_sessions(cx);
-                    this.toast_failed_creates(window, cx);
-                    this.toast_config_error(window, cx);
-                    this.toast_plugin_problems(window, cx);
-                    this.open_drive_shows(window, cx);
-                    this.deliver_notifications(window, cx);
-                    this.prompt_machine_updates(window, cx);
-                    cx.notify();
-                }).is_err() {
+                if this
+                    .update_in(cx, |this, window, cx| {
+                        let workspaces = mods::publish_workspaces(startable_workspaces());
+                        let notifications = mods::publish_notifications(this.notifications_value());
+                        let plugins = mods::publish_plugins(crate::daemon::plugin_changes());
+                        // A mod that waits on the daemon (the welcome's Next) reads its state through `updates()`.
+                        let updates = mods::publish_updates(serde_json::to_value(crate::daemon::status()).unwrap_or_default());
+                        if mods::publish_daemon_machines(Value::Array(crate::daemon::with_machines(|m| m.list()))) || workspaces || notifications || plugins || updates {
+                            this.refresh_snapshot_mods(cx);
+                        }
+                        this.ask_plugin_roots(window, cx);
+                        this.ask_migrations(window, cx);
+                        this.settle_sessions(cx);
+                        this.toast_failed_creates(window, cx);
+                        this.toast_config_error(window, cx);
+                        this.toast_plugin_problems(window, cx);
+                        this.open_drive_shows(window, cx);
+                        this.deliver_notifications(window, cx);
+                        this.prompt_machine_updates(window, cx);
+                        cx.notify();
+                    })
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -1268,11 +1269,7 @@ impl AppWindow {
                                 break;
                             }
                             (**cx).update(crate::terminal::flush_output_clock);
-                            let body = match crate::control::save_shot(
-                                cx.window_handle(),
-                                cx,
-                                std::path::Path::new(path),
-                            ) {
+                            let body = match crate::control::save_shot(cx.window_handle(), cx, std::path::Path::new(path)) {
                                 Ok(()) => json!({ "path": path }),
                                 Err(error) => {
                                     json!({ "error": format!("cannot save screenshot: {error:#}") })
@@ -1296,7 +1293,18 @@ impl AppWindow {
                             let done: DriveReply = Box::new(move |result| {
                                 let _ = reply.send(result.unwrap_or_else(|e| json!({ "error": e })));
                             });
-                            if this.update_in(cx, |this, window, cx| if name == "file.edit" { this.file_edit(&args, false, done, window, cx) } else if name == "inbox.send" { this.inbox_send(&args, person, false, done, window, cx) } else { this.drive_command(&name, &args, person, false, done, window, cx) }).is_err() {
+                            if this
+                                .update_in(cx, |this, window, cx| {
+                                    if name == "file.edit" {
+                                        this.file_edit(&args, false, done, window, cx)
+                                    } else if name == "inbox.send" {
+                                        this.inbox_send(&args, person, false, done, window, cx)
+                                    } else {
+                                        this.drive_command(&name, &args, person, false, done, window, cx)
+                                    }
+                                })
+                                .is_err()
+                            {
                                 break;
                             }
                             continue;
@@ -1320,89 +1328,117 @@ impl AppWindow {
             let mut known_machines = Value::Null;
             let (mut tick, mut relist) = (0u64, false);
             loop {
-                let Ok((core, generation)) = this.update(cx, |this, _| {
-                    (this.core.clone(), this.core_generation)
-                }) else { break };
+                let Ok((core, generation)) = this.update(cx, |this, _| (this.core.clone(), this.core_generation)) else { break };
                 if generation != subscribed_generation {
                     drop(subscription.take());
                     event_lines = crate::events::EventLines::default();
                     subscribed_generation = generation;
                     let local_core = core.clone();
-                    let (sub, result) = cx.background_executor().spawn(async move {
-                        let sub = local_core.subscribe().ok();
-                        let result = crate::mirror_sync::round(&local_core, crate::mirror_sync::Work {
-                            machine: String::new(), version: 0, write: None,
-                        });
-                        (sub, result)
-                    }).await;
+                    let (sub, result) = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let sub = local_core.subscribe().ok();
+                            let result = crate::mirror_sync::round(&local_core, crate::mirror_sync::Work { machine: String::new(), version: 0, write: None });
+                            (sub, result)
+                        })
+                        .await;
                     subscription = sub.map(|(channel, events, snapshot)| {
                         event_lines = crate::events::EventLines::new(&snapshot);
                         (channel, events)
                     });
                     (tick, relist) = (0, true);
-                    if this.update_in(cx, |this, window, cx| {
-                        if generation != this.core_generation { return; }
-                        this.documents.entry(String::new()).or_default().connection(true, None, None);
-                        this.documents_updated(None, vec![result], window, cx);
-                        this.sync(window, cx);
-                    }).is_err() { break; }
+                    if this
+                        .update_in(cx, |this, window, cx| {
+                            if generation != this.core_generation {
+                                return;
+                            }
+                            this.documents.entry(String::new()).or_default().connection(true, None, None);
+                            this.documents_updated(None, vec![result], window, cx);
+                            this.sync(window, cx);
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
                 }
                 let ask_machines = tick.is_multiple_of(5);
                 tick += 1;
                 let relisting = std::mem::take(&mut relist);
-                let (sub, machines, refresh, listed, lines, machine_names) = cx.background_executor().spawn(async move {
-                    // The local stream forwards remote doc events too.
-                    let mut sub = subscription;
-                    let (mut refresh, mut terminals) = (false, relisting);
-                    if sub.is_none() && let Ok((channel, events, snapshot)) = core.subscribe() {
-                        event_lines = crate::events::EventLines::new(&snapshot);
-                        sub = Some((channel, events));
-                        (refresh, terminals) = (true, true);
-                    }
-                    let mut closed = false;
-                    if let Some((channel, events)) = &sub {
-                        while let Ok(event) = events.try_recv() {
-                            if let core_client::Stream::Data(bytes) = event {
-                                let pushed = event_lines.push(&bytes);
-                                refresh |= pushed.docs;
-                                terminals |= pushed.terminals;
-                                core.credit(*channel, bytes.len());
-                            } else { (refresh, closed) = (true, true); }
+                let (sub, machines, refresh, listed, lines, machine_names) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        // The local stream forwards remote doc events too.
+                        let mut sub = subscription;
+                        let (mut refresh, mut terminals) = (false, relisting);
+                        if sub.is_none()
+                            && let Ok((channel, events, snapshot)) = core.subscribe()
+                        {
+                            event_lines = crate::events::EventLines::new(&snapshot);
+                            sub = Some((channel, events));
+                            (refresh, terminals) = (true, true);
                         }
-                    }
-                    // A stream that ended is subscribed to again, with a fresh snapshot.
-                    if closed { sub = None; }
-                    let machines = if ask_machines || terminals { core.call("machine.list", json!({})).ok() } else { None };
-                    let machines_changed = machines.as_ref().is_some_and(|m| m != &known_machines);
-                    if let Some(m) = &machines { known_machines = m.clone(); }
-                    let listed = (terminals || machines_changed).then(|| event_lines.live_for(&core.hello, &known_machines));
-                    (sub, machines, refresh, listed, event_lines, known_machines)
-                }).await;
+                        let mut closed = false;
+                        if let Some((channel, events)) = &sub {
+                            while let Ok(event) = events.try_recv() {
+                                if let core_client::Stream::Data(bytes) = event {
+                                    let pushed = event_lines.push(&bytes);
+                                    refresh |= pushed.docs;
+                                    terminals |= pushed.terminals;
+                                    core.credit(*channel, bytes.len());
+                                } else {
+                                    (refresh, closed) = (true, true);
+                                }
+                            }
+                        }
+                        // A stream that ended is subscribed to again, with a fresh snapshot.
+                        if closed {
+                            sub = None;
+                        }
+                        let machines = if ask_machines || terminals { core.call("machine.list", json!({})).ok() } else { None };
+                        let machines_changed = machines.as_ref().is_some_and(|m| m != &known_machines);
+                        if let Some(m) = &machines {
+                            known_machines = m.clone();
+                        }
+                        let listed = (terminals || machines_changed).then(|| event_lines.live_for(&core.hello, &known_machines));
+                        (sub, machines, refresh, listed, event_lines, known_machines)
+                    })
+                    .await;
                 let watching = sub.is_some();
                 subscription = sub;
                 event_lines = lines;
                 known_machines = machine_names;
                 let (seen, resynced) = event_lines.take_seen();
-                if this.update_in(cx, |this, window, cx| {
-                    if generation != this.core_generation { return; }
-                    // Our seen writes the core has applied (or, after a fresh
-                    // snapshot, can't tell): its labels decide again.
-                    if resynced {
-                        this.written_seen.clear();
-                    } else {
-                        this.written_seen.retain(|a, w| seen.get(a).is_none_or(|s| s < w));
-                    }
-                    this.documents_watching = watching;
-                    if watching { this.documents.entry(String::new()).or_default().connection(true, None, None); }
-                    let changed = this.documents_updated(machines, vec![], window, cx);
-                    match listed {
-                        Some(v) => this.terminals_listed(v, window, cx),
-                        None => this.tend_terminals(false, window, cx),
-                    }
-                    if changed { this.sync(window, cx); }
-                    this.fit_hidden_tabs(window, cx);
-                    this.flush_documents(refresh, window, cx);
-                }).is_err() { break; }
+                if this
+                    .update_in(cx, |this, window, cx| {
+                        if generation != this.core_generation {
+                            return;
+                        }
+                        // Our seen writes the core has applied (or, after a fresh
+                        // snapshot, can't tell): its labels decide again.
+                        if resynced {
+                            this.written_seen.clear();
+                        } else {
+                            this.written_seen.retain(|a, w| seen.get(a).is_none_or(|s| s < w));
+                        }
+                        this.documents_watching = watching;
+                        if watching {
+                            this.documents.entry(String::new()).or_default().connection(true, None, None);
+                        }
+                        let changed = this.documents_updated(machines, vec![], window, cx);
+                        match listed {
+                            Some(v) => this.terminals_listed(v, window, cx),
+                            None => this.tend_terminals(false, window, cx),
+                        }
+                        if changed {
+                            this.sync(window, cx);
+                        }
+                        this.fit_hidden_tabs(window, cx);
+                        this.flush_documents(refresh, window, cx);
+                    })
+                    .is_err()
+                {
+                    break;
+                }
                 cx.background_executor().timer(Duration::from_millis(500)).await;
             }
         }));
@@ -1417,12 +1453,24 @@ impl AppWindow {
                 let notice = crate::wsl::active().map(|_| mods::new_overlay_id());
                 let fresh = loop {
                     let (delay, message) = reconnect_wait(crate::wsl::active(), failures);
-                    if failures == 3 && let (Some(message), Some(id)) = (message, notice.as_ref()) {
-                        if this.update_in(cx, |this, window, cx| {
-                            this.open_overlay(id.clone(), json!({"kind":"toast", "notification":{
-                                "title":message, "body":"Ktrlr will reconnect automatically. Your last layout is kept.", "level":"warning"
-                            }}), window, cx);
-                        }).is_err() { return; }
+                    if failures == 3
+                        && let (Some(message), Some(id)) = (message, notice.as_ref())
+                    {
+                        if this
+                            .update_in(cx, |this, window, cx| {
+                                this.open_overlay(
+                                    id.clone(),
+                                    json!({"kind":"toast", "notification":{
+                                        "title":message, "body":"Ktrlr will reconnect automatically. Your last layout is kept.", "level":"warning"
+                                    }}),
+                                    window,
+                                    cx,
+                                );
+                            })
+                            .is_err()
+                        {
+                            return;
+                        }
                     }
                     cx.background_executor().timer(delay).await;
                     if let Ok(core) = cx.background_executor().spawn(async { crate::core_bin::connect() }).await {
@@ -1430,10 +1478,15 @@ impl AppWindow {
                     }
                     failures = failures.saturating_add(1);
                 };
-                if this.update_in(cx, |this, window, cx| {
-                    if let Some(id) = &notice { this.close_overlay(id, window, cx); }
-                    this.reconnected(fresh, cx);
-                }).is_err() {
+                if this
+                    .update_in(cx, |this, window, cx| {
+                        if let Some(id) = &notice {
+                            this.close_overlay(id, window, cx);
+                        }
+                        this.reconnected(fresh, cx);
+                    })
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -1603,11 +1656,8 @@ impl AppWindow {
         if !std::mem::take(&mut self.option_projection_dirty) {
             return false;
         }
-        let next = self.chrome.project_options(
-            &self.file_chrome,
-            &self.chrome.resolve_options(&self.person.layouts[&self.layout_name]),
-            |name| self.folders.get(name).is_some_and(|folder| folder.has_view),
-        );
+        let next =
+            self.chrome.project_options(&self.file_chrome, &self.chrome.resolve_options(&self.person.layouts[&self.layout_name]), |name| self.folders.get(name).is_some_and(|folder| folder.has_view));
         let previous = self.option_projection.as_ref();
         let next_tree = next.as_ref();
         let effects_changed = crate::layout::Projection::effects_changed(previous, next_tree);
@@ -1744,16 +1794,21 @@ impl AppWindow {
     /// Mods that name their feature, or declare view kinds, in mod.json.
     /// Returns whether that changed.
     fn sync_feature_owners(&self) -> bool {
-        let owners = self.folders.iter()
-            .filter_map(|(name, found)| Some((name.clone(), found.hint.feature.clone()?)))
-            .collect();
-        let views = self.folders.iter()
+        let owners = self.folders.iter().filter_map(|(name, found)| Some((name.clone(), found.hint.feature.clone()?))).collect();
+        let views = self
+            .folders
+            .iter()
             .filter(|(_, found)| found.has_view)
-            .flat_map(|(name, found)| found.hint.views.iter().map(|v| crate::features::SessionView { mod_name: Some(name.clone()), view: String::new(), svg: crate::features::view_icon(Some((name, &found.dir)), &v.icon), ..v.clone() }))
+            .flat_map(|(name, found)| {
+                found.hint.views.iter().map(|v| crate::features::SessionView {
+                    mod_name: Some(name.clone()),
+                    view: String::new(),
+                    svg: crate::features::view_icon(Some((name, &found.dir)), &v.icon),
+                    ..v.clone()
+                })
+            })
             .collect();
-        let page_groups = self.folders.iter()
-            .flat_map(|(_, found)| found.hint.pages.iter().filter_map(|p| Some((p.layout.clone(), p.group.clone()?))))
-            .collect();
+        let page_groups = self.folders.iter().flat_map(|(_, found)| found.hint.pages.iter().filter_map(|p| Some((p.layout.clone(), p.group.clone()?)))).collect();
         let owners_changed = crate::features::set_manifest_owners(owners);
         let groups_changed = crate::features::set_mod_page_groups(page_groups);
         crate::features::set_mod_views(views) || owners_changed || groups_changed
@@ -1971,25 +2026,24 @@ impl AppWindow {
             if self.diff_views.contains_key(&pane) {
                 continue;
             }
-            let source: std::sync::Arc<dyn crate::diff_view::data::DiffSource> = if cfg!(test) { std::sync::Arc::new(crate::diff_view::data::NoDaemon) } else { std::sync::Arc::new(crate::diff_view::data::DaemonSource) };
+            let source: std::sync::Arc<dyn crate::diff_view::data::DiffSource> =
+                if cfg!(test) { std::sync::Arc::new(crate::diff_view::data::NoDaemon) } else { std::sync::Arc::new(crate::diff_view::data::DaemonSource) };
             let view = cx.new(|cx| crate::diff_view::DiffView::from_props(&props, source, window, cx));
-            let subscription = cx.subscribe_in(&view, window, |this, view, event: &crate::diff_view::DiffEvent, window, cx| {
-                match event {
-                    crate::diff_view::DiffEvent::Keep(key, value) => {
-                        let Some(pane) = this.diff_views.iter().find(|(_, (v, _))| v == view).map(|(pane, _)| pane.clone()) else { return };
-                        this.keep_view_prop(&pane, key, value.clone(), window, cx);
-                    }
-                    crate::diff_view::DiffEvent::Toast(notification) => {
-                        this.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": notification }), window, cx);
-                    }
-                    crate::diff_view::DiffEvent::Run(name, args) => {
-                        let Some(pane) = this.diff_views.iter().find(|(_, (v, _))| v == view).map(|(pane, _)| pane.clone()) else { return };
-                        let mut args = args.clone();
-                        args["pane"] = json!(pane);
-                        this.run(name, args, window, cx);
-                    }
-                    crate::diff_view::DiffEvent::Reveal(address) => this.run("pane.focus", json!({ "terminal": address }), window, cx),
+            let subscription = cx.subscribe_in(&view, window, |this, view, event: &crate::diff_view::DiffEvent, window, cx| match event {
+                crate::diff_view::DiffEvent::Keep(key, value) => {
+                    let Some(pane) = this.diff_views.iter().find(|(_, (v, _))| v == view).map(|(pane, _)| pane.clone()) else { return };
+                    this.keep_view_prop(&pane, key, value.clone(), window, cx);
                 }
+                crate::diff_view::DiffEvent::Toast(notification) => {
+                    this.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": notification }), window, cx);
+                }
+                crate::diff_view::DiffEvent::Run(name, args) => {
+                    let Some(pane) = this.diff_views.iter().find(|(_, (v, _))| v == view).map(|(pane, _)| pane.clone()) else { return };
+                    let mut args = args.clone();
+                    args["pane"] = json!(pane);
+                    this.run(name, args, window, cx);
+                }
+                crate::diff_view::DiffEvent::Reveal(address) => this.run("pane.focus", json!({ "terminal": address }), window, cx),
             });
             self.diff_views.insert(pane, (view, subscription));
         }
@@ -2000,7 +2054,8 @@ impl AppWindow {
                 continue;
             }
             let target = crate::workspace_view::Target::from_props(&props);
-            let backend: std::sync::Arc<dyn crate::workspace_view::Backend> = if cfg!(test) { std::sync::Arc::new(crate::workspace_view::NoDaemon) } else { std::sync::Arc::new(crate::workspace_view::DaemonBackend) };
+            let backend: std::sync::Arc<dyn crate::workspace_view::Backend> =
+                if cfg!(test) { std::sync::Arc::new(crate::workspace_view::NoDaemon) } else { std::sync::Arc::new(crate::workspace_view::DaemonBackend) };
             let view = cx.new(|cx| crate::workspace_view::WorkspaceView::new(backend, target, window, cx));
             let subscription = cx.subscribe_in(&view, window, move |this, view, event: &crate::workspace_view::WorkspaceViewEvent, window, cx| {
                 let pane = this.workspace_views.iter().find(|(_, (v, _))| v == view).map(|(pane, _)| pane.clone());
@@ -2061,16 +2116,17 @@ impl AppWindow {
 
     /// The inbox panel exists while the feature is on, and each inbox pane in a tab gets its own view.
     fn sync_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::inbox_view::{InboxView, InboxViewEvent, panel::{InboxPanel, PanelEvent}};
+        use crate::inbox_view::{
+            InboxView, InboxViewEvent,
+            panel::{InboxPanel, PanelEvent},
+        };
         if !crate::features::enabled("inbox") {
             self.inbox_panel = None;
         } else if self.inbox_panel.is_none() {
             let panel = cx.new(InboxPanel::new);
-            let opened = cx.subscribe_in(&panel, window, |this, _, event: &PanelEvent, window, cx| {
-                match event {
-                    PanelEvent::Open { inbox } => this.run("inbox.open", json!({ "inbox": inbox }), window, cx),
-                    PanelEvent::Menu { kind, id, anchor } => this.open_inbox_menu(kind, id, *anchor, window, cx),
-                }
+            let opened = cx.subscribe_in(&panel, window, |this, _, event: &PanelEvent, window, cx| match event {
+                PanelEvent::Open { inbox } => this.run("inbox.open", json!({ "inbox": inbox }), window, cx),
+                PanelEvent::Menu { kind, id, anchor } => this.open_inbox_menu(kind, id, *anchor, window, cx),
             });
             let redraw = cx.observe(&panel, |_, _, cx| cx.notify());
             self.inbox_panel = Some((panel, vec![opened, redraw]));
@@ -2149,7 +2205,13 @@ impl AppWindow {
         }
         let in_pane = self.focused_pane.as_ref().and_then(|pane| self.inbox_views.get(pane));
         let only = (self.inbox_views.len() == 1).then(|| self.inbox_views.values().next()).flatten();
-        self.inbox_views.values().find(|(v, _)| v.read(cx).is_focused(window, cx)).or(in_pane).or(only).map(|(v, _)| v.clone()).ok_or_else(|| "no inbox tab has the keyboard: open one with inbox.open, or name its pane".to_owned())
+        self.inbox_views
+            .values()
+            .find(|(v, _)| v.read(cx).is_focused(window, cx))
+            .or(in_pane)
+            .or(only)
+            .map(|(v, _)| v.clone())
+            .ok_or_else(|| "no inbox tab has the keyboard: open one with inbox.open, or name its pane".to_owned())
     }
 
     /// The inbox of the inbox view that has the keyboard, if one has.
@@ -2370,14 +2432,12 @@ impl AppWindow {
             return view.clone();
         }
         let view = cx.new(|cx| crate::drive_view::DriveView::new(Self::drive_backend(), &Value::Null, window, cx));
-        let subscription = cx.subscribe_in(&view, window, |this, view, event: &crate::drive_view::DriveEvent, window, cx| {
-            match event {
-                crate::drive_view::DriveEvent::ShowDiagram { index, source } => this.show_diagram(DRIVE_PAGE, view, *index, Some(source.clone()), window, cx),
-                crate::drive_view::DriveEvent::Run { name, args } => this.drive_view_runs(DRIVE_PAGE, name, args, window, cx),
-                crate::drive_view::DriveEvent::Notice { title, body, error } => this.drive_view_notice(title, body, *error, window, cx),
-                crate::drive_view::DriveEvent::Toast(notification) => this.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": notification }), window, cx),
-                _ => {}
-            }
+        let subscription = cx.subscribe_in(&view, window, |this, view, event: &crate::drive_view::DriveEvent, window, cx| match event {
+            crate::drive_view::DriveEvent::ShowDiagram { index, source } => this.show_diagram(DRIVE_PAGE, view, *index, Some(source.clone()), window, cx),
+            crate::drive_view::DriveEvent::Run { name, args } => this.drive_view_runs(DRIVE_PAGE, name, args, window, cx),
+            crate::drive_view::DriveEvent::Notice { title, body, error } => this.drive_view_notice(title, body, *error, window, cx),
+            crate::drive_view::DriveEvent::Toast(notification) => this.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": notification }), window, cx),
+            _ => {}
         });
         self.drive_page = Some((view.clone(), subscription));
         view
@@ -2395,7 +2455,11 @@ impl AppWindow {
         let in_tab = self.model.active_tab().into_iter().flat_map(|t| t.root.panes());
         let in_overlays = self.overlays.iter().filter_map(|o| o.layout.as_ref()).flat_map(Node::visible_blocks);
         let panes = in_tab.chain(in_overlays).filter_map(|n| self.drive_views.get(&n.id).map(|(view, _)| view.clone()));
-        let page = self.drive_page.iter().filter(|_| self.shown_chrome().visible_blocks().iter().any(|n| matches!(n.content(), Some(Content::View { view, .. }) if view == crate::drive_view::VIEW))).map(|(view, _)| view.clone());
+        let page = self
+            .drive_page
+            .iter()
+            .filter(|_| self.shown_chrome().visible_blocks().iter().any(|n| matches!(n.content(), Some(Content::View { view, .. }) if view == crate::drive_view::VIEW)))
+            .map(|(view, _)| view.clone());
         panes.chain(page).collect()
     }
 
@@ -2453,11 +2517,7 @@ impl AppWindow {
     fn drive_path_command(&mut self, name: &str, args: &Value, cx: &mut Context<Self>) -> Result<Value, String> {
         let (view, project, path) = self.drive_target(args, cx)?;
         let path = path.or_else(|| view.read(cx).open_document().map(str::to_owned)).unwrap_or_default();
-        if name == "drive.reveal" {
-            view.read(cx).reveal(&project, &path)
-        } else {
-            view.update(cx, |view, cx| view.copy_path(&project, &path, cx))
-        }
+        if name == "drive.reveal" { view.read(cx).reveal(&project, &path) } else { view.update(cx, |view, cx| view.copy_path(&project, &path, cx)) }
     }
 
     /// The Drive commands that answer after a call: `done` gets the reply once, now or when the daemon has answered.
@@ -2565,7 +2625,8 @@ impl AppWindow {
                 let Some(id) = Self::owned(args, "id") else { return done(Err("drive.memory_delete needs id: a memory id from memory.list, like local/mem-1a2b3c4d".to_owned())) };
                 if person && args.get("confirmed").and_then(Value::as_bool) != Some(true) {
                     let title = view.read(cx).memory_title(&id).unwrap_or_else(|| id.clone());
-                    let detail = format!("Delete \"{title}\" for good, with its feedback and history? Agents stop seeing it at once. Retire keeps it for evidence that names it. This cannot be undone.");
+                    let detail =
+                        format!("Delete \"{title}\" for good, with its feedback and history? Agents stop seeing it at once. Retire keeps it for evidence that names it. This cannot be undone.");
                     let again = json!({ "pane": self.drive_pane_id(&view), "id": id, "confirmed": true });
                     self.ask("Delete memory", &detail, "Delete memory", "drive.memory_delete", again, window, cx);
                     return done(Ok(json!({ "asked": "confirm" })));
@@ -2760,19 +2821,19 @@ impl AppWindow {
                     None => this.unanswered_workspace_deletes.remove(&id),
                 };
                 match result {
-                Ok(_) => {
-                    let panes: Vec<String> = this
-                        .model
-                        .tabs()
-                        .flat_map(|t| t.root.panes())
-                        .filter(|n| matches!(n.content(), Some(Content::View { view, props }) if view == crate::workspace_view::VIEW && props["workspace"] == id.as_str()))
-                        .map(|n| n.id.clone())
-                        .collect();
-                    for pane in panes {
-                        this.run("pane.close", json!({ "pane": pane }), window, cx);
+                    Ok(_) => {
+                        let panes: Vec<String> = this
+                            .model
+                            .tabs()
+                            .flat_map(|t| t.root.panes())
+                            .filter(|n| matches!(n.content(), Some(Content::View { view, props }) if view == crate::workspace_view::VIEW && props["workspace"] == id.as_str()))
+                            .map(|n| n.id.clone())
+                            .collect();
+                        for pane in panes {
+                            this.run("pane.close", json!({ "pane": pane }), window, cx);
+                        }
                     }
-                }
-                Err(e) => this.error_notice(&format!("{} not deleted", crate::workspace_view::strings::WORKSPACE_LABEL), &e.message, window, cx),
+                    Err(e) => this.error_notice(&format!("{} not deleted", crate::workspace_view::strings::WORKSPACE_LABEL), &e.message, window, cx),
                 }
             })
             .ok();
@@ -2881,7 +2942,9 @@ impl AppWindow {
     fn conversation_pane(&self, args: &Value) -> Result<(String, crate::daemon::ConversationKey, &'static str), String> {
         let showing = |node: &Node| -> Option<(crate::daemon::ConversationKey, &'static str)> {
             match node.content() {
-                Some(Content::View { view, props }) if view == crate::conversation_view::VIEW => Some(((props["session"].as_str()?.to_owned(), props["terminal"].as_str().map(str::to_owned)), "conversation")),
+                Some(Content::View { view, props }) if view == crate::conversation_view::VIEW => {
+                    Some(((props["session"].as_str()?.to_owned(), props["terminal"].as_str().map(str::to_owned)), "conversation"))
+                }
                 Some(Content::Terminal { terminal }) => {
                     let space = self.model.space_of(&node.id)?;
                     agent_slot(&space.id, terminal).map(|slot| ((space.id.clone(), slot), "terminal"))
@@ -3457,10 +3520,12 @@ impl AppWindow {
     /// to bottom): Some(None) when there is none, None while a list above it has not loaded. Pinned is a shortcut list of rows
     /// the trees also have, and Tasks, Runs, Drive and Schedules open their items on other pages, so they are passed over.
     fn first_sidebar_item(&self, cx: &App) -> Option<Option<FirstItem>> {
-        let first_session = |rows: Vec<crate::sessions::tree::Row>| rows.into_iter().find_map(|r| match r.id {
-            crate::sessions::tree::NodeId::Session(id) => Some(FirstItem::Session(id)),
-            _ => None,
-        });
+        let first_session = |rows: Vec<crate::sessions::tree::Row>| {
+            rows.into_iter().find_map(|r| match r.id {
+                crate::sessions::tree::NodeId::Session(id) => Some(FirstItem::Session(id)),
+                _ => None,
+            })
+        };
         let filter = self.code_filter();
         for block in self.shown_chrome().visible_blocks() {
             let Some(Content::View { view, .. }) = block.content() else { continue };
@@ -3571,11 +3636,7 @@ impl AppWindow {
     pub(super) fn shown_tasks_view(&self) -> Entity<crate::tasks_view::TasksView> {
         let kinds = crate::pages::kinds();
         let tabs = crate::pages::load(&kinds);
-        tabs.active_tab()
-            .filter(|t| t.kind == self.layout_name)
-            .and_then(|t| self.tasks_views.get(&t.id))
-            .unwrap_or(&self.tasks_view)
-            .clone()
+        tabs.active_tab().filter(|t| t.kind == self.layout_name).and_then(|t| self.tasks_views.get(&t.id)).unwrap_or(&self.tasks_view).clone()
     }
 
     /// Shows the layout `name`, or the next one after the current.
@@ -3684,8 +3745,7 @@ impl AppWindow {
 
     /// Live folders used for unnamed spaces; not restart state.
     fn note_pane_folders(&mut self) {
-        let panes: Vec<(String, String)> =
-            self.model.tabs().flat_map(|c| c.root.terminals()).filter_map(|n| Some((n.id.clone(), n.terminal()?.to_owned()))).collect();
+        let panes: Vec<(String, String)> = self.model.tabs().flat_map(|c| c.root.terminals()).filter_map(|n| Some((n.id.clone(), n.terminal()?.to_owned()))).collect();
         self.model.pane_folders.retain(|p, _| panes.iter().any(|(id, _)| id == p));
         for (pane, addr) in panes {
             if let Some(cwd) = self.cwds.get(&addr) {
@@ -3946,9 +4006,8 @@ impl AppWindow {
     /// Another layout: its mods start fresh. Pane mods (they belong to their
     /// tab) and overlays stay.
     fn drop_layout_copies(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let gone: Vec<_> = self.copies.keys().filter(|s| {
-            self.model.tab_of(s).is_none() && !self.overlays.iter().any(|o| o.slot == **s || o.layout.as_ref().is_some_and(|l| l.find(s).is_some()))
-        }).cloned().collect();
+        let gone: Vec<_> =
+            self.copies.keys().filter(|s| self.model.tab_of(s).is_none() && !self.overlays.iter().any(|o| o.slot == **s || o.layout.as_ref().is_some_and(|l| l.find(s).is_some()))).cloned().collect();
         for slot in gone {
             self.remove_copy(&slot, window, cx);
         }
@@ -3996,11 +4055,7 @@ impl AppWindow {
     /// focused pane if it's an agent, else the first agent.
     fn shown_agent(&self) -> Option<String> {
         let focused = self.model.focused_pane().and_then(|p| self.model.address_of(&p));
-        self.agent
-            .clone()
-            .filter(|a| self.live.contains_key(a))
-            .or_else(|| focused.filter(|a| self.model.status(a).is_some()))
-            .or_else(|| self.agent_order().into_iter().next())
+        self.agent.clone().filter(|a| self.live.contains_key(a)).or_else(|| focused.filter(|a| self.model.status(a).is_some())).or_else(|| self.agent_order().into_iter().next())
     }
 
     /// The terminal view showing `addr` in an agent block: its pane's, or the block's own.
@@ -4137,11 +4192,10 @@ impl AppWindow {
 
     fn unseen_link_handlers(&self) -> impl Iterator<Item = &String> {
         let eligible = self.runtime.is_some() && self.layout_file_ok && !shipped_layouts().contains(&self.layout_name.as_str());
-        self.folders.iter().filter(move |(id, found)| {
-            eligible && !found.link_rules.is_empty()
-                && !self.failed_link_enrollments.contains(*id)
-                && !self.seen.contains(&format!("links:{id}"))
-        }).map(|(id, _)| id)
+        self.folders
+            .iter()
+            .filter(move |(id, found)| eligible && !found.link_rules.is_empty() && !self.failed_link_enrollments.contains(*id) && !self.seen.contains(&format!("links:{id}")))
+            .map(|(id, _)| id)
     }
 
     fn enroll_link_handlers(&mut self) {
@@ -4157,10 +4211,7 @@ impl AppWindow {
 
         // A write can fail or lose to an external edit. Remove any unsaved
         // additions and retry those IDs when the layout changes or reopens.
-        let persisted = std::fs::read_to_string(layout_path(&self.layout_name)).ok()
-            .and_then(|text| serde_json::from_str::<Node>(&text).ok())
-            .map(|layout| layout.link_handlers)
-            .unwrap_or_default();
+        let persisted = std::fs::read_to_string(layout_path(&self.layout_name)).ok().and_then(|text| serde_json::from_str::<Node>(&text).ok()).map(|layout| layout.link_handlers).unwrap_or_default();
         self.chrome.link_handlers.retain(|id| !added.contains(id) || persisted.contains(id));
         let seen_before = self.seen.len();
         for id in pending {
@@ -4176,10 +4227,15 @@ impl AppWindow {
     }
 
     fn refresh_link_handlers(&self) {
-        *self.link_handlers.borrow_mut() = self.chrome.link_handlers.iter().filter_map(|id| {
-            let rules = &self.folders.get(id)?.link_rules;
-            (!rules.is_empty()).then(|| (id.clone(), rules.clone()))
-        }).collect();
+        *self.link_handlers.borrow_mut() = self
+            .chrome
+            .link_handlers
+            .iter()
+            .filter_map(|id| {
+                let rules = &self.folders.get(id)?.link_rules;
+                (!rules.is_empty()).then(|| (id.clone(), rules.clone()))
+            })
+            .collect();
     }
 
     /// Creates what's visible, drops what isn't, publishes state, saves, focuses.
@@ -4254,9 +4310,7 @@ impl AppWindow {
                 }
                 TerminalEvent::SelectionChanged => this.publish_selection(&addr, window, cx),
                 TerminalEvent::Ended => this.terminal_ended(&block, window, cx),
-                TerminalEvent::ContextMenu(at) => {
-                    this.open_menu("pane", json!({ "pane": block.trim_end_matches(SWAP), "terminal": addr }), Some(*at), window, cx)
-                }
+                TerminalEvent::ContextMenu(at) => this.open_menu("pane", json!({ "pane": block.trim_end_matches(SWAP), "terminal": addr }), Some(*at), window, cx),
                 TerminalEvent::Notice { title, body } => this.error_notice(title, body, window, cx),
             });
             let focus = view.read(cx).focus_handle().clone();
@@ -4298,20 +4352,14 @@ impl AppWindow {
         // Keyboard to the focused pane when it changes (never steal it from an open dialog).
         let model_pane = self.model.focused_pane();
         let block = terminal_block(self.shown_chrome(), self.focused_pane.as_deref());
-        let focused = if block.is_some() && model_pane == self.synced_model_pane {
-            self.focused_pane.clone()
-        } else {
-            model_pane.clone()
-        };
+        let focused = if block.is_some() && model_pane == self.synced_model_pane { self.focused_pane.clone() } else { model_pane.clone() };
         let pane_changed = focused != self.focused_pane;
         // A pane focused some other way, or the block leaving, ends it.
         if (pane_changed && self.focused_block != focused) || self.focused_block.as_ref().is_some_and(|b| !self.mod_block_shown(b)) {
             self.focused_block = None;
         }
         // Mod blocks too, so `pane.go` goes back to a mod it came from.
-        self.pane_history.retain(|id| {
-            self.copies.contains_key(id) || self.model.spaces.iter().any(|s| s.tabs.iter().any(|t| t.root.find(id).is_some()))
-        });
+        self.pane_history.retain(|id| self.copies.contains_key(id) || self.model.spaces.iter().any(|s| s.tabs.iter().any(|t| t.root.find(id).is_some())));
         if let Some(id) = self.focused_block.as_ref().or(model_pane.as_ref()) {
             remember_pane(&mut self.pane_history, id);
         }
@@ -4328,7 +4376,10 @@ impl AppWindow {
         if terminal_block(self.shown_chrome(), focused.as_deref()).is_some() {
             // Only a page switch hands the keyboard to the sidebar: a click on the terminal keeps it there.
             let target = if page_shown { self.page_focus(focused.as_deref(), cx) } else { focused.as_deref().and_then(|p| self.pane_focus(p, cx)) };
-            if (pane_changed || page_shown) && no_dialog && let Some(f) = target {
+            if (pane_changed || page_shown)
+                && no_dialog
+                && let Some(f) = target
+            {
                 f.focus(window, cx);
             }
         } else if let Some(block) = self.agent_block() {
@@ -4458,7 +4509,9 @@ impl AppWindow {
 
     /// Peeks, floats and swapped-in views own keyboard focus without changing the model pane.
     fn focused_terminal(&self, window: &Window, cx: &App) -> Option<&Term> {
-        self.terms.values().find(|t| t.view.read(cx).owns_keyboard_focus(window, cx))
+        self.terms
+            .values()
+            .find(|t| t.view.read(cx).owns_keyboard_focus(window, cx))
             .or_else(|| self.focused_pane.as_deref().and_then(|p| self.pane_term(p)))
             .or_else(|| self.model.focused_pane().and_then(|p| self.pane_term(&p)))
     }
@@ -4536,7 +4589,10 @@ impl AppWindow {
     fn page_focus(&self, pane: Option<&str>, cx: &App) -> Option<FocusHandle> {
         let shows_a_view = pane.is_some_and(|p| self.pane_term(p).is_none() && self.pane_focus(p, cx).is_some());
         let inbox_only = self.shows_view("inbox-panel") && !self.shows_view("sessions") && !self.shows_view("chats");
-        if inbox_only && !shows_a_view && let Some((panel, _)) = &self.inbox_panel {
+        if inbox_only
+            && !shows_a_view
+            && let Some((panel, _)) = &self.inbox_panel
+        {
             return Some(panel.focus_handle(cx));
         }
         pane.and_then(|p| self.pane_focus(p, cx))
@@ -4633,12 +4689,17 @@ impl AppWindow {
         let known: HashSet<&str> = listed.iter().filter_map(|a| a["address"].as_str()).collect();
         let pins = crate::daemon::with_pins(|p| p.clone());
         let candidates: Vec<(String, String, String, Option<String>)> = crate::daemon::with_sessions(|d| {
-            d.items.iter().filter(|(id, item)| item["state"] == "active" && !self.space_hidden(id))
+            d.items
+                .iter()
+                .filter(|(id, item)| item["state"] == "active" && !self.space_hidden(id))
                 .flat_map(|(id, item)| {
                     let name = item["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(id).to_owned();
-                    item["terminals"].as_array().into_iter().flatten().filter(|t| t["role"] == "agent").filter_map(move |t| {
-                        Some((id.clone(), name.clone(), t["address"].as_str()?.to_owned(), t["status"].as_str().map(str::to_owned)))
-                    })
+                    item["terminals"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|t| t["role"] == "agent")
+                        .filter_map(move |t| Some((id.clone(), name.clone(), t["address"].as_str()?.to_owned(), t["status"].as_str().map(str::to_owned))))
                 })
                 .collect()
         });
@@ -4738,8 +4799,7 @@ impl AppWindow {
                     json["status"] = json!(crate::sessions::rollup(conversation_statuses.into_iter().chain([crate::sessions::static_status(json["status"].as_str())])));
                 }
                 // What the tab bar's + makes here when it is neither a terminal nor the new-tab menu.
-                json["new"] = crate::features::new_in_space(&view_kinds, &p.id)
-                    .map_or(Value::Null, |k| json!({ "kind": k.kind, "title": k.title, "icon": k.icon, "svg": k.svg, "command": k.create }));
+                json["new"] = crate::features::new_in_space(&view_kinds, &p.id).map_or(Value::Null, |k| json!({ "kind": k.kind, "title": k.title, "icon": k.icon, "svg": k.svg, "command": k.create }));
                 json["color"] = match session {
                     Some(s) => s.color.as_ref().map_or(Value::Null, |c| json!(c)),
                     None => space_colors.get(&p.id).filter(|c| c.is_string()).cloned().unwrap_or(Value::Null),
@@ -4762,8 +4822,7 @@ impl AppWindow {
             })
             .collect();
         // A window's terminal with the keyboard first, then a layout terminal block.
-        let block = overlay_terminal_block(&self.overlays, self.window_terminal.as_deref())
-            .or_else(|| terminal_block(self.shown_chrome(), self.focused_pane.as_deref()));
+        let block = overlay_terminal_block(&self.overlays, self.window_terminal.as_deref()).or_else(|| terminal_block(self.shown_chrome(), self.focused_pane.as_deref()));
         let focused_pane = if block.is_some() { None } else { m.focused_pane() };
         let mut agents = Vec::new();
         let mut panes = Vec::new();
@@ -4806,9 +4865,7 @@ impl AppWindow {
                     }
                     let Some(addr) = p.terminal() else { continue };
                     let a = m.agents.get(addr);
-                    let title = self.terms.get(&p.id).map(|t| t.view.read(cx).title.clone()).or_else(|| {
-                        self.live.get(addr).and_then(|r| r.get("title")).and_then(Value::as_str).map(str::to_owned)
-                    });
+                    let title = self.terms.get(&p.id).map(|t| t.view.read(cx).title.clone()).or_else(|| self.live.get(addr).and_then(|r| r.get("title")).and_then(Value::as_str).map(str::to_owned));
                     let program = self.program(addr);
                     let display = self.terminal_display(&p, ctx, addr, &program, &home);
                     let tags = terminal_tags.of(addr);
@@ -4850,9 +4907,15 @@ impl AppWindow {
             Some(json!({ "space": p.id, "tab": ctx.id, "terminal": m.address_of(&pane), "shown": self.swapped.get(&pane),
                 "pane": pane, "agent": self.shown_agent(), "cwd": cwd }))
         });
-        let machines = self.documents.iter().map(|(name, slot)| json!({
-            "name": (!name.is_empty()).then_some(name), "layout": slot.layout(),
-        })).collect();
+        let machines = self
+            .documents
+            .iter()
+            .map(|(name, slot)| {
+                json!({
+                    "name": (!name.is_empty()).then_some(name), "layout": slot.layout(),
+                })
+            })
+            .collect();
         let mut changed = mods::publish_machines(Value::Array(machines));
         changed |= mods::publish_daemon_machines(Value::Array(crate::daemon::with_machines(|m| m.list())));
         changed |= mods::publish_workspaces(startable_workspaces());
@@ -4894,9 +4957,8 @@ impl AppWindow {
     /// and moves. Written only when it changes.
     fn write_where(&mut self, cx: &mut Context<Self>) {
         let sessions = self.sessions();
-        let workspaces: HashMap<String, String> = crate::daemon::with_workspaces(|w| {
-            sessions.iter().filter_map(|s| s.workspace.as_ref()).filter_map(|id| Some((id.clone(), w.items.get(id)?["name"].as_str()?.to_owned()))).collect()
-        });
+        let workspaces: HashMap<String, String> =
+            crate::daemon::with_workspaces(|w| sessions.iter().filter_map(|s| s.workspace.as_ref()).filter_map(|id| Some((id.clone(), w.items.get(id)?["name"].as_str()?.to_owned()))).collect());
         let groups: Vec<Option<String>> = sessions
             .iter()
             .map(|s| match (&s.repo, &s.workspace) {
@@ -4959,14 +5021,20 @@ impl AppWindow {
     }
 
     fn flush_documents(&mut self, refresh: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.draining || !self.documents_watching { return; }
+        if self.draining || !self.documents_watching {
+            return;
+        }
         let generation = self.core_generation;
         for (machine, slot) in &mut self.documents {
             slot.dirty |= refresh;
-            if !slot.ready() { continue; }
+            if !slot.ready() {
+                continue;
+            }
             let doc = crate::mirror::Document::capture(&self.model, (!machine.is_empty()).then_some(machine.as_str()));
             let write = (self.drag.is_none() && slot.available && slot.document.as_ref() != Some(&doc)).then_some(doc);
-            if write.is_none() && slot.available && !slot.dirty { continue; }
+            if write.is_none() && slot.available && !slot.dirty {
+                continue;
+            }
             let (tx, rx) = std::sync::mpsc::channel();
             slot.pending = Some(rx);
             slot.dirty = false;
@@ -4981,12 +5049,18 @@ impl AppWindow {
             cx.spawn_in(window, async move |this, cx| {
                 let machine = job.await;
                 let _ = this.update_in(cx, |this, window, cx| {
-                    if generation != this.core_generation || this.draining { return; }
+                    if generation != this.core_generation || this.draining {
+                        return;
+                    }
                     let result = this.documents.get_mut(&machine).and_then(|s| s.pending.take()).and_then(|rx| rx.try_recv().ok());
                     if let Some(result) = result
-                        && this.documents_updated(None, vec![(machine, result)], window, cx) { this.sync(window, cx); }
+                        && this.documents_updated(None, vec![(machine, result)], window, cx)
+                    {
+                        this.sync(window, cx);
+                    }
                 });
-            }).detach();
+            })
+            .detach();
         }
     }
 
@@ -4997,7 +5071,9 @@ impl AppWindow {
 
     /// Finish the accepted edit and any newer projection before the window goes.
     pub fn drain_documents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.draining { return; }
+        if self.draining {
+            return;
+        }
         self.save();
         self.draining = true;
         QUITTING.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -5014,7 +5090,9 @@ impl AppWindow {
             let pending = self.documents.get_mut(&machine).and_then(|s| s.pending.take());
             if let Some(pending) = pending {
                 match pending.recv_timeout(timeout) {
-                    Ok(result) => { self.documents_updated(None, vec![(machine.clone(), result)], window, cx); }
+                    Ok(result) => {
+                        self.documents_updated(None, vec![(machine.clone(), result)], window, cx);
+                    }
                     Err(e) => {
                         tracing::error!("layout on {machine:?} could not finish saving before quit: {e}");
                         continue;
@@ -5023,7 +5101,9 @@ impl AppWindow {
             }
             let slot = &self.documents[&machine];
             let doc = crate::mirror::Document::capture(&self.model, (!machine.is_empty()).then_some(machine.as_str()));
-            if slot.document.as_ref() == Some(&doc) { continue; }
+            if slot.document.as_ref() == Some(&doc) {
+                continue;
+            }
             if !slot.available {
                 tracing::error!("layout on {machine:?} could not save before quit: {}", slot.error.as_deref().unwrap_or("machine unavailable"));
                 continue;
@@ -5040,9 +5120,8 @@ impl AppWindow {
         let mut changed = false;
         // The listing every 500 ms brings the machines alone: redraw only when
         // one's state moved, or the whole window draws twice a second for nothing.
-        let shown = |d: &std::collections::BTreeMap<String, crate::mirror_sync::Slot>| {
-            d.iter().map(|(m, s)| (m.clone(), s.connected, s.available, s.blocked, s.error.clone(), s.layout())).collect::<Vec<_>>()
-        };
+        let shown =
+            |d: &std::collections::BTreeMap<String, crate::mirror_sync::Slot>| d.iter().map(|(m, s)| (m.clone(), s.connected, s.available, s.blocked, s.error.clone(), s.layout())).collect::<Vec<_>>();
         let (listing, was) = (results.is_empty(), shown(&self.documents));
         for (machine, result) in results {
             let Some(slot) = self.documents.get_mut(&machine) else { continue };
@@ -5071,7 +5150,9 @@ impl AppWindow {
                     let notify = slot.connected && blocked && slot.notified_error.as_ref() != Some(&error);
                     slot.available = false;
                     slot.blocked = blocked;
-                    if slot.connected || slot.error.is_none() { slot.error = Some(error.clone()); }
+                    if slot.connected || slot.error.is_none() {
+                        slot.error = Some(error.clone());
+                    }
                     if notify {
                         tracing::warn!("layout on {machine:?} unavailable: {error}");
                         slot.notified_error = Some(error.clone());
@@ -5083,12 +5164,17 @@ impl AppWindow {
             slot.version = version;
             slot.available = slot.connected;
             slot.blocked = false;
-            if slot.connected { slot.error = None; slot.notified_error = None; }
+            if slot.connected {
+                slot.error = None;
+                slot.notified_error = None;
+            }
             slot.document = Some(document.clone());
             if replace {
                 let on = (!machine.is_empty()).then_some(machine.as_str());
                 document.replace(&mut self.model, on);
-                if first && let Some(view) = &self.initial_view { view.apply_machine(&mut self.model, on); }
+                if first && let Some(view) = &self.initial_view {
+                    view.apply_machine(&mut self.model, on);
+                }
                 // The view's fallback picks the first space, which another page may not show.
                 let tabs = crate::pages::load(&crate::pages::kinds());
                 self.fit_active_space(&tabs, &self.layout_name.clone());
@@ -5105,11 +5191,13 @@ impl AppWindow {
             for machine in kept() {
                 let Some(name) = machine["name"].as_str() else { continue };
                 let state = machine["state"].as_str().unwrap_or("unavailable");
-                let reason = (state != "connected").then(|| machine["why"].as_str().map(str::to_owned).unwrap_or_else(|| match state {
-                    "needs_update" => format!("{name} needs a core update; run hc machine update {name}"),
-                    "needs_login" => format!("{name} needs login; run hc machine login {name}"),
-                    _ => format!("{name} is {state}"),
-                }));
+                let reason = (state != "connected").then(|| {
+                    machine["why"].as_str().map(str::to_owned).unwrap_or_else(|| match state {
+                        "needs_update" => format!("{name} needs a core update; run hc machine update {name}"),
+                        "needs_login" => format!("{name} needs login; run hc machine login {name}"),
+                        _ => format!("{name} is {state}"),
+                    })
+                });
                 let slot = self.documents.entry(name.to_owned()).or_default();
                 slot.connection(state == "connected", machine["since_ms"].as_u64(), reason);
                 slot.legacy_child_lifetime = core_client::compat::legacy_child_lifetime(&machine["version"]);
@@ -5180,9 +5268,7 @@ impl AppWindow {
             "tab": tab.or_else(|| self.model.active_tab()).map(|t| &t.id),
             "space": space.map(|s| &s.id),
         });
-        let handlers: Vec<_> = click.handlers.iter().map(|(id, link)| {
-            (id.clone(), (self.folders.get(id).map(|f| f.dir.clone()), link.clone()))
-        }).collect();
+        let handlers: Vec<_> = click.handlers.iter().map(|(id, link)| (id.clone(), (self.folders.get(id).map(|f| f.dir.clone()), link.clone()))).collect();
         let native = click.native.clone();
         let machine = address.split_once('/').map(|(machine, _)| machine.to_owned());
         let id = mods::new_overlay_id();
@@ -5199,7 +5285,8 @@ impl AppWindow {
                     let call = call.map_err(|e| e.to_string())?.map_err(|e| format!("{e:#}"))?;
                     call.await.map_err(|e| format!("{e:#}"))
                 }
-            }).await;
+            })
+            .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if let Some(task) = this.link_tasks.remove(&task_id) {
                     task.detach();
@@ -5369,7 +5456,8 @@ impl AppWindow {
             return;
         }
         let rec = self.live.get(addr);
-        let mut notification = if rec.is_some() { self.agent_notification(addr, alert) } else { row_notification(row, if alert == model::Alert::Blocked { Level::NeedsYou.as_str() } else { Level::Info.as_str() }) };
+        let mut notification =
+            if rec.is_some() { self.agent_notification(addr, alert) } else { row_notification(row, if alert == model::Alert::Blocked { Level::NeedsYou.as_str() } else { Level::Info.as_str() }) };
         if delivery.desktop {
             self.send_desktop(addr, &notification);
         }
@@ -5443,9 +5531,7 @@ impl AppWindow {
         let (session, task) = crate::agent_toast::session_and_task(top, machine);
         let text = |r: Option<&Value>, key: &str| r.and_then(|r| r.pointer(key)).and_then(Value::as_str).map(str::to_owned);
         let (msg, topic) = (text(rec, "/status/msg"), text(top, "/title"));
-        let facts = crate::agent_toast::Facts {
-            agent: &name, session: session.as_ref(), task: task.as_deref(), msg: msg.as_deref(), topic: topic.as_deref(), place: place.as_deref(), machine,
-        };
+        let facts = crate::agent_toast::Facts { agent: &name, session: session.as_ref(), task: task.as_deref(), msg: msg.as_deref(), topic: topic.as_deref(), place: place.as_deref(), machine };
         crate::agent_toast::notification(alert, &facts)
     }
 
@@ -5458,7 +5544,11 @@ impl AppWindow {
         if QUITTING.load(std::sync::atomic::Ordering::SeqCst) {
             return false;
         }
-        let missing = self.model.tabs().flat_map(|c| c.root.terminals()).chain(self.chrome.terminals())
+        let missing = self
+            .model
+            .tabs()
+            .flat_map(|c| c.root.terminals())
+            .chain(self.chrome.terminals())
             .filter_map(|n| n.terminal().filter(|a| !self.live.contains_key(*a) && !self.just_born(a)).map(|a| (n.id.clone(), a.to_owned())))
             .collect::<Vec<_>>();
         if !missing.is_empty() && !self.checking_closed {
@@ -5476,11 +5566,11 @@ impl AppWindow {
             {
                 continue;
             }
-            let Some(space) = record.pointer("/labels/ktrlr.space").and_then(Value::as_str).filter(|s| !s.is_empty()) else { continue; };
+            let Some(space) = record.pointer("/labels/ktrlr.space").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+                continue;
+            };
             let tab = record.pointer("/labels/ktrlr.tab").and_then(Value::as_str).filter(|s| !s.is_empty());
-            orphans.entry(key.to_owned()).or_default().push((
-                addr.clone(), crate::mirror::qualify(space, machine), tab.map(|t| crate::mirror::qualify(t, machine)),
-            ));
+            orphans.entry(key.to_owned()).or_default().push((addr.clone(), crate::mirror::qualify(space, machine), tab.map(|t| crate::mirror::qualify(t, machine))));
         }
         for (machine, orphans) in orphans {
             self.start_adoptions(machine, orphans, window, cx);
@@ -5526,12 +5616,15 @@ impl AppWindow {
                     this.changing_terminals.remove(addr);
                 }
                 let on = (!machine.is_empty()).then_some(machine.as_str());
-                if generation != this.core_generation || this.draining || this.require_document(on).is_err() { return; }
-                let verified = checked.into_iter().filter_map(|((addr, space, tab), ready)| {
-                    (ready && this.model.pane_of(&addr).is_none()
-                        && this.live.get(&addr).is_some_and(|r| adoptable(r, &space, tab.as_deref(), on)))
-                        .then_some((addr, space, tab))
-                }).collect::<Vec<_>>();
+                if generation != this.core_generation || this.draining || this.require_document(on).is_err() {
+                    return;
+                }
+                let verified = checked
+                    .into_iter()
+                    .filter_map(|((addr, space, tab), ready)| {
+                        (ready && this.model.pane_of(&addr).is_none() && this.live.get(&addr).is_some_and(|r| adoptable(r, &space, tab.as_deref(), on))).then_some((addr, space, tab))
+                    })
+                    .collect::<Vec<_>>();
                 if !verified.is_empty() {
                     this.adopt(verified);
                     this.show_pending_space(cx);
@@ -5539,7 +5632,8 @@ impl AppWindow {
                     this.flush_documents(false, window, cx);
                 }
             });
-        }).detach();
+        })
+        .detach();
     }
 
     fn adopt(&mut self, verified: Vec<Adoption>) {
@@ -5568,7 +5662,13 @@ impl AppWindow {
                 .and_then(Value::as_str)
                 .map(str::to_owned)
                 // (a pid on another machine or inside WSL means nothing here)
-                .or_else(|| rec.get("pid").and_then(Value::as_u64).filter(|_| !addr.contains('/') && crate::wsl::active().is_none()).and_then(crate::process_cwd::read).map(|p| p.to_string_lossy().into_owned()))
+                .or_else(|| {
+                    rec.get("pid")
+                        .and_then(Value::as_u64)
+                        .filter(|_| !addr.contains('/') && crate::wsl::active().is_none())
+                        .and_then(crate::process_cwd::read)
+                        .map(|p| p.to_string_lossy().into_owned())
+                })
                 .or_else(|| rec.get("cwd").and_then(Value::as_str).map(str::to_owned));
             let Some(cwd) = cwd else { continue };
             let busy = busy(rec);
@@ -5659,18 +5759,22 @@ impl AppWindow {
         let core = self.core.clone();
         let address = address.to_owned();
         cx.spawn_in(window, async move |this, cx| {
-            let failure = cx.background_executor().spawn(async move {
-                let record = core.call("terminal.get", json!({"terminal": address})).ok()?;
-                launch_failure(&record, "")?;
-                let output = core.call("terminal.read", json!({"terminal": address, "lines": 5})).unwrap_or(Value::Null);
-                launch_failure(&record, output["text"].as_str().unwrap_or_default())
-            }).await;
+            let failure = cx
+                .background_executor()
+                .spawn(async move {
+                    let record = core.call("terminal.get", json!({"terminal": address})).ok()?;
+                    launch_failure(&record, "")?;
+                    let output = core.call("terminal.read", json!({"terminal": address, "lines": 5})).unwrap_or(Value::Null);
+                    launch_failure(&record, output["text"].as_str().unwrap_or_default())
+                })
+                .await;
             if let Some(body) = failure {
                 let _ = this.update_in(cx, |this, window, cx| {
                     this.open_overlay(mods::new_overlay_id(), json!({"kind":"toast", "notification":{"title":"Terminal failed to start", "body":body, "level":"error"}}), window, cx);
                 });
             }
-        }).detach();
+        })
+        .detach();
     }
 
     // ---- creating terminals ------------------------------------------------
@@ -5718,14 +5822,10 @@ impl AppWindow {
         }
         let Program { argv, env, .. } = program;
         let argv = argv.unwrap_or_default();
-        let labels: core_client::types::Labels = [
-            ("ktrlr.space", crate::mirror::local(space, on)),
-            ("ktrlr.tab", crate::mirror::local(ctx, on)),
-            ("ktrlr.seen", "0"),
-        ]
-        .into_iter()
-        .map(|(key, value)| (key.to_owned(), value.to_owned()))
-        .collect();
+        let labels: core_client::types::Labels = [("ktrlr.space", crate::mirror::local(space, on)), ("ktrlr.tab", crate::mirror::local(ctx, on)), ("ktrlr.seen", "0")]
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+            .collect();
         let spec = |argv: Vec<String>, cwd: Option<String>| {
             let mut spec = core_client::types::RunSpec::new(argv);
             spec.cwd = cwd;
@@ -5738,9 +5838,7 @@ impl AppWindow {
         };
         let (addr, cwd) = run_following_folder(cwd, follow, on, |cwd| match self.core.run(&spec(argv.clone(), cwd.clone())) {
             // An agent on a machine without `sh` (Windows): in its PowerShell instead.
-            Err(e) if on.is_some() && argv.first().map(String::as_str) == Some("sh") && format!("{e:#}").contains("not found") => {
-                self.core.run(&spec(Self::powershell_argv(&argv), cwd))
-            }
+            Err(e) if on.is_some() && argv.first().map(String::as_str) == Some("sh") && format!("{e:#}").contains("not found") => self.core.run(&spec(Self::powershell_argv(&argv), cwd)),
             r => r,
         })
         .map_err(|e| format!("cannot start a terminal: {e:#}"))?;
@@ -5803,13 +5901,21 @@ impl AppWindow {
     /// A space with its first tab and terminal, shown at once unless focus is false.
     /// `machine`: another machine (`hc machine ls`). Without `folder`, it starts in the
     /// focused pane's folder when that pane is on the same machine, else in that machine's home.
-    fn new_space(&mut self, name: &str, folder: Option<String>, ctx_name: Option<&str>, argv: Option<Vec<String>>, task: Option<&str>, machine: Option<String>, focus: bool, window: &Window) -> Result<Value, String> {
+    fn new_space(
+        &mut self,
+        name: &str,
+        folder: Option<String>,
+        ctx_name: Option<&str>,
+        argv: Option<Vec<String>>,
+        task: Option<&str>,
+        machine: Option<String>,
+        focus: bool,
+        window: &Window,
+    ) -> Result<Value, String> {
         let follow = folder.is_none();
         let on = machine.as_deref();
         // The focused pane's folder only means something on its own machine.
-        let here = || self.model.focused_pane().and_then(|p| self.model.address_of(&p))
-            .filter(|a| a.split_once('/').map(|(m, _)| m) == on)
-            .and_then(|a| self.cwds.get(&a).cloned());
+        let here = || self.model.focused_pane().and_then(|p| self.model.address_of(&p)).filter(|a| a.split_once('/').map(|(m, _)| m) == on).and_then(|a| self.cwds.get(&a).cloned());
         let folder = folder.or_else(here).unwrap_or_else(|| if on.is_some() { String::new() } else { home() });
         let (space, ctx, pane) = (self.model.fresh_id_on("sp", on), self.model.fresh_id_on("tb", on), self.model.fresh_id_on("p", on));
         let size = self.initial_size(&Tab::new(&ctx, "", &pane, "").root, &pane, window);
@@ -5817,7 +5923,11 @@ impl AppWindow {
         let (addr, folder) = self.spawn(program, folder, follow, &space, &ctx, on, size, window)?;
         let ctx_name = ctx_name.map(str::trim).unwrap_or_default();
         let tab = Tab::new(&ctx, ctx_name, &pane, &addr);
-        if focus { self.model.add_space(&space, name.trim(), &folder, tab) } else { self.model.add_space_unshown(&space, name.trim(), &folder, tab) }
+        if focus {
+            self.model.add_space(&space, name.trim(), &folder, tab)
+        } else {
+            self.model.add_space_unshown(&space, name.trim(), &folder, tab)
+        }
         if let Some(p) = self.model.space_mut(&space) {
             p.machine = machine;
         }
@@ -5826,7 +5936,17 @@ impl AppWindow {
 
     /// A tab in a space (default: the shown one), shown at once unless focus is false.
     #[allow(clippy::too_many_arguments)]
-    fn new_tab(&mut self, space: Option<String>, name: &str, folder: Option<String>, argv: Option<Vec<String>>, launcher: Option<&str>, task: Option<&str>, focus: bool, window: &Window) -> Result<Value, String> {
+    fn new_tab(
+        &mut self,
+        space: Option<String>,
+        name: &str,
+        folder: Option<String>,
+        argv: Option<Vec<String>>,
+        launcher: Option<&str>,
+        task: Option<&str>,
+        focus: bool,
+        window: &Window,
+    ) -> Result<Value, String> {
         let space = self.tab_target(space)?;
         let on = self.machine_of(&space);
         let (program, folder) = self.new_terminal_program(argv, launcher, task, folder, on.as_deref())?;
@@ -5930,8 +6050,7 @@ impl AppWindow {
         let new = self.model.fresh_id_on("p", on.as_deref());
         let mut root = self.model.tab(&ctx).expect("target tab").root.clone();
         root.split(&target, axis, Node::block(new.clone(), Content::Terminal { terminal: String::new() }), "initial-size".into());
-        let size = self.model.active_tab().filter(|tab| tab.id == ctx)
-            .and_then(|_| self.initial_size(&root, &new, window));
+        let size = self.model.active_tab().filter(|tab| tab.id == ctx).and_then(|_| self.initial_size(&root, &new, window));
         let (addr, _) = self.spawn(program, cwd, follow, &space, &ctx, on.as_deref(), size, window)?;
         self.model.split(&target, axis, &new, &addr);
         Ok(json!({ "pane": new, "terminal": addr }))
@@ -6018,7 +6137,11 @@ impl AppWindow {
         let props = json!({ "machine": link.machine, "file": link.path });
         let open = self.model.spaces.iter().find_map(|space| {
             space.tabs.iter().find_map(|t| {
-                let pane = t.root.panes().into_iter().find(|n| matches!(n.content(), Some(Content::View { view, props: p }) if view == crate::drive_view::VIEW && p["file"] == props["file"] && p["machine"] == props["machine"]))?;
+                let pane = t
+                    .root
+                    .panes()
+                    .into_iter()
+                    .find(|n| matches!(n.content(), Some(Content::View { view, props: p }) if view == crate::drive_view::VIEW && p["file"] == props["file"] && p["machine"] == props["machine"]))?;
                 Some((space.id.clone(), t.id.clone(), pane.id.clone()))
             })
         });
@@ -6065,19 +6188,28 @@ impl AppWindow {
         let core = self.core.clone();
         let generation = self.core_generation;
         cx.spawn_in(window, async move |this, cx| {
-            let checked = cx.background_executor().spawn(async move {
-                missing.into_iter().map(|(pane, addr)| {
-                    let result = core.call("terminal.get", json!({"terminal":addr}));
-                    (pane, addr, result)
-                }).collect::<Vec<_>>()
-            }).await;
+            let checked = cx
+                .background_executor()
+                .spawn(async move {
+                    missing
+                        .into_iter()
+                        .map(|(pane, addr)| {
+                            let result = core.call("terminal.get", json!({"terminal":addr}));
+                            (pane, addr, result)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
             let _ = this.update_in(cx, |this, window, cx| this.checked_closed(generation, checked, window, cx));
-        }).detach();
+        })
+        .detach();
     }
 
     fn checked_closed(&mut self, generation: u64, checked: Vec<(String, String, anyhow::Result<Value>)>, window: &mut Window, cx: &mut Context<Self>) {
         self.checking_closed = false;
-        if generation != self.core_generation { return; }
+        if generation != self.core_generation {
+            return;
+        }
         let mut changed = false;
         let shown = self.model.active.clone();
         for (pane, addr, result) in checked {
@@ -6127,8 +6259,12 @@ impl AppWindow {
             self.model.focus_pane(&p);
             return Ok(json!({ "pane": p }));
         }
-        if !self.live.contains_key(addr) { return Err(format!("no running terminal {addr:?}")); }
-        if self.changing_terminals.contains(addr) { return Err("This terminal already has a pane change in progress.".into()); }
+        if !self.live.contains_key(addr) {
+            return Err(format!("no running terminal {addr:?}"));
+        }
+        if self.changing_terminals.contains(addr) {
+            return Err("This terminal already has a pane change in progress.".into());
+        }
         let space = self.model.active_space().map(|p| p.id.clone()).ok_or("no session to keep it in")?;
         let machine = self.machine_of(&space);
         if addr.split_once('/').map(|(m, _)| m) != machine.as_deref() {
@@ -6136,23 +6272,28 @@ impl AppWindow {
         }
         self.require_document(machine.as_deref())?;
         let target = matches!(place, "right" | "down").then(|| self.model.focused_pane()).flatten();
-        let ctx = target.as_deref().and_then(|p| self.model.tab_of(p)).map(|t| t.id.clone())
-            .unwrap_or_else(|| self.model.fresh_id_on("tb", machine.as_deref()));
+        let ctx = target.as_deref().and_then(|p| self.model.tab_of(p)).map(|t| t.id.clone()).unwrap_or_else(|| self.model.fresh_id_on("tb", machine.as_deref()));
         let pane = self.model.fresh_id_on("p", machine.as_deref());
-        let name = self.live.get(addr).and_then(|r| r["name"].as_str()).filter(|s| !s.is_empty()).map(str::to_owned)
-            .or_else(|| self.model.agents.get(addr).and_then(|a| a.app.as_deref()).map(crate::programs::name)).unwrap_or_else(|| addr.to_owned());
+        let name = self
+            .live
+            .get(addr)
+            .and_then(|r| r["name"].as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| self.model.agents.get(addr).and_then(|a| a.app.as_deref()).map(crate::programs::name))
+            .unwrap_or_else(|| addr.to_owned());
         let (address, place) = (addr.to_owned(), place.to_owned());
         let reply = json!({"pending":true,"terminal":addr,"pane":pane,"tab":ctx});
-        self.start_terminal_change(address, TerminalChange::Keep {
-            space, tab: ctx, pane, name, target, axis: if place == "right" { Axis::Row } else { Axis::Column },
-        }, window, cx);
+        self.start_terminal_change(address, TerminalChange::Keep { space, tab: ctx, pane, name, target, axis: if place == "right" { Axis::Row } else { Axis::Column } }, window, cx);
         Ok(reply)
     }
 
     /// Parking changes labels/keep in the background; only a successful reply removes the pane.
     fn park_terminal(&mut self, addr: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
         self.require_document(addr.split_once('/').map(|(m, _)| m))?;
-        if self.changing_terminals.contains(addr) { return Err("This terminal already has a pane change in progress.".into()); }
+        if self.changing_terminals.contains(addr) {
+            return Err("This terminal already has a pane change in progress.".into());
+        }
         self.start_terminal_change(addr.to_owned(), TerminalChange::Park, window, cx);
         Ok(json!({"pending":true,"terminal":addr}))
     }
@@ -6161,9 +6302,12 @@ impl AppWindow {
         let machine = address.split_once('/').map(|(m, _)| m);
         let opted_out = self.live.get(&address).is_some_and(core_client::labels::opts_out_of_keep);
         let (keep, labels) = match &change {
-            TerminalChange::Keep { space, tab, .. } => (!opted_out, json!({
-                "ktrlr.space":crate::mirror::local(space, machine), "ktrlr.tab":crate::mirror::local(tab, machine),
-            })),
+            TerminalChange::Keep { space, tab, .. } => (
+                !opted_out,
+                json!({
+                    "ktrlr.space":crate::mirror::local(space, machine), "ktrlr.tab":crate::mirror::local(tab, machine),
+                }),
+            ),
             TerminalChange::Park => (false, json!({"ktrlr.space":"","ktrlr.tab":""})),
         };
         let (tx, rx) = std::sync::mpsc::channel();
@@ -6177,30 +6321,38 @@ impl AppWindow {
                 core.call("terminal.label", json!({"terminal":addr,"labels":labels}))?;
                 core.call("terminal.keep", json!({"terminal":addr,"keep":keep}))?;
                 anyhow::Ok(())
-            })().map_err(|e| format!("{e:#}"));
+            })()
+            .map_err(|e| format!("{e:#}"));
             let _ = tx.send(result);
         });
         cx.spawn_in(window, async move |this, cx| {
             job.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                if this.draining { return; }
+                if this.draining {
+                    return;
+                }
                 let Some(pending) = this.pending_terminals.remove(&address) else { return };
                 let result = pending.reply.try_recv().unwrap_or_else(|e| Err(format!("terminal change reply missing: {e}")));
                 this.apply_terminal_change(address, pending.change, result, window, cx);
             });
-        }).detach();
+        })
+        .detach();
     }
 
     fn apply_terminal_change(&mut self, address: String, change: TerminalChange, result: Result<(), String>, window: &mut Window, cx: &mut Context<Self>) {
         self.changing_terminals.remove(&address);
         if let Err(error) = result {
             tracing::error!("terminal change for {address} failed: {error}");
-            if !self.draining { self.layout_notice("Could not change terminal pane", &error, window, cx); }
+            if !self.draining {
+                self.layout_notice("Could not change terminal pane", &error, window, cx);
+            }
             return;
         }
         match change {
             TerminalChange::Keep { space, tab, pane, name, target, axis } => {
-                if !self.live.contains_key(&address) { return; }
+                if !self.live.contains_key(&address) {
+                    return;
+                }
                 if self.model.space(&space).is_none() {
                     if let Err(error) = self.park_terminal(&address, window, cx) {
                         tracing::error!("cannot undo pane placement into closed space: {error}");
@@ -6208,18 +6360,21 @@ impl AppWindow {
                     return;
                 }
                 if self.model.pane_of(&address).is_none() {
-                    let destination = target.filter(|p| self.model.tab_of(p).is_some_and(|t| t.id == tab))
-                        .or_else(|| self.model.tab(&tab).and_then(|t| t.root.panes().first().map(|p| p.id.clone())));
+                    let destination = target.filter(|p| self.model.tab_of(p).is_some_and(|t| t.id == tab)).or_else(|| self.model.tab(&tab).and_then(|t| t.root.panes().first().map(|p| p.id.clone())));
                     if let Some(target) = destination {
                         self.model.split(&target, axis, &pane, &address);
                     } else {
                         self.model.add_tab(&space, Tab::new(&tab, &name, &pane, &address));
                     }
                 }
-                if let Some(pane) = self.model.pane_of(&address) { self.model.focus_pane(&pane); }
+                if let Some(pane) = self.model.pane_of(&address) {
+                    self.model.focus_pane(&pane);
+                }
             }
             TerminalChange::Park => {
-                if let Some(pane) = self.model.pane_of(&address) { self.model.remove_pane(&pane); }
+                if let Some(pane) = self.model.pane_of(&address) {
+                    self.model.remove_pane(&pane);
+                }
             }
         }
         if !self.draining {
@@ -6248,9 +6403,7 @@ impl AppWindow {
             for address in addresses {
                 let core = core.clone();
                 let addr = address.clone();
-                let result = cx.background_executor().spawn(async move {
-                    core.call("terminal.kill", json!({ "terminal": addr }))
-                }).await;
+                let result = cx.background_executor().spawn(async move { core.call("terminal.kill", json!({ "terminal": addr })) }).await;
                 let _ = this.update(cx, |this, _| {
                     if result.is_ok() && this.live.contains_key(&address) {
                         // The live snapshot may still predate the kill's reply.
@@ -6260,7 +6413,8 @@ impl AppWindow {
                     }
                 });
             }
-        }).detach();
+        })
+        .detach();
     }
 
     // ---- commands ----------------------------------------------------------
@@ -6281,8 +6435,7 @@ impl AppWindow {
             "pane.close" => Self::arg(&args, "pane").is_none(),
             _ => false,
         };
-        if implicit_close && self.overlays.iter().any(|o| o.kind.modal_keys())
-        {
+        if implicit_close && self.overlays.iter().any(|o| o.kind.modal_keys()) {
             self.run("overlay.close", json!({}), window, cx);
         } else {
             self.run(name, args, window, cx);
@@ -6468,10 +6621,7 @@ impl AppWindow {
             return json!({ "error": error });
         }
         // pane.go from a mod block starts at the block, not at the terminal block focused before it.
-        if terminal_block(self.shown_chrome(), self.focused_pane.as_deref()).is_some()
-            && needs_model_pane(name, &args)
-            && !(name == "pane.go" && self.focused_block.is_some())
-        {
+        if terminal_block(self.shown_chrome(), self.focused_pane.as_deref()).is_some() && needs_model_pane(name, &args) && !(name == "pane.go" && self.focused_block.is_some()) {
             return json!({ "error": "a terminal layout block is focused, not a pane; focus a pane or pass an explicit pane id" });
         }
         if person && asks_name_first(name) && args.get("name").is_none_or(Value::is_null) {
@@ -6483,21 +6633,50 @@ impl AppWindow {
         }
         if name == "space.new" {
             let machine = new_space_machine(&args, person, self.scoped_machine(), &self.model);
-            if !args.is_object() { args = json!({}); }
+            if !args.is_object() {
+                args = json!({});
+            }
             args["machine"] = json!(machine);
         }
-        if matches!(name, "space.new" | "space.close" | "space.rename" | "space.move" | "tab.new" | "tab.close" | "tab.rename" | "tab.move" | "tab.join" | "pane.detach" | "pane.split" | "pane.close" | "pane.swap" | "pane.rename" | "pane.resize" | "terminal.keep" | "terminal.park") {
+        if matches!(
+            name,
+            "space.new"
+                | "space.close"
+                | "space.rename"
+                | "space.move"
+                | "tab.new"
+                | "tab.close"
+                | "tab.rename"
+                | "tab.move"
+                | "tab.join"
+                | "pane.detach"
+                | "pane.split"
+                | "pane.close"
+                | "pane.swap"
+                | "pane.rename"
+                | "pane.resize"
+                | "terminal.keep"
+                | "terminal.park"
+        ) {
             let node = ["id", "space", "pane"].into_iter().find_map(|k| Self::arg(&args, k));
             let target = node.and_then(|id| self.model.space(id).or_else(|| self.model.space_of(id))).or_else(|| self.model.active_space());
-            let machine = if name == "space.new" { Self::arg(&args, "machine") }
-                else if name == "terminal.park" { Self::arg(&args, "terminal").and_then(|a| a.split_once('/').map(|(m, _)| m)) }
-                else { target.and_then(|s| s.machine.as_deref()) };
-            if let Err(error) = self.require_document(machine) { return json!({"error":error}); }
+            let machine = if name == "space.new" {
+                Self::arg(&args, "machine")
+            } else if name == "terminal.park" {
+                Self::arg(&args, "terminal").and_then(|a| a.split_once('/').map(|(m, _)| m))
+            } else {
+                target.and_then(|s| s.machine.as_deref())
+            };
+            if let Err(error) = self.require_document(machine) {
+                return json!({"error":error});
+            }
         }
         if name == "layout.resize"
             && let Some(space) = Self::arg(&args, "id").and_then(|id| self.model.space_of(id))
             && let Err(error) = self.require_document(space.machine.as_deref())
-        { return json!({"error":error}); }
+        {
+            return json!({"error":error});
+        }
         self.reply = None;
         self.dispatch(name, &args, person, window, cx);
         self.flush_documents(false, window, cx);
@@ -6531,9 +6710,8 @@ impl AppWindow {
     /// model again when the daemon's sessions changed, so a session.update shows in the next menu.
     fn settle_sessions(&mut self, cx: &mut Context<Self>) {
         let before = (self.pending.len(), self.failures.len());
-        let removed = crate::daemon::with_sessions(|d| {
-            crate::sessions::pending::settle(&mut self.pending, &mut self.failures, |id| d.items.get(id).and_then(|s| s["state"].as_str()).map(str::to_owned))
-        });
+        let removed =
+            crate::daemon::with_sessions(|d| crate::sessions::pending::settle(&mut self.pending, &mut self.failures, |id| d.items.get(id).and_then(|s| s["state"].as_str()).map(str::to_owned)));
         let changed = !removed.is_empty() || before != (self.pending.len(), self.failures.len()) || published_daemon_state() != self.sessions_published;
         self.gone_sessions.extend(removed);
         if changed {
@@ -6570,7 +6748,13 @@ impl AppWindow {
         }
         let calls = self.session_calls.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let result = cx.background_executor().spawn({ let name = name.clone(); async move { calls.lifecycle(&name, params) } }).await;
+            let result = cx
+                .background_executor()
+                .spawn({
+                    let name = name.clone();
+                    async move { calls.lifecycle(&name, params) }
+                })
+                .await;
             let Err(e) = result else {
                 if name == "session.start" {
                     let _ = this.update(cx, |this, _| this.pending_space = Some((id.clone(), std::time::Instant::now())));
@@ -6658,7 +6842,15 @@ impl AppWindow {
     }
 
     /// Shows the dialog; Confirm runs the command, forced when work was at risk.
-    fn show_session_risk(&mut self, dialog: Entity<crate::session_risk::SessionRisk>, lifecycle: crate::session_risk::Lifecycle, id: String, label: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_session_risk(
+        &mut self,
+        dialog: Entity<crate::session_risk::SessionRisk>,
+        lifecycle: crate::session_risk::Lifecycle,
+        id: String,
+        label: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let subscription = cx.subscribe_in(&dialog, window, move |this, dialog, event: &crate::session_risk::SessionRiskEvent, window, cx| {
             let force = dialog.read(cx).needs_force();
             this.close_session_risk(window, cx);
@@ -6750,7 +6942,9 @@ impl AppWindow {
         let Some((panel, _)) = &self.workflows_panel else { return Err(format!("no workflow {id:?}")) };
         let Some(title) = panel.read(cx).title_of(&id) else { return Err(format!("no workflow {id:?}")) };
         let tags = panel.read(cx).tags_of(&id);
-        self.show_item_edit(id, crate::item_edit::EditKind::Workflow, title, None, tags, None, window, cx, |this, id, saved, window, cx| this.write_record_edit(crate::item_edit::EditKind::Workflow, id, saved, window, cx));
+        self.show_item_edit(id, crate::item_edit::EditKind::Workflow, title, None, tags, None, window, cx, |this, id, saved, window, cx| {
+            this.write_record_edit(crate::item_edit::EditKind::Workflow, id, saved, window, cx)
+        });
         Ok(())
     }
 
@@ -6770,7 +6964,9 @@ impl AppWindow {
             self.close_item_edit(window, cx);
             return Ok(());
         }
-        let Some(row) = crate::daemon::with_workspaces(|w| w.items.get(id).cloned()) else { return Err(format!("no workspace {id:?}: an id is <machine>/workspace/<key>, as workspace.list shows it")) };
+        let Some(row) = crate::daemon::with_workspaces(|w| w.items.get(id).cloned()) else {
+            return Err(format!("no workspace {id:?}: an id is <machine>/workspace/<key>, as workspace.list shows it"));
+        };
         let name = row["name"].as_str().filter(|n| !n.is_empty()).or(row["key"].as_str()).unwrap_or(id).to_owned();
         let tags = crate::session_tags::tags_of(&row["tags"]);
         let kind = crate::item_edit::EditKind::Workspace;
@@ -6957,7 +7153,15 @@ impl AppWindow {
 
     /// The New Session dialog: on `machine` with `want` preselected, on the Chats segment when `chat` is set (with the
     /// workspace to start on), and with `prefill`'s fields when another record opened it.
-    fn open_new_session(&mut self, want: Option<String>, machine: Option<String>, chat: Option<Option<String>>, prefill: Option<crate::new_session::Prefill>, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_new_session(
+        &mut self,
+        want: Option<String>,
+        machine: Option<String>,
+        chat: Option<Option<String>>,
+        prefill: Option<crate::new_session::Prefill>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let dialog = cx.new(|cx| {
             let dialog = crate::new_session::NewSession::new(std::sync::Arc::new(crate::new_session::DaemonBackend), want, machine, window, cx);
             let dialog = match chat {
@@ -6995,9 +7199,11 @@ impl AppWindow {
         cx.spawn_in(window, async move |this, cx| {
             let asked = item.clone();
             let shown = cx.background_executor().spawn(async move { crate::daemon::call("inbox_item.show", json!({ "item": asked })) }).await;
-            let _ = this.update_in(cx, |this, window, cx| match shown.map_err(|e| format!("{e:#}")).and_then(|row| crate::inbox_view::Item::from_row(&row).ok_or_else(|| format!("the daemon sent no item for {item}"))) {
-                Ok(item) => then(this, item, window, cx),
-                Err(error) => this.command_error("inbox_item.show", &error, window, cx),
+            let _ = this.update_in(cx, |this, window, cx| {
+                match shown.map_err(|e| format!("{e:#}")).and_then(|row| crate::inbox_view::Item::from_row(&row).ok_or_else(|| format!("the daemon sent no item for {item}"))) {
+                    Ok(item) => then(this, item, window, cx),
+                    Err(error) => this.command_error("inbox_item.show", &error, window, cx),
+                }
             });
         })
         .detach();
@@ -7065,7 +7271,8 @@ impl AppWindow {
             let _ = this.update_in(cx, |this, window, cx| match sent {
                 Ok(_) => {
                     this.close_inbox_send(window, cx);
-                    let label = crate::daemon::with_sessions(|s| s.items.get(&session).and_then(|i| i["name"].as_str().filter(|n| !n.is_empty()).map(str::to_owned))).unwrap_or_else(|| session.clone());
+                    let label =
+                        crate::daemon::with_sessions(|s| s.items.get(&session).and_then(|i| i["name"].as_str().filter(|n| !n.is_empty()).map(str::to_owned))).unwrap_or_else(|| session.clone());
                     this.layout_notice(&format!("Sent to {label}"), "", window, cx);
                     done(Ok(json!({ "item": item.id, "session": session })));
                 }
@@ -7202,10 +7409,15 @@ impl AppWindow {
                     return self.fail(format!("{} cannot start a chat: {why}", workspace.name));
                 }
                 let taken: Vec<_> = crate::daemon::with_sessions(|d| {
-                    d.items.values().filter_map(|s| Some(crate::new_session::SessionRef {
-                        machine: s["machine"].as_str()?.to_owned(),
-                        slug: s["slug"].as_str().filter(|s| !s.is_empty()).map(str::to_owned).unwrap_or_else(|| crate::new_session::slugify(s["name"].as_str().unwrap_or_default())),
-                    })).collect()
+                    d.items
+                        .values()
+                        .filter_map(|s| {
+                            Some(crate::new_session::SessionRef {
+                                machine: s["machine"].as_str()?.to_owned(),
+                                slug: s["slug"].as_str().filter(|s| !s.is_empty()).map(str::to_owned).unwrap_or_else(|| crate::new_session::slugify(s["name"].as_str().unwrap_or_default())),
+                            })
+                        })
+                        .collect()
                 });
                 let input = crate::new_session::chat_input(&workspace, &crate::new_session::direct_chat_name(&workspace, &taken), "");
                 let calls = self.session_calls.clone();
@@ -7215,7 +7427,8 @@ impl AppWindow {
                         Ok(session) => this.pending_space = session["id"].as_str().map(|id| (id.to_owned(), std::time::Instant::now())),
                         Err(e) => this.command_error("chat.new", &e.message, window, cx),
                     });
-                }).detach();
+                })
+                .detach();
             }
             "space.close" => {
                 let Some(id) = Self::owned(a, "id").or_else(|| self.shown_empty_session()).or_else(|| self.model.active.clone()) else { return self.fail("no session to close") };
@@ -7454,19 +7667,27 @@ impl AppWindow {
                 self.answer(r);
             }
             "workflow.panel" => {
-                let r = self.flow_view_for(a).map(|view| view.update(cx, |v, cx| {
-                    v.toggle_panel(cx);
-                    json!({ "shown": v.panel_shown() })
-                }));
+                let r = self.flow_view_for(a).map(|view| {
+                    view.update(cx, |v, cx| {
+                        v.toggle_panel(cx);
+                        json!({ "shown": v.panel_shown() })
+                    })
+                });
                 self.answer(r);
             }
             "file.edit" => {
                 // As for a Drive write: a key, a mod or a click gets a toast; `ktrlr do` takes the request loop's path and gets the reply.
-                self.file_edit(a, true, Box::new(|result| {
-                    if let Err(error) = result {
-                        tracing::warn!("file.edit: {error}");
-                    }
-                }), window, cx);
+                self.file_edit(
+                    a,
+                    true,
+                    Box::new(|result| {
+                        if let Err(error) = result {
+                            tracing::warn!("file.edit: {error}");
+                        }
+                    }),
+                    window,
+                    cx,
+                );
             }
             "drive.open" => {
                 let (project, path) = (Self::owned(a, "project"), Self::owned(a, "path"));
@@ -7502,23 +7723,47 @@ impl AppWindow {
                 let r = self.drive_diagram(a, window, cx);
                 self.answer(r);
             }
-            "drive.snapshot" | "drive.mkdir" | "drive.rename" | "drive.move" | "drive.delete" | "drive.memory_delete" | "drive.send" | "drive.comment" | "drive.send_comments" | "drive.discard_comments" => {
+            "drive.snapshot"
+            | "drive.mkdir"
+            | "drive.rename"
+            | "drive.move"
+            | "drive.delete"
+            | "drive.memory_delete"
+            | "drive.send"
+            | "drive.comment"
+            | "drive.send_comments"
+            | "drive.discard_comments" => {
                 // A key, a mod or a menu has no one to read the reply, so a Drive write that fails raises a toast.
                 // `ktrlr do` takes the asynchronous path in the request loop and gets the error in its reply instead.
                 let command = name.to_owned();
-                self.drive_command(name, a, person, true, Box::new(move |result| {
-                    if let Err(error) = result {
-                        tracing::warn!("{command}: {error}");
-                    }
-                }), window, cx);
+                self.drive_command(
+                    name,
+                    a,
+                    person,
+                    true,
+                    Box::new(move |result| {
+                        if let Err(error) = result {
+                            tracing::warn!("{command}: {error}");
+                        }
+                    }),
+                    window,
+                    cx,
+                );
             }
             "inbox.send" => {
                 // A key, the palette or a menu has no one to read the reply; `ktrlr do` takes the asynchronous path and waits for the send.
-                self.inbox_send(a, person, true, Box::new(|result| {
-                    if let Err(error) = result {
-                        tracing::warn!("inbox.send: {error}");
-                    }
-                }), window, cx);
+                self.inbox_send(
+                    a,
+                    person,
+                    true,
+                    Box::new(|result| {
+                        if let Err(error) = result {
+                            tracing::warn!("inbox.send: {error}");
+                        }
+                    }),
+                    window,
+                    cx,
+                );
             }
             "drive.reveal" | "drive.copy_path" => {
                 let r = self.drive_path_command(name, a, cx);
@@ -7738,7 +7983,9 @@ impl AppWindow {
             }
             "space.move" => {
                 let (Some(id), Some(i)) = (Self::arg(a, "id"), a.get("index").and_then(Value::as_u64)) else { return self.fail("space.move needs id and index") };
-                if !self.model.move_space(id, i as usize) { return self.fail(format!("no session {id:?}")); }
+                if !self.model.move_space(id, i as usize) {
+                    return self.fail(format!("no session {id:?}"));
+                }
             }
             "space.select" => {
                 let id = Self::owned(a, "id").or_else(|| {
@@ -7822,11 +8069,15 @@ impl AppWindow {
                     "bottom" => crate::layout::Edge::Bottom,
                     other => return self.fail(format!("tab.join edge {other:?}: left, right, top or bottom")),
                 };
-                if let Err(e) = self.model.join_tab(id, target, edge) { return self.fail(e); }
+                if let Err(e) = self.model.join_tab(id, target, edge) {
+                    return self.fail(e);
+                }
             }
             "tab.drag" => {
                 let Some(id) = Self::arg(a, "id") else { return self.fail("tab.drag needs id") };
-                if let Err(e) = self.tab_press(&id.to_owned(), cx) { return self.fail(e); }
+                if let Err(e) = self.tab_press(&id.to_owned(), cx) {
+                    return self.fail(e);
+                }
             }
             "pane.detach" => {
                 let Some(pane) = Self::owned(a, "pane").or_else(|| self.model.focused_pane()) else { return self.fail("no pane to detach") };
@@ -7842,7 +8093,9 @@ impl AppWindow {
                     (None, Some(by)) => self.model.shift_tab(&id, by),
                     _ => return self.fail("tab.move needs index or by"),
                 };
-                if !moved { return self.fail(format!("no tab {id:?}")); }
+                if !moved {
+                    return self.fail(format!("no tab {id:?}"));
+                }
             }
             "pane.rename" => {
                 let Some(pane) = Self::owned(a, "pane").or_else(|| self.model.focused_pane()) else { return self.fail("no pane to rename") };
@@ -7856,7 +8109,14 @@ impl AppWindow {
             }
             "tab.settle" | "tab.unsettle" => {
                 let Some(id) = Self::owned(a, "id").or(active_ctx) else { return self.fail("no tab") };
-                let found = if name == "tab.settle" { self.model.settle(&id, model::now_ms()) } else { self.model.tab(&id).is_some() && { self.model.unsettle(&id); true } };
+                let found = if name == "tab.settle" {
+                    self.model.settle(&id, model::now_ms())
+                } else {
+                    self.model.tab(&id).is_some() && {
+                        self.model.unsettle(&id);
+                        true
+                    }
+                };
                 if !found {
                     return self.fail(format!("no tab {id:?}"));
                 }
@@ -7929,7 +8189,9 @@ impl AppWindow {
                     self.focused_block = None;
                     self.focused_pane = Some(id.clone());
                     self.synced_model_pane = self.model.focused_pane();
-                    if !self.overlays.iter().any(|o| o.kind.modal_keys()) && let Some(f) = self.pane_focus(&id, cx) {
+                    if !self.overlays.iter().any(|o| o.kind.modal_keys())
+                        && let Some(f) = self.pane_focus(&id, cx)
+                    {
                         f.focus(window, cx);
                     }
                     self.publish(cx);
@@ -7939,9 +8201,9 @@ impl AppWindow {
                 let pane = Self::owned(a, "pane").or_else(|| Self::arg(a, "terminal").and_then(|t| self.model.pane_of(t)));
                 let Some(p) = pane.filter(|p| self.model.tab_of(p).is_some()) else {
                     // An agent of a daemon session the window has no pane for: show its session as the sessions tree does.
-                    let session = Self::arg(a, "terminal").and_then(|t| crate::daemon::with_sessions(|d| {
-                        d.items.iter().find(|(_, s)| s["terminals"].as_array().is_some_and(|ts| ts.iter().any(|x| x["address"] == t))).map(|(id, _)| id.clone())
-                    }));
+                    let session = Self::arg(a, "terminal").and_then(|t| {
+                        crate::daemon::with_sessions(|d| d.items.iter().find(|(_, s)| s["terminals"].as_array().is_some_and(|ts| ts.iter().any(|x| x["address"] == t))).map(|(id, _)| id.clone()))
+                    });
                     let Some(id) = session else { return self.fail("no such pane") };
                     return self.session_tree_open(Some(crate::sessions::tree::Action::Open(crate::sessions::tree::NodeId::Session(id))), window, cx);
                 };
@@ -7999,9 +8261,7 @@ impl AppWindow {
                     "right" => self.split(None, Axis::Row, argv, None, Self::owned(a, "folder"), window),
                     "down" => self.split(None, Axis::Column, argv, None, Self::owned(a, "folder"), window),
                     _ => {
-                        let name = Self::owned(a, "name")
-                            .or_else(|| argv.as_ref().and_then(|v| v.first()).map(|p| p.rsplit('/').next().unwrap_or(p).to_owned()))
-                            .unwrap_or_else(|| "shell".into());
+                        let name = Self::owned(a, "name").or_else(|| argv.as_ref().and_then(|v| v.first()).map(|p| p.rsplit('/').next().unwrap_or(p).to_owned())).unwrap_or_else(|| "shell".into());
                         self.new_tab(None, &name, Self::owned(a, "folder"), argv, None, None, true, window)
                     }
                 };
@@ -8131,7 +8391,9 @@ impl AppWindow {
                         "terminal.paste" => v.paste(cx),
                         "terminal.paste_image" => v.paste_image(cx),
                         // A command, not a key: copy and leave the selection.
-                        _ => { let _ = v.copy(cx); }
+                        _ => {
+                            let _ = v.copy(cx);
+                        }
                     });
                 }
                 return;
@@ -8234,11 +8496,15 @@ impl AppWindow {
                 };
                 self.watched.settings = None;
                 self.reload_config(window, cx);
-                if warning.is_some() && let Some(layouts) = self.person.layouts.as_object_mut() {
+                if warning.is_some()
+                    && let Some(layouts) = self.person.layouts.as_object_mut()
+                {
                     layouts.remove(&to);
                 }
                 self.switch_layout(Some(&to), window, cx);
-                if let Some(warning) = warning && warning.has_choices.unwrap_or(had_choices) {
+                if let Some(warning) = warning
+                    && warning.has_choices.unwrap_or(had_choices)
+                {
                     tracing::warn!("cannot copy layout options from {name} to {to}: {}", warning.error);
                     self.layout_notice("Layout options weren’t copied", "The duplicate starts with default options because settings.json could not be used.", window, cx);
                 }
@@ -8285,7 +8551,7 @@ impl AppWindow {
                     self.layout_file_ok = true;
                     self.reset_divider_interaction();
                     self.report_skipped_layout_options(&n);
-                        self.file_chrome = n.clone();
+                    self.file_chrome = n.clone();
                     *self.chrome_mut() = n;
                     self.picked_theme = None;
                     self.write_state(&layout_sync::State::default());
@@ -8333,7 +8599,10 @@ impl AppWindow {
                 let shown = self.bounds.borrow().get(id).map(|b| f32::from(b.size.height) / settings::zoom());
                 let Some(n) = self.chrome_mut().find_mut(id) else { return self.fail(format!("no node {id:?} in the shown layout")) };
                 n.auto = to.unwrap_or(!n.auto);
-                if !n.auto && !n.collapsed && let Some(px) = shown {
+                if !n.auto
+                    && !n.collapsed
+                    && let Some(px) = shown
+                {
                     n.size = Some(Span::Px { px: px.round() });
                 }
             }
@@ -8657,8 +8926,8 @@ impl AppWindow {
                 }
                 let mut views = self.person.views.clone();
                 // A Code tab's shown sections are in the layout shown now, so only the shown tab has them.
-                let sections = (tab.kind == "code" && tabs.active.as_deref() == Some(page.as_str()))
-                    .then(|| self.sidebar_sections().into_iter().filter(|(_, shown)| *shown).map(|(id, _)| id).collect());
+                let sections =
+                    (tab.kind == "code" && tabs.active.as_deref() == Some(page.as_str())).then(|| self.sidebar_sections().into_iter().filter(|(_, shown)| *shown).map(|(id, _)| id).collect());
                 let saved = views.save(&tab.kind, tab.view.as_deref().filter(|_| !new), name, tab.query.as_deref().unwrap_or_default(), tab.mode.as_deref(), sections);
                 let (id, before) = match saved {
                     Ok(saved) => saved,
@@ -8801,10 +9070,7 @@ impl AppWindow {
                 }
                 // A layout is a look: the theme goes on the shown layout's root,
                 // as its light or its dark half (the other half stays).
-                let current = crate::layout::ThemeChoice::Pair {
-                    light: settings::get().theme_light.clone(),
-                    dark: settings::get().theme_dark.clone(),
-                };
+                let current = crate::layout::ThemeChoice::Pair { light: settings::get().theme_light.clone(), dark: settings::get().theme_dark.clone() };
                 if page_layouts().contains(&self.layout_name) {
                     // Pages share one look, so the pick goes to settings.json for all of them.
                     let choice = with_theme(self.person.theme.clone().or(Some(current)), name);
@@ -8880,9 +9146,7 @@ impl AppWindow {
     fn neighbor(&self, from: &str, dir: &str, use_history: bool) -> Option<String> {
         let bounds = self.bounds.borrow();
         let cur = *bounds.get(from)?;
-        let mut candidates: Vec<String> = self.model.active_tab().into_iter()
-            .flat_map(|c| c.shown().visible_blocks().into_iter().filter(|n| n.is_pane()).map(|n| n.id.clone()))
-            .collect();
+        let mut candidates: Vec<String> = self.model.active_tab().into_iter().flat_map(|c| c.shown().visible_blocks().into_iter().filter(|n| n.is_pane()).map(|n| n.id.clone())).collect();
         if use_history {
             candidates.extend(self.shown_chrome().visible_blocks().into_iter().filter(|n| self.focusable(&n.id)).map(|n| n.id.clone()));
         }
@@ -8893,9 +9157,7 @@ impl AppWindow {
     /// `pane.go`: the nearest pane or focusable mod.
     fn go(&mut self, dir: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(from) = self.focused_block.clone().or_else(|| self.model.focused_pane()) else { return };
-        let to = self.model.active_tab().filter(|tab| tab.zoomed.as_deref() == Some(from.as_str()))
-            .and_then(|tab| self.unzoomed_neighbor(tab, &from, dir))
-            .or_else(|| self.neighbor(&from, dir, true));
+        let to = self.model.active_tab().filter(|tab| tab.zoomed.as_deref() == Some(from.as_str())).and_then(|tab| self.unzoomed_neighbor(tab, &from, dir)).or_else(|| self.neighbor(&from, dir, true));
         let Some(to) = to else { return };
         if self.focusable(&to) {
             return self.focus_block(&to, window, cx);
@@ -9173,9 +9435,7 @@ impl AppWindow {
         if layout.is_none() {
             let copy = self.load(Instance { name, props }, window, cx);
             // Popups (menus) are as tall as what's in them; `height` is the most.
-            if fit
-                && let Some(root) = &copy.root
-            {
+            if fit && let Some(root) = &copy.root {
                 root.update(cx, |r, cx| r.set_fit_content(true, cx));
             }
             self.copies.insert(slot.clone(), copy);
@@ -9313,7 +9573,12 @@ impl AppWindow {
                 if let Ok(found) = &answer {
                     if found["found"].is_null() {
                         let place = if machine == "local" { "this computer".to_owned() } else { machine.clone() };
-                        return this.error_notice(&format!("{program} is not installed on {place}"), &format!("{label} runs `{program}` there. Install it on {place}, or list the machines it runs on in its settings.json launcher (\"machines\")."), window, cx);
+                        return this.error_notice(
+                            &format!("{program} is not installed on {place}"),
+                            &format!("{label} runs `{program}` there. Install it on {place}, or list the machines it runs on in its settings.json launcher (\"machines\")."),
+                            window,
+                            cx,
+                        );
                     }
                     this.launcher_found.insert((machine.clone(), program.clone()));
                 }
@@ -9354,12 +9619,17 @@ impl AppWindow {
 
     fn show_launcher_overlay(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) -> String {
         let overlay = format!("{LAUNCHER_OVERLAY}{address}");
-        self.open_overlay(overlay.clone(), json!({
-            "kind": "dialog",
-            "width": 0.9,
-            "height": 0.9,
-            "layout": { "type": "block", "id": format!("{overlay}-term"), "content": { "terminal": address } }
-        }), window, cx);
+        self.open_overlay(
+            overlay.clone(),
+            json!({
+                "kind": "dialog",
+                "width": 0.9,
+                "height": 0.9,
+                "layout": { "type": "block", "id": format!("{overlay}-term"), "content": { "terminal": address } }
+            }),
+            window,
+            cx,
+        );
         overlay
     }
 
@@ -9386,8 +9656,7 @@ impl AppWindow {
     /// The terminal block with the keyboard, to give it back when a popup goes.
     /// From inside a launcher's popup, the block that opened that popup.
     fn launcher_opener(&self, window: &Window, cx: &App) -> Option<String> {
-        let (block, term) = self.terms.iter().find(|(_, t)| t.view.read(cx).owns_keyboard_focus(window, cx))
-            .or_else(|| self.focused_pane.as_deref().and_then(|p| self.terms.get_key_value(p)))?;
+        let (block, term) = self.terms.iter().find(|(_, t)| t.view.read(cx).owns_keyboard_focus(window, cx)).or_else(|| self.focused_pane.as_deref().and_then(|p| self.terms.get_key_value(p)))?;
         match self.launcher_popups.values().find(|p| p.address == term.address) {
             Some(popup) => popup.opener.clone(),
             None => Some(block.clone()),
@@ -9414,18 +9683,23 @@ impl AppWindow {
 
     fn peek_terminal(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.close_overlay("terminal-peek", window, cx);
-        self.open_overlay("terminal-peek".into(), json!({
-            "kind": "dialog",
-            "width": 0.8,
-            "height": 0.8,
-            "layout": {
-                "type": "column",
-                "children": [
-                    { "type": "block", "size": { "px": 34 }, "content": { "mod": "peek", "props": { "terminal": address } } },
-                    { "type": "block", "content": { "terminal": address } }
-                ]
-            }
-        }), window, cx);
+        self.open_overlay(
+            "terminal-peek".into(),
+            json!({
+                "kind": "dialog",
+                "width": 0.8,
+                "height": 0.8,
+                "layout": {
+                    "type": "column",
+                    "children": [
+                        { "type": "block", "size": { "px": 34 }, "content": { "mod": "peek", "props": { "terminal": address } } },
+                        { "type": "block", "content": { "terminal": address } }
+                    ]
+                }
+            }),
+            window,
+            cx,
+        );
     }
 
     /// Which copies are on screen, for `<mod>.<command>` (`mods::send_command`).
@@ -9571,7 +9845,9 @@ impl AppWindow {
         if let Some(answer) = cmd.get("dialog").and_then(Value::as_str).filter(|_| std::env::var_os("KTRLR_CONTROL_AS_PERSON").is_some()) {
             let Some(dialog) = self.session_risk.as_ref().map(|(d, _)| d.clone()) else {
                 // Every other dialog only cancels: confirming one is its own command's work.
-                if answer == "cancel" && let Some(name) = self.open_dialogs(cx).last().and_then(|d| d.split(':').next()) {
+                if answer == "cancel"
+                    && let Some(name) = self.open_dialogs(cx).last().and_then(|d| d.split(':').next())
+                {
                     self.close_dialog(name, cx, window);
                     return json!({ "ok": true });
                 }
@@ -9704,12 +9980,7 @@ impl AppWindow {
     fn world(&self) -> Value {
         let m = &self.model;
         let children = |addr: &str| -> Vec<String> {
-            let mut out: Vec<String> = self
-                .live
-                .iter()
-                .filter(|(_, r)| r.get("parent").and_then(Value::as_str) == Some(addr))
-                .map(|(a, _)| a.clone())
-                .collect();
+            let mut out: Vec<String> = self.live.iter().filter(|(_, r)| r.get("parent").and_then(Value::as_str) == Some(addr)).map(|(a, _)| a.clone()).collect();
             out.sort();
             out
         };
@@ -9814,12 +10085,15 @@ impl AppWindow {
             crate::macos::refresh_menus(cx);
         }
         let changed_mods: BTreeSet<String> = changed.iter().filter_map(|p| crate::files::mod_of(p)).collect();
-        let edited: BTreeSet<String> = changed_mods.into_iter().filter(|name| {
-            let Some(folder) = self.folders.get(name) else { return true };
-            let stamp = crate::files::mod_stamp(&folder.dir);
-            // An incomplete scan cannot prove that the source is unchanged.
-            stamp.is_none() || self.mod_stamps.borrow_mut().insert(name.clone(), stamp.clone()).as_ref() != Some(&stamp)
-        }).collect();
+        let edited: BTreeSet<String> = changed_mods
+            .into_iter()
+            .filter(|name| {
+                let Some(folder) = self.folders.get(name) else { return true };
+                let stamp = crate::files::mod_stamp(&folder.dir);
+                // An incomplete scan cannot prove that the source is unchanged.
+                stamp.is_none() || self.mod_stamps.borrow_mut().insert(name.clone(), stamp.clone()).as_ref() != Some(&stamp)
+            })
+            .collect();
         if edited.is_empty() {
             return;
         }
@@ -9838,9 +10112,7 @@ impl AppWindow {
         // A reload keeps the code it replaces: QuickJS frees evaluated modules
         // only with the whole context. Before the window's VM runs out, start a
         // new one, which also loads the saved code.
-        if runtime.memory_share() >= RESTART_MODS_AT
-            && self.copies.values().any(|c| edited.contains(&c.inst.name) && loaded.contains(&c.id))
-        {
+        if runtime.memory_share() >= RESTART_MODS_AT && self.copies.values().any(|c| edited.contains(&c.inst.name) && loaded.contains(&c.id)) {
             if self.load_recovery.is_none_or(|last| last.elapsed() >= Duration::from_secs(60)) && self.copies.values().all(|c| c.error.is_none()) {
                 self.restart_mods(window, cx);
                 return;
@@ -9869,9 +10141,7 @@ impl AppWindow {
     }
 
     fn recover_mods(&mut self, names: &BTreeSet<String>, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.load_recovery.is_some_and(|last| last.elapsed() < Duration::from_secs(60))
-            || names.iter().all(|name| self.failed_loads.contains(name))
-        {
+        if self.load_recovery.is_some_and(|last| last.elapsed() < Duration::from_secs(60)) || names.iter().all(|name| self.failed_loads.contains(name)) {
             return false;
         }
         if !self.restart_mods(window, cx) {
@@ -9904,12 +10174,8 @@ impl AppWindow {
         }
         // An overlay's own mod loads when it opens, not in `sync`: it loads
         // again here, in its frame.
-        let reopen: Vec<(String, Instance, bool)> = self
-            .overlays
-            .iter()
-            .filter(|o| o.layout.is_none())
-            .filter_map(|o| self.copies.get(&o.slot).map(|c| (o.slot.clone(), c.inst.clone(), o.fit)))
-            .collect();
+        let reopen: Vec<(String, Instance, bool)> =
+            self.overlays.iter().filter(|o| o.layout.is_none()).filter_map(|o| self.copies.get(&o.slot).map(|c| (o.slot.clone(), c.inst.clone(), o.fit))).collect();
         let slots: Vec<String> = self.copies.keys().cloned().collect();
         for slot in slots {
             self.remove_copy(&slot, window, cx);
@@ -9923,9 +10189,7 @@ impl AppWindow {
         }
         for (slot, inst, fit) in reopen {
             let copy = self.load(inst, window, cx);
-            if fit
-                && let Some(root) = &copy.root
-            {
+            if fit && let Some(root) = &copy.root {
                 root.update(cx, |r, cx| r.set_fit_content(true, cx));
             }
             self.copies.insert(slot, copy);
@@ -9954,7 +10218,9 @@ impl AppWindow {
                 if this.plugin_roots_asked != Some(changes) {
                     return;
                 }
-                if let Some(roots) = roots && mods::set_plugin_roots(roots) {
+                if let Some(roots) = roots
+                    && mods::set_plugin_roots(roots)
+                {
                     this.plugin_folders_changed(window, cx);
                 }
             });
@@ -10069,17 +10335,13 @@ impl AppWindow {
             return;
         }
         let found = mods::scan(&self.folders);
-        let edited: BTreeSet<String> = found.iter().filter_map(|(id, f)| {
-            self.folders.get(id).filter(|old| old.stamp != f.stamp || old.has_view != f.has_view).map(|_| id.clone())
-        }).collect();
+        let edited: BTreeSet<String> = found.iter().filter_map(|(id, f)| self.folders.get(id).filter(|old| old.stamp != f.stamp || old.has_view != f.has_view).map(|_| id.clone())).collect();
         let added = found.keys().any(|k| !self.folders.contains_key(k));
         let removed = self.folders.keys().any(|k| !found.contains_key(k));
         // A folder that went (its plugin was switched off) or moved (a default plugin's mod shadows a shipped one now, or no longer)
         // takes its running copies with it; the next sync loads what the name means now, or shows that it is gone.
-        let unloaded: Vec<String> = self.copies.iter()
-            .filter(|(_, c)| self.folders.get(&c.inst.name).is_some_and(|old| found.get(&c.inst.name).is_none_or(|new| new.dir != old.dir)))
-            .map(|(slot, _)| slot.clone())
-            .collect();
+        let unloaded: Vec<String> =
+            self.copies.iter().filter(|(_, c)| self.folders.get(&c.inst.name).is_some_and(|old| found.get(&c.inst.name).is_none_or(|new| new.dir != old.dir))).map(|(slot, _)| slot.clone()).collect();
         for slot in &unloaded {
             self.remove_copy(slot, window, cx);
         }
@@ -10186,8 +10448,7 @@ impl AppWindow {
             let paints_header = frame.and_then(|frame| frame.style.header.as_ref()).is_some_and(|header| header.program_background);
             for pane in tab.shown().visible_blocks().into_iter().filter(|pane| pane.terminal().is_some()) {
                 if let Some(terminal) = self.pane_term(&pane.id) {
-                    let extend = square_frame && pane.radius.unwrap_or(0.) == 0.
-                        && !agent.is_some_and(|agent| agent.view == terminal.view);
+                    let extend = square_frame && pane.radius.unwrap_or(0.) == 0. && !agent.is_some_and(|agent| agent.view == terminal.view);
                     let color = TerminalView::set_padding_extension(&terminal.view, extend, cx);
                     if paints_header && let Some(color) = color {
                         backgrounds.insert(pane.id.clone(), Self::veiled_program_background(color, self.veil(frame.and_then(|f| f.style.veil), &pane.id)));
@@ -10230,9 +10491,11 @@ impl AppWindow {
         // shows between the tab, the header and the terminal. Drawn over the border only,
         // and only then: otherwise the frame draws exactly as before.
         let rim = match (&f.background, &f.border, &f.header, line) {
-            (Some(Paint::Color(bg)), Some(border), Some(h), Some(l)) if *bg == border.color && l == border && border.width > 0.
-                && h.program_background && c(bg).a >= 1. && f.radius.unwrap_or(0.) == 0. && n.radius.unwrap_or(0.) == 0. =>
-                self.pane_term(&n.id).map(|term| (term.view.clone(), border.width)),
+            (Some(Paint::Color(bg)), Some(border), Some(h), Some(l))
+                if *bg == border.color && l == border && border.width > 0. && h.program_background && c(bg).a >= 1. && f.radius.unwrap_or(0.) == 0. && n.radius.unwrap_or(0.) == 0. =>
+            {
+                self.pane_term(&n.id).map(|term| (term.view.clone(), border.width))
+            }
             _ => None,
         };
         if let Some(cover) = cover {
@@ -10243,28 +10506,32 @@ impl AppWindow {
         let finish = |el: Div| {
             let el = match rim {
                 // After the frame, so the terminal has fitted this frame's grid when its color is read.
-                Some((terminal, width)) => div().size_full().relative().child(el).child(canvas(
-                    move |_, _, cx| terminal.read(cx).program_background(),
-                    move |b, color, window, _| {
-                        use crate::terminal::hsla;
-                        let Some(color) = color else { return };
-                        let scale = window.scale_factor();
-                        // GPUI's own border rounding, so the strip is exactly the border.
-                        let w = gpui::px((corners::stroke_pixels(settings::z(width), scale) / scale).min(f32::from(b.size.width) / 2.));
-                        let edges = [
-                            gpui::Bounds::new(b.origin, gpui::size(b.size.width, w)),
-                            gpui::Bounds::new(gpui::point(b.origin.x, b.origin.y + b.size.height - w), gpui::size(b.size.width, w)),
-                            gpui::Bounds::new(gpui::point(b.origin.x, b.origin.y + w), gpui::size(w, b.size.height - w - w)),
-                            gpui::Bounds::new(gpui::point(b.origin.x + b.size.width - w, b.origin.y + w), gpui::size(w, b.size.height - w - w)),
-                        ];
-                        for edge in edges {
-                            window.paint_quad(gpui::fill(edge, hsla(color)));
-                            if let Some(v) = veil {
-                                window.paint_quad(gpui::fill(edge, hsla(crate::vt::theme().bg).opacity(v)));
+                Some((terminal, width)) => div().size_full().relative().child(el).child(
+                    canvas(
+                        move |_, _, cx| terminal.read(cx).program_background(),
+                        move |b, color, window, _| {
+                            use crate::terminal::hsla;
+                            let Some(color) = color else { return };
+                            let scale = window.scale_factor();
+                            // GPUI's own border rounding, so the strip is exactly the border.
+                            let w = gpui::px((corners::stroke_pixels(settings::z(width), scale) / scale).min(f32::from(b.size.width) / 2.));
+                            let edges = [
+                                gpui::Bounds::new(b.origin, gpui::size(b.size.width, w)),
+                                gpui::Bounds::new(gpui::point(b.origin.x, b.origin.y + b.size.height - w), gpui::size(b.size.width, w)),
+                                gpui::Bounds::new(gpui::point(b.origin.x, b.origin.y + w), gpui::size(w, b.size.height - w - w)),
+                                gpui::Bounds::new(gpui::point(b.origin.x + b.size.width - w, b.origin.y + w), gpui::size(w, b.size.height - w - w)),
+                            ];
+                            for edge in edges {
+                                window.paint_quad(gpui::fill(edge, hsla(color)));
+                                if let Some(v) = veil {
+                                    window.paint_quad(gpui::fill(edge, hsla(crate::vt::theme().bg).opacity(v)));
+                                }
                             }
-                        }
-                    },
-                ).absolute().inset_0()),
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
+                ),
                 None => el,
             };
             match own_cover {
@@ -10285,7 +10552,9 @@ impl AppWindow {
         if matches!(n.content(), Some(Content::View { .. })) {
             head = head.on_mouse_down(MouseButton::Right, self.pane_context_menu(&n.id, cx));
         }
-        if h.program_background && f.radius.unwrap_or(0.) == 0. && n.radius.unwrap_or(0.) == 0.
+        if h.program_background
+            && f.radius.unwrap_or(0.) == 0.
+            && n.radius.unwrap_or(0.) == 0.
             && let Some(term) = self.pane_term(&n.id)
         {
             let terminal = term.view.clone();
@@ -10298,25 +10567,27 @@ impl AppWindow {
                     let _ = app.update(cx, |this, cx| this.refresh_mods_matching(mods::snapshot_changed, Some(window), cx));
                 }
             });
-            head = head.relative().child(canvas(
-                move |_, _, cx| terminal.read(cx).program_background(),
-                move |bounds, color, window, _| {
-                    if let Some(color) = color {
-                        use crate::terminal::hsla;
-                        window.paint_quad(gpui::fill(bounds, hsla(color)));
-                        if let Some(v) = veil {
-                            window.paint_quad(gpui::fill(bounds, hsla(crate::vt::theme().bg).opacity(v)));
+            head = head.relative().child(
+                canvas(
+                    move |_, _, cx| terminal.read(cx).program_background(),
+                    move |bounds, color, window, _| {
+                        if let Some(color) = color {
+                            use crate::terminal::hsla;
+                            window.paint_quad(gpui::fill(bounds, hsla(color)));
+                            if let Some(v) = veil {
+                                window.paint_quad(gpui::fill(bounds, hsla(crate::vt::theme().bg).opacity(v)));
+                            }
                         }
-                    }
-                },
-            ).absolute().inset_0());
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            );
             if !h.bottom() && !h.hover() {
                 // Only the prepaint order changes: the body sizes its terminal
                 // before the header needs the background for that frame.
                 let image = matches!(f.background, Some(Paint::Image { .. }));
-                el = el.with_dynamic_prepaint_order(move |_, _| {
-                    if image { smallvec::smallvec![0, 2, 1] } else { smallvec::smallvec![1, 0] }
-                });
+                el = el.with_dynamic_prepaint_order(move |_, _| if image { smallvec::smallvec![0, 2, 1] } else { smallvec::smallvec![1, 0] });
             }
         }
         let head = head.child(self.render_slot(&format!("{}#frame", n.id), cx));
@@ -10337,13 +10608,30 @@ impl AppWindow {
     }
 
     /// `frame`: how panes are wrapped here (inside a framed tab), else None.
-    fn render_node(&self, n: &Node, focused: &HashSet<String>, frame: Option<pane_size::TabFrame<'_>>, scope: corners::Scope<'_>, rendered_dividers: &mut HashSet<(String, usize)>, cx: &mut Context<Self>) -> AnyElement {
+    fn render_node(
+        &self,
+        n: &Node,
+        focused: &HashSet<String>,
+        frame: Option<pane_size::TabFrame<'_>>,
+        scope: corners::Scope<'_>,
+        rendered_dividers: &mut HashSet<(String, usize)>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let own_cover = corners::Cover::new(n, scope);
         let scope = own_cover.as_ref().map_or_else(|| scope.below(n), corners::Scope::Active);
         let mut el = div().relative().overflow_hidden().size_full().flex();
         let bounds_map = self.bounds.clone();
         let id = n.id.clone();
-        el = el.child(canvas(move |b, _, _| { bounds_map.borrow_mut().insert(id, b); }, |_, _, _, _| {}).absolute().size_full());
+        el = el.child(
+            canvas(
+                move |b, _, _| {
+                    bounds_map.borrow_mut().insert(id, b);
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full(),
+        );
         el = apply_look(el, n, focused.contains(&n.id));
         if let Some(cover) = scope.active()
             && corners::conflicting_look(n)
@@ -10374,15 +10662,13 @@ impl AppWindow {
                 let shown: Vec<&Node> = children.iter().filter(|c| !c.hidden).collect();
                 let gap = pane_size::gap(n, frame.map(|f| f.style));
                 // Weights are shares of what the fixed-size siblings leave, so they always fill it.
-                let total: f32 = shown
-                    .iter()
-                    .map(|c| pane_size::weight(c))
-                    .sum::<f32>()
-                    .max(f32::EPSILON);
-                let section_heights = (n.id == session_tree::SECTIONS && shown.iter().all(|c| c.title.is_some())).then(|| {
-                    let separators = pane_size::separator_width(n, gap) * settings::zoom() * shown.len().saturating_sub(1) as f32;
-                    self.section_heights(n, &shown, separators)
-                }).flatten();
+                let total: f32 = shown.iter().map(|c| pane_size::weight(c)).sum::<f32>().max(f32::EPSILON);
+                let section_heights = (n.id == session_tree::SECTIONS && shown.iter().all(|c| c.title.is_some()))
+                    .then(|| {
+                        let separators = pane_size::separator_width(n, gap) * settings::zoom() * shown.len().saturating_sub(1) as f32;
+                        self.section_heights(n, &shown, separators)
+                    })
+                    .flatten();
                 let flex_total: f32 = section_heights.iter().flatten().map(|h| if let section_size::Height::Flex(w) = h { *w } else { 0.0 }).sum::<f32>().max(f32::EPSILON);
                 for (i, child) in shown.iter().enumerate() {
                     if i > 0 {
@@ -10561,9 +10847,7 @@ impl AppWindow {
                         .size_full()
                         .on_any_mouse_down(cx.listener(move |this, _, _, cx| {
                             // Overlay terminals keep their own focus; chrome blocks share the pane focus API.
-                            if this.focused_pane.as_deref() != Some(id.as_str())
-                                && (this.model.tab_of(&id).is_some() || terminal_block(this.shown_chrome(), Some(&id)).is_some())
-                            {
+                            if this.focused_pane.as_deref() != Some(id.as_str()) && (this.model.tab_of(&id).is_some() || terminal_block(this.shown_chrome(), Some(&id)).is_some()) {
                                 this.model.focus_pane(&id);
                                 this.focused_pane = Some(id.clone());
                                 this.synced_model_pane = this.model.focused_pane();
@@ -10595,14 +10879,7 @@ impl AppWindow {
                     Some(t) => div().size_full().child(shown_terminal(&t.view, cx)).into_any_element(),
                     None => div().into_any_element(),
                 },
-                None => div()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(c("dim"))
-                    .child("no agents yet. start claude, codex or pi in a terminal")
-                    .into_any_element(),
+                None => div().size_full().flex().items_center().justify_center().text_color(c("dim")).child("no agents yet. start claude, codex or pi in a terminal").into_any_element(),
             },
             Content::Context { pane, .. } => {
                 let radius = settings::z(pane.as_ref().and_then(|frame| frame.radius).unwrap_or_default());
@@ -10620,11 +10897,10 @@ impl AppWindow {
                     (None, Some(id)) => self.render_empty_session(id, radius, cx),
                     (None, None) if self.documents.get("").is_some_and(|s| s.layout() == "loading") => div().size_full().into_any_element(),
                     (None, None) => {
-                        let hint = crate::keys::listing().into_iter().find(|(section, _, action)| section == "global" && action == "space.new")
-                            .map_or_else(
-                                || "A session keeps a folder, its terminals, and its agents together.".into(),
-                                |(_, key, _)| format!("Press {} to open a terminal.", crate::keys::shortcut_label(&key)),
-                            );
+                        let hint = crate::keys::listing().into_iter().find(|(section, _, action)| section == "global" && action == "space.new").map_or_else(
+                            || "A session keeps a folder, its terminals, and its agents together.".into(),
+                            |(_, key, _)| format!("Press {} to open a terminal.", crate::keys::shortcut_label(&key)),
+                        );
                         self.render_no_space(hint, radius, cx)
                     }
                 };
@@ -10636,7 +10912,7 @@ impl AppWindow {
                 } else {
                     body
                 }
-            },
+            }
         }
     }
 
@@ -10716,8 +10992,7 @@ impl AppWindow {
         let zoom = settings::zoom();
         let resizable = self.resizable_divider(n, index).is_some();
         let hover_key = resizable.then(|| (n.id.clone(), index));
-        let hovered = self.divider_window_hovered && self.drag.is_none()
-            && hover_key.as_ref().is_some_and(|key| self.divider_hover.contains(key));
+        let hovered = self.divider_window_hovered && self.drag.is_none() && hover_key.as_ref().is_some_and(|key| self.divider_hover.contains(key));
         let dragging = resizable && self.drag.as_ref().is_some_and(|d| d.container == n.id && d.index == index && d.axis == axis);
         // An edge drawn without a line (pane gaps) still lights up while it can be dragged.
         let line = match &n.divider {
@@ -10744,23 +11019,29 @@ impl AppWindow {
                 .absolute()
                 .when(row, |d| d.top_0().bottom_0().left(px((width - hit) / 2.0)).w(px(hit)).cursor_col_resize())
                 .when(!row, |d| d.left_0().right_0().top(px((width - hit) / 2.0)).h(px(hit)).cursor_row_resize())
-                .on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                    if let Some(space) = this.model.space_of(&container)
-                        && this.require_document(space.machine.as_deref()).is_err() { return; }
-                    if event.click_count >= 2 && this.reset_divider(&container, index) {
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        if let Some(space) = this.model.space_of(&container)
+                            && this.require_document(space.machine.as_deref()).is_err()
+                        {
+                            return;
+                        }
+                        if event.click_count >= 2 && this.reset_divider(&container, index) {
+                            this.section_drag = None;
+                            cx.stop_propagation();
+                            this.drag = Some(Drag { container: container.clone(), index, axis });
+                            this.finish_divider_drag(window, cx);
+                            return;
+                        }
+                        this.drag = Some(Drag { container: container.clone(), index, axis });
+                        // The grab area reaches into the section header below, where the capture
+                        // phase already started a section drag: the divider takes the press (hc-k2zm3wvp).
                         this.section_drag = None;
                         cx.stop_propagation();
-                        this.drag = Some(Drag { container: container.clone(), index, axis });
-                        this.finish_divider_drag(window, cx);
-                        return;
-                    }
-                    this.drag = Some(Drag { container: container.clone(), index, axis });
-                    // The grab area reaches into the section header below, where the capture
-                    // phase already started a section drag: the divider takes the press (hc-k2zm3wvp).
-                    this.section_drag = None;
-                    cx.stop_propagation();
-                    cx.notify();
-                }));
+                        cx.notify();
+                    }),
+                );
             if let Some(key) = hover_key {
                 let epoch = self.divider_hover_epoch;
                 let id = SharedString::from(format!("divider-{epoch}-{}-{index}", n.id));
@@ -10769,11 +11050,7 @@ impl AppWindow {
                     if this.divider_hover_epoch != epoch {
                         return;
                     }
-                    let changed = if *over {
-                        this.divider_hover.insert(key.clone())
-                    } else {
-                        this.divider_hover.remove(&key)
-                    };
+                    let changed = if *over { this.divider_hover.insert(key.clone()) } else { this.divider_hover.remove(&key) };
                     if changed {
                         cx.notify();
                     }
@@ -10792,22 +11069,32 @@ impl AppWindow {
     fn divider_drag_layer(&self, cx: &mut Context<Self>) -> AnyElement {
         let cursor_axis = self.drag.as_ref().map(|d| d.axis);
         let this = cx.entity().downgrade();
-        div().id("divider-drag-layer").absolute().inset_0()
+        div()
+            .id("divider-drag-layer")
+            .absolute()
+            .inset_0()
             .when_some(cursor_axis, |d, axis| d.occlude().when(axis == Axis::Row, |d| d.cursor_col_resize()).when(axis == Axis::Column, |d| d.cursor_row_resize()))
-            .child(canvas(|_, _, _| {}, move |_, _, window, _| {
-                let t = this.clone();
-                window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Capture {
-                        let _ = t.update(cx, |this, cx| this.divider_move(ev, window, cx));
-                    }
-                });
-                let t = this.clone();
-                window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Capture && ev.button == MouseButton::Left {
-                        let _ = t.update(cx, |this, cx| this.finish_divider_drag(window, cx));
-                    }
-                });
-            }).absolute().size_full())
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |_, _, window, _| {
+                        let t = this.clone();
+                        window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
+                            if phase == DispatchPhase::Capture {
+                                let _ = t.update(cx, |this, cx| this.divider_move(ev, window, cx));
+                            }
+                        });
+                        let t = this.clone();
+                        window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
+                            if phase == DispatchPhase::Capture && ev.button == MouseButton::Left {
+                                let _ = t.update(cx, |this, cx| this.finish_divider_drag(window, cx));
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
             .into_any_element()
     }
 
@@ -10834,7 +11121,9 @@ impl AppWindow {
     }
 
     fn resizable_divider<'a>(&self, node: &'a Node, index: usize) -> Option<(&'a Node, &'a Node, DividerResize)> {
-        if !node.resizable() { return None; }
+        if !node.resizable() {
+            return None;
+        }
         let mut visible = node.children().iter().filter(|child| !child.hidden);
         let a = visible.nth(index)?;
         let b = visible.next()?;
@@ -10860,8 +11149,7 @@ impl AppWindow {
     fn drag_to(&mut self, pos: Point<Pixels>) {
         let Some(d) = &self.drag else { return };
         let (container, index, axis) = (d.container.clone(), d.index, d.axis);
-        let node = self.shown_chrome().find(&container)
-            .or_else(|| self.model.tabs().find_map(|tab| tab.root.find(&container)));
+        let node = self.shown_chrome().find(&container).or_else(|| self.model.tabs().find_map(|tab| tab.root.find(&container)));
         let Some(node) = node else { return };
         let Some((a, b, resize)) = self.resizable_divider(node, index) else { return };
         let bounds = self.bounds.borrow();
@@ -10880,7 +11168,9 @@ impl AppWindow {
         let (la, lb, start, p) = (la / zoom, lb / zoom, start / zoom, p / zoom);
         let total = la + lb;
         // Squeezed and zero-size siblings cannot both keep the drag minimum.
-        if total <= 48.0 { return; }
+        if total <= 48.0 {
+            return;
+        }
         let mut new_a = (p - start).clamp(24.0, total - 24.0);
         if let Some(min) = a.min {
             new_a = new_a.max(min);
@@ -10894,11 +11184,16 @@ impl AppWindow {
             DividerResize::Before => (Some(Span::Px { px: new_a.round() }), None),
             DividerResize::After => (None, Some(Span::Px { px: (total - new_a).round() })),
             DividerResize::Both => {
-                let wa = match sa { Some(Span::Weight { weight }) => weight, _ => 1.0 };
-                let wb = match sb { Some(Span::Weight { weight }) => weight, _ => 1.0 };
+                let wa = match sa {
+                    Some(Span::Weight { weight }) => weight,
+                    _ => 1.0,
+                };
+                let wb = match sb {
+                    Some(Span::Weight { weight }) => weight,
+                    _ => 1.0,
+                };
                 let sum = wa + wb;
-                (Some(Span::Weight { weight: sum * new_a / total }),
-                    Some(Span::Weight { weight: sum * (total - new_a) / total }))
+                (Some(Span::Weight { weight: sum * new_a / total }), Some(Span::Weight { weight: sum * (total - new_a) / total }))
             }
         };
         let (a_id, b_id) = (a.id.clone(), b.id.clone());
@@ -10907,7 +11202,9 @@ impl AppWindow {
         let resize = |parent: &mut Node| {
             if let Some(children) = parent.children_mut() {
                 for (id, size) in [(&a_id, a_size), (&b_id, b_size)] {
-                    if let Some(size) = size && let Some(child) = children.iter_mut().find(|child| &child.id == id) {
+                    if let Some(size) = size
+                        && let Some(child) = children.iter_mut().find(|child| &child.id == id)
+                    {
                         child.size = Some(size);
                         if manual {
                             child.auto = false;
@@ -10938,10 +11235,13 @@ impl AppWindow {
         let Some(node) = self.chrome.find(container) else { return false };
         let Some((a, b, _)) = self.resizable_divider(node, index) else { return false };
         let ids = [a.id.clone(), b.id.clone()];
-        let sizes: Vec<(String, Option<Span>, bool)> = ids.iter().map(|id| {
-            let file = self.file_chrome.find(id);
-            (id.clone(), file.and_then(|n| n.size), file.is_some_and(|n| n.auto))
-        }).collect();
+        let sizes: Vec<(String, Option<Span>, bool)> = ids
+            .iter()
+            .map(|id| {
+                let file = self.file_chrome.find(id);
+                (id.clone(), file.and_then(|n| n.size), file.is_some_and(|n| n.auto))
+            })
+            .collect();
         let reset = |parent: &mut Node| {
             if let Some(children) = parent.children_mut() {
                 for (id, size, auto) in &sizes {
@@ -10992,26 +11292,24 @@ impl AppWindow {
                 .when(!o.bare, |d| d.bg(c("popover")).border_1().border_color(c("panel_border")).rounded(settings::z(tokens::radius::LG)).shadow_lg())
                 .overflow_hidden()
                 .when(o.kind == OverlayKind::Toast && !fit_toast, |d| d.flex_none())
-                .when(fit_toast, |d| {
-                    d.min_h(settings::z(72.0).min(h))
-                        .max_w((viewport.width - inset * 2.0).max(px(1.0)))
-                        .overflow_y_scroll()
-                })
+                .when(fit_toast, |d| d.min_h(settings::z(72.0).min(h)).max_w((viewport.width - inset * 2.0).max(px(1.0))).overflow_y_scroll())
                 .when(!fit_toast, |d| d.flex())
                 .occlude()
                 // The dialog may sit between a card and the stack's scroll area.
-                .when(o.kind == OverlayKind::Toast, |d| d.on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
-                    let delta = event.delta.pixel_delta(window.line_height());
-                    let dy = if delta.y.is_zero() { delta.x } else { delta.y };
-                    let scroll = &this.toast_scroll;
-                    let offset = scroll.offset();
-                    let y = (offset.y + dy).clamp(-scroll.max_offset().y, px(0.0));
-                    if y != offset.y {
-                        scroll.set_offset(point(offset.x, y));
-                        cx.notify();
-                    }
-                    cx.stop_propagation();
-                })))
+                .when(o.kind == OverlayKind::Toast, |d| {
+                    d.on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
+                        let delta = event.delta.pixel_delta(window.line_height());
+                        let dy = if delta.y.is_zero() { delta.x } else { delta.y };
+                        let scroll = &this.toast_scroll;
+                        let offset = scroll.offset();
+                        let y = (offset.y + dy).clamp(-scroll.max_offset().y, px(0.0));
+                        if y != offset.y {
+                            scroll.set_offset(point(offset.x, y));
+                            cx.notify();
+                        }
+                        cx.stop_propagation();
+                    }))
+                })
                 .when(o.kind != OverlayKind::Window, |d| d.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
                 .when(o.kind == OverlayKind::Toast, |d| {
                     let id = o.id.clone();
@@ -11023,7 +11321,16 @@ impl AppWindow {
                 // A popup a toast's click opens asks where the toast was (`in_toast`).
                 .when(o.kind == OverlayKind::Toast, |d| {
                     let (shown, slot) = (self.bounds.clone(), o.slot.clone());
-                    d.child(canvas(move |b, _, _| { shown.borrow_mut().insert(slot, b); }, |_, _, _, _| {}).absolute().size_full())
+                    d.child(
+                        canvas(
+                            move |b, _, _| {
+                                shown.borrow_mut().insert(slot, b);
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
                 })
                 .child(content);
             match o.kind {
@@ -11052,14 +11359,20 @@ impl AppWindow {
                         div()
                             .absolute()
                             .inset_0()
-                            .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, w, cx| {
-                                this.closed_from = button.filter(|b| b.contains(&e.position)).map(|b| (b, Instant::now()));
-                                this.close_overlay(&id, w, cx);
-                            }))
-                            .on_mouse_down(MouseButton::Right, cx.listener({
-                                let id = o.id.clone();
-                                move |this, _, w, cx| this.close_overlay(&id, w, cx)
-                            }))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, e: &MouseDownEvent, w, cx| {
+                                    this.closed_from = button.filter(|b| b.contains(&e.position)).map(|b| (b, Instant::now()));
+                                    this.close_overlay(&id, w, cx);
+                                }),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener({
+                                    let id = o.id.clone();
+                                    move |this, _, w, cx| this.close_overlay(&id, w, cx)
+                                }),
+                            )
                             .child(position_popup(at, o.anchor, body))
                             .into_any_element(),
                     );
@@ -11073,17 +11386,44 @@ impl AppWindow {
         }
         let core = crate::update::core();
         let update_error = core.error.filter(|error| core.managed.is_none() && self.core_update_error_dismissed.as_ref() != Some(error)).map(|error| {
-            div().flex_none()
-                .max_w(settings::z(540.0)).p(settings::z(12.0)).rounded_lg().bg(c("popover"))
-                .border_1().border_color(c("border")).text_size(settings::z(tokens::text::FIELD)).text_color(c("foreground"))
-                .occlude().flex().items_center().gap(settings::z(8.0))
-                .child(div().id("core-update-error").flex_1().min_w_0().cursor_pointer()
-                    .on_click(cx.listener(|this, _, w, cx| this.run("app.settings", json!({ "section": "updates" }), w, cx)))
-                    .child(format!("herdr-core update failed: {error} · Open Updates")))
-                .child(div().id("core-update-error-dismiss").size(settings::z(24.0)).flex_none()
-                    .flex().items_center().justify_center().rounded_full().cursor_pointer()
-                    .text_color(c("dim")).hover(|s| s.bg(c("raised")).text_color(c("foreground"))).child("×")
-                    .on_click(cx.listener(|this, _, w, cx| this.close_overlay("core-update-error", w, cx))))
+            div()
+                .flex_none()
+                .max_w(settings::z(540.0))
+                .p(settings::z(12.0))
+                .rounded_lg()
+                .bg(c("popover"))
+                .border_1()
+                .border_color(c("border"))
+                .text_size(settings::z(tokens::text::FIELD))
+                .text_color(c("foreground"))
+                .occlude()
+                .flex()
+                .items_center()
+                .gap(settings::z(8.0))
+                .child(
+                    div()
+                        .id("core-update-error")
+                        .flex_1()
+                        .min_w_0()
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, w, cx| this.run("app.settings", json!({ "section": "updates" }), w, cx)))
+                        .child(format!("herdr-core update failed: {error} · Open Updates")),
+                )
+                .child(
+                    div()
+                        .id("core-update-error-dismiss")
+                        .size(settings::z(24.0))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .cursor_pointer()
+                        .text_color(c("dim"))
+                        .hover(|s| s.bg(c("raised")).text_color(c("foreground")))
+                        .child("×")
+                        .on_click(cx.listener(|this, _, w, cx| this.close_overlay("core-update-error", w, cx))),
+                )
         });
         let (update_error_slot, update_error) = update_error.map(|body| OverlaySlot::new(body, None)).unzip();
         let (update_pill_slot, update_pill) = self.render_update_pill(cx).map(|body| OverlaySlot::new(body, None)).unzip();
@@ -11091,18 +11431,34 @@ impl AppWindow {
         // The padding gives the cards' shadows room while keeping their positions.
         let shadow = px(16.0);
         windows.push(
-            div().absolute().right(inset).bottom(inset)
+            div()
+                .absolute()
+                .right(inset)
+                .bottom(inset)
                 .max_h((viewport.height - inset * 2.0).max(px(0.0)))
-                .flex().flex_col().items_end().gap(gap)
+                .flex()
+                .flex_col()
+                .items_end()
+                .gap(gap)
                 .children(update_error_slot)
-                .when(!toasts.is_empty(), |layer| layer.child(
-                    div().id(TOAST_STACK_ID).p(shadow).m(-shadow)
-                        .min_h_0().overflow_y_scroll().track_scroll(&self.toast_scroll)
-                        .on_scroll(|_, _, cx| cx.stop_propagation())
-                        .flex().flex_col().items_end().gap(gap)
-                        .children(toasts.into_iter().rev())
-                        .children(more_slot),
-                ))
+                .when(!toasts.is_empty(), |layer| {
+                    layer.child(
+                        div()
+                            .id(TOAST_STACK_ID)
+                            .p(shadow)
+                            .m(-shadow)
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.toast_scroll)
+                            .on_scroll(|_, _, cx| cx.stop_propagation())
+                            .flex()
+                            .flex_col()
+                            .items_end()
+                            .gap(gap)
+                            .children(toasts.into_iter().rev())
+                            .children(more_slot),
+                    )
+                })
                 .children(update_pill_slot)
                 .into_any_element(),
         );
@@ -11122,7 +11478,8 @@ fn asks_name_first(name: &str) -> bool {
 }
 
 /// Confirms whose answer deletes or removes something: their dialog wears `danger` (`window::ask`).
-const DESTRUCTIVE_COMMANDS: &[&str] = &["drive.delete", "drive.memory_delete", "drive.discard_comments", "workspace.delete", "tasks.delete", "machine.remove", "workflow.delete", "space.close", "inbox.delete", "inbox_folder.delete"];
+const DESTRUCTIVE_COMMANDS: &[&str] =
+    &["drive.delete", "drive.memory_delete", "drive.discard_comments", "workspace.delete", "tasks.delete", "machine.remove", "workflow.delete", "space.close", "inbox.delete", "inbox_folder.delete"];
 
 /// The ids among `sections` that the inbox swap shows together, in the order the sidebar lists them.
 fn inbox_side(sections: &[(String, bool)]) -> Vec<String> {
@@ -11141,11 +11498,7 @@ struct StackedOverlay {
 
 impl OverlaySlot {
     fn new(element: impl IntoElement, namespace: Option<&'static str>) -> (Self, AnyElement) {
-        let slot = Self(Rc::new(RefCell::new(Some(StackedOverlay {
-            element: element.into_any_element(),
-            offset: Point::default(),
-            clip: None,
-        }))));
+        let slot = Self(Rc::new(RefCell::new(Some(StackedOverlay { element: element.into_any_element(), offset: Point::default(), clip: None }))));
         let card = slot.0.clone();
         let draw = canvas(
             move |_, window, cx| {
@@ -11158,16 +11511,13 @@ impl OverlaySlot {
             move |_, mut card, window, cx| {
                 Self::in_stack(window, namespace, card.clip, |window| card.element.paint(window, cx));
             },
-        ).absolute().into_any_element();
+        )
+        .absolute()
+        .into_any_element();
         (slot, draw)
     }
 
-    fn in_stack(
-        window: &mut Window,
-        namespace: Option<&'static str>,
-        clip: Option<ContentMask<Pixels>>,
-        draw: impl FnOnce(&mut Window),
-    ) {
+    fn in_stack(window: &mut Window, namespace: Option<&'static str>, clip: Option<ContentMask<Pixels>>, draw: impl FnOnce(&mut Window)) {
         window.with_content_mask(clip, |window| match namespace {
             Some(id) => window.with_element_namespace(id, draw),
             None => draw(window),
@@ -11179,27 +11529,25 @@ impl Element for OverlaySlot {
     type RequestLayoutState = ();
     type PrepaintState = ();
 
-    fn id(&self) -> Option<ElementId> { None }
-    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> { None }
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
 
-    fn request_layout(
-        &mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App,
-    ) -> (LayoutId, ()) {
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
         (self.0.borrow_mut().as_mut().unwrap().element.request_layout(window, cx), ())
     }
 
-    fn prepaint(
-        &mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), window: &mut Window, _: &mut App,
-    ) {
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), window: &mut Window, _: &mut App) {
         let mut slot = self.0.borrow_mut();
         let card = slot.as_mut().unwrap();
         card.offset = window.element_offset();
         card.clip = Some(window.content_mask());
     }
 
-    fn paint(
-        &mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), _: &mut (), _: &mut Window, _: &mut App,
-    ) {}
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), _: &mut (), _: &mut Window, _: &mut App) {}
 }
 
 const UPDATE_PILL_HEIGHT: f32 = 34.0;
@@ -11254,7 +11602,9 @@ impl AppWindow {
         let success = self.update_ready.is_none() && self.update_success;
         let label = self.update_ready.clone().or_else(|| success.then(|| format!("Updated to {}", env!("CARGO_PKG_VERSION"))))?;
         let dismissal = app_version.map(|v| format!("app:{v}")).unwrap_or_else(|| label.clone());
-        if self.update_dismissed.as_ref() == Some(&dismissal) { return None; }
+        if self.update_dismissed.as_ref() == Some(&dismissal) {
+            return None;
+        }
         let pill = div()
             .flex_none()
             .h(settings::z(UPDATE_PILL_HEIGHT))
@@ -11271,29 +11621,33 @@ impl AppWindow {
             .occlude()
             .text_size(settings::z(tokens::text::FIELD))
             .child(div().text_color(c("foreground")).child(label.clone()))
-            .when(app_ready, |pill| pill.child(
-                div()
-                    .id("update-restart")
-                    .h(settings::z(24.0))
-                    .px(settings::z(10.0))
-                    .flex()
-                    .items_center()
-                    .rounded_full()
-                    .cursor_pointer()
-                    .bg(c("accent"))
-                    .text_color(c("accent_foreground"))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .hover(|s| s.opacity(0.9))
-                    .child("Restart")
-                    .on_click(cx.listener(|this, _, w, cx| this.run("app.update", json!({}), w, cx))),
-            ))
-            .child(div().id("update-notes").px(settings::z(6.0)).cursor_pointer().text_color(c("accent"))
-                .child(if app_ready || success { "What changed" } else { "Open Updates" })
-                .on_click(cx.listener(move |this, _, w, cx| {
-                    if success { this.update_success = false; }
+            .when(app_ready, |pill| {
+                pill.child(
+                    div()
+                        .id("update-restart")
+                        .h(settings::z(24.0))
+                        .px(settings::z(10.0))
+                        .flex()
+                        .items_center()
+                        .rounded_full()
+                        .cursor_pointer()
+                        .bg(c("accent"))
+                        .text_color(c("accent_foreground"))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .hover(|s| s.opacity(0.9))
+                        .child("Restart")
+                        .on_click(cx.listener(|this, _, w, cx| this.run("app.update", json!({}), w, cx))),
+                )
+            })
+            .child(div().id("update-notes").px(settings::z(6.0)).cursor_pointer().text_color(c("accent")).child(if app_ready || success { "What changed" } else { "Open Updates" }).on_click(
+                cx.listener(move |this, _, w, cx| {
+                    if success {
+                        this.update_success = false;
+                    }
                     let anchor = (app_ready || success).then_some("notes");
                     this.run("app.settings", json!({ "section": "updates", "anchor": anchor }), w, cx);
-                })))
+                }),
+            ))
             .child(
                 div()
                     .id("update-dismiss")
@@ -11515,10 +11869,7 @@ fn needs_model_pane(name: &str, args: &Value) -> bool {
 
 fn reconnect_wait(distro: Option<&str>, failures: u32) -> (Duration, Option<String>) {
     match distro {
-        Some(distro) => (
-            Duration::from_secs(u64::from(failures.saturating_add(1).min(5))),
-            (failures >= 3).then(|| format!("Waiting for WSL ({distro})…")),
-        ),
+        Some(distro) => (Duration::from_secs(u64::from(failures.saturating_add(1).min(5))), (failures >= 3).then(|| format!("Waiting for WSL ({distro})…"))),
         None => (Duration::from_secs(1), None),
     }
 }
@@ -11529,7 +11880,10 @@ fn reconnect_wait(distro: Option<&str>, failures: u32) -> (Duration, Option<Stri
 /// What `file.edit` opens: a file of a session's checkout, or a workflow's file (`<machine>/<id>`).
 enum EditTarget {
     /// A file of the session's checkout, relative to it; None is the checkout folder itself.
-    Session { session: String, path: Option<String> },
+    Session {
+        session: String,
+        path: Option<String>,
+    },
     Workflow(String),
 }
 
@@ -11572,7 +11926,11 @@ fn locate_for_editor(calls: &dyn crate::sessions::calls::SessionCalls, target: &
         Some(machine) if !editor.is_terminal() => {
             let machines = calls.lifecycle("machine.list", json!({})).map_err(|e| e.message)?;
             let target = machines["machines"].as_array().into_iter().flatten().find(|m| m["name"] == machine.as_str()).and_then(|m| m["target"].as_str());
-            Some(target.map(str::to_owned).ok_or_else(|| format!("{machine} has no ssh target for a GUI editor to reach; the terminal editor (settings.json \"editor\": \"terminal\") opens it there"))?)
+            Some(
+                target
+                    .map(str::to_owned)
+                    .ok_or_else(|| format!("{machine} has no ssh target for a GUI editor to reach; the terminal editor (settings.json \"editor\": \"terminal\") opens it there"))?,
+            )
         }
         _ => None,
     };
@@ -11613,7 +11971,10 @@ thread_local! {
 
 #[cfg(test)]
 fn session_open(params: Value) -> Result<Value, ktrlr_proto::RpcError> {
-    let n = SESSION_OPENS.with_borrow_mut(|o| { o.push(params.clone()); o.len() });
+    let n = SESSION_OPENS.with_borrow_mut(|o| {
+        o.push(params.clone());
+        o.len()
+    });
     Ok(json!({ "session": { "id": params["session"], "path": "/r/app" }, "terminal": format!("st{n}") }))
 }
 
@@ -11747,7 +12108,11 @@ fn dock(root: &mut Node, block: Node, place: &str, wrapper_id: String) {
     let first = matches!(place, "left" | "top");
     if root.axis() == Some(axis) {
         let c = root.children_mut().unwrap();
-        if first { c.insert(0, block) } else { c.push(block) }
+        if first {
+            c.insert(0, block)
+        } else {
+            c.push(block)
+        }
         return;
     }
     let mut old = std::mem::replace(root, Node::new("", Kind::Row { children: vec![] }));
@@ -11828,7 +12193,9 @@ fn kill_targets(mut doomed: Vec<String>, model: &Model, live: &HashMap<String, V
     while i < doomed.len() {
         let parent = doomed[i].clone();
         i += 1;
-        if !walk(&parent) { continue; }
+        if !walk(&parent) {
+            continue;
+        }
         for (addr, rec) in live {
             if rec["parent"].as_str() == Some(parent.as_str())
                 && walk(addr)
@@ -11884,7 +12251,6 @@ fn pending_space(model: &Model, id: &str, waited: std::time::Duration) -> Pendin
     }
 }
 
-
 /// Whether the daemon refused a view switch only because the agent runs a turn, which `force` overrides.
 fn agent_is_working(error: &ktrlr_proto::RpcError) -> bool {
     error.kind() == ktrlr_proto::ErrorKind::Conflict && error.message.ends_with("is working")
@@ -11897,13 +12263,22 @@ fn stop_hook_running(error: &ktrlr_proto::RpcError) -> bool {
 /// The agent terminals of `verified` whose conversation is in `returning` go into that conversation's pane; the rest
 /// come back. `agent_of` answers an agent terminal's slot (None for the main agent, its name for an extra) and None for
 /// any other terminal.
-fn place_in_conversation_panes(model: &mut Model, returning: &mut HashSet<crate::daemon::ConversationKey>, verified: Vec<Adoption>, agent_of: impl Fn(&str) -> Option<Option<String>>) -> Vec<Adoption> {
+fn place_in_conversation_panes(
+    model: &mut Model,
+    returning: &mut HashSet<crate::daemon::ConversationKey>,
+    verified: Vec<Adoption>,
+    agent_of: impl Fn(&str) -> Option<Option<String>>,
+) -> Vec<Adoption> {
     let mut rest = Vec::new();
     for (addr, space, tab) in verified {
         let key = agent_of(&addr).map(|slot| (space.clone(), slot)).filter(|key| returning.contains(key));
         let pane = key.as_ref().and_then(|(session, slot)| {
             let shows = |props: &Value| props["session"] == session.as_str() && props["terminal"].as_str() == slot.as_deref();
-            model.tabs().flat_map(|t| t.root.panes()).find(|n| matches!(n.content(), Some(Content::View { view, props }) if view == crate::conversation_view::VIEW && shows(props))).map(|n| n.id.clone())
+            model
+                .tabs()
+                .flat_map(|t| t.root.panes())
+                .find(|n| matches!(n.content(), Some(Content::View { view, props }) if view == crate::conversation_view::VIEW && shows(props)))
+                .map(|n| n.id.clone())
         });
         match (pane, key) {
             (Some(pane), Some(key)) => {
@@ -11986,10 +12361,7 @@ fn adoption_id(model: &Model, prefix: &str, address: &str) -> String {
     let machine = address.split_once('/').map(|(m, _)| m);
     let terminal = crate::mirror::local(address, machine);
     let base = crate::mirror::qualify(&format!("adopt:{prefix}:{terminal}"), machine);
-    let occupied = |id: &str| {
-        model.space(id).is_some() || model.tab(id).is_some()
-            || model.tabs().any(|tab| tab.root.find(id).is_some())
-    };
+    let occupied = |id: &str| model.space(id).is_some() || model.tab(id).is_some() || model.tabs().any(|tab| tab.root.find(id).is_some());
     let mut id = base.clone();
     let mut suffix = 1;
     while occupied(&id) {
@@ -12000,7 +12372,9 @@ fn adoption_id(model: &Model, prefix: &str, address: &str) -> String {
 }
 
 fn adopt_layout(model: &mut Model, addr: &str, space: &str, ctx: Option<&str>, folder: impl FnOnce() -> String) {
-    if model.pane_of(addr).is_some() { return; }
+    if model.pane_of(addr).is_some() {
+        return;
+    }
 
     let pane = adoption_id(model, "p", addr);
     let ctx_id = ctx.map(str::to_owned).unwrap_or_else(|| adoption_id(model, "tb", addr));
@@ -12024,7 +12398,9 @@ fn adopt_layout(model: &mut Model, addr: &str, space: &str, ctx: Option<&str>, f
 /// unless the terminal opts out (`ktrlr.keep=0`).
 fn ready_to_adopt(call: impl Fn(&str, Value) -> anyhow::Result<Value>, addr: &str, space: &str, tab: Option<&str>) -> anyhow::Result<bool> {
     let record = call("terminal.get", json!({"terminal":addr}))?;
-    if !adoptable(&record, space, tab, addr.split_once('/').map(|(m, _)| m)) { return Ok(false); }
+    if !adoptable(&record, space, tab, addr.split_once('/').map(|(m, _)| m)) {
+        return Ok(false);
+    }
     if record["keep"].as_bool() != Some(true) && !core_client::labels::opts_out_of_keep(&record) {
         call("terminal.keep", json!({"terminal":addr,"keep":true}))?;
     }
@@ -12042,9 +12418,7 @@ fn pane_terminal_closed(result: &anyhow::Result<Value>) -> bool {
 fn adoptable(record: &Value, space: &str, tab: Option<&str>, machine: Option<&str>) -> bool {
     let label = record.pointer("/labels/ktrlr.space").and_then(Value::as_str);
     let labeled_tab = record.pointer("/labels/ktrlr.tab").and_then(Value::as_str).filter(|s| !s.is_empty());
-    record["state"] == "live"
-        && label == Some(crate::mirror::local(space, machine))
-        && labeled_tab == tab.map(|t| crate::mirror::local(t, machine))
+    record["state"] == "live" && label == Some(crate::mirror::local(space, machine)) && labeled_tab == tab.map(|t| crate::mirror::local(t, machine))
 }
 
 fn program_of(report: &Value, argv: Option<&Value>) -> Value {
@@ -12108,11 +12482,7 @@ impl Render for AppWindow {
         window.set_rem_size(px(settings::ui_font_size()));
         self.note_location(cx);
         // A terminal the person clicked into becomes the focused pane.
-        let clicked = self
-            .terms
-            .iter()
-            .find(|(_, t)| t.focus.is_focused(window))
-            .map(|(id, _)| id.clone());
+        let clicked = self.terms.iter().find(|(_, t)| t.focus.is_focused(window)).map(|(id, _)| id.clone());
         if clicked.is_some() && self.focused_block.take().is_some() {
             self.publish(cx);
         }
@@ -12148,8 +12518,7 @@ impl Render for AppWindow {
         }
         // On these platforms GPUI keeps the last in-window position after pointer exit.
         // On macOS is_window_hovered reports keyboard focus.
-        self.divider_window_hovered = !cfg!(any(target_os = "linux", target_os = "windows", target_os = "freebsd"))
-            || window.is_window_hovered();
+        self.divider_window_hovered = !cfg!(any(target_os = "linux", target_os = "windows", target_os = "freebsd")) || window.is_window_hovered();
         // Mods can reorder agents without a window command.
         if self.shows_agent() {
             self.sync_terminal_padding(cx);
@@ -12180,8 +12549,7 @@ impl Render for AppWindow {
             .font_family(settings::get().ui_font_family.clone())
             .on_action(cx.listener(|this, a: &ShellAction, w, cx| {
                 #[cfg(any(target_os = "macos", test))]
-                if matches!(a.id(), "terminal.copy" | "terminal.paste")
-                    && crate::macos::dispatch_edit(a, this.terms.values().any(|t| t.view.read(cx).owns_keyboard_focus(w, cx)), w, cx) {
+                if matches!(a.id(), "terminal.copy" | "terminal.paste") && crate::macos::dispatch_edit(a, this.terms.values().any(|t| t.view.read(cx).owns_keyboard_focus(w, cx)), w, cx) {
                     return;
                 }
                 // Nothing selected: the copy chord goes to the program (#216).
@@ -12193,18 +12561,16 @@ impl Render for AppWindow {
                 }
                 this.run_action(a.id(), w, cx);
             }))
-            .on_action(cx.listener(|this, a: &crate::keys::CommandBinding, w, cx| {
-                match a.command() {
-                    Ok((name, args)) => {
-                        #[cfg(target_os = "macos")]
-                        if let Some(action) = crate::macos::action(&name) {
-                            w.dispatch_action(action, cx);
-                            return;
-                        }
-                        this.run_key(&name, args, w, cx);
+            .on_action(cx.listener(|this, a: &crate::keys::CommandBinding, w, cx| match a.command() {
+                Ok((name, args)) => {
+                    #[cfg(target_os = "macos")]
+                    if let Some(action) = crate::macos::action(&name) {
+                        w.dispatch_action(action, cx);
+                        return;
                     }
-                    Err(error) => this.command_error("Key binding", &error, w, cx),
+                    this.run_key(&name, args, w, cx);
                 }
+                Err(error) => this.command_error("Key binding", &error, w, cx),
             }))
             // Ctrl (Cmd) alone shows links in the pane under the pointer, focused or not.
             .on_modifiers_changed(cx.listener(|this, _: &ModifiersChangedEvent, _, cx| {
@@ -12236,9 +12602,12 @@ impl Render for AppWindow {
             }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, _| this.drag_window(ev, window)))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.drag_from = None))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, window, cx| {
-                this.finish_divider_drag(window, cx);
-            }))
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.finish_divider_drag(window, cx);
+                }),
+            )
             .child(tree)
             .child(crate::ui::layer::overlays(overlays.into_iter().chain([divider_drag, pane_drag, section_drag])))
             .children(self.new_session.as_ref().map(|(dialog, _)| dialog.clone()))
@@ -12278,12 +12647,16 @@ fn changed_asset_paths(home: &std::path::Path, changed: &[std::path::PathBuf]) -
     let mut pending: Vec<_> = changed.iter().filter(|p| p.starts_with("mods")).cloned().collect();
     while let Some(path) = pending.pop() {
         // Do not follow symlinks out of the mod folder (or into a cycle).
-        if !seen.insert(path.clone()) || !home.join(&path).symlink_metadata().is_ok_and(|m| m.is_dir()) { continue; }
+        if !seen.insert(path.clone()) || !home.join(&path).symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            continue;
+        }
         let Ok(entries) = std::fs::read_dir(home.join(&path)) else { continue };
         for entry in entries.flatten() {
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            if name.starts_with('.') || name == "node_modules" { continue; }
+            if name.starts_with('.') || name == "node_modules" {
+                continue;
+            }
             let child = path.join(&*name);
             let Ok(kind) = entry.file_type() else { continue };
             if kind.is_dir() {
@@ -12337,8 +12710,8 @@ mod tests {
         assert_eq!(super::reconnect_wait(None, 100), (Duration::from_secs(1), None));
     }
 
-    use gpui::{div, point, px, size, Context, IntoElement, Render, TestAppContext, Window};
     use gpui::prelude::*;
+    use gpui::{Context, IntoElement, Render, TestAppContext, Window, div, point, px, size};
 
     #[test]
     fn close_only_walks_hidden_children_on_older_cores() {
@@ -12356,12 +12729,18 @@ mod tests {
             ("old/t6", json!({"parent": "old/t1", "labels": {"ktrlr.space": "other"}})),
             ("new/t2", json!({"parent": "new/t1", "die_with_parent": false})),
             ("new/t3", json!({"parent": "old/t1", "die_with_parent": false})),
-        ].into_iter().map(|(address, record)| (address.to_owned(), record)).collect();
-        let documents = [("old", "0.1.11"), ("new", "0.1.13")].into_iter().map(|(name, version)| {
-            let mut slot = crate::mirror_sync::Slot::default();
-            slot.legacy_child_lifetime = core_client::compat::legacy_child_lifetime(&json!(version));
-            (name.to_owned(), slot)
-        }).collect();
+        ]
+        .into_iter()
+        .map(|(address, record)| (address.to_owned(), record))
+        .collect();
+        let documents = [("old", "0.1.11"), ("new", "0.1.13")]
+            .into_iter()
+            .map(|(name, version)| {
+                let mut slot = crate::mirror_sync::Slot::default();
+                slot.legacy_child_lifetime = core_client::compat::legacy_child_lifetime(&json!(version));
+                (name.to_owned(), slot)
+            })
+            .collect();
         let close = |version| {
             let hello = json!({"version": version});
             let roots = ["t1", "old/t1", "new/t1"].map(str::to_owned).to_vec();
@@ -12437,27 +12816,47 @@ mod tests {
         let result = super::run_following_folder("deleted".into(), true, None, |folder| {
             folders.push(folder.clone());
             if folder.as_deref() == Some("deleted") { Err(failed("invalid directory")) } else { Ok("t2".into()) }
-        }).unwrap();
+        })
+        .unwrap();
         assert_eq!(folders, vec![Some("deleted".into()), Some(super::home())]);
         assert_eq!(result, ("t2".into(), super::home()));
-        let result = super::run_following_folder("/remote/deleted".into(), true, Some("remote"), |folder| {
-            if folder.is_some() { Err(failed("invalid directory")) } else { Ok("remote/t2".into()) }
-        }).unwrap();
+        let result =
+            super::run_following_folder("/remote/deleted".into(), true, Some("remote"), |folder| if folder.is_some() { Err(failed("invalid directory")) } else { Ok("remote/t2".into()) }).unwrap();
         assert_eq!(result, ("remote/t2".into(), String::new()));
         for (follow, folder, message) in [(false, "explicit", "invalid directory"), (true, "", "invalid directory"), (true, "inherited", "the holder did not answer")] {
             let mut calls = 0;
-            assert!(super::run_following_folder(folder.into(), follow, None, |_| { calls += 1; Err(failed(message)) }).is_err());
+            assert!(
+                super::run_following_folder(folder.into(), follow, None, |_| {
+                    calls += 1;
+                    Err(failed(message))
+                })
+                .is_err()
+            );
             assert_eq!(calls, 1);
         }
         let mut calls = 0;
-        assert!(super::run_following_folder("inherited".into(), true, None, |_| { calls += 1; Err(anyhow::anyhow!("lost the core")) }).is_err());
+        assert!(
+            super::run_following_folder("inherited".into(), true, None, |_| {
+                calls += 1;
+                Err(anyhow::anyhow!("lost the core"))
+            })
+            .is_err()
+        );
         assert_eq!(calls, 1);
         let mut calls = 0;
-        let result = super::run_following_folder("existing".into(), true, None, |_| { calls += 1; Ok("t1".into()) }).unwrap();
+        let result = super::run_following_folder("existing".into(), true, None, |_| {
+            calls += 1;
+            Ok("t1".into())
+        })
+        .unwrap();
         assert_eq!(calls, 1);
         assert_eq!(result, ("t1".into(), "existing".into()));
         let mut calls = 0;
-        let error = super::run_following_folder("deleted".into(), true, None, |_| { calls += 1; Err(failed(if calls == 1 { "first" } else { "second" })) }).unwrap_err();
+        let error = super::run_following_folder("deleted".into(), true, None, |_| {
+            calls += 1;
+            Err(failed(if calls == 1 { "first" } else { "second" }))
+        })
+        .unwrap_err();
         assert_eq!(calls, 2);
         assert!(error.to_string().contains("second"));
     }
@@ -12502,18 +12901,24 @@ mod tests {
         }
         drop(encoder);
         let resource = Resource::Path(file.into());
-        cx.update(|cx| { cx.fetch_asset::<ImgResourceLoader>(&resource); });
+        cx.update(|cx| {
+            cx.fetch_asset::<ImgResourceLoader>(&resource);
+        });
         cx.background_executor.run_until_parked();
         let old = cx.update(|cx| cx.cached_asset::<ImgResourceLoader>(&resource)).unwrap().unwrap();
         let context = cx.add_empty_window();
         let displayed = old.clone();
         assert_eq!(old.frame_count(), 1);
         context.draw(point(px(0.0), px(0.0)), size(px(20.0), px(20.0)), move |_, _| {
-            gpui::canvas(|_, _, _| (), move |bounds, _, window, _| {
-                for frame in 0..displayed.frame_count() {
-                    window.paint_image(bounds, bounds, gpui::Corners::default(), displayed.clone(), frame, false).unwrap();
-                }
-            }).size_full()
+            gpui::canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    for frame in 0..displayed.frame_count() {
+                        window.paint_image(bounds, bounds, gpui::Corners::default(), displayed.clone(), frame, false).unwrap();
+                    }
+                },
+            )
+            .size_full()
         });
         context.update(|window, cx| {
             assert!(window.has_image_atlas_entry(&old));
@@ -12529,27 +12934,38 @@ mod tests {
 
     #[gpui::test]
     fn still_image_cache_is_bounded_and_avoids_repeat_downloads(cx: &mut TestAppContext) {
-        use gpui::{ImgResourceLoader, Resource, http_client::{AsyncBody, FakeHttpClient, Response}};
-        use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+        use gpui::{
+            ImgResourceLoader, Resource,
+            http_client::{AsyncBody, FakeHttpClient, Response},
+        };
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
         let mut bytes = std::io::Cursor::new(Vec::new());
-        image::RgbaImage::from_pixel(1, 1, image::Rgba([255, 0, 0, 255]))
-            .write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        image::RgbaImage::from_pixel(1, 1, image::Rgba([255, 0, 0, 255])).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
         let bytes = bytes.into_inner();
         let requests = Arc::new(AtomicUsize::new(0));
         let count = requests.clone();
-        cx.update(|cx| cx.set_http_client(FakeHttpClient::create(move |_| {
-            count.fetch_add(1, Ordering::SeqCst);
-            let bytes = bytes.clone();
-            async move { Ok(Response::builder().status(200).body(AsyncBody::from(bytes)).unwrap()) }
-        })));
+        cx.update(|cx| {
+            cx.set_http_client(FakeHttpClient::create(move |_| {
+                count.fetch_add(1, Ordering::SeqCst);
+                let bytes = bytes.clone();
+                async move { Ok(Response::builder().status(200).body(AsyncBody::from(bytes)).unwrap()) }
+            }))
+        });
         let context = cx.add_empty_window();
         context.deactivate_window();
         let sources: Vec<_> = (0..130).map(|id| Resource::Uri(format!("http://images.test/{id}.png").into())).collect();
         for source in &sources {
-            context.update(|_, cx| { cx.fetch_asset::<ImgResourceLoader>(source); });
+            context.update(|_, cx| {
+                cx.fetch_asset::<ImgResourceLoader>(source);
+            });
             context.run_until_parked();
         }
-        context.update(|window, cx| { window.draw(cx).clear(cx); });
+        context.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
         assert_eq!(context.update(|_, cx| sources.iter().filter(|source| cx.has_asset::<ImgResourceLoader>(source)).count()), 128);
         let retained = sources.last().unwrap();
         assert!(context.update(|_, cx| cx.fetch_asset::<ImgResourceLoader>(retained)).unwrap().is_ok());
@@ -12568,9 +12984,7 @@ mod tests {
         struct Images(Vec<Resource>);
         impl Render for Images {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                div().children(self.0.iter().enumerate().map(|(id, source)| {
-                    img(gpui::ImageSource::Resource(source.clone())).id(id).size_4()
-                }))
+                div().children(self.0.iter().enumerate().map(|(id, source)| img(gpui::ImageSource::Resource(source.clone())).id(id).size_4()))
             }
         }
         let mut gif = Vec::new();
@@ -12583,11 +12997,13 @@ mod tests {
         let temp = if cfg!(target_os = "linux") { crate::test_tmp() } else { std::env::temp_dir() };
         let dir = temp.join(format!("ktrlr-many-images-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let sources: Vec<_> = (0..24).map(|id| {
-            let path = dir.join(format!("{id}.gif"));
-            std::fs::write(&path, &gif).unwrap();
-            Resource::Path(path.into())
-        }).collect();
+        let sources: Vec<_> = (0..24)
+            .map(|id| {
+                let path = dir.join(format!("{id}.gif"));
+                std::fs::write(&path, &gif).unwrap();
+                Resource::Path(path.into())
+            })
+            .collect();
         let (_, context) = cx.add_window_view(|_, _| Images(sources.clone()));
         context.deactivate_window();
         context.run_until_parked();
@@ -12608,15 +13024,17 @@ mod tests {
     fn image_tiles_wait_for_both_scenes_before_retiring(cx: &mut TestAppContext) {
         use std::sync::Arc;
         let context = cx.add_empty_window();
-        let image = Arc::new(gpui::RenderImage::new((0..3).map(|red| {
-            image::Frame::new(image::RgbaImage::from_pixel(2, 2, image::Rgba([red, 0, 0, 255])))
-        }).collect::<smallvec::SmallVec<[_; 1]>>()));
+        let image = Arc::new(gpui::RenderImage::new((0..3).map(|red| image::Frame::new(image::RgbaImage::from_pixel(2, 2, image::Rgba([red, 0, 0, 255])))).collect::<smallvec::SmallVec<[_; 1]>>()));
         for frame in 0..3 {
             let painted = image.clone();
             context.draw(point(px(0.), px(0.)), size(px(20.), px(20.)), move |_, _| {
-                gpui::canvas(|_, _, _| (), move |bounds, _, window, _| {
-                    window.paint_image(bounds, bounds, gpui::Corners::default(), painted.clone(), frame, false).unwrap();
-                }).size_full()
+                gpui::canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| {
+                        window.paint_image(bounds, bounds, gpui::Corners::default(), painted.clone(), frame, false).unwrap();
+                    },
+                )
+                .size_full()
             });
             for previous in 0..=frame {
                 assert_eq!(context.update(|window, _| window.has_image_frame_atlas_entry(&image, previous)), previous + 1 >= frame);
@@ -12628,30 +13046,33 @@ mod tests {
     fn clipped_images_do_not_upload(cx: &mut TestAppContext) {
         use std::sync::Arc;
         let context = cx.add_empty_window();
-        let image = Arc::new(gpui::RenderImage::new(smallvec::smallvec![
-            image::Frame::new(image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255])))
-        ]));
-        for mask in [
-            gpui::Bounds::new(point(px(50.), px(50.)), size(px(10.), px(10.))),
-            gpui::Bounds::new(point(px(0.), px(0.)), size(px(0.), px(0.))),
-        ] {
+        let image = Arc::new(gpui::RenderImage::new(smallvec::smallvec![image::Frame::new(image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255])))]));
+        for mask in [gpui::Bounds::new(point(px(50.), px(50.)), size(px(10.), px(10.))), gpui::Bounds::new(point(px(0.), px(0.)), size(px(0.), px(0.)))] {
             for _ in 0..2 {
                 let painted = image.clone();
                 context.draw(point(px(0.), px(0.)), size(px(20.), px(20.)), move |_, _| {
-                    gpui::canvas(|_, _, _| (), move |bounds, _, window, _| {
-                        window.with_content_mask(Some(gpui::ContentMask { bounds: mask }), |window| {
-                            window.paint_image(bounds, bounds, gpui::Corners::default(), painted.clone(), 0, false).unwrap();
-                        });
-                    }).size_full()
+                    gpui::canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, _| {
+                            window.with_content_mask(Some(gpui::ContentMask { bounds: mask }), |window| {
+                                window.paint_image(bounds, bounds, gpui::Corners::default(), painted.clone(), 0, false).unwrap();
+                            });
+                        },
+                    )
+                    .size_full()
                 });
                 assert!(!context.update(|window, _| window.has_image_frame_atlas_entry(&image, 0)));
             }
         }
         let painted = image.clone();
         context.draw(point(px(0.), px(0.)), size(px(20.), px(20.)), move |_, _| {
-            gpui::canvas(|_, _, _| (), move |bounds, _, window, _| {
-                window.paint_image(bounds, bounds, gpui::Corners::default(), painted.clone(), 0, false).unwrap();
-            }).size_full()
+            gpui::canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    window.paint_image(bounds, bounds, gpui::Corners::default(), painted.clone(), 0, false).unwrap();
+                },
+            )
+            .size_full()
         });
         assert!(context.update(|window, _| window.has_image_frame_atlas_entry(&image, 0)));
     }
@@ -12660,7 +13081,10 @@ mod tests {
     fn background_images_stay_warm_and_release_animations(cx: &mut TestAppContext) {
         use gpui::{AssetSource as _, ImgResourceLoader, Resource, img};
         use std::sync::Arc;
-        struct ImageProbe { source: Option<Resource>, animate: bool }
+        struct ImageProbe {
+            source: Option<Resource>,
+            animate: bool,
+        }
         impl Render for ImageProbe {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
                 let mut element = div().size_full();
@@ -12685,46 +13109,63 @@ mod tests {
         drop(encoder);
         image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255])).save(&png).unwrap();
         let assets = ktrlr_shell::AppAssets::new(home.clone());
-        assert_eq!(
-            assets.image_resource(&Resource::Path(gif.clone().into())),
-            Resource::Path(gif.clone().into())
-        );
+        assert_eq!(assets.image_resource(&Resource::Path(gif.clone().into())), Resource::Path(gif.clone().into()));
         let (view, cx) = cx.add_window_view(|_, _| ImageProbe { source: None, animate: false });
         cx.deactivate_window();
         for file in [&gif, &png, &gif] {
             let resource = Resource::Path(file.clone().into());
-            view.update(cx, |view, cx| { view.source = Some(resource.clone()); cx.notify(); });
+            view.update(cx, |view, cx| {
+                view.source = Some(resource.clone());
+                cx.notify();
+            });
             cx.run_until_parked();
             let image = cx.update(|_, cx| cx.cached_asset::<ImgResourceLoader>(&resource)).unwrap().unwrap();
             assert_eq!(image.frame_count(), 1);
             assert_eq!(&image.as_bytes(0).unwrap()[..4], &[0, 0, 255, 255]);
             assert!(cx.update(|window, _| window.has_image_frame_atlas_entry(&image, 0)));
             if file == &gif {
-                view.update(cx, |view, cx| { view.animate = true; cx.notify(); });
+                view.update(cx, |view, cx| {
+                    view.animate = true;
+                    cx.notify();
+                });
                 cx.run_until_parked();
                 let animation = cx.update(|window, _| window.displayed_images().into_iter().find(|image| image.frame_count() == 2)).unwrap();
                 assert_eq!(animation.as_bytes(0).unwrap().as_ptr(), image.as_bytes(0).unwrap().as_ptr());
                 let weak_animation = Arc::downgrade(&animation);
                 drop(animation);
-                view.update(cx, |view, cx| { view.animate = false; cx.notify(); });
+                view.update(cx, |view, cx| {
+                    view.animate = false;
+                    cx.notify();
+                });
                 cx.run_until_parked();
                 assert!(weak_animation.upgrade().is_none(), "a still background must not keep animation pixels");
                 assert!(cx.update(|window, _| window.has_image_frame_atlas_entry(&image, 0)));
             }
             let weak = Arc::downgrade(&image);
             drop(image);
-            view.update(cx, |view, cx| { view.source = None; cx.notify(); });
+            view.update(cx, |view, cx| {
+                view.source = None;
+                cx.notify();
+            });
             cx.run_until_parked();
             assert!(weak.upgrade().is_some(), "still pixels stay warm for layout switches");
-            view.update(cx, |view, cx| { view.source = Some(resource.clone()); cx.notify(); });
-            cx.update(|window, cx| { window.draw(cx).clear(cx); });
+            view.update(cx, |view, cx| {
+                view.source = Some(resource.clone());
+                cx.notify();
+            });
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+            });
             let warm = cx.update(|_, cx| cx.cached_asset::<ImgResourceLoader>(&resource)).unwrap().unwrap();
             assert!(Arc::ptr_eq(&warm, &weak.upgrade().unwrap()));
             assert!(cx.update(|window, _| window.has_image_frame_atlas_entry(&warm, 0)));
             drop(warm);
         }
         // Leave both the source and animation unowned in the same close operation.
-        view.update(cx, |view, cx| { view.animate = true; cx.notify(); });
+        view.update(cx, |view, cx| {
+            view.animate = true;
+            cx.notify();
+        });
         cx.run_until_parked();
         let images = cx.update(|window, _| window.displayed_images());
         let weak: Vec<_> = images.iter().map(Arc::downgrade).collect();
@@ -12777,10 +13218,14 @@ mod tests {
     fn svg_invalidation_removes_every_size_but_preserves_other_assets() {
         use gpui::{AtlasKey, DevicePixels, HeadlessAtlas, PlatformAtlas, RenderSvgParams, Size};
         let atlas = HeadlessAtlas::default();
-        let key = |path: &str, size| AtlasKey::Svg(RenderSvgParams {
-            path: path.to_owned().into(), size: Size::new(DevicePixels(size), DevicePixels(size)),
-        });
-        let keys = [key("icons/icon.svg", 16), key("icons/icon.svg", 32), key("icons/nested/icon.svg", 16), key("icons-other/icon.svg", 16), AtlasKey::Image(gpui::RenderImageParams { image_id: gpui::ImageId(1), frame_index: 0 })];
+        let key = |path: &str, size| AtlasKey::Svg(RenderSvgParams { path: path.to_owned().into(), size: Size::new(DevicePixels(size), DevicePixels(size)) });
+        let keys = [
+            key("icons/icon.svg", 16),
+            key("icons/icon.svg", 32),
+            key("icons/nested/icon.svg", 16),
+            key("icons-other/icon.svg", 16),
+            AtlasKey::Image(gpui::RenderImageParams { image_id: gpui::ImageId(1), frame_index: 0 }),
+        ];
         let mut build = || Ok(Some((Size::new(DevicePixels(1), DevicePixels(1)), std::borrow::Cow::Borrowed(&[255u8][..]))));
         let tiles: Vec<_> = keys.iter().map(|key| atlas.get_or_insert_with(key.clone(), &mut build).unwrap().unwrap()).collect();
         atlas.remove_svg("icons");
@@ -12878,11 +13323,13 @@ mod tests {
             let bounds = Rc::new(Cell::new(gpui::Bounds::default()));
             let observed = bounds.clone();
             context.draw(point(px(0.0), px(0.0)), size(px(1.0), px(100.0)), move |_, _| {
-                div().size_full().relative().flex().items_center().justify_center().child(
-                    super::separator_line(true, 1.0, gpui::rgb(0xffffff).into(), top).child(
-                        gpui::canvas(move |bounds, _, _| observed.set(bounds), |_, _, _, _| {}).size_full()
-                    )
-                )
+                div()
+                    .size_full()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(super::separator_line(true, 1.0, gpui::rgb(0xffffff).into(), top).child(gpui::canvas(move |bounds, _, _| observed.set(bounds), |_, _, _, _| {}).size_full()))
             });
             assert_eq!(bounds.get().origin.y, px(expected));
             assert_eq!(bounds.get().size.height, px(100.0 - expected));
@@ -12900,21 +13347,8 @@ mod tests {
         impl Render for Popup {
             fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
                 let viewport = window.viewport_size();
-                let at = if self.edge {
-                    point(viewport.width - px(40.0), viewport.height - px(40.0))
-                } else {
-                    point(px(100.0), px(200.0))
-                };
-                div().size_full().child(super::position_popup(
-                    at,
-                    None,
-                    div()
-                        .id("popup")
-                        .debug_selector(|| "popup".into())
-                        .w(px(220.0))
-                        .max_h(viewport.height * 0.85)
-                        .child(div().h(px(self.height))),
-                ))
+                let at = if self.edge { point(viewport.width - px(40.0), viewport.height - px(40.0)) } else { point(px(100.0), px(200.0)) };
+                div().size_full().child(super::position_popup(at, None, div().id("popup").debug_selector(|| "popup".into()).w(px(220.0)).max_h(viewport.height * 0.85).child(div().h(px(self.height)))))
             }
         }
         let (view, cx) = cx.add_window_view(|_, _| Popup { height: 72.0, edge: false });
@@ -12979,14 +13413,18 @@ mod tests {
     #[cfg(unix)]
     #[gpui::test]
     fn failed_relaunch(cx: &mut gpui::TestAppContext) {
-        if !running_alone("failed_relaunch") { return; }
+        if !running_alone("failed_relaunch") {
+            return;
+        }
         let (view, cx) = open_heavy(cx, 0);
-        cx.update(|window, cx| view.update(cx, |this, cx| {
-            let reply = this.run_as("app.restart", serde_json::json!({}), false, window, cx);
-            assert!(reply["error"].as_str().unwrap().contains("cannot restart"));
-            assert!(!this.draining);
-            assert!(!super::QUITTING.load(std::sync::atomic::Ordering::SeqCst));
-        }));
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                let reply = this.run_as("app.restart", serde_json::json!({}), false, window, cx);
+                assert!(reply["error"].as_str().unwrap().contains("cannot restart"));
+                assert!(!this.draining);
+                assert!(!super::QUITTING.load(std::sync::atomic::Ordering::SeqCst));
+            })
+        });
     }
 
     /// In the process `in_own_process` started for `name`: whether to go on.
@@ -13004,7 +13442,13 @@ mod tests {
     }
 
     /// `open_window` on another core, such as `Core::scripted`.
-    fn open_window_on<'a>(cx: &'a mut gpui::TestAppContext, core: std::sync::Arc<core_client::Core>, mod_name: &str, main_js: &str, layout: serde_json::Value) -> (gpui::Entity<super::AppWindow>, &'a mut gpui::VisualTestContext) {
+    fn open_window_on<'a>(
+        cx: &'a mut gpui::TestAppContext,
+        core: std::sync::Arc<core_client::Core>,
+        mod_name: &str,
+        main_js: &str,
+        layout: serde_json::Value,
+    ) -> (gpui::Entity<super::AppWindow>, &'a mut gpui::VisualTestContext) {
         use serde_json::json;
         let home = crate::mods::app_dir();
         assert_eq!(crate::mods::write_workspace(), Vec::<String>::new());
@@ -13035,7 +13479,9 @@ mod tests {
     fn page_tab_rename(cx: &mut gpui::TestAppContext) {
         use gpui::{MouseButton, MouseDownEvent, MouseUpEvent};
         use serde_json::json;
-        if !running_alone("page_tab_rename") { return; }
+        if !running_alone("page_tab_rename") {
+            return;
+        }
         // As the shipped Code layout: the bar is the title bar and moves the window.
         let layout = json!({ "id":"root", "type":"column", "titlebar":"none", "traffic_lights":[16, 13], "children":[
             {"id":"topbar","type":"row","size":{"px":40},"window_drag":true,"children":[
@@ -13135,11 +13581,15 @@ mod tests {
     fn page_spaces(cx: &mut gpui::TestAppContext) {
         use crate::sessions::tree::NodeId;
         use serde_json::json;
-        if !running_alone("page_spaces") { return; }
-        let page = |title: &str, side: serde_json::Value| json!({ "id":"root", "type":"row", "page": { "title": title }, "children":[
+        if !running_alone("page_spaces") {
+            return;
+        }
+        let page = |title: &str, side: serde_json::Value| {
+            json!({ "id":"root", "type":"row", "page": { "title": title }, "children":[
             {"id":"side","type":"block","size":{"px":200},"content": side},
             {"id":"main","type":"block","content":{"tab":"active"}}
-        ] });
+        ] })
+        };
         let (view, cx) = open_window(cx, "unused", "export default class X {}", page("Test", json!({"view":"sessions"})));
         let layouts = crate::mods::app_dir().join("layouts");
         std::fs::write(layouts.join("code.json"), page("Code", json!({"view":"sessions"})).to_string()).unwrap();
@@ -13157,7 +13607,9 @@ mod tests {
         });
         let page_tab = |kind: &str| crate::pages::load(&crate::pages::kinds()).open.iter().find(|t| t.kind == kind).map(|t| t.id.clone()).unwrap_or_else(|| panic!("a {kind} page tab"));
 
-        view.update_in(cx, |this, window, cx| { this.switch_layout(Some("notes"), window, cx); });
+        view.update_in(cx, |this, window, cx| {
+            this.switch_layout(Some("notes"), window, cx);
+        });
         view.update(cx, |this, _| {
             assert_ne!(this.model.active.as_deref(), Some("s-1"), "Notes does not show Code's session");
             assert_eq!(this.model.focused_pane(), None, "the keyboard is not in Code's terminal");
@@ -13239,7 +13691,8 @@ mod tests {
         if !running_alone("sidebar_rows_window") {
             return;
         }
-        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","size":{"px":300},"content":{"view":"sessions"}},{"id":"rest","type":"block","content":{"view":"pinned"}}] });
+        let layout =
+            json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","size":{"px":300},"content":{"view":"sessions"}},{"id":"rest","type":"block","content":{"view":"pinned"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         crate::daemon::set_sessions_for_test((0..100).map(|i| json!({"id": format!("s-{i}"), "name": format!("session {i}"), "state": "active", "path": format!("/r/app{i}"),
             "repo": format!("org/repo{}", i % 5), "machine": "local", "terminals": [{"name": "agent", "role": "agent", "address": format!("t{i}a")}, {"name": "shell", "role": "shell", "address": format!("t{i}b")}]})).collect());
@@ -13290,10 +13743,13 @@ mod tests {
         if !running_alone("terminals_hang_from_the_name") {
             return;
         }
-        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","size":{"px":300},"content":{"view":"sessions"}},{"id":"rest","type":"block","content":{"view":"pinned"}}] });
+        let layout =
+            json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","size":{"px":300},"content":{"view":"sessions"}},{"id":"rest","type":"block","content":{"view":"pinned"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
-        let session = |id: &str, props: serde_json::Value| json!({"id": id, "name": id, "state": "active", "path": format!("/r/{id}"), "repo": "org/app", "machine": "local", "props": props,
-            "terminals": [{"name": "agent", "role": "agent", "address": format!("{id}a")}, {"name": "shell", "role": "shell", "address": format!("{id}b")}]});
+        let session = |id: &str, props: serde_json::Value| {
+            json!({"id": id, "name": id, "state": "active", "path": format!("/r/{id}"), "repo": "org/app", "machine": "local", "props": props,
+            "terminals": [{"name": "agent", "role": "agent", "address": format!("{id}a")}, {"name": "shell", "role": "shell", "address": format!("{id}b")}]})
+        };
         crate::daemon::set_sessions_for_test(vec![session("s-1", json!({"ktrlr.color": "swatch_red"})), session("s-2", json!({}))]);
         for _ in 0..2 {
             cx.run_until_parked();
@@ -13333,7 +13789,9 @@ mod tests {
     fn tree_rename_close(cx: &mut gpui::TestAppContext) {
         use gpui::{MouseButton, MouseDownEvent, MouseUpEvent};
         use serde_json::json;
-        if !running_alone("tree_rename_close") { return; }
+        if !running_alone("tree_rename_close") {
+            return;
+        }
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         view.update_in(cx, |this, window, cx| {
@@ -13411,7 +13869,9 @@ mod tests {
     fn tree_drag(cx: &mut gpui::TestAppContext) {
         use gpui::MouseButton;
         use serde_json::json;
-        if !running_alone("tree_drag") { return; }
+        if !running_alone("tree_drag") {
+            return;
+        }
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         view.update_in(cx, |this, window, cx| {
@@ -13449,8 +13909,11 @@ mod tests {
     #[gpui::test]
     fn label_start(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("label_start") { return; }
-        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","size":{"px":220},"content":{"view":"sessions"}}, {"id":"rest","type":"block","content":{"tab":"active"}}] });
+        if !running_alone("label_start") {
+            return;
+        }
+        let layout =
+            json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","size":{"px":220},"content":{"view":"sessions"}}, {"id":"rest","type":"block","content":{"tab":"active"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         view.update_in(cx, |this, window, cx| {
             this.model.add_space("s-1", "hive-1", "/r/hive", crate::model::Tab::new("a", "", "pa", "t1"));
@@ -13502,7 +13965,9 @@ mod tests {
     fn tab_join(cx: &mut gpui::TestAppContext) {
         use gpui::MouseButton;
         use serde_json::json;
-        if !running_alone("tab_join") { return; }
+        if !running_alone("tab_join") {
+            return;
+        }
         let layout = json!({ "id":"root", "type":"column", "children":[
             {"id":"bar","type":"block","size":{"px":32},"content":{"mod":"session-tabs"}},
             {"id":"main","type":"block","content":{"tab":"active"}}] });
@@ -13519,7 +13984,9 @@ mod tests {
         let pane = view.update(cx, |this, _| this.bounds.borrow().get("pa").copied()).expect("pane a drawn");
         let edge = gpui::point(pane.right() - gpui::px(5.0), pane.center().y);
         // The bar hands tab b over; the window carries it to a's right edge.
-        view.update_in(cx, |this, window, cx| { this.run_as("tab.drag", json!({ "id": "b" }), false, window, cx); });
+        view.update_in(cx, |this, window, cx| {
+            this.run_as("tab.drag", json!({ "id": "b" }), false, window, cx);
+        });
         cx.simulate_mouse_move(edge, MouseButton::Left, Default::default());
         draw(cx);
         cx.simulate_mouse_up(edge, MouseButton::Left, Default::default());
@@ -13567,7 +14034,9 @@ mod tests {
     fn tab_drag_from_bar(cx: &mut gpui::TestAppContext) {
         use gpui::MouseButton;
         use serde_json::json;
-        if !running_alone("tab_drag_from_bar") { return; }
+        if !running_alone("tab_drag_from_bar") {
+            return;
+        }
         let layout = json!({ "id":"root", "type":"column", "children":[
             {"id":"bar","type":"block","size":{"px":40},"content":{"mod":"session-tabs"}},
             {"id":"main","type":"block","content":{"tab":"active"}}] });
@@ -13582,7 +14051,10 @@ mod tests {
         let draw = |cx: &mut gpui::VisualTestContext| {
             for _ in 0..3 {
                 cx.run_until_parked();
-                cx.update(|window, cx| { window.simulate_next_frame(cx); window.draw(cx).clear(cx); });
+                cx.update(|window, cx| {
+                    window.simulate_next_frame(cx);
+                    window.draw(cx).clear(cx);
+                });
             }
             cx.run_until_parked();
         };
@@ -13618,7 +14090,9 @@ mod tests {
             draw(cx);
         };
         let right_edge = |p: gpui::Bounds<gpui::Pixels>| gpui::point(p.right() - gpui::px(5.0), p.center().y);
-        let panes = |cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| this.model.space("sp").unwrap().tabs.iter().map(|t| t.root.panes().iter().map(|n| n.id.clone()).collect::<Vec<_>>()).collect::<Vec<_>>());
+        let panes = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |this, _| this.model.space("sp").unwrap().tabs.iter().map(|t| t.root.panes().iter().map(|n| n.id.clone()).collect::<Vec<_>>()).collect::<Vec<_>>())
+        };
 
         // A tab in the background, onto the shown tab's pane.
         let b = find(cx, "b");
@@ -13692,7 +14166,9 @@ mod tests {
     #[gpui::test]
     fn session_terminals(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("session_terminals") { return; }
+        if !running_alone("session_terminals") {
+            return;
+        }
         let layout = json!({ "id":"root", "type":"block", "content":{"tab":"active"} });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []})]);
@@ -13734,7 +14210,9 @@ mod tests {
     #[gpui::test]
     fn overlay_close_everything(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("overlay_close_everything") { return; }
+        if !running_alone("overlay_close_everything") {
+            return;
+        }
         let layout = json!({ "id":"root", "type":"block", "content":{"tab":"active"} });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         let names = |this: &super::AppWindow| this.overlays.iter().filter_map(|o| this.overlay_name(o)).collect::<Vec<_>>();
@@ -13768,7 +14246,9 @@ mod tests {
     #[gpui::test]
     fn file_edit(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("file_edit") { return; }
+        if !running_alone("file_edit") {
+            return;
+        }
         let layout = json!({ "id":"root", "type":"block", "content":{"tab":"active"} });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []})]);
@@ -13820,13 +14300,17 @@ mod tests {
     fn file_edit_workflow(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
         use std::sync::{Arc, Mutex};
-        if !running_alone("file_edit_workflow") { return; }
+        if !running_alone("file_edit_workflow") {
+            return;
+        }
         std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
         std::fs::write(crate::mods::app_dir().join("features.json"), r#"{ "inbox": true }"#).unwrap();
         let runs: Arc<Mutex<Vec<serde_json::Value>>> = Arc::default();
         let seen = runs.clone();
         let core = core_client::Core::scripted(move |method, params| {
-            if method != "terminal.run" { return Err(json!({"message": format!("{method}: not in this test")})) }
+            if method != "terminal.run" {
+                return Err(json!({"message": format!("{method}: not in this test")}));
+            }
             let mut runs = seen.lock().unwrap();
             runs.push(params.clone());
             let n = runs.len();
@@ -13886,8 +14370,11 @@ mod tests {
     #[gpui::test]
     fn sessions_search(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("sessions_search") { return; }
-        let layout = json!({ "id":"root", "type":"column", "children":[{"id":"scope","type":"block","size":{"px":41},"content":{"view":"scope"}},{"id":"tree","type":"block","content":{"view":"sessions"}}] });
+        if !running_alone("sessions_search") {
+            return;
+        }
+        let layout =
+            json!({ "id":"root", "type":"column", "children":[{"id":"scope","type":"block","size":{"px":41},"content":{"view":"scope"}},{"id":"tree","type":"block","content":{"view":"sessions"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout.clone());
         std::fs::create_dir_all(crate::window::layout_path("code").parent().unwrap()).unwrap();
         std::fs::write(crate::window::layout_path("code"), layout.to_string()).unwrap();
@@ -13927,10 +14414,13 @@ mod tests {
     #[gpui::test]
     fn scope_bar_sections(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("scope_bar_sections") { return; }
+        if !running_alone("scope_bar_sections") {
+            return;
+        }
         std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
         std::fs::write(crate::mods::app_dir().join("features.json"), r#"{ "inbox": true }"#).unwrap();
-        let layout = json!({ "id":"root", "type":"column", "children":[{"id":"scope","type":"block","size":{"px":41},"content":{"view":"scope"}},{"id":"tree","type":"block","content":{"view":"sessions"}}] });
+        let layout =
+            json!({ "id":"root", "type":"column", "children":[{"id":"scope","type":"block","size":{"px":41},"content":{"view":"scope"}},{"id":"tree","type":"block","content":{"view":"sessions"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout.clone());
         view.update_in(cx, |this, window, cx| this.reload_config(window, cx));
         cx.run_until_parked();
@@ -13953,8 +14443,11 @@ mod tests {
     #[gpui::test]
     fn sessions_filter_space(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("sessions_filter_space") { return; }
-        let layout = json!({ "id":"root", "type":"column", "children":[{"id":"scope","type":"block","size":{"px":41},"content":{"view":"scope"}},{"id":"tree","type":"block","content":{"view":"sessions"}}] });
+        if !running_alone("sessions_filter_space") {
+            return;
+        }
+        let layout =
+            json!({ "id":"root", "type":"column", "children":[{"id":"scope","type":"block","size":{"px":41},"content":{"view":"scope"}},{"id":"tree","type":"block","content":{"view":"sessions"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout.clone());
         std::fs::create_dir_all(crate::window::layout_path("code").parent().unwrap()).unwrap();
         std::fs::write(crate::window::layout_path("code"), layout.to_string()).unwrap();
@@ -13986,7 +14479,9 @@ mod tests {
     fn page_tab_places(cx: &mut gpui::TestAppContext) {
         use crate::sessions::tree::NodeId;
         use serde_json::json;
-        if !running_alone("page_tab_places") { return; }
+        if !running_alone("page_tab_places") {
+            return;
+        }
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout.clone());
         std::fs::create_dir_all(crate::window::layout_path("code").parent().unwrap()).unwrap();
@@ -14076,7 +14571,9 @@ mod tests {
     #[gpui::test]
     fn code_tabs(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("code_tabs") { return; }
+        if !running_alone("code_tabs") {
+            return;
+        }
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout.clone());
         std::fs::create_dir_all(crate::window::layout_path("code").parent().unwrap()).unwrap();
@@ -14118,11 +14615,11 @@ mod tests {
             this.run_as("page.select", json!({ "id": first }), false, window, cx);
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        let listed = |cx: &mut gpui::VisualTestContext| view.update(cx, |_, _| {
-            crate::mods::spaces_for_test().as_array().unwrap().iter().find(|s| s["id"] == "terminals").map(|s| s["listed"].clone())
-        });
+        let listed = |cx: &mut gpui::VisualTestContext| view.update(cx, |_, _| crate::mods::spaces_for_test().as_array().unwrap().iter().find(|s| s["id"] == "terminals").map(|s| s["listed"].clone()));
         assert_eq!(listed(cx), Some(json!(true)), "local terminals list under machine:local");
-        view.update_in(cx, |this, window, cx| { this.run_as("page.filter", json!({ "filter": "kind:session" }), false, window, cx); });
+        view.update_in(cx, |this, window, cx| {
+            this.run_as("page.filter", json!({ "filter": "kind:session" }), false, window, cx);
+        });
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert_eq!(listed(cx), Some(json!(false)), "kind:session hides plain terminals");
     }
@@ -14139,11 +14636,15 @@ mod tests {
     fn picker_terminals(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
         use std::sync::{Arc, Mutex};
-        if !running_alone("picker_terminals") { return; }
+        if !running_alone("picker_terminals") {
+            return;
+        }
         let runs: Arc<Mutex<Vec<serde_json::Value>>> = Arc::default();
         let seen = runs.clone();
         let core = core_client::Core::scripted(move |method, params| {
-            if method != "terminal.run" { return Err(json!({"message": format!("{method}: not in this test")})) }
+            if method != "terminal.run" {
+                return Err(json!({"message": format!("{method}: not in this test")}));
+            }
             let mut runs = seen.lock().unwrap();
             runs.push(params.clone());
             let n = runs.len();
@@ -14190,7 +14691,9 @@ mod tests {
     #[gpui::test]
     fn code_tab_state(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("code_tab_state") { return; }
+        if !running_alone("code_tab_state") {
+            return;
+        }
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout.clone());
         std::fs::create_dir_all(crate::window::layout_path("code").parent().unwrap()).unwrap();
@@ -14236,7 +14739,9 @@ mod tests {
     fn session_views(cx: &mut gpui::TestAppContext) {
         use crate::layout::Content;
         use serde_json::json;
-        if !running_alone("session_views") { return; }
+        if !running_alone("session_views") {
+            return;
+        }
         let home = crate::mods::app_dir();
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join("features.json"), r#"{ "tasks": true, "runs": true }"#).unwrap();
@@ -14256,8 +14761,10 @@ mod tests {
             let tasks = this.run_as("session.tasks", json!({ "id": "s-1" }), false, window, cx);
             let tasks_pane = tasks["pane"].as_str().expect("a pane").to_owned();
             assert_eq!(tasks["space"], "s-1", "{tasks}");
-            assert_eq!(this.model.tab(tasks["tab"].as_str().unwrap()).unwrap().root.find(&tasks_pane).and_then(|n| n.content()).cloned(),
-                Some(Content::View { view: "tasks".into(), props: json!({ "machine": null, "scope": "repo:a/app" }) }));
+            assert_eq!(
+                this.model.tab(tasks["tab"].as_str().unwrap()).unwrap().root.find(&tasks_pane).and_then(|n| n.content()).cloned(),
+                Some(Content::View { view: "tasks".into(), props: json!({ "machine": null, "scope": "repo:a/app" }) })
+            );
             assert!(this.pane_views.contains_key(&tasks_pane), "the pane has its own scoped tasks view");
 
             assert_eq!(this.layout_name, layout, "no page switch");
@@ -14271,20 +14778,27 @@ mod tests {
 
             let backlog = this.run_as("session.tasks", json!({ "id": "c-1" }), false, window, cx);
             let backlog_pane = backlog["pane"].as_str().expect("a chat opens its Tasks pane").to_owned();
-            assert_eq!(this.model.tab(backlog["tab"].as_str().unwrap()).unwrap().root.find(&backlog_pane).and_then(|n| n.content()).cloned(),
-                Some(Content::View { view: "tasks".into(), props: json!({ "machine": null, "scope": "session:c-1" }) }));
+            assert_eq!(
+                this.model.tab(backlog["tab"].as_str().unwrap()).unwrap().root.find(&backlog_pane).and_then(|n| n.content()).cloned(),
+                Some(Content::View { view: "tasks".into(), props: json!({ "machine": null, "scope": "session:c-1" }) })
+            );
             backlog_pane
         });
         // t-vec9972g: the person's own search in a chat's Tasks pane outlives a restart (an update relaunch reads
         // the same layout document), instead of the pane's opening scope coming back.
         let backlog_pane = view.update_in(cx, |this, window, cx| {
-            let pane = this.model.tabs().flat_map(|t| t.root.panes()).find(|n| matches!(n.content(), Some(Content::View { props, .. }) if props["scope"] == "session:c-1")).map(|n| n.id.clone()).unwrap();
+            let pane =
+                this.model.tabs().flat_map(|t| t.root.panes()).find(|n| matches!(n.content(), Some(Content::View { props, .. }) if props["scope"] == "session:c-1")).map(|n| n.id.clone()).unwrap();
             this.pane_views[&pane].clone().update(cx, |v, cx| v.show(Some("board"), Some("repo:a/app".into()), false, window, cx));
             pane
         });
         view.update_in(cx, |this, window, cx| {
             let props = this.model.tab_of(&backlog_pane).and_then(|t| t.root.find(&backlog_pane)).and_then(|n| n.content()).cloned();
-            assert_eq!(props, Some(Content::View { view: "tasks".into(), props: json!({ "machine": null, "scope": "session:c-1", "query": "repo:a/app", "mode": "board" }) }), "the pane keeps the search");
+            assert_eq!(
+                props,
+                Some(Content::View { view: "tasks".into(), props: json!({ "machine": null, "scope": "session:c-1", "query": "repo:a/app", "mode": "board" }) }),
+                "the pane keeps the search"
+            );
             let saved = crate::mirror::Document::capture(&this.model, None);
             this.pane_views.clear();
             this.model.spaces.retain(|s| s.is_window_space());
@@ -14304,7 +14818,9 @@ mod tests {
     fn diff_panes(cx: &mut gpui::TestAppContext) {
         use crate::layout::Content;
         use serde_json::json;
-        if !running_alone("diff_panes") { return; }
+        if !running_alone("diff_panes") {
+            return;
+        }
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []})]);
@@ -14345,7 +14861,9 @@ mod tests {
     fn view_panes(cx: &mut gpui::TestAppContext) {
         use crate::layout::Content;
         use serde_json::json;
-        if !running_alone("view_panes") { return; }
+        if !running_alone("view_panes") {
+            return;
+        }
         let home = crate::mods::app_dir();
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join("features.json"), r#"{ "tasks": true }"#).unwrap();
@@ -14358,9 +14876,11 @@ mod tests {
             this.sync(window, cx);
             let split = this.run_as("pane.split", json!({ "direction": "right", "pane": "pa", "view": "tasks" }), false, window, cx);
             let split = split["pane"].as_str().expect("a pane").to_owned();
-            assert_eq!(this.model.tab("a").unwrap().root.find(&split).and_then(|n| n.content()).cloned(),
+            assert_eq!(
+                this.model.tab("a").unwrap().root.find(&split).and_then(|n| n.content()).cloned(),
                 Some(Content::View { view: "tasks".into(), props: json!({ "machine": null, "scope": "repo:a/app" }) }),
-                "the view names its machine and takes the session's repo as its scope");
+                "the view names its machine and takes the session's repo as its scope"
+            );
             let tab = this.run_as("tab.new", json!({ "space": "s-1", "view": "tasks" }), false, window, cx);
             let pane = tab["pane"].as_str().expect("a pane").to_owned();
             let (one, two) = (this.pane_views.get(&split).cloned().expect("split view"), this.pane_views.get(&pane).cloned().expect("tab view"));
@@ -14394,7 +14914,9 @@ mod tests {
     #[gpui::test]
     fn overlay_view_blocks(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("overlay_view_blocks") { return; }
+        if !running_alone("overlay_view_blocks") {
+            return;
+        }
         let home = crate::mods::app_dir();
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join("features.json"), r#"{ "tasks": true }"#).unwrap();
@@ -14435,7 +14957,9 @@ mod tests {
     #[gpui::test]
     fn overlay_terminal_escape(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("overlay_terminal_escape") { return; }
+        if !running_alone("overlay_terminal_escape") {
+            return;
+        }
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"rest","type":"block","content":{"tab":"active"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         let spec = json!({ "kind": "popup", "at": { "x": 40, "y": 40 }, "width": 0.6, "height": 0.6, "layout": { "type": "block", "id": "term", "content": { "terminal": "t9" } } });
@@ -14462,7 +14986,9 @@ mod tests {
     fn drive_show_tabs(cx: &mut gpui::TestAppContext) {
         use crate::daemon::{DriveShow, push_drive_show};
         use serde_json::json;
-        if !running_alone("drive_show_tabs") { return; }
+        if !running_alone("drive_show_tabs") {
+            return;
+        }
         let home = crate::mods::app_dir();
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join("features.json"), r#"{ "drive": true }"#).unwrap();
@@ -14518,7 +15044,9 @@ mod tests {
     #[gpui::test]
     fn file_link_tab(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("file_link_tab") { return; }
+        if !running_alone("file_link_tab") {
+            return;
+        }
         let home = crate::mods::app_dir();
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join("features.json"), r#"{ "drive": true }"#).unwrap();
@@ -14553,7 +15081,9 @@ mod tests {
     fn drive_page_focus(cx: &mut gpui::TestAppContext) {
         use crate::drive_view::{DriveEvent, web::testing::Page};
         use serde_json::json;
-        if !running_alone("drive_page_focus") { return; }
+        if !running_alone("drive_page_focus") {
+            return;
+        }
         let home = crate::mods::app_dir();
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join("features.json"), r#"{ "drive": true }"#).unwrap();
@@ -14610,7 +15140,9 @@ mod tests {
     fn drive_gone_panes(cx: &mut gpui::TestAppContext) {
         use crate::drive_view::DriveEvent;
         use serde_json::json;
-        if !running_alone("drive_gone_panes") { return; }
+        if !running_alone("drive_gone_panes") {
+            return;
+        }
         let home = crate::mods::app_dir();
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join("features.json"), r#"{ "drive": true }"#).unwrap();
@@ -14657,7 +15189,9 @@ mod tests {
         use crate::drive_view::DriveEvent;
         use serde_json::json;
         use std::{cell::RefCell, rc::Rc};
-        if !running_alone("drive_write_commands") { return; }
+        if !running_alone("drive_write_commands") {
+            return;
+        }
         let home = crate::mods::app_dir();
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join("features.json"), r#"{ "drive": true }"#).unwrap();
@@ -14710,7 +15244,10 @@ mod tests {
         assert_eq!(last(), Ok(json!({ "asked": "confirm" })));
         view.read_with(cx, |this, cx| {
             let (dialog, _) = this.question.as_ref().expect("a person is asked first");
-            assert_eq!((dialog.read(cx).title(), dialog.read(cx).detail()), ("Delete document", "Delete plans/x.md? The file is removed for every chat and session that shares this project. This cannot be undone."));
+            assert_eq!(
+                (dialog.read(cx).title(), dialog.read(cx).detail()),
+                ("Delete document", "Delete plans/x.md? The file is removed for every chat and session that shares this project. This cannot be undone.")
+            );
         });
         view.update_in(cx, |this, window, cx| this.close_question(window, cx));
         command(cx, "drive.delete", json!({ "pane": pane, "path": "plans/x.md", "confirmed": true }), true);
@@ -14782,7 +15319,9 @@ mod tests {
     #[gpui::test]
     fn drive_snapshot_errors(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("drive_snapshot_errors") { return; }
+        if !running_alone("drive_snapshot_errors") {
+            return;
+        }
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"rest","type":"block","content":{"tab":"active"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         let answers = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -14868,18 +15407,9 @@ mod tests {
 
     #[test]
     fn drive_diagrams_out_writes_one_svg_per_ready_diagram() {
-        let out = std::env::temp_dir()
-            .join(format!("ktrlr-drive-diagrams-{}", std::process::id()))
-            .join("nested");
-        super::write_diagram_files(
-            &out,
-            &[(0, "<svg>a</svg>".into()), (2, "<svg>c</svg>".into())],
-        )
-        .unwrap();
-        assert_eq!(
-            std::fs::read_to_string(out.join("diagram-2.svg")).unwrap(),
-            "<svg>c</svg>"
-        );
+        let out = std::env::temp_dir().join(format!("ktrlr-drive-diagrams-{}", std::process::id())).join("nested");
+        super::write_diagram_files(&out, &[(0, "<svg>a</svg>".into()), (2, "<svg>c</svg>".into())]).unwrap();
+        assert_eq!(std::fs::read_to_string(out.join("diagram-2.svg")).unwrap(), "<svg>c</svg>");
         assert!(!out.join("diagram-1.svg").exists());
         std::fs::remove_dir_all(out.parent().unwrap()).ok();
     }
@@ -14897,21 +15427,10 @@ mod tests {
         }
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"rest","type":"block","content":{"tab":"active"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
-        let errors: Vec<String> = view.update(cx, |this, cx| {
-            [
-                json!({}),
-                json!({ "out": "relative" }),
-                json!({ "pane": "nope" }),
-            ]
-            .iter()
-            .map(|args| this.drive_diagrams(args, cx).unwrap_err())
-            .collect()
-        });
+        let errors: Vec<String> =
+            view.update(cx, |this, cx| [json!({}), json!({ "out": "relative" }), json!({ "pane": "nope" })].iter().map(|args| this.drive_diagrams(args, cx).unwrap_err()).collect());
         assert_eq!(errors[0], "no Markdown document on screen");
-        assert_eq!(
-            errors[1],
-            "drive.diagrams needs out to be an absolute folder"
-        );
+        assert_eq!(errors[1], "drive.diagrams needs out to be an absolute folder");
         assert_eq!(errors[2], "no Drive pane \"nope\"");
     }
 
@@ -14926,7 +15445,9 @@ mod tests {
     fn nav_history(cx: &mut gpui::TestAppContext) {
         use gpui::{Modifiers, MouseButton, MouseDownEvent, NavigationDirection};
         use serde_json::json;
-        if !running_alone("nav_history") { return; }
+        if !running_alone("nav_history") {
+            return;
+        }
         let home = crate::mods::app_dir();
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join("features.json"), r#"{ "tasks": true }"#).unwrap();
@@ -14939,19 +15460,29 @@ mod tests {
         let selected = |cx: &mut gpui::VisualTestContext| view.update(cx, |this, cx| this.visible_tasks_view().and_then(|v| v.read(cx).selected().map(str::to_owned)));
         let frame = |cx: &mut gpui::VisualTestContext| cx.update(|window, cx| window.draw(cx).clear(cx));
         for id in ["t-1", "t-2"] {
-            view.update_in(cx, |this, window, cx| { this.run_as("tasks.open", json!({ "id": id }), false, window, cx); });
+            view.update_in(cx, |this, window, cx| {
+                this.run_as("tasks.open", json!({ "id": id }), false, window, cx);
+            });
             frame(cx);
         }
         assert_eq!(selected(cx).as_deref(), Some("t-2"));
         let press = |cx: &mut gpui::VisualTestContext, direction| {
-            cx.simulate_event(MouseDownEvent { button: MouseButton::Navigate(direction), position: gpui::point(gpui::px(50.0), gpui::px(50.0)), modifiers: Modifiers::default(), click_count: 1, first_mouse: false });
+            cx.simulate_event(MouseDownEvent {
+                button: MouseButton::Navigate(direction),
+                position: gpui::point(gpui::px(50.0), gpui::px(50.0)),
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            });
             frame(cx);
         };
         press(cx, NavigationDirection::Back);
         assert_eq!(selected(cx).as_deref(), Some("t-1"), "back selects the first task");
         press(cx, NavigationDirection::Forward);
         assert_eq!(selected(cx).as_deref(), Some("t-2"), "forward returns");
-        view.update_in(cx, |this, window, cx| { this.run_as("nav.back", json!({}), false, window, cx); });
+        view.update_in(cx, |this, window, cx| {
+            this.run_as("nav.back", json!({}), false, window, cx);
+        });
         assert_eq!(selected(cx).as_deref(), Some("t-1"), "the command does the same");
     }
 
@@ -14966,7 +15497,9 @@ mod tests {
     fn mod_view_kinds(cx: &mut gpui::TestAppContext) {
         use crate::layout::Content;
         use serde_json::json;
-        if !running_alone("mod_view_kinds") { return; }
+        if !running_alone("mod_view_kinds") {
+            return;
+        }
         let home = crate::mods::app_dir();
         let notes = home.join("mods/notes");
         std::fs::create_dir_all(&notes).unwrap();
@@ -15006,7 +15539,11 @@ mod tests {
                 Some(Content::Mod { name, props }) if name == "notes" => props.clone(),
                 other => panic!("a notes pane: {other:?}"),
             };
-            assert_eq!((&props["scope"], &props["space"], &props["session"], &props["cwd"]), (&json!("repo:a/app"), &json!("s-1"), &json!("s-1"), &json!("/r/app")), "it knows where it opened: {props}");
+            assert_eq!(
+                (&props["scope"], &props["space"], &props["session"], &props["cwd"]),
+                (&json!("repo:a/app"), &json!("s-1"), &json!("s-1"), &json!("/r/app")),
+                "it knows where it opened: {props}"
+            );
             let split = this.run_as("pane.split", json!({ "direction": "down", "pane": "pa", "view": "notes" }), false, window, cx);
             assert!(split["pane"].is_string(), "{split}");
             let plain = this.run_as("tab.new", json!({ "space": "terminals", "view": "notes" }), false, window, cx);
@@ -15039,7 +15576,9 @@ mod tests {
     #[gpui::test]
     fn session_color_removal(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("session_color_removal") { return; }
+        if !running_alone("session_color_removal") {
+            return;
+        }
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         let color = |_: &gpui::Entity<super::AppWindow>, _: &mut gpui::VisualTestContext| crate::mods::shared(crate::sessions::SPACE_COLORS).and_then(|c| c.get("s1").cloned());
@@ -15073,7 +15612,9 @@ mod tests {
     fn session_lifecycle(cx: &mut gpui::TestAppContext) {
         use crate::sessions::tree::NodeId;
         use serde_json::json;
-        if !running_alone("session_lifecycle") { return; }
+        if !running_alone("session_lifecycle") {
+            return;
+        }
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         crate::daemon::set_sessions_for_test(vec![
@@ -15114,7 +15655,9 @@ mod tests {
     #[gpui::test]
     fn workspace_editor_tabs(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("workspace_editor_tabs") { return; }
+        if !running_alone("workspace_editor_tabs") {
+            return;
+        }
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"chats"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         view.update(cx, |this, _| this.documents.entry(String::new()).or_default().available = true);
@@ -15135,7 +15678,9 @@ mod tests {
         assert_ne!(made["tab"], opened["tab"]);
         view.update(cx, |this, _| assert_eq!(this.workspace_views.len(), 2));
 
-        view.update_in(cx, |this, window, cx| { this.run_as("workspace.delete", json!({ "id": id }), true, window, cx); });
+        view.update_in(cx, |this, window, cx| {
+            this.run_as("workspace.delete", json!({ "id": id }), true, window, cx);
+        });
         view.update(cx, |this, cx| {
             let question = this.question.as_ref().map(|(d, _)| (d.read(cx).title().to_owned(), d.read(cx).detail().to_owned()));
             assert_eq!(question, Some(("Delete workspace?".to_owned(), "homelab: its folder moves to the Trash on This computer and 3 chats are deleted.".to_owned())));
@@ -15153,7 +15698,9 @@ mod tests {
     #[gpui::test]
     fn workspace_editor_target(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("workspace_editor_target") { return; }
+        if !running_alone("workspace_editor_target") {
+            return;
+        }
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"chats"}},{"id":"main","type":"block","content":{"tab":"active"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         view.update(cx, |this, _| this.documents.entry(String::new()).or_default().available = true);
@@ -15166,7 +15713,11 @@ mod tests {
             chat("c-other", "notes", "active", "2026-12-03T00:00:00Z"),
         ]);
         view.update(cx, |this, _| {
-            let tab = crate::model::Tab::with_pane("tb-other", "notes", crate::layout::Node::block("p-other".to_owned(), crate::layout::Content::View { view: "tasks".into(), props: serde_json::Value::Null }));
+            let tab = crate::model::Tab::with_pane(
+                "tb-other",
+                "notes",
+                crate::layout::Node::block("p-other".to_owned(), crate::layout::Content::View { view: "tasks".into(), props: serde_json::Value::Null }),
+            );
             this.model.add_space("c-other", "c-other", "/ws", tab);
             assert_eq!(this.model.active.as_deref(), Some("c-other"), "another workspace's chat is shown");
         });
@@ -15175,7 +15726,9 @@ mod tests {
         view.update(cx, |this, _| assert_eq!(this.model.active.as_deref(), Some(crate::model::terminals_space(None).as_str()), "the editor is what shows"));
         let none = view.update_in(cx, |this, window, cx| this.run_as("workspace.open", json!({ "id": "local/workspace/empty" }), false, window, cx));
         assert_eq!(none["space"], crate::model::terminals_space(None), "no session's space: {none}");
-        view.update_in(cx, |this, window, cx| { this.run_as("space.select", json!({ "id": "c-other" }), false, window, cx); });
+        view.update_in(cx, |this, window, cx| {
+            this.run_as("space.select", json!({ "id": "c-other" }), false, window, cx);
+        });
         let own = view.update_in(cx, |this, window, cx| this.run_as("workspace.open", json!({ "id": "local/workspace/notes" }), false, window, cx));
         assert_eq!(own["space"], "c-other", "the shown chat is the workspace's own: {own}");
     }
@@ -15192,19 +15745,27 @@ mod tests {
     fn chats_and_code_trees(cx: &mut gpui::TestAppContext) {
         use crate::sessions::tree::NodeId;
         use serde_json::json;
-        if !running_alone("chats_and_code_trees") { return; }
+        if !running_alone("chats_and_code_trees") {
+            return;
+        }
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"chats"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
-        let chat = |id: &str, machine: &str, workspace: &str| json!({"id": id, "machine": machine, "name": "dns", "kind": "chat", "workspace": workspace, "state": "active", "path": "/ws", "terminals": []});
+        let chat =
+            |id: &str, machine: &str, workspace: &str| json!({"id": id, "machine": machine, "name": "dns", "kind": "chat", "workspace": workspace, "state": "active", "path": "/ws", "terminals": []});
         crate::daemon::set_sessions_for_test(vec![
             chat("s-1", "local", "local/workspace/homelab"),
             json!({"id": "s-2", "machine": "local", "name": "app", "kind": "code", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []}),
         ]);
         let workspace = |id: &str, machine: &str, name: &str| json!({"id": id, "machine": machine, "name": name, "key": name});
         crate::daemon::set_workspaces_for_test(vec![workspace("local/workspace/homelab", "local", "homelab"), workspace("local/workspace/empty", "local", "empty")]);
-        let code_ids = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| this.session_tree.rows(&this.tree_sessions()).into_iter().map(|r| r.id).collect::<Vec<_>>());
-        let chat_rows = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| this.chats_tree_rows().1.into_iter().map(|r| (r.id, r.depth)).collect::<Vec<_>>());
-        let pinned_ids = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| this.pinned_snapshot().map(|(_, _, rows)| rows.into_iter().map(|r| r.id).collect::<Vec<_>>()));
+        let code_ids = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |this, _| this.session_tree.rows(&this.tree_sessions()).into_iter().map(|r| r.id).collect::<Vec<_>>())
+        };
+        let chat_rows =
+            |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| this.chats_tree_rows().1.into_iter().map(|r| (r.id, r.depth)).collect::<Vec<_>>());
+        let pinned_ids = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |this, _| this.pinned_snapshot().map(|(_, _, rows)| rows.into_iter().map(|r| r.id).collect::<Vec<_>>()))
+        };
         let code_page = crate::pages::Tab { id: "code".into(), kind: "code".into(), ..Default::default() };
         let on_code_page = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext, id: &str| view.update(cx, |this, _| this.page_shows(&code_page, id));
 
@@ -15232,9 +15793,15 @@ mod tests {
             assert_eq!(this.model.active.as_deref(), Some("s-1"), "a click on a chat row in the Chats section shows that chat");
         });
 
-        crate::daemon::apply_snapshot_for_test(1, json!({"machine": "box", "sessions": [chat("box/s-9", "box", "box/workspace/gtm")], "workspaces": [workspace("box/workspace/gtm", "box", "gtm")], "runs": []}));
+        crate::daemon::apply_snapshot_for_test(
+            1,
+            json!({"machine": "box", "sessions": [chat("box/s-9", "box", "box/workspace/gtm")], "workspaces": [workspace("box/workspace/gtm", "box", "gtm")], "runs": []}),
+        );
         let rows = chat_rows(&view, cx);
-        assert!(rows.contains(&(NodeId::Machine(Some("box".into())), 0)) && rows.contains(&(NodeId::Workspace("box/workspace/gtm".into()), 1)) && rows.contains(&(NodeId::Session("box/s-9".into()), 2)), "{rows:?}");
+        assert!(
+            rows.contains(&(NodeId::Machine(Some("box".into())), 0)) && rows.contains(&(NodeId::Workspace("box/workspace/gtm".into()), 1)) && rows.contains(&(NodeId::Session("box/s-9".into()), 2)),
+            "{rows:?}"
+        );
     }
 
     #[test]
@@ -15248,17 +15815,26 @@ mod tests {
     #[gpui::test]
     fn unplaced_agents(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("unplaced_agents") { return; }
+        if !running_alone("unplaced_agents") {
+            return;
+        }
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"chats"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
-        let session = |id: &str, machine: &str, kind: &str, agent: &str, status: &str| json!({
+        let session = |id: &str, machine: &str, kind: &str, agent: &str, status: &str| {
+            json!({
             "id": id, "machine": machine, "name": format!("name {id}"), "kind": kind, "state": "active", "path": "/ws",
-            "terminals": [{"name": "claude", "role": "agent", "address": agent, "status": status, "conversation": true}, {"name": "sh", "role": "shell", "address": format!("{agent}-sh"), "status": null}]});
+            "terminals": [{"name": "claude", "role": "agent", "address": agent, "status": status, "conversation": true}, {"name": "sh", "role": "shell", "address": format!("{agent}-sh"), "status": null}]})
+        };
         crate::daemon::set_sessions_for_test(vec![session("s-chat", "local", "chat", "t4r", "done"), session("s-code", "local", "code", "t5c", "done")]);
         crate::daemon::apply_snapshot_for_test(1, json!({"machine": "box", "sessions": [session("box/s-9", "box", "chat", "box/t7", "working")], "workspaces": [], "runs": []}));
         let published = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {
             view.update_in(cx, |this, _, cx| this.publish_model(cx));
-            crate::mods::agents_for_test().as_array().unwrap().iter().map(|a| (a["address"].as_str().unwrap().to_owned(), a["status"].as_str().unwrap().to_owned(), a["pane"] != "")).collect::<Vec<_>>()
+            crate::mods::agents_for_test()
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|a| (a["address"].as_str().unwrap().to_owned(), a["status"].as_str().unwrap().to_owned(), a["pane"] != ""))
+                .collect::<Vec<_>>()
         };
 
         view.update(cx, |this, _| {
@@ -15275,11 +15851,15 @@ mod tests {
         assert!(all.contains(&("box/t7".into(), "working".into(), false)), "another machine's chat agent is listed by its qualified address: {all:?}");
         assert!(!all.iter().any(|a| a.0.ends_with("-sh")), "only agents: {all:?}");
 
-        view.update(cx, |this, _| { this.model.mark_seen(&["t4r".to_owned()]); });
+        view.update(cx, |this, _| {
+            this.model.mark_seen(&["t4r".to_owned()]);
+        });
         let all = published(&view, cx);
         assert!(all.contains(&("t4r".into(), "idle".into(), false)), "seen, it is idle and the Agents filter drops it: {all:?}");
 
-        view.update_in(cx, |this, window, cx| { this.run_as("pane.focus", json!({ "terminal": "t4r" }), true, window, cx); });
+        view.update_in(cx, |this, window, cx| {
+            this.run_as("pane.focus", json!({ "terminal": "t4r" }), true, window, cx);
+        });
         assert_eq!(view.update(cx, |this, _| this.shown_empty_session()).as_deref(), Some("s-chat"), "a row without a pane shows its session");
     }
 
@@ -15294,7 +15874,9 @@ mod tests {
     fn pinned_plain_terminal(cx: &mut gpui::TestAppContext) {
         use crate::sessions::tree::NodeId;
         use serde_json::json;
-        if !running_alone("pinned_plain_terminal") { return; }
+        if !running_alone("pinned_plain_terminal") {
+            return;
+        }
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"pinned"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         crate::daemon::set_sessions_for_test(vec![]);
@@ -15325,7 +15907,9 @@ mod tests {
     fn chat_actions(cx: &mut gpui::TestAppContext) {
         use crate::sessions::tree::NodeId;
         use serde_json::json;
-        if !running_alone("chat_actions") { return; }
+        if !running_alone("chat_actions") {
+            return;
+        }
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         let chat_refuses = json!(["session.recycle", "session.open:agent"]);
@@ -15368,7 +15952,9 @@ mod tests {
     fn remote_sessions(cx: &mut gpui::TestAppContext) {
         use crate::sessions::tree::NodeId;
         use serde_json::json;
-        if !running_alone("remote_sessions") { return; }
+        if !running_alone("remote_sessions") {
+            return;
+        }
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         let row = |id: &str, machine: &str| json!({"id": id, "machine": machine, "name": "app", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []});
@@ -15424,17 +16010,26 @@ mod tests {
     #[gpui::test]
     fn new_chat_entry_points(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("new_chat_entry_points") { return; }
+        if !running_alone("new_chat_entry_points") {
+            return;
+        }
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"chats"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         let fake = FakeCalls::new();
         view.update(cx, |this, _| this.session_calls = fake.clone());
-        let chat = |id: &str, machine: &str, workspace: &str| json!({"id": id, "machine": machine, "name": "dns", "kind": "chat", "workspace": workspace, "state": "active", "path": "/ws", "terminals": []});
+        let chat =
+            |id: &str, machine: &str, workspace: &str| json!({"id": id, "machine": machine, "name": "dns", "kind": "chat", "workspace": workspace, "state": "active", "path": "/ws", "terminals": []});
         let workspace = |id: &str, machine: &str, name: &str| json!({"id": id, "machine": machine, "name": name, "key": name});
         crate::daemon::set_machines_for_test(vec![json!({ "name": "box", "link": "connected" })]);
-        crate::daemon::set_sessions_for_test(vec![chat("s-1", "local", "local/workspace/homelab"), json!({"id": "s-2", "machine": "local", "name": "homelab", "kind": "chat", "workspace": "local/workspace/other", "state": "active", "path": "/ws", "terminals": []})]);
+        crate::daemon::set_sessions_for_test(vec![
+            chat("s-1", "local", "local/workspace/homelab"),
+            json!({"id": "s-2", "machine": "local", "name": "homelab", "kind": "chat", "workspace": "local/workspace/other", "state": "active", "path": "/ws", "terminals": []}),
+        ]);
         crate::daemon::set_workspaces_for_test(vec![workspace("local/workspace/homelab", "local", "homelab")]);
-        crate::daemon::apply_snapshot_for_test(1, json!({"machine": "box", "sessions": [chat("box/s-9", "box", "box/workspace/gtm")], "workspaces": [workspace("box/workspace/gtm", "box", "gtm")], "runs": []}));
+        crate::daemon::apply_snapshot_for_test(
+            1,
+            json!({"machine": "box", "sessions": [chat("box/s-9", "box", "box/workspace/gtm")], "workspaces": [workspace("box/workspace/gtm", "box", "gtm")], "runs": []}),
+        );
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let dialog = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| this.new_session.as_ref().map(|(d, _)| d.clone()));
@@ -15482,7 +16077,9 @@ mod tests {
     #[gpui::test]
     fn band_new_machine(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("band_new_machine") { return; }
+        if !running_alone("band_new_machine") {
+            return;
+        }
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         let row = |id: &str, machine: &str| json!({"id": id, "machine": machine, "name": "app", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []});
@@ -15520,7 +16117,13 @@ mod tests {
 
     impl FakeCalls {
         fn new() -> std::sync::Arc<FakeCalls> {
-            std::sync::Arc::new(FakeCalls { risked: Default::default(), risk: std::sync::Mutex::new(Ok(Default::default())), fail: std::sync::Mutex::new(None), calls: Default::default(), answers: Default::default() })
+            std::sync::Arc::new(FakeCalls {
+                risked: Default::default(),
+                risk: std::sync::Mutex::new(Ok(Default::default())),
+                fail: std::sync::Mutex::new(None),
+                calls: Default::default(),
+                answers: Default::default(),
+            })
         }
 
         fn answer(&self, command: &str, answer: serde_json::Value) {
@@ -15555,7 +16158,9 @@ mod tests {
     fn empty_session_view(cx: &mut gpui::TestAppContext) {
         use crate::sessions::tree::{Action, NodeId};
         use serde_json::json;
-        if !running_alone("empty_session_view") { return; }
+        if !running_alone("empty_session_view") {
+            return;
+        }
         let layout = json!({ "id":"root", "type":"row", "children":[
             {"id":"tree","type":"block","content":{"view":"sessions"}},
             {"id":"main","type":"block","content":{"tab":"active"}}] });
@@ -15595,11 +16200,15 @@ mod tests {
     #[gpui::test]
     fn ended_session_stays_shown(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("ended_session_stays_shown") { return; }
+        if !running_alone("ended_session_stays_shown") {
+            return;
+        }
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"chats"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
-        let chat = |id: &str, state: &str, agent: &str| json!({"id": id, "name": format!("chat {id}"), "kind": "chat", "workspace": "orc", "state": state, "path": "/ws/orc", "machine": "local",
-            "terminals": [{"name": "claude", "role": "agent", "address": agent, "conversation": true}]});
+        let chat = |id: &str, state: &str, agent: &str| {
+            json!({"id": id, "name": format!("chat {id}"), "kind": "chat", "workspace": "orc", "state": state, "path": "/ws/orc", "machine": "local",
+            "terminals": [{"name": "claude", "role": "agent", "address": agent, "conversation": true}]})
+        };
         crate::daemon::set_sessions_for_test(vec![chat("s-a", "active", "ta"), chat("s-b", "active", "tb")]);
         let fake = FakeCalls::new();
         view.update(cx, |this, _| {
@@ -15649,7 +16258,9 @@ mod tests {
     #[gpui::test]
     fn stopped_rows_sleep(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("stopped_rows_sleep") { return; }
+        if !running_alone("stopped_rows_sleep") {
+            return;
+        }
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         crate::daemon::set_sessions_for_test(vec![
@@ -15680,19 +16291,22 @@ mod tests {
         use crate::sessions::tree::NodeId;
         use ktrlr_proto::{ErrorKind, RpcError};
         use serde_json::json;
-        if !running_alone("session_lifecycle_is_optimistic") { return; }
+        if !running_alone("session_lifecycle_is_optimistic") {
+            return;
+        }
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
-        let both = || vec![
-            json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "repo": "a/app", "owned": true,
+        let both = || {
+            vec![
+                json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "repo": "a/app", "owned": true,
                 "terminals": [{"name": "claude", "role": "agent", "address": "t1", "conversation": true}]}),
-            json!({"id": "s-2", "name": "other", "state": "active", "path": "/r/o", "repo": "a/app", "owned": false, "terminals": []}),
-        ];
+                json!({"id": "s-2", "name": "other", "state": "active", "path": "/r/o", "repo": "a/app", "owned": false, "terminals": []}),
+            ]
+        };
         crate::daemon::set_sessions_for_test(both());
         let fake = FakeCalls::new();
-        let ids = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {
-            view.update(cx, |this, _| this.session_tree.rows(&this.sessions()).into_iter().map(|r| r.id).collect::<Vec<_>>())
-        };
+        let ids =
+            |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| this.session_tree.rows(&this.sessions()).into_iter().map(|r| r.id).collect::<Vec<_>>());
         let session = NodeId::Session("s-1".into());
         let terminal = NodeId::Terminal { session: "s-1".into(), pane: "t1".into() };
         view.update(cx, |this, _| this.session_calls = fake.clone());
@@ -15724,7 +16338,10 @@ mod tests {
         view.update(cx, |this, _| {
             assert!(this.session_risk.is_none() && this.pending.contains_key("s-1"));
         });
-        assert!(!ids(&view, cx).iter().any(|id| matches!(id, NodeId::Session(s) if s == "s-1") || matches!(id, NodeId::Terminal { session, .. } if session == "s-1")), "the session and its terminals leave together");
+        assert!(
+            !ids(&view, cx).iter().any(|id| matches!(id, NodeId::Session(s) if s == "s-1") || matches!(id, NodeId::Terminal { session, .. } if session == "s-1")),
+            "the session and its terminals leave together"
+        );
         assert!(ids(&view, cx).contains(&NodeId::Session("s-2".into())));
 
         // A failed call gives the row back with a marker, and a toast.
@@ -15811,7 +16428,9 @@ mod tests {
     #[gpui::test]
     fn session_edit_dialog(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("session_edit_dialog") { return; }
+        if !running_alone("session_edit_dialog") {
+            return;
+        }
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "tags": ["Bug"], "terminals": []})]);
@@ -15861,7 +16480,9 @@ mod tests {
     #[gpui::test]
     fn session_update_republishes(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("session_update_republishes") { return; }
+        if !running_alone("session_update_republishes") {
+            return;
+        }
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"main","type":"block","content":{"tab":"active"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "chat", "state": "active", "path": "/d/c", "props": {}, "terminals": []})]);
@@ -15870,7 +16491,10 @@ mod tests {
             assert_eq!(this.sessions_published, super::published_daemon_state(), "a snapshot publishes");
         });
         let before = view.update(cx, |this, _| this.sessions_published);
-        crate::daemon::apply_session_event_for_test(2, json!({"id": "s-1", "name": "chat", "state": "active", "path": "/d/c", "props": {crate::sessions::notify::SESSION_PROP: "always"}, "terminals": []}));
+        crate::daemon::apply_session_event_for_test(
+            2,
+            json!({"id": "s-1", "name": "chat", "state": "active", "path": "/d/c", "props": {crate::sessions::notify::SESSION_PROP: "always"}, "terminals": []}),
+        );
         cx.run_until_parked();
         view.update(cx, |this, _| {
             assert!(this.sessions_published.0 > before.0, "the daemon's change wakes the window, and it publishes again");
@@ -15882,7 +16506,9 @@ mod tests {
         assert_eq!(view.update(cx, |this, _| this.sessions_published), unchanged, "an old seq changes nothing, so nothing publishes");
 
         let pins = view.update(cx, |this, _| this.sessions_published.1);
-        crate::daemon::apply_event_for_test(json!({"seq": pins + 1, "machine": "local", "type": "pins", "data": {"pins": [{"machine": "local", "kind": "terminal", "target": "t7", "pinned_at": "2026-12-05T10:00:00Z"}]}}));
+        crate::daemon::apply_event_for_test(
+            json!({"seq": pins + 1, "machine": "local", "type": "pins", "data": {"pins": [{"machine": "local", "kind": "terminal", "target": "t7", "pinned_at": "2026-12-05T10:00:00Z"}]}}),
+        );
         cx.run_until_parked();
         assert_eq!(view.update(cx, |this, _| this.sessions_published.1), pins + 1, "a pin publishes again too");
     }
@@ -15897,7 +16523,9 @@ mod tests {
     #[gpui::test]
     fn drive_reader_live(cx: &mut gpui::TestAppContext) {
         use crate::settings::Reader;
-        if !running_alone("drive_reader_live") { return; }
+        if !running_alone("drive_reader_live") {
+            return;
+        }
         let layout = serde_json::json!({ "id":"root", "type":"row", "children":[{"id":"main","type":"block","content":{"tab":"active"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
@@ -15924,7 +16552,9 @@ mod tests {
     #[gpui::test]
     fn markdown_sizes_live(cx: &mut gpui::TestAppContext) {
         use crate::markdown::reader::{Surface, settings_for};
-        if !running_alone("markdown_sizes_live") { return; }
+        if !running_alone("markdown_sizes_live") {
+            return;
+        }
         let layout = serde_json::json!({ "id":"root", "type":"row", "children":[{"id":"main","type":"block","content":{"tab":"active"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
@@ -15952,13 +16582,13 @@ mod tests {
     fn notification_delivery_live(cx: &mut gpui::TestAppContext) {
         use crate::sessions::notify::Delivery;
         use serde_json::json;
-        if !running_alone("notification_delivery_live") { return; }
+        if !running_alone("notification_delivery_live") {
+            return;
+        }
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"main","type":"block","content":{"tab":"active"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
-        crate::daemon::set_sessions_for_test(vec![
-            json!({"id": "s-1", "name": "chat", "kind": "chat", "state": "active", "path": "/d/c", "props": {}, "tags": ["noisy"], "terminals": []}),
-        ]);
+        crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "chat", "kind": "chat", "state": "active", "path": "/d/c", "props": {}, "tags": ["noisy"], "terminals": []})]);
         let row = |event: &str, level: &str, machine: &str| json!({"id": 1, "machine": machine, "kind": "agent", "level": level, "event": event, "session": "s-1", "terminal": "t1", "read_at": null});
         let write = |text: &str| std::fs::write(crate::settings::path(), text).unwrap();
         let delivery = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext, row: &serde_json::Value| {
@@ -16025,7 +16655,9 @@ mod tests {
     #[gpui::test]
     fn bell_badge_live(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("bell_badge_live") { return; }
+        if !running_alone("bell_badge_live") {
+            return;
+        }
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"main","type":"block","content":{"tab":"active"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
@@ -16074,7 +16706,9 @@ mod tests {
     #[gpui::test]
     fn sound_set_round_trip(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("sound_set_round_trip") { return; }
+        if !running_alone("sound_set_round_trip") {
+            return;
+        }
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"main","type":"block","content":{"tab":"active"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         let home = crate::mods::app_dir();
@@ -16113,17 +16747,26 @@ mod tests {
     fn runs_slice(cx: &mut gpui::TestAppContext) {
         use crate::sessions::tree::NodeId;
         use serde_json::json;
-        if !running_alone("runs_slice") { return; }
+        if !running_alone("runs_slice") {
+            return;
+        }
         let layout = json!({ "id":"root", "type":"row", "children":[
             {"id":"tree","type":"block","size":{"px":260},"content":{"view":"sessions"}},
             {"id":"main","type":"block","content":{"tab":"active"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
-        let detail = |id: &str, status: &str, error: Option<&str>, steps: serde_json::Value| json!({"run": {"id": id, "machine": "local", "kind": "session.create", "title": format!("Create session {id}"), "status": status, "error": error,
-            "created_at": "2026-12-05T10:00:00Z", "started_at": "2026-12-05T10:00:00Z", "links": {"session_id": "s-2"}}, "steps": steps});
+        let detail = |id: &str, status: &str, error: Option<&str>, steps: serde_json::Value| {
+            json!({"run": {"id": id, "machine": "local", "kind": "session.create", "title": format!("Create session {id}"), "status": status, "error": error,
+            "created_at": "2026-12-05T10:00:00Z", "started_at": "2026-12-05T10:00:00Z", "links": {"session_id": "s-2"}}, "steps": steps})
+        };
         let _runs = crate::daemon::runs_test_lock();
         crate::daemon::set_runs_for_test(vec![
             detail("r-1", "running", None, json!([{"idx": 0, "title": "Clone", "status": "succeeded"}, {"idx": 1, "title": "Start terminals", "status": "running"}])),
-            detail("r-2", "failed", Some("fatal: repository 'x' not found"), json!([{"idx": 0, "title": "Clone", "status": "failed", "started_at": "2026-12-05T10:00:00Z", "ended_at": "2026-12-05T10:00:02Z"}])),
+            detail(
+                "r-2",
+                "failed",
+                Some("fatal: repository 'x' not found"),
+                json!([{"idx": 0, "title": "Clone", "status": "failed", "started_at": "2026-12-05T10:00:00Z", "ended_at": "2026-12-05T10:00:02Z"}]),
+            ),
         ]);
         crate::daemon::set_sessions_for_test(vec![
             json!({"id": "s-1", "name": "slow", "state": "creating", "path": "/d/app-1", "remote": "git@github.com:acme/app.git", "repo": "", "run_id": "r-1", "terminals": []}),
@@ -16224,11 +16867,15 @@ mod tests {
     #[gpui::test]
     fn runs_page(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("runs_page") { return; }
+        if !running_alone("runs_page") {
+            return;
+        }
         let layout = json!({ "id":"root", "type":"block", "content":{"view":"runs"} });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
-        let detail = |id: &str, kind: &str, status: &str, at: &str, session: &str, steps: serde_json::Value| json!({"run": {"id": id, "machine": "local", "kind": kind, "title": format!("Run {id}"), "status": status, "error": null,
-            "created_at": at, "started_at": at, "links": {"session_id": session}}, "steps": steps});
+        let detail = |id: &str, kind: &str, status: &str, at: &str, session: &str, steps: serde_json::Value| {
+            json!({"run": {"id": id, "machine": "local", "kind": kind, "title": format!("Run {id}"), "status": status, "error": null,
+            "created_at": at, "started_at": at, "links": {"session_id": session}}, "steps": steps})
+        };
         let failed_step = json!([{"idx": 0, "title": "Clone", "status": "failed"}]);
         let _runs = crate::daemon::runs_test_lock();
         crate::daemon::set_runs_for_test(vec![
@@ -16247,7 +16894,12 @@ mod tests {
         // Filters narrow the list and are offered only for what exists.
         view.update(cx, |this, cx| this.runs_view.update(cx, |v, cx| v.pick("status:failed", cx)));
         assert_eq!(listed(&view, cx), ["r-2"]);
-        view.update(cx, |this, cx| this.runs_view.update(cx, |v, cx| { v.pick("status:", cx); v.pick("kind:command", cx) }));
+        view.update(cx, |this, cx| {
+            this.runs_view.update(cx, |v, cx| {
+                v.pick("status:", cx);
+                v.pick("kind:command", cx)
+            })
+        });
         assert_eq!(listed(&view, cx), ["r-3"]);
         view.update(cx, |this, cx| this.runs_view.update(cx, |v, cx| v.pick("kind:", cx)));
 
@@ -16297,7 +16949,9 @@ mod tests {
     fn close_space_flows(cx: &mut gpui::TestAppContext) {
         use crate::sessions::tree::NodeId;
         use serde_json::json;
-        if !running_alone("close_space_flows") { return; }
+        if !running_alone("close_space_flows") {
+            return;
+        }
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []})]);
@@ -16351,7 +17005,9 @@ mod tests {
     fn section_divider_press(cx: &mut gpui::TestAppContext) {
         use gpui::MouseButton;
         use serde_json::json;
-        if !running_alone("section_divider_press") { return; }
+        if !running_alone("section_divider_press") {
+            return;
+        }
         let block = |id: &str, title: &str| json!({ "id": id, "title": title, "type": "block", "size": { "weight": 1 }, "content": { "mod": "unused" } });
         let layout = json!({ "id":"root", "type":"row", "children":[
             { "id": super::session_tree::SECTIONS, "type": "column", "divider": { "width": 1, "color": "border" }, "children": [block("a", "A"), block("b", "B")] }
@@ -16417,7 +17073,9 @@ mod tests {
     fn section_auto_height(cx: &mut gpui::TestAppContext) {
         use gpui::MouseButton;
         use serde_json::json;
-        if !running_alone("section_auto_height") { return; }
+        if !running_alone("section_auto_height") {
+            return;
+        }
         let block = |id: &str, extra: serde_json::Value| {
             let mut b = json!({ "id": id, "title": id, "type": "block", "size": { "weight": 1 }, "content": { "mod": "unused" } });
             b.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
@@ -16451,7 +17109,10 @@ mod tests {
         assert!((c + d + cap + gpui::px(120.0) + gpui::px(3.0) - column).abs() <= gpui::px(2.0), "the last open one takes the rest: {c:?}");
 
         // Dragging the edge under a: it keeps that height from now on.
-        let edge = view.update(cx, |this, _| { let a = this.bounds.borrow().get("a").copied().unwrap(); gpui::point(a.center().x, a.bottom() + gpui::px(0.5)) });
+        let edge = view.update(cx, |this, _| {
+            let a = this.bounds.borrow().get("a").copied().unwrap();
+            gpui::point(a.center().x, a.bottom() + gpui::px(0.5))
+        });
         cx.simulate_mouse_down(edge, MouseButton::Left, Default::default());
         for step in 1..=4 {
             cx.simulate_mouse_move(gpui::point(edge.x, edge.y + gpui::px(10.0 * step as f32)), MouseButton::Left, Default::default());
@@ -16467,7 +17128,9 @@ mod tests {
         });
         let dragged = bounds(&view, cx, "a").size.height;
         assert!((dragged - gpui::px(160.0)).abs() <= gpui::px(3.0), "{dragged:?}");
-        view.update(cx, |this, _| { this.section_content.borrow_mut().insert("a".into(), 20.0); });
+        view.update(cx, |this, _| {
+            this.section_content.borrow_mut().insert("a".into(), 20.0);
+        });
         draw(cx);
         assert_eq!(bounds(&view, cx, "a").size.height, dragged, "rows no longer change it");
 
@@ -16493,7 +17156,9 @@ mod tests {
     #[gpui::test]
     fn pinned_load_height(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("pinned_load_height") { return; }
+        if !running_alone("pinned_load_height") {
+            return;
+        }
         let layout = json!({ "id":"root", "type":"row", "children":[
             { "id": super::session_tree::SECTIONS, "type": "column", "children": [
                 { "id": "pinned", "title": "Pinned", "type": "block", "auto": true, "size": { "weight": 1 }, "content": { "view": "pinned" } },
@@ -16502,9 +17167,11 @@ mod tests {
         ] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         crate::daemon::set_sessions_for_test(vec![]);
-        let settle = |cx: &mut gpui::VisualTestContext| for _ in 0..4 {
-            cx.run_until_parked();
-            cx.update(|window, cx| window.draw(cx).clear(cx));
+        let settle = |cx: &mut gpui::VisualTestContext| {
+            for _ in 0..4 {
+                cx.run_until_parked();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+            }
         };
         let height = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| this.bounds.borrow().get("pinned").copied().unwrap().size.height);
         settle(cx);
@@ -16527,14 +17194,18 @@ mod tests {
     fn task_detail_resize(cx: &mut gpui::TestAppContext) {
         use gpui::{Modifiers, MouseButton, MouseDownEvent};
         use serde_json::json;
-        if !running_alone("task_detail_resize") { return; }
+        if !running_alone("task_detail_resize") {
+            return;
+        }
         let home = crate::mods::app_dir();
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join("features.json"), r#"{ "tasks": true }"#).unwrap();
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"content","type":"block","content":{"view":"tasks"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         crate::daemon::set_tasks_for_test(vec![json!({ "id": "t-1", "title": "Parser rework", "status": "open", "type": "task", "tags": [], "repo": "", "session_id": "", "blocked": false })]);
-        view.update_in(cx, |this, window, cx| { this.run_as("tasks.open", json!({ "id": "t-1", "view": "list" }), false, window, cx); });
+        view.update_in(cx, |this, window, cx| {
+            this.run_as("tasks.open", json!({ "id": "t-1", "view": "list" }), false, window, cx);
+        });
         cx.run_until_parked();
         let draw = |cx: &mut gpui::VisualTestContext| cx.update(|window, cx| window.draw(cx).clear(cx));
         draw(cx);
@@ -16576,7 +17247,9 @@ mod tests {
     #[gpui::test]
     fn tasks_tab_scope(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("tasks_tab_scope") { return; }
+        if !running_alone("tasks_tab_scope") {
+            return;
+        }
         let home = crate::mods::app_dir();
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join("features.json"), r#"{ "tasks": true }"#).unwrap();
@@ -16617,7 +17290,9 @@ mod tests {
     #[gpui::test]
     fn saved_views(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("saved_views") { return; }
+        if !running_alone("saved_views") {
+            return;
+        }
         let home = crate::mods::app_dir();
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join("features.json"), r#"{ "tasks": true }"#).unwrap();
@@ -16709,12 +17384,18 @@ mod tests {
     #[gpui::test]
     fn view_tab_panes(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("view_tab_panes") { return; }
+        if !running_alone("view_tab_panes") {
+            return;
+        }
         std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
         std::fs::write(crate::mods::app_dir().join("features.json"), r#"{ "inbox": true, "chats": true }"#).unwrap();
-        std::fs::write(crate::settings::path(), r#"{ "views": { "code": [
+        std::fs::write(
+            crate::settings::path(),
+            r#"{ "views": { "code": [
             { "id": "chats", "name": "Chats", "query": "kind:chat", "sections": ["chats"] },
-            { "id": "workflows", "name": "Workflows", "query": "kind:workflow", "sections": ["workflows"] }] } }"#).unwrap();
+            { "id": "workflows", "name": "Workflows", "query": "kind:workflow", "sections": ["workflows"] }] } }"#,
+        )
+        .unwrap();
         let block = |id: &str, view: &str| json!({ "id": id, "title": id, "type": "block", "size": { "weight": 1 }, "content": { "view": view } });
         let layout = json!({ "id":"root", "type":"row", "children":[
             { "id": super::session_tree::SECTIONS, "type": "column", "children": [block("sessions", "sessions"), block("chats", "chats"), block("workflows", "workflows-panel")] },
@@ -16723,9 +17404,11 @@ mod tests {
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout.clone());
         std::fs::create_dir_all(crate::window::layout_path("code").parent().unwrap()).unwrap();
         std::fs::write(crate::window::layout_path("code"), layout.to_string()).unwrap();
-        let session = |id: &str, kind: &str, state: &str| json!({ "id": id, "name": format!("name {id}"), "kind": kind, "state": state, "path": "/r", "repo": "a/app", "machine": "local", "terminals": [] });
+        let session =
+            |id: &str, kind: &str, state: &str| json!({ "id": id, "name": format!("name {id}"), "kind": kind, "state": state, "path": "/r", "repo": "a/app", "machine": "local", "terminals": [] });
         crate::daemon::set_sessions_for_test(vec![session("s-1", "code", "active"), session("s-2", "code", "active"), session("c-1", "chat", "active"), session("c-2", "chat", "stopped")]);
-        let flows: serde_json::Value = serde_json::from_str(r#"{"machines": [], "workflows": [{"id": "local/wf-1", "machine": "local", "title": "Triage", "error": null, "tags": []}], "sources": []}"#).unwrap();
+        let flows: serde_json::Value =
+            serde_json::from_str(r#"{"machines": [], "workflows": [{"id": "local/wf-1", "machine": "local", "title": "Triage", "error": null, "tags": []}], "sources": []}"#).unwrap();
         let tab_of = |this: &super::AppWindow| this.model.active_tab().map(|t| t.id.clone());
         let (code, chats) = view.update_in(cx, |this, window, cx| {
             this.reload_config(window, cx);
@@ -16804,7 +17487,9 @@ mod tests {
     #[gpui::test]
     fn code_view_sections(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("code_view_sections") { return; }
+        if !running_alone("code_view_sections") {
+            return;
+        }
         std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
         std::fs::write(crate::settings::path(), r#"{ "views": { "code": [{ "id": "watched", "name": "Watched", "query": "tag:watched", "sections": ["sessions", "nope"] }] } }"#).unwrap();
         let block = |id: &str, title: &str| json!({ "id": id, "title": title, "type": "block", "size": { "weight": 1 }, "content": { "mod": "unused" } });
@@ -16843,7 +17528,9 @@ mod tests {
     #[gpui::test]
     fn inbox_swap(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("inbox_swap") { return; }
+        if !running_alone("inbox_swap") {
+            return;
+        }
         std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
         std::fs::write(crate::mods::app_dir().join("features.json"), r#"{ "inbox": true }"#).unwrap();
         let block = |id: &str, title: &str, hidden: bool| json!({ "id": id, "title": title, "type": "block", "hidden": hidden, "size": { "weight": 1 }, "content": { "mod": "unused" } });
@@ -16921,7 +17608,12 @@ mod tests {
         });
         // The tab is renamed when the view's event is delivered, after the update that raised it.
         view.update_in(cx, |this, _, _| {
-            let named = |this: &super::AppWindow, workflow: &str| this.model.tabs().find(|t| t.root.panes().iter().any(|n| matches!(n.content(), Some(super::Content::View { view, props }) if view == "workflow" && props["workflow"] == workflow))).map(|t| t.name.clone());
+            let named = |this: &super::AppWindow, workflow: &str| {
+                this.model
+                    .tabs()
+                    .find(|t| t.root.panes().iter().any(|n| matches!(n.content(), Some(super::Content::View { view, props }) if view == "workflow" && props["workflow"] == workflow)))
+                    .map(|t| t.name.clone())
+            };
             assert_eq!(named(this, "box/wf-work").as_deref(), Some("Triage"), "the workflow tab shows its title, not its id");
             assert_eq!(named(this, "local/wf-work").as_deref(), Some("wf-work"), "a workflow that was not read keeps its id");
         });
@@ -16937,18 +17629,23 @@ mod tests {
     fn pinned_by_tag(cx: &mut gpui::TestAppContext) {
         use crate::sessions::tree::NodeId;
         use serde_json::json;
-        if !running_alone("pinned_by_tag") { return; }
+        if !running_alone("pinned_by_tag") {
+            return;
+        }
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"pinned","type":"block","content":{"view":"pinned"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         view.update_in(cx, |this, window, cx| {
-            for (id, path, tab, pane, address) in [("s-1", "/r/one", "a", "pa", "t1"), ("s-2", "/r/two", "b", "pb", "t2"), ("s-3", "/r/three", "c", "pc", "t3"), ("loose", "/r/four", "d", "pd", "t4")] {
+            for (id, path, tab, pane, address) in [("s-1", "/r/one", "a", "pa", "t1"), ("s-2", "/r/two", "b", "pb", "t2"), ("s-3", "/r/three", "c", "pc", "t3"), ("loose", "/r/four", "d", "pd", "t4")]
+            {
                 this.model.add_space(id, "", path, crate::model::Tab::new(tab, "", pane, address));
             }
             this.documents.entry(String::new()).or_default().available = true;
             this.sync(window, cx);
         });
-        let session = |id: &str, name: &str, address: &str, tags: &[&str]| json!({"id": id, "name": name, "state": "active", "path": format!("/r/{name}"), "tags": tags,
-            "terminals": [{"name": "sh", "role": "shell", "address": address}]});
+        let session = |id: &str, name: &str, address: &str, tags: &[&str]| {
+            json!({"id": id, "name": name, "state": "active", "path": format!("/r/{name}"), "tags": tags,
+            "terminals": [{"name": "sh", "role": "shell", "address": address}]})
+        };
         crate::daemon::set_sessions_for_test(vec![session("s-1", "one", "t1", &["project/demo"]), session("s-2", "two", "t2", &[]), session("s-3", "three", "t3", &[])]);
         crate::daemon::set_terminal_tags_for_test(&[("t3", &["project/demo"]), ("t4", &["project/demo"])]);
         let pin = |kind: &str, target: &str| json!({"machine": "local", "kind": kind, "target": target, "pinned_at": "2026-12-05T10:00:00Z"});
@@ -16958,7 +17655,11 @@ mod tests {
         };
         assert_eq!(shown(&view, cx).len(), 4, "no filter: every pin");
         view.update_in(cx, |this, window, cx| this.run("page.filter", json!({ "filter": "tag:project/demo" }), window, cx));
-        assert_eq!(shown(&view, cx), [NodeId::Session("s-1".into()), NodeId::Terminal { session: String::new(), pane: "pd".into() }], "a session's terminal follows its session; a terminal no session holds goes by its own tags");
+        assert_eq!(
+            shown(&view, cx),
+            [NodeId::Session("s-1".into()), NodeId::Terminal { session: String::new(), pane: "pd".into() }],
+            "a session's terminal follows its session; a terminal no session holds goes by its own tags"
+        );
     }
 
     #[test]
@@ -16970,16 +17671,16 @@ mod tests {
     #[gpui::test]
     fn view_focus(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("view_focus") { return; }
+        if !running_alone("view_focus") {
+            return;
+        }
         std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
         std::fs::write(crate::mods::app_dir().join("features.json"), r#"{ "inbox": true }"#).unwrap();
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout.clone());
         std::fs::create_dir_all(crate::window::layout_path("code").parent().unwrap()).unwrap();
         std::fs::write(crate::window::layout_path("code"), layout.to_string()).unwrap();
-        crate::daemon::set_sessions_for_test(vec![
-            json!({"id": "s-1", "name": "api", "state": "active", "path": "/r/app", "repo": "a/app", "machine": "local", "terminals": []}),
-        ]);
+        crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "api", "state": "active", "path": "/r/app", "repo": "a/app", "machine": "local", "terminals": []})]);
         view.update_in(cx, |this, window, cx| {
             this.model.add_space("s-1", "", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
             this.documents.entry(String::new()).or_default().available = true;
@@ -17009,9 +17710,11 @@ mod tests {
     /// view's pane, which the last frame drew.
     #[gpui::test]
     fn view_switch_focus(cx: &mut gpui::TestAppContext) {
-        use serde_json::json;
         use gpui::Focusable as _;
-        if !running_alone("view_switch_focus") { return; }
+        use serde_json::json;
+        if !running_alone("view_switch_focus") {
+            return;
+        }
         std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
         std::fs::write(crate::mods::app_dir().join("features.json"), r#"{ "inbox": true }"#).unwrap();
         // Hayden's Inbox tab: a Code view that shows only the Inbox section, over the page's terminal.
@@ -17057,7 +17760,6 @@ mod tests {
                 let drawn = this.focus.contains_focused(window, cx);
                 let owner = if this.inbox_views.values().any(|(v, _)| focused.as_ref() == Some(&v.focus_handle(cx))) {
                     "inbox"
-
                 } else if this.flow_views.values().any(|v| focused.as_ref() == Some(&v.focus_handle(cx))) {
                     "workflow"
                 } else if focused.as_ref() == Some(&this.focus) {
@@ -17092,7 +17794,9 @@ mod tests {
     #[gpui::test]
     fn inbox_saved_view(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("inbox_saved_view") { return; }
+        if !running_alone("inbox_saved_view") {
+            return;
+        }
         std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
         std::fs::write(crate::mods::app_dir().join("features.json"), r#"{ "inbox": true }"#).unwrap();
         std::fs::write(crate::settings::path(), r#"{ "views": { "code": [{ "id": "work-inboxes", "name": "Work inboxes", "query": "kind:inbox tag:work", "sections": ["inbox"] }] } }"#).unwrap();
@@ -17135,7 +17839,9 @@ mod tests {
     #[gpui::test]
     fn project_page(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("project_page") { return; }
+        if !running_alone("project_page") {
+            return;
+        }
         std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
         std::fs::write(crate::mods::app_dir().join("features.json"), r#"{ "inbox": true, "tasks": true, "runs": true, "drive": true }"#).unwrap();
         std::fs::write(crate::settings::path(), r#"{ "views": { "code": [{ "id": "demo", "name": "Demo", "query": "tag:project/demo", "sections": ["sessions", "inbox", "workflows", "tasks", "schedules", "runs", "drive", "chats"] }] } }"#).unwrap();
@@ -17172,7 +17878,10 @@ mod tests {
         let run = |id: &str, tags: &[&str], session: Option<&str>| json!({ "run": { "id": id, "machine": "local", "kind": "command", "title": id, "status": "failed", "links": { "session_id": session }, "created_at": 1, "tags": tags }, "steps": [] });
         crate::daemon::set_runs_for_test(vec![run("r-own", &["project/demo"], None), run("r-via", &[], Some("s-tagged")), run("r-plain", &[], Some("s-at-home"))]);
         let doc = |id: &str, project: &str, path: &str, tags: &[&str]| json!({ "kind": "drive", "id": id, "project": project, "path": path, "tags": tags });
-        crate::daemon::set_drive_tags_for_test(&[doc("local/drive/hay-kot/demo/plan.md", "local/drive/hay-kot/demo", "plan.md", &["project/demo"]), doc("box/drive/shared/other.md", "box/drive/shared", "other.md", &["project/other"])]);
+        crate::daemon::set_drive_tags_for_test(&[
+            doc("local/drive/hay-kot/demo/plan.md", "local/drive/hay-kot/demo", "plan.md", &["project/demo"]),
+            doc("box/drive/shared/other.md", "box/drive/shared", "other.md", &["project/other"]),
+        ]);
         view.update_in(cx, |this, window, cx| {
             this.reload_config(window, cx);
             this.run_as("layout.switch", json!({ "name": "code" }), false, window, cx);
@@ -17224,7 +17933,9 @@ mod tests {
     #[gpui::test]
     fn workflows_section(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("workflows_section") { return; }
+        if !running_alone("workflows_section") {
+            return;
+        }
         std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
         std::fs::write(crate::mods::app_dir().join("features.json"), r#"{ "inbox": true }"#).unwrap();
         let block = |id: &str, title: &str| json!({ "id": id, "title": title, "type": "block", "hidden": false, "size": { "weight": 1 }, "content": { "view": if id == "workflows" { "workflows-panel" } else { "sessions" } } });
@@ -17257,7 +17968,11 @@ mod tests {
         view.update_in(cx, |this, window, cx| {
             assert_eq!(this.model.active.as_deref(), Some("workflow:local/wf-triage"), "a click opens the workflow in its own space");
             assert_eq!(this.flow_views.len(), 1);
-            let tab = this.model.tabs().find(|t| t.root.panes().iter().any(|n| matches!(n.content(), Some(super::Content::View { view, props }) if view == "workflow" && props["workflow"] == "local/wf-triage"))).expect("a workflow tab");
+            let tab = this
+                .model
+                .tabs()
+                .find(|t| t.root.panes().iter().any(|n| matches!(n.content(), Some(super::Content::View { view, props }) if view == "workflow" && props["workflow"] == "local/wf-triage")))
+                .expect("a workflow tab");
             assert_eq!(tab.name, "Triage", "the tab takes the title the list gave");
             let tab = tab.id.clone();
             assert_eq!(this.run_as("workflow.open", json!({ "workflow": "wf-triage" }), false, window, cx)["tab"], json!(tab), "a bare id is the local workflow, shown again");
@@ -17278,7 +17993,9 @@ mod tests {
     #[gpui::test]
     fn section_ops(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("section_ops") { return; }
+        if !running_alone("section_ops") {
+            return;
+        }
         std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
         std::fs::write(crate::mods::app_dir().join("features.json"), r#"{ "inbox": true }"#).unwrap();
         let block = |id: &str, title: &str, view: &str| json!({ "id": id, "title": title, "type": "block", "hidden": false, "size": { "weight": 1 }, "content": { "view": view } });
@@ -17323,10 +18040,16 @@ mod tests {
             assert!(this.create_dialog.is_none(), "a person who named the plugin is not asked");
             assert_eq!(ops(this).last().cloned(), Some(("workflow.create".to_owned(), json!({ "title": "New workflow", "plugin": "home" }))));
             this.run_as("workflow.new", json!({}), false, window, cx);
-            assert_eq!(ops(this).last().cloned(), Some(("workflow.create".to_owned(), json!({ "title": "New workflow" }))), "an agent is never asked: the daemon answers a call without a plugin with its refusal");
+            assert_eq!(
+                ops(this).last().cloned(),
+                Some(("workflow.create".to_owned(), json!({ "title": "New workflow" }))),
+                "an agent is never asked: the daemon answers a call without a plugin with its refusal"
+            );
 
             // Edit is one dialog for the name and the tags, a workflow's too.
-            let wf: serde_json::Value = serde_json::from_str(r#"{"machines": [], "workflows": [{"id": "local/wf-1", "machine": "local", "title": "Triage", "error": null, "tags": ["project/demo"]}], "sources": []}"#).unwrap();
+            let wf: serde_json::Value =
+                serde_json::from_str(r#"{"machines": [], "workflows": [{"id": "local/wf-1", "machine": "local", "title": "Triage", "error": null, "tags": ["project/demo"]}], "sources": []}"#)
+                    .unwrap();
             let workflows = this.workflows_panel.as_ref().expect("the inbox feature makes the panel").0.clone();
             workflows.update(cx, |p, cx| p.apply(Ok(crate::flow_view::panel::Listing::from_reply(&wf)), cx));
             for (command, args, id, name, tags) in [
@@ -17448,7 +18171,9 @@ mod tests {
         // A deleted inbox's tab closes.
         view.update_in(cx, |this, window, cx| {
             this.run_as("inbox.open", json!({ "inbox": "local/in-b" }), false, window, cx);
-            let shown = |this: &super::AppWindow| this.model.tabs().flat_map(|t| t.root.panes()).any(|n| matches!(n.content(), Some(super::Content::View { view, props }) if view == "inbox" && props["inbox"] == "local/in-b"));
+            let shown = |this: &super::AppWindow| {
+                this.model.tabs().flat_map(|t| t.root.panes()).any(|n| matches!(n.content(), Some(super::Content::View { view, props }) if view == "inbox" && props["inbox"] == "local/in-b"))
+            };
             assert!(shown(this));
             let tab = this.model.tabs().find(|t| t.root.panes().iter().any(|n| matches!(n.content(), Some(super::Content::View { view, .. }) if view == "inbox"))).map(|t| t.id.clone()).unwrap();
             assert_eq!(this.closing_views("inbox", "inbox", "local/in-b"), [("tab.close", json!({ "id": tab, "confirmed": true }))], "a tab alone in its space closes without asking about terminals");
@@ -17471,7 +18196,9 @@ mod tests {
     #[gpui::test]
     fn tasks_machine_picker(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("tasks_machine_picker") { return; }
+        if !running_alone("tasks_machine_picker") {
+            return;
+        }
         let home = crate::mods::app_dir();
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join("features.json"), r#"{ "tasks": true }"#).unwrap();
@@ -17479,7 +18206,9 @@ mod tests {
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         let task = |id: &str, machine: &str| json!({ "id": id, "machine": machine, "title": "Task", "status": "open", "type": "epic", "tags": [], "repo": "", "session_id": "", "blocked": false });
         crate::daemon::set_tasks_for_test(vec![task("t-1", "local")]);
-        view.update_in(cx, |this, window, cx| { this.run_as("tasks.open", json!({ "view": "list" }), false, window, cx); });
+        view.update_in(cx, |this, window, cx| {
+            this.run_as("tasks.open", json!({ "view": "list" }), false, window, cx);
+        });
         cx.run_until_parked();
         let draw = |cx: &mut gpui::VisualTestContext| cx.update(|window, cx| window.draw(cx).clear(cx));
         draw(cx);
@@ -17509,7 +18238,9 @@ mod tests {
     #[gpui::test]
     fn task_delete_asks(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("task_delete_asks") { return; }
+        if !running_alone("task_delete_asks") {
+            return;
+        }
         let layout = json!({ "id":"root", "type":"row", "children":[] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         crate::daemon::set_tasks_for_test(vec![json!({ "id": "t-1", "title": "Parser rework" })]);
@@ -17536,7 +18267,9 @@ mod tests {
     fn view_pane_menu(cx: &mut gpui::TestAppContext) {
         use gpui::MouseButton;
         use serde_json::json;
-        if !running_alone("view_pane_menu") { return; }
+        if !running_alone("view_pane_menu") {
+            return;
+        }
         let layout = json!({ "id":"root", "type":"column", "children":[
             {"id":"main","type":"block","content":{"tab":"active"}},
             {"id":"page","type":"block","size":{"px":120},"content":{"view":"tasks"}}
@@ -17581,7 +18314,9 @@ mod tests {
     #[gpui::test]
     fn tree_focus_visible(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("tree_focus_visible") { return; }
+        if !running_alone("tree_focus_visible") {
+            return;
+        }
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         view.update_in(cx, |this, window, cx| {
@@ -17617,7 +18352,9 @@ mod tests {
     #[gpui::test]
     fn hide_when_empty(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("hide_when_empty") { return; }
+        if !running_alone("hide_when_empty") {
+            return;
+        }
         let script = r#"
 import { View, div } from "gpui-kit";
 import { shared, setSectionEmpty } from "ktrlr";
@@ -17669,7 +18406,9 @@ export default class Section extends View {
     #[gpui::test]
     fn status_slot(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("status_slot") { return; }
+        if !running_alone("status_slot") {
+            return;
+        }
         let script = r#"
 import { View, div } from "gpui-kit";
 import { props, setShared } from "ktrlr";
@@ -17694,18 +18433,23 @@ export default class Pill extends View {
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join("features.json"), r#"{ "tasks": true }"#).unwrap();
         let (view, cx) = open_window(cx, "pill", script, layout);
-        let status = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| {
-            let node = this.shown_chrome().find("status").unwrap().clone();
-            let copies: Vec<String> = this.copies.keys().filter(|k| k.starts_with("status-")).cloned().collect();
-            (node, copies)
-        });
+        let status = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |this, _| {
+                let node = this.shown_chrome().find("status").unwrap().clone();
+                let copies: Vec<String> = this.copies.keys().filter(|k| k.starts_with("status-")).cloned().collect();
+                (node, copies)
+            })
+        };
         let (empty, copies) = status(&view, cx);
         assert!(empty.hidden && copies.is_empty(), "nothing fills it: no room taken");
         assert!(matches!(view.update(cx, |this, _| this.chrome.find("status").unwrap().content().cloned()), Some(crate::layout::Content::Slot { .. })), "the layout keeps its slot");
 
         let pill = crate::mods::mods_dir().join("pill");
         std::fs::write(pill.join("mod.json"), r#"{ "place": "none", "slot": "status", "slot_size": 52, "feature": "tasks" }"#).unwrap();
-        view.update_in(cx, |this, window, cx| { this.sync_folders(window, cx); this.sync(window, cx); });
+        view.update_in(cx, |this, window, cx| {
+            this.sync_folders(window, cx);
+            this.sync(window, cx);
+        });
         cx.run_until_parked();
         let (filled, copies) = status(&view, cx);
         assert!(!filled.hidden);
@@ -17731,7 +18475,9 @@ export default class Pill extends View {
     #[gpui::test]
     fn plugin_mod_roots(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("plugin_mod_roots") { return; }
+        if !running_alone("plugin_mod_roots") {
+            return;
+        }
         let script = r#"
 import { View, div } from "gpui-kit";
 export default class Probe extends View {
@@ -17746,16 +18492,21 @@ export default class Probe extends View {
         let plugin = crate::mods::app_dir().join("elsewhere/lab/mods");
         std::fs::create_dir_all(plugin.join("probe")).unwrap();
         std::fs::write(plugin.join("probe/main.js"), script).unwrap();
-        let loaded = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| {
-            this.copies.values().filter(|c| c.inst.name == "lab:probe").map(|c| c.root.is_some()).collect::<Vec<_>>()
-        });
+        let loaded = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |this, _| this.copies.values().filter(|c| c.inst.name == "lab:probe").map(|c| c.root.is_some()).collect::<Vec<_>>())
+        };
         assert_eq!(loaded(&view, cx), [false], "no plugin folder yet");
 
         let layouts = crate::mods::app_dir().join("elsewhere/lab/layouts");
         std::fs::create_dir_all(&layouts).unwrap();
-        std::fs::write(layouts.join("board.json"), json!({"id":"root","type":"column","children":[
-            {"id":"content","type":"block","content":{"mod":"lab:probe"}}
-        ]}).to_string()).unwrap();
+        std::fs::write(
+            layouts.join("board.json"),
+            json!({"id":"root","type":"column","children":[
+                {"id":"content","type":"block","content":{"mod":"lab:probe"}}
+            ]})
+            .to_string(),
+        )
+        .unwrap();
         let mods_only = crate::mods::PluginRoot { plugin: "lab".into(), mods: Some(plugin.clone()), layouts: None };
         let root = crate::mods::PluginRoot { layouts: Some(layouts), ..mods_only.clone() };
         let set_roots = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext, roots: Vec<crate::mods::PluginRoot>| {
@@ -17792,7 +18543,9 @@ export default class Probe extends View {
     #[gpui::test]
     fn popup_openers(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("popup_openers") { return; }
+        if !running_alone("popup_openers") {
+            return;
+        }
         let script = r#"
 import { View, div } from "gpui-kit";
 export default class Pill extends View {
@@ -17815,12 +18568,16 @@ export default class Pill extends View {
         std::fs::create_dir_all(mods.join("plain")).unwrap();
         std::fs::write(mods.join("plain/main.js"), script).unwrap();
         std::fs::write(mods.join("plain/mod.json"), r#"{ "place": "none", "overlay": { "kind": "popup", "width": 300, "height": 400 } }"#).unwrap();
-        view.update_in(cx, |this, window, cx| { this.sync_folders(window, cx); this.sync(window, cx); });
+        view.update_in(cx, |this, window, cx| {
+            this.sync_folders(window, cx);
+            this.sync(window, cx);
+        });
         cx.run_until_parked();
         let draw = |cx: &mut gpui::VisualTestContext| cx.update(|window, cx| window.draw(cx).clear(cx));
         draw(cx);
         let slot = view.update(cx, |this, _| this.bounds.borrow().get("status-pill").copied()).expect("the pill's slot is drawn");
-        let opened = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext, id: &str| view.update(cx, |this, _| this.overlays.iter().find(|o| o.id == id).map(|o| (o.anchor, o.top)));
+        let opened =
+            |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext, id: &str| view.update(cx, |this, _| this.overlays.iter().find(|o| o.id == id).map(|o| (o.anchor, o.top)));
 
         view.update_in(cx, |this, window, cx| this.run_as("mod.open", json!({"name":"pill"}), false, window, cx));
         assert_eq!(opened(&view, cx, "mod-pill"), Some((Some(slot), None)), "the palette or a script: from the pill");
@@ -17830,23 +18587,30 @@ export default class Pill extends View {
         cx.run_until_parked();
         draw(cx);
         let toast = view.update(cx, |this, _| this.bounds.borrow().get("overlay:toast-1").copied()).expect("the toast is drawn");
-        let from_toast = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext, name: &str| view.update_in(cx, |this, window, cx| {
-            this.pointer = toast.center();
-            ktrlr_shell::clicked::set(toast);
-            this.run_as("mod.open", json!({"name": name}), false, window, cx);
-        });
+        let from_toast = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext, name: &str| {
+            view.update_in(cx, |this, window, cx| {
+                this.pointer = toast.center();
+                ktrlr_shell::clicked::set(toast);
+                this.run_as("mod.open", json!({"name": name}), false, window, cx);
+            })
+        };
         from_toast(&view, cx, "pill");
         assert_eq!(opened(&view, cx, "mod-pill"), Some((Some(slot), None)), "a toast: from the pill too");
         from_toast(&view, cx, "plain");
         assert_eq!(opened(&view, cx, "mod-plain"), Some((None, Some(super::POPUP_FROM_TOAST_TOP))), "no slot: centered, not from the toast");
 
         // A press on the pill while its popup is open closes it, and that press's click does not open it again.
-        view.update_in(cx, |this, window, cx| { this.close_overlay("mod-plain", window, cx); this.close_overlay("mod-pill", window, cx); });
-        let from_pill = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| view.update_in(cx, |this, window, cx| {
-            this.pointer = slot.center();
-            ktrlr_shell::clicked::set(slot);
-            this.run_as("mod.open", json!({"name":"pill"}), false, window, cx);
+        view.update_in(cx, |this, window, cx| {
+            this.close_overlay("mod-plain", window, cx);
+            this.close_overlay("mod-pill", window, cx);
         });
+        let from_pill = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {
+            view.update_in(cx, |this, window, cx| {
+                this.pointer = slot.center();
+                ktrlr_shell::clicked::set(slot);
+                this.run_as("mod.open", json!({"name":"pill"}), false, window, cx);
+            })
+        };
         from_pill(&view, cx);
         cx.run_until_parked();
         draw(cx);
@@ -17881,7 +18645,9 @@ export default class Pill extends View {
     #[gpui::test]
     fn feature_toggles(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("feature_toggles") { return; }
+        if !running_alone("feature_toggles") {
+            return;
+        }
         let script = r#"
 import { View, div } from "gpui-kit";
 import { featureEnabled, modEnabled, setShared } from "ktrlr";
@@ -17905,7 +18671,10 @@ export default class Probe extends View {
         std::fs::write(home.join("features.json"), r#"{ "tasks": true }"#).unwrap();
         let (view, cx) = open_window(cx, "task-probe", script, layout);
         std::fs::write(crate::mods::mods_dir().join("task-probe/mod.json"), r#"{ "place": "none", "feature": "tasks" }"#).unwrap();
-        view.update_in(cx, |this, window, cx| { this.sync_folders(window, cx); this.sync(window, cx); });
+        view.update_in(cx, |this, window, cx| {
+            this.sync_folders(window, cx);
+            this.sync(window, cx);
+        });
         cx.run_until_parked();
         let hidden = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext, id: &str| view.update(cx, |this, _| this.shown_chrome().find(id).unwrap().hidden);
         assert!(!hidden(&view, cx, "side"));
@@ -17962,7 +18731,9 @@ export default class Probe extends View {
     #[gpui::test]
     fn saved_clicks_with_options(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("saved_clicks_with_options") { return; }
+        if !running_alone("saved_clicks_with_options") {
+            return;
+        }
         let authored = json!({
             "id":"root", "type":"row",
             "children":[{"id":"sidebar","type":"row","size":{"px":268},"children":[]}],
@@ -18004,7 +18775,9 @@ export default class Probe extends View {
     #[gpui::test]
     fn startup_mod_inputs(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("startup_mod_inputs") { return; }
+        if !running_alone("startup_mod_inputs") {
+            return;
+        }
         std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
         std::fs::write(crate::settings::path(), r#"{"layouts":{"test":{"compact":true}}}"#).unwrap();
         std::fs::write(crate::keys::path(), r#"{"global":{"ctrl-shift-f8":"app.settings"}}"#).unwrap();
@@ -18029,9 +18802,12 @@ export default class Probe extends View {
 "#;
         let (_, cx) = open_window(cx, "init-probe", probe, layout);
         cx.run_until_parked();
-        assert_eq!(crate::mods::shared("init.inputs"), Some(json!({
-            "compact": true, "shortcut": "app.settings", "local": true
-        })));
+        assert_eq!(
+            crate::mods::shared("init.inputs"),
+            Some(json!({
+                "compact": true, "shortcut": "app.settings", "local": true
+            }))
+        );
     }
 
     #[test]
@@ -18066,14 +18842,12 @@ export default class Probe extends View {
         std::fs::write(&path, reserved.to_string()).unwrap();
         std::fs::write(dir.join("source-copy-2.json"), "{}").unwrap();
         assert_eq!(super::clone_destination(&home, "source", None, &Value::Null).unwrap(), "source-copy-3");
-        assert_eq!(super::clone_destination(&home, "source", Some("matching".into()), &Value::Null).unwrap_err().kind(),
-            std::io::ErrorKind::AlreadyExists);
+        assert_eq!(super::clone_destination(&home, "source", Some("matching".into()), &Value::Null).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
         assert_eq!(super::clone_layout(&home, "source", "matching").unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
         std::fs::write(&path, "{").unwrap();
         let cached = &reserved["layouts"];
         assert_eq!(super::clone_destination(&home, "source", None, cached).unwrap(), "source-copy-3");
-        assert_eq!(super::clone_destination(&home, "source", Some("matching".into()), cached).unwrap_err().kind(),
-            std::io::ErrorKind::AlreadyExists);
+        assert_eq!(super::clone_destination(&home, "source", Some("matching".into()), cached).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{");
 
         let raw = json!({"layouts":{"source":{"compact":true,"retired":1},"reused":{"compact":true}},"extra":"keep"});
@@ -18101,8 +18875,10 @@ export default class Probe extends View {
     #[gpui::test]
     fn option_layout_window(cx: &mut gpui::TestAppContext) {
         use gpui::{point, px};
-        use serde_json::{json, Value};
-        if !running_alone("option_layout_window") { return; }
+        use serde_json::{Value, json};
+        if !running_alone("option_layout_window") {
+            return;
+        }
         let script = r#"
 import { View, div } from "gpui-kit";
 import { layout, layoutOptions, props, setShared } from "ktrlr";
@@ -18217,8 +18993,10 @@ export default class Probe extends View {
 
     #[gpui::test]
     fn layout_set_uses_clicked_tree(cx: &mut gpui::TestAppContext) {
-        use serde_json::{json, Value};
-        if !running_alone("layout_set_uses_clicked_tree") { return; }
+        use serde_json::{Value, json};
+        if !running_alone("layout_set_uses_clicked_tree") {
+            return;
+        }
         let script = r#"
 import { View, div } from "gpui-kit";
 import { layout, nextCommand, run, setShared } from "ktrlr";
@@ -18278,7 +19056,9 @@ export default class Probe extends View {
         };
         let seed = |cx: &mut gpui::VisualTestContext, name: &str, with_sets: bool, gap: &str, meter: bool| {
             let mut tree = source.clone();
-            if !with_sets { strip_sets(&mut tree); }
+            if !with_sets {
+                strip_sets(&mut tree);
+            }
             std::fs::write(super::layout_path(name), tree.to_string()).unwrap();
             let state = super::state_path(name);
             std::fs::create_dir_all(state.parent().unwrap()).unwrap();
@@ -18305,8 +19085,7 @@ export default class Probe extends View {
         };
         let persisted = |name| -> (Value, Value) {
             let tree = serde_json::from_str(&std::fs::read_to_string(super::layout_path(name)).unwrap()).unwrap();
-            let clicks = std::fs::read_to_string(super::state_path(name)).ok()
-                .map(|text| serde_json::from_str(&text).unwrap()).unwrap_or(Value::Null);
+            let clicks = std::fs::read_to_string(super::state_path(name)).ok().map(|text| serde_json::from_str(&text).unwrap()).unwrap_or(Value::Null);
             (tree, clicks)
         };
 
@@ -18322,7 +19101,9 @@ export default class Probe extends View {
                         let (mut tree, mut clicks) = persisted(name);
                         assert_eq!(tree["options"], source["options"]);
                         strip_sets(&mut tree);
-                        if let Some(file) = clicks.get_mut("file") { strip_sets(file); }
+                        if let Some(file) = clicks.get_mut("file") {
+                            strip_sets(file);
+                        }
                         assert_eq!((tree, clicks), expected, "{name} {gap} {meter} {command}");
 
                         // A personal write promotes the input clicks to the file.
@@ -18338,8 +19119,7 @@ export default class Probe extends View {
                             assert_eq!(clicks["nodes"]["meter"]["size"]["px"], 180.0);
                         }
                         if command == "hide-detail" {
-                            let hidden = if name == "test" { &file["children"][2]["children"][0]["hidden"] }
-                                else { &clicks["nodes"]["detail"]["hidden"] };
+                            let hidden = if name == "test" { &file["children"][2]["children"][0]["hidden"] } else { &clicks["nodes"]["detail"]["hidden"] };
                             assert_eq!(hidden, true);
                         }
                         if command == "background" {
@@ -18387,7 +19167,9 @@ export default class Probe extends View {
     #[gpui::test]
     fn missing_optional_float(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("missing_optional_float") { return; }
+        if !running_alone("missing_optional_float") {
+            return;
+        }
         let mut source = json!({
             "id":"root", "type":"row",
             "options":{"compact":{"kind":"switch","label":"Compact","default":false,
@@ -18504,27 +19286,29 @@ export default class Probe extends View {
         assert_eq!(read(cx), serde_json::json!([false, false]));
         let frame = crate::mods::app_dir().join("frame/settings");
         std::fs::rename(frame.join("main.js"), frame.join("settings.js")).unwrap();
-        std::fs::write(frame.join("main.js"), r#"
+        std::fs::write(
+            frame.join("main.js"),
+            r#"
 import Settings from "./settings.js";
 export default class TestSettings extends Settings {
   async load() {}
   loadPreviews(names) { this.previewsOf = names.join("\\n"); }
 }
-"#).unwrap();
-        cx.update(|window, cx| view.update(cx, |this, cx| {
-            this.run("app.settings", serde_json::json!({ "section": "look" }), window, cx);
-        }));
+"#,
+        )
+        .unwrap();
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.run("app.settings", serde_json::json!({ "section": "look" }), window, cx);
+            })
+        });
         let settings_tree = |cx: &mut gpui::VisualTestContext| {
             cx.update(|window, cx| {
                 window.draw(cx).clear(cx);
-                view.read(cx).copies["overlay:settings"].root.as_ref().unwrap()
-                    .read(cx).content().clone().downcast::<ktrlr_shell::ScriptView>().unwrap()
-                    .read(cx).snapshot().unwrap().debug_tree()
+                view.read(cx).copies["overlay:settings"].root.as_ref().unwrap().read(cx).content().clone().downcast::<ktrlr_shell::ScriptView>().unwrap().read(cx).snapshot().unwrap().debug_tree()
             })
         };
-        let selection = |cx: &mut gpui::VisualTestContext| {
-            settings_tree(cx).lines().find(|line| line.contains("st-opt-compact-face")).unwrap().contains("true")
-        };
+        let selection = |cx: &mut gpui::VisualTestContext| settings_tree(cx).lines().find(|line| line.contains("st-opt-compact-face")).unwrap().contains("true");
         let settings_order = |cx: &mut gpui::VisualTestContext| {
             let tree = settings_tree(cx);
             assert!(!tree.contains("Future control"));
@@ -18535,15 +19319,16 @@ export default class TestSettings extends Settings {
         let path = crate::settings::path();
         let text = r#"{"layouts":{"test":{"compact":true,"unused":"preserved"}}}"#;
         std::fs::write(&path, text).unwrap();
-        cx.update(|window, cx| view.update(cx, |this, cx| {
-            this.run("app.zoom_in", serde_json::json!({}), window, cx);
-        }));
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.run("app.zoom_in", serde_json::json!({}), window, cx);
+            })
+        });
         assert_eq!(read(cx), serde_json::json!([false, true]));
         assert!(selection(cx));
         assert_eq!(view.update(cx, |this, _| serde_json::to_value(this.shown_chrome()).unwrap())["padding"], 6.0);
         assert!(view.update(cx, |this, _| this.chrome.padding.is_none()));
-        assert_eq!(std::fs::read_to_string(super::layout_path("test")).unwrap(),
-            serde_json::from_str::<Value>(source).unwrap().to_string());
+        assert_eq!(std::fs::read_to_string(super::layout_path("test")).unwrap(), serde_json::from_str::<Value>(source).unwrap().to_string());
         let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         assert_eq!(saved["layouts"]["test"], serde_json::json!({"compact":true,"unused":"preserved"}));
         assert!((saved["zoom"].as_f64().unwrap() - 1.1).abs() < 1e-5);
@@ -18574,16 +19359,17 @@ export default class TestSettings extends Settings {
         let shipped = super::layout_path("main");
         let shipped_text = source.replace(r#""default":false,"set""#, r#""default":true,"set""#);
         std::fs::write(&shipped, &shipped_text).unwrap();
-        cx.update(|window, cx| view.update(cx, |this, cx| {
-            this.switch_layout(Some("main"), window, cx);
-            assert_eq!(serde_json::to_value(this.shown_chrome()).unwrap()["padding"], 6.0);
-        }));
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.switch_layout(Some("main"), window, cx);
+                assert_eq!(serde_json::to_value(this.shown_chrome()).unwrap()["padding"], 6.0);
+            })
+        });
         round_trip(cx);
         assert_eq!(view.update(cx, |this, _| serde_json::to_value(&this.chrome).unwrap())["background"], "accent");
         assert_eq!(std::fs::read_to_string(shipped).unwrap(), shipped_text);
 
-        std::fs::write(crate::mods::app_dir().join("layouts/no-options.json"),
-            r#"{"id":"probe","type":"block","content":{"mod":"probe"}}"#).unwrap();
+        std::fs::write(crate::mods::app_dir().join("layouts/no-options.json"), r#"{"id":"probe","type":"block","content":{"mod":"probe"}}"#).unwrap();
         cx.update(|window, cx| view.update(cx, |this, cx| this.switch_layout(Some("no-options"), window, cx)));
         assert_eq!(read(cx), serde_json::json!([null, null]));
     }
@@ -18591,9 +19377,11 @@ export default class TestSettings extends Settings {
     /// A mod whose every version keeps `mib` MiB alive at module scope, in
     /// 1 MiB strings so no single allocation is large.
     fn heavy_mod(version: usize, mib: usize) -> String {
-        format!("import {{ View, div }} from \"gpui-kit\";\n\
+        format!(
+            "import {{ View, div }} from \"gpui-kit\";\n\
             const kept = Array.from({{ length: {mib} }}, (_, i) => \"{version}-\".padEnd(1 << 20, String(i)));\n\
-            export default class Heavy extends View {{ render() {{ return div().child(String(kept.length)); }} }}\n")
+            export default class Heavy extends View {{ render() {{ return div().child(String(kept.length)); }} }}\n"
+        )
     }
 
     /// Saves `heavy`'s main.js as `version` and lets the window apply it, then
@@ -18603,10 +19391,7 @@ export default class TestSettings extends Settings {
         cx.update(|window, cx| view.update(cx, |this, cx| this.files_changed(vec!["mods/heavy/main.js".into()], window, cx)));
         cx.executor().advance_clock(std::time::Duration::from_secs(1));
         cx.run_until_parked();
-        view.update(cx, |this, _| (
-            this.copies.values().filter(|c| c.root.is_some()).count(),
-            this.copies.values().filter_map(|c| c.error.clone()).collect(),
-        ))
+        view.update(cx, |this, _| (this.copies.values().filter(|c| c.root.is_some()).count(), this.copies.values().filter_map(|c| c.error.clone()).collect()))
     }
 
     fn open_heavy(cx: &mut gpui::TestAppContext, mib: usize) -> (gpui::Entity<super::AppWindow>, &mut gpui::VisualTestContext) {
@@ -18697,9 +19482,11 @@ export default class TestSettings extends Settings {
         let (view, cx) = open_heavy(cx, 200);
         let first = view.update(cx, |this, _| std::rc::Rc::downgrade(this.runtime.as_ref().unwrap()));
         std::fs::write(crate::mods::app_dir().join("mods/heavy/gpui-kit.d.ts"), "generated").unwrap();
-        cx.update(|window, cx| view.update(cx, |this, cx| {
-            this.files_changed(vec!["mods/heavy".into(), "mods/heavy/main.js".into()], window, cx);
-        }));
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.files_changed(vec!["mods/heavy".into(), "mods/heavy/main.js".into()], window, cx);
+            })
+        });
         cx.run_until_parked();
         view.update(cx, |this, _| {
             assert!(std::rc::Rc::ptr_eq(&first.upgrade().unwrap(), this.runtime.as_ref().unwrap()));
@@ -18721,15 +19508,10 @@ export default class TestSettings extends Settings {
             return;
         }
         let (view, cx) = open_heavy(cx, 140);
-        let first = view.update(cx, |this, _| {
-            std::rc::Rc::downgrade(this.runtime.as_ref().unwrap())
-        });
+        let first = view.update(cx, |this, _| std::rc::Rc::downgrade(this.runtime.as_ref().unwrap()));
         cx.update(|window, cx| {
             view.update(cx, |this, cx| {
-                this.chrome = serde_json::from_value(
-                    serde_json::json!({"id":"empty","type":"column","children":[]}),
-                )
-                .unwrap();
+                this.chrome = serde_json::from_value(serde_json::json!({"id":"empty","type":"column","children":[]})).unwrap();
                 this.sync(window, cx);
             })
         });
@@ -18746,22 +19528,11 @@ export default class TestSettings extends Settings {
                 }))
                 .unwrap();
                 this.sync(window, cx);
-                eprintln!(
-                    "heap share after mount: {}",
-                    this.runtime.as_ref().unwrap().memory_share()
-                );
+                eprintln!("heap share after mount: {}", this.runtime.as_ref().unwrap().memory_share());
             })
         });
         cx.run_until_parked();
-        let (loaded, errors) = view.update(cx, |this, _| {
-            (
-                this.copies.values().filter(|c| c.root.is_some()).count(),
-                this.copies
-                    .values()
-                    .filter_map(|c| c.error.clone())
-                    .collect::<Vec<_>>(),
-            )
-        });
+        let (loaded, errors) = view.update(cx, |this, _| (this.copies.values().filter(|c| c.root.is_some()).count(), this.copies.values().filter_map(|c| c.error.clone()).collect::<Vec<_>>()));
         assert_eq!(loaded, 20, "{errors:?}");
         assert!(errors.is_empty());
         assert!(first.upgrade().is_none(), "the exhausted VM is freed");
@@ -18798,12 +19569,12 @@ export default class TestSettings extends Settings {
         std::fs::write(folder.join("mod.json"), r#"{"place":"none"}"#).unwrap();
         std::fs::write(folder.join("main.js"), broken).unwrap();
         crate::mods::set_shared("vmdead.sentinel".into(), serde_json::json!(42));
-        cx.update(|window, cx| view.update(cx, |this, cx| {
-            this.open_overlay("dialog".into(), serde_json::json!({"kind":"dialog","mod":"heavy"}), window, cx);
-        }));
-        let first = view.update(cx, |this, _| {
-            std::rc::Rc::downgrade(this.runtime.as_ref().unwrap())
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.open_overlay("dialog".into(), serde_json::json!({"kind":"dialog","mod":"heavy"}), window, cx);
+            })
         });
+        let first = view.update(cx, |this, _| std::rc::Rc::downgrade(this.runtime.as_ref().unwrap()));
         cx.update(|window, cx| {
             view.update(cx, |this, cx| {
                 this.sync_folders(window, cx);
@@ -18821,24 +19592,14 @@ export default class TestSettings extends Settings {
         cx.executor().advance_clock(std::time::Duration::from_secs(1));
         cx.run_until_parked();
         assert!(first.upgrade().is_none(), "a failed load gets one fresh VM");
-        let fresh = view.update(cx, |this, _| {
-            std::rc::Rc::downgrade(this.runtime.as_ref().unwrap())
-        });
-        cx.executor()
-            .advance_clock(std::time::Duration::from_secs(2));
+        let fresh = view.update(cx, |this, _| std::rc::Rc::downgrade(this.runtime.as_ref().unwrap()));
+        cx.executor().advance_clock(std::time::Duration::from_secs(2));
         cx.run_until_parked();
         view.update(cx, |this, _| {
-            assert!(std::rc::Rc::ptr_eq(
-                &fresh.upgrade().unwrap(),
-                this.runtime.as_ref().unwrap()
-            ));
+            assert!(std::rc::Rc::ptr_eq(&fresh.upgrade().unwrap(), this.runtime.as_ref().unwrap()));
             assert_eq!(this.copies.values().filter(|c| c.root.is_some()).count(), 2);
             assert_eq!(crate::mods::shared("vmdead.sentinel"), Some(serde_json::json!(42)));
-            let errors: Vec<_> = this
-                .copies
-                .values()
-                .filter_map(|c| c.error.as_ref())
-                .collect();
+            let errors: Vec<_> = this.copies.values().filter_map(|c| c.error.as_ref()).collect();
             assert_eq!(errors.len(), 1, "the broken mod's error is still reported");
             if held_mib == 200 {
                 assert!(this.runtime.as_ref().unwrap().memory_share() >= super::RESTART_MODS_AT);
@@ -18852,7 +19613,6 @@ export default class TestSettings extends Settings {
             assert!(dialog.focus.contains_focused(window, cx), "the reopened dialog keeps the keyboard");
         });
     }
-
 
     #[test]
     fn persistent_load_errors_do_not_restart_on_layout_switches() {
@@ -18873,19 +19633,26 @@ export default class TestSettings extends Settings {
             std::fs::write(folder.join("main.js"), "export default class {").unwrap();
         }
         for (layout, bad) in [("bad-a", "broken"), ("bad-b", "broken"), ("bad-other", "other")] {
-            std::fs::write(home.join(format!("layouts/{layout}.json")), serde_json::json!({
-                "id":"root","type":"row","children":[
-                    {"id":"heavy","type":"block","content":{"mod":"heavy"}},
-                    {"id":"bad","type":"block","content":{"mod":bad}}
-                ]
-            }).to_string()).unwrap();
+            std::fs::write(
+                home.join(format!("layouts/{layout}.json")),
+                serde_json::json!({
+                    "id":"root","type":"row","children":[
+                        {"id":"heavy","type":"block","content":{"mod":"heavy"}},
+                        {"id":"bad","type":"block","content":{"mod":bad}}
+                    ]
+                })
+                .to_string(),
+            )
+            .unwrap();
         }
         let (view, cx) = open_heavy(cx, 200);
         let first = view.update(cx, |this, _| std::rc::Rc::downgrade(this.runtime.as_ref().unwrap()));
-        cx.update(|window, cx| view.update(cx, |this, cx| {
-            this.sync_folders(window, cx);
-            this.switch_layout(Some("bad-a"), window, cx);
-        }));
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.sync_folders(window, cx);
+                this.switch_layout(Some("bad-a"), window, cx);
+            })
+        });
         cx.run_until_parked();
         cx.executor().advance_clock(std::time::Duration::from_secs(1));
         cx.run_until_parked();
@@ -18895,11 +19662,13 @@ export default class TestSettings extends Settings {
             if expired {
                 view.update(cx, |this, _| this.load_recovery = Some(std::time::Instant::now() - std::time::Duration::from_secs(61)));
             }
-            cx.update(|window, cx| view.update(cx, |this, cx| {
-                this.switch_layout(Some(layout), window, cx);
-                this.files_changed(vec!["layouts/.state/bad-a.json".into()], window, cx);
-                this.files_changed(vec!["mods/heavy".into()], window, cx);
-            }));
+            cx.update(|window, cx| {
+                view.update(cx, |this, cx| {
+                    this.switch_layout(Some(layout), window, cx);
+                    this.files_changed(vec!["layouts/.state/bad-a.json".into()], window, cx);
+                    this.files_changed(vec!["mods/heavy".into()], window, cx);
+                })
+            });
             cx.run_until_parked();
             if layout == "bad-b" && !expired {
                 let (_, errors) = edit_heavy(&view, 1, 200, cx);
@@ -18915,12 +19684,16 @@ export default class TestSettings extends Settings {
             });
         }
         std::fs::write(home.join("mods/broken/main.js"), "throw null;").unwrap();
-        cx.update(|window, cx| view.update(cx, |this, cx| {
-            this.files_changed(vec!["mods/broken/main.js".into()], window, cx);
-        }));
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.files_changed(vec!["mods/broken/main.js".into()], window, cx);
+            })
+        });
         cx.executor().advance_clock(std::time::Duration::from_secs(1));
         cx.run_until_parked();
-        let state = view.update(cx, |this, _| format!("cooldown={:?} suppressed={:?} copies={:?}", this.load_recovery.map(|t| t.elapsed()), this.failed_loads, this.copies.values().map(|c| (&c.inst.name, &c.error)).collect::<Vec<_>>()));
+        let state = view.update(cx, |this, _| {
+            format!("cooldown={:?} suppressed={:?} copies={:?}", this.load_recovery.map(|t| t.elapsed()), this.failed_loads, this.copies.values().map(|c| (&c.inst.name, &c.error)).collect::<Vec<_>>())
+        });
         assert!(fresh.upgrade().is_none(), "its own source edit allows another recovery: {state}");
         view.update(cx, |this, _| {
             assert_eq!(this.copies.values().filter(|c| c.error.is_some()).count(), 1);
@@ -18938,57 +19711,66 @@ export default class TestSettings extends Settings {
         if !running_alone("layout_terminal_stream_loss") {
             return;
         }
-        let (view, cx) = open_window(cx, "neighbor", "", json!({
-            "id": "root", "type": "row", "children": [
-                { "id": "left", "type": "column", "children": [
-                    { "id": "terminal", "type": "block", "content": { "terminal": "t1" } }
-                ] },
-                { "id": "right", "type": "column", "children": [
-                    { "id": "neighbor", "type": "block", "content": { "mod": "neighbor" } }
-                ] }
-            ]
-        }));
-        cx.update(|window, cx| view.update(cx, |this, cx| {
-            let saved = |this: &mut super::AppWindow| -> crate::layout::Node {
-                this.save();
-                serde_json::from_str(&std::fs::read_to_string(super::layout_path("test")).unwrap()).unwrap()
-            };
-            let original = this.chrome.clone();
-            this.terms["terminal"].view.update(cx, |v, _| v.ended = Some("holder_lost".into()));
-            this.terminal_ended("terminal", window, cx);
-            assert_eq!(this.chrome, original);
-            assert_eq!(saved(this), original, "saving while disconnected must retain the slot");
-            this.live.insert("t1".into(), json!({"pid": 1, "state": "live"}));
-            this.tend_terminals(false, window, cx);
-            assert!(this.terms["terminal"].view.read(cx).ended.is_none(), "recovered terminal reattaches");
+        let (view, cx) = open_window(
+            cx,
+            "neighbor",
+            "",
+            json!({
+                "id": "root", "type": "row", "children": [
+                    { "id": "left", "type": "column", "children": [
+                        { "id": "terminal", "type": "block", "content": { "terminal": "t1" } }
+                    ] },
+                    { "id": "right", "type": "column", "children": [
+                        { "id": "neighbor", "type": "block", "content": { "mod": "neighbor" } }
+                    ] }
+                ]
+            }),
+        );
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                let saved = |this: &mut super::AppWindow| -> crate::layout::Node {
+                    this.save();
+                    serde_json::from_str(&std::fs::read_to_string(super::layout_path("test")).unwrap()).unwrap()
+                };
+                let original = this.chrome.clone();
+                this.terms["terminal"].view.update(cx, |v, _| v.ended = Some("holder_lost".into()));
+                this.terminal_ended("terminal", window, cx);
+                assert_eq!(this.chrome, original);
+                assert_eq!(saved(this), original, "saving while disconnected must retain the slot");
+                this.live.insert("t1".into(), json!({"pid": 1, "state": "live"}));
+                this.tend_terminals(false, window, cx);
+                assert!(this.terms["terminal"].view.read(cx).ended.is_none(), "recovered terminal reattaches");
 
-            let mut closed = original.clone();
-            closed.remove_slot("terminal");
-            this.terms["terminal"].view.update(cx, |v, _| v.ended = Some("exited".into()));
-            this.terminal_ended("terminal", window, cx);
-            assert_eq!(this.chrome, closed, "exit removes only the slot");
-            assert_eq!(saved(this), closed);
+                let mut closed = original.clone();
+                closed.remove_slot("terminal");
+                this.terms["terminal"].view.update(cx, |v, _| v.ended = Some("exited".into()));
+                this.terminal_ended("terminal", window, cx);
+                assert_eq!(this.chrome, closed, "exit removes only the slot");
+                assert_eq!(saved(this), closed);
 
-            let error = |kind| Err(core_client::RpcError(json!({"data": {"kind": kind}})).into());
-            for (result, stale, removed) in [
-                (Ok(json!({"state": "finished", "reason": "holder_lost"})), false, true),
-                (error("not_found"), false, false),
-                (error("unavailable"), false, false),
-                (Ok(json!({"state": "finished", "reason": "holder_lost"})), true, false),
-                (Ok(json!({"state": "live", "reason": "holder_lost"})), false, false),
-            ] {
-                this.chrome = original.clone();
-                this.sync(window, cx);
-                let generation = this.core_generation;
-                if stale { this.core_generation += 1; }
-                this.checking_closed = true;
-                this.checked_closed(generation, vec![("terminal".into(), "t1".into(), result)], window, cx);
-                assert!(!this.checking_closed);
-                let expected = if removed { &closed } else { &original };
-                assert_eq!(&this.chrome, expected);
-                assert_eq!(&saved(this), expected);
-            }
-        }));
+                let error = |kind| Err(core_client::RpcError(json!({"data": {"kind": kind}})).into());
+                for (result, stale, removed) in [
+                    (Ok(json!({"state": "finished", "reason": "holder_lost"})), false, true),
+                    (error("not_found"), false, false),
+                    (error("unavailable"), false, false),
+                    (Ok(json!({"state": "finished", "reason": "holder_lost"})), true, false),
+                    (Ok(json!({"state": "live", "reason": "holder_lost"})), false, false),
+                ] {
+                    this.chrome = original.clone();
+                    this.sync(window, cx);
+                    let generation = this.core_generation;
+                    if stale {
+                        this.core_generation += 1;
+                    }
+                    this.checking_closed = true;
+                    this.checked_closed(generation, vec![("terminal".into(), "t1".into(), result)], window, cx);
+                    assert!(!this.checking_closed);
+                    let expected = if removed { &closed } else { &original };
+                    assert_eq!(&this.chrome, expected);
+                    assert_eq!(&saved(this), expected);
+                }
+            })
+        });
     }
 
     #[test]
@@ -19041,21 +19823,28 @@ export default class TestSettings extends Settings {
         if !running_alone("tab_shown_again") {
             return;
         }
-        let (view, cx) = open_window(cx, "home", "", json!({
-            "id": "center", "type": "stack", "active": "main", "children": [
-                { "id": "main", "type": "block", "content": { "tab": "active" } },
-                { "id": "home", "type": "block", "content": { "mod": "home" } }
-            ]
-        }));
+        let (view, cx) = open_window(
+            cx,
+            "home",
+            "",
+            json!({
+                "id": "center", "type": "stack", "active": "main", "children": [
+                    { "id": "main", "type": "block", "content": { "tab": "active" } },
+                    { "id": "home", "type": "block", "content": { "mod": "home" } }
+                ]
+            }),
+        );
         let select = |child: &str, cx: &mut gpui::VisualTestContext| {
             cx.update(|window, cx| view.update(cx, |this, cx| this.run("layout.select", json!({ "stack": "center", "child": child }), window, cx)));
             cx.run_until_parked();
         };
         select("home", cx);
-        cx.update(|window, cx| view.update(cx, |this, cx| {
-            this.model.add_space("sp1", "", "/tmp", crate::model::Tab::new("tb1", "", "p1", "t1"));
-            this.sync(window, cx);
-        }));
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.model.add_space("sp1", "", "/tmp", crate::model::Tab::new("tb1", "", "p1", "t1"));
+                this.sync(window, cx);
+            })
+        });
         cx.run_until_parked();
         let pane_focused = |cx: &mut gpui::VisualTestContext| cx.update(|window, cx| view.read(cx).pane_focus("p1", cx).unwrap().is_focused(window));
         assert!(!pane_focused(cx), "hidden, the pane can't hold the keyboard");
@@ -19074,36 +19863,43 @@ export default class TestSettings extends Settings {
         if !running_alone("close_keys_dismiss_dialog") {
             return;
         }
-        let (view, cx) = open_window(cx, "unused", "", json!({
-            "id": "root", "type": "block", "content": { "tab": "active" }
-        }));
-        cx.update(|window, cx| view.update(cx, |this, cx| {
-            this.model.add_space("sp1", "", "/tmp", crate::model::Tab::new("tb1", "", "p1", "t1"));
-            this.sync(window, cx);
-            this.open_overlay("bottom".into(), json!({"kind": "dialog"}), window, cx);
-            for kind in ["dialog", "popup"] {
-                for name in ["tab.close", "pane.close"] {
-                    let mut bindings = vec![None, Some(json!({}))];
-                    if name == "tab.close" {
-                        bindings.extend([Some(json!({"confirmed": true})), Some(json!({"id": null})), Some(json!({"id": null, "confirmed": true}))]);
-                    } else {
-                        bindings.push(Some(json!({"pane": null})));
-                    }
-                    for args in bindings {
-                        this.open_overlay("top".into(), json!({"kind": kind}), window, cx);
-                        if let Some(args) = args {
-                            this.run_key(name, args, window, cx);
+        let (view, cx) = open_window(
+            cx,
+            "unused",
+            "",
+            json!({
+                "id": "root", "type": "block", "content": { "tab": "active" }
+            }),
+        );
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.model.add_space("sp1", "", "/tmp", crate::model::Tab::new("tb1", "", "p1", "t1"));
+                this.sync(window, cx);
+                this.open_overlay("bottom".into(), json!({"kind": "dialog"}), window, cx);
+                for kind in ["dialog", "popup"] {
+                    for name in ["tab.close", "pane.close"] {
+                        let mut bindings = vec![None, Some(json!({}))];
+                        if name == "tab.close" {
+                            bindings.extend([Some(json!({"confirmed": true})), Some(json!({"id": null})), Some(json!({"id": null, "confirmed": true}))]);
                         } else {
-                            this.run_action(name, window, cx);
+                            bindings.push(Some(json!({"pane": null})));
                         }
-                        assert!(!this.overlays.iter().any(|o| o.id == "top"));
-                        assert!(this.overlays.iter().any(|o| o.id == "bottom"));
-                        assert_eq!(this.model.focused_pane().as_deref(), Some("p1"));
-                        assert!(this.model.tab("tb1").is_some());
+                        for args in bindings {
+                            this.open_overlay("top".into(), json!({"kind": kind}), window, cx);
+                            if let Some(args) = args {
+                                this.run_key(name, args, window, cx);
+                            } else {
+                                this.run_action(name, window, cx);
+                            }
+                            assert!(!this.overlays.iter().any(|o| o.id == "top"));
+                            assert!(this.overlays.iter().any(|o| o.id == "bottom"));
+                            assert_eq!(this.model.focused_pane().as_deref(), Some("p1"));
+                            assert!(this.model.tab("tb1").is_some());
+                        }
                     }
                 }
-            }
-        }));
+            })
+        });
     }
 
     #[test]
@@ -19117,20 +19913,27 @@ export default class TestSettings extends Settings {
         if !running_alone("rename_prompt_opens_once") {
             return;
         }
-        let (view, cx) = open_window(cx, "unused", "", json!({
-            "id": "root", "type": "block", "content": { "tab": "active" }
-        }));
-        cx.update(|window, cx| view.update(cx, |this, cx| {
-            this.model.add_space("sp1", "", "/tmp", crate::model::Tab::new("tb1", "", "p1", "t1"));
-            this.sync(window, cx);
-            let prompts = |this: &super::AppWindow| this.overlays.iter().filter(|o| o.id == "rename").count();
-            this.run("tab.rename", json!({}), window, cx);
-            assert_eq!(prompts(this), 1);
-            this.run("tab.rename", json!({}), window, cx);
-            assert_eq!(prompts(this), 0, "a second press closes the prompt");
-            this.run("tab.rename", json!({}), window, cx);
-            assert_eq!(prompts(this), 1, "and a third opens it again");
-        }));
+        let (view, cx) = open_window(
+            cx,
+            "unused",
+            "",
+            json!({
+                "id": "root", "type": "block", "content": { "tab": "active" }
+            }),
+        );
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.model.add_space("sp1", "", "/tmp", crate::model::Tab::new("tb1", "", "p1", "t1"));
+                this.sync(window, cx);
+                let prompts = |this: &super::AppWindow| this.overlays.iter().filter(|o| o.id == "rename").count();
+                this.run("tab.rename", json!({}), window, cx);
+                assert_eq!(prompts(this), 1);
+                this.run("tab.rename", json!({}), window, cx);
+                assert_eq!(prompts(this), 0, "a second press closes the prompt");
+                this.run("tab.rename", json!({}), window, cx);
+                assert_eq!(prompts(this), 1, "and a third opens it again");
+            })
+        });
     }
 
     #[test]
@@ -19144,7 +19947,10 @@ export default class TestSettings extends Settings {
         if !running_alone("agent_select_position") {
             return;
         }
-        let (view, cx) = open_window(cx, "order", r#"
+        let (view, cx) = open_window(
+            cx,
+            "order",
+            r#"
             import { View, div } from "gpui-kit";
             import { setAgentOrder } from "ktrlr";
             export default class Order extends View {
@@ -19153,32 +19959,38 @@ export default class TestSettings extends Settings {
                     return div();
                 }
             }
-        "#, json!({
-            "id": "root", "type": "block", "content": { "mod": "order" }
-        }));
-        cx.update(|_, cx| view.update(cx, |this, _| {
-            this.folders.retain(|id, _| id == "order");
-            this.model = crate::model::Model::default();
-            let mut tab = crate::model::Tab::new("tb1", "", "p1", "t1");
-            tab.root.split("p1", super::Axis::Row, crate::model::pane("p2", "t2"), "split".into());
-            this.model.add_space("sp1", "", "/tmp", tab);
-            this.model.set_word("t1", Some("idle".into()), Some("claude".into()), false);
-            this.model.set_word("t2", Some("idle".into()), Some("codex".into()), false);
-        }));
+        "#,
+            json!({
+                "id": "root", "type": "block", "content": { "mod": "order" }
+            }),
+        );
+        cx.update(|_, cx| {
+            view.update(cx, |this, _| {
+                this.folders.retain(|id, _| id == "order");
+                this.model = crate::model::Model::default();
+                let mut tab = crate::model::Tab::new("tb1", "", "p1", "t1");
+                tab.root.split("p1", super::Axis::Row, crate::model::pane("p2", "t2"), "split".into());
+                this.model.add_space("sp1", "", "/tmp", tab);
+                this.model.set_word("t1", Some("idle".into()), Some("claude".into()), false);
+                this.model.set_word("t2", Some("idle".into()), Some("codex".into()), false);
+            })
+        });
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        cx.update(|window, cx| view.update(cx, |this, cx| {
-            for (index, pane) in [(1, "p2"), (2, "p1")] {
-                let reply = this.run_as("agent.select", json!({ "index": index }), false, window, cx);
-                assert!(reply.get("error").is_none(), "{reply}");
-                assert_eq!(this.model.focused_pane().as_deref(), Some(pane));
-            }
-            for index in [json!(0), json!(3), json!(-1), json!(1.5)] {
-                let reply = this.run_as("agent.select", json!({ "index": index }), false, window, cx);
-                assert!(reply.get("error").is_some(), "{reply}");
-                assert_eq!(this.model.focused_pane().as_deref(), Some("p1"), "invalid index {index} leaves focus alone");
-            }
-        }));
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                for (index, pane) in [(1, "p2"), (2, "p1")] {
+                    let reply = this.run_as("agent.select", json!({ "index": index }), false, window, cx);
+                    assert!(reply.get("error").is_none(), "{reply}");
+                    assert_eq!(this.model.focused_pane().as_deref(), Some(pane));
+                }
+                for index in [json!(0), json!(3), json!(-1), json!(1.5)] {
+                    let reply = this.run_as("agent.select", json!({ "index": index }), false, window, cx);
+                    assert!(reply.get("error").is_some(), "{reply}");
+                    assert_eq!(this.model.focused_pane().as_deref(), Some("p1"), "invalid index {index} leaves focus alone");
+                }
+            })
+        });
     }
 
     #[test]
@@ -19192,9 +20004,14 @@ export default class TestSettings extends Settings {
         if !running_alone("pane_resize_checks_direction") {
             return;
         }
-        let (view, cx) = open_window(cx, "unused", "", json!({
-            "id": "root", "type": "block", "content": { "tab": "active" }
-        }));
+        let (view, cx) = open_window(
+            cx,
+            "unused",
+            "",
+            json!({
+                "id": "root", "type": "block", "content": { "tab": "active" }
+            }),
+        );
         cx.simulate_resize(gpui::size(gpui::px(1000.0), gpui::px(600.0)));
         let mut split = crate::model::Tab::new("tb1", "", "p1", "t1");
         split.root.split("p1", super::Axis::Row, crate::model::pane("p2", "t2"), "row".into());
@@ -19263,24 +20080,31 @@ export default class TestSettings extends Settings {
         if !running_alone("pane_rename_names_and_clears") {
             return;
         }
-        let (view, cx) = open_window(cx, "unused", "", json!({
-            "id": "root", "type": "block", "content": { "tab": "active" }
-        }));
-        cx.update(|window, cx| view.update(cx, |this, cx| {
-            this.model.add_space("sp1", "", "/tmp", crate::model::Tab::new("tb1", "", "p1", "t1"));
-            this.documents.entry(String::new()).or_default().available = true;
-            this.sync(window, cx);
-            let title = |this: &super::AppWindow| this.model.tab("tb1").and_then(|c| c.root.find("p1")).and_then(|n| n.title.clone());
-            let r = this.run_as("pane.rename", json!({ "pane": "p1", "name": "  server  " }), false, window, cx);
-            assert!(r.get("error").is_none(), "{r}");
-            assert_eq!(title(this).as_deref(), Some("server"), "trimmed");
-            assert!(this.run_as("pane.rename", json!({ "name": "" }), false, window, cx).get("error").is_none());
-            assert_eq!(title(this), None, "empty: unnamed again (default: the focused pane)");
-            assert!(this.run_as("pane.rename", json!({ "pane": "nope", "name": "x" }), false, window, cx).get("error").is_some());
-            assert!(this.run_as("pane.rename", json!({ "pane": "p1" }), false, window, cx).get("error").is_some(), "scripts get no prompt");
-            this.run("pane.rename", json!({}), window, cx);
-            assert_eq!(this.overlays.iter().filter(|o| o.id == "rename").count(), 1, "a person is asked");
-        }));
+        let (view, cx) = open_window(
+            cx,
+            "unused",
+            "",
+            json!({
+                "id": "root", "type": "block", "content": { "tab": "active" }
+            }),
+        );
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.model.add_space("sp1", "", "/tmp", crate::model::Tab::new("tb1", "", "p1", "t1"));
+                this.documents.entry(String::new()).or_default().available = true;
+                this.sync(window, cx);
+                let title = |this: &super::AppWindow| this.model.tab("tb1").and_then(|c| c.root.find("p1")).and_then(|n| n.title.clone());
+                let r = this.run_as("pane.rename", json!({ "pane": "p1", "name": "  server  " }), false, window, cx);
+                assert!(r.get("error").is_none(), "{r}");
+                assert_eq!(title(this).as_deref(), Some("server"), "trimmed");
+                assert!(this.run_as("pane.rename", json!({ "name": "" }), false, window, cx).get("error").is_none());
+                assert_eq!(title(this), None, "empty: unnamed again (default: the focused pane)");
+                assert!(this.run_as("pane.rename", json!({ "pane": "nope", "name": "x" }), false, window, cx).get("error").is_some());
+                assert!(this.run_as("pane.rename", json!({ "pane": "p1" }), false, window, cx).get("error").is_some(), "scripts get no prompt");
+                this.run("pane.rename", json!({}), window, cx);
+                assert_eq!(this.overlays.iter().filter(|o| o.id == "rename").count(), 1, "a person is asked");
+            })
+        });
     }
 
     #[test]
@@ -19293,25 +20117,34 @@ export default class TestSettings extends Settings {
         if !running_alone("pane_ring_focus") {
             return;
         }
-        let (view, cx) = open_window(cx, "unused", "", serde_json::json!({
-            "id": "pane", "type": "block", "content": { "terminal": "t1" }
-        }));
-        cx.update(|window, cx| view.update(cx, |this, cx| {
-            this.focused_pane = Some("pane".into());
-            let pane = this.pane_focus("pane", cx).unwrap();
-            pane.focus(window, cx);
-            assert!(this.focused_path(window, cx).contains("pane"));
-            let input = cx.focus_handle();
-            input.focus(window, cx);
-            assert!(this.focused_path(window, cx).is_empty());
-            assert_eq!(this.focused_pane.as_deref(), Some("pane"));
-            pane.focus(window, cx);
-            assert!(this.focused_path(window, cx).contains("pane"));
-        }));
+        let (view, cx) = open_window(
+            cx,
+            "unused",
+            "",
+            serde_json::json!({
+                "id": "pane", "type": "block", "content": { "terminal": "t1" }
+            }),
+        );
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.focused_pane = Some("pane".into());
+                let pane = this.pane_focus("pane", cx).unwrap();
+                pane.focus(window, cx);
+                assert!(this.focused_path(window, cx).contains("pane"));
+                let input = cx.focus_handle();
+                input.focus(window, cx);
+                assert!(this.focused_path(window, cx).is_empty());
+                assert_eq!(this.focused_pane.as_deref(), Some("pane"));
+                pane.focus(window, cx);
+                assert!(this.focused_path(window, cx).contains("pane"));
+            })
+        });
         cx.deactivate_window();
-        cx.update(|window, cx| view.update(cx, |this, cx| {
-            assert!(this.focused_path(window, cx).contains("pane"));
-        }));
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                assert!(this.focused_path(window, cx).contains("pane"));
+            })
+        });
     }
 
     #[test]
@@ -19328,38 +20161,47 @@ export default class TestSettings extends Settings {
         if !running_alone("pane_veil") {
             return;
         }
-        let (view, cx) = open_window(cx, "unused", "", json!({
-            "id": "main", "type": "block", "content": { "tab": "active", "pane": { "veil": 0.5 } }
-        }));
-        cx.update(|window, cx| view.update(cx, |this, cx| {
-            this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "t1"));
-            assert!(this.model.split("pa", crate::layout::Axis::Row, "pb", "t2"));
-            this.model.select_tab("a");
-            assert!(this.model.focus_pane("pa"));
-            this.sync(window, cx);
-            let veils = |this: &super::AppWindow| {
-                let v = this.pane_frame().and_then(|f| f.style.veil);
-                (this.veil(v, "pa"), this.veil(v, "pb"))
-            };
-            assert_eq!(veils(this), (None, Some(0.5)));
-            let input = cx.focus_handle();
-            input.focus(window, cx);
-            assert_eq!(veils(this), (None, Some(0.5)), "the keyboard elsewhere veils nothing more");
-            assert!(this.model.focus_pane("pb"));
-            this.sync(window, cx);
-            assert_eq!(veils(this), (Some(0.5), None));
-        }));
+        let (view, cx) = open_window(
+            cx,
+            "unused",
+            "",
+            json!({
+                "id": "main", "type": "block", "content": { "tab": "active", "pane": { "veil": 0.5 } }
+            }),
+        );
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "t1"));
+                assert!(this.model.split("pa", crate::layout::Axis::Row, "pb", "t2"));
+                this.model.select_tab("a");
+                assert!(this.model.focus_pane("pa"));
+                this.sync(window, cx);
+                let veils = |this: &super::AppWindow| {
+                    let v = this.pane_frame().and_then(|f| f.style.veil);
+                    (this.veil(v, "pa"), this.veil(v, "pb"))
+                };
+                assert_eq!(veils(this), (None, Some(0.5)));
+                let input = cx.focus_handle();
+                input.focus(window, cx);
+                assert_eq!(veils(this), (None, Some(0.5)), "the keyboard elsewhere veils nothing more");
+                assert!(this.model.focus_pane("pb"));
+                this.sync(window, cx);
+                assert_eq!(veils(this), (Some(0.5), None));
+            })
+        });
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let veiled = cx.update(|_, cx| view.read_with(cx, |this, _| this.bounds.borrow().get("pa").copied())).expect("pa was painted");
         cx.simulate_click(veiled.center(), Default::default());
-        cx.update(|window, cx| view.update(cx, |this, cx| {
-            assert_eq!(this.model.focused_pane().as_deref(), Some("pa"), "a click goes through the veil");
-            assert_eq!((this.veil(Some(0.5), "pa"), this.veil(Some(0.5), "pb")), (None, Some(0.5)));
-            // Zooming the other pane selects it: it's the one drawn.
-            this.run("pane.zoom", json!({ "pane": "pb" }), window, cx);
-            assert_eq!(this.model.focused_pane().as_deref(), Some("pb"));
-            assert_eq!((this.veil(Some(0.5), "pa"), this.veil(Some(0.5), "pb")), (None, None), "a zoomed tab isn't veiled");
-        }));
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                assert_eq!(this.model.focused_pane().as_deref(), Some("pa"), "a click goes through the veil");
+                assert_eq!((this.veil(Some(0.5), "pa"), this.veil(Some(0.5), "pb")), (None, Some(0.5)));
+                // Zooming the other pane selects it: it's the one drawn.
+                this.run("pane.zoom", json!({ "pane": "pb" }), window, cx);
+                assert_eq!(this.model.focused_pane().as_deref(), Some("pb"));
+                assert_eq!((this.veil(Some(0.5), "pa"), this.veil(Some(0.5), "pb")), (None, None), "a zoomed tab isn't veiled");
+            })
+        });
     }
 
     #[test]
@@ -19376,23 +20218,34 @@ export default class TestSettings extends Settings {
         if !running_alone("tab_new_without_focus") {
             return;
         }
-        let (view, cx) = open_window(cx, "board", "", json!({
-            "id": "main", "type": "block", "content": { "tab": "active" }
-        }));
-        let shown = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| view.read_with(cx, |this, _| {
-            (this.model.active.clone().unwrap_or_default(), this.model.active_tab().map(|c| c.id.clone()).unwrap_or_default())
-        }));
-        let new_tab = |args: serde_json::Value, cx: &mut gpui::VisualTestContext| cx.update(|window, cx| view.update(cx, |this, cx| {
-            // No core here: count its layout as read, as a connected core's would be.
-            this.documents.entry(String::new()).or_default().available = true;
-            this.run_as("tab.new", args, false, window, cx)
-        }));
-        cx.update(|window, cx| view.update(cx, |this, cx| {
-            this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "t1"));
-            this.model.add_space("s2", "two", "", crate::model::Tab::new("b", "b", "pb", "t2"));
-            this.model.select_tab("a");
-            this.sync(window, cx);
-        }));
+        let (view, cx) = open_window(
+            cx,
+            "board",
+            "",
+            json!({
+                "id": "main", "type": "block", "content": { "tab": "active" }
+            }),
+        );
+        let shown = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| view.read_with(cx, |this, _| (this.model.active.clone().unwrap_or_default(), this.model.active_tab().map(|c| c.id.clone()).unwrap_or_default())))
+        };
+        let new_tab = |args: serde_json::Value, cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                view.update(cx, |this, cx| {
+                    // No core here: count its layout as read, as a connected core's would be.
+                    this.documents.entry(String::new()).or_default().available = true;
+                    this.run_as("tab.new", args, false, window, cx)
+                })
+            })
+        };
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "t1"));
+                this.model.add_space("s2", "two", "", crate::model::Tab::new("b", "b", "pb", "t2"));
+                this.model.select_tab("a");
+                this.sync(window, cx);
+            })
+        });
         assert_eq!(shown(cx), ("s1".into(), "a".into()));
 
         let here = new_tab(json!({ "space": "s1", "mod": "board", "focus": false }), cx);
@@ -19427,20 +20280,29 @@ export default class TestSettings extends Settings {
         if !running_alone("tab_new_with_no_space") {
             return;
         }
-        let (view, cx) = open_window(cx, "board", "", json!({
-            "id": "main", "type": "block", "content": { "tab": "active" }
-        }));
+        let (view, cx) = open_window(
+            cx,
+            "board",
+            "",
+            json!({
+                "id": "main", "type": "block", "content": { "tab": "active" }
+            }),
+        );
         for person in [true, false] {
-            let made = cx.update(|window, cx| view.update(cx, |this, cx| {
-                this.documents.entry(String::new()).or_default().available = true;
-                this.run_as("tab.new", json!({ "mod": "board" }), person, window, cx)
-            }));
+            let made = cx.update(|window, cx| {
+                view.update(cx, |this, cx| {
+                    this.documents.entry(String::new()).or_default().available = true;
+                    this.run_as("tab.new", json!({ "mod": "board" }), person, window, cx)
+                })
+            });
             assert_eq!(made["space"], crate::model::TERMINALS_SPACE, "{made}");
         }
-        let (spaces, tabs, active, sessions) = cx.update(|_, cx| view.read_with(cx, |this, _| {
-            let space = this.model.space(crate::model::TERMINALS_SPACE).unwrap();
-            (this.model.spaces.len(), space.tabs.len(), this.model.active.clone(), this.sessions().len())
-        }));
+        let (spaces, tabs, active, sessions) = cx.update(|_, cx| {
+            view.read_with(cx, |this, _| {
+                let space = this.model.space(crate::model::TERMINALS_SPACE).unwrap();
+                (this.model.spaces.len(), space.tabs.len(), this.model.active.clone(), this.sessions().len())
+            })
+        });
         assert_eq!((spaces, tabs), (1, 2), "the second tab joins the first");
         assert_eq!(active.as_deref(), Some(crate::model::TERMINALS_SPACE));
         assert_eq!(sessions, 0, "plain terminals are not a session");
@@ -19460,44 +20322,52 @@ export default class TestSettings extends Settings {
             return;
         }
         cx.update(gpui_base::init);
-        let (view, cx) = open_window(cx, "unused", "", json!({
-            "id": "main", "type": "block", "content": { "tab": "active" }
-        }));
-        cx.update(|window, cx| view.update(cx, |this, cx| {
-            this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "t1"));
-            this.model.add_tab("s1", crate::model::Tab::new("b", "b", "pb", "t2"));
-            this.model.add_space("s2", "two", "", crate::model::Tab::new("c", "c", "pc", "t3"));
-            this.model.select_tab("a");
-            this.sync(window, cx);
-            this.dispatch("terminal.search", &json!({}), true, window, cx);
-        }));
+        let (view, cx) = open_window(
+            cx,
+            "unused",
+            "",
+            json!({
+                "id": "main", "type": "block", "content": { "tab": "active" }
+            }),
+        );
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "t1"));
+                this.model.add_tab("s1", crate::model::Tab::new("b", "b", "pb", "t2"));
+                this.model.add_space("s2", "two", "", crate::model::Tab::new("c", "c", "pc", "t3"));
+                this.model.select_tab("a");
+                this.sync(window, cx);
+                this.dispatch("terminal.search", &json!({}), true, window, cx);
+            })
+        });
         cx.run_until_parked();
         cx.simulate_keystrokes("n e e d l e");
-        for (action, args) in [
-            ("tab.select", json!({"id": "b"})),
-            ("tab.select", json!({"id": "a"})),
-            ("space.select", json!({"id": "s2"})),
-            ("space.select", json!({"id": "s1"})),
-        ] {
-            cx.update(|window, cx| view.update(cx, |this, cx| {
-                this.dispatch(action, &args, true, window, cx);
-            }));
+        for (action, args) in [("tab.select", json!({"id": "b"})), ("tab.select", json!({"id": "a"})), ("space.select", json!({"id": "s2"})), ("space.select", json!({"id": "s1"}))] {
+            cx.update(|window, cx| {
+                view.update(cx, |this, cx| {
+                    this.dispatch(action, &args, true, window, cx);
+                })
+            });
             cx.run_until_parked();
             if args["id"] == "a" || args["id"] == "s1" {
-                cx.update(|window, cx| view.update(cx, |this, cx| {
-                    let term = this.pane_term("pa").unwrap();
-                    assert!(!term.focus.is_focused(window), "returning must not send a find query to the program");
-                    assert!(this.pane_focus("pa", cx).unwrap().is_focused(window));
-                    assert!(this.focused_path(window, cx).contains("pa"), "Find focus must keep the pane ring");
-                }));
+                cx.update(|window, cx| {
+                    view.update(cx, |this, cx| {
+                        let term = this.pane_term("pa").unwrap();
+                        assert!(!term.focus.is_focused(window), "returning must not send a find query to the program");
+                        assert!(this.pane_focus("pa", cx).unwrap().is_focused(window));
+                        assert!(this.focused_path(window, cx).contains("pa"), "Find focus must keep the pane ring");
+                    })
+                });
                 cx.simulate_keystrokes("x");
             }
         }
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
-        cx.update(|window, cx| view.update(cx, |this, _| {
-            assert!(this.pane_term("pa").unwrap().focus.is_focused(window));
-        }));
+        cx.update(|window, cx| {
+            view.update(cx, |this, _| {
+                assert!(this.pane_term("pa").unwrap().focus.is_focused(window));
+            })
+        });
     }
 
     #[test]
@@ -19513,7 +20383,12 @@ export default class TestSettings extends Settings {
         if !running_alone("toast_clock") {
             return;
         }
-        let (view, cx) = open_window(cx, "probe", "import { View, div } from \"gpui-kit\";\nexport default class P extends View { render() { return div(); } }", json!({ "id": "probe", "type": "block", "content": { "mod": "probe" } }));
+        let (view, cx) = open_window(
+            cx,
+            "probe",
+            "import { View, div } from \"gpui-kit\";\nexport default class P extends View { render() { return div(); } }",
+            json!({ "id": "probe", "type": "block", "content": { "mod": "probe" } }),
+        );
         cx.run_until_parked();
         let roots: Vec<_> = view.update(cx, |this, _| this.copies.values().filter_map(|c| c.root.clone()).collect());
         assert!(!roots.is_empty(), "no mod loaded");
@@ -19569,12 +20444,17 @@ export default class Probe extends View {
   }
 }
 "#;
-        let (view, cx) = open_window(cx, "probe", probe, json!({
-            "id": "root", "type": "row", "children": [
-                { "id": "main", "type": "block", "content": { "tab": "active" } },
-                { "id": "probe", "type": "block", "content": { "mod": "probe" } }
-            ]
-        }));
+        let (view, cx) = open_window(
+            cx,
+            "probe",
+            probe,
+            json!({
+                "id": "root", "type": "row", "children": [
+                    { "id": "main", "type": "block", "content": { "tab": "active" } },
+                    { "id": "probe", "type": "block", "content": { "mod": "probe" } }
+                ]
+            }),
+        );
         cx.update(|window, cx| {
             window.activate_window();
             view.update(cx, |this, cx| {
@@ -19629,20 +20509,27 @@ export default class Probe extends View {
   }
 }
 "#;
-        let (view, cx) = open_window(cx, "probe", probe, json!({
-            "id": "main", "type": "block", "content": {
-                "tab": "active",
-                "pane": {"lone": true, "radius": 0, "header": {
-                    "content": {"mod": "probe"}, "program_background": true
-                }}
-            }
-        }));
-        let term = cx.update(|window, cx| view.update(cx, |this, cx| {
-            this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "t1"));
-            this.live.insert("t1".into(), json!({"address": "t1"}));
-            this.sync(window, cx);
-            this.terms["pa"].view.clone()
-        }));
+        let (view, cx) = open_window(
+            cx,
+            "probe",
+            probe,
+            json!({
+                "id": "main", "type": "block", "content": {
+                    "tab": "active",
+                    "pane": {"lone": true, "radius": 0, "header": {
+                        "content": {"mod": "probe"}, "program_background": true
+                    }}
+                }
+            }),
+        );
+        let term = cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "t1"));
+                this.live.insert("t1".into(), json!({"address": "t1"}));
+                this.sync(window, cx);
+                this.terms["pa"].view.clone()
+            })
+        });
         let draw = |cx: &mut gpui::VisualTestContext| {
             cx.run_until_parked();
             cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -19704,10 +20591,12 @@ export default class Probe extends View {
         assert_eq!(crate::mods::shared("probe.color"), Some(json!(null)));
 
         let rows = term.update(cx, |t, _| t.dimensions().1);
-        let mixed: String = (1..=rows).map(|row| {
-            let rgb = if row <= rows * 3 / 5 { "173;55;79" } else { "24;87;149" };
-            format!("\x1b[{row};1H\x1b[48;2;{rgb}m\x1b[2K")
-        }).collect();
+        let mixed: String = (1..=rows)
+            .map(|row| {
+                let rgb = if row <= rows * 3 / 5 { "173;55;79" } else { "24;87;149" };
+                format!("\x1b[{row};1H\x1b[48;2;{rgb}m\x1b[2K")
+            })
+            .collect();
         output(cx, format!("\x1b[?1049h\x1b]11;#234567\x07{mixed}").as_bytes());
         assert_eq!(crate::mods::shared("probe.color"), Some(json!(null)));
         output(cx, b"\x1b[49m\x1b[2J");
@@ -19717,11 +20606,13 @@ export default class Probe extends View {
         output(cx, b"\x1b]111\x07");
         output(cx, format!("\x1b[?1049h{}", fill(rows, "24;87;149")).as_bytes());
         assert_eq!(crate::mods::shared("probe.color"), Some(json!("#185795")));
-        cx.update(|window, cx| view.update(cx, |this, cx| {
-            let Kind::Block { content: Content::Context { pane: Some(frame), .. } } = &mut this.chrome.kind else { panic!("expected a pane frame") };
-            frame.header.as_mut().unwrap().program_background = false;
-            this.sync(window, cx);
-        }));
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                let Kind::Block { content: Content::Context { pane: Some(frame), .. } } = &mut this.chrome.kind else { panic!("expected a pane frame") };
+                frame.header.as_mut().unwrap().program_background = false;
+                this.sync(window, cx);
+            })
+        });
         draw(cx);
         assert_eq!(crate::mods::shared("probe.color"), Some(json!(null)));
     }
@@ -19841,30 +20732,39 @@ export default class Probe extends View {
   }
 }
 "#;
-        let (view, cx) = open_window(cx, "selection-probe", probe, json!({
-            "id": "root", "type": "row", "children": [
-                {"id": "main", "type": "block", "content": {"tab": "active"}},
-                {"id": "agent", "type": "block", "content": {"agent": "focused"}},
-                {"id": "probe", "type": "block", "content": {"mod": "selection-probe"}}
-            ],
-            "floating": [{"id": "float", "content": {"terminal": "t2"}}]
-        }));
-        cx.update(|window, cx| view.update(cx, |this, cx| {
-            this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "t1"));
-            for address in ["t1", "t2", "t3"] {
-                this.live.insert(address.into(), json!({"address": address}));
-            }
-            this.agent = Some("t3".into());
-            this.sync(window, cx);
-        }));
+        let (view, cx) = open_window(
+            cx,
+            "selection-probe",
+            probe,
+            json!({
+                "id": "root", "type": "row", "children": [
+                    {"id": "main", "type": "block", "content": {"tab": "active"}},
+                    {"id": "agent", "type": "block", "content": {"agent": "focused"}},
+                    {"id": "probe", "type": "block", "content": {"mod": "selection-probe"}}
+                ],
+                "floating": [{"id": "float", "content": {"terminal": "t2"}}]
+            }),
+        );
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "t1"));
+                for address in ["t1", "t2", "t3"] {
+                    this.live.insert(address.into(), json!({"address": address}));
+                }
+                this.agent = Some("t3".into());
+                this.sync(window, cx);
+            })
+        });
         cx.run_until_parked();
         for (slot, col) in [("pa", 1), ("float:float", 2), ("agent", 3)] {
-            cx.update(|window, cx| view.update(cx, |this, cx| {
-                this.terms[slot].focus.focus(window, cx);
-                let result = this.run_as("terminal.select", json!({"at": {"row": 0, "col": col}}), false, window, cx);
-                assert!(result.get("error").is_none(), "{result}");
-                assert_eq!(this.focused_terminal(window, cx).unwrap().address, this.terms[slot].address);
-            }));
+            cx.update(|window, cx| {
+                view.update(cx, |this, cx| {
+                    this.terms[slot].focus.focus(window, cx);
+                    let result = this.run_as("terminal.select", json!({"at": {"row": 0, "col": col}}), false, window, cx);
+                    assert!(result.get("error").is_none(), "{result}");
+                    assert_eq!(this.focused_terminal(window, cx).unwrap().address, this.terms[slot].address);
+                })
+            });
             cx.run_until_parked();
             let focused = crate::mods::shared("probe.focused").unwrap();
             assert_eq!(focused["terminal"], "t1", "logical identity stays with the model pane");
@@ -19921,26 +20821,31 @@ export default class Probe extends View {
   }
 }
 "#;
-        let (view, cx) = open_window(cx, "row-probe", probe, json!({
-            "id": "root", "type": "row", "children": [
-                {"id": "main", "type": "block", "content": {"tab": "active"}},
-                {"id": "probe", "type": "block", "content": {"mod": "row-probe"}}
-            ],
-            "floating": [{"id": "float", "content": {"terminal": "t1"}}]
-        }));
-        cx.update(|window, cx| view.update(cx, |this, cx| {
-            this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "t1"));
-            this.model.add_tab("s1", crate::model::Tab::new("b", "b", "pb", "t2"));
-            this.model.select_tab("a");
-            for address in ["t1", "t2"] {
-                this.live.insert(address.into(), json!({"address": address}));
-            }
-            this.sync(window, cx);
-        }));
-        cx.run_until_parked();
-        let (pane, float) = view.update(cx, |this, _| {
-            (this.terms["pa"].view.clone(), this.terms["float:float"].view.clone())
+        let (view, cx) = open_window(
+            cx,
+            "row-probe",
+            probe,
+            json!({
+                "id": "root", "type": "row", "children": [
+                    {"id": "main", "type": "block", "content": {"tab": "active"}},
+                    {"id": "probe", "type": "block", "content": {"mod": "row-probe"}}
+                ],
+                "floating": [{"id": "float", "content": {"terminal": "t1"}}]
+            }),
+        );
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "t1"));
+                this.model.add_tab("s1", crate::model::Tab::new("b", "b", "pb", "t2"));
+                this.model.select_tab("a");
+                for address in ["t1", "t2"] {
+                    this.live.insert(address.into(), json!({"address": address}));
+                }
+                this.sync(window, cx);
+            })
         });
+        cx.run_until_parked();
+        let (pane, float) = view.update(cx, |this, _| (this.terms["pa"].view.clone(), this.terms["float:float"].view.clone()));
         cx.update(|window, cx| {
             pane.update(cx, |term, cx| {
                 term.ingest_test_output(format!("界{}", "\r\nhistory".repeat(60)).as_bytes(), cx);
@@ -19987,24 +20892,30 @@ export default class Probe extends View {
             }
         });
         assert_eq!(read(cx)["rows"][0]["cells"][0]["text"], "界", "prefer the owning pane when both views are equally visible");
-        cx.update(|window, cx| view.update(cx, |this, cx| {
-            this.model.select_tab("b");
-            this.sync(window, cx);
-            this.terms["pb"].focus.focus(window, cx);
-        }));
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.model.select_tab("b");
+                this.sync(window, cx);
+                this.terms["pb"].focus.focus(window, cx);
+            })
+        });
         cx.run_until_parked();
         assert_eq!(read(cx)["rows"][0]["cells"][0]["text"], "f", "prefer the visible view to the hidden owning pane");
 
-        cx.update(|window, cx| view.update(cx, |this, cx| {
-            this.chrome.floating.clear();
-            this.sync(window, cx);
-        }));
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.chrome.floating.clear();
+                this.sync(window, cx);
+            })
+        });
         cx.run_until_parked();
         assert_eq!(read(cx)["rows"][0]["cells"][0]["text"], "界");
-        cx.update(|window, cx| view.update(cx, |this, cx| {
-            this.model.remove_tab("a");
-            this.sync(window, cx);
-        }));
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.model.remove_tab("a");
+                this.sync(window, cx);
+            })
+        });
         cx.run_until_parked();
         assert_eq!(read(cx), serde_json::Value::Null);
         drop((pane, float)); // Detached views still exist when the mod receives null.
@@ -20056,11 +20967,18 @@ export default class Probe extends View {
     #[gpui::test]
     fn tab_move_by(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("tab_move_by") { return; }
-        let (view, cx) = open_window(cx, "unused", "", json!({
-            "id": "context", "type": "block", "content": { "tab": "active" }
-        }));
-        let order = |this: &super::AppWindow|this.model.active_space().unwrap().tabs.iter().map(|c| c.id.clone()).collect::<Vec<_>>();
+        if !running_alone("tab_move_by") {
+            return;
+        }
+        let (view, cx) = open_window(
+            cx,
+            "unused",
+            "",
+            json!({
+                "id": "context", "type": "block", "content": { "tab": "active" }
+            }),
+        );
+        let order = |this: &super::AppWindow| this.model.active_space().unwrap().tabs.iter().map(|c| c.id.clone()).collect::<Vec<_>>();
         view.update_in(cx, |this, window, cx| {
             this.model.add_space("space", "test", "/", super::Tab::new("t1", "", "a", "term-a"));
             this.model.add_tab_unselected("space", super::Tab::new("t2", "", "b", "term-b"));
@@ -20192,19 +21110,14 @@ export default class Probe extends View {
                 }
             }
             let mut masks = groups.into_iter().map(|(_, mask)| mask).collect::<Vec<_>>();
-            masks.sort_by(|a, b| {
-                a.origin.y.0.total_cmp(&b.origin.y.0)
-                    .then_with(|| a.origin.x.0.total_cmp(&b.origin.x.0))
-            });
+            masks.sort_by(|a, b| a.origin.y.0.total_cmp(&b.origin.y.0).then_with(|| a.origin.x.0.total_cmp(&b.origin.x.0)));
             masks
         };
         let covers = |cx: &mut gpui::VisualTestContext, color| corner_masks(&painted(cx), super::c(color), false);
         let corners_with_border_arcs = |cx: &mut gpui::VisualTestContext| {
             let quads = painted(cx);
             let arcs = corner_masks(&quads, super::c(border), true);
-            corner_masks(&quads, super::c(desk), false).iter().filter(|cover| {
-                arcs.iter().any(|line| cover.intersect(line) == *line)
-            }).count()
+            corner_masks(&quads, super::c(desk), false).iter().filter(|cover| arcs.iter().any(|line| cover.intersect(line) == *line)).count()
         };
         assert!(covers(cx, desk).is_empty(), "no tab");
 
@@ -20285,10 +21198,17 @@ export default class Probe extends View {
     fn zoomed_navigation(cx: &mut gpui::TestAppContext) {
         use crate::model::pane;
         use serde_json::json;
-        if !running_alone("zoomed_navigation") { return; }
-        let (view, cx) = open_window(cx, "unused", "", json!({
-            "id": "context", "type": "block", "content": { "tab": "active" }
-        }));
+        if !running_alone("zoomed_navigation") {
+            return;
+        }
+        let (view, cx) = open_window(
+            cx,
+            "unused",
+            "",
+            json!({
+                "id": "context", "type": "block", "content": { "tab": "active" }
+            }),
+        );
         let mut tab = super::Tab::new("tab", "", "a", "term-a");
         tab.root.split("a", super::Axis::Row, pane("b", "term-b"), "row".into());
         tab.root.split("b", super::Axis::Column, pane("c", "term-c"), "column".into());
@@ -20371,28 +21291,35 @@ export default class Probe extends View {
         let layout = json!({ "id": "root", "type": "row", "toast": "probe", "children": [] });
         let (view, cx) = open_window(cx, "probe", record, layout);
         crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "ktrlr-gate", "repo": "hay-kot/ktrlr", "machine": "local", "state": "active", "terminals": []})]);
-        crate::daemon::set_tasks_for_test(vec![json!({"id": "t-1", "machine": "local", "title": "Fix the sidebar rows", "status": "in_progress", "session_id": "s-1", "updated_at": "2026-12-05T11:00:00Z"})]);
+        crate::daemon::set_tasks_for_test(vec![
+            json!({"id": "t-1", "machine": "local", "title": "Fix the sidebar rows", "status": "in_progress", "session_id": "s-1", "updated_at": "2026-12-05T11:00:00Z"}),
+        ]);
         let seen = |cx: &mut gpui::VisualTestContext| {
             cx.run_until_parked();
             crate::mods::shared("agent-toast.seen").and_then(|v| v.as_array().cloned()).unwrap_or_default().last().cloned().unwrap_or_default()
         };
         view.update_in(cx, |this, window, cx| {
-            this.live.insert("t1".into(), json!({ "address": "t1", "title": "✳ Sidebar pass", "labels": { "ktrlr.session": "s-1" },
-                "status": { "app": "claude-code", "state": "blocked", "msg": "approve Bash: rm -rf target" }, "report": { "app": "claude-code" } }));
+            this.live.insert(
+                "t1".into(),
+                json!({ "address": "t1", "title": "✳ Sidebar pass", "labels": { "ktrlr.session": "s-1" },
+                "status": { "app": "claude-code", "state": "blocked", "msg": "approve Bash: rm -rf target" }, "report": { "app": "claude-code" } }),
+            );
             crate::daemon::push_notification_for_test(notification_row(1, "finished", "t1", "local"));
             this.deliver_notifications(window, cx);
         });
         let done = seen(cx);
-        assert_eq!((done["title"].as_str(), done["body"].as_str(), done["detail"].as_str(), done["level"].as_str()),
-            (Some("ktrlr-gate finished"), Some("Fix the sidebar rows"), Some("hay-kot/ktrlr · Claude"), Some("info")), "{done}");
+        assert_eq!(
+            (done["title"].as_str(), done["body"].as_str(), done["detail"].as_str(), done["level"].as_str()),
+            (Some("ktrlr-gate finished"), Some("Fix the sidebar rows"), Some("hay-kot/ktrlr · Claude"), Some("info")),
+            "{done}"
+        );
         assert_eq!(done["action"], json!({ "name": "agent.focus", "args": { "terminal": "t1" } }));
         view.update_in(cx, |this, window, cx| {
             crate::daemon::push_notification_for_test(notification_row(2, "needs_you", "t1", "local"));
             this.deliver_notifications(window, cx);
         });
         let blocked = seen(cx);
-        assert_eq!((blocked["title"].as_str(), blocked["body"].as_str(), blocked["level"].as_str()),
-            (Some("ktrlr-gate needs you"), Some("approve Bash: rm -rf target"), Some("needs")), "{blocked}");
+        assert_eq!((blocked["title"].as_str(), blocked["body"].as_str(), blocked["level"].as_str()), (Some("ktrlr-gate needs you"), Some("approve Bash: rm -rf target"), Some("needs")), "{blocked}");
         // A terminal the window no longer holds, on another machine: the row's own words, and its qualified address.
         view.update_in(cx, |this, window, cx| {
             crate::daemon::push_notification_for_test(notification_row(3, "stopped", "t9", "box"));
@@ -20580,8 +21507,13 @@ export default class Probe extends View {
             this.deliver_notifications(window, cx);
             assert_eq!(toasts(this).len(), 3, "three toasts at most");
             assert_eq!(this.toasts_hidden, 27, "the rest are counted for the +N more row");
-            let titles: Vec<String> = this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Toast)
-                .filter_map(|o| this.copies.get(&o.slot)).map(|c| c.inst.props["title"].as_str().unwrap_or_default().to_owned()).collect();
+            let titles: Vec<String> = this
+                .overlays
+                .iter()
+                .filter(|o| o.kind == super::OverlayKind::Toast)
+                .filter_map(|o| this.copies.get(&o.slot))
+                .map(|c| c.inst.props["title"].as_str().unwrap_or_default().to_owned())
+                .collect();
             assert_eq!(titles, ["Note 28", "Note 29", "Note 30"], "the newest stay");
         });
         assert!(read_calls().is_empty(), "pushed off is not read: every row stays unread in the list");
@@ -20694,7 +21626,9 @@ export default class SystemToast extends View {
         let probe = "import { View, div } from \"gpui-kit\";\nexport default class P extends View { render() { return div(); } }";
         let (view, cx) = open_window(cx, "probe", probe, json!({ "id": "root", "type": "block", "content": { "mod": "probe" } }));
         cx.run_until_parked();
-        let errors = |cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Toast && o.id.starts_with("error-")).map(|o| (o.id.clone(), o.expires)).collect::<Vec<_>>());
+        let errors = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |this, _| this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Toast && o.id.starts_with("error-")).map(|o| (o.id.clone(), o.expires)).collect::<Vec<_>>())
+        };
         let press = |cx: &mut gpui::VisualTestContext| view.update_in(cx, |this, window, cx| this.run("mod.open", json!({ "name": "no-such-mod" }), window, cx));
         press(cx);
         cx.run_until_parked();
@@ -20831,11 +21765,7 @@ export default class Fixture extends View {
         });
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        cx.simulate_event(gpui::ScrollEvent {
-            position,
-            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.0), gpui::px(-120.0))),
-            ..Default::default()
-        });
+        cx.simulate_event(gpui::ScrollEvent { position, delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.0), gpui::px(-120.0))), ..Default::default() });
         let scroll_y = view.update(cx, |this, _| this.toast_scroll.offset().y);
         assert_eq!(scroll_y, gpui::px(-120.0), "the visible card scrolls the stack over the dialog");
     }
@@ -20853,7 +21783,10 @@ export default class Fixture extends View {
         if !running_alone("link_calls_share_view_storage") {
             return;
         }
-        let (view, cx) = open_window(cx, "viewer", r#"
+        let (view, cx) = open_window(
+            cx,
+            "viewer",
+            r#"
             import { View, div } from "gpui-kit";
             export default class Viewer extends View {
                 init(_, cx) {
@@ -20867,12 +21800,16 @@ export default class Fixture extends View {
                 }
                 render() { return div(); }
             }
-        "#, json!({ "id": "mod", "type": "block", "content": { "mod": "viewer" } }));
+        "#,
+            json!({ "id": "mod", "type": "block", "content": { "mod": "viewer" } }),
+        );
         let home = crate::mods::app_dir();
         let folder = home.join("mods/viewer").canonicalize().unwrap();
         #[cfg(windows)]
         assert!(folder.to_string_lossy().starts_with(r"\\?\"));
-        std::fs::write(folder.join("link.js"), r#"
+        std::fs::write(
+            folder.join("link.js"),
+            r#"
             let calls = 0;
             export async function handleLink({ key, delay, link }) {
                 if (++calls !== 1) throw new Error("reused a handler runtime");
@@ -20883,18 +21820,19 @@ export default class Fixture extends View {
                 await localStorage.flush();
                 return "handled";
             }
-        "#).unwrap();
+        "#,
+        )
+        .unwrap();
 
         let completed = Rc::new(RefCell::new(Vec::new()));
         let start = |key, delay, cx: &mut gpui::VisualTestContext| {
-            let call = view.update_in(cx, |_, window, cx| {
-                crate::mods::handle_link("viewer", &folder, &json!({ "key": key, "delay": delay }), window, cx)
-            });
+            let call = view.update_in(cx, |_, window, cx| crate::mods::handle_link("viewer", &folder, &json!({ "key": key, "delay": delay }), window, cx));
             let completed = completed.clone();
             cx.spawn(move |_| async move {
                 assert_eq!(call.await.unwrap(), "handled");
                 completed.borrow_mut().push(key);
-            }).detach();
+            })
+            .detach();
             cx.run_until_parked();
         };
         start("slow", 100, cx);
@@ -21099,9 +22037,14 @@ export default class Probe extends View { render() { return div().child("probe")
         let check_handlers = |cx: &mut gpui::VisualTestContext| {
             view.update_in(cx, |this, window, cx| {
                 let id = crate::mods::new_overlay_id();
-                this.open_overlay(id.clone(), json!({
-                    "kind": "toast", "notification": { "title": "After docking", "body": "Still chosen" }
-                }), window, cx);
+                this.open_overlay(
+                    id.clone(),
+                    json!({
+                        "kind": "toast", "notification": { "title": "After docking", "body": "Still chosen" }
+                    }),
+                    window,
+                    cx,
+                );
                 assert_eq!(this.copies[&format!("overlay:{id}")].inst.name, "chosen");
                 this.close_overlay(&id, window, cx);
                 this.open_menu("tab", json!({}), None, window, cx);
@@ -21167,7 +22110,8 @@ export default class Probe extends View { render() { return div().child("probe")
                 { "id": "hidden", "type": "block", "hidden": true, "content": {"terminal": "t3"} },
                 { "id": "tabs", "type": "block", "content": {"tab": "active"} }
             ]
-        })).unwrap();
+        }))
+        .unwrap();
         assert_eq!(super::terminal_block(&chrome, Some("left")).and_then(|n| n.terminal()), Some("t1"));
         assert_eq!(super::terminal_block(&chrome, Some("right")).and_then(|n| n.terminal()), Some("other/t2"));
         for id in [None, Some("hidden"), Some("tabs"), Some("source-pane"), Some("overlay:term")] {
@@ -21286,9 +22230,7 @@ export default class Probe extends View { render() { return div().child("probe")
 
     #[test]
     fn busy_is_an_agent_working_or_a_program_in_front_of_the_shell() {
-        let rec = |status: &str, shell: bool, agent: bool| {
-            serde_json::json!({ "status": status, "program": { "shell": shell, "agent": agent } })
-        };
+        let rec = |status: &str, shell: bool, agent: bool| serde_json::json!({ "status": status, "program": { "shell": shell, "agent": agent } });
         assert!(super::busy(&rec("working", false, true)), "an agent's turn");
         assert!(!super::busy(&rec("done", false, true)), "an agent started from a shell, its turn over");
         assert!(super::busy(&rec("", false, false)), "vim in front of the shell");
@@ -21339,13 +22281,19 @@ export default class Probe extends View { render() { return div().child("probe")
         use serde_json::json;
         let adopt = |labels: serde_json::Value| {
             let calls = std::cell::RefCell::new(Vec::new());
-            let ready = super::ready_to_adopt(|method, _| {
-                calls.borrow_mut().push(method.to_owned());
-                Ok(match method {
-                    "terminal.get" => json!({"state": "live", "keep": false, "labels": labels.clone()}),
-                    _ => json!({}),
-                })
-            }, "t1", "space", None).unwrap();
+            let ready = super::ready_to_adopt(
+                |method, _| {
+                    calls.borrow_mut().push(method.to_owned());
+                    Ok(match method {
+                        "terminal.get" => json!({"state": "live", "keep": false, "labels": labels.clone()}),
+                        _ => json!({}),
+                    })
+                },
+                "t1",
+                "space",
+                None,
+            )
+            .unwrap();
             assert!(ready);
             calls.into_inner()
         };
@@ -21361,7 +22309,11 @@ export default class Probe extends View { render() { return div().child("probe")
 
     #[test]
     fn adoption_preserves_private_tab_choices_and_shared_container_ids() {
-        use crate::{layout::{Axis, Node}, mirror::Document, model::{self, Model, Tab}};
+        use crate::{
+            layout::{Axis, Node},
+            mirror::Document,
+            model::{self, Model, Tab},
+        };
         let mut models = [Model::default(), Model::default()];
         for model in &mut models {
             let mut tab = Tab::new("tab", "", "p1", "t1");
@@ -21382,7 +22334,10 @@ export default class Probe extends View { render() { return div().child("probe")
 
     #[test]
     fn readoption_does_not_reuse_a_surviving_container_id() {
-        use crate::{layout::{Axis, Node}, model::{self, Model, Tab}};
+        use crate::{
+            layout::{Axis, Node},
+            model::{self, Model, Tab},
+        };
         let mut model = Model::default();
         let mut tab = Tab::new("tab", "", "p1", "t1");
         tab.root = Node::container("tab", Axis::Column, vec![model::pane("p1", "t1")]);
@@ -21407,7 +22362,10 @@ export default class Probe extends View { render() { return div().child("probe")
 
     #[test]
     fn automatic_tabs_append_regardless_of_the_selected_tab() {
-        use crate::{mirror::Document, model::{Model, Tab}};
+        use crate::{
+            mirror::Document,
+            model::{Model, Tab},
+        };
         for label in [None, Some("unknown-tab")] {
             let mut first = Model::default();
             first.add_space("space", "", "/work", Tab::new("one", "", "p1", "t1"));
@@ -21441,20 +22399,16 @@ export default class Probe extends View { render() { return div().child("probe")
         assert!(!super::adoptable(&record("live"), "sp1", Some("tb2"), None));
     }
 
-
-
     /// A button's menu hangs below the button, left edges aligned, and moves
     /// above it when the window has no room below: it never covers the button.
     #[gpui::test]
     fn a_button_menu_hangs_from_its_button_and_flips_above_near_the_bottom(cx: &mut TestAppContext) {
-        struct PopupView { button: gpui::Bounds<gpui::Pixels> }
+        struct PopupView {
+            button: gpui::Bounds<gpui::Pixels>,
+        }
         impl Render for PopupView {
             fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-                div().size_full().child(super::position_popup(
-                    point(px(700.), px(50.)),
-                    Some(self.button),
-                    div().id("popup-body").debug_selector(|| "MENU".into()).w(px(220.)).h(px(140.)),
-                ))
+                div().size_full().child(super::position_popup(point(px(700.), px(50.)), Some(self.button), div().id("popup-body").debug_selector(|| "MENU".into()).w(px(220.)).h(px(140.))))
             }
         }
         let button = |y: f32| gpui::Bounds::new(point(px(100.), px(y)), size(px(80.), px(28.)));
@@ -21478,14 +22432,12 @@ export default class Probe extends View { render() { return div().child("probe")
     /// (the reported right-edge menu clip).
     #[gpui::test]
     fn popup_at_right_edge_snaps_inside(cx: &mut TestAppContext) {
-        struct PopupView { at: gpui::Point<gpui::Pixels> }
+        struct PopupView {
+            at: gpui::Point<gpui::Pixels>,
+        }
         impl Render for PopupView {
             fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-                div().size_full().child(super::position_popup(
-                    self.at,
-                    None,
-                    div().id("popup-body").debug_selector(|| "POPUP".into()).w(px(220.)).h(px(140.)).bg(gpui::rgb(0x00ff00)),
-                ))
+                div().size_full().child(super::position_popup(self.at, None, div().id("popup-body").debug_selector(|| "POPUP".into()).w(px(220.)).h(px(140.)).bg(gpui::rgb(0x00ff00))))
             }
         }
         let window = cx.open_window(size(px(800.), px(600.)), |_, _| PopupView {
@@ -21498,16 +22450,8 @@ export default class Probe extends View { render() { return div().child("probe")
         // would turn the anchor around and stop 220 px short (right at 770), so
         // this range pins the margin, not just "somewhere inside". A pixel of
         // rounding is allowed.
-        assert!(
-            bounds.right() >= gpui::px(780.) && bounds.right() <= gpui::px(793.),
-            "popup is not snapped to the right margin: right = {:?}",
-            bounds.right(),
-        );
-        assert!(
-            bounds.left() >= gpui::px(8.),
-            "popup lost its left margin: left = {:?}",
-            bounds.left(),
-        );
+        assert!(bounds.right() >= gpui::px(780.) && bounds.right() <= gpui::px(793.), "popup is not snapped to the right margin: right = {:?}", bounds.right(),);
+        assert!(bounds.left() >= gpui::px(8.), "popup lost its left margin: left = {:?}", bounds.left(),);
     }
 
     fn conversation_model(pane_content: serde_json::Value) -> crate::model::Model {
@@ -21563,7 +22507,9 @@ export default class Probe extends View { render() { return div().child("probe")
     #[gpui::test]
     fn conversation_pane_go(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("conversation_pane_go") { return; }
+        if !running_alone("conversation_pane_go") {
+            return;
+        }
         cx.update(gpui_base::init);
         std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
         std::fs::write(crate::mods::app_dir().join("features.json"), r#"{ "conversation": true }"#).unwrap();
@@ -21579,10 +22525,12 @@ export default class Probe extends View { render() { return div().child("probe")
         });
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        let composer_focused = |cx: &mut gpui::VisualTestContext| cx.update(|window, cx| {
-            let this = view.read(cx);
-            this.conversation_views["pb"].0.read(cx).focus_target(cx).is_focused(window)
-        });
+        let composer_focused = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                let this = view.read(cx);
+                this.conversation_views["pb"].0.read(cx).focus_target(cx).is_focused(window)
+            })
+        };
         assert!(!composer_focused(cx), "the terminal pane starts with the keyboard");
 
         view.update_in(cx, |this, window, cx| this.run("pane.go", json!({ "direction": "right" }), window, cx));
@@ -21607,7 +22555,9 @@ export default class Probe extends View { render() { return div().child("probe")
     fn conversation_switch(cx: &mut gpui::TestAppContext) {
         use ktrlr_proto::{ErrorKind, RpcError};
         use serde_json::json;
-        if !running_alone("conversation_switch") { return; }
+        if !running_alone("conversation_switch") {
+            return;
+        }
         std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
         std::fs::write(crate::mods::app_dir().join("features.json"), r#"{ "conversation": true }"#).unwrap();
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"main","type":"block","content":{"tab":"active"}}] });
@@ -21628,7 +22578,10 @@ export default class Probe extends View { render() { return div().child("probe")
 
         let reply = view.update_in(cx, |this, window, cx| this.run_as("conversation.switch", json!({ "pane": "pa" }), false, window, cx));
         assert_eq!(reply["pending"], true, "{reply}");
-        assert!(matches!(content(&view, cx), Some(super::Content::View { view, props }) if view == "conversation" && props["session"] == "s-1"), "the pane changes content before the daemon closes the terminal");
+        assert!(
+            matches!(content(&view, cx), Some(super::Content::View { view, props }) if view == "conversation" && props["session"] == "s-1"),
+            "the pane changes content before the daemon closes the terminal"
+        );
         assert!(view.update(cx, |this, _| this.changing_terminals.contains("t1")), "adoption leaves the closing terminal alone");
         cx.run_until_parked();
         assert_eq!(fake.calls.lock().unwrap().as_slice(), [("conversation.switch".to_owned(), json!({ "session": "s-1", "view": "conversation", "force": false }))]);
@@ -21730,7 +22683,9 @@ export default class Probe extends View { render() { return div().child("probe")
     #[gpui::test]
     fn conversation_tab_label(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        if !running_alone("conversation_tab_label") { return; }
+        if !running_alone("conversation_tab_label") {
+            return;
+        }
         std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
         std::fs::write(crate::mods::app_dir().join("features.json"), r#"{ "conversation": true }"#).unwrap();
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"main","type":"block","content":{"tab":"active"}}] });

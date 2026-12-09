@@ -148,10 +148,7 @@ mod tests {
     #[test]
     fn remote_paths_use_posix_quoting_from_either_viewer() {
         for local_windows in [false, true] {
-            assert_eq!(
-                quote_paths(vec!["/remote/O'Brien.png".into()], "remote/t1", local_windows).unwrap(),
-                "'/remote/O'\\''Brien.png' ",
-            );
+            assert_eq!(quote_paths(vec!["/remote/O'Brien.png".into()], "remote/t1", local_windows).unwrap(), "'/remote/O'\\''Brien.png' ",);
         }
     }
 
@@ -174,7 +171,9 @@ mod tests {
                 assert_eq!(text, format!("'/work/中文 O{apostrophe}Brien/notes.txt' '/work/a folder' "));
                 let mut vt = crate::vt::Vt::new(80, 24);
                 for bracketed in [false, true] {
-                    if bracketed { vt.write(b"\x1b[?2004h"); }
+                    if bracketed {
+                        vt.write(b"\x1b[?2004h");
+                    }
                     let bytes = vt.paste_bytes(&text);
                     assert!(!bytes.contains(&b'\r') && !bytes.contains(&b'\n'));
                     let expected = if bracketed { format!("\x1b[200~{text}\x1b[201~").into_bytes() } else { text.as_bytes().to_vec() };
@@ -206,7 +205,9 @@ mod tests {
     fn a_folder_packs_under_its_own_name_and_unpacks_into_a_folder_of_the_landed_name() {
         struct Scratch(PathBuf);
         impl Drop for Scratch {
-            fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
         }
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let root = Scratch(std::env::temp_dir().join(format!("ktrlr-paths-{}-{stamp}", std::process::id())));

@@ -6,17 +6,17 @@
 //! messages sent before it and the runtime stores the id as the session's `agent_session_id` when it arrives.
 
 use std::collections::{BTreeMap, HashMap};
-use std::ops::Range;
-use std::sync::Arc;
 use std::io::{BufRead, BufReader};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::SystemTime;
 
+use ktrlr_ops::agent::conversation::{CommandChoice, ImageRef, Item, ItemKind, ModeInfo, ModelChoice, ToolCall, ToolKind, ToolStatus};
 use ktrlr_proto::RpcError;
-use ktrlr_ops::agent::conversation::{ToolKind, CommandChoice, ImageRef, Item, ItemKind, ModeInfo, ModelChoice, ToolCall, ToolStatus};
 use serde_json::{Value, json};
 
-use super::adapter::{self, AgentAdapter, ModeRow, describe_mode, Fold as FoldApi, MAX_OUTPUT, clip, settle};
+use super::adapter::{self, AgentAdapter, Fold as FoldApi, MAX_OUTPUT, ModeRow, clip, describe_mode, settle};
 use super::attachments::Attachments;
 use super::store::{HistoryMeta, TranscriptStore, find_by_suffix};
 use super::{Agent, Inner, ModelNews, Settings, Signal, Slot, Transcript};
@@ -213,11 +213,18 @@ const SKILLS_REQUEST: u64 = u64::MAX;
 enum Pending {
     Initialize,
     /// `paged` asked codex to leave the turns out, for `thread/turns/list` to page in.
-    Thread { resumed: bool, paged: bool },
+    Thread {
+        resumed: bool,
+        paged: bool,
+    },
     /// A page of the resumed thread's turns.
-    Turns { thread: String },
+    Turns {
+        thread: String,
+    },
     /// The whole thread from `thread/read`, for a codex that has no `thread/turns/list`.
-    Hydrate { thread: String },
+    Hydrate {
+        thread: String,
+    },
     Models,
     Skills,
     Turn,
@@ -398,7 +405,10 @@ impl Fold {
             "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
                 let Some(tool) = params["itemId"].as_str().map(str::to_owned) else { return (Vec::new(), Signal::None, vec![answer(id, false)]) };
                 let request = id.to_string();
-                let item = items.entry(&tool, || Item { tool: Some(ToolCall { name: "Shell".into(), input: json!({ "command": params["command"] }), ..ToolCall::default() }), ..adapter::item(tool.clone(), ItemKind::Tool) });
+                let item = items.entry(&tool, || Item {
+                    tool: Some(ToolCall { name: "Shell".into(), input: json!({ "command": params["command"] }), ..ToolCall::default() }),
+                    ..adapter::item(tool.clone(), ItemKind::Tool)
+                });
                 let call = item.tool.get_or_insert_with(ToolCall::default);
                 call.status = ToolStatus::Asking;
                 call.request = Some(request.clone());
@@ -409,7 +419,8 @@ impl Fold {
                 let tool = params["itemId"].as_str().map_or_else(|| format!("ask-{id}"), str::to_owned);
                 let request = id.to_string();
                 let input = json!({ "questions": params["questions"] });
-                let item = items.entry(&tool, || Item { tool: Some(ToolCall { name: "request_user_input".into(), input: input.clone(), ..ToolCall::default() }), ..adapter::item(tool.clone(), ItemKind::Tool) });
+                let item = items
+                    .entry(&tool, || Item { tool: Some(ToolCall { name: "request_user_input".into(), input: input.clone(), ..ToolCall::default() }), ..adapter::item(tool.clone(), ItemKind::Tool) });
                 let call = item.tool.get_or_insert_with(ToolCall::default);
                 call.input = input;
                 call.status = ToolStatus::Asking;
@@ -671,7 +682,14 @@ fn put(items: &mut Transcript, item: &Value, live: bool) -> Option<String> {
             let actions = item["commandActions"].as_array().filter(|a| a.len() == 1);
             let command = actions.and_then(|a| a[0]["command"].as_str()).or(item["command"].as_str()).unwrap_or_default();
             let failed = item["exitCode"].as_i64().is_some_and(|code| code != 0);
-            let call = ToolCall { name: "Shell".into(), input: json!({ "command": command, "cwd": item["cwd"] }), output: clip(item["aggregatedOutput"].as_str().unwrap_or_default(), MAX_OUTPUT), status: tool_status(item["status"].as_str().unwrap_or_default(), failed), request: None, kind: None };
+            let call = ToolCall {
+                name: "Shell".into(),
+                input: json!({ "command": command, "cwd": item["cwd"] }),
+                output: clip(item["aggregatedOutput"].as_str().unwrap_or_default(), MAX_OUTPUT),
+                status: tool_status(item["status"].as_str().unwrap_or_default(), failed),
+                request: None,
+                kind: None,
+            };
             (ItemKind::Tool, String::new(), Some(call))
         }
         "fileChange" => {
@@ -680,7 +698,14 @@ fn put(items: &mut Transcript, item: &Value, live: bool) -> Option<String> {
             // Each file with its own diff, so a client draws them per file: `kind` is add, delete or update, and `diff`
             // is a unified diff for an update and the whole text for an add or a delete.
             let files: Vec<Value> = changes.iter().map(|c| json!({ "path": c["path"], "kind": c["kind"]["type"], "diff": clip(c["diff"].as_str().unwrap_or_default(), MAX_OUTPUT) })).collect();
-            let call = ToolCall { name: "Edit".into(), input: json!({ "path": paths.join(", "), "changes": paths, "files": files }), output: String::new(), status: tool_status(item["status"].as_str().unwrap_or_default(), false), request: None, kind: None };
+            let call = ToolCall {
+                name: "Edit".into(),
+                input: json!({ "path": paths.join(", "), "changes": paths, "files": files }),
+                output: String::new(),
+                status: tool_status(item["status"].as_str().unwrap_or_default(), false),
+                request: None,
+                kind: None,
+            };
             (ItemKind::Tool, String::new(), Some(call))
         }
         "mcpToolCall" | "dynamicToolCall" => {
@@ -693,7 +718,14 @@ fn put(items: &mut Transcript, item: &Value, live: bool) -> Option<String> {
                 (_, Value::Null) => String::new(),
                 (_, result) => serde_json::to_string_pretty(result).unwrap_or_default(),
             };
-            let call = ToolCall { name, input: item["arguments"].clone(), output: clip(&output, MAX_OUTPUT), status: tool_status(item["status"].as_str().unwrap_or_default(), item["success"] == false), request: None, kind: None };
+            let call = ToolCall {
+                name,
+                input: item["arguments"].clone(),
+                output: clip(&output, MAX_OUTPUT),
+                status: tool_status(item["status"].as_str().unwrap_or_default(), item["success"] == false),
+                request: None,
+                kind: None,
+            };
             (ItemKind::Tool, String::new(), Some(call))
         }
         "imageView" => {
@@ -843,7 +875,11 @@ mod tests {
     #[test]
     fn an_image_is_a_local_image_input_and_another_file_a_path_in_the_text() {
         let attachments = Attachments { images: vec!["/a/my shot.png".into()], files: vec!["/a/n.md".into()] };
-        assert_eq!(input_items("look", &attachments), vec![json!({"type": "text", "text": "look\n\n/a/n.md"}), json!({"type": "localImage", "path": "/a/my shot.png"})], "a path with a space stays whole: it is a field, not text");
+        assert_eq!(
+            input_items("look", &attachments),
+            vec![json!({"type": "text", "text": "look\n\n/a/n.md"}), json!({"type": "localImage", "path": "/a/my shot.png"})],
+            "a path with a space stays whole: it is a field, not text"
+        );
         let alone = Attachments { images: vec!["/a/shot.png".into()], files: Vec::new() };
         assert_eq!(input_items("", &alone), vec![json!({"type": "localImage", "path": "/a/shot.png"})]);
         assert_eq!(input_items("hi", &Attachments::default()), vec![json!({"type": "text", "text": "hi"})]);
@@ -925,7 +961,10 @@ mod tests {
         let turn = |model: &str, effort: Option<&str>| json!({"type": "turn_context", "payload": {"model": model, "effort": effort}}).to_string();
         std::fs::write(dir.join("rollout-2026-12-07T10-00-00-th-1.jsonl"), [turn("gpt-5", None), turn("gpt-6", Some("high"))].join("\n")).unwrap();
         let store = Store(home.path().to_owned());
-        let choice = |id: &str| { let h = store.history("/work", id); (h.model, h.effort) };
+        let choice = |id: &str| {
+            let h = store.history("/work", id);
+            (h.model, h.effort)
+        };
         assert_eq!(choice("th-1"), (Some("gpt-6".to_owned()), Some("high".to_owned())));
         assert_eq!(choice("th-2"), (None, None));
     }
@@ -948,7 +987,10 @@ mod tests {
         assert_eq!((fold.news.model.as_deref(), fold.news.effort.as_deref()), (Some("gpt-6"), Some("low")));
         assert!(fold.send("one", &Attachments::default())[0]["params"].get("model").is_none());
         fold.choose(Some("gpt-6"), Some("high"));
-        assert_eq!((fold.send("two", &Attachments::default())[0]["params"]["model"].clone(), fold.send("two", &Attachments::default())[0]["params"]["effort"].clone()), (json!("gpt-6"), json!("high")));
+        assert_eq!(
+            (fold.send("two", &Attachments::default())[0]["params"]["model"].clone(), fold.send("two", &Attachments::default())[0]["params"]["effort"].clone()),
+            (json!("gpt-6"), json!("high"))
+        );
     }
 
     #[test]
@@ -1083,7 +1125,11 @@ mod tests {
         run(&mut fold, &mut items, json!({"method": "item/started", "params": {"item": {"type": "commandExecution", "id": "x", "command": "touch a", "commandActions": [], "status": "inProgress"}}}));
         assert_eq!(items.items[1].tool.as_ref().unwrap().status, ToolStatus::Asking, "a repeat of the item keeps the question");
         assert_eq!(answer(&json!(0), true), json!({"id": 0, "result": {"decision": "accept"}}));
-        let (changed, signal, out) = run(&mut fold, &mut items, json!({"method": "item/tool/requestUserInput", "id": 7, "params": {"itemId": "q", "questions": [{"id": "db", "question": "Which database?", "options": [{"label": "Postgres"}]}]}}));
+        let (changed, signal, out) = run(
+            &mut fold,
+            &mut items,
+            json!({"method": "item/tool/requestUserInput", "id": 7, "params": {"itemId": "q", "questions": [{"id": "db", "question": "Which database?", "options": [{"label": "Postgres"}]}]}}),
+        );
         assert_eq!((changed, signal, out.len()), (vec!["q".to_owned()], Signal::Asking { request: "7".into(), tool: "q".into() }, 0));
         assert_eq!(items.get("q").unwrap().tool.as_ref().unwrap().input["questions"][0]["id"], "db");
         let answers = [("db".to_owned(), vec!["Postgres".to_owned()])].into();
@@ -1098,7 +1144,11 @@ mod tests {
     #[test]
     fn a_persons_images_and_an_image_view_are_refs() {
         let mut items = Transcript::default();
-        put(&mut items, &json!({"type": "userMessage", "id": "u", "content": [{"type": "text", "text": "look"}, {"type": "image", "url": "data:image/png;base64,AAAA"}, {"type": "localImage", "path": "/nowhere/a.jpg"}, {"type": "image", "url": "https://example.com/b.png"}]}), false);
+        put(
+            &mut items,
+            &json!({"type": "userMessage", "id": "u", "content": [{"type": "text", "text": "look"}, {"type": "image", "url": "data:image/png;base64,AAAA"}, {"type": "localImage", "path": "/nowhere/a.jpg"}, {"type": "image", "url": "https://example.com/b.png"}]}),
+            false,
+        );
         let images = &items.get("u").unwrap().images;
         assert_eq!(images.iter().map(|i| (i.media_type.as_str(), i.available)).collect::<Vec<_>>(), [("image/png", true), ("image/jpeg", false)], "a web URL is not fetched");
         put(&mut items, &json!({"type": "imageView", "id": "v", "path": "/nowhere/c.png"}), true);

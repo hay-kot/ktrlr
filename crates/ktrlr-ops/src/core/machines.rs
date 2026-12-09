@@ -3,8 +3,8 @@
 //! one and keep core and the daemon changing together.
 
 use clap::Args;
-use ktrlr_proto::{ErrorKind, RpcError};
 use ktrlr_kernel::Timestamp;
+use ktrlr_proto::{ErrorKind, RpcError};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

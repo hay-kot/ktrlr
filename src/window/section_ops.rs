@@ -7,8 +7,8 @@ use ktrlr_proto::{ErrorKind, RpcError};
 use serde_json::{Value, json};
 
 use super::AppWindow;
-use crate::inbox_view::{normalize_folder, normalize_inbox};
 use crate::create_dialog::{CreateDialogEvent, CreateSpec, PluginChoices, machine_choices};
+use crate::inbox_view::{normalize_folder, normalize_inbox};
 use crate::new_session::machine_label;
 use crate::ui::{Icon, SelectItem};
 use gpui::*;
@@ -59,7 +59,13 @@ fn machine_rows() -> Vec<SelectItem> {
 
 impl AppWindow {
     /// Asks for a name on the create dialog and hands it, with the machine and the plugin the pickers chose, to `then`.
-    fn ask_title(&mut self, spec: CreateSpec, then: impl Fn(&mut Self, String, Option<String>, Option<String>, &mut Window, &mut Context<Self>) + 'static, window: &mut Window, cx: &mut Context<Self>) {
+    fn ask_title(
+        &mut self,
+        spec: CreateSpec,
+        then: impl Fn(&mut Self, String, Option<String>, Option<String>, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let has_plugin_picker = spec.plugins.is_some();
         let dialog = cx.new(|cx| crate::create_dialog::CreateDialog::new(spec, window, cx));
         let subscription = cx.subscribe_in(&dialog, window, move |this, dialog, event: &CreateDialogEvent, window, cx| {
@@ -120,13 +126,18 @@ impl AppWindow {
                 machines: machine_rows(),
                 plugins: Some(PluginChoices { plugins, remembered: this.model.last_plugin.clone() }),
             };
-            this.ask_title(spec, |this, name, machine, plugin, window, cx| {
-                let mut args = with_machine(json!({ "title": name }), machine);
-                if let Some(plugin) = plugin {
-                    args["plugin"] = json!(plugin);
-                }
-                this.run("workflow.new", args, window, cx)
-            }, window, cx);
+            this.ask_title(
+                spec,
+                |this, name, machine, plugin, window, cx| {
+                    let mut args = with_machine(json!({ "title": name }), machine);
+                    if let Some(plugin) = plugin {
+                        args["plugin"] = json!(plugin);
+                    }
+                    this.run("workflow.new", args, window, cx)
+                },
+                window,
+                cx,
+            );
         };
         if cfg!(test) {
             return ask(self, Vec::new(), window, cx);
@@ -264,7 +275,9 @@ impl AppWindow {
         match result {
             Ok(()) => self.close_view_panes(crate::inbox_view::VIEW, "inbox", inbox, window, cx),
             Err(e) => match delete_refused(person, forced, &e) {
-                DeleteRefused::AskForce(message) => self.ask("Delete inbox anyway?", &message, "Delete anyway", "inbox.delete", json!({ "inbox": inbox, "confirmed": true, "force": true }), window, cx),
+                DeleteRefused::AskForce(message) => {
+                    self.ask("Delete inbox anyway?", &message, "Delete anyway", "inbox.delete", json!({ "inbox": inbox, "confirmed": true, "force": true }), window, cx)
+                }
                 DeleteRefused::Notice => self.error_notice("Couldn't delete the inbox", &e.message, window, cx),
             },
         }
@@ -292,11 +305,16 @@ impl AppWindow {
         }
         let machines = if machine.is_none() { machine_rows() } else { Vec::new() };
         let spec = CreateSpec { title: "New folder".to_owned(), icon: Icon::Folder, label: "folder", value: String::new(), placeholder: "Folder name".to_owned(), machines, plugins: None };
-        self.ask_title(spec, move |this, name, picked, _, window, cx| {
-            let mut again = args(&name, picked.or_else(|| machine.clone()));
-            again.as_object_mut().expect("args are an object").insert("name".to_owned(), json!(name));
-            this.run("inbox_folder.new", again, window, cx)
-        }, window, cx);
+        self.ask_title(
+            spec,
+            move |this, name, picked, _, window, cx| {
+                let mut again = args(&name, picked.or_else(|| machine.clone()));
+                again.as_object_mut().expect("args are an object").insert("name".to_owned(), json!(name));
+                this.run("inbox_folder.new", again, window, cx)
+            },
+            window,
+            cx,
+        );
         Ok(json!({ "asked": "name" }))
     }
 

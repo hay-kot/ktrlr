@@ -14,11 +14,8 @@ impl Store {
     /// not seen. Threads of the document on another server, or under another server id, stay as they are.
     pub fn sync_cloud_threads(&mut self, doc: &DocRef, pulled: &CloudThreads) -> Result<Vec<CloudNews>, ReviewError> {
         let tx = self.conn.transaction()?;
-        let known: Vec<(String, String)> = known_threads(&tx, doc)?
-            .into_iter()
-            .filter(|(_, _, cloud)| cloud.server == pulled.server && cloud.document == pulled.document)
-            .map(|(id, remote, _)| (id, remote))
-            .collect();
+        let known: Vec<(String, String)> =
+            known_threads(&tx, doc)?.into_iter().filter(|(_, _, cloud)| cloud.server == pulled.server && cloud.document == pulled.document).map(|(id, remote, _)| (id, remote)).collect();
         for (id, remote) in &known {
             if !pulled.threads.iter().any(|t| &t.id == remote) {
                 tx.execute("DELETE FROM reviews WHERE id = ?", params![id])?;
@@ -39,9 +36,8 @@ impl Store {
 
     /// The document's Ktrlr Cloud threads, oldest first, open and resolved.
     pub fn cloud_threads(&self, doc: &DocRef) -> Result<Vec<Review>, ReviewError> {
-        let mut stmt = self.conn.prepare(&format!(
-            "SELECT {REVIEW_SELECT} FROM reviews WHERE machine = ? AND subject = 'doc' AND project = ? AND doc_path = ? AND cloud IS NOT NULL ORDER BY created_at, id"
-        ))?;
+        let mut stmt =
+            self.conn.prepare(&format!("SELECT {REVIEW_SELECT} FROM reviews WHERE machine = ? AND subject = 'doc' AND project = ? AND doc_path = ? AND cloud IS NOT NULL ORDER BY created_at, id"))?;
         let reviews = stmt.query_map(params![LOCAL_MACHINE, doc.project, doc.path], row_to_review)?.collect::<Result<Vec<_>, _>>()?;
         self.with_comments(reviews)
     }
@@ -66,7 +62,14 @@ fn status(thread: &CloudThreadIn) -> ReviewStatus {
 }
 
 fn write_thread(tx: &Transaction<'_>, doc: &DocRef, pulled: &CloudThreads, thread: &CloudThreadIn, review: &str, exists: bool) -> Result<(), ReviewError> {
-    let cloud = CloudThread { server: pulled.server.clone(), document: pulled.document.clone(), thread: thread.id.clone(), url: pulled.url.clone(), outdated: thread.outdated, resolved_by: thread.resolved_by.clone() };
+    let cloud = CloudThread {
+        server: pulled.server.clone(),
+        document: pulled.document.clone(),
+        thread: thread.id.clone(),
+        url: pulled.url.clone(),
+        outdated: thread.outdated,
+        resolved_by: thread.resolved_by.clone(),
+    };
     let cloud = serde_json::to_string(&cloud).expect("a cloud thread serializes");
     let kind = if thread.agent.is_some() { AuthorKind::Agent } else { AuthorKind::Human };
     let agent = thread.agent.clone().unwrap_or_default();
@@ -86,7 +89,14 @@ fn write_thread(tx: &Transaction<'_>, doc: &DocRef, pulled: &CloudThreads, threa
     Ok(())
 }
 
-fn write_comments(tx: &Transaction<'_>, doc: &DocRef, pulled: &CloudThreads, thread: &CloudThreadIn, review: &str, ids: &mut Box<dyn FnMut(&str) -> String + Send>) -> Result<Vec<CloudNews>, ReviewError> {
+fn write_comments(
+    tx: &Transaction<'_>,
+    doc: &DocRef,
+    pulled: &CloudThreads,
+    thread: &CloudThreadIn,
+    review: &str,
+    ids: &mut Box<dyn FnMut(&str) -> String + Send>,
+) -> Result<Vec<CloudNews>, ReviewError> {
     let known: HashMap<String, String> = {
         let mut stmt = tx.prepare("SELECT remote_id, id FROM review_comments WHERE review_id = ? AND remote_id IS NOT NULL")?;
         stmt.query_map(params![review], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<Result<_, _>>()?
@@ -122,7 +132,14 @@ fn write_comments(tx: &Transaction<'_>, doc: &DocRef, pulled: &CloudThreads, thr
                     params![id, review, root, kind.as_str(), path, start, end, quote, pulled.version, comment.body, status, comment.created_at.0, seq as i64, cloud, comment.id],
                 )?;
                 if !comment.deleted {
-                    news.push(CloudNews { thread: thread.id.clone(), comment: comment.id.clone(), author: comment.author.clone(), author_id: comment.author_id.clone(), agent: comment.agent.clone(), text: comment.body.clone() });
+                    news.push(CloudNews {
+                        thread: thread.id.clone(),
+                        comment: comment.id.clone(),
+                        author: comment.author.clone(),
+                        author_id: comment.author_id.clone(),
+                        agent: comment.agent.clone(),
+                        text: comment.body.clone(),
+                    });
                 }
                 id
             }

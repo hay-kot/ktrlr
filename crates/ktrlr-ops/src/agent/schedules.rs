@@ -3,8 +3,8 @@
 //! every row and every target names its machine through the workspace id.
 
 use clap::Args;
-use ktrlr_proto::{ErrorKind, RpcError};
 use ktrlr_kernel::Timestamp;
+use ktrlr_proto::{ErrorKind, RpcError};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

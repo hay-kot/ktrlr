@@ -178,16 +178,7 @@ impl DriveView {
             .relative()
             .size_full()
             .child(measure)
-            .child(
-                div()
-                    .id("drive-picture")
-                    .debug_selector(|| "drive-picture".into())
-                    .absolute()
-                    .inset_0()
-                    .overflow_scroll()
-                    .track_scroll(&self.marking.scroll)
-                    .child(content),
-            )
+            .child(div().id("drive-picture").debug_selector(|| "drive-picture".into()).absolute().inset_0().overflow_scroll().track_scroll(&self.marking.scroll).child(content))
             .into_any_element()
     }
 
@@ -262,36 +253,39 @@ impl DriveView {
     /// past the image's edge still ends it.
     fn pointer_listener(pixels: (u32, u32), shown: (f32, f32), content: (f32, f32), cx: &mut Context<Self>) -> AnyElement {
         let view = cx.entity().downgrade();
-        canvas(|_, _, _| {}, move |_, _, window, _| {
-            let v = view.clone();
-            window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
-                if phase != DispatchPhase::Capture {
-                    return;
-                }
-                let _ = v.update(cx, |this, cx| {
-                    if let Some((_, to)) = &mut this.marking.drag {
-                        *to = ev.position;
-                    } else if let Some((from, start)) = this.marking.pan {
-                        let moved = start + (ev.position - from);
-                        let offset = zoom::clamp_offset((f32::from(moved.x), f32::from(moved.y)), content, this.marking.viewport_size());
-                        this.marking.scroll.set_offset(point(px(offset.0), px(offset.1)));
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                let v = view.clone();
+                window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
                     }
-                    cx.notify();
-                });
-            });
-            let v = view.clone();
-            window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
-                if phase == DispatchPhase::Capture && ev.button == MouseButton::Left {
                     let _ = v.update(cx, |this, cx| {
-                        if this.marking.pan.take().is_some() {
-                            cx.notify();
-                        } else {
-                            this.end_drawing(ev.position, pixels, shown, window, cx);
+                        if let Some((_, to)) = &mut this.marking.drag {
+                            *to = ev.position;
+                        } else if let Some((from, start)) = this.marking.pan {
+                            let moved = start + (ev.position - from);
+                            let offset = zoom::clamp_offset((f32::from(moved.x), f32::from(moved.y)), content, this.marking.viewport_size());
+                            this.marking.scroll.set_offset(point(px(offset.0), px(offset.1)));
                         }
+                        cx.notify();
                     });
-                }
-            });
-        })
+                });
+                let v = view.clone();
+                window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture && ev.button == MouseButton::Left {
+                        let _ = v.update(cx, |this, cx| {
+                            if this.marking.pan.take().is_some() {
+                                cx.notify();
+                            } else {
+                                this.end_drawing(ev.position, pixels, shown, window, cx);
+                            }
+                        });
+                    }
+                });
+            },
+        )
         .absolute()
         .size_0()
         .into_any_element()
@@ -599,7 +593,7 @@ mod tests {
     mod pointer {
         use std::sync::{Arc, Mutex};
 
-        use gpui::{Modifiers, MouseButton, Point, Pixels, TestAppContext, VisualTestContext, point, px};
+        use gpui::{Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext, point, px};
         use serde_json::json;
 
         use super::super::super::data::{DocComment, DocComments, Document, Entry, FileBytes, FileError, Moved, Project, ProjectKind, Projects, ReadError, Region, WriteError};
@@ -616,7 +610,10 @@ mod tests {
 
         impl Backend for Picture {
             fn projects(&self) -> Result<Projects, String> {
-                Ok(Projects { projects: vec![Project { id: "local/drive/demo".into(), machine: "local".into(), kind: ProjectKind::Repo, name: "demo".into(), documents: 1, root: None }], unreachable: vec![] })
+                Ok(Projects {
+                    projects: vec![Project { id: "local/drive/demo".into(), machine: "local".into(), kind: ProjectKind::Repo, name: "demo".into(), documents: 1, root: None }],
+                    unreachable: vec![],
+                })
             }
             fn list(&self, _: &str) -> Result<Vec<Entry>, String> {
                 Ok(vec![Entry { path: "shot.png".into(), kind: Kind::Image, title: None, modified: String::new(), tags: Vec::new() }])

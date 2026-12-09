@@ -24,18 +24,11 @@
 
 use std::rc::Rc;
 
-use gpui::{
-    AnyElement, App, Axis, ElementId, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Refineable as _, SharedString, StyleRefinement, Styled as _, Window, div,
-};
+use gpui::{AnyElement, App, Axis, ElementId, InteractiveElement as _, IntoElement as _, ParentElement as _, Refineable as _, SharedString, StyleRefinement, Styled as _, Window, div};
 use gpui_base::{ResizablePanel, h_resizable, resizable_panel, v_resizable};
 
 use crate::{
-    materialize::{
-        Behavior, ChildSpecs, Children, NodeParts, StateStyles, dispatch_resize, finish,
-        warn_ignored_key, warn_unhonoured_a11y, warn_unsupported, with_active_and_focus,
-        with_hover,
-    },
+    materialize::{Behavior, ChildSpecs, Children, NodeParts, StateStyles, dispatch_resize, finish, warn_ignored_key, warn_unhonoured_a11y, warn_unsupported, with_active_and_focus, with_hover},
     spec::Component,
 };
 
@@ -91,21 +84,14 @@ pub(in crate::materialize) fn panel_group(
             // has no handle for a `ResizableState`, and the sizes are the whole
             // of what the Rust callback is read for. Pixels, in the group's
             // child order.
-            let sizes = state
-                .read(cx)
-                .sizes()
-                .iter()
-                .map(|size| size.as_f32())
-                .collect::<Vec<_>>();
+            let sizes = state.read(cx).sizes().iter().map(|size| size.as_f32()).collect::<Vec<_>>();
             dispatch_resize(&runtime, callback, sizes, window, cx);
         });
     }
 
     // The frame the group has no way to be. Named apart from the group's own
     // id so the two never share an element-state slot.
-    let frame = div().id(ElementId::Name(SharedString::from(format!(
-        "gpui-shell-resizable:{name}"
-    ))));
+    let frame = div().id(ElementId::Name(SharedString::from(format!("gpui-shell-resizable:{name}"))));
     let frame = with_hover(frame, &states);
     let frame = with_active_and_focus(frame, &states);
     let mut children = Children::new();
@@ -119,20 +105,13 @@ pub(in crate::materialize) fn panel_group(
 /// `AnyElement`, so a panel that arrived through base's `From` impl has already
 /// lost them by the time anything here could read them.
 fn panel(parts: NodeParts) -> ResizablePanel {
-    let NodeParts {
-        refinement,
-        behavior,
-        states,
-        children,
-    } = parts;
+    let NodeParts { refinement, behavior, states, children } = parts;
     warn_ignored_key(&behavior, "resizable_panel");
     warn_unhonoured_a11y(&behavior, "resizable_panel", &[]);
     // Like `Switch`, the panel is not an interactive element — it is a sized
     // box around one — so a state style on it has nowhere to land.
     if states.hover.is_some() || states.active.is_some() || states.focus.is_some() {
-        tracing::warn!(
-            "state styles on a resizable_panel are ignored; style an element inside it instead"
-        );
+        tracing::warn!("state styles on a resizable_panel are ignored; style an element inside it instead");
     }
 
     let mut panel = resizable_panel().visible(behavior.visible.unwrap_or(true));
@@ -156,12 +135,7 @@ fn panel(parts: NodeParts) -> ResizablePanel {
 /// panics outright when there is none, so this cannot be built as a panel. The
 /// content is kept — a script that lost its resizing should still see its
 /// interface — and the mistake is reported rather than crashing the process.
-pub(in crate::materialize) fn orphan_panel(
-    refinement: StyleRefinement,
-    behavior: Behavior,
-    states: StateStyles,
-    children: Children,
-) -> AnyElement {
+pub(in crate::materialize) fn orphan_panel(refinement: StyleRefinement, behavior: Behavior, states: StateStyles, children: Children) -> AnyElement {
     warn_unhonoured_a11y(&behavior, "resizable_panel", &[]);
     tracing::error!(
         "a resizable_panel() outside an h_resizable()/v_resizable() cannot resize: its size and \

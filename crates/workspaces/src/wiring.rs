@@ -30,25 +30,10 @@ pub(crate) struct Wiring {
 /// In the order they are written: sorted by the agent each one is for
 /// (claude, codex, pi).
 pub(crate) const WIRINGS: [Wiring; 3] = [
-    Wiring {
-        agent: Agent::Claude,
-        file: ".mcp.json",
-        render: render_mcp_json,
-        owns_dir: false,
-    },
-    Wiring {
-        agent: Agent::Codex,
-        file: ".codex/config.toml",
-        render: render_codex_toml,
-        owns_dir: true,
-    },
+    Wiring { agent: Agent::Claude, file: ".mcp.json", render: render_mcp_json, owns_dir: false },
+    Wiring { agent: Agent::Codex, file: ".codex/config.toml", render: render_codex_toml, owns_dir: true },
     // pi reads claude's format, but only from a trusted project.
-    Wiring {
-        agent: Agent::Pi,
-        file: ".pi/mcp.json",
-        render: render_mcp_json,
-        owns_dir: false,
-    },
+    Wiring { agent: Agent::Pi, file: ".pi/mcp.json", render: render_mcp_json, owns_dir: false },
 ];
 
 fn is_empty_str(value: &&str) -> bool {
@@ -88,34 +73,17 @@ struct McpJson<'a> {
 /// feature.
 pub(crate) fn render_mcp_json(servers: &BTreeMap<String, Server>) -> Result<Vec<u8>, Error> {
     static NO_VALUES: BTreeMap<String, String> = BTreeMap::new();
-    let mut out = McpJson {
-        mcp_servers: BTreeMap::new(),
-    };
+    let mut out = McpJson { mcp_servers: BTreeMap::new() };
     for (id, server) in servers {
         let remote = matches!(server.transport, Transport::Http | Transport::Sse);
         let entry = if remote {
-            McpJsonServer {
-                kind: server.transport.as_str(),
-                command: "",
-                args: &[],
-                env: &NO_VALUES,
-                url: &server.url,
-                headers: &server.headers,
-            }
+            McpJsonServer { kind: server.transport.as_str(), command: "", args: &[], env: &NO_VALUES, url: &server.url, headers: &server.headers }
         } else {
-            McpJsonServer {
-                kind: "",
-                command: &server.command,
-                args: &server.args,
-                env: &server.env,
-                url: &server.url,
-                headers: &server.headers,
-            }
+            McpJsonServer { kind: "", command: &server.command, args: &server.args, env: &server.env, url: &server.url, headers: &server.headers }
         };
         out.mcp_servers.insert(id, entry);
     }
-    let json = serde_json::to_string_pretty(&out)
-        .map_err(|e| Error::invalid(format!("encode .mcp.json: {e}")))?;
+    let json = serde_json::to_string_pretty(&out).map_err(|e| Error::invalid(format!("encode .mcp.json: {e}")))?;
     let mut data = go_json_escape(&json).into_bytes();
     data.push(b'\n');
     Ok(data)
@@ -166,15 +134,8 @@ pub(crate) fn render_codex_toml(servers: &BTreeMap<String, Server>) -> Result<Ve
 /// the key's meaning: a bare `a.b` is two nested tables, not one key named
 /// `a.b`.
 fn toml_key(key: &str) -> String {
-    let bare = !key.is_empty()
-        && key
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
-    if bare {
-        key.to_owned()
-    } else {
-        toml_string(key)
-    }
+    let bare = !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    if bare { key.to_owned() } else { toml_string(key) }
 }
 
 /// Renders `s` as a TOML basic string. This is the writer's one
@@ -210,10 +171,7 @@ fn toml_string_array(values: &[String]) -> String {
 /// An inline table with key-sorted entries: env and headers have no order of
 /// their own.
 fn toml_string_map(map: &BTreeMap<String, String>) -> String {
-    let parts: Vec<String> = map
-        .iter()
-        .map(|(k, v)| format!("{} = {}", toml_key(k), toml_string(v)))
-        .collect();
+    let parts: Vec<String> = map.iter().map(|(k, v)| format!("{} = {}", toml_key(k), toml_string(v))).collect();
     format!("{{ {} }}", parts.join(", "))
 }
 
@@ -222,10 +180,7 @@ mod tests {
     use super::*;
 
     fn servers(entries: &[(&str, Server)]) -> BTreeMap<String, Server> {
-        entries
-            .iter()
-            .map(|(id, server)| ((*id).to_owned(), server.clone()))
-            .collect()
+        entries.iter().map(|(id, server)| ((*id).to_owned(), server.clone())).collect()
     }
 
     fn remote(url: &str, headers: &[(&str, &str)]) -> Server {
@@ -235,10 +190,7 @@ mod tests {
             args: Vec::new(),
             env: BTreeMap::new(),
             url: url.to_owned(),
-            headers: headers
-                .iter()
-                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-                .collect(),
+            headers: headers.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(),
             ..Server::default()
         }
     }
@@ -275,43 +227,20 @@ mod tests {
 
     #[test]
     fn codex_toml_sorts_servers_by_id() {
-        let got = text(
-            render_codex_toml(&servers(&[
-                ("zulu", Server::stdio("true", &[])),
-                ("alpha", Server::stdio("true", &[])),
-            ]))
-            .unwrap(),
-        );
-        assert_eq!(
-            got,
-            "[mcp_servers.alpha]\ncommand = \"true\"\n\n[mcp_servers.zulu]\ncommand = \"true\"\n"
-        );
+        let got = text(render_codex_toml(&servers(&[("zulu", Server::stdio("true", &[])), ("alpha", Server::stdio("true", &[]))])).unwrap());
+        assert_eq!(got, "[mcp_servers.alpha]\ncommand = \"true\"\n\n[mcp_servers.zulu]\ncommand = \"true\"\n");
     }
 
     #[test]
     fn codex_toml_quotes_a_reserved_table_key() {
-        let got = text(
-            render_codex_toml(&servers(&[("has space", Server::stdio("true", &[]))])).unwrap(),
-        );
+        let got = text(render_codex_toml(&servers(&[("has space", Server::stdio("true", &[]))])).unwrap());
         assert_eq!(got, "[mcp_servers.\"has space\"]\ncommand = \"true\"\n");
     }
 
     #[test]
     fn codex_toml_renders_remote_servers_with_sorted_headers() {
-        let got = text(
-            render_codex_toml(&servers(&[(
-                "r",
-                remote(
-                    "https://example.com/mcp",
-                    &[("b", "2"), ("a", "1"), ("x.y", "3")],
-                ),
-            )]))
-            .unwrap(),
-        );
-        assert_eq!(
-            got,
-            "[mcp_servers.r]\nurl = \"https://example.com/mcp\"\nheaders = { a = \"1\", b = \"2\", \"x.y\" = \"3\" }\n"
-        );
+        let got = text(render_codex_toml(&servers(&[("r", remote("https://example.com/mcp", &[("b", "2"), ("a", "1"), ("x.y", "3")]))])).unwrap());
+        assert_eq!(got, "[mcp_servers.r]\nurl = \"https://example.com/mcp\"\nheaders = { a = \"1\", b = \"2\", \"x.y\" = \"3\" }\n");
     }
 
     #[test]
@@ -323,17 +252,8 @@ mod tests {
     fn mcp_json_is_key_sorted_and_types_remote_servers() {
         let got = text(
             render_mcp_json(&servers(&[
-                (
-                    "zulu-remote",
-                    remote(
-                        "https://example.com/mcp",
-                        &[("Authorization", "Bearer xyz")],
-                    ),
-                ),
-                (
-                    "alpha-local",
-                    Server::stdio("npx", &["-y", "@playwright/mcp@latest"]),
-                ),
+                ("zulu-remote", remote("https://example.com/mcp", &[("Authorization", "Bearer xyz")])),
+                ("alpha-local", Server::stdio("npx", &["-y", "@playwright/mcp@latest"])),
             ]))
             .unwrap(),
         );
@@ -361,10 +281,7 @@ mod tests {
 
     #[test]
     fn mcp_json_with_no_servers_is_an_empty_object() {
-        assert_eq!(
-            text(render_mcp_json(&BTreeMap::new()).unwrap()),
-            "{\n  \"mcpServers\": {}\n}\n"
-        );
+        assert_eq!(text(render_mcp_json(&BTreeMap::new()).unwrap()), "{\n  \"mcpServers\": {}\n}\n");
     }
 
     #[test]
@@ -374,16 +291,7 @@ mod tests {
         server.url = "u".into();
         server.headers.insert("H".into(), "1".into());
         let got = text(render_mcp_json(&servers(&[("s", server)])).unwrap());
-        let positions: Vec<usize> = [
-            "\"command\"",
-            "\"args\"",
-            "\"env\"",
-            "\"url\"",
-            "\"headers\"",
-        ]
-        .iter()
-        .map(|key| got.find(key).unwrap())
-        .collect();
+        let positions: Vec<usize> = ["\"command\"", "\"args\"", "\"env\"", "\"url\"", "\"headers\""].iter().map(|key| got.find(key).unwrap()).collect();
         assert!(positions.windows(2).all(|w| w[0] < w[1]), "{got}");
         assert!(!got.contains("\"type\""));
     }
@@ -396,10 +304,7 @@ mod tests {
         server.env.insert("A".into(), "b".into());
         server.transport = Transport::Sse;
         let got = text(render_mcp_json(&servers(&[("s", server)])).unwrap());
-        assert_eq!(
-            got,
-            "{\n  \"mcpServers\": {\n    \"s\": {\n      \"type\": \"sse\",\n      \"url\": \"https://x\"\n    }\n  }\n}\n"
-        );
+        assert_eq!(got, "{\n  \"mcpServers\": {\n    \"s\": {\n      \"type\": \"sse\",\n      \"url\": \"https://x\"\n    }\n  }\n}\n");
     }
 
     #[test]
@@ -407,10 +312,7 @@ mod tests {
         let mut server = Server::stdio("run", &["a<b>&c\u{2028}d\u{2029}", "\x08\x0c\x1f\x7f"]);
         server.env.insert("K".into(), "x\ty".into());
         let got = text(render_mcp_json(&servers(&[("s", server)])).unwrap());
-        assert!(
-            got.contains("\"a\\u003cb\\u003e\\u0026c\\u2028d\\u2029\""),
-            "{got}"
-        );
+        assert!(got.contains("\"a\\u003cb\\u003e\\u0026c\\u2028d\\u2029\""), "{got}");
         assert!(got.contains("\"\\b\\f\\u001f\x7f\""), "{got}");
         assert!(got.contains("\"K\": \"x\\ty\""), "{got}");
         assert!(got.ends_with("}\n"));
@@ -418,20 +320,9 @@ mod tests {
 
     #[test]
     fn stdio_server_with_arguments_renders_in_both_formats() {
-        let server = Server::stdio(
-            "/opt/bin/tool",
-            &[
-                "--data-dir",
-                "/data",
-                "mcp",
-                "serve",
-                "--toolset",
-                "drive,layout",
-            ],
-        );
+        let server = Server::stdio("/opt/bin/tool", &["--data-dir", "/data", "mcp", "serve", "--toolset", "drive,layout"]);
         let all = servers(&[("tool", server)]);
-        let json: serde_json::Value =
-            serde_json::from_slice(&render_mcp_json(&all).unwrap()).unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&render_mcp_json(&all).unwrap()).unwrap();
         assert_eq!(
             json,
             serde_json::json!({"mcpServers": {"tool": {

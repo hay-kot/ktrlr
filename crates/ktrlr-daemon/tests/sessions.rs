@@ -12,9 +12,9 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use jiff::ZonedDateTime;
 use core_client::types::{KeysResult, Labels, ReadResult, RunSpec, SendOptions, SendResult, Status, Terminal};
 use core_client::watch::{Change, Event, EventKind};
+use jiff::ZonedDateTime;
 use ktrlr_daemon::{ChangeStream, Daemon, DaemonOptions, HcOutput, MachineCatalog, Terminals};
 use ktrlr_proto::{ErrorKind, Paths, RpcError};
 use serde_json::{Value, json};
@@ -128,7 +128,8 @@ impl Terminals for Fake {
         let mut core = self.core.lock().unwrap();
         core.next += 1;
         let address = format!("t{}", core.next);
-        let mut terminal = Terminal { address: address.clone(), state: "live".into(), cwd: spec.cwd.clone().unwrap_or_default(), argv: spec.argv.clone(), labels: spec.labels.clone(), ..Terminal::default() };
+        let mut terminal =
+            Terminal { address: address.clone(), state: "live".into(), cwd: spec.cwd.clone().unwrap_or_default(), argv: spec.argv.clone(), labels: spec.labels.clone(), ..Terminal::default() };
         if spec.labels.get("ktrlr.terminal").is_some_and(|name| name == "setup") {
             match *self.setup.lock().unwrap() {
                 Setup::Pass => (terminal.state, terminal.exit_code) = ("finished".into(), Some(0)),
@@ -526,7 +527,9 @@ fn status_from_core_reaches_views_and_subscribers() {
     let address = agent.address.clone();
     h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
     let blocked = Status { state: "blocked".into(), kind: Some("permission".into()), msg: Some("approve rm".into()), ..Status::default() };
-    h.changes.send(vec![Change::Event(Event { seq: 1, terminal: address.clone(), kind: EventKind::Status { status: Some(blocked), records: BTreeMap::new(), reported: true, status_ms: None } })]).unwrap();
+    h.changes
+        .send(vec![Change::Event(Event { seq: 1, terminal: address.clone(), kind: EventKind::Status { status: Some(blocked), records: BTreeMap::new(), reported: true, status_ms: None } })])
+        .unwrap();
     let updated = sub.event_until(|kind, data| kind == "session.updated" && data["status"] == "blocked");
     assert_eq!(updated["terminals"][0]["report"]["kind"], "permission");
 
@@ -825,7 +828,8 @@ fn a_task_tree_is_created_in_one_call_with_refs_and_blockers() {
     let before = conn.call("task.list", json!({"status": "all"})).unwrap()["tasks"].as_array().unwrap().len();
     let bad = conn.call("task.create", json!({"title": "x", "type": "epic", "children": [{"title": "a", "blockers": ["nope"]}]})).unwrap_err();
     assert_eq!(kind(&bad), "invalid");
-    let cycle = conn.call("task.create", json!({"title": "x", "type": "epic", "children": [{"ref": "a", "title": "a", "blockers": ["b"]}, {"ref": "b", "title": "b", "blockers": ["a"]}]})).unwrap_err();
+    let cycle =
+        conn.call("task.create", json!({"title": "x", "type": "epic", "children": [{"ref": "a", "title": "a", "blockers": ["b"]}, {"ref": "b", "title": "b", "blockers": ["a"]}]})).unwrap_err();
     assert_eq!(kind(&cycle), "conflict");
     assert_eq!(conn.call("task.list", json!({"status": "all"})).unwrap()["tasks"].as_array().unwrap().len(), before, "a refused tree leaves nothing behind");
 }
@@ -884,7 +888,8 @@ fn a_recycle_deletes_the_oldest_idle_clones_above_max_idle_clones_and_the_cap_re
     std::fs::write(&file, json!({"max_idle_clones": 1}).to_string()).unwrap();
     sub.event_until(|kind, _| kind == "config.changed");
 
-    let paths: Vec<String> = ["one", "two", "three"].iter().map(|name| create(&mut conn, json!({"name": name, "remote": remote, "no_agent": true})).unwrap()["path"].as_str().unwrap().to_owned()).collect();
+    let paths: Vec<String> =
+        ["one", "two", "three"].iter().map(|name| create(&mut conn, json!({"name": name, "remote": remote, "no_agent": true})).unwrap()["path"].as_str().unwrap().to_owned()).collect();
     let recycled = |conn: &mut Conn| -> Vec<String> {
         let all = conn.call("session.list", json!({"state": "recycled"})).unwrap();
         all["sessions"].as_array().unwrap().iter().map(|s| s["name"].as_str().unwrap().to_owned()).collect()
@@ -1122,7 +1127,11 @@ fn opening_with_argv_runs_that_command_with_the_role_tab_and_size_given() {
 
     let out = conn.call("session.open", json!({"session": id, "terminal": "shell", "argv": ["top"], "role": "agent", "tab": "tb7", "size": {"cols": 100, "rows": 30}})).unwrap();
     let second = h.fake.terminals().into_iter().find(|t| t.address == out["terminal"].as_str().unwrap()).unwrap();
-    assert_eq!((second.labels["ktrlr.role"].as_str(), second.labels["ktrlr.tab"].as_str(), second.labels["ktrlr.terminal"].as_str()), ("agent", "tb7", "shell-2"), "a taken name gets a suffix with argv too");
+    assert_eq!(
+        (second.labels["ktrlr.role"].as_str(), second.labels["ktrlr.tab"].as_str(), second.labels["ktrlr.terminal"].as_str()),
+        ("agent", "tb7", "shell-2"),
+        "a taken name gets a suffix with argv too"
+    );
     assert_eq!(kind(&conn.call("session.open", json!({"session": id, "terminal": "shell", "argv": [""]})).unwrap_err()), "invalid");
 }
 
@@ -1322,7 +1331,8 @@ fn repo_list_merges_config_roots_and_session_checkouts_and_follows_config_edits(
     let roots = h.dir.path().join("roots");
     fake_repo(&roots, "app", "git@github.com:acme/app.git");
     fake_repo(&roots, "lib", "https://github.com/acme/lib");
-    let config = json!({"workspaces": [roots.to_str().unwrap(), "/nonexistent/root"], "repos": [{"remote": "https://github.com/acme/app", "path": "/src/app"}, {"remote": "git@example.com:team/tool.git"}]});
+    let config =
+        json!({"workspaces": [roots.to_str().unwrap(), "/nonexistent/root"], "repos": [{"remote": "https://github.com/acme/app", "path": "/src/app"}, {"remote": "git@example.com:team/tool.git"}]});
     std::fs::create_dir_all(&h.paths.config_home).unwrap();
     std::fs::write(h.paths.config_home.join("daemon.json"), config.to_string()).unwrap();
 
@@ -2069,7 +2079,10 @@ fn a_terminal_carries_tags_until_core_no_longer_lists_it() {
     let subscribed = late.call("events.subscribe", json!({"topics": ["tags"]})).unwrap();
     assert_eq!(subscribed["snapshot"]["tags"], json!([{"kind": "terminal", "id": "t1", "tags": ["hack", "docker"]}]));
     let listed = conn.call("tag.list", json!({})).unwrap();
-    assert_eq!(listed["tags"], json!([{"machine": "local", "tag": "docker", "sessions": 0, "terminals": 1, "tasks": 0}, {"machine": "local", "tag": "hack", "sessions": 0, "terminals": 1, "tasks": 0}]));
+    assert_eq!(
+        listed["tags"],
+        json!([{"machine": "local", "tag": "docker", "sessions": 0, "terminals": 1, "tasks": 0}, {"machine": "local", "tag": "hack", "sessions": 0, "terminals": 1, "tasks": 0}])
+    );
 
     h.changes.send(vec![Change::Snapshot(vec![live("t2")])]).unwrap();
     sub.event_until(|kind, data| kind == "tag.changed" && data["id"] == "t1" && data["tags"] == json!([]));
@@ -2124,7 +2137,10 @@ fn deleting_or_recycling_a_session_drops_its_pin() {
     let h = Harness::start();
     let mut conn = h.conn();
     let mut sub = h.conn();
-    let ids: Vec<String> = ["alpha", "beta", "gamma"].iter().map(|name| create(&mut conn, json!({"name": name, "path": h.folder(name), "no_agent": true})).unwrap()["id"].as_str().map(|id| bare(id).to_owned()).unwrap()).collect();
+    let ids: Vec<String> = ["alpha", "beta", "gamma"]
+        .iter()
+        .map(|name| create(&mut conn, json!({"name": name, "path": h.folder(name), "no_agent": true})).unwrap()["id"].as_str().map(|id| bare(id).to_owned()).unwrap())
+        .collect();
     for id in &ids {
         conn.call("pin.add", json!({"kind": "session", "target": id})).unwrap();
     }
@@ -2328,16 +2344,15 @@ fn a_stale_herdr_pinned_without_a_pin_is_cleared_and_pins_nothing() {
 
 #[test]
 fn remote_terminals_and_herdrs_workspace_labels_are_left_alone() {
-    let h = herdr_harness(vec![
-        labeled("t1", &[("ktrlr.seen", "1"), ("herdr.space", "w1"), ("herdr.tab", "w1:1")]),
-        labeled("box/t7", &[("ktrlr.seen", "3"), ("herdr.pinned", "1")]),
-    ]);
+    let h = herdr_harness(vec![labeled("t1", &[("ktrlr.seen", "1"), ("herdr.space", "w1"), ("herdr.tab", "w1:1")]), labeled("box/t7", &[("ktrlr.seen", "3"), ("herdr.pinned", "1")])]);
     let mut conn = h.conn();
     conn.call("pin.add", json!({"machine": "box", "kind": "terminal", "target": "t7"})).unwrap();
     conn.call("pin.add", json!({"kind": "terminal", "target": "t1"})).unwrap();
     wait_for_label(&h, "t1", "herdr.seen", Some("1"));
     wait_for_label(&h, "t1", "herdr.pinned", Some("1"));
-    h.changes.send(vec![Change::Event(Event { seq: 2, terminal: "box/t7".into(), kind: EventKind::Labels { labels: BTreeMap::from([("ktrlr.seen".to_owned(), "4".to_owned())]), record: None } })]).unwrap();
+    h.changes
+        .send(vec![Change::Event(Event { seq: 2, terminal: "box/t7".into(), kind: EventKind::Labels { labels: BTreeMap::from([("ktrlr.seen".to_owned(), "4".to_owned())]), record: None } })])
+        .unwrap();
     let_daemon_act();
     let writes = label_writes(&h);
     assert!(writes.iter().all(|(address, _)| address == "t1"), "{writes:?}");
@@ -2497,7 +2512,8 @@ fn a_root_the_old_daemon_seeded_moves_its_ktrlr_workspace_into_personal_and_the_
     assert_eq!(written["built_in"]["removed"], json!(["workspace:ktrlr"]), "{written}");
 }
 
-const CHAT_COMMAND: &str = "claude --strict-mcp-config --mcp-config {{ .MCPConfig | shq }} {{ if .Resume }}--resume{{ else }}--session-id{{ end }} {{ .SessionID }} {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}";
+const CHAT_COMMAND: &str =
+    "claude --strict-mcp-config --mcp-config {{ .MCPConfig | shq }} {{ if .Resume }}--resume{{ else }}--session-id{{ end }} {{ .SessionID }} {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}";
 
 /// A harness whose workspace root already holds the workspace `home`.
 fn chat_harness() -> Harness {
@@ -2530,7 +2546,11 @@ fn a_chat_starts_one_agent_terminal_in_the_workspace_folder() {
     let view = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/personal:home", "prompt": "it's \"hot\""})).unwrap();
     let id = view["id"].as_str().unwrap().to_owned();
     let id = bare(&id).to_owned();
-    assert_eq!((view["kind"].as_str(), view["state"].as_str(), view["owned"].as_bool(), view["path"].as_str(), view["remote"].as_str()), (Some("chat"), Some("active"), Some(false), Some(folder.as_str()), Some("")), "{view}");
+    assert_eq!(
+        (view["kind"].as_str(), view["state"].as_str(), view["owned"].as_bool(), view["path"].as_str(), view["remote"].as_str()),
+        (Some("chat"), Some("active"), Some(false), Some(folder.as_str()), Some("")),
+        "{view}"
+    );
     assert_eq!(view["workspace"], "local/workspace/personal:home", "clients see the workspace id");
     assert_eq!(names(&view), [("claude".into(), "agent".into())]);
     assert!(view.get("token_hash").is_none());
@@ -2606,7 +2626,9 @@ fn a_new_workspace_chat_starts_with_its_folder_trusted_for_claude() {
     std::fs::write(&config, json!({"numStartups": 3}).to_string()).unwrap();
     let folder = std::fs::canonicalize(chat_folder(&h)).unwrap();
     let created = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/personal:home", "prompt": "go"})).unwrap();
-    let trusted = |config: &std::path::Path| -> Value { serde_json::from_str::<Value>(&std::fs::read_to_string(config).unwrap()).unwrap()["projects"][folder.to_string_lossy().as_ref()]["hasTrustDialogAccepted"].clone() };
+    let trusted = |config: &std::path::Path| -> Value {
+        serde_json::from_str::<Value>(&std::fs::read_to_string(config).unwrap()).unwrap()["projects"][folder.to_string_lossy().as_ref()]["hasTrustDialogAccepted"].clone()
+    };
     assert_eq!(trusted(&config), true, "claude must not stop on its folder-trust question before the prompt");
     let kept: Value = serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
     assert_eq!(kept["numStartups"], 3, "the rest of the person's config stays");
@@ -2704,7 +2726,9 @@ fn a_batch_may_hold_chats() {
     let h = chat_harness();
     let mut conn = h.conn();
     let folder = h.folder("code");
-    let out = conn.call("session.create", json!({"sessions": [{"name": "chat one", "workspace": "local/workspace/personal:home"}, {"name": "code one", "path": folder, "no_agent": true}], "wait": true})).unwrap();
+    let out = conn
+        .call("session.create", json!({"sessions": [{"name": "chat one", "workspace": "local/workspace/personal:home"}, {"name": "code one", "path": folder, "no_agent": true}], "wait": true}))
+        .unwrap();
     let results = out["results"].as_array().unwrap();
     assert_eq!(results.iter().map(|r| r["status"].as_str().unwrap()).collect::<Vec<_>>(), ["active", "active"], "{out}");
     assert_eq!((results[0]["session"]["kind"].as_str(), results[0]["run_id"].is_null()), (Some("chat"), true));
@@ -2737,7 +2761,12 @@ fn workspace_create_writes_the_folder_lists_it_and_refuses_what_is_invalid() {
     sub.call("events.subscribe", json!({"topics": ["workspaces"]})).unwrap();
 
     let schedule = json!({"id": "daily", "cron": "0 9 * * *", "prompt": "check in", "on_missed": "skip"});
-    let row = conn.call("workspace.create", json!({"plugin": "personal", "machine": "local", "dir": "plan", "name": "Plan", "command": PROMPT_COMMAND, "mcps": ["playwright"], "context": "Be brief.", "schedules": [schedule]})).unwrap();
+    let row = conn
+        .call(
+            "workspace.create",
+            json!({"plugin": "personal", "machine": "local", "dir": "plan", "name": "Plan", "command": PROMPT_COMMAND, "mcps": ["playwright"], "context": "Be brief.", "schedules": [schedule]}),
+        )
+        .unwrap();
     assert_eq!((row["id"].as_str(), row["name"].as_str(), row["external"].as_bool(), row["chats"].as_u64()), (Some("local/workspace/personal:plan"), Some("Plan"), Some(false), Some(0)), "{row}");
     assert_eq!((row["mcps"].clone(), row["schedules"][0]["on_missed"].clone()), (json!(["playwright"]), json!("skip")), "{row}");
     assert_eq!(row["problems"], json!([]), "{row}");
@@ -2765,12 +2794,17 @@ fn workspace_create_writes_the_folder_lists_it_and_refuses_what_is_invalid() {
     let template = conn.call("workspace.create", json!({"plugin": "personal", "dir": "badcmd", "name": "X", "command": "claude {{ nope"})).unwrap_err();
     assert_eq!(kind(&template), "invalid");
     assert!(message(&template).contains("command"), "{template}");
-    let cron = conn.call("workspace.create", json!({"plugin": "personal", "dir": "badcron", "name": "X", "command": PROMPT_COMMAND, "schedules": [{"id": "s", "cron": "nope", "prompt": "p"}]})).unwrap_err();
+    let cron =
+        conn.call("workspace.create", json!({"plugin": "personal", "dir": "badcron", "name": "X", "command": PROMPT_COMMAND, "schedules": [{"id": "s", "cron": "nope", "prompt": "p"}]})).unwrap_err();
     assert_eq!(kind(&cron), "invalid");
     assert!(message(&cron).contains("schedule"), "{cron}");
     let folders: Vec<String> = std::fs::read_dir(root_of(&h)).unwrap().flatten().filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     assert_eq!(folders, ["plan"], "a refused create leaves no folder");
-    assert_eq!(kind(&conn.call("workspace.create", json!({"plugin": "personal", "machine": "box", "dir": "x", "name": "X", "command": PROMPT_COMMAND})).unwrap_err()), "not_found", "box is no linked machine");
+    assert_eq!(
+        kind(&conn.call("workspace.create", json!({"plugin": "personal", "machine": "box", "dir": "x", "name": "X", "command": PROMPT_COMMAND})).unwrap_err()),
+        "not_found",
+        "box is no linked machine"
+    );
 }
 
 #[test]
@@ -2781,7 +2815,11 @@ fn workspace_update_changes_the_manifest_and_refuses_external_broken_and_invalid
     let manifest = root_of(&h).join("plan/agent-workspace.yaml");
 
     let row = conn.call("workspace.update", json!({"workspace": "local/workspace/personal:plan", "name": "Planner", "mcps": ["playwright"], "context": "Ask first.", "schedules": [{"id": "daily", "cron": "0 9 * * *", "prompt": "hi"}]})).unwrap();
-    assert_eq!((row["name"].as_str(), row["mcps"].clone(), row["skills"].clone(), row["schedules"][0]["id"].clone()), (Some("Planner"), json!(["playwright"]), json!(["infra"]), json!("daily")), "{row}");
+    assert_eq!(
+        (row["name"].as_str(), row["mcps"].clone(), row["skills"].clone(), row["schedules"][0]["id"].clone()),
+        (Some("Planner"), json!(["playwright"]), json!(["infra"]), json!("daily")),
+        "{row}"
+    );
     let text = std::fs::read_to_string(&manifest).unwrap();
     assert!(text.contains("name: Planner") && text.contains("Ask first.") && text.contains("infra"), "{text}");
     assert!(std::fs::read_to_string(root_of(&h).join("plan/AGENTS.gen.md")).unwrap().contains("Ask first."), "update regenerates");
@@ -3114,7 +3152,11 @@ fn rules_and_agents_edits_apply_live_and_a_bad_edit_keeps_the_last_good_config()
     let resolved = |conn: &mut Conn| conn.call("rules.resolve", json!({"remote": "git@github.com:acme/app.git"})).unwrap();
     assert_eq!(resolved(&mut conn)["matched"], json!([]));
 
-    let changed = set_config(&h, &mut sub, json!({"agents": {"default": "pi", "profiles": {"pi": {"command": "pi", "flags": ["--fast"]}}}, "rules": [{"pattern": "acme/*", "setup": ["mise trust"]}, {"pattern": "", "setup": ["hive drive init"], "branch_template": "me/{slug}"}]}));
+    let changed = set_config(
+        &h,
+        &mut sub,
+        json!({"agents": {"default": "pi", "profiles": {"pi": {"command": "pi", "flags": ["--fast"]}}}, "rules": [{"pattern": "acme/*", "setup": ["mise trust"]}, {"pattern": "", "setup": ["hive drive init"], "branch_template": "me/{slug}"}]}),
+    );
     assert_eq!(changed["error"], Value::Null);
     let got = resolved(&mut conn);
     assert_eq!(got["repo"], "acme/app");
@@ -3440,7 +3482,11 @@ fn a_due_schedule_starts_one_framed_chat_and_a_run_linked_to_it() {
     let chats = scheduled_chats(&mut conn);
     assert_eq!(chats.len(), 1, "{chats:?}");
     let chat = &chats[0];
-    assert_eq!((chat["kind"].as_str(), chat["state"].as_str(), chat["name"].as_str(), chat["workspace"].as_str()), (Some("chat"), Some("active"), Some("Daily check 2026-12-05 09:00"), Some(HOME)), "{chat}");
+    assert_eq!(
+        (chat["kind"].as_str(), chat["state"].as_str(), chat["name"].as_str(), chat["workspace"].as_str()),
+        (Some("chat"), Some("active"), Some("Daily check 2026-12-05 09:00"), Some(HOME)),
+        "{chat}"
+    );
     assert_eq!(chat["props"]["ktrlr.schedule"], "daily");
     let line = chat_terminals(&h)[0].argv.last().unwrap().clone();
     assert!(line.contains("scheduled task") && line.contains("Daily check") && line.contains("\"Home\" workspace") && line.contains("do the thing") && line.contains("ktrl session end"), "{line}");
@@ -3452,7 +3498,11 @@ fn a_due_schedule_starts_one_framed_chat_and_a_run_linked_to_it() {
     assert_eq!(kind(&retry), "invalid", "a fire is not retried, Run now is: {retry}");
 
     let row = schedule_row(&mut conn, "daily");
-    assert_eq!((row["workspace"].as_str(), row["machine"].as_str(), row["last"]["status"].as_str(), row["last"]["session"].as_str(), row["last"]["run_id"].as_str()), (Some(HOME), Some("local"), Some("running"), chat["id"].as_str(), run["id"].as_str()), "{row}");
+    assert_eq!(
+        (row["workspace"].as_str(), row["machine"].as_str(), row["last"]["status"].as_str(), row["last"]["session"].as_str(), row["last"]["run_id"].as_str()),
+        (Some(HOME), Some("local"), Some("running"), chat["id"].as_str(), run["id"].as_str()),
+        "{row}"
+    );
     let next: Vec<&str> = row["next"].as_array().unwrap().iter().map(|t| t.as_str().unwrap()).collect();
     // The daemon's clock rests at 08:59:30, so the first of the three is today's.
     assert_eq!(next, ["2026-12-05T09:00:00.000000000Z", "2026-12-06T09:00:00.000000000Z", "2026-12-07T09:00:00.000000000Z"], "{row}");
@@ -3550,7 +3600,11 @@ fn a_job_switch_stops_a_schedule_live_and_an_added_folders_schedule_starts_off()
     assert_eq!((row["job"].as_str(), row["on"].as_bool(), row["new"].as_bool(), row["stopped"].is_null()), (Some("schedule:personal:home#daily"), Some(true), Some(false), true), "{row}");
 
     let off = conn.call("plugin_job.set", json!({"job": "schedule:personal:home#daily", "on": false})).unwrap();
-    assert_eq!((off["machine"].as_str(), off["kind"].as_str(), off["on"].as_bool(), off["plugin"].as_str(), off["title"].as_str()), (Some("local"), Some("schedule"), Some(false), Some("personal"), Some("Daily check in Home")), "{off}");
+    assert_eq!(
+        (off["machine"].as_str(), off["kind"].as_str(), off["on"].as_bool(), off["plugin"].as_str(), off["title"].as_str()),
+        (Some("local"), Some("schedule"), Some(false), Some("personal"), Some("Daily check in Home")),
+        "{off}"
+    );
     assert_eq!(schedule_row(&mut conn, "daily")["stopped"], "it is switched off on this machine");
     assert_eq!(tick(&h, "2026-12-05T09:00:10"), 0, "a schedule switched off does not fire");
     assert!(scheduled_chats(&mut conn).is_empty());
@@ -3908,7 +3962,10 @@ fn shared_and_each_agent_workspace_are_drive_projects_without_a_folder_made_by_h
     workspace_folder(outside.path(), "gtm", "GTM");
     conn.call("plugin.add", json!({"path": outside.path().join("gtm").to_str().unwrap()})).unwrap();
     conn.call("workspace.create", json!({"plugin": "personal", "dir": "later", "name": "Later", "command": PROMPT_COMMAND})).unwrap();
-    wait_for_drive_projects(&mut conn, &["local/drive/shared", "local/drive/workspaces/gtm--gtm", "local/drive/workspaces/personal--later", "local/drive/workspaces/personal--plan", "local/drive/personal"]);
+    wait_for_drive_projects(
+        &mut conn,
+        &["local/drive/shared", "local/drive/workspaces/gtm--gtm", "local/drive/workspaces/personal--later", "local/drive/workspaces/personal--plan", "local/drive/personal"],
+    );
 
     let root = h.dir.path().join("vault");
     std::fs::create_dir_all(&root).unwrap();
@@ -4382,7 +4439,11 @@ fn drive_file_round_trips_bytes_and_refuses_bad_projects_and_paths() {
     std::fs::write(root.join("shared/img/dot.png"), &bytes).unwrap();
 
     let got = conn.call("drive.file", json!({"project": "local/drive/shared", "path": "img/dot.png"})).unwrap();
-    assert_eq!((got["project"].as_str(), got["path"].as_str(), got["mime"].as_str(), got["size"].as_u64()), (Some("local/drive/shared"), Some("img/dot.png"), Some("image/png"), Some(bytes.len() as u64)), "{got}");
+    assert_eq!(
+        (got["project"].as_str(), got["path"].as_str(), got["mime"].as_str(), got["size"].as_u64()),
+        (Some("local/drive/shared"), Some("img/dot.png"), Some("image/png"), Some(bytes.len() as u64)),
+        "{got}"
+    );
     assert_eq!(base64::engine::general_purpose::STANDARD.decode(got["data"].as_str().unwrap()).unwrap(), bytes);
 
     let mut fails = |params: Value, want: &str| {
@@ -4558,7 +4619,8 @@ fn add_terminal(h: &Harness, argv: &[&str], labels: &[(&str, &str)]) -> String {
 
 fn shown_terminals(conn: &mut Conn, session: &str) -> Vec<(String, String)> {
     let view = conn.call("session.show", json!({"session": session})).unwrap();
-    let mut shown: Vec<(String, String)> = view["terminals"].as_array().unwrap().iter().map(|t| (t["name"].as_str().unwrap().to_owned(), t["address"].as_str().unwrap().to_owned())).filter(|(name, _)| name != "shell").collect();
+    let mut shown: Vec<(String, String)> =
+        view["terminals"].as_array().unwrap().iter().map(|t| (t["name"].as_str().unwrap().to_owned(), t["address"].as_str().unwrap().to_owned())).filter(|(name, _)| name != "shell").collect();
     shown.sort();
     shown
 }
@@ -4678,7 +4740,12 @@ fn a_session_view_carries_its_branchs_pull_request_and_the_forges_key_reloads_li
     let mut cfg = config_sub(&h);
     let folder = h.folder("w");
     git(Path::new(&folder), &["remote", "add", "origin", "git@code.example.com:o/r.git"]);
-    fake_gh(&h, "main", Some("code.example.com"), r#"{"number":7,"url":"https://code.example.com/o/r/pull/7","state":"OPEN","isDraft":true,"title":"Fix it","additions":12,"deletions":3,"commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"FAILURE"}}}]}}"#);
+    fake_gh(
+        &h,
+        "main",
+        Some("code.example.com"),
+        r#"{"number":7,"url":"https://code.example.com/o/r/pull/7","state":"OPEN","isDraft":true,"title":"Fix it","additions":12,"deletions":3,"commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"FAILURE"}}}]}}"#,
+    );
     let id = create(&mut conn, json!({"name": "s", "path": folder})).unwrap()["id"].as_str().unwrap().to_owned();
     let mut sub = h.conn();
     sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
@@ -4721,9 +4788,7 @@ fn sessions_on_github_share_one_pull_request_lookup_per_poll() {
         }
         ids.push(create(&mut conn, json!({"name": name, "path": folder})).unwrap()["id"].as_str().unwrap().to_owned());
     }
-    wait_until("both sessions on main to show the pull request", || {
-        ids[..2].iter().all(|id| conn.call("session.show", json!({"session": id})).unwrap()["pr"]["number"] == 5)
-    });
+    wait_until("both sessions on main to show the pull request", || ids[..2].iter().all(|id| conn.call("session.show", json!({"session": id})).unwrap()["pr"]["number"] == 5));
     assert_eq!(conn.call("session.show", json!({"session": ids[2]})).unwrap()["pr"], Value::Null, "another branch has none");
 
     // Before the shared client every session ran its own `gh pr view`: 3 calls a poll.
@@ -4771,7 +4836,10 @@ fn a_gitea_forge_reads_the_pull_request_through_the_tea_login_and_reloads_live()
 
     set_config(&h, &mut cfg, json!({"forges": {"code.example.com": "gitea"}}));
     let data = sub.event_until(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["pr"]["number"] == 3);
-    assert_eq!(data["pr"], json!({"number": 3, "url": "https://code.example.com/o/r/pulls/3", "state": "open", "draft": true, "checks": "pending", "title": "WIP: thing", "additions": 4, "deletions": 1}));
+    assert_eq!(
+        data["pr"],
+        json!({"number": 3, "url": "https://code.example.com/o/r/pulls/3", "state": "open", "draft": true, "checks": "pending", "title": "WIP: thing", "additions": 4, "deletions": 1})
+    );
 
     std::fs::write(h.paths.data_home.join("tea.yml"), "logins: []\n").unwrap();
     sub.event_until(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["pr"].is_null());
@@ -4779,7 +4847,9 @@ fn a_gitea_forge_reads_the_pull_request_through_the_tea_login_and_reloads_live()
 
 fn agent_report(h: &Harness, address: &str, state: &str, msg: Option<&str>) {
     let status = Status { state: state.into(), app: Some("claude".into()), msg: msg.map(str::to_owned), ..Status::default() };
-    h.changes.send(vec![Change::Event(Event { seq: 0, terminal: address.to_owned(), kind: EventKind::Status { status: Some(status), records: BTreeMap::new(), reported: true, status_ms: None } })]).unwrap();
+    h.changes
+        .send(vec![Change::Event(Event { seq: 0, terminal: address.to_owned(), kind: EventKind::Status { status: Some(status), records: BTreeMap::new(), reported: true, status_ms: None } })])
+        .unwrap();
 }
 
 #[test]
@@ -4816,8 +4886,12 @@ fn every_terminals_agent_alerts_reach_the_history_even_with_no_session() {
     sub.event_until(|kind, _| kind == "notification");
 
     let rows = conn.call("notification.list", json!({})).unwrap();
-    let rows: Vec<(&str, &str, &str, Option<&str>)> = rows["notifications"].as_array().unwrap().iter().rev().map(|n| (n["event"].as_str().unwrap(), n["title"].as_str().unwrap(), n["terminal"].as_str().unwrap(), n["body"].as_str())).collect();
-    assert_eq!(rows, vec![("needs_you", "claude needs you", plain.as_str(), Some("approve rm")), ("finished", "claude finished", plain.as_str(), None), ("needs_you", "claude needs you", sentinel.as_str(), None)]);
+    let rows: Vec<(&str, &str, &str, Option<&str>)> =
+        rows["notifications"].as_array().unwrap().iter().rev().map(|n| (n["event"].as_str().unwrap(), n["title"].as_str().unwrap(), n["terminal"].as_str().unwrap(), n["body"].as_str())).collect();
+    assert_eq!(
+        rows,
+        vec![("needs_you", "claude needs you", plain.as_str(), Some("approve rm")), ("finished", "claude finished", plain.as_str(), None), ("needs_you", "claude needs you", sentinel.as_str(), None)]
+    );
 }
 
 #[test]
@@ -4829,7 +4903,10 @@ fn a_raised_notification_is_listed_announced_and_cleared_by_a_read() {
     assert!(reply["snapshot"].get("sessions").is_none());
 
     let raised = conn.call("notification.raise", json!({"title": "Deploy done", "body": "api", "level": "needs", "source": "ktrl", "session": "box/s-1", "terminal": "t7"})).unwrap();
-    assert_eq!((raised["id"].as_i64(), raised["machine"].as_str(), raised["kind"].as_str(), raised["level"].as_str(), raised["event"].as_str()), (Some(1), Some("box"), Some("system"), Some("needs"), Some("raised")));
+    assert_eq!(
+        (raised["id"].as_i64(), raised["machine"].as_str(), raised["kind"].as_str(), raised["level"].as_str(), raised["event"].as_str()),
+        (Some(1), Some("box"), Some("system"), Some("needs"), Some("raised"))
+    );
     assert_eq!((raised["session"].as_str(), raised["terminal"].as_str(), raised["source"].as_str()), (Some("s-1"), Some("t7"), Some("ktrl")), "ids are bare on the row's machine");
     assert!(raised["at"].is_string() && raised.get("read_at").is_none());
     let event = sub.event_until(|kind, _| kind == "notification");
@@ -4927,7 +5004,8 @@ fn review_put_refuses_every_bad_comment_at_once_and_stores_nothing() {
     assert!(message.contains("comment 4 (keep.txt): L90 is not a run of rows"), "a file problem does not hide a line problem: {message}");
     assert!(!message.contains("comment 1"), "{message}");
 
-    let pure = conn.call("review.put", json!({"session": id, "comments": [{"path": "keep.txt", "start_line": 0, "text": "no line 0"}, {"path": "keep.txt", "start_line": 2, "text": ""}]})).unwrap_err();
+    let pure =
+        conn.call("review.put", json!({"session": id, "comments": [{"path": "keep.txt", "start_line": 0, "text": "no line 0"}, {"path": "keep.txt", "start_line": 2, "text": ""}]})).unwrap_err();
     assert_eq!(kind(&pure), "invalid", "{pure}");
     assert_eq!(pure["message"], "comment 1 (keep.txt): lines start at 1\ncomment 2 (keep.txt): a comment needs text");
 
@@ -4981,7 +5059,10 @@ fn every_put_adds_a_review_with_quoted_rows_and_publishes_review_changed() {
     ]);
     let put = conn.call("review.put", json!({"session": id, "author": "reviewer", "summary": "Verdict: REQUEST CHANGES.", "comments": comments})).unwrap();
     assert!(put["id"].as_str().unwrap().starts_with("local/rv-"), "{put}");
-    assert_eq!((put["session"].as_str(), put["repo"].as_str(), put["status"].as_str(), put["author"].as_str(), put["author_kind"].as_str()), (Some(id.as_str()), Some("hay-kot/ktrlr"), Some("open"), Some("reviewer"), Some("agent")));
+    assert_eq!(
+        (put["session"].as_str(), put["repo"].as_str(), put["status"].as_str(), put["author"].as_str(), put["author_kind"].as_str()),
+        (Some(id.as_str()), Some("hay-kot/ktrlr"), Some("open"), Some("reviewer"), Some("agent"))
+    );
     assert_eq!(put["target"]["base"], "branch");
     assert_eq!(put["head"].as_str().unwrap().len(), 40);
     let quotes: Vec<(&str, &str, u64)> = put["comments"].as_array().unwrap().iter().map(|c| (c["quote"].as_str().unwrap(), c["status"].as_str().unwrap(), c["end_line"].as_u64().unwrap())).collect();
@@ -5228,7 +5309,8 @@ fn an_agent_reply_brings_a_sent_comment_back_and_the_next_send_holds_the_whole_t
     let state = conn.call("review.reply", json!({"session": id, "comment": root, "text": " it is a constant now "})).unwrap();
     sub.event_until(|kind, data| kind == "review.changed" && data["review"] == put["id"] && data["open"] == 1);
     assert_eq!((state["open"].as_array().unwrap().len(), state["open"][0]["comments"].as_array().unwrap().len(), state["open"][0]["comments"][0]["status"].as_str()), (1, 1, Some("open")), "{state}");
-    let replies: Vec<(&str, &str, &str)> = state["replies"].as_array().unwrap().iter().map(|r| (r["author_kind"].as_str().unwrap(), r["status"].as_str().unwrap(), r["text"].as_str().unwrap())).collect();
+    let replies: Vec<(&str, &str, &str)> =
+        state["replies"].as_array().unwrap().iter().map(|r| (r["author_kind"].as_str().unwrap(), r["status"].as_str().unwrap(), r["text"].as_str().unwrap())).collect();
     assert_eq!(replies, [("human", "sent", "it is the retry count"), ("agent", "open", "it is a constant now")], "{state}");
     assert_eq!(state["replies"][1]["parent"], root);
     assert!(state["replies"][1]["created_at"].is_string(), "{state}");
@@ -5286,12 +5368,7 @@ fn work_workflow(inbox: &str) -> String {
 /// Makes an inbox through the op and answers its bare generated id.
 fn new_inbox(conn: &mut Conn, title: &str) -> String {
     let made = conn.call("inbox.create", json!({"title": title})).unwrap();
-    made["id"]
-        .as_str()
-        .unwrap()
-        .strip_prefix("local/")
-        .unwrap()
-        .to_owned()
+    made["id"].as_str().unwrap().strip_prefix("local/").unwrap().to_owned()
 }
 
 /// Makes the inbox `work` delivers to and writes the workflow that fills it; answers the inbox id.
@@ -5304,9 +5381,11 @@ fn start_work(h: &Harness, conn: &mut Conn) -> String {
 fn search_answer(nodes: &[(u32, &str, &str)]) -> String {
     let nodes: Vec<Value> = nodes
         .iter()
-        .map(|(num, title, updated)| json!({"__typename": "PullRequest", "number": num, "title": title, "url": format!("https://github.com/acme/app/pull/{num}"), "state": "OPEN", "isDraft": false, "updatedAt": updated,
+        .map(|(num, title, updated)| {
+            json!({"__typename": "PullRequest", "number": num, "title": title, "url": format!("https://github.com/acme/app/pull/{num}"), "state": "OPEN", "isDraft": false, "updatedAt": updated,
             "additions": 4, "deletions": 1, "headRefName": format!("feat/{num}"), "reviewDecision": "REVIEW_REQUIRED", "author": {"login": "hay"}, "repository": {"nameWithOwner": "acme/app"},
-            "labels": {"nodes": [{"name": "inbox"}]}, "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "PENDING"}}}]}}))
+            "labels": {"nodes": [{"name": "inbox"}]}, "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "PENDING"}}}]}})
+        })
         .collect();
     search_data(nodes)
 }
@@ -5364,9 +5443,7 @@ fn take_gh_calls(h: &Harness) -> (usize, usize) {
 }
 
 fn workflow_into(name: &str, query: &str, inbox: &str) -> String {
-    format!(
-        "name: {name}\nnodes:\n  - id: prs\n    type: github\n    query: \"{query}\"\n  - id: mine\n    type: deliver\n    inbox: {inbox}\nwires:\n  - {{ from: prs, to: mine }}\n"
-    )
+    format!("name: {name}\nnodes:\n  - id: prs\n    type: github\n    query: \"{query}\"\n  - id: mine\n    type: deliver\n    inbox: {inbox}\nwires:\n  - {{ from: prs, to: mine }}\n")
 }
 
 /// Writes a workflow file by hand, switched on here first: a workflow that arrives without an op of this machine starts off.
@@ -5406,37 +5483,16 @@ fn a_workflow_file_fills_its_inbox_from_a_gh_search_and_a_bad_edit_keeps_the_las
     let mut sub = h.conn();
     sub.call("events.subscribe", json!({"topics": ["inbox", "config"]})).unwrap();
 
-    let folder = conn
-        .call("inbox_folder.create", json!({"name": "Pull requests"}))
-        .unwrap();
-    assert!(
-        folder["id"].as_str().unwrap().starts_with("local/fo-"),
-        "{folder}"
-    );
-    let made = conn
-        .call(
-            "inbox.create",
-            json!({"title": "My PRs", "folder": folder["id"]}),
-        )
-        .unwrap();
+    let folder = conn.call("inbox_folder.create", json!({"name": "Pull requests"})).unwrap();
+    assert!(folder["id"].as_str().unwrap().starts_with("local/fo-"), "{folder}");
+    let made = conn.call("inbox.create", json!({"title": "My PRs", "folder": folder["id"]})).unwrap();
     let qualified = made["id"].as_str().unwrap().to_owned();
-    assert!(
-        qualified.starts_with("local/in-") && qualified.len() == "local/in-".len() + 8,
-        "{made}"
-    );
+    assert!(qualified.starts_with("local/in-") && qualified.len() == "local/in-".len() + 8, "{made}");
     let mine = qualified.strip_prefix("local/").unwrap().to_owned();
     write_workflow(&h, "work", &work_workflow(&mine));
-    sub.event_until(|kind, data| {
-        kind == "workflow.changed" && data["workflow"] == "local/personal:work" && data["error"].is_null()
-    });
-    let changed = sub.event_until(|kind, data| {
-        kind == "inbox.changed" && data["inbox"] == qualified.as_str() && data["open"] == 2
-    });
-    assert_eq!(
-        (changed["machine"].clone(), changed["unread"].clone()),
-        (json!("local"), json!(2)),
-        "{changed}"
-    );
+    sub.event_until(|kind, data| kind == "workflow.changed" && data["workflow"] == "local/personal:work" && data["error"].is_null());
+    let changed = sub.event_until(|kind, data| kind == "inbox.changed" && data["inbox"] == qualified.as_str() && data["open"] == 2);
+    assert_eq!((changed["machine"].clone(), changed["unread"].clone()), (json!("local"), json!(2)), "{changed}");
 
     let listed = conn.call("inbox.list", json!({})).unwrap();
     assert_eq!(listed["machines"][0]["name"], "local");
@@ -5452,30 +5508,14 @@ fn a_workflow_file_fills_its_inbox_from_a_gh_search_and_a_bad_edit_keeps_the_las
         json!([{"id": "local/personal:work", "machine": "local", "title": "Work", "error": null, "job": "workflow:personal:work", "on": true, "new": false, "tags": []}])
     );
     let source = &workflows["sources"][0];
-    assert_eq!(
-        (
-            source["id"].as_str(),
-            source["kind"].as_str(),
-            source["error"].clone()
-        ),
-        (Some("local/personal:work/prs"), Some("github"), Value::Null),
-        "{workflows}"
-    );
+    assert_eq!((source["id"].as_str(), source["kind"].as_str(), source["error"].clone()), (Some("local/personal:work/prs"), Some("github"), Value::Null), "{workflows}");
     assert!(source["last_poll_at"].as_i64().unwrap() > 0);
-    assert_eq!(
-        (
-            workflows["sources"][1]["kind"].as_str(),
-            workflows["sources"][1]["error"].clone()
-        ),
-        (Some("deliver"), Value::Null)
-    );
+    assert_eq!((workflows["sources"][1]["kind"].as_str(), workflows["sources"][1]["error"].clone()), (Some("deliver"), Value::Null));
 
     let args = std::fs::read_to_string(h.paths.data_home.join("gh-args.log")).unwrap();
     assert!(args.starts_with("api -i graphql -f query=") && args.contains("q0=is:open is:pr author:@me sort:updated-desc") && args.contains("first: 25"), "{args}");
 
-    let items = conn
-        .call("inbox_item.list", json!({"inbox": mine}))
-        .unwrap();
+    let items = conn.call("inbox_item.list", json!({"inbox": mine})).unwrap();
     let rows = items["items"].as_array().unwrap();
     assert_eq!(rows.iter().map(|r| r["title"].as_str().unwrap()).collect::<Vec<_>>(), ["Fix poll", "Add inbox"], "newest first");
     let first = &rows[0];
@@ -5491,180 +5531,66 @@ fn a_workflow_file_fills_its_inbox_from_a_gh_search_and_a_bad_edit_keeps_the_las
     conn.call("tag.set", json!({"kind": "repo", "id": "acme/other", "tags": ["elsewhere"]})).unwrap();
     let tagged = conn.call("inbox_item.list", json!({"inbox": mine})).unwrap();
     assert_eq!(tagged["items"][0]["tags"], json!(["work", "prs", "project/app"]), "an item carries its inbox's, folder's and repository's tags, once each: {tagged}");
-    let paged = conn
-        .call("inbox_item.list", json!({"inbox": mine, "limit": 1}))
-        .unwrap();
-    assert_eq!(
-        (
-            paged["items"].as_array().unwrap().len(),
-            paged["next"].is_string()
-        ),
-        (1, true)
-    );
-    let rest = conn
-        .call(
-            "inbox_item.list",
-            json!({"inbox": mine, "limit": 1, "before": paged["next"]}),
-        )
-        .unwrap();
-    assert_eq!(
-        (rest["items"][0]["title"].as_str(), rest["next"].clone()),
-        (Some("Add inbox"), Value::Null)
-    );
+    let paged = conn.call("inbox_item.list", json!({"inbox": mine, "limit": 1})).unwrap();
+    assert_eq!((paged["items"].as_array().unwrap().len(), paged["next"].is_string()), (1, true));
+    let rest = conn.call("inbox_item.list", json!({"inbox": mine, "limit": 1, "before": paged["next"]})).unwrap();
+    assert_eq!((rest["items"][0]["title"].as_str(), rest["next"].clone()), (Some("Add inbox"), Value::Null));
 
     // Both forms of the id reach the same item, and the item names its inboxes.
     for form in [id.clone(), id.strip_prefix("local/").unwrap().to_owned()] {
         let shown = conn.call("inbox_item.show", json!({"item": form})).unwrap();
-        assert_eq!(
-            (
-                shown["id"].as_str(),
-                shown["inboxes"].clone(),
-                shown["key_id"].as_str()
-            ),
-            (Some(id.as_str()), json!([qualified]), Some("acme/app#8")),
-            "{shown}"
-        );
+        assert_eq!((shown["id"].as_str(), shown["inboxes"].clone(), shown["key_id"].as_str()), (Some(id.as_str()), json!([qualified]), Some("acme/app#8")), "{shown}");
     }
     assert_eq!(kind(&conn.call("inbox_item.show", json!({"item": "i-nothere0"})).unwrap_err()), "not_found");
 
     // A client that subscribes later gets the counts in its snapshot.
-    let late = h
-        .conn()
-        .call("events.subscribe", json!({"topics": ["inbox"]}))
-        .unwrap();
-    assert_eq!(
-        late["snapshot"]["inbox"],
-        json!([{"machine": "local", "inbox": qualified, "unread": 2, "open": 2}])
-    );
+    let late = h.conn().call("events.subscribe", json!({"topics": ["inbox"]})).unwrap();
+    assert_eq!(late["snapshot"]["inbox"], json!([{"machine": "local", "inbox": qualified, "unread": 2, "open": 2}]));
 
     let seen = conn.call("inbox.seen", json!({"inbox": mine})).unwrap();
-    assert_eq!(
-        (seen["unread"].clone(), seen["open"].clone()),
-        (json!(0), json!(2)),
-        "{seen}"
-    );
-    sub.event_until(|kind, data| {
-        kind == "inbox.changed" && data["inbox"] == qualified.as_str() && data["unread"] == 0
-    });
-    assert_eq!(
-        kind(
-            &conn
-                .call("inbox.seen", json!({"inbox": "in-nowhere0"}))
-                .unwrap_err()
-        ),
-        "not_found"
-    );
-    let earlier = conn
-        .call(
-            "inbox.seen",
-            json!({"inbox": mine, "up_to": 1_796_464_800_000_i64}),
-        )
-        .unwrap();
-    assert_eq!(
-        earlier["unread"], 1,
-        "a mark before the newer item makes it unread again: {earlier}"
-    );
+    assert_eq!((seen["unread"].clone(), seen["open"].clone()), (json!(0), json!(2)), "{seen}");
+    sub.event_until(|kind, data| kind == "inbox.changed" && data["inbox"] == qualified.as_str() && data["unread"] == 0);
+    assert_eq!(kind(&conn.call("inbox.seen", json!({"inbox": "in-nowhere0"})).unwrap_err()), "not_found");
+    let earlier = conn.call("inbox.seen", json!({"inbox": mine, "up_to": 1_796_464_800_000_i64})).unwrap();
+    assert_eq!(earlier["unread"], 1, "a mark before the newer item makes it unread again: {earlier}");
 
     // A bad edit keeps the last good workflow, writes the error beside the file and says so on the config topic.
     write_workflow(&h, "work", "nodes:\n  - {id: prs, type: bogus}\n");
-    let invalid = sub.event_until(|kind, data| {
-        kind == "config.invalid" && data["file"] == workflow_file(&h, "work").to_str().unwrap()
-    });
-    assert!(
-        invalid["error"].as_str().unwrap().contains("bogus"),
-        "{invalid}"
-    );
+    let invalid = sub.event_until(|kind, data| kind == "config.invalid" && data["file"] == workflow_file(&h, "work").to_str().unwrap());
+    assert!(invalid["error"].as_str().unwrap().contains("bogus"), "{invalid}");
     let error_file = h.paths.data_home.join("workflows/personal--work.error");
-    assert!(
-        std::fs::read_to_string(&error_file)
-            .unwrap()
-            .contains("bogus")
-    );
+    assert!(std::fs::read_to_string(&error_file).unwrap().contains("bogus"));
     let listed = conn.call("workflow.list", json!({})).unwrap();
-    assert!(
-        listed["workflows"][0]["error"]
-            .as_str()
-            .unwrap()
-            .contains("bogus"),
-        "{listed}"
-    );
-    assert_eq!(
-        (
-            listed["workflows"][0]["title"].as_str(),
-            conn.call("inbox.list", json!({})).unwrap()["inboxes"][0]["open"].clone()
-        ),
-        (Some("Work"), json!(2)),
-        "the last good workflow still runs"
-    );
+    assert!(listed["workflows"][0]["error"].as_str().unwrap().contains("bogus"), "{listed}");
+    assert_eq!((listed["workflows"][0]["title"].as_str(), conn.call("inbox.list", json!({})).unwrap()["inboxes"][0]["open"].clone()), (Some("Work"), json!(2)), "the last good workflow still runs");
 
     write_workflow(&h, "work", &work_workflow(&mine));
-    sub.event_until(|kind, data| {
-        kind == "workflow.changed" && data["workflow"] == "local/personal:work" && data["error"].is_null()
-    });
+    sub.event_until(|kind, data| kind == "workflow.changed" && data["workflow"] == "local/personal:work" && data["error"].is_null());
     assert!(!error_file.exists());
-    assert_eq!(
-        conn.call("workflow.list", json!({})).unwrap()["workflows"][0]["error"],
-        Value::Null
-    );
+    assert_eq!(conn.call("workflow.list", json!({})).unwrap()["workflows"][0]["error"], Value::Null);
 
     // A poll replaces what the source put in its inboxes: the one that is gone from the search leaves, and a failed poll touches nothing.
-    set_search_answer(
-        &h,
-        &search_answer(&[(8, "Fix poll", "2026-12-05T11:00:00Z")]),
-    );
-    let refreshed = conn
-        .call("workflow.refresh", json!({"inbox": mine}))
-        .unwrap();
+    set_search_answer(&h, &search_answer(&[(8, "Fix poll", "2026-12-05T11:00:00Z")]));
+    let refreshed = conn.call("workflow.refresh", json!({"inbox": mine})).unwrap();
     assert_eq!(refreshed["sources"], json!(["local/personal:work/prs"]));
-    wait_until("the refresh to drop the item that left the search", || {
-        item_titles(&mut conn, &mine) == ["Fix poll"]
-    });
+    wait_until("the refresh to drop the item that left the search", || item_titles(&mut conn, &mine) == ["Fix poll"]);
 
     std::fs::write(h.paths.data_home.join("gh-fail"), "").unwrap();
-    conn.call("workflow.refresh", json!({"workflow": "personal:work"}))
-        .unwrap();
-    wait_until("the failed poll to show", || {
-        sources(&mut conn)[0]["error"].is_string()
-    });
-    assert!(
-        sources(&mut conn)[0]["error"]
-            .as_str()
-            .unwrap()
-            .contains("Bad credentials")
-    );
-    assert_eq!(
-        item_titles(&mut conn, &mine),
-        ["Fix poll"],
-        "a failed poll leaves the inbox as it was"
-    );
-    assert_eq!(
-        kind(
-            &conn
-                .call("workflow.refresh", json!({"workflow": "nowhere"}))
-                .unwrap_err()
-        ),
-        "not_found"
-    );
+    conn.call("workflow.refresh", json!({"workflow": "personal:work"})).unwrap();
+    wait_until("the failed poll to show", || sources(&mut conn)[0]["error"].is_string());
+    assert!(sources(&mut conn)[0]["error"].as_str().unwrap().contains("Bad credentials"));
+    assert_eq!(item_titles(&mut conn, &mine), ["Fix poll"], "a failed poll leaves the inbox as it was");
+    assert_eq!(kind(&conn.call("workflow.refresh", json!({"workflow": "nowhere"})).unwrap_err()), "not_found");
 
     std::fs::remove_file(h.paths.data_home.join("gh-fail")).unwrap();
     conn.call("workflow.refresh", json!({})).unwrap();
-    wait_until("the error to clear", || {
-        sources(&mut conn)[0]["error"].is_null()
-    });
+    wait_until("the error to clear", || sources(&mut conn)[0]["error"].is_null());
 
     // A workflow file that goes leaves the inbox and its items alone.
     std::fs::remove_file(personal(&h.paths.config_home).join("workflows/work.yaml")).unwrap();
-    wait_until("the workflow to leave", || {
-        conn.call("workflow.list", json!({})).unwrap()["workflows"] == json!([])
-    });
+    wait_until("the workflow to leave", || conn.call("workflow.list", json!({})).unwrap()["workflows"] == json!([]));
     assert_eq!(item_titles(&mut conn, &mine), ["Fix poll"]);
-    assert_eq!(
-        conn.call("inbox.list", json!({})).unwrap()["inboxes"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(conn.call("inbox.list", json!({})).unwrap()["inboxes"].as_array().unwrap().len(), 1);
 }
 
 #[test]
@@ -5676,33 +5602,14 @@ fn a_workflow_that_never_read_lists_with_its_error_and_an_unchanged_poll_publish
     sub.call("events.subscribe", json!({"topics": ["inbox"]})).unwrap();
 
     write_workflow(&h, "broken", "nodes: [");
-    sub.event_until(|kind, data| {
-        kind == "workflow.changed"
-            && data["workflow"] == "local/personal:broken"
-            && data["error"].is_string()
-    });
+    sub.event_until(|kind, data| kind == "workflow.changed" && data["workflow"] == "local/personal:broken" && data["error"].is_string());
     let listed = conn.call("workflow.list", json!({})).unwrap();
-    assert_eq!(
-        (
-            listed["workflows"][0]["id"].as_str(),
-            listed["workflows"][0]["error"].is_string(),
-            listed["sources"].clone()
-        ),
-        (Some("local/personal:broken"), true, json!([]))
-    );
+    assert_eq!((listed["workflows"][0]["id"].as_str(), listed["workflows"][0]["error"].is_string(), listed["sources"].clone()), (Some("local/personal:broken"), true, json!([])));
 
     let mine = start_work(&h, &mut conn);
-    sub.event_until(|kind, data| {
-        kind == "inbox.item" && data["inboxes"] == json!([format!("local/{mine}")])
-    });
+    sub.event_until(|kind, data| kind == "inbox.item" && data["inboxes"] == json!([format!("local/{mine}")]));
     conn.call("workflow.refresh", json!({})).unwrap();
-    wait_until("a second poll", || {
-        std::fs::read_to_string(h.paths.data_home.join("gh-args.log"))
-            .unwrap()
-            .matches("api -i graphql")
-            .count()
-            >= 2
-    });
+    wait_until("a second poll", || std::fs::read_to_string(h.paths.data_home.join("gh-args.log")).unwrap().matches("api -i graphql").count() >= 2);
     sub.set_read_timeout(Duration::from_millis(600));
     let quiet = std::iter::from_fn(|| sub.try_event()).any(|(kind, _)| kind == "inbox.item");
     assert!(!quiet, "a poll that finds nothing new writes and publishes nothing");
@@ -5736,8 +5643,7 @@ fn set_lookup_answer(h: &Harness, states: &[Option<&str>]) {
 }
 
 fn open_count(conn: &mut Conn, inbox: &str) -> usize {
-    conn.call("inbox_item.list", json!({"inbox": inbox}))
-        .map_or(0, |listed| listed["items"].as_array().unwrap().len())
+    conn.call("inbox_item.list", json!({"inbox": inbox})).map_or(0, |listed| listed["items"].as_array().unwrap().len())
 }
 
 fn archived_titles(conn: &mut Conn, inbox: &str) -> Vec<String> {
@@ -5746,19 +5652,10 @@ fn archived_titles(conn: &mut Conn, inbox: &str) -> Vec<String> {
 }
 
 fn refresh_and_wait(h: &Harness, conn: &mut Conn, inbox: &str) {
-    let before = std::fs::read_to_string(h.paths.data_home.join("gh-args.log"))
-        .unwrap()
-        .matches("api -i graphql")
-        .count();
-    conn.call("workflow.refresh", json!({"inbox": inbox}))
-        .unwrap();
+    let before = std::fs::read_to_string(h.paths.data_home.join("gh-args.log")).unwrap().matches("api -i graphql").count();
+    conn.call("workflow.refresh", json!({"inbox": inbox})).unwrap();
     wait_until("the poll to finish", || {
-        std::fs::read_to_string(h.paths.data_home.join("gh-args.log"))
-            .unwrap()
-            .matches("api -i graphql")
-            .count()
-            > before
-            && sources(conn)[0]["last_poll_at"].is_i64()
+        std::fs::read_to_string(h.paths.data_home.join("gh-args.log")).unwrap().matches("api -i graphql").count() > before && sources(conn)[0]["last_poll_at"].is_i64()
     });
 }
 
@@ -5768,30 +5665,16 @@ fn a_merged_pr_archives_and_fires_events_and_a_reopened_one_comes_back() {
     fake_search_gh(&h, &state_answer(&[(7, "OPEN", "2026-12-05T10:00:00Z", &[])]));
     let mut conn = h.conn();
     let mut sub = h.conn();
-    sub.call("events.subscribe", json!({"topics": ["inbox"]}))
-        .unwrap();
+    sub.call("events.subscribe", json!({"topics": ["inbox"]})).unwrap();
     let mine = start_work(&h, &mut conn);
-    sub.event_until(|kind, data| {
-        kind == "inbox.changed" && data["inbox"] == format!("local/{mine}") && data["open"] == 1
-    });
-    let id = conn
-        .call("inbox_item.list", json!({"inbox": mine}))
-        .unwrap()["items"][0]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    sub.event_until(|kind, data| kind == "inbox.changed" && data["inbox"] == format!("local/{mine}") && data["open"] == 1);
+    let id = conn.call("inbox_item.list", json!({"inbox": mine})).unwrap()["items"][0]["id"].as_str().unwrap().to_owned();
 
-    set_search_answer(
-        &h,
-        &state_answer(&[(7, "MERGED", "2026-12-05T11:00:00Z", &[])]),
-    );
+    set_search_answer(&h, &state_answer(&[(7, "MERGED", "2026-12-05T11:00:00Z", &[])]));
     conn.call("workflow.refresh", json!({})).unwrap();
-    let item_event =
-        sub.event_until(|kind, data| kind == "inbox.item" && data["item"] == id.as_str());
+    let item_event = sub.event_until(|kind, data| kind == "inbox.item" && data["item"] == id.as_str());
     assert_eq!(item_event["inboxes"], json!([format!("local/{mine}")]));
-    let changed = sub.event_until(|kind, data| {
-        kind == "inbox.changed" && data["inbox"] == format!("local/{mine}") && data["open"] == 0
-    });
+    let changed = sub.event_until(|kind, data| kind == "inbox.changed" && data["inbox"] == format!("local/{mine}") && data["open"] == 0);
     assert_eq!(changed["unread"], 0, "{changed}");
     assert_eq!(item_titles(&mut conn, &mine), Vec::<String>::new());
     assert_eq!(archived_titles(&mut conn, &mine), ["PR 7"]);
@@ -5802,14 +5685,9 @@ fn a_merged_pr_archives_and_fires_events_and_a_reopened_one_comes_back() {
     assert_eq!(shown["events"][0]["transition"], "entered-terminal");
     assert_eq!(conn.call("inbox.list", json!({})).unwrap()["inboxes"][0]["open"], 0);
 
-    set_search_answer(
-        &h,
-        &state_answer(&[(7, "OPEN", "2026-12-05T12:00:00Z", &[])]),
-    );
+    set_search_answer(&h, &state_answer(&[(7, "OPEN", "2026-12-05T12:00:00Z", &[])]));
     conn.call("workflow.refresh", json!({})).unwrap();
-    sub.event_until(|kind, data| {
-        kind == "inbox.changed" && data["inbox"] == format!("local/{mine}") && data["open"] == 1
-    });
+    sub.event_until(|kind, data| kind == "inbox.changed" && data["inbox"] == format!("local/{mine}") && data["open"] == 1);
     assert_eq!(item_titles(&mut conn, &mine), ["PR 7"]);
     let shown = conn.call("inbox_item.show", json!({"item": id})).unwrap();
     let kinds: Vec<&str> = shown["events"].as_array().unwrap().iter().map(|e| e["kind"].as_str().unwrap()).collect();
@@ -5828,14 +5706,8 @@ fn an_item_the_search_dropped_is_looked_up_so_a_merge_archives_and_an_open_one_l
     set_search_answer(&h, &state_answer(&[(9, "OPEN", "2026-12-05T10:45:00Z", &[])]));
     set_lookup_answer(&h, &[Some("MERGED"), Some("OPEN")]);
     refresh_and_wait(&h, &mut conn, &mine);
-    wait_until("the merge to archive", || {
-        archived_titles(&mut conn, &mine) == ["PR 7"]
-    });
-    assert_eq!(
-        item_titles(&mut conn, &mine),
-        ["PR 9"],
-        "the open one that left the search leaves the inbox, the archived one keeps its place in the archived list"
-    );
+    wait_until("the merge to archive", || archived_titles(&mut conn, &mine) == ["PR 7"]);
+    assert_eq!(item_titles(&mut conn, &mine), ["PR 9"], "the open one that left the search leaves the inbox, the archived one keeps its place in the archived list");
     let log = std::fs::read_to_string(h.paths.data_home.join("gh-args.log")).unwrap();
     assert_eq!(log.matches("a0: repository").count(), 1, "one lookup for the whole poll: {log}");
 
@@ -5853,25 +5725,14 @@ fn a_failed_lookup_keeps_the_items_the_search_dropped() {
     let mut conn = h.conn();
     let mine = start_work(&h, &mut conn);
     wait_until("two items", || open_count(&mut conn, &mine) == 2);
-    set_search_answer(
-        &h,
-        &state_answer(&[(9, "OPEN", "2026-12-05T10:45:00Z", &[])]),
-    );
+    set_search_answer(&h, &state_answer(&[(9, "OPEN", "2026-12-05T10:45:00Z", &[])]));
     std::fs::write(h.paths.data_home.join("gh-lookup.json"), "not json").unwrap();
     refresh_and_wait(&h, &mut conn, &mine);
-    assert_eq!(
-        item_titles(&mut conn, &mine).len(),
-        2,
-        "nothing was confirmed, so nothing left"
-    );
+    assert_eq!(item_titles(&mut conn, &mine).len(), 2, "nothing was confirmed, so nothing left");
     set_lookup_answer(&h, &[Some("CLOSED")]);
     refresh_and_wait(&h, &mut conn, &mine);
-    wait_until("the close to archive", || {
-        archived_titles(&mut conn, &mine) == ["PR 7"]
-    });
-    let shown = conn
-        .call("inbox_item.list", json!({"inbox": mine, "archived": true}))
-        .unwrap();
+    wait_until("the close to archive", || archived_titles(&mut conn, &mine) == ["PR 7"]);
+    let shown = conn.call("inbox_item.list", json!({"inbox": mine, "archived": true})).unwrap();
     assert_eq!(shown["items"][0]["archived_reason"], "closed");
 }
 
@@ -5907,10 +5768,7 @@ fn an_inbox_pull_request_item_answers_its_reviewers_and_checks_and_any_other_ite
     let answer = conn.call("inbox_item.pr", json!({"item": pr})).unwrap();
     assert_eq!(answer["id"], pr);
     assert_eq!(answer["machine"], "local");
-    assert_eq!(
-        answer["reviewers"],
-        json!([{"login": "octo", "state": "approved"}, {"login": "zed", "state": "requested"}, {"login": "core", "state": "requested"}])
-    );
+    assert_eq!(answer["reviewers"], json!([{"login": "octo", "state": "approved"}, {"login": "zed", "state": "requested"}, {"login": "core", "state": "requested"}]));
     assert_eq!(
         answer["checks"],
         json!([
@@ -5936,70 +5794,25 @@ fn a_manual_archive_fires_events_stays_through_new_activity_and_unarchive_clears
     fake_search_gh(&h, &state_answer(&[(7, "OPEN", "2026-12-05T10:00:00Z", &[])]));
     let mut conn = h.conn();
     let mut sub = h.conn();
-    sub.call("events.subscribe", json!({"topics": ["inbox"]}))
-        .unwrap();
+    sub.call("events.subscribe", json!({"topics": ["inbox"]})).unwrap();
     let mine = start_work(&h, &mut conn);
-    sub.event_until(|kind, data| {
-        kind == "inbox.changed" && data["inbox"] == format!("local/{mine}") && data["open"] == 1
-    });
-    let id = conn
-        .call("inbox_item.list", json!({"inbox": mine}))
-        .unwrap()["items"][0]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    sub.event_until(|kind, data| kind == "inbox.changed" && data["inbox"] == format!("local/{mine}") && data["open"] == 1);
+    let id = conn.call("inbox_item.list", json!({"inbox": mine})).unwrap()["items"][0]["id"].as_str().unwrap().to_owned();
 
-    let archived = conn
-        .call("inbox_item.archive", json!({"item": id}))
-        .unwrap();
-    assert_eq!(
-        (
-            archived["archived"].clone(),
-            archived["archived_actor"].as_str(),
-            archived["archived_reason"].as_str()
-        ),
-        (json!(true), Some("manual"), Some("manual")),
-        "{archived}"
-    );
+    let archived = conn.call("inbox_item.archive", json!({"item": id})).unwrap();
+    assert_eq!((archived["archived"].clone(), archived["archived_actor"].as_str(), archived["archived_reason"].as_str()), (json!(true), Some("manual"), Some("manual")), "{archived}");
     sub.event_until(|kind, data| kind == "inbox.item" && data["item"] == id.as_str());
-    sub.event_until(|kind, data| {
-        kind == "inbox.changed" && data["inbox"] == format!("local/{mine}") && data["open"] == 0
-    });
+    sub.event_until(|kind, data| kind == "inbox.changed" && data["inbox"] == format!("local/{mine}") && data["open"] == 0);
 
-    set_search_answer(
-        &h,
-        &state_answer(&[(7, "OPEN", "2026-12-05T13:00:00Z", &["bug"])]),
-    );
+    set_search_answer(&h, &state_answer(&[(7, "OPEN", "2026-12-05T13:00:00Z", &["bug"])]));
     refresh_and_wait(&h, &mut conn, &mine);
-    wait_until("the new activity to land", || {
-        conn.call("inbox_item.show", json!({"item": id})).unwrap()["events"]
-            .as_array()
-            .unwrap()
-            .len()
-            == 2
-    });
-    assert_eq!(
-        archived_titles(&mut conn, &mine),
-        ["PR 7"],
-        "activity does not resurface a manual archive"
-    );
+    wait_until("the new activity to land", || conn.call("inbox_item.show", json!({"item": id})).unwrap()["events"].as_array().unwrap().len() == 2);
+    assert_eq!(archived_titles(&mut conn, &mine), ["PR 7"], "activity does not resurface a manual archive");
 
-    let back = conn
-        .call("inbox_item.archive", json!({"item": id, "archived": false}))
-        .unwrap();
-    assert_eq!(
-        (back["archived"].clone(), back["archived_at"].clone()),
-        (json!(false), Value::Null)
-    );
+    let back = conn.call("inbox_item.archive", json!({"item": id, "archived": false})).unwrap();
+    assert_eq!((back["archived"].clone(), back["archived_at"].clone()), (json!(false), Value::Null));
     assert_eq!(item_titles(&mut conn, &mine), ["PR 7"]);
-    assert_eq!(
-        kind(
-            &conn
-                .call("inbox_item.archive", json!({"item": "i-nothere0"}))
-                .unwrap_err()
-        ),
-        "not_found"
-    );
+    assert_eq!(kind(&conn.call("inbox_item.archive", json!({"item": "i-nothere0"})).unwrap_err()), "not_found");
 }
 
 #[test]
@@ -6009,15 +5822,9 @@ fn archived_items_expire_after_ninety_days_on_the_daemons_clock() {
     let mut conn = h.conn();
     let mine = start_work(&h, &mut conn);
     wait_until("two items", || open_count(&mut conn, &mine) == 2);
-    let items = conn
-        .call("inbox_item.list", json!({"inbox": mine}))
-        .unwrap();
-    let (old, open) = (
-        items["items"][1]["id"].as_str().unwrap().to_owned(),
-        items["items"][0]["id"].as_str().unwrap().to_owned(),
-    );
-    conn.call("inbox_item.archive", json!({"item": old}))
-        .unwrap();
+    let items = conn.call("inbox_item.list", json!({"inbox": mine})).unwrap();
+    let (old, open) = (items["items"][1]["id"].as_str().unwrap().to_owned(), items["items"][0]["id"].as_str().unwrap().to_owned());
+    conn.call("inbox_item.archive", json!({"item": old})).unwrap();
 
     // The archive was stamped with the real time, so the clock moves from there.
     *h.clock.lock().unwrap() = jiff::Timestamp::now().checked_add(jiff::SignedDuration::from_hours(24 * 120)).unwrap().in_tz("UTC").unwrap();
@@ -6034,112 +5841,39 @@ fn an_inbox_and_a_folder_take_tags_through_the_tag_ops_and_inbox_list_shows_them
     let h = Harness::start();
     let mut conn = h.conn();
     let mut sub = h.conn();
-    sub.call("events.subscribe", json!({"topics": ["tags"]}))
-        .unwrap();
-    let folder = conn
-        .call("inbox_folder.create", json!({"name": "Pull requests"}))
-        .unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let inbox = conn
-        .call("inbox.create", json!({"title": "Mine", "folder": folder}))
-        .unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    sub.call("events.subscribe", json!({"topics": ["tags"]})).unwrap();
+    let folder = conn.call("inbox_folder.create", json!({"name": "Pull requests"})).unwrap()["id"].as_str().unwrap().to_owned();
+    let inbox = conn.call("inbox.create", json!({"title": "Mine", "folder": folder})).unwrap()["id"].as_str().unwrap().to_owned();
 
-    let edited = conn
-        .call(
-            "tag.edit",
-            json!({"kind": "inbox", "id": inbox, "add": ["Work", "ui"]}),
-        )
-        .unwrap();
-    assert_eq!(
-        (edited["id"].as_str(), edited["tags"].clone()),
-        (Some(inbox.as_str()), json!(["Work", "ui"])),
-        "{edited}"
-    );
+    let edited = conn.call("tag.edit", json!({"kind": "inbox", "id": inbox, "add": ["Work", "ui"]})).unwrap();
+    assert_eq!((edited["id"].as_str(), edited["tags"].clone()), (Some(inbox.as_str()), json!(["Work", "ui"])), "{edited}");
     let event = sub.event_until(|kind, data| kind == "tag.changed" && data["kind"] == "inbox");
-    assert_eq!(
-        (event["id"].as_str(), event["tags"].clone()),
-        (Some(inbox.as_str()), json!(["Work", "ui"])),
-        "{event}"
-    );
-    let set = conn
-        .call(
-            "tag.set",
-            json!({"kind": "folder", "id": folder, "tags": ["team"]}),
-        )
-        .unwrap();
-    assert_eq!(
-        (set["id"].as_str(), set["tags"].clone()),
-        (Some(folder.as_str()), json!(["team"])),
-        "{set}"
-    );
+    assert_eq!((event["id"].as_str(), event["tags"].clone()), (Some(inbox.as_str()), json!(["Work", "ui"])), "{event}");
+    let set = conn.call("tag.set", json!({"kind": "folder", "id": folder, "tags": ["team"]})).unwrap();
+    assert_eq!((set["id"].as_str(), set["tags"].clone()), (Some(folder.as_str()), json!(["team"])), "{set}");
     let event = sub.event_until(|kind, data| kind == "tag.changed" && data["kind"] == "folder");
     assert_eq!(event["id"], folder.as_str());
 
     let listed = conn.call("inbox.list", json!({})).unwrap();
-    assert_eq!(
-        (
-            listed["inboxes"][0]["tags"].clone(),
-            listed["inboxes"][0]["folder_tags"].clone()
-        ),
-        (json!(["Work", "ui"]), json!(["team"])),
-        "{listed}"
-    );
+    assert_eq!((listed["inboxes"][0]["tags"].clone(), listed["inboxes"][0]["folder_tags"].clone()), (json!(["Work", "ui"]), json!(["team"])), "{listed}");
     assert_eq!(listed["folders"][0]["tags"], json!(["team"]), "{listed}");
     let counted = conn.call("tag.list", json!({})).unwrap();
     let row = |tag: &str| counted["tags"].as_array().unwrap().iter().find(|r| r["tag"] == tag).cloned().unwrap();
     assert_eq!((row("Work")["inboxes"].clone(), row("team")["folders"].clone(), row("ui")["sessions"].clone()), (json!(1), json!(1), json!(0)), "{counted}");
 
-    for (item_kind, id) in [
-        ("inbox", "in-nowhere0"),
-        ("inbox", "nowhere/in-nowhere0"),
-        ("folder", "fo-nowhere0"),
-        ("folder", inbox.as_str()),
-    ] {
-        assert_eq!(
-            kind(
-                &conn
-                    .call(
-                        "tag.edit",
-                        json!({"kind": item_kind, "id": id, "add": ["x"]})
-                    )
-                    .unwrap_err()
-            ),
-            "not_found",
-            "{item_kind} {id}"
-        );
+    for (item_kind, id) in [("inbox", "in-nowhere0"), ("inbox", "nowhere/in-nowhere0"), ("folder", "fo-nowhere0"), ("folder", inbox.as_str())] {
+        assert_eq!(kind(&conn.call("tag.edit", json!({"kind": item_kind, "id": id, "add": ["x"]})).unwrap_err()), "not_found", "{item_kind} {id}");
     }
 
     let late = h.conn().call("events.subscribe", json!({"topics": ["tags"]})).unwrap();
     let mut rows: Vec<(String, String)> = late["snapshot"]["tags"].as_array().unwrap().iter().map(|r| (r["kind"].as_str().unwrap().to_owned(), r["id"].as_str().unwrap().to_owned())).collect();
     rows.sort();
-    assert_eq!(
-        rows,
-        [
-            ("folder".to_owned(), folder.clone()),
-            ("inbox".to_owned(), inbox.clone())
-        ]
-    );
+    assert_eq!(rows, [("folder".to_owned(), folder.clone()), ("inbox".to_owned(), inbox.clone())]);
 
     // The tags go with the inbox and the folder.
     conn.call("inbox.delete", json!({"inbox": inbox})).unwrap();
-    conn.call("inbox_folder.delete", json!({"folder": folder}))
-        .unwrap();
-    assert_eq!(
-        kind(
-            &conn
-                .call(
-                    "tag.edit",
-                    json!({"kind": "inbox", "id": inbox, "add": ["x"]})
-                )
-                .unwrap_err()
-        ),
-        "not_found"
-    );
+    conn.call("inbox_folder.delete", json!({"folder": folder})).unwrap();
+    assert_eq!(kind(&conn.call("tag.edit", json!({"kind": "inbox", "id": inbox, "add": ["x"]})).unwrap_err()), "not_found");
     assert_eq!(conn.call("tag.list", json!({})).unwrap()["tags"], json!([]));
 }
 
@@ -6227,342 +5961,118 @@ fn inbox_folders_nest_move_and_hand_their_contents_up_on_delete() {
 }
 
 #[test]
-fn inboxes_and_folders_are_made_changed_and_deleted_through_their_ops_and_say_so_on_the_inbox_topic()
- {
+fn inboxes_and_folders_are_made_changed_and_deleted_through_their_ops_and_say_so_on_the_inbox_topic() {
     let h = Harness::start();
     let mut conn = h.conn();
     let mut sub = h.conn();
-    sub.call("events.subscribe", json!({"topics": ["inbox"]}))
-        .unwrap();
+    sub.call("events.subscribe", json!({"topics": ["inbox"]})).unwrap();
 
-    let folder = conn
-        .call("inbox_folder.create", json!({"name": "Review"}))
-        .unwrap();
+    let folder = conn.call("inbox_folder.create", json!({"name": "Review"})).unwrap();
     let folder_id = folder["id"].as_str().unwrap().to_owned();
-    assert_eq!(
-        (folder["machine"].as_str(), folder["name"].as_str()),
-        (Some("local"), Some("Review")),
-        "{folder}"
-    );
-    sub.event_until(|kind, data| {
-        kind == "inbox.folder.changed" && data["folder"] == folder_id.as_str()
-    });
+    assert_eq!((folder["machine"].as_str(), folder["name"].as_str()), (Some("local"), Some("Review")), "{folder}");
+    sub.event_until(|kind, data| kind == "inbox.folder.changed" && data["folder"] == folder_id.as_str());
 
-    let first = conn
-        .call(
-            "inbox.create",
-            json!({"title": "First", "folder": folder_id}),
-        )
-        .unwrap();
-    let second = conn
-        .call("inbox.create", json!({"title": "Second"}))
-        .unwrap();
-    let (first_id, second_id) = (
-        first["id"].as_str().unwrap().to_owned(),
-        second["id"].as_str().unwrap().to_owned(),
-    );
+    let first = conn.call("inbox.create", json!({"title": "First", "folder": folder_id})).unwrap();
+    let second = conn.call("inbox.create", json!({"title": "Second"})).unwrap();
+    let (first_id, second_id) = (first["id"].as_str().unwrap().to_owned(), second["id"].as_str().unwrap().to_owned());
     assert_ne!(first_id, second_id);
     assert_eq!(first["folder"], folder_id.as_str());
-    sub.event_until(|kind, data| {
-        kind == "inbox.changed" && data["inbox"] == first_id.as_str() && data["title"] == "First"
-    });
+    sub.event_until(|kind, data| kind == "inbox.changed" && data["inbox"] == first_id.as_str() && data["title"] == "First");
 
-    let renamed = conn
-        .call(
-            "inbox.update",
-            json!({"inbox": first_id, "title": "Renamed"}),
-        )
-        .unwrap();
-    assert_eq!(
-        (
-            renamed["id"].as_str(),
-            renamed["title"].as_str(),
-            renamed["folder"].clone()
-        ),
-        (Some(first_id.as_str()), Some("Renamed"), json!(folder_id)),
-        "the id stays: {renamed}"
-    );
-    let moved_out = conn
-        .call("inbox.update", json!({"inbox": first_id, "folder": ""}))
-        .unwrap();
+    let renamed = conn.call("inbox.update", json!({"inbox": first_id, "title": "Renamed"})).unwrap();
+    assert_eq!((renamed["id"].as_str(), renamed["title"].as_str(), renamed["folder"].clone()), (Some(first_id.as_str()), Some("Renamed"), json!(folder_id)), "the id stays: {renamed}");
+    let moved_out = conn.call("inbox.update", json!({"inbox": first_id, "folder": ""})).unwrap();
     assert_eq!(moved_out["folder"], Value::Null, "{moved_out}");
-    conn.call(
-        "inbox.update",
-        json!({"inbox": second_id, "folder": folder_id}),
-    )
-    .unwrap();
-    assert_eq!(
-        kind(
-            &conn
-                .call(
-                    "inbox.update",
-                    json!({"inbox": second_id, "folder": "fo-nowhere0"})
-                )
-                .unwrap_err()
-        ),
-        "not_found"
-    );
-    assert_eq!(
-        kind(
-            &conn
-                .call(
-                    "inbox.update",
-                    json!({"inbox": "in-nowhere0", "title": "x"})
-                )
-                .unwrap_err()
-        ),
-        "not_found"
-    );
-    assert_eq!(
-        kind(
-            &conn
-                .call("inbox.create", json!({"title": "  "}))
-                .unwrap_err()
-        ),
-        "invalid"
-    );
+    conn.call("inbox.update", json!({"inbox": second_id, "folder": folder_id})).unwrap();
+    assert_eq!(kind(&conn.call("inbox.update", json!({"inbox": second_id, "folder": "fo-nowhere0"})).unwrap_err()), "not_found");
+    assert_eq!(kind(&conn.call("inbox.update", json!({"inbox": "in-nowhere0", "title": "x"})).unwrap_err()), "not_found");
+    assert_eq!(kind(&conn.call("inbox.create", json!({"title": "  "})).unwrap_err()), "invalid");
 
-    let renamed_folder = conn
-        .call(
-            "inbox_folder.update",
-            json!({"folder": folder_id, "name": "Reviews"}),
-        )
-        .unwrap();
+    let renamed_folder = conn.call("inbox_folder.update", json!({"folder": folder_id, "name": "Reviews"})).unwrap();
     assert_eq!(renamed_folder["name"], "Reviews");
 
     // Deleting a folder moves its inboxes out of it and keeps them.
-    let deleted = conn
-        .call("inbox_folder.delete", json!({"folder": folder_id}))
-        .unwrap();
+    let deleted = conn.call("inbox_folder.delete", json!({"folder": folder_id})).unwrap();
     assert_eq!(deleted["moved"], json!([second_id]), "{deleted}");
-    sub.event_until(|kind, data| {
-        kind == "inbox.folder.deleted" && data["folder"] == folder_id.as_str()
-    });
+    sub.event_until(|kind, data| kind == "inbox.folder.deleted" && data["folder"] == folder_id.as_str());
     let listed = conn.call("inbox.list", json!({})).unwrap();
-    assert_eq!(
-        (
-            listed["inboxes"].as_array().unwrap().len(),
-            listed["folders"].clone()
-        ),
-        (2, json!([])),
-        "{listed}"
-    );
-    assert!(
-        listed["inboxes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|row| row["folder"].is_null())
-    );
+    assert_eq!((listed["inboxes"].as_array().unwrap().len(), listed["folders"].clone()), (2, json!([])), "{listed}");
+    assert!(listed["inboxes"].as_array().unwrap().iter().all(|row| row["folder"].is_null()));
 
-    conn.call("inbox.delete", json!({"inbox": second_id}))
-        .unwrap();
+    conn.call("inbox.delete", json!({"inbox": second_id})).unwrap();
     sub.event_until(|kind, data| kind == "inbox.deleted" && data["inbox"] == second_id.as_str());
-    assert_eq!(
-        kind(
-            &conn
-                .call("inbox.delete", json!({"inbox": second_id}))
-                .unwrap_err()
-        ),
-        "not_found"
-    );
-    assert_eq!(
-        kind(
-            &conn
-                .call("inbox_folder.delete", json!({"folder": folder_id}))
-                .unwrap_err()
-        ),
-        "not_found"
-    );
+    assert_eq!(kind(&conn.call("inbox.delete", json!({"inbox": second_id})).unwrap_err()), "not_found");
+    assert_eq!(kind(&conn.call("inbox_folder.delete", json!({"folder": folder_id})).unwrap_err()), "not_found");
 }
 
 #[test]
-fn a_deliver_node_names_its_inbox_and_a_missing_or_remote_one_is_a_node_error_while_the_rest_runs()
-{
+fn a_deliver_node_names_its_inbox_and_a_missing_or_remote_one_is_a_node_error_while_the_rest_runs() {
     let h = Harness::start();
-    fake_search_gh(
-        &h,
-        &search_answer(&[(7, "Add inbox", "2026-12-05T10:00:00Z")]),
-    );
+    fake_search_gh(&h, &search_answer(&[(7, "Add inbox", "2026-12-05T10:00:00Z")]));
     let mut conn = h.conn();
     let both = "name: Both\nnodes:\n  - {id: prs, type: github, query: \"is:open is:pr\"}\n  - {id: to-here, type: deliver, inbox: HERE}\n  - {id: to-gone, type: deliver, inbox: in-gone0000}\n  - {id: to-box, type: deliver, inbox: box/in-abcd1234}\nwires:\n  - {from: prs, to: to-here}\n  - {from: prs, to: to-gone}\n  - {from: prs, to: to-box}\n";
     let here = new_inbox(&mut conn, "Here");
     write_workflow(&h, "both", &both.replace("HERE", &here));
-    wait_until("the working delivery to land", || {
-        inbox_count(&mut conn, &here) == 1
-    });
+    wait_until("the working delivery to land", || inbox_count(&mut conn, &here) == 1);
     let nodes = sources(&mut conn);
-    let error_of = |node: &str| {
-        nodes
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|row| row["node"] == node)
-            .unwrap()["error"]
-            .clone()
-    };
+    let error_of = |node: &str| nodes.as_array().unwrap().iter().find(|row| row["node"] == node).unwrap()["error"].clone();
     assert_eq!(error_of("to-here"), Value::Null, "{nodes}");
-    assert_eq!(
-        error_of("to-gone"),
-        json!("no inbox `in-gone0000` on this machine"),
-        "{nodes}"
-    );
-    assert_eq!(
-        error_of("to-box"),
-        json!("delivery to another machine comes later"),
-        "{nodes}"
-    );
-    let got = conn
-        .call("workflow.get", json!({"workflow": "personal:both"}))
-        .unwrap();
-    assert_eq!(
-        got["node_errors"]["to-gone"], "no inbox `in-gone0000` on this machine",
-        "{got}"
-    );
+    assert_eq!(error_of("to-gone"), json!("no inbox `in-gone0000` on this machine"), "{nodes}");
+    assert_eq!(error_of("to-box"), json!("delivery to another machine comes later"), "{nodes}");
+    let got = conn.call("workflow.get", json!({"workflow": "personal:both"})).unwrap();
+    assert_eq!(got["node_errors"]["to-gone"], "no inbox `in-gone0000` on this machine", "{got}");
 }
 
 #[test]
-fn deleting_an_inbox_a_deliver_node_names_is_refused_until_forced_and_deleting_a_workflow_keeps_its_items()
- {
+fn deleting_an_inbox_a_deliver_node_names_is_refused_until_forced_and_deleting_a_workflow_keeps_its_items() {
     let h = Harness::start();
-    fake_search_gh(
-        &h,
-        &search_answer(&[(7, "Add inbox", "2026-12-05T10:00:00Z")]),
-    );
+    fake_search_gh(&h, &search_answer(&[(7, "Add inbox", "2026-12-05T10:00:00Z")]));
     let mut conn = h.conn();
     let mine = start_work(&h, &mut conn);
     wait_until("the item to land", || inbox_count(&mut conn, &mine) == 1);
-    conn.call(
-        "tag.edit",
-        json!({"kind": "inbox", "id": mine, "add": ["x"]}),
-    )
-    .unwrap();
+    conn.call("tag.edit", json!({"kind": "inbox", "id": mine, "add": ["x"]})).unwrap();
 
-    let refused = conn
-        .call("inbox.delete", json!({"inbox": mine}))
-        .unwrap_err();
-    assert!(
-        refused["message"].as_str().unwrap().contains("work"),
-        "the error names the workflow: {refused}"
-    );
+    let refused = conn.call("inbox.delete", json!({"inbox": mine})).unwrap_err();
+    assert!(refused["message"].as_str().unwrap().contains("work"), "the error names the workflow: {refused}");
     assert_eq!(inbox_count(&mut conn, &mine), 1);
 
     // Unwiring a node and deleting the workflow keep what the inbox holds.
-    conn.call(
-        "workflow.put",
-        json!({"workflow": "personal:work", "text": "name: Work\nnodes: []\n"}),
-    )
-    .unwrap();
-    assert_eq!(
-        inbox_count(&mut conn, &mine),
-        1,
-        "an unwired inbox keeps its items"
-    );
-    conn.call(
-        "workflow.put",
-        json!({"workflow": "personal:work", "text": work_workflow(&mine)}),
-    )
-    .unwrap();
-    let deleted = conn
-        .call("workflow.delete", json!({"workflow": "personal:work"}))
-        .unwrap();
+    conn.call("workflow.put", json!({"workflow": "personal:work", "text": "name: Work\nnodes: []\n"})).unwrap();
+    assert_eq!(inbox_count(&mut conn, &mine), 1, "an unwired inbox keeps its items");
+    conn.call("workflow.put", json!({"workflow": "personal:work", "text": work_workflow(&mine)})).unwrap();
+    let deleted = conn.call("workflow.delete", json!({"workflow": "personal:work"})).unwrap();
     assert_eq!(deleted["id"], "local/personal:work");
     assert!(!personal(&h.paths.config_home).join("workflows/work.yaml").exists());
-    assert_eq!(
-        inbox_count(&mut conn, &mine),
-        1,
-        "deleting the workflow keeps the items"
-    );
-    assert_eq!(
-        kind(
-            &conn
-                .call("workflow.delete", json!({"workflow": "personal:work"}))
-                .unwrap_err()
-        ),
-        "not_found"
-    );
+    assert_eq!(inbox_count(&mut conn, &mine), 1, "deleting the workflow keeps the items");
+    assert_eq!(kind(&conn.call("workflow.delete", json!({"workflow": "personal:work"})).unwrap_err()), "not_found");
 
     // A forced delete removes the inbox with its tags; the item stays in the store.
-    let item = conn
-        .call("inbox_item.list", json!({"inbox": mine}))
-        .unwrap()["items"][0]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let item = conn.call("inbox_item.list", json!({"inbox": mine})).unwrap()["items"][0]["id"].as_str().unwrap().to_owned();
     write_workflow(&h, "again", &work_workflow(&mine));
-    wait_until("the workflow to load", || {
-        conn.call("workflow.list", json!({})).unwrap()["workflows"]
-            .as_array()
-            .unwrap()
-            .len()
-            == 1
-    });
-    assert_eq!(
-        kind(
-            &conn
-                .call("inbox.delete", json!({"inbox": mine}))
-                .unwrap_err()
-        ),
-        "conflict"
-    );
-    conn.call("inbox.delete", json!({"inbox": mine, "force": true}))
-        .unwrap();
-    assert_eq!(
-        conn.call("inbox.list", json!({})).unwrap()["inboxes"],
-        json!([])
-    );
-    assert_eq!(
-        kind(
-            &conn
-                .call(
-                    "tag.edit",
-                    json!({"kind": "inbox", "id": mine, "add": ["x"]})
-                )
-                .unwrap_err()
-        ),
-        "not_found"
-    );
-    assert!(
-        conn.call("inbox_item.show", json!({"item": item})).unwrap()["inboxes"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
+    wait_until("the workflow to load", || conn.call("workflow.list", json!({})).unwrap()["workflows"].as_array().unwrap().len() == 1);
+    assert_eq!(kind(&conn.call("inbox.delete", json!({"inbox": mine})).unwrap_err()), "conflict");
+    conn.call("inbox.delete", json!({"inbox": mine, "force": true})).unwrap();
+    assert_eq!(conn.call("inbox.list", json!({})).unwrap()["inboxes"], json!([]));
+    assert_eq!(kind(&conn.call("tag.edit", json!({"kind": "inbox", "id": mine, "add": ["x"]})).unwrap_err()), "not_found");
+    assert!(conn.call("inbox_item.show", json!({"item": item})).unwrap()["inboxes"].as_array().unwrap().is_empty());
     let nodes = sources(&mut conn);
-    assert!(
-        nodes.as_array().unwrap().iter().any(|row| row["error"]
-            .as_str()
-            .is_some_and(|e| e.contains("no inbox"))),
-        "{nodes}"
-    );
+    assert!(nodes.as_array().unwrap().iter().any(|row| row["error"].as_str().is_some_and(|e| e.contains("no inbox"))), "{nodes}");
 }
 
 #[test]
 fn workflow_create_makes_an_empty_workflow_with_a_generated_id() {
     let h = Harness::start();
     let mut conn = h.conn();
-    let made = conn
-        .call("workflow.create", json!({"title": "Nightly", "plugin": "personal"}))
-        .unwrap();
+    let made = conn.call("workflow.create", json!({"title": "Nightly", "plugin": "personal"})).unwrap();
     let id = made["id"].as_str().unwrap().to_owned();
-    assert!(
-        id.starts_with("local/personal:wf-") && id.len() == "local/personal:wf-".len() + 8,
-        "{made}"
-    );
+    assert!(id.starts_with("local/personal:wf-") && id.len() == "local/personal:wf-".len() + 8, "{made}");
     let stem = id.strip_prefix("local/personal:").unwrap();
     assert!(personal(&h.paths.config_home).join(format!("workflows/{stem}.yaml")).exists());
     wait_until("the workflow to list", || {
         conn.call("workflow.list", json!({})).unwrap()["workflows"]
             == json!([{"id": id, "machine": "local", "title": "Nightly", "error": null, "job": format!("workflow:personal:{stem}"), "on": true, "new": false, "tags": []}])
     });
-    assert_eq!(
-        kind(
-            &conn
-                .call("workflow.create", json!({"title": " ", "plugin": "personal"}))
-                .unwrap_err()
-        ),
-        "invalid"
-    );
+    assert_eq!(kind(&conn.call("workflow.create", json!({"title": " ", "plugin": "personal"})).unwrap_err()), "invalid");
     let unplaced = conn.call("workflow.create", json!({"title": "Nightly"})).unwrap_err();
     assert_eq!(kind(&unplaced), "invalid");
     assert!(message(&unplaced).contains("name the plugin to make it in"), "{unplaced}");
@@ -6576,29 +6086,15 @@ fn workflow_rename_changes_the_title_and_keeps_the_rest_of_the_file() {
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     let before = "# my notes\nname: Work\nnodes: []\n# tail\n";
     std::fs::write(&file, before).unwrap();
-    wait_until("the workflow to list", || {
-        conn.call("workflow.list", json!({})).unwrap()["workflows"][0]["title"] == "Work"
-    });
-    let renamed = conn
-        .call("workflow.rename", json!({"workflow": "local/personal:work", "title": "  Next: one "}))
-        .unwrap();
+    wait_until("the workflow to list", || conn.call("workflow.list", json!({})).unwrap()["workflows"][0]["title"] == "Work");
+    let renamed = conn.call("workflow.rename", json!({"workflow": "local/personal:work", "title": "  Next: one "})).unwrap();
     assert_eq!(renamed, json!({"id": "local/personal:work", "machine": "local", "title": "Next: one"}));
-    assert_eq!(
-        conn.call("workflow.list", json!({})).unwrap()["workflows"][0]["title"],
-        "Next: one",
-        "the list shows the new title at once"
-    );
+    assert_eq!(conn.call("workflow.list", json!({})).unwrap()["workflows"][0]["title"], "Next: one", "the list shows the new title at once");
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(text.starts_with("# my notes\nname: "), "{text}");
     assert!(text.ends_with("\nnodes: []\n# tail\n"), "{text}");
-    assert_eq!(
-        kind(&conn.call("workflow.rename", json!({"workflow": "nowhere", "title": "X"})).unwrap_err()),
-        "not_found"
-    );
-    assert_eq!(
-        kind(&conn.call("workflow.rename", json!({"workflow": "personal:work", "title": "  "})).unwrap_err()),
-        "invalid"
-    );
+    assert_eq!(kind(&conn.call("workflow.rename", json!({"workflow": "nowhere", "title": "X"})).unwrap_err()), "not_found");
+    assert_eq!(kind(&conn.call("workflow.rename", json!({"workflow": "personal:work", "title": "  "})).unwrap_err()), "invalid");
 }
 
 #[test]
@@ -6606,13 +6102,9 @@ fn tag_edit_workflow_shows_on_the_list_survives_a_rename_and_goes_with_the_delet
     let h = Harness::start();
     let mut conn = h.conn();
     write_workflow(&h, "work", "name: Work\nnodes: []\n");
-    wait_until("the workflow to list", || {
-        conn.call("workflow.list", json!({})).unwrap()["workflows"][0]["title"] == "Work"
-    });
+    wait_until("the workflow to list", || conn.call("workflow.list", json!({})).unwrap()["workflows"][0]["title"] == "Work");
     let tags_of = |conn: &mut Conn| conn.call("workflow.list", json!({})).unwrap()["workflows"][0]["tags"].clone();
-    let edited = conn
-        .call("tag.edit", json!({"kind": "workflow", "id": "personal:work", "add": ["Team", "ui"]}))
-        .unwrap();
+    let edited = conn.call("tag.edit", json!({"kind": "workflow", "id": "personal:work", "add": ["Team", "ui"]})).unwrap();
     assert_eq!(edited["tags"], json!(["Team", "ui"]));
     assert_eq!(edited["id"], "local/personal:work");
     let counted = conn.call("tag.list", json!({})).unwrap();
@@ -6621,18 +6113,13 @@ fn tag_edit_workflow_shows_on_the_list_survives_a_rename_and_goes_with_the_delet
     assert_eq!(tags_of(&mut conn), json!(["Team", "ui"]));
     conn.call("tag.set", json!({"kind": "workflow", "id": "local/personal:work", "tags": ["ui"]})).unwrap();
     assert_eq!(tags_of(&mut conn), json!(["ui"]), "a local/ id is this machine's");
-    assert_eq!(
-        kind(&conn.call("tag.edit", json!({"kind": "workflow", "id": "nowhere", "add": ["x"]})).unwrap_err()),
-        "not_found"
-    );
+    assert_eq!(kind(&conn.call("tag.edit", json!({"kind": "workflow", "id": "nowhere", "add": ["x"]})).unwrap_err()), "not_found");
     conn.call("workflow.rename", json!({"workflow": "personal:work", "title": "Next"})).unwrap();
     assert_eq!(tags_of(&mut conn), json!(["ui"]), "a rename keeps the tags");
 
     conn.call("workflow.delete", json!({"workflow": "personal:work"})).unwrap();
     write_workflow(&h, "work", "name: Work\nnodes: []\n");
-    wait_until("the workflow to list again", || {
-        conn.call("workflow.list", json!({})).unwrap()["workflows"][0]["title"] == "Work"
-    });
+    wait_until("the workflow to list again", || conn.call("workflow.list", json!({})).unwrap()["workflows"][0]["title"] == "Work");
     assert_eq!(tags_of(&mut conn), json!([]), "a deleted workflow takes its tags");
 }
 
@@ -6657,22 +6144,10 @@ fn seed_old_sheet(paths: &Paths, store: &mut sessions::SessionStore) {
     };
     let (one, _) = inbox.upsert(&item("acme/app#1", 1000), 1).unwrap();
     let (two, _) = inbox.upsert(&item("acme/app#2", 2000), 1).unwrap();
-    inbox
-        .replace_source("work/prs", &["work/mine".to_owned()], &[one, two], &[])
-        .unwrap();
+    inbox.replace_source("work/prs", &["work/mine".to_owned()], &[one, two], &[]).unwrap();
     inbox.set_seen("work/mine", 1500).unwrap();
-    store
-        .set_item_tags(
-            ("local", sessions::ItemKind::Inbox, "work/mine"),
-            &["team".to_owned()],
-        )
-        .unwrap();
-    store
-        .set_item_tags(
-            ("local", sessions::ItemKind::Folder, "work/Pull requests"),
-            &["ci".to_owned()],
-        )
-        .unwrap();
+    store.set_item_tags(("local", sessions::ItemKind::Inbox, "work/mine"), &["team".to_owned()]).unwrap();
+    store.set_item_tags(("local", sessions::ItemKind::Folder, "work/Pull requests"), &["ci".to_owned()]).unwrap();
 }
 
 #[test]
@@ -6685,56 +6160,21 @@ fn old_sheets_become_workflows_and_inboxes_at_start_and_keep_their_items_marks_a
     assert_eq!(inboxes.len(), 2, "{listed}");
     let mine = inboxes.iter().find(|row| row["title"] == "My PRs").unwrap();
     let loose = inboxes.iter().find(|row| row["title"] == "Loose").unwrap();
-    assert!(
-        mine["id"].as_str().unwrap().starts_with("local/in-") && loose["folder"].is_null(),
-        "{listed}"
-    );
-    assert_eq!(
-        (
-            mine["open"].clone(),
-            mine["unread"].clone(),
-            mine["tags"].clone(),
-            mine["folder_tags"].clone()
-        ),
-        (json!(2), json!(1), json!(["team"]), json!(["ci"])),
-        "{mine}"
-    );
+    assert!(mine["id"].as_str().unwrap().starts_with("local/in-") && loose["folder"].is_null(), "{listed}");
+    assert_eq!((mine["open"].clone(), mine["unread"].clone(), mine["tags"].clone(), mine["folder_tags"].clone()), (json!(2), json!(1), json!(["team"]), json!(["ci"])), "{mine}");
     assert_eq!(listed["folders"][0]["name"], "Pull requests");
     assert_eq!(listed["folders"][0]["tags"], json!(["ci"]));
 
     let workflows = conn.call("workflow.list", json!({})).unwrap();
-    assert_eq!(
-        workflows["workflows"].as_array().unwrap().len(),
-        1,
-        "{workflows}"
-    );
-    let workflow = workflows["workflows"][0]["id"]
-        .as_str()
-        .unwrap()
-        .strip_prefix("local/personal:")
-        .unwrap()
-        .to_owned();
+    assert_eq!(workflows["workflows"].as_array().unwrap().len(), 1, "{workflows}");
+    let workflow = workflows["workflows"][0]["id"].as_str().unwrap().strip_prefix("local/personal:").unwrap().to_owned();
     assert!(workflow.starts_with("wf-"), "{workflows}");
     assert_eq!(workflows["workflows"][0]["title"], "Work");
-    let text = std::fs::read_to_string(
-        personal(&h.paths.config_home).join(format!("workflows/{workflow}.yaml")),
-    )
-    .unwrap();
+    let text = std::fs::read_to_string(personal(&h.paths.config_home).join(format!("workflows/{workflow}.yaml"))).unwrap();
     assert!(text.contains("type: deliver") && text.contains("inbox: $inbox.my_prs"), "{text}");
     assert_eq!(binding_target(&mut conn, "personal", "inbox.my_prs").as_deref(), mine["id"].as_str().unwrap().strip_prefix("local/"), "the plugin's key names the inbox the sheet filled");
-    assert!(
-        h.paths
-            .config_home
-            .join("inbox/work.yaml.migrated")
-            .exists()
-            && !h.paths.config_home.join("inbox/work.yaml").exists(),
-        "nothing is deleted"
-    );
-    assert_eq!(
-        conn.call("workflow.migrate", json!({})).unwrap()["pending"],
-        false,
-        "a second run has nothing to do"
-    );
+    assert!(h.paths.config_home.join("inbox/work.yaml.migrated").exists() && !h.paths.config_home.join("inbox/work.yaml").exists(), "nothing is deleted");
+    assert_eq!(conn.call("workflow.migrate", json!({})).unwrap()["pending"], false, "a second run has nothing to do");
 }
 
 #[test]
@@ -6744,69 +6184,24 @@ fn workflow_migrate_dry_run_prints_the_plan_and_changes_nothing() {
         seed_old_sheet(paths, store);
     });
     let mut conn = h.conn();
-    assert!(
-        h.paths.config_home.join("inbox/work.yaml").exists()
-            && !personal(&h.paths.config_home).join("workflows").exists(),
-        "the daemon left the old files"
-    );
+    assert!(h.paths.config_home.join("inbox/work.yaml").exists() && !personal(&h.paths.config_home).join("workflows").exists(), "the daemon left the old files");
 
-    let plan = conn
-        .call("workflow.migrate", json!({"dry_run": true}))
-        .unwrap();
+    let plan = conn.call("workflow.migrate", json!({"dry_run": true})).unwrap();
     assert_eq!(
-        (
-            plan["pending"].clone(),
-            plan["dry_run"].clone(),
-            plan["memberships"].clone(),
-            plan["marks"].clone(),
-            plan["tagged"].clone(),
-            plan["folders"].clone()
-        ),
-        (
-            json!(true),
-            json!(true),
-            json!(2),
-            json!(1),
-            json!(2),
-            json!(["Pull requests"])
-        ),
+        (plan["pending"].clone(), plan["dry_run"].clone(), plan["memberships"].clone(), plan["marks"].clone(), plan["tagged"].clone(), plan["folders"].clone()),
+        (json!(true), json!(true), json!(2), json!(1), json!(2), json!(["Pull requests"])),
         "{plan}"
     );
-    assert_eq!(
-        (
-            plan["sheets"][0]["sheet"].as_str(),
-            plan["sheets"][0]["workflow"].as_str()
-        ),
-        (Some("work"), Some("wf-<new>")),
-        "{plan}"
-    );
+    assert_eq!((plan["sheets"][0]["sheet"].as_str(), plan["sheets"][0]["workflow"].as_str()), (Some("work"), Some("wf-<new>")), "{plan}");
     assert!(
-        h.paths.config_home.join("inbox/work.yaml").exists()
-            && !personal(&h.paths.config_home).join("workflows").exists()
-            && !h.paths.config_home.join("inbox/.migration.json").exists(),
+        h.paths.config_home.join("inbox/work.yaml").exists() && !personal(&h.paths.config_home).join("workflows").exists() && !h.paths.config_home.join("inbox/.migration.json").exists(),
         "a dry run writes nothing"
     );
-    assert_eq!(
-        conn.call("inbox.list", json!({})).unwrap()["inboxes"],
-        json!([])
-    );
+    assert_eq!(conn.call("inbox.list", json!({})).unwrap()["inboxes"], json!([]));
 
     let done = conn.call("workflow.migrate", json!({})).unwrap();
-    assert_eq!(
-        (
-            done["pending"].clone(),
-            done["sheets"][0]["inboxes"].as_array().unwrap().len()
-        ),
-        (json!(true), 2),
-        "{done}"
-    );
-    assert_eq!(
-        conn.call("inbox.list", json!({})).unwrap()["inboxes"]
-            .as_array()
-            .unwrap()
-            .len(),
-        2
-    );
+    assert_eq!((done["pending"].clone(), done["sheets"][0]["inboxes"].as_array().unwrap().len()), (json!(true), 2), "{done}");
+    assert_eq!(conn.call("inbox.list", json!({})).unwrap()["inboxes"].as_array().unwrap().len(), 2);
 }
 
 #[test]
@@ -6829,7 +6224,12 @@ fn terminal_hc_runs_hc_with_the_terminal_after_the_command_and_answers_its_code_
 
     assert_eq!(
         *hc.calls.lock().unwrap(),
-        [vec!["read".to_owned(), agent.clone(), "--lines".to_owned(), "5".to_owned()], vec!["wait".into(), "t9".into(), "--output".into(), "done".into()], vec!["ls".to_owned()], vec!["server".to_owned(), "status".to_owned()]],
+        [
+            vec!["read".to_owned(), agent.clone(), "--lines".to_owned(), "5".to_owned()],
+            vec!["wait".into(), "t9".into(), "--output".into(), "done".into()],
+            vec!["ls".to_owned()],
+            vec!["server".to_owned(), "status".to_owned()]
+        ],
         "the terminal goes after a terminal command only; other commands run as given"
     );
     assert_eq!(kind(&conn.call("terminal.hc", json!({"session": "nope", "args": ["read"]})).unwrap_err()), "not_found");
@@ -6868,19 +6268,10 @@ fn gh_polls(h: &Harness) -> usize {
 
 /// Makes the `app` and `other` inboxes, writes the split workflow and waits until both fill; answers their ids.
 fn start_split(h: &Harness, conn: &mut Conn, code: &str) -> (String, String) {
-    fake_search_gh(
-        h,
-        &repo_answer(&[
-            ("acme/app", 7, "Add inbox"),
-            ("acme/lib", 3, "Bump"),
-            ("acme/app", 8, "Fix poll"),
-        ]),
-    );
+    fake_search_gh(h, &repo_answer(&[("acme/app", 7, "Add inbox"), ("acme/lib", 3, "Bump"), ("acme/app", 8, "Fix poll")]));
     let (app, other) = (new_inbox(conn, "App"), new_inbox(conn, "Other"));
     write_workflow(h, "work", &split_workflow(&app, &other, code));
-    wait_until("the split inboxes to fill", || {
-        inbox_count(conn, &app) == 2 && inbox_count(conn, &other) == 1
-    });
+    wait_until("the split inboxes to fill", || inbox_count(conn, &app) == 2 && inbox_count(conn, &other) == 1);
     (app, other)
 }
 
@@ -6891,131 +6282,49 @@ fn a_script_node_splits_one_search_into_two_inboxes_and_an_edit_reroutes_at_once
     let (app, other) = start_split(&h, &mut conn, SPLIT_BY_REPO);
     assert_eq!(item_titles(&mut conn, &other), ["Bump"]);
     let listed = conn.call("workflow.list", json!({})).unwrap();
-    let script = listed["sources"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|row| row["kind"] == "script")
-        .unwrap();
-    assert_eq!(
-        (script["id"].as_str(), script["error"].clone()),
-        (Some("local/personal:work/by-repo"), Value::Null),
-        "{listed}"
-    );
+    let script = listed["sources"].as_array().unwrap().iter().find(|row| row["kind"] == "script").unwrap();
+    assert_eq!((script["id"].as_str(), script["error"].clone()), (Some("local/personal:work/by-repo"), Value::Null), "{listed}");
 
     // A script may change the payload an inbox stores, and set a new id, which makes another item of the same source kind.
-    let renamed = split_workflow(
-        &app,
-        &other,
-        "msg.title = 'T: ' + msg.title; if (msg.num === 7) msg.id = msg.id + '-copy'; return [msg, null];",
-    );
-    let put = conn
-        .call("workflow.put", json!({"workflow": "personal:work", "text": renamed}))
-        .unwrap();
-    assert_eq!(
-        (put["id"].as_str(), put["created"].clone()),
-        (Some("local/personal:work"), json!(false)),
-        "{put}"
-    );
-    wait_until("the edit to reroute", || {
-        inbox_count(&mut conn, &other) == 0
-            && item_titles(&mut conn, &app).contains(&"T: Add inbox".to_owned())
-    });
-    let rows = conn
-        .call("inbox_item.list", json!({"inbox": &app}))
-        .unwrap();
-    let copy = rows["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|row| row["payload"]["id"] == "acme/app#7-copy")
-        .unwrap_or_else(|| panic!("{rows}"));
-    let shown = conn
-        .call("inbox_item.show", json!({"item": copy["id"]}))
-        .unwrap();
-    assert_eq!(
-        (
-            shown["key_kind"].as_str(),
-            shown["key_scope"].as_str(),
-            shown["key_id"].as_str()
-        ),
-        (Some("github"), Some("github.com"), Some("acme/app#7-copy")),
-        "{shown}"
-    );
+    let renamed = split_workflow(&app, &other, "msg.title = 'T: ' + msg.title; if (msg.num === 7) msg.id = msg.id + '-copy'; return [msg, null];");
+    let put = conn.call("workflow.put", json!({"workflow": "personal:work", "text": renamed})).unwrap();
+    assert_eq!((put["id"].as_str(), put["created"].clone()), (Some("local/personal:work"), json!(false)), "{put}");
+    wait_until("the edit to reroute", || inbox_count(&mut conn, &other) == 0 && item_titles(&mut conn, &app).contains(&"T: Add inbox".to_owned()));
+    let rows = conn.call("inbox_item.list", json!({"inbox": &app})).unwrap();
+    let copy = rows["items"].as_array().unwrap().iter().find(|row| row["payload"]["id"] == "acme/app#7-copy").unwrap_or_else(|| panic!("{rows}"));
+    let shown = conn.call("inbox_item.show", json!({"item": copy["id"]})).unwrap();
+    assert_eq!((shown["key_kind"].as_str(), shown["key_scope"].as_str(), shown["key_id"].as_str()), (Some("github"), Some("github.com"), Some("acme/app#7-copy")), "{shown}");
 }
 
 #[test]
-fn a_script_that_throws_drops_its_message_and_a_script_that_does_not_compile_never_replaces_the_workflow()
- {
+fn a_script_that_throws_drops_its_message_and_a_script_that_does_not_compile_never_replaces_the_workflow() {
     let h = Harness::start();
     let mut conn = h.conn();
     let mut sub = h.conn();
-    sub.call("events.subscribe", json!({"topics": ["config"]}))
-        .unwrap();
+    sub.call("events.subscribe", json!({"topics": ["config"]})).unwrap();
     let (app, other) = start_split(&h, &mut conn, SPLIT_BY_REPO);
 
-    let throwing = split_workflow(
-        &app,
-        &other,
-        "if (msg.repo === 'acme/lib') throw new Error('no lib for ' + msg.id);\nreturn [msg, null];",
-    );
-    conn.call(
-        "workflow.put",
-        json!({"workflow": "personal:work", "text": throwing}),
-    )
-    .unwrap();
-    wait_until("the thrown message to leave", || {
-        inbox_count(&mut conn, &other) == 0 && inbox_count(&mut conn, &app) == 2
-    });
+    let throwing = split_workflow(&app, &other, "if (msg.repo === 'acme/lib') throw new Error('no lib for ' + msg.id);\nreturn [msg, null];");
+    conn.call("workflow.put", json!({"workflow": "personal:work", "text": throwing})).unwrap();
+    wait_until("the thrown message to leave", || inbox_count(&mut conn, &other) == 0 && inbox_count(&mut conn, &app) == 2);
     wait_until("the node to show the error", || {
-        sources(&mut conn).as_array().unwrap().iter().any(|row| {
-            row["kind"] == "script"
-                && row["error"]
-                    .as_str()
-                    .is_some_and(|e| e.contains("no lib for acme/lib#3"))
-        })
+        sources(&mut conn).as_array().unwrap().iter().any(|row| row["kind"] == "script" && row["error"].as_str().is_some_and(|e| e.contains("no lib for acme/lib#3")))
     });
 
     // A file edit with a script that does not compile: the last good workflow stays, and the error file and config.invalid say why.
     write_workflow(&h, "work", &split_workflow(&app, &other, "return (;"));
-    let invalid = sub.event_until(|kind, data| {
-        kind == "config.invalid" && data["file"] == workflow_file(&h, "work").to_str().unwrap()
-    });
-    assert!(
-        invalid["error"].as_str().unwrap().contains("by-repo"),
-        "{invalid}"
-    );
-    assert!(
-        std::fs::read_to_string(h.paths.data_home.join("workflows/personal--work.error"))
-            .unwrap()
-            .contains("by-repo")
-    );
-    assert_eq!(
-        inbox_count(&mut conn, &app),
-        2,
-        "the last good workflow still runs"
-    );
+    let invalid = sub.event_until(|kind, data| kind == "config.invalid" && data["file"] == workflow_file(&h, "work").to_str().unwrap());
+    assert!(invalid["error"].as_str().unwrap().contains("by-repo"), "{invalid}");
+    assert!(std::fs::read_to_string(h.paths.data_home.join("workflows/personal--work.error")).unwrap().contains("by-repo"));
+    assert_eq!(inbox_count(&mut conn, &app), 2, "the last good workflow still runs");
 
     // The same text through the op is refused before it is written.
     write_workflow(&h, "work", &throwing);
-    wait_until("the good file to clear the error", || {
-        !h.paths.data_home.join("workflows/personal--work.error").exists()
-    });
-    let bad = conn
-        .call(
-            "workflow.put",
-            json!({"workflow": "personal:work", "text": split_workflow(&app, &other, "return (;")}),
-        )
-        .unwrap_err();
+    wait_until("the good file to clear the error", || !h.paths.data_home.join("workflows/personal--work.error").exists());
+    let bad = conn.call("workflow.put", json!({"workflow": "personal:work", "text": split_workflow(&app, &other, "return (;")})).unwrap_err();
     assert_eq!(kind(&bad), "invalid", "{bad}");
-    assert!(
-        bad["message"].as_str().unwrap().contains("by-repo"),
-        "{bad}"
-    );
-    assert_eq!(
-        std::fs::read_to_string(personal(&h.paths.config_home).join("workflows/work.yaml")).unwrap(),
-        throwing
-    );
+    assert!(bad["message"].as_str().unwrap().contains("by-repo"), "{bad}");
+    assert_eq!(std::fs::read_to_string(personal(&h.paths.config_home).join("workflows/work.yaml")).unwrap(), throwing);
 }
 
 #[test]
@@ -7024,91 +6333,28 @@ fn workflow_put_and_get_round_trip_the_file_and_make_a_workflow_that_is_not_ther
     let mut conn = h.conn();
     fake_search_gh(&h, &repo_answer(&[("acme/app", 7, "Add inbox")]));
     assert_eq!(kind(&conn.call("workflow.get", json!({"workflow": "fresh"})).unwrap_err()), "not_found", "a bare id names nothing");
-    assert_eq!(
-        kind(
-            &conn
-                .call("workflow.get", json!({"workflow": "personal:fresh"}))
-                .unwrap_err()
-        ),
-        "not_found"
-    );
+    assert_eq!(kind(&conn.call("workflow.get", json!({"workflow": "personal:fresh"})).unwrap_err()), "not_found");
 
     let fresh_inbox = new_inbox(&mut conn, "Fresh");
-    let text = format!(
-        "# my workflow\n{}",
-        work_workflow(&fresh_inbox).replace("Work", "Fresh")
-    );
-    let made = conn
-        .call("workflow.put", json!({"workflow": "personal:fresh", "text": text}))
-        .unwrap();
-    assert_eq!(
-        (
-            made["id"].as_str(),
-            made["machine"].as_str(),
-            made["created"].clone()
-        ),
-        (Some("local/personal:fresh"), Some("local"), json!(true)),
-        "{made}"
-    );
+    let text = format!("# my workflow\n{}", work_workflow(&fresh_inbox).replace("Work", "Fresh"));
+    let made = conn.call("workflow.put", json!({"workflow": "personal:fresh", "text": text})).unwrap();
+    assert_eq!((made["id"].as_str(), made["machine"].as_str(), made["created"].clone()), (Some("local/personal:fresh"), Some("local"), json!(true)), "{made}");
     // Applied at once: the workflow is listed when the call returns, and nothing waits for the watcher.
-    assert_eq!(
-        conn.call("workflow.list", json!({})).unwrap()["workflows"][0]["id"],
-        "local/personal:fresh"
-    );
+    assert_eq!(conn.call("workflow.list", json!({})).unwrap()["workflows"][0]["id"], "local/personal:fresh");
     for name in ["personal:fresh", "local/personal:fresh"] {
-        let got = conn
-            .call("workflow.get", json!({"workflow": name}))
-            .unwrap();
-        assert_eq!(
-            (
-                got["text"].as_str(),
-                got["error"].clone(),
-                got["id"].as_str(),
-                got["machine"].as_str()
-            ),
-            (
-                Some(text.as_str()),
-                Value::Null,
-                Some("local/personal:fresh"),
-                Some("local")
-            ),
-            "{got}"
-        );
+        let got = conn.call("workflow.get", json!({"workflow": name})).unwrap();
+        assert_eq!((got["text"].as_str(), got["error"].clone(), got["id"].as_str(), got["machine"].as_str()), (Some(text.as_str()), Value::Null, Some("local/personal:fresh"), Some("local")), "{got}");
     }
-    wait_until("the new workflow to fill", || {
-        inbox_count(&mut conn, &fresh_inbox) == 1
-    });
-    let again = conn
-        .call(
-            "workflow.put",
-            json!({"workflow": "personal:fresh", "text": text.clone()}),
-        )
-        .unwrap();
+    wait_until("the new workflow to fill", || inbox_count(&mut conn, &fresh_inbox) == 1);
+    let again = conn.call("workflow.put", json!({"workflow": "personal:fresh", "text": text.clone()})).unwrap();
     assert_eq!(again["created"], false);
 
-    for (workflow, body) in [
-        ("personal:..", text.as_str()),
-        ("personal:fresh", "nodes: ["),
-        (
-            "personal:fresh",
-            "nodes:\n  - {id: a, type: script, code: x}\nwires: [{from: a, to: a}]\n",
-        ),
-    ] {
-        let refused = conn
-            .call("workflow.put", json!({"workflow": workflow, "text": body}))
-            .unwrap_err();
+    for (workflow, body) in [("personal:..", text.as_str()), ("personal:fresh", "nodes: ["), ("personal:fresh", "nodes:\n  - {id: a, type: script, code: x}\nwires: [{from: a, to: a}]\n")] {
+        let refused = conn.call("workflow.put", json!({"workflow": workflow, "text": body})).unwrap_err();
         assert_eq!(kind(&refused), "invalid", "{workflow} {body}: {refused}");
     }
-    assert_eq!(
-        conn.call("workflow.get", json!({"workflow": "personal:fresh"}))
-            .unwrap()["text"],
-        text.as_str(),
-        "a refused text writes nothing"
-    );
-    let leftovers: Vec<String> = std::fs::read_dir(personal(&h.paths.config_home).join("workflows"))
-        .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
+    assert_eq!(conn.call("workflow.get", json!({"workflow": "personal:fresh"})).unwrap()["text"], text.as_str(), "a refused text writes nothing");
+    let leftovers: Vec<String> = std::fs::read_dir(personal(&h.paths.config_home).join("workflows")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
     assert_eq!(leftovers, ["fresh.yaml"], "no temporary file stays");
 }
 
@@ -7119,35 +6365,21 @@ fn a_preview_runs_a_workflow_on_the_last_poll_and_commits_nothing() {
     let (app, other) = start_split(&h, &mut conn, SPLIT_BY_REPO);
     let polls = gh_polls(&h);
 
-    let preview = conn
-        .call("workflow.preview", json!({"workflow": "personal:work"}))
-        .unwrap();
-    assert_eq!(
-        gh_polls(&h),
-        polls,
-        "the last poll is the input: gh is not asked again"
-    );
-    let node = |preview: &Value, id: &str| {
-        preview["nodes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|n| n["id"] == id)
-            .cloned()
-            .unwrap_or_else(|| panic!("{preview}"))
-    };
+    let preview = conn.call("workflow.preview", json!({"workflow": "personal:work"})).unwrap();
+    assert_eq!(gh_polls(&h), polls, "the last poll is the input: gh is not asked again");
+    let node = |preview: &Value, id: &str| preview["nodes"].as_array().unwrap().iter().find(|n| n["id"] == id).cloned().unwrap_or_else(|| panic!("{preview}"));
     let split = node(&preview, "by-repo");
-    assert_eq!((split["kind"].as_str(), split["received"].clone(), split["emitted"][0]["count"].clone(), split["emitted"][1]["count"].clone(), split["dropped"].clone()), (Some("script"), json!(3), json!(2), json!(1), json!(0)), "{preview}");
+    assert_eq!(
+        (split["kind"].as_str(), split["received"].clone(), split["emitted"][0]["count"].clone(), split["emitted"][1]["count"].clone(), split["dropped"].clone()),
+        (Some("script"), json!(3), json!(2), json!(1), json!(0)),
+        "{preview}"
+    );
     assert_eq!(split["emitted"][1]["sample"][0]["id"], "acme/lib#3");
     assert_eq!((node(&preview, "app")["items"].clone(), node(&preview, "other")["items"].clone()), (json!(["acme/app#7", "acme/app#8"]), json!(["acme/lib#3"])), "{preview}");
     assert_eq!(preview["nodes"][0]["id"], "prs", "nodes come in the order they ran");
 
     // Input replaces a source's messages, and an unsaved text runs instead of the file. `kv` writes of the run stay in memory for it.
-    let dedupe = split_workflow(
-        &app,
-        &other,
-        "if (kv.has(msg.id)) return null;\nkv.set(msg.id, 1, {ttl: 60});\nconsole.log('new', msg.id);\nreturn [msg, null];",
-    );
+    let dedupe = split_workflow(&app, &other, "if (kv.has(msg.id)) return null;\nkv.set(msg.id, 1, {ttl: 60});\nconsole.log('new', msg.id);\nreturn [msg, null];");
     for _ in 0..2 {
         let run = conn.call("workflow.preview", json!({"workflow": "personal:work", "text": dedupe, "input": {"prs": [{"id": "acme/app#50", "repo": "acme/app"}, {"id": "acme/app#50", "repo": "acme/app"}, {"id": "acme/app#51", "repo": "acme/app"}]}})).unwrap();
         let split = node(&run, "by-repo");
@@ -7156,83 +6388,23 @@ fn a_preview_runs_a_workflow_on_the_last_poll_and_commits_nothing() {
     }
 
     // Nothing landed: the inboxes and the stored workflow are as they were, and the real poll still sees an empty kv.
-    assert_eq!(
-        (inbox_count(&mut conn, &app), inbox_count(&mut conn, &other)),
-        (2, 1)
-    );
-    assert_eq!(
-        conn.call("workflow.get", json!({"workflow": "personal:work"}))
-            .unwrap()["text"],
-        split_workflow(&app, &other, SPLIT_BY_REPO).as_str()
-    );
+    assert_eq!((inbox_count(&mut conn, &app), inbox_count(&mut conn, &other)), (2, 1));
+    assert_eq!(conn.call("workflow.get", json!({"workflow": "personal:work"})).unwrap()["text"], split_workflow(&app, &other, SPLIT_BY_REPO).as_str());
     conn.call("workflow.put", json!({"workflow": "personal:work", "text": split_workflow(&app, &other, "if (kv.has(msg.id)) return null;\nkv.set(msg.id, 1);\nreturn [msg, null];")})).unwrap();
-    wait_until("the first real poll to take every item", || {
-        inbox_count(&mut conn, &app) == 3 && inbox_count(&mut conn, &other) == 0
-    });
-    conn.call("workflow.refresh", json!({"workflow": "personal:work"}))
-        .unwrap();
-    wait_until("the second real poll to find every id in kv", || {
-        inbox_count(&mut conn, &app) == 0
-    });
+    wait_until("the first real poll to take every item", || inbox_count(&mut conn, &app) == 3 && inbox_count(&mut conn, &other) == 0);
+    conn.call("workflow.refresh", json!({"workflow": "personal:work"})).unwrap();
+    wait_until("the second real poll to find every id in kv", || inbox_count(&mut conn, &app) == 0);
 
     // A text that would poll a source the daemon has no snapshot for asks gh once and keeps nothing.
     let polls = gh_polls(&h);
-    let new_source = format!(
-        "nodes:\n  - {{id: other-search, type: github, query: \"is:open label:x\"}}\n  - {{id: in, type: deliver, inbox: {app}}}\nwires: [{{from: other-search, to: in}}]\n"
-    );
-    let run = conn
-        .call(
-            "workflow.preview",
-            json!({"workflow": "scratch", "text": new_source}),
-        )
-        .unwrap();
-    assert_eq!(
-        (
-            gh_polls(&h),
-            node(&run, "in")["items"].as_array().unwrap().len()
-        ),
-        (polls + 1, 3),
-        "{run}"
-    );
-    assert_eq!(
-        conn.call("workflow.list", json!({})).unwrap()["workflows"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1,
-        "an unsaved workflow is not a workflow"
-    );
+    let new_source = format!("nodes:\n  - {{id: other-search, type: github, query: \"is:open label:x\"}}\n  - {{id: in, type: deliver, inbox: {app}}}\nwires: [{{from: other-search, to: in}}]\n");
+    let run = conn.call("workflow.preview", json!({"workflow": "scratch", "text": new_source})).unwrap();
+    assert_eq!((gh_polls(&h), node(&run, "in")["items"].as_array().unwrap().len()), (polls + 1, 3), "{run}");
+    assert_eq!(conn.call("workflow.list", json!({})).unwrap()["workflows"].as_array().unwrap().len(), 1, "an unsaved workflow is not a workflow");
 
-    assert_eq!(
-        kind(
-            &conn
-                .call("workflow.preview", json!({"workflow": "nowhere"}))
-                .unwrap_err()
-        ),
-        "not_found"
-    );
-    assert_eq!(
-        kind(
-            &conn
-                .call(
-                    "workflow.preview",
-                    json!({"workflow": "personal:work", "text": split_workflow(&app, &other, "return (;")})
-                )
-                .unwrap_err()
-        ),
-        "invalid"
-    );
-    assert_eq!(
-        kind(
-            &conn
-                .call(
-                    "workflow.preview",
-                    json!({"workflow": "personal:work", "input": {"by-repo": []}})
-                )
-                .unwrap_err()
-        ),
-        "invalid"
-    );
+    assert_eq!(kind(&conn.call("workflow.preview", json!({"workflow": "nowhere"})).unwrap_err()), "not_found");
+    assert_eq!(kind(&conn.call("workflow.preview", json!({"workflow": "personal:work", "text": split_workflow(&app, &other, "return (;")})).unwrap_err()), "invalid");
+    assert_eq!(kind(&conn.call("workflow.preview", json!({"workflow": "personal:work", "input": {"by-repo": []}})).unwrap_err()), "invalid");
 }
 
 #[test]
@@ -7241,20 +6413,16 @@ fn a_workflow_reads_as_a_graph_with_descriptions_and_its_file_path() {
     let mut conn = h.conn();
     fake_search_gh(&h, &repo_answer(&[("acme/app", 7, "Add inbox")]));
     let (app, other) = (new_inbox(&mut conn, "App"), new_inbox(&mut conn, "Other"));
-    let text = split_workflow(&app, &other, SPLIT_BY_REPO)
-        .replacen("name: Work\n", "name: Work\ndescription: |\n  Sorts **PRs** by repo.\n  Second line.\n", 1)
-        .replacen("{id: prs,", "{id: prs, description: My PRs.,", 1);
-    conn.call("workflow.put", json!({"workflow": "personal:work", "text": text}))
-        .unwrap();
-
-    let got = conn
-        .call("workflow.get", json!({"workflow": "personal:work"}))
-        .unwrap();
-    assert_eq!(got["error"], Value::Null, "{got}");
-    assert_eq!(
-        got["path"],
-        personal(&h.paths.config_home).join("workflows/work.yaml").to_string_lossy().as_ref()
+    let text = split_workflow(&app, &other, SPLIT_BY_REPO).replacen("name: Work\n", "name: Work\ndescription: |\n  Sorts **PRs** by repo.\n  Second line.\n", 1).replacen(
+        "{id: prs,",
+        "{id: prs, description: My PRs.,",
+        1,
     );
+    conn.call("workflow.put", json!({"workflow": "personal:work", "text": text})).unwrap();
+
+    let got = conn.call("workflow.get", json!({"workflow": "personal:work"})).unwrap();
+    assert_eq!(got["error"], Value::Null, "{got}");
+    assert_eq!(got["path"], personal(&h.paths.config_home).join("workflows/work.yaml").to_string_lossy().as_ref());
     assert_eq!(got["text"], text);
     let graph = got["graph"].clone();
     assert_eq!(graph["name"], "Work");
@@ -7268,50 +6436,26 @@ fn a_workflow_reads_as_a_graph_with_descriptions_and_its_file_path() {
 
     // A put writes the text as given, comments included.
     let commented = format!("# keep me\n{text}");
-    let put = conn
-        .call("workflow.put", json!({"workflow": "personal:work", "text": commented}))
-        .unwrap();
+    let put = conn.call("workflow.put", json!({"workflow": "personal:work", "text": commented})).unwrap();
     assert_eq!(put["created"], false, "{put}");
     assert!(put.get("comments_dropped").is_none(), "{put}");
-    let kept = conn
-        .call("workflow.get", json!({"workflow": "personal:work"}))
-        .unwrap();
+    let kept = conn.call("workflow.get", json!({"workflow": "personal:work"})).unwrap();
     assert_eq!(kept["text"], commented);
 
     // A graph is no longer an input, and a description that is not text is refused with nothing written.
-    let by_graph = conn
-        .call("workflow.put", json!({"workflow": "personal:work", "graph": graph}))
-        .unwrap_err();
-    let neither = conn
-        .call("workflow.put", json!({"workflow": "personal:work"}))
-        .unwrap_err();
-    let bad_description = conn
-        .call("workflow.put", json!({"workflow": "personal:work", "text": "description: [a]\nnodes: []\n"}))
-        .unwrap_err();
+    let by_graph = conn.call("workflow.put", json!({"workflow": "personal:work", "graph": graph})).unwrap_err();
+    let neither = conn.call("workflow.put", json!({"workflow": "personal:work"})).unwrap_err();
+    let bad_description = conn.call("workflow.put", json!({"workflow": "personal:work", "text": "description: [a]\nnodes: []\n"})).unwrap_err();
     for refused in [&by_graph, &neither, &bad_description] {
         assert!(matches!(kind(refused), "invalid" | "invalid_params"), "{refused}");
     }
-    assert_eq!(
-        conn.call("workflow.get", json!({"workflow": "personal:work"}))
-            .unwrap()["text"],
-        kept["text"],
-        "a refused put writes nothing"
-    );
+    assert_eq!(conn.call("workflow.get", json!({"workflow": "personal:work"})).unwrap()["text"], kept["text"], "a refused put writes nothing");
 
     // A text that does not parse reads back as text with its error and no graph.
     write_workflow(&h, "broken", "nodes: [");
-    wait_until("the broken file to be refused", || {
-        conn.call("workflow.get", json!({"workflow": "personal:broken"}))
-            .is_ok_and(|got| got["error"].is_string())
-    });
-    let broken = conn
-        .call("workflow.get", json!({"workflow": "personal:broken"}))
-        .unwrap();
-    assert_eq!(
-        (broken["graph"].clone(), broken["ports"].clone()),
-        (Value::Null, json!({})),
-        "{broken}"
-    );
+    wait_until("the broken file to be refused", || conn.call("workflow.get", json!({"workflow": "personal:broken"})).is_ok_and(|got| got["error"].is_string()));
+    let broken = conn.call("workflow.get", json!({"workflow": "personal:broken"})).unwrap();
+    assert_eq!((broken["graph"].clone(), broken["ports"].clone()), (Value::Null, json!({})), "{broken}");
 }
 
 // ---- posted items ---------------------------------------------------------------
@@ -7330,7 +6474,11 @@ fn a_post_twice_with_one_key_leaves_one_item_and_a_post_without_a_key_adds_one_e
     assert_eq!(first["id"], again["id"], "one key is one item");
     assert_eq!(item_titles(&mut conn, &log), ["Swept fix-menu again"], "the repost updates the item");
     let shown = conn.call("inbox_item.show", json!({"item": first["id"]})).unwrap();
-    assert_eq!((shown["kind"].as_str(), shown["payload"]["body"].as_str(), shown["url"].as_str()), (Some("post"), Some("It was **stale**."), Some("")), "a repost replaces title, url and body: {shown}");
+    assert_eq!(
+        (shown["kind"].as_str(), shown["payload"]["body"].as_str(), shown["url"].as_str()),
+        (Some("post"), Some("It was **stale**."), Some("")),
+        "a repost replaces title, url and body: {shown}"
+    );
 
     let elsewhere = post(&mut conn, json!({"inbox": other, "title": "Swept fix-menu", "key": "s-1"}));
     assert_ne!(elsewhere["id"], first["id"], "a key names an item in its own inbox");
@@ -7356,7 +6504,8 @@ fn a_cron_source_delivers_its_newest_due_time_and_the_next_one_replaces_it() {
     let mut conn = h.conn();
     *h.clock.lock().unwrap() = at("2026-12-07T09:00:30");
     let inbox = new_inbox(&mut conn, "Mornings");
-    let text = format!("name: Mornings\nnodes:\n  - id: morning\n    type: cron\n    schedule: \"0 9 * * *\"\n  - id: to\n    type: deliver\n    inbox: {inbox}\nwires:\n  - {{ from: morning, to: to }}\n");
+    let text =
+        format!("name: Mornings\nnodes:\n  - id: morning\n    type: cron\n    schedule: \"0 9 * * *\"\n  - id: to\n    type: deliver\n    inbox: {inbox}\nwires:\n  - {{ from: morning, to: to }}\n");
     write_workflow(&h, "mornings", &text);
     wait_until("the due time to land", || item_titles(&mut conn, &inbox) == ["morning 2026-12-07 09:00"]);
 
@@ -7382,7 +6531,9 @@ fn a_slow_exec_source_does_not_hold_back_a_cron_and_a_panicking_poll_fails_only_
     write_workflow(&h, "ci", &exec_workflow(&h, "touch \"$LIST_DIR/slow-started\"; sleep 4; touch \"$LIST_DIR/slow-done\"; echo []", "30s", &ci));
     wait_until("the slow command to start", || started.exists());
 
-    let cron = format!("name: Mornings\nnodes:\n  - id: morning\n    type: cron\n    schedule: \"0 9 * * *\"\n    missed: skip\n  - id: to\n    type: deliver\n    inbox: {mornings}\nwires:\n  - {{ from: morning, to: to }}\n");
+    let cron = format!(
+        "name: Mornings\nnodes:\n  - id: morning\n    type: cron\n    schedule: \"0 9 * * *\"\n    missed: skip\n  - id: to\n    type: deliver\n    inbox: {mornings}\nwires:\n  - {{ from: morning, to: to }}\n"
+    );
     write_workflow(&h, "mornings", &cron);
     wait_until("the due time to land", || item_titles(&mut conn, &mornings) == ["morning 2026-12-07 09:00"]);
     assert!(!done.exists(), "the cron landed while the exec command still ran");
@@ -7598,7 +6749,11 @@ fn homelab_runs_from_its_plugin_folder_by_inbox_keys_and_env_and_keeps_its_inbox
     let plugin = team.join("homelab");
     std::fs::create_dir_all(plugin.join("scripts")).unwrap();
     let script = plugin.join("scripts/items.sh");
-    std::fs::write(&script, "#!/bin/sh\npwd > \"$KTRLR_PLUGIN_STATE/cwd\"\nprintf '%s' \"$KTRLR_INBOX_ALERTS\" > \"$KTRLR_PLUGIN_STATE/inbox\"\necho \"[{\\\"id\\\": \\\"r-$1\\\", \\\"title\\\": \\\"Repo $1\\\"}]\"\n").unwrap();
+    std::fs::write(
+        &script,
+        "#!/bin/sh\npwd > \"$KTRLR_PLUGIN_STATE/cwd\"\nprintf '%s' \"$KTRLR_INBOX_ALERTS\" > \"$KTRLR_PLUGIN_STATE/inbox\"\necho \"[{\\\"id\\\": \\\"r-$1\\\", \\\"title\\\": \\\"Repo $1\\\"}]\"\n",
+    )
+    .unwrap();
     std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     std::fs::write(
         plugin.join("plugin.yaml"),
@@ -7831,7 +6986,8 @@ fn moving_a_workspace_into_a_plugin_keeps_its_schedule_switch_and_a_copy_takes_o
     let h = Harness::start();
     let mut conn = h.conn();
     let schedule = json!({"id": "daily", "cron": "0 9 * * *", "prompt": "check in", "on_missed": "skip"});
-    conn.call("workspace.create", json!({"plugin": "personal", "machine": "local", "dir": "notes", "name": "Notes", "command": CHAT_COMMAND, "context": "Be brief.", "schedules": [schedule]})).unwrap();
+    conn.call("workspace.create", json!({"plugin": "personal", "machine": "local", "dir": "notes", "name": "Notes", "command": CHAT_COMMAND, "context": "Be brief.", "schedules": [schedule]}))
+        .unwrap();
     assert_eq!(job_row(&mut conn, "schedule:personal:notes#daily")["on"], true);
     let root = personal(&h.paths.config_home).join("workspaces");
     std::fs::write(root.join("notes/notes.md"), "mine\n").unwrap();
@@ -7872,7 +7028,11 @@ fn a_plugin_cron_takes_its_schedule_from_an_input_and_follows_a_new_value() {
     let team = team_collection(&h, &mut conn, &["lab"]);
     let lab = team.join("lab");
     std::fs::write(lab.join("plugin.yaml"), "schema: 1\ninputs:\n  when: { type: cron, default: \"0 9 * * *\" }\ninboxes:\n  - { key: ticks, title: Ticks }\n").unwrap();
-    std::fs::write(lab.join("workflows/tick.yaml"), "name: Tick\nnodes:\n  - { id: tick, type: cron, schedule: $inputs.when, missed: skip }\n  - { id: to, type: deliver, inbox: $inbox.ticks }\nwires:\n  - { from: tick, to: to }\n").unwrap();
+    std::fs::write(
+        lab.join("workflows/tick.yaml"),
+        "name: Tick\nnodes:\n  - { id: tick, type: cron, schedule: $inputs.when, missed: skip }\n  - { id: to, type: deliver, inbox: $inbox.ticks }\nwires:\n  - { from: tick, to: to }\n",
+    )
+    .unwrap();
     wait_until("the workflow to load", || job_row_maybe(&mut conn, "workflow:lab:tick").is_some());
     conn.call("plugin_job.set", json!({"job": "workflow:lab:tick", "on": true})).unwrap();
     let ticks = || {
@@ -7949,7 +7109,9 @@ fn a_slow_exec_in_one_plugin_does_not_hold_back_another_plugins_cron() {
     std::fs::write(team.join("lab/workflows/ci.yaml"), exec_workflow(&h, "touch \"$LIST_DIR/slow-started\"; sleep 4; touch \"$LIST_DIR/slow-done\"; echo []", "30s", &ci)).unwrap();
     wait_until("the slow command to start", || started.exists());
 
-    let cron = format!("name: Mornings\nnodes:\n  - id: morning\n    type: cron\n    schedule: \"0 9 * * *\"\n    missed: skip\n  - id: to\n    type: deliver\n    inbox: {mornings}\nwires:\n  - {{ from: morning, to: to }}\n");
+    let cron = format!(
+        "name: Mornings\nnodes:\n  - id: morning\n    type: cron\n    schedule: \"0 9 * * *\"\n    missed: skip\n  - id: to\n    type: deliver\n    inbox: {mornings}\nwires:\n  - {{ from: morning, to: to }}\n"
+    );
     std::fs::write(team.join("ops/workflows/mornings.yaml"), cron).unwrap();
     wait_until("the other plugin's due time to land", || item_titles(&mut conn, &mornings) == ["morning 2026-12-07 09:00"]);
     assert!(!done.exists(), "the cron landed while the exec command still ran");
@@ -8078,8 +7240,7 @@ fn set_listing(h: &Harness, text: &str) {
 
 fn refresh_exec(h: &Harness, conn: &mut Conn, inbox: &str) {
     let before = exec_runs(h);
-    conn.call("workflow.refresh", json!({"inbox": inbox}))
-        .unwrap();
+    conn.call("workflow.refresh", json!({"inbox": inbox})).unwrap();
     wait_until("the exec command to run again", || exec_runs(h) > before);
 }
 
@@ -8102,7 +7263,8 @@ fn a_workflow_chat_node_baselines_then_starts_one_framed_chat_per_new_id_within_
     let ci = new_inbox(&mut conn, "Builds");
     let build = |n: u32| format!(r#"{{"id": "b{n}", "title": "Build {n}", "url": "https://ci.example/b/{n}"}}"#);
     set_listing(&h, &format!("[{}]", build(1)));
-    let text = exec_workflow(&h, EXEC_LISTING, "5s", &ci).replace("wires:\n", "  - id: triage\n    type: chat\n    workspace: personal:home\n    prompt: \"Look at {{title}}: {{url}}\"\nwires:\n  - { from: builds, to: triage }\n");
+    let text = exec_workflow(&h, EXEC_LISTING, "5s", &ci)
+        .replace("wires:\n", "  - id: triage\n    type: chat\n    workspace: personal:home\n    prompt: \"Look at {{title}}: {{url}}\"\nwires:\n  - { from: builds, to: triage }\n");
     write_workflow(&h, "ci", &text);
     wait_until("the first poll to land", || item_titles(&mut conn, &ci).len() == 1);
     std::thread::sleep(Duration::from_millis(300));
@@ -8138,7 +7300,8 @@ fn a_workflow_chat_node_reports_a_start_that_fails_and_does_not_retry_it() {
     let mut conn = h.conn();
     let ci = new_inbox(&mut conn, "Builds");
     set_listing(&h, "[]");
-    let text = exec_workflow(&h, EXEC_LISTING, "5s", &ci).replace("wires:\n", "  - id: triage\n    type: chat\n    workspace: personal:nowhere\n    prompt: go\nwires:\n  - { from: builds, to: triage }\n");
+    let text =
+        exec_workflow(&h, EXEC_LISTING, "5s", &ci).replace("wires:\n", "  - id: triage\n    type: chat\n    workspace: personal:nowhere\n    prompt: go\nwires:\n  - { from: builds, to: triage }\n");
     write_workflow(&h, "ci", &text);
     let node_error = |conn: &mut Conn| sources(conn).as_array().unwrap().iter().find(|row| row["kind"] == "chat").map(|row| row["error"].clone());
     wait_until("the chat node to show", || node_error(&mut conn).is_some());
@@ -8157,7 +7320,11 @@ fn a_workflow_chat_node_reports_a_start_that_fails_and_does_not_retry_it() {
 const MORNING_CHAT: &str = "name: Mornings\nnodes:\n  - id: morning\n    type: cron\n    schedule: \"0 9 * * *\"\n  - id: triage\n    type: chat\n    workspace: personal:home\n    prompt: good morning\nwires:\n  - { from: morning, to: triage }\n";
 
 fn morning_chats(conn: &mut Conn) -> Vec<String> {
-    scheduled_chats(conn).into_iter().filter(|chat| chat["props"]["ktrlr.workflow"] == "personal:mornings/triage").map(|chat| chat["props"]["ktrlr.workflow_item"].as_str().unwrap().to_owned()).collect()
+    scheduled_chats(conn)
+        .into_iter()
+        .filter(|chat| chat["props"]["ktrlr.workflow"] == "personal:mornings/triage")
+        .map(|chat| chat["props"]["ktrlr.workflow_item"].as_str().unwrap().to_owned())
+        .collect()
 }
 
 fn morning_polled_at(conn: &mut Conn) -> Option<i64> {
@@ -8285,7 +7452,10 @@ fn a_workflow_session_node_starts_a_session_from_the_message_and_assigns_its_tas
     let task = conn.call("task.create", json!({"title": "fix the build", "type": "epic"})).unwrap()["id"].as_str().unwrap().to_owned();
     let ci = new_inbox(&mut conn, "Builds");
     set_listing(&h, "[]");
-    let text = exec_workflow(&h, EXEC_LISTING, "5s", &ci).replace("wires:\n", "  - id: fix\n    type: session\n    remote: \"{{remote}}\"\n    prompt: \"Fix {{title}}\"\n    task: \"{{task}}\"\n    tags: [ci]\nwires:\n  - { from: builds, to: fix }\n");
+    let text = exec_workflow(&h, EXEC_LISTING, "5s", &ci).replace(
+        "wires:\n",
+        "  - id: fix\n    type: session\n    remote: \"{{remote}}\"\n    prompt: \"Fix {{title}}\"\n    task: \"{{task}}\"\n    tags: [ci]\nwires:\n  - { from: builds, to: fix }\n",
+    );
     write_workflow(&h, "ci", &text);
     let polled = |conn: &mut Conn| sources(conn).as_array().unwrap().iter().find(|row| row["kind"] == "exec").and_then(|row| row["last_poll_at"].as_i64());
     wait_until("the first poll", || polled(&mut conn).is_some());
@@ -8313,7 +7483,8 @@ fn a_notify_node_baselines_its_first_poll_then_raises_one_inbox_notification_per
     let mut conn = h.conn();
     let ci = new_inbox(&mut conn, "Builds");
     set_listing(&h, r#"[{"id": "b1", "title": "Build 1", "repo": "acme/app", "num": 1}]"#);
-    let text = exec_workflow(&h, EXEC_LISTING, "5s", &ci).replace("wires:\n", "  - id: ping\n    type: notify\n    body: \"{{repo}} #{{num}}\"\n    level: needs\nwires:\n  - { from: builds, to: ping }\n");
+    let text =
+        exec_workflow(&h, EXEC_LISTING, "5s", &ci).replace("wires:\n", "  - id: ping\n    type: notify\n    body: \"{{repo}} #{{num}}\"\n    level: needs\nwires:\n  - { from: builds, to: ping }\n");
     write_workflow(&h, "ci", &text);
     wait_until("the first poll to land", || item_titles(&mut conn, &ci).len() == 1);
     assert!(notify_rows(&mut conn).is_empty(), "the first poll only records");
@@ -8374,64 +7545,28 @@ fn an_exec_source_fills_an_inbox_archives_what_its_answer_drops_and_keeps_the_it
     let h = Harness::start();
     let mut conn = h.conn();
     let ci = new_inbox(&mut conn, "Builds");
-    set_listing(
-        &h,
-        r#"[{"id": "b1", "title": "Build 1", "state": "open", "updatedAt": "2026-12-05T10:00:00Z"}, {"id": 2, "title": "Build 2", "url": "https://ci.example/2"}]"#,
-    );
+    set_listing(&h, r#"[{"id": "b1", "title": "Build 1", "state": "open", "updatedAt": "2026-12-05T10:00:00Z"}, {"id": 2, "title": "Build 2", "url": "https://ci.example/2"}]"#);
     write_workflow(&h, "ci", &exec_workflow(&h, EXEC_LISTING, "5s", &ci));
-    wait_until("the exec items to land", || {
-        conn.call("inbox_item.list", json!({"inbox": &ci}))
-            .is_ok_and(|listed| listed["items"].as_array().unwrap().len() == 2)
-    });
+    wait_until("the exec items to land", || conn.call("inbox_item.list", json!({"inbox": &ci})).is_ok_and(|listed| listed["items"].as_array().unwrap().len() == 2));
     let mut titles = item_titles(&mut conn, &ci);
     titles.sort();
     assert_eq!(titles, ["Build 1", "Build 2"]);
 
     let listed = conn.call("workflow.list", json!({})).unwrap();
     let source = &listed["sources"][0];
-    assert_eq!(
-        (
-            source["id"].as_str(),
-            source["kind"].as_str(),
-            source["error"].clone()
-        ),
-        (Some("local/personal:ci/builds"), Some("exec"), Value::Null),
-        "{listed}"
-    );
+    assert_eq!((source["id"].as_str(), source["kind"].as_str(), source["error"].clone()), (Some("local/personal:ci/builds"), Some("exec"), Value::Null), "{listed}");
     let items = conn.call("inbox_item.list", json!({"inbox": &ci})).unwrap();
-    let two = items["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|i| i["title"] == "Build 2")
-        .unwrap();
-    assert_eq!(
-        (
-            two["payload"]["id"].as_str(),
-            two["url"].as_str(),
-            two["state"].as_str()
-        ),
-        (Some("2"), Some("https://ci.example/2"), Some("open")),
-        "a number id becomes text: {two}"
-    );
-    let shown = conn
-        .call("inbox_item.show", json!({"item": two["id"]}))
-        .unwrap();
+    let two = items["items"].as_array().unwrap().iter().find(|i| i["title"] == "Build 2").unwrap();
+    assert_eq!((two["payload"]["id"].as_str(), two["url"].as_str(), two["state"].as_str()), (Some("2"), Some("https://ci.example/2"), Some("open")), "a number id becomes text: {two}");
+    let shown = conn.call("inbox_item.show", json!({"item": two["id"]})).unwrap();
     assert_eq!(shown["key_id"], "2", "{shown}");
 
     // An item the command stops printing is resolved, and archived by the system.
-    set_listing(
-        &h,
-        r#"[{"id": "b1", "title": "Build 1", "state": "open", "updatedAt": "2026-12-05T10:00:00Z"}]"#,
-    );
+    set_listing(&h, r#"[{"id": "b1", "title": "Build 1", "state": "open", "updatedAt": "2026-12-05T10:00:00Z"}]"#);
     refresh_exec(&h, &mut conn, &ci);
-    wait_until("the missing item to be archived", || {
-        archived_titles(&mut conn, &ci) == ["Build 2"]
-    });
+    wait_until("the missing item to be archived", || archived_titles(&mut conn, &ci) == ["Build 2"]);
     assert_eq!(item_titles(&mut conn, &ci), ["Build 1"]);
-    let archived = conn
-        .call("inbox_item.list", json!({"inbox": &ci, "archived": true}))
-        .unwrap();
+    let archived = conn.call("inbox_item.list", json!({"inbox": &ci, "archived": true})).unwrap();
     let row = &archived["items"][0];
     assert_eq!((row["state"].as_str(), row["archived_actor"].as_str(), row["archived_reason"].as_str()), (Some("resolved"), Some("system"), Some("resolved")), "{row}");
 
@@ -8439,45 +7574,20 @@ fn an_exec_source_fills_an_inbox_archives_what_its_answer_drops_and_keeps_the_it
     for (answer, expect) in [("not json", "not JSON"), ("", "printed nothing"), ("null", "not an object"), (r#"[{"id": "x"}, {"id": "x"}]"#, "used twice"), (r#"[{"title": "no id"}]"#, "no id")] {
         set_listing(&h, answer);
         refresh_exec(&h, &mut conn, &ci);
-        wait_until("the bad answer to show", || {
-            source_error(&mut conn)
-                .as_str()
-                .is_some_and(|error| error.contains(expect))
-        });
-        assert_eq!(
-            (item_titles(&mut conn, &ci), archived_titles(&mut conn, &ci)),
-            (vec!["Build 1".to_owned()], vec!["Build 2".to_owned()]),
-            "{answer:?} changed nothing"
-        );
+        wait_until("the bad answer to show", || source_error(&mut conn).as_str().is_some_and(|error| error.contains(expect)));
+        assert_eq!((item_titles(&mut conn, &ci), archived_titles(&mut conn, &ci)), (vec!["Build 1".to_owned()], vec!["Build 2".to_owned()]), "{answer:?} changed nothing");
     }
 
     // A command that fails says what it wrote to stderr.
-    write_workflow(
-        &h,
-        "ci",
-        &exec_workflow(&h, "echo 'no network' >&2; exit 3", "5s", &ci),
-    );
-    wait_until("the exit code to show", || {
-        source_error(&mut conn)
-            .as_str()
-            .is_some_and(|error| error.contains("code 3") && error.contains("no network"))
-    });
+    write_workflow(&h, "ci", &exec_workflow(&h, "echo 'no network' >&2; exit 3", "5s", &ci));
+    wait_until("the exit code to show", || source_error(&mut conn).as_str().is_some_and(|error| error.contains("code 3") && error.contains("no network")));
     assert_eq!(item_titles(&mut conn, &ci), ["Build 1"]);
 
     // A good answer clears the error, and the archived item comes back when it is listed again.
     write_workflow(&h, "ci", &exec_workflow(&h, EXEC_LISTING, "5s", &ci));
-    set_listing(
-        &h,
-        r#"[{"id": "b1", "title": "Build 1", "state": "done"}, {"id": "2", "title": "Build 2", "state": "open"}]"#,
-    );
-    wait_until("the error to clear and Build 2 to return", || {
-        source_error(&mut conn).is_null() && item_titles(&mut conn, &ci) == ["Build 2"]
-    });
-    assert_eq!(
-        archived_titles(&mut conn, &ci),
-        ["Build 1"],
-        "state done ended the first"
-    );
+    set_listing(&h, r#"[{"id": "b1", "title": "Build 1", "state": "done"}, {"id": "2", "title": "Build 2", "state": "open"}]"#);
+    wait_until("the error to clear and Build 2 to return", || source_error(&mut conn).is_null() && item_titles(&mut conn, &ci) == ["Build 2"]);
+    assert_eq!(archived_titles(&mut conn, &ci), ["Build 1"], "state done ended the first");
 }
 
 #[test]
@@ -8488,11 +7598,7 @@ fn an_exec_command_that_outlives_its_timeout_is_a_source_error_and_its_children_
     // The subshell is a child of `sh`: killing only `sh` would leave it to write the file after the timeout.
     let late = h.paths.data_home.join("late");
     write_workflow(&h, "ci", &exec_workflow(&h, "(sleep 2; touch \"$LIST_DIR/late\"); echo []", "1s", &ci));
-    wait_until("the timeout to show", || {
-        source_error(&mut conn)
-            .as_str()
-            .is_some_and(|error| error.contains("did not finish") && error.contains("1000 ms"))
-    });
+    wait_until("the timeout to show", || source_error(&mut conn).as_str().is_some_and(|error| error.contains("did not finish") && error.contains("1000 ms")));
     assert!(item_titles(&mut conn, &ci).is_empty());
     std::thread::sleep(Duration::from_secs(3));
     assert!(!late.exists(), "the command's child outlived the timeout");
@@ -8505,76 +7611,34 @@ fn a_preview_takes_input_for_an_exec_node_and_runs_the_command_once_when_there_i
     let ci = new_inbox(&mut conn, "Builds");
     set_listing(&h, r#"[{"id": "p1", "title": "Previewed"}]"#);
     let text = exec_workflow(&h, EXEC_LISTING, "5s", &ci);
-    let node = |preview: &Value, id: &str| {
-        preview["nodes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|n| n["id"] == id)
-            .cloned()
-            .unwrap_or_else(|| panic!("{preview}"))
-    };
+    let node = |preview: &Value, id: &str| preview["nodes"].as_array().unwrap().iter().find(|n| n["id"] == id).cloned().unwrap_or_else(|| panic!("{preview}"));
 
     let given = conn.call("workflow.preview", json!({"workflow": "personal:ci", "text": text, "input": {"builds": [{"id": "g1", "title": "Given"}, {"id": "g2"}]}})).unwrap();
     assert_eq!(exec_runs(&h), 0, "input replaces the command");
     assert_eq!((node(&given, "builds")["kind"].as_str(), node(&given, "ci")["items"].clone()), (Some("exec"), json!(["g1", "g2"])), "{given}");
 
-    let run = conn
-        .call("workflow.preview", json!({"workflow": "personal:ci", "text": text}))
-        .unwrap();
-    assert_eq!(
-        (exec_runs(&h), node(&run, "ci")["items"].clone()),
-        (1, json!(["p1"])),
-        "{run}"
-    );
-    assert_eq!(
-        conn.call("workflow.list", json!({})).unwrap()["workflows"],
-        json!([]),
-        "a preview keeps nothing"
-    );
+    let run = conn.call("workflow.preview", json!({"workflow": "personal:ci", "text": text})).unwrap();
+    assert_eq!((exec_runs(&h), node(&run, "ci")["items"].clone()), (1, json!(["p1"])), "{run}");
+    assert_eq!(conn.call("workflow.list", json!({})).unwrap()["workflows"], json!([]), "a preview keeps nothing");
 
     set_listing(&h, "oops");
-    let failed = conn
-        .call("workflow.preview", json!({"workflow": "personal:ci", "text": text}))
-        .unwrap();
-    assert!(
-        node(&failed, "builds")["error"]
-            .as_str()
-            .unwrap()
-            .contains("not JSON"),
-        "{failed}"
-    );
+    let failed = conn.call("workflow.preview", json!({"workflow": "personal:ci", "text": text})).unwrap();
+    assert!(node(&failed, "builds")["error"].as_str().unwrap().contains("not JSON"), "{failed}");
 
-    let named = conn
-        .call(
-            "workflow.preview",
-            json!({"workflow": "personal:ci", "text": text, "input": {"ci": []}}),
-        )
-        .unwrap_err();
+    let named = conn.call("workflow.preview", json!({"workflow": "personal:ci", "text": text, "input": {"ci": []}})).unwrap_err();
     assert_eq!(kind(&named), "invalid");
 }
 
 fn last_polls(conn: &mut Conn) -> Vec<i64> {
     let listed = conn.call("workflow.list", json!({})).unwrap();
-    listed["sources"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|source| source["kind"] == "github" || source["kind"] == "exec")
-        .map(|source| source["last_poll_at"].as_i64().unwrap_or(0))
-        .collect()
+    listed["sources"].as_array().unwrap().iter().filter(|source| source["kind"] == "github" || source["kind"] == "exec").map(|source| source["last_poll_at"].as_i64().unwrap_or(0)).collect()
 }
 
 /// Refreshes every source and waits until each has polled again.
 fn refresh_all(conn: &mut Conn) {
     let before = last_polls(conn);
     conn.call("workflow.refresh", json!({})).unwrap();
-    wait_until("every source to poll again", || {
-        last_polls(conn)
-            .iter()
-            .zip(&before)
-            .all(|(now, then)| now > then)
-    });
+    wait_until("every source to poll again", || last_polls(conn).iter().zip(&before).all(|(now, then)| now > then));
 }
 
 #[test]
@@ -8582,51 +7646,20 @@ fn identical_github_searches_share_one_request_and_their_dropped_items_one_looku
     let h = Harness::start();
     fake_search_gh(&h, &search_answer(&[(7, "Add inbox", "2026-12-05T10:00:00Z"), (8, "Fix poll", "2026-12-05T11:00:00Z")]));
     let mut conn = h.conn();
-    let inboxes = [
-        new_inbox(&mut conn, "A"),
-        new_inbox(&mut conn, "B"),
-        new_inbox(&mut conn, "C"),
-    ];
-    write_workflow(
-        &h,
-        "a",
-        &workflow_into("A", "is:open is:pr author:@me", &inboxes[0]),
-    );
-    write_workflow(
-        &h,
-        "b",
-        &workflow_into("B", "is:open  is:pr author:@me", &inboxes[1]),
-    );
-    write_workflow(
-        &h,
-        "c",
-        &workflow_into("C", "is:open assignee:@me", &inboxes[2]),
-    );
-    wait_until("every inbox to fill", || {
-        inboxes
-            .iter()
-            .all(|inbox| inbox_count(&mut conn, inbox) == 2)
-    });
+    let inboxes = [new_inbox(&mut conn, "A"), new_inbox(&mut conn, "B"), new_inbox(&mut conn, "C")];
+    write_workflow(&h, "a", &workflow_into("A", "is:open is:pr author:@me", &inboxes[0]));
+    write_workflow(&h, "b", &workflow_into("B", "is:open  is:pr author:@me", &inboxes[1]));
+    write_workflow(&h, "c", &workflow_into("C", "is:open assignee:@me", &inboxes[2]));
+    wait_until("every inbox to fill", || inboxes.iter().all(|inbox| inbox_count(&mut conn, inbox) == 2));
     let (searches, _) = take_gh_calls(&h);
-    assert!(
-        (1..=2).contains(&searches),
-        "a workflow that loads after another finds its search answered: {searches}"
-    );
+    assert!((1..=2).contains(&searches), "a workflow that loads after another finds its search answered: {searches}");
 
     // Before the shared client every source asked on its own: 3 searches.
     refresh_all(&mut conn);
     assert_eq!(take_gh_calls(&h), (1, 0), "two searches in one request, the third the same as the first");
 
     let preview = conn.call("workflow.preview", json!({"workflow": "d", "text": workflow_into("D", "is:open assignee:@me", &inboxes[0])})).unwrap();
-    let landed = preview["nodes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|node| node["id"] == "mine")
-        .unwrap()["items"]
-        .as_array()
-        .unwrap()
-        .len();
+    let landed = preview["nodes"].as_array().unwrap().iter().find(|node| node["id"] == "mine").unwrap()["items"].as_array().unwrap().len();
     assert_eq!(landed, 2, "{preview}");
     assert_eq!(take_gh_calls(&h), (0, 0), "a preview of a search a source asked takes its answer");
 
@@ -8668,32 +7701,15 @@ fn a_github_rate_limit_pauses_the_sources_keeps_their_items_and_says_until_when(
     set_search_answer(&h, &json!({"message": "You have exceeded a secondary rate limit."}).to_string());
     std::fs::write(h.paths.data_home.join("gh-exit"), "1").unwrap();
     refresh_all(&mut conn);
-    let error = sources(&mut conn)[0]["error"]
-        .as_str()
-        .unwrap_or_default()
-        .to_owned();
-    assert!(
-        error.starts_with("GitHub rate limit: paused until ")
-            && error.contains("secondary rate limit"),
-        "{error}"
-    );
+    let error = sources(&mut conn)[0]["error"].as_str().unwrap_or_default().to_owned();
+    assert!(error.starts_with("GitHub rate limit: paused until ") && error.contains("secondary rate limit"), "{error}");
     assert_eq!(inbox_count(&mut conn, &mine), 1, "the items stay");
     assert_eq!(take_gh_calls(&h), (1, 0));
 
     refresh_all(&mut conn);
-    assert_eq!(
-        take_gh_calls(&h),
-        (0, 0),
-        "nothing goes to GitHub while it is paused"
-    );
+    assert_eq!(take_gh_calls(&h), (0, 0), "nothing goes to GitHub while it is paused");
     let preview = conn.call("workflow.preview", json!({"workflow": "personal:other", "text": workflow_into("Other", "is:open assignee:@me", &mine)})).unwrap();
-    assert!(
-        preview["nodes"][0]["error"]
-            .as_str()
-            .unwrap_or_default()
-            .starts_with("GitHub rate limit"),
-        "{preview}"
-    );
+    assert!(preview["nodes"][0]["error"].as_str().unwrap_or_default().starts_with("GitHub rate limit"), "{preview}");
     assert_eq!(take_gh_calls(&h), (0, 0));
 }
 
@@ -8854,10 +7870,13 @@ fn list_and_show_mark_a_memory_stale_when_a_cited_quote_leaves_the_main_folder()
     let main_folder = PathBuf::from(h.folder("app"));
     std::fs::write(main_folder.join("build.md"), "run cargo through just\n").unwrap();
     set_config(&h, &mut sub, json!({"repos": [{"remote": "https://github.com/Acme/App", "path": main_folder.to_str().unwrap()}]}));
-    let cited = conn.call("memory.add", json!({"title": "Build through just", "scope": "repo/acme/app", "cites": [{"path": "build.md", "quote": "through just"}]})).unwrap()["id"].as_str().unwrap().to_owned();
+    let cited =
+        conn.call("memory.add", json!({"title": "Build through just", "scope": "repo/acme/app", "cites": [{"path": "build.md", "quote": "through just"}]})).unwrap()["id"].as_str().unwrap().to_owned();
     let plain = conn.call("memory.add", json!({"title": "No cites", "scope": "repo/acme/app"})).unwrap()["id"].as_str().unwrap().to_owned();
-    let unknown = conn.call("memory.add", json!({"title": "A repo with no folder here", "scope": "repo/acme/other", "cites": [{"path": "x.md", "quote": "y"}]})).unwrap()["id"].as_str().unwrap().to_owned();
-    let stale_in_list = |conn: &mut Conn, id: &str| conn.call("memory.list", json!({"status": "all"})).unwrap()["memories"].as_array().unwrap().iter().find(|row| row["id"] == id).unwrap()["stale"].clone();
+    let unknown =
+        conn.call("memory.add", json!({"title": "A repo with no folder here", "scope": "repo/acme/other", "cites": [{"path": "x.md", "quote": "y"}]})).unwrap()["id"].as_str().unwrap().to_owned();
+    let stale_in_list =
+        |conn: &mut Conn, id: &str| conn.call("memory.list", json!({"status": "all"})).unwrap()["memories"].as_array().unwrap().iter().find(|row| row["id"] == id).unwrap()["stale"].clone();
     let stale_in_show = |conn: &mut Conn, id: &str| conn.call("memory.show", json!({"id": id})).unwrap()["stale"].clone();
 
     assert_eq!((stale_in_list(&mut conn, &cited), stale_in_show(&mut conn, &cited)), (json!(false), json!(false)), "the quote is there");
@@ -8891,7 +7910,9 @@ fn a_person_or_an_agent_approves_a_memory_and_recall_ranks_it_first() {
     let shown = conn.call("memory.approve", json!({"id": older})).unwrap();
     assert_eq!(shown["memory"]["approved"]["by"].as_str().is_some(), true, "{shown}");
     assert_eq!(conn.call("memory.show", json!({"id": older})).unwrap()["memory"]["approved"]["by"], shown["memory"]["approved"]["by"]);
-    let listed = |conn: &mut Conn, approved: bool| conn.call("memory.list", json!({"approved": approved})).unwrap()["memories"].as_array().unwrap().iter().map(|row| row["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let listed = |conn: &mut Conn, approved: bool| {
+        conn.call("memory.list", json!({"approved": approved})).unwrap()["memories"].as_array().unwrap().iter().map(|row| row["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+    };
     assert_eq!((listed(&mut conn, true), listed(&mut conn, false)), ([older.clone()].to_vec(), [newer.clone()].to_vec()));
     assert_eq!(conn.call("memory.list", json!({})).unwrap()["memories"].as_array().unwrap().iter().find(|row| row["id"] == older.as_str()).unwrap()["approved"], true);
     assert_eq!(kind(&conn.call("memory.approve", json!({"id": older})).unwrap_err()), "invalid", "approving twice");
@@ -9288,7 +8309,11 @@ fn a_claude_session_moves_to_the_conversation_view_asks_for_approval_and_moves_b
     assert_eq!(kind(&error), "conflict", "a session in its terminal takes no conversation message");
 
     let switched = conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
-    assert_eq!((switched["view"].as_str(), switched["agent"].as_str(), switched["status"].as_str()), (Some("conversation"), Some("claude"), Some("starting")), "the view starts the agent without a turn");
+    assert_eq!(
+        (switched["view"].as_str(), switched["agent"].as_str(), switched["status"].as_str()),
+        (Some("conversation"), Some("claude"), Some("starting")),
+        "the view starts the agent without a turn"
+    );
     assert!(h.fake.terminals().iter().all(|t| t.labels["ktrlr.role"] != "agent"), "the agent terminal closed");
     let shown = conn.call("session.show", json!({"session": id})).unwrap();
     assert_eq!((shown["state"].as_str(), shown["props"]["ktrlr.view"].as_str()), (Some("active"), Some("conversation")));
@@ -9339,7 +8364,8 @@ fn switching_the_main_agent_leaves_an_agent_opened_beside_it_running() {
     let id = create(&mut conn, json!({"name": "two", "path": folder, "agent": claude.to_string_lossy()})).unwrap()["id"].as_str().unwrap().to_owned();
     conn.call("session.open", json!({"session": id, "terminal": "agent"})).unwrap();
     let slots = |h: &Harness| {
-        let mut slots: Vec<(String, String)> = h.fake.terminals().into_iter().filter(|t| t.labels["ktrlr.role"] == "agent").map(|t| (t.labels["ktrlr.terminal"].clone(), t.labels["ktrlr.agent_slot"].clone())).collect();
+        let mut slots: Vec<(String, String)> =
+            h.fake.terminals().into_iter().filter(|t| t.labels["ktrlr.role"] == "agent").map(|t| (t.labels["ktrlr.terminal"].clone(), t.labels["ktrlr.agent_slot"].clone())).collect();
         slots.sort();
         slots
     };
@@ -9350,7 +8376,9 @@ fn switching_the_main_agent_leaves_an_agent_opened_beside_it_running() {
     let extra = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.terminal"] == "claude-2").unwrap();
     let status = Status { state: "working".into(), ..Status::default() };
     h.fake.core.lock().unwrap().terminals.get_mut(&extra.address).unwrap().status = Some(status.clone());
-    h.changes.send(vec![Change::Event(Event { seq: 1, terminal: extra.address.clone(), kind: EventKind::Status { status: Some(status), records: BTreeMap::new(), reported: true, status_ms: None } })]).unwrap();
+    h.changes
+        .send(vec![Change::Event(Event { seq: 1, terminal: extra.address.clone(), kind: EventKind::Status { status: Some(status), records: BTreeMap::new(), reported: true, status_ms: None } })])
+        .unwrap();
     let deadline = Instant::now() + TIMEOUT;
     loop {
         let shown = conn.call("session.show", json!({"session": id})).unwrap();
@@ -9598,7 +8626,11 @@ fn the_permission_mode_survives_switches_both_ways_and_the_conversation_changes_
     let project = h.paths.data_home.join("claude/projects").join(folder.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "-"));
     std::fs::create_dir_all(&project).unwrap();
     let conversation = "c0ffee00-0000-4000-8000-000000000001";
-    let transcript = |mode: &str| [json!({"type": "permission-mode", "permissionMode": "bypassPermissions"}), json!({"type": "user", "permissionMode": mode, "message": {"role": "user", "content": "hi"}})].map(|r| r.to_string()).join("\n");
+    let transcript = |mode: &str| {
+        [json!({"type": "permission-mode", "permissionMode": "bypassPermissions"}), json!({"type": "user", "permissionMode": mode, "message": {"role": "user", "content": "hi"}})]
+            .map(|r| r.to_string())
+            .join("\n")
+    };
     std::fs::write(project.join(format!("{conversation}.jsonl")), transcript("plan")).unwrap();
 
     let switched = conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
@@ -9616,7 +8648,11 @@ fn the_permission_mode_survives_switches_both_ways_and_the_conversation_changes_
     // Parsed, not matched as text: `just test` builds this crate with the app, whose gpui turns on serde_json's
     // preserve_order, so the request's key order differs between that build and `cargo test -p ktrlr-daemon`.
     wait_until("claude to get the mode", || {
-        std::fs::read_to_string(bin.join("claude.stdin")).unwrap_or_default().lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).any(|r| r["request"]["subtype"] == "set_permission_mode" && r["request"]["mode"] == "acceptEdits")
+        std::fs::read_to_string(bin.join("claude.stdin"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .any(|r| r["request"]["subtype"] == "set_permission_mode" && r["request"]["mode"] == "acceptEdits")
     });
     assert_eq!(kind(&conn.call("conversation.mode", json!({"session": id, "mode": "yolo"})).unwrap_err()), "invalid");
     conn.call("conversation.mode", json!({"session": id, "mode": "dontAsk"})).unwrap();
@@ -9720,7 +8756,8 @@ fn the_model_and_effort_survive_switches_both_ways_and_the_conversation_changes_
     let project = h.paths.data_home.join("claude/projects").join(folder.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "-"));
     std::fs::create_dir_all(&project).unwrap();
     let conversation = "c0ffee00-0000-4000-8000-000000000002";
-    let transcript = [json!({"type": "user", "message": {"role": "user", "content": "hi"}}), json!({"type": "assistant", "message": {"model": "claude-opus-4-8", "content": []}})].map(|r| r.to_string()).join("\n");
+    let transcript =
+        [json!({"type": "user", "message": {"role": "user", "content": "hi"}}), json!({"type": "assistant", "message": {"model": "claude-opus-4-8", "content": []}})].map(|r| r.to_string()).join("\n");
     std::fs::write(project.join(format!("{conversation}.jsonl")), transcript).unwrap();
 
     let switched = conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
@@ -10006,7 +9043,11 @@ fn a_pi_session_takes_its_history_from_pis_session_file_runs_in_rpc_mode_and_mov
     let done = conversation_until(&mut conn, &id, |v| v["status"] == "idle" || v["status"] == "stopped" && v["error"].is_string());
     assert_eq!((done["status"].as_str(), done["error"].as_str()), (Some("idle"), None), "{done}");
     let items: Vec<(&str, &str)> = done["items"].as_array().unwrap().iter().map(|i| (i["kind"].as_str().unwrap(), i["text"].as_str().unwrap_or_default())).collect();
-    assert_eq!(items, [("user", "earlier question"), ("assistant", "earlier answer"), ("user", "list files"), ("tool", ""), ("assistant", "one file")], "pi's echo of the prompt adds no second message");
+    assert_eq!(
+        items,
+        [("user", "earlier question"), ("assistant", "earlier answer"), ("user", "list files"), ("tool", ""), ("assistant", "one file")],
+        "pi's echo of the prompt adds no second message"
+    );
     let tool = &done["items"][3]["tool"];
     assert_eq!((tool["name"].as_str(), tool["status"].as_str(), tool["output"].as_str()), (Some("bash"), Some("done"), Some("a.txt")));
     let args = std::fs::read_to_string(bin.join("pi.args")).unwrap();
@@ -10322,7 +9363,8 @@ fn piece_rename_moves_a_workflows_items_marks_tags_and_start_history_and_refuses
     let ci = new_inbox(&mut conn, "Builds");
     let build = |n: u32| format!(r#"{{"id": "b{n}", "title": "Build {n}"}}"#);
     set_listing(&h, &format!("[{}]", build(1)));
-    let text = exec_workflow(&h, EXEC_LISTING, "5s", &ci).replace("wires:\n", "  - id: triage\n    type: chat\n    workspace: personal:home\n    prompt: \"Look at {{title}}\"\nwires:\n  - { from: builds, to: triage }\n");
+    let text = exec_workflow(&h, EXEC_LISTING, "5s", &ci)
+        .replace("wires:\n", "  - id: triage\n    type: chat\n    workspace: personal:home\n    prompt: \"Look at {{title}}\"\nwires:\n  - { from: builds, to: triage }\n");
     write_workflow(&h, "ci", &text);
     wait_until("the first poll to land", || item_titles(&mut conn, &ci).len() == 1);
     set_listing(&h, &format!("[{}, {}]", build(1), build(2)));
@@ -10475,7 +9517,6 @@ fn plugin_workspaces_list_under_plugin_keys_and_start_chats_in_their_folders() {
     wait_until("a workspace folder made in a plugin to load", || workspace_keys(&mut conn).contains(&"lab:fresh".to_owned()));
 }
 
-
 /// Hayden's requirement (2026-12-07): plugins and workspaces define MCP servers, a workspace loads its own, its plugin's and another
 /// plugin's, and every agent's file lists them. A bad definition in one plugin stays on that plugin and the workspaces that load it.
 #[test]
@@ -10502,7 +9543,8 @@ fn plugin_and_workspace_mcp_servers_and_skills_reach_every_agent_and_a_bad_one_s
     );
     manifest("homelab", "ops", "version: 6\nname: Ops\ncommand: claude\nmcps: [grafana]\n");
     manifest("bad", "broken", "version: 6\nname: Broken\ncommand: claude\nmcps: [oops]\n");
-    std::fs::write(collection.join("homelab/plugin.yaml"), "schema: 1\nmcps:\n  grafana:\n    command: uvx\n    args: [mcp-grafana]\n    env: { GRAFANA_TOKEN: \"${KTRLR_INPUT_GRAFANA_TOKEN}\" }\n").unwrap();
+    std::fs::write(collection.join("homelab/plugin.yaml"), "schema: 1\nmcps:\n  grafana:\n    command: uvx\n    args: [mcp-grafana]\n    env: { GRAFANA_TOKEN: \"${KTRLR_INPUT_GRAFANA_TOKEN}\" }\n")
+        .unwrap();
     std::fs::write(collection.join("bad/plugin.yaml"), "schema: 1\nmcps:\n  oops: { type: http }\n").unwrap();
 
     let problems_of = |conn: &mut Conn, key: &str| -> Option<Vec<String>> {
@@ -10539,7 +9581,9 @@ fn plugin_and_workspace_mcp_servers_and_skills_reach_every_agent_and_a_bad_one_s
 
     // Switching the other plugin off makes its server unavailable to the workspace that names it, with a problem there only.
     conn.call("plugin.disable", json!({"plugin": "homelab"})).unwrap();
-    wait_until("the cross-plugin server to be unavailable", || problems_of(&mut conn, "printing:3d-printing").is_some_and(|p| p.iter().any(|p| p.contains("\"homelab:grafana\" is not available here"))));
+    wait_until("the cross-plugin server to be unavailable", || {
+        problems_of(&mut conn, "printing:3d-printing").is_some_and(|p| p.iter().any(|p| p.contains("\"homelab:grafana\" is not available here")))
+    });
 }
 
 fn executable(path: &Path, text: &str) {
@@ -10644,8 +9688,13 @@ fn old_home(paths: &Paths, store: &mut sessions::SessionStore) -> OldHome {
     let recipinned = base.join("code/repos/recipinned/workspaces/gtm");
     std::fs::create_dir_all(&recipinned).unwrap();
     std::fs::write(recipinned.join("agent-workspace.yaml"), "version: 6\nname: Recipinned GTM\ncommand: claude {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}\nschedules:\n  - id: product-scout\n    cron: \"0 9 * * 1\"\n    prompt: scout\n    on_missed: skip\n").unwrap();
-    let (orchestrator, ktrlr_gtm, recipinned_gtm) = (orchestrator.to_string_lossy().into_owned(), base.join("code/repos/ktrlr/workspaces/gtm").to_string_lossy().into_owned(), recipinned.to_string_lossy().into_owned());
-    std::fs::write(root.join("external-workspaces.yml"), format!("# Agent workspaces that live outside this root.\nworkspaces:\n  - {ktrlr_gtm}\n  - {orchestrator}\n  - {recipinned_gtm}\n  - rel/path\n")).unwrap();
+    let (orchestrator, ktrlr_gtm, recipinned_gtm) =
+        (orchestrator.to_string_lossy().into_owned(), base.join("code/repos/ktrlr/workspaces/gtm").to_string_lossy().into_owned(), recipinned.to_string_lossy().into_owned());
+    std::fs::write(
+        root.join("external-workspaces.yml"),
+        format!("# Agent workspaces that live outside this root.\nworkspaces:\n  - {ktrlr_gtm}\n  - {orchestrator}\n  - {recipinned_gtm}\n  - rel/path\n"),
+    )
+    .unwrap();
     std::fs::create_dir_all(&paths.config_home).unwrap();
     let external = json!({ orchestrator.clone(): {"command": "codex"}, "gtm": {"command": "pi"} });
     std::fs::write(paths.config_home.join("daemon.json"), json!({"agent_workspaces": {"root": root, "external": external}}).to_string()).unwrap();
@@ -10723,14 +9772,18 @@ fn external_workspaces_move_into_plugin_entries_with_their_chats_schedules_tags_
     assert_eq!(ktrlr["chats"].as_u64(), Some(1), "a root workspace keeps its chats under its new key");
 
     let db = rusqlite::Connection::open(h.paths.data_home.join("sessions.db")).unwrap();
-    let scout: Vec<(String, String)> = db.prepare("SELECT workspace, schedule_id FROM schedule_state").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<Result<_, _>>().unwrap();
+    let scout: Vec<(String, String)> =
+        db.prepare("SELECT workspace, schedule_id FROM schedule_state").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<Result<_, _>>().unwrap();
     assert_eq!(scout, [("recipinned-gtm:recipinned-gtm".to_owned(), "product-scout".to_owned())]);
-    let tags: Vec<String> = db.prepare("SELECT target FROM item_tags WHERE kind IN ('workspace', 'schedule') ORDER BY target").unwrap().query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+    let tags: Vec<String> =
+        db.prepare("SELECT target FROM item_tags WHERE kind IN ('workspace', 'schedule') ORDER BY target").unwrap().query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
     assert_eq!(tags, ["ktrlr-orchestrator:ktrlr-orchestrator", "recipinned-gtm:recipinned-gtm#product-scout"]);
     let chats: i64 = db.query_row("SELECT COUNT(*) FROM sessions WHERE workspace = ?1 AND path = ?2", ["ktrlr-orchestrator:ktrlr-orchestrator", orchestrator.as_str()], |r| r.get(0)).unwrap();
     assert_eq!(chats, 3, "the chats keep their folder");
 
-    let scope = |conn: &mut Conn, scope: &str| conn.call("memory.list", json!({"scope": scope})).unwrap()["memories"].as_array().unwrap().iter().map(|m| m["title"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let scope = |conn: &mut Conn, scope: &str| {
+        conn.call("memory.list", json!({"scope": scope})).unwrap()["memories"].as_array().unwrap().iter().map(|m| m["title"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+    };
     assert_eq!(scope(&mut conn, "workspace/ktrlr-orchestrator:ktrlr-orchestrator"), ["Orchestrator rule"]);
     assert_eq!(scope(&mut conn, "workspace/personal:ktrlr"), ["Root rule"]);
 
@@ -10744,7 +9797,10 @@ fn external_workspaces_move_into_plugin_entries_with_their_chats_schedules_tags_
     wait_until("the scheduler to list product-scout", || !conn.call("schedule.list", json!({})).unwrap()["schedules"].as_array().unwrap().is_empty());
     let scout = schedule_row(&mut conn, "product-scout");
     assert_eq!((scout["workspace"].as_str(), scout["on"].as_bool()), (Some("local/workspace/recipinned-gtm:recipinned-gtm"), Some(true)), "{scout}");
-    assert_eq!(switches["overrides"], json!({"ktrlr-orchestrator:ktrlr-orchestrator": {"command": "codex"}, "ktrlr-gtm:ktrlr-gtm": {"command": "pi"}, "recipinned-gtm:recipinned-gtm": {"command": "pi"}}));
+    assert_eq!(
+        switches["overrides"],
+        json!({"ktrlr-orchestrator:ktrlr-orchestrator": {"command": "codex"}, "ktrlr-gtm:ktrlr-gtm": {"command": "pi"}, "recipinned-gtm:recipinned-gtm": {"command": "pi"}})
+    );
 
     let backups = migration_backups(&h);
     let [backup] = backups.iter().filter(|folder| folder.to_string_lossy().ends_with("plugins-workspaces")).collect::<Vec<_>>()[..] else { panic!("one external-workspaces backup: {backups:?}") };
@@ -10766,7 +9822,14 @@ fn a_second_start_changes_nothing_and_a_listed_folder_keeps_its_plugin_name() {
         std::fs::remove_file(old.root.join("external-workspaces.yml")).unwrap();
         let collection = paths.config_home.join("plugins/personal");
         std::fs::create_dir_all(collection.join("scratch")).unwrap();
-        std::fs::write(collection.join("ktrlr-plugins.yaml"), format!("schema: 1\nname: personal\ndefault: scratch\nplugins:\n  - name: scratch\n    folder: scratch\n    description: d\n  - name: orchestration\n    path: {}\n    description: d\n", json!(old.orchestrator))).unwrap();
+        std::fs::write(
+            collection.join("ktrlr-plugins.yaml"),
+            format!(
+                "schema: 1\nname: personal\ndefault: scratch\nplugins:\n  - name: scratch\n    folder: scratch\n    description: d\n  - name: orchestration\n    path: {}\n    description: d\n",
+                json!(old.orchestrator)
+            ),
+        )
+        .unwrap();
         let mut config: Value = serde_json::from_str(&std::fs::read_to_string(paths.config_home.join("daemon.json")).unwrap()).unwrap();
         config["plugins"] = json!({"collections": [collection]});
         std::fs::write(paths.config_home.join("daemon.json"), config.to_string()).unwrap();
@@ -10778,7 +9841,8 @@ fn a_second_start_changes_nothing_and_a_listed_folder_keeps_its_plugin_name() {
     assert_eq!((orch["chats"].as_u64(), orch["command"].as_str()), (Some(3), Some("codex")), "this Mac's rows follow the synced entry: {orch}");
     let scope = conn.call("memory.list", json!({"scope": "workspace/orchestration:orchestration"})).unwrap();
     assert_eq!(scope["memories"].as_array().unwrap().len(), 1);
-    let left: i64 = rusqlite::Connection::open(h.paths.data_home.join("sessions.db")).unwrap().query_row("SELECT COUNT(*) FROM sessions WHERE workspace = ?1", [orchestrator.as_str()], |r| r.get(0)).unwrap();
+    let left: i64 =
+        rusqlite::Connection::open(h.paths.data_home.join("sessions.db")).unwrap().query_row("SELECT COUNT(*) FROM sessions WHERE workspace = ?1", [orchestrator.as_str()], |r| r.get(0)).unwrap();
     assert_eq!(left, 0);
     let backups = std::fs::read_dir(h.paths.data_home.join("migrations")).unwrap().count();
 
@@ -10822,9 +9886,17 @@ fn a_chat_that_runs_through_the_move_keeps_its_terminal_and_follows_the_new_key(
     assert!(!root.join("external-workspaces.yml").exists());
 
     let shown = conn.call("session.show", json!({"session": id})).unwrap();
-    assert_eq!((shown["state"].as_str(), shown["workspace"].as_str(), shown["path"].as_str()), (Some("active"), Some(format!("local/workspace/{new_key}").as_str()), Some(orchestrator.as_str())), "{shown}");
+    assert_eq!(
+        (shown["state"].as_str(), shown["workspace"].as_str(), shown["path"].as_str()),
+        (Some("active"), Some(format!("local/workspace/{new_key}").as_str()), Some(orchestrator.as_str())),
+        "{shown}"
+    );
     let after = chat_terminals(&h);
-    assert_eq!(after.iter().map(|t| (&t.address, &t.state)).collect::<Vec<_>>(), before.iter().map(|t| (&t.address, &t.state)).collect::<Vec<_>>(), "the agent's terminal keeps running: nothing ends or starts one");
+    assert_eq!(
+        after.iter().map(|t| (&t.address, &t.state)).collect::<Vec<_>>(),
+        before.iter().map(|t| (&t.address, &t.state)).collect::<Vec<_>>(),
+        "the agent's terminal keeps running: nothing ends or starts one"
+    );
     assert_eq!(conn.call("workspace.show", json!({"workspace": format!("local/workspace/{new_key}")})).unwrap()["chats"], 4);
 
     // The running agent's own calls still work and now land under the new key.
@@ -10889,7 +9961,11 @@ fn graveyard_repo(dir: &Path) -> PathBuf {
     std::fs::write(workspace.join("AGENTS.md"), "# Graveyard\n").unwrap();
     std::fs::write(repo.join("graveyard/workflows/sweep.yaml"), SWEEP).unwrap();
     std::fs::write(repo.join("graveyard/plugin.yaml"), "schema: 1\ninboxes:\n  - { key: log, title: Graveyard }\n").unwrap();
-    let index = |version: &str| format!("schema: 1\nname: hay-kot\nplugins:\n  - {{name: graveyard, folder: graveyard, description: Sweeps stale sessions., version: {version}}}\n  - {{name: elsewhere, path: /tmp, description: Outside.}}\n");
+    let index = |version: &str| {
+        format!(
+            "schema: 1\nname: hay-kot\nplugins:\n  - {{name: graveyard, folder: graveyard, description: Sweeps stale sessions., version: {version}}}\n  - {{name: elsewhere, path: /tmp, description: Outside.}}\n"
+        )
+    };
     std::fs::write(repo.join("ktrlr-plugins.yaml"), index("0.1.0")).unwrap();
     fixture_git(&repo, &["init", "-q", "-b", "main"]);
     fixture_git(&repo, &["add", "-A"]);
@@ -10926,7 +10002,11 @@ fn an_installed_plugin_asks_for_trust_once_runs_from_a_read_only_copy_and_update
     let sources = conn.call("plugin_source.list", json!({})).unwrap();
     assert_eq!((sources["sources"][0]["trusted"].as_bool(), sources["sources"][0]["pending"].clone()), (Some(false), json!(["graveyard"])), "{sources}");
     let waiting = &sources["sources"][0]["waiting"][0];
-    assert_eq!((waiting["plugin"].as_str(), waiting["adds"]["workflows"].clone(), sources["sources"][0]["name"].as_str()), (Some("graveyard"), request["adds"]["workflows"].clone(), Some("hay-kot")), "the pending row keeps the trust prompt: {sources}");
+    assert_eq!(
+        (waiting["plugin"].as_str(), waiting["adds"]["workflows"].clone(), sources["sources"][0]["name"].as_str()),
+        (Some("graveyard"), request["adds"]["workflows"].clone(), Some("hay-kot")),
+        "the pending row keeps the trust prompt: {sources}"
+    );
 
     let trusted = conn.call("plugin_source.trust", json!({"source": url})).unwrap();
     assert_eq!((trusted["installed"][0]["name"].as_str(), trusted["failed"].clone(), trusted["source"]["trusted"].as_bool()), (Some("graveyard"), json!([]), Some(true)), "{trusted}");
@@ -10961,7 +10041,11 @@ fn an_installed_plugin_asks_for_trust_once_runs_from_a_read_only_copy_and_update
 
     assert_eq!(plugin_row(&mut conn, "graveyard")["installed"]["update"], Value::Null, "no check has run yet");
     let checked = conn.call("plugin.check_updates", json!({})).unwrap();
-    assert_eq!((checked["checked"].clone(), checked["available"].clone(), checked["failed"].clone()), (json!(["graveyard"]), json!([{"plugin": "graveyard", "version": "0.2.0"}]), json!([])), "a pinned plugin is behind its newest tag: {checked}");
+    assert_eq!(
+        (checked["checked"].clone(), checked["available"].clone(), checked["failed"].clone()),
+        (json!(["graveyard"]), json!([{"plugin": "graveyard", "version": "0.2.0"}]), json!([])),
+        "a pinned plugin is behind its newest tag: {checked}"
+    );
     assert_eq!(plugin_row(&mut conn, "graveyard")["installed"]["update"], json!({"version": "0.2.0"}), "the find is on the row");
 
     assert_eq!(plugin_row(&mut conn, "graveyard")["installed"]["live_chats"], json!([chat]));
@@ -11005,7 +10089,8 @@ fn an_installed_plugin_needs_its_ktrlr_and_names_the_plugins_it_requires() {
         std::fs::create_dir_all(repo.join(name)).unwrap();
         std::fs::write(repo.join(name).join("plugin.yaml"), manifest).unwrap();
     }
-    std::fs::write(repo.join("ktrlr-plugins.yaml"), "schema: 1\nname: needs\nplugins:\n  - {name: needy, folder: needy, description: d}\n  - {name: future, folder: future, description: d}\n").unwrap();
+    std::fs::write(repo.join("ktrlr-plugins.yaml"), "schema: 1\nname: needs\nplugins:\n  - {name: needy, folder: needy, description: d}\n  - {name: future, folder: future, description: d}\n")
+        .unwrap();
 
     let asked = conn.call("plugin.install", json!({"spec": format!("needy@{}", repo.display())})).unwrap();
     assert_eq!(asked["needs_trust"]["adds"]["requires"], json!(["feed@github.com/me/feed", "ktrlr"]), "the trust prompt names what it needs: {asked}");

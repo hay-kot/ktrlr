@@ -49,11 +49,7 @@ fn unmap(addr: IpAddr) -> IpAddr {
 /// The client behind a request. When the peer is a trusted proxy, walks `X-Forwarded-For` from the right and takes
 /// the first entry that is not one; a bad entry stops the walk at the peer. With no trusted proxies the header is
 /// ignored.
-pub fn client_ip<'a>(
-    peer: IpAddr,
-    forwarded_for: impl DoubleEndedIterator<Item = &'a str>,
-    trusted: &[Prefix],
-) -> IpAddr {
+pub fn client_ip<'a>(peer: IpAddr, forwarded_for: impl DoubleEndedIterator<Item = &'a str>, trusted: &[Prefix]) -> IpAddr {
     let peer = unmap(peer);
     let is_trusted = |a: IpAddr| trusted.iter().any(|p| p.contains(a));
     if !is_trusted(peer) {
@@ -115,13 +111,7 @@ impl Limiter {
             per_ms: count as f64 / window_ms as f64,
             hasher: std::collections::hash_map::RandomState::new(),
             // `at: i64::MIN` reads as idle forever, so the first use finds the bucket full.
-            buckets: Mutex::new(vec![
-                Bucket {
-                    tokens: count as f64,
-                    at: i64::MIN,
-                };
-                slots
-            ]),
+            buckets: Mutex::new(vec![Bucket { tokens: count as f64, at: i64::MIN }; slots]),
         }
     }
 
@@ -161,10 +151,7 @@ mod tests {
         let net = Prefix::parse("10.1.0.0/16").unwrap();
         assert!(net.contains(ip("10.1.200.3")));
         assert!(!net.contains(ip("10.2.0.1")));
-        assert!(
-            net.contains(ip("::ffff:10.1.0.9")),
-            "a v4-mapped address is its v4 address"
-        );
+        assert!(net.contains(ip("::ffff:10.1.0.9")), "a v4-mapped address is its v4 address");
         let one = Prefix::parse("192.168.1.5").unwrap();
         assert!(one.contains(ip("192.168.1.5")) && !one.contains(ip("192.168.1.6")));
         assert!(Prefix::parse("fd00::/8").unwrap().contains(ip("fd12::1")));
@@ -178,45 +165,17 @@ mod tests {
     fn forwarded_for_counts_only_behind_a_trusted_proxy() {
         let proxies = [Prefix::parse("10.0.0.0/8").unwrap()];
         let xff = ["1.2.3.4, 10.0.0.7", "10.0.0.8"];
-        assert_eq!(
-            client_ip(ip("10.0.0.9"), xff.into_iter(), &proxies),
-            ip("1.2.3.4")
-        );
-        assert_eq!(
-            client_ip(ip("5.6.7.8"), xff.into_iter(), &proxies),
-            ip("5.6.7.8"),
-            "an untrusted peer cannot name its own address"
-        );
-        assert_eq!(
-            client_ip(ip("10.0.0.9"), xff.into_iter(), &[]),
-            ip("10.0.0.9"),
-            "no trusted proxies ignores the header"
-        );
-        assert_eq!(
-            client_ip(
-                ip("10.0.0.9"),
-                ["9.9.9.9, junk, 10.0.0.1"].into_iter(),
-                &proxies
-            ),
-            ip("10.0.0.9"),
-            "a bad entry stops at the peer"
-        );
-        assert_eq!(
-            client_ip(ip("10.0.0.9"), std::iter::empty(), &proxies),
-            ip("10.0.0.9")
-        );
+        assert_eq!(client_ip(ip("10.0.0.9"), xff.into_iter(), &proxies), ip("1.2.3.4"));
+        assert_eq!(client_ip(ip("5.6.7.8"), xff.into_iter(), &proxies), ip("5.6.7.8"), "an untrusted peer cannot name its own address");
+        assert_eq!(client_ip(ip("10.0.0.9"), xff.into_iter(), &[]), ip("10.0.0.9"), "no trusted proxies ignores the header");
+        assert_eq!(client_ip(ip("10.0.0.9"), ["9.9.9.9, junk, 10.0.0.1"].into_iter(), &proxies), ip("10.0.0.9"), "a bad entry stops at the peer");
+        assert_eq!(client_ip(ip("10.0.0.9"), std::iter::empty(), &proxies), ip("10.0.0.9"));
     }
 
     #[test]
     fn ipv6_counts_by_its_64() {
-        assert_eq!(
-            limit_key(ip("2001:db8:1:2:aaaa::1")),
-            limit_key(ip("2001:db8:1:2:bbbb::9"))
-        );
-        assert_ne!(
-            limit_key(ip("2001:db8:1:2::1")),
-            limit_key(ip("2001:db8:1:3::1"))
-        );
+        assert_eq!(limit_key(ip("2001:db8:1:2:aaaa::1")), limit_key(ip("2001:db8:1:2:bbbb::9")));
+        assert_ne!(limit_key(ip("2001:db8:1:2::1")), limit_key(ip("2001:db8:1:3::1")));
         assert_eq!(limit_key(ip("::ffff:1.2.3.4")), "1.2.3.4");
     }
 
@@ -226,16 +185,9 @@ mod tests {
         for _ in 0..3 {
             limiter.allow("a", 0).unwrap();
         }
-        assert_eq!(
-            limiter.allow("a", 0),
-            Err(20),
-            "one token comes back every 20s"
-        );
+        assert_eq!(limiter.allow("a", 0), Err(20), "one token comes back every 20s");
         assert_eq!(limiter.allow("a", 19_500), Err(1), "Retry-After rounds up");
-        let other = (0..)
-            .map(|n| format!("b{n}"))
-            .find(|k| limiter.slot(k, SLOTS) != limiter.slot("a", SLOTS))
-            .unwrap();
+        let other = (0..).map(|n| format!("b{n}")).find(|k| limiter.slot(k, SLOTS) != limiter.slot("a", SLOTS)).unwrap();
         limiter.allow(&other, 0).unwrap();
         limiter.allow("a", 20_000).unwrap();
         assert!(limiter.allow("a", 20_000).is_err());
@@ -251,14 +203,7 @@ mod tests {
         for n in 0..10_000 {
             let _ = limiter.allow(&format!("flood-{n}"), 1);
         }
-        assert!(
-            limiter.allow("victim", 2).is_err(),
-            "the victim's bucket is still spent"
-        );
-        assert_eq!(
-            limiter.buckets.lock().unwrap().len(),
-            64,
-            "memory stays fixed"
-        );
+        assert!(limiter.allow("victim", 2).is_err(), "the victim's bucket is still spent");
+        assert_eq!(limiter.buckets.lock().unwrap().len(), 64, "memory stays fixed");
     }
 }

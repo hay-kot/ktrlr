@@ -51,7 +51,9 @@ fn unanswered(what: String, deadline: Deadline) -> RpcError {
     match (deadline.changes, deadline.op_id) {
         (false, _) => RpcError::new(ErrorKind::Unavailable, what),
         (true, None) => RpcError::new(ErrorKind::Unavailable, format!("{what}; the change may have applied")),
-        (true, Some(op_id)) => RpcError::new(ErrorKind::Unavailable, format!("{what}; the change may have applied. Retrying with the same op_id is safe")).hint(format!("repeat the call with op_id {op_id}")).detail(json!({ "op_id": op_id, "may_have_applied": true })),
+        (true, Some(op_id)) => RpcError::new(ErrorKind::Unavailable, format!("{what}; the change may have applied. Retrying with the same op_id is safe"))
+            .hint(format!("repeat the call with op_id {op_id}"))
+            .detail(json!({ "op_id": op_id, "may_have_applied": true })),
     }
 }
 

@@ -1,9 +1,6 @@
 //! Native GPUI path materialization.
 
-use gpui::{
-    App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, LayoutId,
-    Pixels, Point, Refineable as _, Style, StyleRefinement, Window, point, px,
-};
+use gpui::{App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, LayoutId, Pixels, Point, Refineable as _, Style, StyleRefinement, Window, point, px};
 
 use crate::{
     spec::{BackgroundKind, BackgroundSpec, SpecOp},
@@ -20,11 +17,7 @@ impl Coordinate {
     fn parse(value: &Bridged) -> Option<Self> {
         match value {
             Bridged::Number(value) if value.is_finite() => Some(Self::Pixels(*value as f32)),
-            Bridged::Str(value) => value
-                .strip_suffix('%')
-                .and_then(|value| value.parse::<f32>().ok())
-                .filter(|value| value.is_finite())
-                .map(|value| Self::Percent(value / 100.)),
+            Bridged::Str(value) => value.strip_suffix('%').and_then(|value| value.parse::<f32>().ok()).filter(|value| value.is_finite()).map(|value| Self::Percent(value / 100.)),
             _ => None,
         }
     }
@@ -40,10 +33,7 @@ impl Coordinate {
 fn command_point(args: &[Bridged], offset: usize, bounds: Bounds<Pixels>) -> Option<Point<Pixels>> {
     let x = Coordinate::parse(args.get(offset)?)?;
     let y = Coordinate::parse(args.get(offset + 1)?)?;
-    Some(point(
-        x.resolve(bounds.origin.x, bounds.size.width),
-        y.resolve(bounds.origin.y, bounds.size.height),
-    ))
+    Some(point(x.resolve(bounds.origin.x, bounds.size.width), y.resolve(bounds.origin.y, bounds.size.height)))
 }
 
 pub(crate) struct NativePath {
@@ -56,73 +46,36 @@ pub(crate) struct NativePath {
 }
 
 impl NativePath {
-    pub(crate) fn new(
-        fill: bool,
-        background: BackgroundSpec,
-        stroke_width: f32,
-        commands: Vec<SpecOp>,
-        style: StyleRefinement,
-    ) -> Self {
+    pub(crate) fn new(fill: bool, background: BackgroundSpec, stroke_width: f32, commands: Vec<SpecOp>, style: StyleRefinement) -> Self {
         let dash_array = commands
             .iter()
             .find_map(|op| match op {
-                SpecOp::Method("dash_array", args) => Some(
-                    args.iter()
-                        .filter_map(|value| value.as_pixels().ok())
-                        .collect(),
-                ),
+                SpecOp::Method("dash_array", args) => Some(args.iter().filter_map(|value| value.as_pixels().ok()).collect()),
                 _ => None,
             })
             .unwrap_or_default();
-        Self {
-            fill,
-            background,
-            stroke_width: scaled_px(stroke_width),
-            dash_array,
-            commands,
-            style,
-        }
+        Self { fill, background, stroke_width: scaled_px(stroke_width), dash_array, commands, style }
     }
 
     fn background(&self) -> Option<gpui::Background> {
         let color = |value: &str| Bridged::Str(value.to_owned()).as_color().ok();
         let background = match &self.background.kind {
             BackgroundKind::Solid { color: value } => gpui::solid_background(color(value)?),
-            BackgroundKind::LinearGradient {
-                angle,
-                from,
-                to,
-                color_space,
-            } => gpui::linear_gradient(
-                *angle,
-                gpui::linear_color_stop(color(&from.0)?, from.1),
-                gpui::linear_color_stop(color(&to.0)?, to.1),
-            )
-            .color_space(match color_space.as_str() {
-                "oklab" => gpui::ColorSpace::Oklab,
-                _ => gpui::ColorSpace::Srgb,
-            }),
-            BackgroundKind::PatternSlash {
-                color: value,
-                width,
-                interval,
-            } => gpui::pattern_slash(color(value)?, *width, *interval),
-            BackgroundKind::Checkerboard { color: value, size } => {
-                gpui::checkerboard(color(value)?, *size)
+            BackgroundKind::LinearGradient { angle, from, to, color_space } => {
+                gpui::linear_gradient(*angle, gpui::linear_color_stop(color(&from.0)?, from.1), gpui::linear_color_stop(color(&to.0)?, to.1)).color_space(match color_space.as_str() {
+                    "oklab" => gpui::ColorSpace::Oklab,
+                    _ => gpui::ColorSpace::Srgb,
+                })
             }
+            BackgroundKind::PatternSlash { color: value, width, interval } => gpui::pattern_slash(color(value)?, *width, *interval),
+            BackgroundKind::Checkerboard { color: value, size } => gpui::checkerboard(color(value)?, *size),
         };
         Some(background.opacity(self.background.opacity))
     }
 
     fn build(&self, bounds: Bounds<Pixels>, window: &Window) -> Option<gpui::Path> {
-        let command_point = |args: &[Bridged], offset, bounds| {
-            command_point(args, offset, bounds).map(|p| p.map(|c| window.pixel_snap(c)))
-        };
-        let mut builder = if self.fill {
-            gpui::PathBuilder::fill()
-        } else {
-            gpui::PathBuilder::stroke(self.stroke_width)
-        };
+        let command_point = |args: &[Bridged], offset, bounds| command_point(args, offset, bounds).map(|p| p.map(|c| window.pixel_snap(c)));
+        let mut builder = if self.fill { gpui::PathBuilder::fill() } else { gpui::PathBuilder::stroke(self.stroke_width) };
         if !self.dash_array.is_empty() {
             builder = builder.dash_array(&self.dash_array);
         }
@@ -134,15 +87,8 @@ impl NativePath {
             match *name {
                 "move_to" => builder.move_to(command_point(args, 0, bounds)?),
                 "line_to" => builder.line_to(command_point(args, 0, bounds)?),
-                "curve_to" => builder.curve_to(
-                    command_point(args, 0, bounds)?,
-                    command_point(args, 2, bounds)?,
-                ),
-                "cubic_bezier_to" => builder.cubic_bezier_to(
-                    command_point(args, 0, bounds)?,
-                    command_point(args, 2, bounds)?,
-                    command_point(args, 4, bounds)?,
-                ),
+                "curve_to" => builder.curve_to(command_point(args, 0, bounds)?, command_point(args, 2, bounds)?),
+                "cubic_bezier_to" => builder.cubic_bezier_to(command_point(args, 0, bounds)?, command_point(args, 2, bounds)?, command_point(args, 4, bounds)?),
                 "arc_to" => builder.arc_to(
                     command_point(args, 0, Bounds::new(point(px(0.), px(0.)), bounds.size))?,
                     args.get(2)?.as_pixels().ok()?,
@@ -171,13 +117,7 @@ impl Element for NativePath {
         None
     }
 
-    fn request_layout(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, Self::RequestLayoutState) {
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, Self::RequestLayoutState) {
         let mut style = Style::default();
         style.refine(&self.style);
         (window.request_layout(style, [], cx), ())

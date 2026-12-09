@@ -3,8 +3,8 @@
 //! its target. Rows are never edited except to mark them read, and only the newest
 //! `KEEP` stay.
 
-use rusqlite::{Row, params, params_from_iter, types::Value as SqlValue};
 pub use ktrlr_kernel::notifications::{KEEP, Notification, NotificationEvent, NotificationKind, NotificationLevel, NotificationTarget};
+use rusqlite::{Row, params, params_from_iter, types::Value as SqlValue};
 
 use crate::model::{SessionError, Timestamp};
 use crate::store::SessionStore;
@@ -70,7 +70,10 @@ impl NewNotification {
 pub enum ReadWhich<'a> {
     Ids(&'a [i64]),
     /// Every row of the machine whose target has each id that is set.
-    Target { machine: &'a str, target: &'a NotificationTarget },
+    Target {
+        machine: &'a str,
+        target: &'a NotificationTarget,
+    },
     All,
 }
 

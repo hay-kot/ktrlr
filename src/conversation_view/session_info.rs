@@ -36,10 +36,7 @@ pub(super) struct Subagent {
 /// The conversation's subagent calls (claude's Task or Agent tool), newest first, and how many of them run. A
 /// subagent's own nested calls are its records, not subagents of the conversation.
 pub(super) fn lineage(items: &[Value]) -> (Vec<Subagent>, usize) {
-    let calls: Vec<&Value> = items
-        .iter()
-        .filter(|i| i["kind"] == "tool" && i["parent"].is_null() && tool_kind(&i["tool"]) == ToolKind::Agent)
-        .collect();
+    let calls: Vec<&Value> = items.iter().filter(|i| i["kind"] == "tool" && i["parent"].is_null() && tool_kind(&i["tool"]) == ToolKind::Agent).collect();
     let running = calls.iter().filter(|i| is_live(i)).count();
     let shown = calls
         .iter()
@@ -127,7 +124,9 @@ impl ConversationView {
 
     /// Scrolls the feed to a subagent's call and opens its run, so its records show.
     pub(super) fn reveal(&mut self, id: &str, cx: &mut Context<Self>) {
-        let found = daemon::with_conversation(&self.session, self.terminal.as_deref(), |c| c.and_then(|c| c.items.iter().position(|i| i["id"] == id).map(|ix| (ix, super::run_bounds(&c.items, ix), c.items.clone()))));
+        let found = daemon::with_conversation(&self.session, self.terminal.as_deref(), |c| {
+            c.and_then(|c| c.items.iter().position(|i| i["id"] == id).map(|ix| (ix, super::run_bounds(&c.items, ix), c.items.clone())))
+        });
         let Some((ix, run, items)) = found else { return };
         let key = super::run_key(items[run.start]["id"].as_str().unwrap_or_default());
         self.open.insert(key);
@@ -149,7 +148,13 @@ impl ConversationView {
         let branch = self.changes.clone().flatten().and_then(|t| t.branch).or_else(|| session["branch"].as_str().filter(|b| !b.is_empty()).map(str::to_owned));
         let items = daemon::with_conversation(&self.session, self.terminal.as_deref(), |c| c.map(|c| c.items.clone())).unwrap_or_default();
         let (subagents, running) = lineage(&items);
-        let opens_diff = |d: Stateful<Div>, tip: String| d.cursor_pointer().rounded(z(tokens::radius::SM)).hover(|s| s.text_color(c("foreground"))).tooltip(ui::tip(tip)).on_click(cx.listener(|_, _, _, cx| cx.emit(ConversationViewEvent::OpenDiff)));
+        let opens_diff = |d: Stateful<Div>, tip: String| {
+            d.cursor_pointer()
+                .rounded(z(tokens::radius::SM))
+                .hover(|s| s.text_color(c("foreground")))
+                .tooltip(ui::tip(tip))
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(ConversationViewEvent::OpenDiff)))
+        };
         let left = div()
             .flex()
             .flex_1()
@@ -162,12 +167,38 @@ impl ConversationView {
                     .flex_none()
                     .items_center()
                     .gap(z(6.0))
-                    .children(place(&session).map(|(name, full)| div().id("conversation-context-place").flex().flex_none().max_w(z(180.0)).items_center().gap(z(6.0)).tooltip(ui::tip(full)).child(badge(&name)).child(div().min_w_0().truncate().child(name))))
+                    .children(place(&session).map(|(name, full)| {
+                        div()
+                            .id("conversation-context-place")
+                            .flex()
+                            .flex_none()
+                            .max_w(z(180.0))
+                            .items_center()
+                            .gap(z(6.0))
+                            .tooltip(ui::tip(full))
+                            .child(badge(&name))
+                            .child(div().min_w_0().truncate().child(name))
+                    }))
                     .child(div().flex_none().child("/"))
-                    .child(div().flex().flex_none().items_center().gap(z(5.0)).child(ui::icon(Icon::Monitor, ICON, c("dim"))).child(if machine == daemon::LOCAL_MACHINE { "Local".to_owned() } else { machine.clone() })),
+                    .child(div().flex().flex_none().items_center().gap(z(5.0)).child(ui::icon(Icon::Monitor, ICON, c("dim"))).child(if machine == daemon::LOCAL_MACHINE {
+                        "Local".to_owned()
+                    } else {
+                        machine.clone()
+                    })),
             )
             .when_some(branch, |d, b| {
-                d.child(opens_diff(div().id("conversation-context-branch").flex().flex_shrink_1().min_w(z(48.0)).items_center().gap(z(5.0)).child(ui::icon(Icon::GitBranch, ICON, c("dim"))).child(div().min_w_0().truncate().child(b)), "Open the diff view".to_owned()))
+                d.child(opens_diff(
+                    div()
+                        .id("conversation-context-branch")
+                        .flex()
+                        .flex_shrink_1()
+                        .min_w(z(48.0))
+                        .items_center()
+                        .gap(z(5.0))
+                        .child(ui::icon(Icon::GitBranch, ICON, c("dim")))
+                        .child(div().min_w_0().truncate().child(b)),
+                    "Open the diff view".to_owned(),
+                ))
             })
             .when_some(changes, |d, t| {
                 let counts = div()
@@ -184,16 +215,9 @@ impl ConversationView {
                 let label = if running > 0 { format!("{} \u{b7} {running} running", plural(subagents.len(), "subagent", "subagents")) } else { plural(subagents.len(), "subagent", "subagents") };
                 d.child(self.chip(ChipMenu::Subagents, label, "The conversation's subagents: pick one to show it".to_owned(), false, true, cx))
             });
-        div()
-            .id("conversation-context")
-            .flex()
-            .items_center()
-            .gap(z(12.0))
-            .px(z(6.0))
-            .text_size(z(tokens::text::DETAIL))
-            .text_color(c("dim"))
-            .child(left)
-            .when_some(folder.zip(shown_folder), |d, (folder, shown)| {
+        div().id("conversation-context").flex().items_center().gap(z(12.0)).px(z(6.0)).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(left).when_some(
+            folder.zip(shown_folder),
+            |d, (folder, shown)| {
                 d.child(
                     div()
                         .id("conversation-context-folder")
@@ -211,7 +235,8 @@ impl ConversationView {
                         .child(ui::hover_only(div().flex_none().child(ui::icon(Icon::ExternalLink, ICON, c("dim"))), "conversation-context-folder"))
                         .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis_start().child(shown)),
                 )
-            })
+            },
+        )
     }
 }
 
@@ -280,7 +305,10 @@ mod tests {
         ];
         let (shown, running) = lineage(&items);
         assert_eq!(running, 1, "a subagent's own call is not the conversation's");
-        assert_eq!(shown.iter().map(|s| (s.id.as_str(), s.title.as_str(), s.run)).collect::<Vec<_>>(), vec![("c", "Explore", Run::Running), ("b", "Share link tests", Run::Failed), ("a", "Find the limiter", Run::Done)]);
+        assert_eq!(
+            shown.iter().map(|s| (s.id.as_str(), s.title.as_str(), s.run)).collect::<Vec<_>>(),
+            vec![("c", "Explore", Run::Running), ("b", "Share link tests", Run::Failed), ("a", "Find the limiter", Run::Done)]
+        );
     }
 
     #[test]

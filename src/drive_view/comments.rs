@@ -16,8 +16,8 @@ use gpui_base::{RangeHighlight, RenderedText, TextViewSelection};
 use serde_json::{Value, json};
 
 use super::data::{CloudPost, CloudThread, DocComment, DocComments, Kind, NewComment, PageAnchor, Region, SendCommentsError, SentComments, WriteError};
-use super::web::bridge::{self, PageElement, PageMessage, PageSelection};
 use super::dialogs::{DialogEvent, SendToAgentDialog};
+use super::web::bridge::{self, PageElement, PageMessage, PageSelection};
 use super::{DialogEntity, DialogOp, DriveEvent, DriveView, Load, Reply, actions, header, reader, search};
 use crate::settings::{color as c, z};
 use crate::ui::side_width::{Side, SideWidth, Size, Spec};
@@ -333,7 +333,9 @@ impl DriveView {
     /// one they are for, and dropped when nothing is shown that takes any.
     pub(super) fn sync_comments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let want = match (&self.project, &self.path, &self.document) {
-            (Some(project), Some(path), Some(Load::Ready(doc))) if matches!(doc.kind, Kind::Markdown | Kind::Image | Kind::Html) && self.file.is_none() && doc.path == *path => Some((project.clone(), path.clone())),
+            (Some(project), Some(path), Some(Load::Ready(doc))) if matches!(doc.kind, Kind::Markdown | Kind::Image | Kind::Html) && self.file.is_none() && doc.path == *path => {
+                Some((project.clone(), path.clone()))
+            }
             _ => None,
         };
         if want == self.comments.key {
@@ -362,17 +364,22 @@ impl DriveView {
         let Some((project, path)) = self.comments.key.clone() else { return };
         self.comments.seen = crate::daemon::drive_comment_changes(&project, &path);
         let asked = (project.clone(), path.clone());
-        self.load(window, cx, move |b| b.comments(&project, &path), move |this, result, _, cx| {
-            if this.comments.key.as_ref() != Some(&asked) {
-                return;
-            }
-            // A failed read keeps what is shown: the next daemon news tries again.
-            this.comments.failed = result.is_err();
-            match result {
-                Ok(data) => this.set_comments(data, cx),
-                Err(e) => tracing::debug!(project = %asked.0, path = %asked.1, error = %e.message, "cannot read the document's comments"),
-            }
-        });
+        self.load(
+            window,
+            cx,
+            move |b| b.comments(&project, &path),
+            move |this, result, _, cx| {
+                if this.comments.key.as_ref() != Some(&asked) {
+                    return;
+                }
+                // A failed read keeps what is shown: the next daemon news tries again.
+                this.comments.failed = result.is_err();
+                match result {
+                    Ok(data) => this.set_comments(data, cx),
+                    Err(e) => tracing::debug!(project = %asked.0, path = %asked.1, error = %e.message, "cannot read the document's comments"),
+                }
+            },
+        );
     }
 
     fn set_comments(&mut self, data: DocComments, cx: &mut Context<Self>) {
@@ -436,7 +443,10 @@ impl DriveView {
             // A drag released past the reader (over the comments column, past the window's edge) keeps the button
             // in the reader, at the nearest point to the release.
             let at = selection.position.unwrap_or_else(|| bounds.center());
-            let at = point(at.x.clamp(bounds.left() + z(8.0), (bounds.right() - z(120.0)).max(bounds.left() + z(8.0))), at.y.clamp(bounds.top() + z(8.0), (bounds.bottom() - z(40.0)).max(bounds.top() + z(8.0))));
+            let at = point(
+                at.x.clamp(bounds.left() + z(8.0), (bounds.right() - z(120.0)).max(bounds.left() + z(8.0))),
+                at.y.clamp(bounds.top() + z(8.0), (bounds.bottom() - z(40.0)).max(bounds.top() + z(8.0))),
+            );
             let above = selection.anchor.zip(selection.position).is_some_and(|(anchor, end)| end.y < anchor.y - z(4.0));
             Some(Pick { quoted, at, scroll: state.list_state().scroll_px_offset_for_scrollbar(), above })
         });
@@ -484,7 +494,11 @@ impl DriveView {
         });
         let (marks, strong): (Vec<Range<usize>>, Vec<bool>) = drafts.chain(cloud).filter_map(|(at, strong)| Some((rendered.range_for_source(prefix + at.start..prefix + at.end)?, strong))).unzip();
         let first_find = finds.first().cloned().filter(|_| self.find.as_ref().is_some_and(|f| !f.applied));
-        let highlights = marks.iter().zip(&strong).map(|(r, strong)| RangeHighlight::new(r.clone(), c(if *strong { "comment_mark_active" } else { "comment_mark" }))).chain(finds.iter().map(|r| RangeHighlight::new(r.clone(), c("search_match"))));
+        let highlights = marks
+            .iter()
+            .zip(&strong)
+            .map(|(r, strong)| RangeHighlight::new(r.clone(), c(if *strong { "comment_mark_active" } else { "comment_mark" })))
+            .chain(finds.iter().map(|r| RangeHighlight::new(r.clone(), c("search_match"))));
         let set = state.update(cx, |state, cx| {
             state.set_range_highlights(highlights, cx).ok()?;
             if let Some(first) = first_find {
@@ -728,7 +742,8 @@ impl DriveView {
         }
         self.comments.pick = None;
         self.comments.page_pick = None;
-        self.comments.composer = Some(Composer { input, quote, lines, region: None, anchor: None, editing: editing.map(|c| c.id.clone()), reply: None, float: None, error: None, saving: false, _submit: submit });
+        self.comments.composer =
+            Some(Composer { input, quote, lines, region: None, anchor: None, editing: editing.map(|c| c.id.clone()), reply: None, float: None, error: None, saving: false, _submit: submit });
         cx.notify();
     }
 
@@ -752,7 +767,8 @@ impl DriveView {
         let (input, submit) = self.composer_input("Write a reply", window, cx);
         self.comments.pick = None;
         self.comments.page_pick = None;
-        self.comments.composer = Some(Composer { input, quote: String::new(), lines: None, region: None, anchor: None, editing: None, reply: Some(thread), float: None, error: None, saving: false, _submit: submit });
+        self.comments.composer =
+            Some(Composer { input, quote: String::new(), lines: None, region: None, anchor: None, editing: None, reply: Some(thread), float: None, error: None, saving: false, _submit: submit });
         cx.notify();
     }
 
@@ -899,7 +915,18 @@ impl DriveView {
 
     /// `drive.comment`: an agent's call comments on `quote`, else on the reader's selection, else on the whole
     /// document. A person's call with no `text` opens the composer.
-    pub fn comment_command(&mut self, project: String, path: Option<String>, text: Option<String>, quote: Option<String>, person: bool, done: Reply, toast: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn comment_command(
+        &mut self,
+        project: String,
+        path: Option<String>,
+        text: Option<String>,
+        quote: Option<String>,
+        person: bool,
+        done: Reply,
+        toast: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (shown_project, shown_path) = match self.commentable("drive.comment", &project, path.as_deref()) {
             Ok(shown) => shown,
             Err(e) => return done(Err(e)),
@@ -932,7 +959,6 @@ impl DriveView {
         });
     }
 
-
     /// Opens the Send dialog for the draft: every machine's agents, since the text carries its quotes.
     pub(super) fn open_send_comments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some((project, path)), None) = (self.comments.key.clone(), &self.dialog) else { return };
@@ -949,15 +975,29 @@ impl DriveView {
     }
 
     /// Types the draft into `session`'s agent. The comments are read again on success: the draft is sent now.
-    pub(super) fn send_comments_to(&mut self, project: String, path: String, session: String, note: Option<String>, window: &mut Window, cx: &mut Context<Self>, after: impl FnOnce(&mut Self, Result<(SentComments, String), SendCommentsError>, &mut Window, &mut Context<Self>) + 'static) {
+    pub(super) fn send_comments_to(
+        &mut self,
+        project: String,
+        path: String,
+        session: String,
+        note: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        after: impl FnOnce(&mut Self, Result<(SentComments, String), SendCommentsError>, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         let (items, _) = self.agent_items();
         let label = items.get(&session).and_then(|i| i["name"].as_str()).filter(|n| !n.is_empty()).unwrap_or(&session).to_owned();
-        self.load(window, cx, move |b| b.send_comments(&project, &path, &session, note.as_deref()).map(|sent| (sent, label)), move |this, result, window, cx| {
-            if result.is_ok() {
-                this.fetch_comments(window, cx);
-            }
-            after(this, result, window, cx);
-        });
+        self.load(
+            window,
+            cx,
+            move |b| b.send_comments(&project, &path, &session, note.as_deref()).map(|sent| (sent, label)),
+            move |this, result, window, cx| {
+                if result.is_ok() {
+                    this.fetch_comments(window, cx);
+                }
+                after(this, result, window, cx);
+            },
+        );
     }
 
     /// One toast for the answer. A failure that carries the text offers to copy it.
@@ -973,7 +1013,18 @@ impl DriveView {
     }
 
     /// `drive.send_comments`: with a session an agent's call sends at once; a person's call without one gets the dialog.
-    pub fn send_comments_command(&mut self, project: String, path: Option<String>, session: Option<String>, note: Option<String>, person: bool, done: Reply, toast: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn send_comments_command(
+        &mut self,
+        project: String,
+        path: Option<String>,
+        session: Option<String>,
+        note: Option<String>,
+        person: bool,
+        done: Reply,
+        toast: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (project, path) = match self.commentable("drive.send_comments", &project, path.as_deref()) {
             Ok(shown) => shown,
             Err(e) => return done(Err(e)),
@@ -1243,35 +1294,38 @@ impl DriveView {
     /// leave the composer.
     fn float_drag_listener(cx: &mut Context<Self>) -> AnyElement {
         let view = cx.entity().downgrade();
-        canvas(|_, _, _| {}, move |_, _, window, _| {
-            let v = view.clone();
-            window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
-                if phase != DispatchPhase::Capture {
-                    return;
-                }
-                let _ = v.update(cx, |this, cx| {
-                    let Some(float) = this.comments.composer.as_mut().and_then(|c| c.float.as_mut()) else { return };
-                    let Some(held) = float.held else { return };
-                    if ev.pressed_button == Some(MouseButton::Left) {
-                        float.offset = ev.position - held;
-                    } else {
-                        float.held = None;
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                let v = view.clone();
+                window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
                     }
-                    cx.notify();
-                });
-            });
-            let v = view.clone();
-            window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
-                if phase == DispatchPhase::Capture && ev.button == MouseButton::Left {
                     let _ = v.update(cx, |this, cx| {
-                        if let Some(float) = this.comments.composer.as_mut().and_then(|c| c.float.as_mut()) {
+                        let Some(float) = this.comments.composer.as_mut().and_then(|c| c.float.as_mut()) else { return };
+                        let Some(held) = float.held else { return };
+                        if ev.pressed_button == Some(MouseButton::Left) {
+                            float.offset = ev.position - held;
+                        } else {
                             float.held = None;
-                            cx.notify();
                         }
+                        cx.notify();
                     });
-                }
-            });
-        })
+                });
+                let v = view.clone();
+                window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture && ev.button == MouseButton::Left {
+                        let _ = v.update(cx, |this, cx| {
+                            if let Some(float) = this.comments.composer.as_mut().and_then(|c| c.float.as_mut()) {
+                                float.held = None;
+                                cx.notify();
+                            }
+                        });
+                    }
+                });
+            },
+        )
         .absolute()
         .size_0()
         .into_any_element()
@@ -1345,12 +1399,9 @@ impl DriveView {
             .tooltip(move |_, cx| cx.new(|_| ui::Tip(clear_tip.clone())).into());
         let label: SharedString = format!("Sent reviews ({reviews})").into();
         let this = cx.weak_entity();
-        let history = ui::Switch::new("drive-comments-history", self.comments.history)
-            .disabled(reviews == 0)
-            .label(label.clone())
-            .on_change(move |_, _, cx| {
-                this.update(cx, |this, cx| this.toggle_history(cx)).ok();
-            });
+        let history = ui::Switch::new("drive-comments-history", self.comments.history).disabled(reviews == 0).label(label.clone()).on_change(move |_, _, cx| {
+            this.update(cx, |this, cx| this.toggle_history(cx)).ok();
+        });
         div()
             .debug_selector(|| "drive-comments-foot".into())
             .flex()
@@ -1380,14 +1431,21 @@ impl DriveView {
     /// edited comment's text.
     fn render_editor(&self, composer: &Composer, save: &'static str, verb: &'static str, cx: &mut Context<Self>) -> Div {
         let keys = if cfg!(target_os = "macos") { "Cmd+Enter" } else { "Ctrl+Enter" };
-        let link = |id: &'static str, label: &'static str| div().id(id).debug_selector(move || id.into()).px(z(6.0)).py(z(2.0)).rounded(z(tokens::radius::SM)).text_size(z(tokens::text::DETAIL)).cursor_pointer().child(label);
+        let link = |id: &'static str, label: &'static str| {
+            div().id(id).debug_selector(move || id.into()).px(z(6.0)).py(z(2.0)).rounded(z(tokens::radius::SM)).text_size(z(tokens::text::DETAIL)).cursor_pointer().child(label)
+        };
         let actions = div()
             .flex()
             .items_center()
             .gap(z(4.0))
             .child(div().font_family(crate::ui::mono()).text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(keys))
             .child(div().flex_1())
-            .child(link("drive-comment-cancel", "Cancel").text_color(c("muted")).hover(|s| s.bg(c("hover")).text_color(c("foreground"))).on_click(cx.listener(|this, _, window, cx| this.close_composer(window, cx))))
+            .child(
+                link("drive-comment-cancel", "Cancel")
+                    .text_color(c("muted"))
+                    .hover(|s| s.bg(c("hover")).text_color(c("foreground")))
+                    .on_click(cx.listener(|this, _, window, cx| this.close_composer(window, cx))),
+            )
             .child(
                 link("drive-comment-save", save)
                     .text_color(c("focus"))
@@ -1463,7 +1521,9 @@ impl DriveView {
             .on_click(cx.listener(move |this, _, _, cx| this.go_to_comment(&go, cx)))
             .child(head)
             .when(!comment.quote.is_empty(), |d| {
-                d.child(div().debug_selector(move || format!("drive-comment-quote-{ix}")).truncate().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(first_line(&comment.quote).to_owned()))
+                d.child(
+                    div().debug_selector(move || format!("drive-comment-quote-{ix}")).truncate().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(first_line(&comment.quote).to_owned()),
+                )
             });
         if let Some(composer) = editor {
             return card.child(self.render_editor(composer, "Save", "save", cx).debug_selector(move || format!("drive-comment-editor-{ix}"))).into_any_element();
@@ -1474,24 +1534,17 @@ impl DriveView {
                     div()
                         .flex()
                         .items_center()
-                        .child(
-                            link(("drive-comment-edit", ix), "Edit")
-                                .debug_selector(move || format!("drive-comment-edit-{ix}"))
-                                .hover(|s| s.bg(c("hover")).text_color(c("foreground")))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.open_composer(edit.quote.clone(), None, Some(&edit), window, cx)
-                                })),
-                        )
+                        .child(link(("drive-comment-edit", ix), "Edit").debug_selector(move || format!("drive-comment-edit-{ix}")).hover(|s| s.bg(c("hover")).text_color(c("foreground"))).on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.open_composer(edit.quote.clone(), None, Some(&edit), window, cx)
+                            }),
+                        ))
                         .child(div().flex_1())
-                        .child(
-                            link(("drive-comment-delete", ix), "Delete")
-                                .hover(|s| s.text_color(ui::danger()))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.delete_comment(delete.clone(), window, cx)
-                                })),
-                        ),
+                        .child(link(("drive-comment-delete", ix), "Delete").hover(|s| s.text_color(ui::danger())).on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.delete_comment(delete.clone(), window, cx)
+                        }))),
                 )
             })
             .into_any_element()
@@ -1527,7 +1580,15 @@ impl DriveView {
             .child(div().flex_1())
             .when_some(lines, |d, lines| d.child(div().flex_none().font_family(crate::ui::mono()).text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(lines)));
         let replies = thread.comments.iter().skip(1).map(|post| {
-            div().flex().flex_col().gap(z(2.0)).pl(z(10.0)).border_l_1().border_color(c("border")).child(author(post, tokens::text::DETAIL)).child(div().text_size(z(tokens::text::BODY)).text_color(c("foreground")).child(post.text.clone()))
+            div()
+                .flex()
+                .flex_col()
+                .gap(z(2.0))
+                .pl(z(10.0))
+                .border_l_1()
+                .border_color(c("border"))
+                .child(author(post, tokens::text::DETAIL))
+                .child(div().text_size(z(tokens::text::BODY)).text_color(c("foreground")).child(post.text.clone()))
         });
         let resolved = thread.resolved_by.is_some();
         let tip: Option<SharedString> = thread.resolved_by.as_ref().map(|who| format!("Resolved by {who}").into());
@@ -1569,7 +1630,16 @@ impl DriveView {
             return card.child(self.render_editor(composer, "Reply", "reply", cx).debug_selector(move || format!("drive-cloud-reply-editor-{ix}"))).into_any_element();
         }
         let link = |id: (&'static str, usize), label: &'static str| {
-            div().id(id).px(z(4.0)).mx(z(-4.0)).rounded(z(tokens::radius::SM)).text_size(z(tokens::text::DETAIL)).text_color(c("muted")).cursor_pointer().hover(|s| s.bg(c("hover")).text_color(c("foreground"))).child(label)
+            div()
+                .id(id)
+                .px(z(4.0))
+                .mx(z(-4.0))
+                .rounded(z(tokens::radius::SM))
+                .text_size(z(tokens::text::DETAIL))
+                .text_color(c("muted"))
+                .cursor_pointer()
+                .hover(|s| s.bg(c("hover")).text_color(c("foreground")))
+                .child(label)
         };
         let busy = self.comments.resolving.contains(&thread.thread);
         card.child(

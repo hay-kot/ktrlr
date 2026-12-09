@@ -87,11 +87,7 @@ fn change(inner: &Arc<Inner>, caller: Option<&Caller>, kind: TagKind, id: &str, 
             let mut state = inner.state();
             let exists = if kind == TagKind::Inbox { state.inbox.has_inbox(id) } else { state.inbox.has_folder(id) };
             if !exists {
-                return Err(RpcError::new(
-                    ErrorKind::NotFound,
-                    format!("no {wanted} {id:?} on this machine"),
-                )
-                .hint("inbox.list shows the inboxes and folders"));
+                return Err(RpcError::new(ErrorKind::NotFound, format!("no {wanted} {id:?} on this machine")).hint("inbox.list shows the inboxes and folders"));
             }
             let tags = write(&mut state, (LOCAL_MACHINE, item_kind, id), change)?;
             state.hub.publish(Topic::Tags, "tag.changed", row(wanted, id, &tags));
@@ -111,7 +107,8 @@ fn change(inner: &Arc<Inner>, caller: Option<&Caller>, kind: TagKind, id: &str, 
             let (workspace, schedule) = match kind {
                 TagKind::Schedule => {
                     let (workspace, schedule) = full.rsplit_once('#').filter(|(_, s)| !s.is_empty()).ok_or_else(|| {
-                        RpcError::new(ErrorKind::Invalid, format!("{id:?} is not a schedule id")).hint("a schedule id is <machine>/workspace/<key>#<schedule>, for example local/workspace/homelab#daily")
+                        RpcError::new(ErrorKind::Invalid, format!("{id:?} is not a schedule id"))
+                            .hint("a schedule id is <machine>/workspace/<key>#<schedule>, for example local/workspace/homelab#daily")
                     })?;
                     (workspace.to_owned(), Some(schedule.to_owned()))
                 }
@@ -255,7 +252,28 @@ pub(crate) fn forget_terminals(state: &mut State, ended: &BTreeSet<String>) {
 
 /// Sessions and terminals from the tag table, joined by tag (case ignored) with the tasks' own tags.
 fn list(state: &State) -> Result<TagListOut, RpcError> {
-    let mut tags: Vec<TagRow> = state.sessions.tag_counts().map_err(session_error)?.into_iter().map(|c| TagRow { machine: LOCAL_MACHINE.to_owned(), tag: c.tag, sessions: c.sessions, terminals: c.terminals, tasks: 0, inboxes: c.inboxes, folders: c.folders, workflows: c.workflows, repos: c.repos, memories: 0, workspaces: c.workspaces, schedules: c.schedules, runs: c.runs, drive: c.drive }).collect();
+    let mut tags: Vec<TagRow> = state
+        .sessions
+        .tag_counts()
+        .map_err(session_error)?
+        .into_iter()
+        .map(|c| TagRow {
+            machine: LOCAL_MACHINE.to_owned(),
+            tag: c.tag,
+            sessions: c.sessions,
+            terminals: c.terminals,
+            tasks: 0,
+            inboxes: c.inboxes,
+            folders: c.folders,
+            workflows: c.workflows,
+            repos: c.repos,
+            memories: 0,
+            workspaces: c.workspaces,
+            schedules: c.schedules,
+            runs: c.runs,
+            drive: c.drive,
+        })
+        .collect();
     for item in state.tasks.all().map_err(task_error)? {
         for tag in item.tags {
             match tags.iter_mut().find(|row| row.tag.to_lowercase() == tag.to_lowercase()) {

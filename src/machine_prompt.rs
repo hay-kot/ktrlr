@@ -16,11 +16,7 @@ impl MachinePrompt {
     /// `enabled` settings.json's `machine_update_prompt`, `open` whether the dialog
     /// shows: an open one lists a newly outdated machine itself, so that counts as asked.
     pub fn due(&mut self, machines: &[Value], enabled: bool, open: bool) -> bool {
-        let outdated: Vec<String> = machines
-            .iter()
-            .filter(|m| m["outdated"] == true)
-            .filter_map(|m| m["name"].as_str().map(str::to_owned))
-            .collect();
+        let outdated: Vec<String> = machines.iter().filter(|m| m["outdated"] == true).filter_map(|m| m["name"].as_str().map(str::to_owned)).collect();
         if open {
             self.asked.extend(outdated);
             return false;

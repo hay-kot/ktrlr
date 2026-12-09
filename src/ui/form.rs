@@ -20,7 +20,16 @@ pub fn form_field(label: impl Into<SharedString>, optional: bool, control: impl 
         .flex()
         .flex_col()
         .gap(z(8.0))
-        .child(div().flex().items_baseline().gap(z(5.0)).text_size(z(tokens::text::BODY)).text_color(c("muted")).child(label.into()).when(optional, |d| d.child(div().text_color(c("dim")).child("(optional)"))))
+        .child(
+            div()
+                .flex()
+                .items_baseline()
+                .gap(z(5.0))
+                .text_size(z(tokens::text::BODY))
+                .text_color(c("muted"))
+                .child(label.into())
+                .when(optional, |d| d.child(div().text_color(c("dim")).child("(optional)"))),
+        )
         .child(control)
 }
 

@@ -5,13 +5,8 @@
 //! plain data. They run against whichever engine is enabled, which is what
 //! keeps the fallback engine honest.
 
-use crate::{
-    HostModule, HostValue, ScriptView, ShellRuntime, capability::Capabilities, policy::Policy,
-};
-use gpui::{
-    AppContext as _, IntoElement as _, Modifiers, ParentElement as _, TestAppContext,
-    VisualTestContext, point, px,
-};
+use crate::{HostModule, HostValue, ScriptView, ShellRuntime, capability::Capabilities, policy::Policy};
+use gpui::{AppContext as _, IntoElement as _, Modifiers, ParentElement as _, TestAppContext, VisualTestContext, point, px};
 use std::{
     cell::{Cell, RefCell},
     path::PathBuf,
@@ -61,20 +56,10 @@ fn component_is_imported_by_name_and_receives_an_explicit_id(cx: &mut TestAppCon
     let received = Rc::new(RefCell::new(None));
     let received_by_builder = received.clone();
     let module = HostModule::new("mail").component("Body", move |mut args, _, _| {
-        *received_by_builder.borrow_mut() = Some((
-            args.id().to_owned(),
-            args.props().clone(),
-            args.children().len(),
-        ));
-        gpui::div()
-            .children(args.take_children())
-            .into_any_element()
+        *received_by_builder.borrow_mut() = Some((args.id().to_owned(), args.props().clone(), args.children().len()));
+        gpui::div().children(args.take_children()).into_any_element()
     });
-    crate::policy::set_default(
-        Policy::new()
-            .with_host_module(module)
-            .expect("component module"),
-    );
+    crate::policy::set_default(Policy::new().with_host_module(module).expect("component module"));
 
     let runtime = ShellRuntime::new_isolated().expect("runtime");
     cx.update(|cx| runtime.set_global(cx));
@@ -93,55 +78,25 @@ export default class HostBody extends View {
     let view_type = runtime.load_source("host-body.js", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
-    let tree = context
-        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-        .expect("render");
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
+    let tree = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).expect("render");
 
-    assert!(
-        tree.contains("module_component mail.Body \"message-body\""),
-        "{tree}"
-    );
+    assert!(tree.contains("module_component mail.Body \"message-body\""), "{tree}");
     assert!(tree.contains("html"), "props missing from dump: {tree}");
     assert!(tree.contains("text \"fallback\""), "child missing: {tree}");
     let view = context.update(|_, cx| cx.new(|_| ScriptView::new(runtime, object)));
     draw(&mut context, &view);
-    assert_eq!(
-        received.borrow().as_ref().map(|(_, _, children)| *children),
-        Some(1),
-        "the host owns the materialized children",
-    );
-    assert_eq!(
-        received.borrow().as_ref().map(|(id, _, _)| id.as_str()),
-        Some("message-body"),
-    );
-    assert_eq!(
-        received
-            .borrow()
-            .as_ref()
-            .and_then(|(_, props, _)| props.get("zoom"))
-            .and_then(HostValue::as_number),
-        Some(1.25),
-    );
+    assert_eq!(received.borrow().as_ref().map(|(_, _, children)| *children), Some(1), "the host owns the materialized children",);
+    assert_eq!(received.borrow().as_ref().map(|(id, _, _)| id.as_str()), Some("message-body"),);
+    assert_eq!(received.borrow().as_ref().and_then(|(_, props, _)| props.get("zoom")).and_then(HostValue::as_number), Some(1.25),);
     crate::policy::set_default(Policy::new());
 }
 
 #[gpui::test]
 fn component_requires_an_explicit_string_id(cx: &mut TestAppContext) {
-    crate::policy::set_default(
-        Policy::new()
-            .with_host_module(
-                HostModule::new("mail").component("Body", |_, _, _| gpui::div().into_any_element()),
-            )
-            .expect("component module"),
-    );
+    crate::policy::set_default(Policy::new().with_host_module(HostModule::new("mail").component("Body", |_, _, _| gpui::div().into_any_element())).expect("component module"));
 
-    for (name, expression) in [
-        ("missing-component-id.js", "Body.new()"),
-        ("numeric-component-id.js", "Body.new(42, {})"),
-    ] {
+    for (name, expression) in [("missing-component-id.js", "Body.new()"), ("numeric-component-id.js", "Body.new(42, {})")] {
         let source = format!(
             r#"
 import {{ View }} from "gpui-kit";
@@ -152,10 +107,7 @@ export default class InvalidBody extends View {{
 "#,
         );
         let message = render_error(cx, name, &source);
-        assert!(
-            message.contains("non-empty string id"),
-            "unexpected error for {expression}: {message}"
-        );
+        assert!(message.contains("non-empty string id"), "unexpected error for {expression}: {message}");
     }
 
     crate::policy::set_default(Policy::new());
@@ -168,12 +120,10 @@ fn revoking_a_component_module_releases_its_builder_while_the_view_lives(cx: &mu
     let captured = retained.clone();
     crate::policy::set_default(
         Policy::new()
-            .with_host_module(
-                HostModule::new("extension").component("Leaf", move |_, _, _| {
-                    let _keep_alive = &captured;
-                    gpui::div().into_any_element()
-                }),
-            )
+            .with_host_module(HostModule::new("extension").component("Leaf", move |_, _, _| {
+                let _keep_alive = &captured;
+                gpui::div().into_any_element()
+            }))
             .expect("component module"),
     );
 
@@ -193,18 +143,12 @@ export default class Extension extends View {
         .expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let view = context
-        .update(|window, cx| runtime.instantiate_view(&view_type, window, cx))
-        .expect("instantiate");
+    let view = context.update(|window, cx| runtime.instantiate_view(&view_type, window, cx)).expect("instantiate");
     draw(&mut context, &view);
     assert_eq!(Rc::strong_count(&retained), 2);
 
     crate::clear_exported_modules();
-    assert_eq!(
-        Rc::strong_count(&retained),
-        1,
-        "a live snapshot must not retain a revoked component factory"
-    );
+    assert_eq!(Rc::strong_count(&retained), 1, "a live snapshot must not retain a revoked component factory");
     drop(view);
     crate::policy::set_default(Policy::new());
 }
@@ -229,42 +173,28 @@ export default class RichText extends View {
     let view_type = runtime.load_source("rich-text.js", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
-    let tree = context
-        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-        .expect("render");
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
+    let tree = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).expect("render");
     assert!(tree.contains("TextView html \"message\""), "{tree}");
     assert!(tree.contains("<strong>world</strong>"), "{tree}");
     assert!(tree.contains(":selectable"), "{tree}");
     assert!(tree.contains(":on_link_click(fn)"), "{tree}");
 }
 
-fn mount_text_view_link(
-    cx: &mut TestAppContext,
-    source: &str,
-) -> (gpui::Entity<ScriptView>, VisualTestContext) {
+fn mount_text_view_link(cx: &mut TestAppContext, source: &str) -> (gpui::Entity<ScriptView>, VisualTestContext) {
     cx.update(crate::init);
     let runtime = ShellRuntime::new_isolated().expect("runtime");
     cx.update(|cx| runtime.set_global(cx));
-    let view_type = runtime
-        .load_source("text-view-link.js", source)
-        .expect("load");
+    let view_type = runtime.load_source("text-view-link.js", source).expect("load");
     let window = cx.add_window(move |window, cx| {
-        let view = runtime
-            .instantiate_view_with_policy(&view_type, Rc::new(Policy::new()), window, cx)
-            .expect("instantiate");
+        let view = runtime.instantiate_view_with_policy(&view_type, Rc::new(Policy::new()), window, cx).expect("instantiate");
         RootedScriptView(view)
     });
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
     context.update(|window, cx| window.draw(cx).clear(cx));
     context.run_until_parked();
     context.update(|window, cx| window.draw(cx).clear(cx));
-    let view = window
-        .root(&mut context)
-        .expect("root")
-        .read_with(&context, |root, _| root.0.clone());
+    let view = window.root(&mut context).expect("root").read_with(&context, |root, _| root.0.clone());
     (view, context)
 }
 
@@ -273,14 +203,9 @@ fn text_view_default_links_follow_shell_url_rules(cx: &mut TestAppContext) {
     use gpui::MouseButton;
 
     for format in ["markdown", "html"] {
-        for (url, allowed) in [
-            ("file:///tmp/text-view-link", false),
-            ("test:example", false),
-            ("/docs", false),
-            ("https://", false),
-            ("http://example.com/docs", true),
-            ("https://example.com/docs", true),
-        ] {
+        for (url, allowed) in
+            [("file:///tmp/text-view-link", false), ("test:example", false), ("/docs", false), ("https://", false), ("http://example.com/docs", true), ("https://example.com/docs", true)]
+        {
             for button in [MouseButton::Left, MouseButton::Middle, MouseButton::Right] {
                 let text = match format {
                     "html" => format!(r#"<a href="{url}">example</a>"#),
@@ -302,11 +227,7 @@ export default class RichText extends View {{
                 context.simulate_mouse_down(point(px(10.), px(10.)), button, Modifiers::default());
                 context.simulate_mouse_up(point(px(10.), px(10.)), button, Modifiers::default());
                 let expected = (allowed && button != MouseButton::Right).then(|| url.to_owned());
-                assert_eq!(
-                    context.opened_url(),
-                    expected,
-                    "{format}: {url}, {button:?}"
-                );
+                assert_eq!(context.opened_url(), expected, "{format}: {url}, {button:?}");
                 app.quit();
             }
         }
@@ -346,12 +267,8 @@ export default class RichText extends View {{
                 context.simulate_mouse_up(point(px(10.), px(10.)), button, Modifiers::default());
                 context.run_until_parked();
                 context.update(|window, cx| window.draw(cx).clear(cx));
-                let tree = context
-                    .update(|_, cx| view.read(cx).snapshot().expect("snapshot").debug_tree());
-                assert!(
-                    tree.contains(&format!("callback:{url}")),
-                    "{format}: {url}, {button:?}: {tree}"
-                );
+                let tree = context.update(|_, cx| view.read(cx).snapshot().expect("snapshot").debug_tree());
+                assert!(tree.contains(&format!("callback:{url}")), "{format}: {url}, {button:?}: {tree}");
                 assert_eq!(context.opened_url(), None, "{format}: {url}, {button:?}");
                 app.quit();
             }
@@ -370,22 +287,13 @@ fn a_script_view_produces_an_element_description(cx: &mut TestAppContext) {
 
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
 
-    let tree = context.update(|window, cx| {
-        runtime
-            .render_to_spec(&object, None, window, cx)
-            .expect("render")
-    });
+    let tree = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx).expect("render"));
 
     assert!(tree.starts_with("v_flex"), "unexpected root: {tree}");
     assert!(tree.contains("text \"Count: 0\""), "missing label: {tree}");
-    assert!(
-        tree.contains("Button \"increment\""),
-        "missing button: {tree}"
-    );
+    assert!(tree.contains("Button \"increment\""), "missing button: {tree}");
     assert!(tree.contains(":on_click(fn)"), "missing handler: {tree}");
 }
 
@@ -398,8 +306,7 @@ fn a_registered_component_payload_reaches_its_materializer(cx: &mut TestAppConte
     };
 
     use crate::{
-        COMPONENT_REGISTRY_API_VERSION, ComponentDescriptor, ComponentMaterializer,
-        ComponentPayload, ComponentRegistry, ConstructorDescriptor, MaterializeRequest,
+        COMPONENT_REGISTRY_API_VERSION, ComponentDescriptor, ComponentMaterializer, ComponentPayload, ComponentRegistry, ConstructorDescriptor, MaterializeRequest,
         snapshot::RenderSnapshot,
         spec::{Component, RegisteredComponentSpec, SpecArena},
     };
@@ -409,66 +316,38 @@ fn a_registered_component_payload_reaches_its_materializer(cx: &mut TestAppConte
     impl ComponentMaterializer for TestBoxMaterializer {
         fn materialize(&self, mut request: MaterializeRequest<'_>) -> anyhow::Result<AnyElement> {
             assert_eq!(request.payload().downcast_ref::<String>().unwrap(), "alpha");
-            let error = request
-                .with_window_app(|_, _| Err::<(), _>(anyhow::anyhow!("synthetic overlay failed")))
-                .expect_err("a scoped overlay error must cross the service seam");
+            let error = request.with_window_app(|_, _| Err::<(), _>(anyhow::anyhow!("synthetic overlay failed"))).expect_err("a scoped overlay error must cross the service seam");
             assert_eq!(error.to_string(), "synthetic overlay failed");
-            let has_window = request.with_window_app(|window, cx| {
-                Ok(cx.has_global::<gpui_base::Theme>() && window.bounds().size.width > px(0.))
-            })?;
-            assert!(
-                has_window,
-                "registered overlays receive the active render window"
-            );
+            let has_window = request.with_window_app(|window, cx| Ok(cx.has_global::<gpui_base::Theme>() && window.bounds().size.width > px(0.)))?;
+            assert!(has_window, "registered overlays receive the active render window");
             self.0.fetch_add(1, Ordering::SeqCst);
             let children = request.take_children()?;
-            Ok(div()
-                .child("synthetic overlay")
-                .children(children)
-                .into_any_element())
+            Ok(div().child("synthetic overlay").children(children).into_any_element())
         }
     }
 
     cx.update(|cx| crate::init(cx));
     let calls = Arc::new(AtomicUsize::new(0));
-    let mut registry = ComponentRegistry::new(
-        COMPONENT_REGISTRY_API_VERSION,
-        crate::DEFAULT_COMPONENT_MODULE,
-    )
-    .unwrap();
+    let mut registry = ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, crate::DEFAULT_COMPONENT_MODULE).unwrap();
     let id = registry
         .register(
             ComponentDescriptor::new("TestBox", Arc::new(TestBoxMaterializer(calls.clone())))
-                .with_constructors(vec![ConstructorDescriptor::new(
-                    "TestBox",
-                    Vec::new(),
-                    |_| Ok(ComponentPayload::new(())),
-                )])
+                .with_constructors(vec![ConstructorDescriptor::new("TestBox", Vec::new(), |_| Ok(ComponentPayload::new(())))])
                 .with_methods(Vec::new()),
         )
         .unwrap();
     let runtime = ShellRuntime::new_isolated_with_components(registry.freeze().unwrap()).unwrap();
 
     let mut arena = SpecArena::new();
-    let child = arena.push(Component::Registered(RegisteredComponentSpec::new(
-        id,
-        "TestBox",
-        ComponentPayload::new(String::from("alpha")),
-    )));
-    let root = arena.push(Component::Registered(RegisteredComponentSpec::new(
-        id,
-        "TestBox",
-        ComponentPayload::new(String::from("alpha")),
-    )));
+    let child = arena.push(Component::Registered(RegisteredComponentSpec::new(id, "TestBox", ComponentPayload::new(String::from("alpha")))));
+    let root = arena.push(Component::Registered(RegisteredComponentSpec::new(id, "TestBox", ComponentPayload::new(String::from("alpha")))));
     arena.attach(root, child).unwrap();
     let snapshot = RenderSnapshot::new(&runtime, 0, root, arena, None, None);
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
 
     context.update(|window, cx| {
-        drop(crate::materialize::materialize(
-            &runtime, &snapshot, window, cx,
-        ));
+        drop(crate::materialize::materialize(&runtime, &snapshot, window, cx));
     });
 
     assert_eq!(calls.load(Ordering::SeqCst), 2);
@@ -476,9 +355,7 @@ fn a_registered_component_payload_reaches_its_materializer(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-fn a_registered_slot_factory_rebuilds_after_its_request_and_snapshot_owner_return(
-    cx: &mut TestAppContext,
-) {
+fn a_registered_slot_factory_rebuilds_after_its_request_and_snapshot_owner_return(cx: &mut TestAppContext) {
     use std::cell::RefCell;
     use std::sync::{
         Arc,
@@ -488,9 +365,7 @@ fn a_registered_slot_factory_rebuilds_after_its_request_and_snapshot_owner_retur
     use gpui::{AnyElement, IntoElement as _, div};
 
     use crate::{
-        COMPONENT_REGISTRY_API_VERSION, ComponentDescriptor, ComponentElementFactory,
-        ComponentMaterializer, ComponentPayload, ComponentRegistry, ConstructorDescriptor,
-        MaterializeRequest,
+        COMPONENT_REGISTRY_API_VERSION, ComponentDescriptor, ComponentElementFactory, ComponentMaterializer, ComponentPayload, ComponentRegistry, ConstructorDescriptor, MaterializeRequest,
         snapshot::RenderSnapshot,
         spec::{Component, RegisteredComponentSpec, SpecArena, SpecOp},
     };
@@ -505,18 +380,12 @@ fn a_registered_slot_factory_rebuilds_after_its_request_and_snapshot_owner_retur
     struct DelayedOverlay;
     impl ComponentMaterializer for DelayedOverlay {
         fn materialize(&self, mut request: MaterializeRequest<'_>) -> anyhow::Result<AnyElement> {
-            let factory = request
-                .take_slot_factory("content")
-                .ok_or_else(|| anyhow::anyhow!("missing content factory"))?;
+            let factory = request.take_slot_factory("content").ok_or_else(|| anyhow::anyhow!("missing content factory"))?;
             assert!(request.take_slot("content").unwrap().is_none());
             DELAYED_FACTORY.with(|held| *held.borrow_mut() = Some(factory));
-            let failing = request
-                .take_slot_factory("failing")
-                .ok_or_else(|| anyhow::anyhow!("missing failing factory"))?;
+            let failing = request.take_slot_factory("failing").ok_or_else(|| anyhow::anyhow!("missing failing factory"))?;
             FAILING_FACTORY.with(|held| *held.borrow_mut() = Some(failing));
-            let nested = request
-                .take_slot_factory("nested")
-                .ok_or_else(|| anyhow::anyhow!("missing nested factory"))?;
+            let nested = request.take_slot_factory("nested").ok_or_else(|| anyhow::anyhow!("missing nested factory"))?;
             NESTED_FACTORY.with(|held| *held.borrow_mut() = Some(nested));
             request.finish(div())
         }
@@ -533,33 +402,17 @@ fn a_registered_slot_factory_rebuilds_after_its_request_and_snapshot_owner_retur
     struct NestedFactorySlot;
     impl ComponentMaterializer for NestedFactorySlot {
         fn materialize(&self, mut request: MaterializeRequest<'_>) -> anyhow::Result<AnyElement> {
-            request.with_window_app(|window, cx| {
-                FAILING_FACTORY.with(|held| {
-                    held.borrow()
-                        .as_ref()
-                        .expect("inner factory")
-                        .build(window, cx)
-                        .map(drop)
-                })
-            })?;
+            request.with_window_app(|window, cx| FAILING_FACTORY.with(|held| held.borrow().as_ref().expect("inner factory").build(window, cx).map(drop)))?;
             request.finish(div())
         }
     }
 
     cx.update(|cx| crate::init(cx));
-    let mut registry = ComponentRegistry::new(
-        COMPONENT_REGISTRY_API_VERSION,
-        crate::DEFAULT_COMPONENT_MODULE,
-    )
-    .unwrap();
+    let mut registry = ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, crate::DEFAULT_COMPONENT_MODULE).unwrap();
     let id = registry
         .register(
             ComponentDescriptor::new("DelayedOverlay", Arc::new(DelayedOverlay))
-                .with_constructors(vec![ConstructorDescriptor::new(
-                    "DelayedOverlay",
-                    Vec::new(),
-                    |_| Ok(ComponentPayload::new(())),
-                )])
+                .with_constructors(vec![ConstructorDescriptor::new("DelayedOverlay", Vec::new(), |_| Ok(ComponentPayload::new(())))])
                 .with_methods(Vec::new()),
         )
         .unwrap();
@@ -567,64 +420,32 @@ fn a_registered_slot_factory_rebuilds_after_its_request_and_snapshot_owner_retur
     let failing_id = registry
         .register(
             ComponentDescriptor::new("FailingSlot", Arc::new(FailingSlot(failing_calls.clone())))
-                .with_constructors(vec![ConstructorDescriptor::new(
-                    "FailingSlot",
-                    Vec::new(),
-                    |_| Ok(ComponentPayload::new(())),
-                )])
+                .with_constructors(vec![ConstructorDescriptor::new("FailingSlot", Vec::new(), |_| Ok(ComponentPayload::new(())))])
                 .with_methods(Vec::new()),
         )
         .unwrap();
     let nested_id = registry
         .register(
             ComponentDescriptor::new("NestedFactorySlot", Arc::new(NestedFactorySlot))
-                .with_constructors(vec![ConstructorDescriptor::new(
-                    "NestedFactorySlot",
-                    Vec::new(),
-                    |_| Ok(ComponentPayload::new(())),
-                )])
+                .with_constructors(vec![ConstructorDescriptor::new("NestedFactorySlot", Vec::new(), |_| Ok(ComponentPayload::new(())))])
                 .with_methods(Vec::new()),
         )
         .unwrap();
     let runtime = ShellRuntime::new_isolated_with_components(registry.freeze().unwrap()).unwrap();
     let mut arena = SpecArena::new();
     let content = arena.push(Component::Div);
-    let failing = arena.push(Component::Registered(RegisteredComponentSpec::new(
-        failing_id,
-        "FailingSlot",
-        ComponentPayload::new(()),
-    )));
-    let nested = arena.push(Component::Registered(RegisteredComponentSpec::new(
-        nested_id,
-        "NestedFactorySlot",
-        ComponentPayload::new(()),
-    )));
-    let root = arena.push(Component::Registered(RegisteredComponentSpec::new(
-        id,
-        "DelayedOverlay",
-        ComponentPayload::new(()),
-    )));
-    arena
-        .push_op(root, SpecOp::Slot("content", content))
-        .unwrap();
-    arena
-        .push_op(root, SpecOp::Slot("failing", failing))
-        .unwrap();
+    let failing = arena.push(Component::Registered(RegisteredComponentSpec::new(failing_id, "FailingSlot", ComponentPayload::new(()))));
+    let nested = arena.push(Component::Registered(RegisteredComponentSpec::new(nested_id, "NestedFactorySlot", ComponentPayload::new(()))));
+    let root = arena.push(Component::Registered(RegisteredComponentSpec::new(id, "DelayedOverlay", ComponentPayload::new(()))));
+    arena.push_op(root, SpecOp::Slot("content", content)).unwrap();
+    arena.push_op(root, SpecOp::Slot("failing", failing)).unwrap();
     arena.push_op(root, SpecOp::Slot("nested", nested)).unwrap();
     let snapshot = RenderSnapshot::new(&runtime, 7, root, arena, None, None);
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
 
-    context.update(|window, cx| {
-        drop(crate::materialize::materialize(
-            &runtime, &snapshot, window, cx,
-        ))
-    });
-    assert_eq!(
-        failing_calls.load(Ordering::SeqCst),
-        0,
-        "slot factory must be lazy"
-    );
+    context.update(|window, cx| drop(crate::materialize::materialize(&runtime, &snapshot, window, cx)));
+    assert_eq!(failing_calls.load(Ordering::SeqCst), 0, "slot factory must be lazy");
     drop(snapshot);
     context.update(|window, cx| {
         DELAYED_FACTORY.with(|held| {
@@ -633,19 +454,13 @@ fn a_registered_slot_factory_rebuilds_after_its_request_and_snapshot_owner_retur
             drop(factory.build(window, cx).expect("second delayed build"));
         });
         FAILING_FACTORY.with(|held| {
-            let factory = held
-                .borrow()
-                .clone()
-                .expect("failing factory escaped request");
+            let factory = held.borrow().clone().expect("failing factory escaped request");
             for _ in 0..2 {
                 let error = match factory.build(window, cx) {
                     Ok(_) => panic!("nested materializer failure must propagate"),
                     Err(error) => error,
                 };
-                assert!(
-                    format!("{error:#}").contains("nested slot failed"),
-                    "{error:#}"
-                );
+                assert!(format!("{error:#}").contains("nested slot failed"), "{error:#}");
             }
         });
         NESTED_FACTORY.with(|held| {
@@ -657,19 +472,14 @@ fn a_registered_slot_factory_rebuilds_after_its_request_and_snapshot_owner_retur
             assert!(chain.contains("NestedFactorySlot"), "{chain}");
             assert!(chain.contains("nested slot failed"), "{chain}");
         });
-        let self_factory = ComponentElementFactory::new(|window, cx| {
-            SELF_FACTORY.with(|held| held.borrow().as_ref().unwrap().build(window, cx))
-        });
+        let self_factory = ComponentElementFactory::new(|window, cx| SELF_FACTORY.with(|held| held.borrow().as_ref().unwrap().build(window, cx)));
         SELF_FACTORY.with(|held| *held.borrow_mut() = Some(self_factory.clone()));
         for _ in 0..2 {
             let error = match self_factory.build(window, cx) {
                 Ok(_) => panic!("self-recursive factory must fail"),
                 Err(error) => error,
             };
-            assert_eq!(
-                error.to_string(),
-                "component element factory is already building"
-            );
+            assert_eq!(error.to_string(), "component element factory is already building");
         }
         SELF_FACTORY.with(|held| held.borrow_mut().take());
 
@@ -687,11 +497,7 @@ fn a_registered_slot_factory_rebuilds_after_its_request_and_snapshot_owner_retur
             }))
             .is_err()
         );
-        drop(
-            panic_factory
-                .build(window, cx)
-                .expect("guard resets after panic"),
-        );
+        drop(panic_factory.build(window, cx).expect("guard resets after panic"));
     });
     assert_eq!(failing_calls.load(Ordering::SeqCst), 3);
     drop(runtime);
@@ -701,10 +507,7 @@ fn a_registered_slot_factory_rebuilds_after_its_request_and_snapshot_owner_retur
                 Ok(_) => panic!("released runtime must invalidate the factory"),
                 Err(error) => error,
             };
-            assert_eq!(
-                error.to_string(),
-                "component element factory runtime has been released"
-            );
+            assert_eq!(error.to_string(), "component element factory runtime has been released");
             held.borrow_mut().take();
         });
         FAILING_FACTORY.with(|held| {
@@ -723,9 +526,8 @@ fn descriptor_drives_runtime_and_typescript(cx: &mut TestAppContext) {
     use gpui::{AnyElement, IntoElement as _, div};
 
     use crate::{
-        ArgumentDescriptor, ArgumentSchema, COMPONENT_REGISTRY_API_VERSION, ComponentArgument,
-        ComponentDescriptor, ComponentMaterializer, ComponentPayload, ComponentRegistry,
-        ConstructorDescriptor, MaterializeRequest, MethodDescriptor,
+        ArgumentDescriptor, ArgumentSchema, COMPONENT_REGISTRY_API_VERSION, ComponentArgument, ComponentDescriptor, ComponentMaterializer, ComponentPayload, ComponentRegistry, ConstructorDescriptor,
+        MaterializeRequest, MethodDescriptor,
     };
 
     struct TestBoxMaterializer(Arc<Mutex<Vec<String>>>);
@@ -733,14 +535,7 @@ fn descriptor_drives_runtime_and_typescript(cx: &mut TestAppContext) {
     impl ComponentMaterializer for TestBoxMaterializer {
         fn materialize(&self, request: MaterializeRequest<'_>) -> anyhow::Result<AnyElement> {
             let id = request.payload().downcast_ref::<String>().unwrap().clone();
-            let tone = request
-                .methods()
-                .find(|method| method.name() == "tone")
-                .unwrap()
-                .payload()
-                .downcast_ref::<String>()
-                .unwrap()
-                .clone();
+            let tone = request.methods().find(|method| method.name() == "tone").unwrap().payload().downcast_ref::<String>().unwrap().clone();
             self.0.lock().unwrap().extend([id, tone]);
             Ok(div().into_any_element())
         }
@@ -748,40 +543,23 @@ fn descriptor_drives_runtime_and_typescript(cx: &mut TestAppContext) {
 
     cx.update(|cx| crate::init(cx));
     let materialized = Arc::new(Mutex::new(Vec::new()));
-    let mut registry = ComponentRegistry::new(
-        COMPONENT_REGISTRY_API_VERSION,
-        crate::DEFAULT_COMPONENT_MODULE,
-    )
-    .unwrap();
+    let mut registry = ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, crate::DEFAULT_COMPONENT_MODULE).unwrap();
     registry
         .register(
-            ComponentDescriptor::new(
-                "TestBox",
-                Arc::new(TestBoxMaterializer(materialized.clone())),
-            )
-            .with_constructors(vec![ConstructorDescriptor::new(
-                "TestBox",
-                vec![ArgumentDescriptor::new("id", ArgumentSchema::String)],
-                |arguments| match arguments {
+            ComponentDescriptor::new("TestBox", Arc::new(TestBoxMaterializer(materialized.clone())))
+                .with_constructors(vec![ConstructorDescriptor::new("TestBox", vec![ArgumentDescriptor::new("id", ArgumentSchema::String)], |arguments| match arguments {
                     [ComponentArgument::String(id)] => Ok(ComponentPayload::new(id.clone())),
                     _ => Err("TestBox.new(id) expects a string".into()),
-                },
-            )])
-            .with_methods(vec![
-                MethodDescriptor::new(
-                    "tone",
-                    vec![ArgumentDescriptor::new("value", ArgumentSchema::String)],
-                    |arguments| match arguments {
-                        [ComponentArgument::String(value)] => {
-                            Ok(ComponentPayload::new(value.clone()))
-                        }
+                })])
+                .with_methods(vec![
+                    MethodDescriptor::new("tone", vec![ArgumentDescriptor::new("value", ArgumentSchema::String)], |arguments| match arguments {
+                        [ComponentArgument::String(value)] => Ok(ComponentPayload::new(value.clone())),
                         _ => Err("tone(value) expects a string".into()),
-                    },
-                )
-                .with_documentation("A test-only method.")
-                .with_documentation("Sets the visual tone."),
-            ])
-            .with_documentation("A test component."),
+                    })
+                    .with_documentation("A test-only method.")
+                    .with_documentation("Sets the visual tone."),
+                ])
+                .with_documentation("A test component."),
         )
         .unwrap();
     let components = registry.freeze().unwrap();
@@ -790,13 +568,8 @@ fn descriptor_drives_runtime_and_typescript(cx: &mut TestAppContext) {
     // `disabled`, `selected` and `on_click` join the omission because this
     // descriptor declares none of them, and the runtime refuses them for a
     // registered component that does not.
-    assert!(declarations.contains(
-        "export type TestBoxElement = Omit<NativeElement, \"tone\" | \"disabled\" | \"selected\" | \"on_click\" | \"role\" | \"transition\"> & {"
-    ));
-    assert!(
-        declarations
-            .contains("import { ClickEvent, Context, Element, NativeElement } from \"gpui-kit\";")
-    );
+    assert!(declarations.contains("export type TestBoxElement = Omit<NativeElement, \"tone\" | \"disabled\" | \"selected\" | \"on_click\" | \"role\" | \"transition\"> & {"));
+    assert!(declarations.contains("import { ClickEvent, Context, Element, NativeElement } from \"gpui-kit\";"));
     assert!(declarations.contains("export const TestBox: { new(id: string): TestBoxElement }"));
     assert!(declarations.contains("tone(value: string): TestBoxElement;"));
     assert!(declarations.contains("A test component."));
@@ -817,19 +590,11 @@ export default class Registered extends View {
         .unwrap();
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .unwrap();
-    let snapshot = context
-        .update(|window, cx| {
-            runtime.build_snapshot(&object, None, crate::policy::default(), window, cx)
-        })
-        .unwrap();
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).unwrap();
+    let snapshot = context.update(|window, cx| runtime.build_snapshot(&object, None, crate::policy::default(), window, cx)).unwrap();
     let tree = snapshot.debug_tree();
     context.update(|window, cx| {
-        drop(crate::materialize::materialize(
-            &runtime, &snapshot, window, cx,
-        ));
+        drop(crate::materialize::materialize(&runtime, &snapshot, window, cx));
     });
 
     assert!(tree.starts_with("TestBox"), "unexpected tree: {tree}");
@@ -840,9 +605,8 @@ export default class Registered extends View {
 #[gpui::test]
 fn registered_method_schema_overrides_legacy_dispatch(cx: &mut TestAppContext) {
     use crate::{
-        ArgumentDescriptor, ArgumentSchema, COMPONENT_REGISTRY_API_VERSION, ComponentDescriptor,
-        ComponentMaterializer, ComponentPayload, ComponentRegistry, ConstructorDescriptor,
-        MaterializeRequest, MethodDescriptor,
+        ArgumentDescriptor, ArgumentSchema, COMPONENT_REGISTRY_API_VERSION, ComponentDescriptor, ComponentMaterializer, ComponentPayload, ComponentRegistry, ConstructorDescriptor, MaterializeRequest,
+        MethodDescriptor,
     };
     use gpui::{AnyElement, IntoElement as _, div};
     use std::sync::Arc;
@@ -855,26 +619,13 @@ fn registered_method_schema_overrides_legacy_dispatch(cx: &mut TestAppContext) {
     }
 
     cx.update(crate::init);
-    let mut registry = ComponentRegistry::new(
-        COMPONENT_REGISTRY_API_VERSION,
-        crate::DEFAULT_COMPONENT_MODULE,
-    )
-    .unwrap();
+    let mut registry = ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, crate::DEFAULT_COMPONENT_MODULE).unwrap();
     registry
         .register(
             ComponentDescriptor::new("StrictBox", Arc::new(EmptyMaterializer))
-                .with_constructors(vec![ConstructorDescriptor::new(
-                    "StrictBox",
-                    Vec::new(),
-                    |_| Ok(ComponentPayload::new(())),
-                )])
+                .with_constructors(vec![ConstructorDescriptor::new("StrictBox", Vec::new(), |_| Ok(ComponentPayload::new(())))])
                 .with_methods(vec![
-                    MethodDescriptor::new(
-                        "disabled",
-                        vec![ArgumentDescriptor::new("value", ArgumentSchema::Boolean)],
-                        |_| Ok(ComponentPayload::new(())),
-                    )
-                    .with_documentation("A test-only method."),
+                    MethodDescriptor::new("disabled", vec![ArgumentDescriptor::new("value", ArgumentSchema::Boolean)], |_| Ok(ComponentPayload::new(()))).with_documentation("A test-only method."),
                 ]),
         )
         .unwrap();
@@ -891,28 +642,15 @@ export default class Strict extends View { render() { return new StrictBox().dis
         .unwrap();
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .unwrap();
-    let error = context
-        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-        .unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("disabled(value) expects a boolean"),
-        "{error:#}"
-    );
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).unwrap();
+    let error = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).unwrap_err();
+    assert!(error.to_string().contains("disabled(value) expects a boolean"), "{error:#}");
 }
 
 #[gpui::test]
-fn registered_argument_conversion_has_recursive_depth_and_aggregate_budgets(
-    cx: &mut TestAppContext,
-) {
+fn registered_argument_conversion_has_recursive_depth_and_aggregate_budgets(cx: &mut TestAppContext) {
     use crate::{
-        ArgumentDescriptor, ArgumentSchema, COMPONENT_REGISTRY_API_VERSION, ComponentDescriptor,
-        ComponentMaterializer, ComponentPayload, ComponentRegistry, ConstructorDescriptor,
-        MaterializeRequest,
+        ArgumentDescriptor, ArgumentSchema, COMPONENT_REGISTRY_API_VERSION, ComponentDescriptor, ComponentMaterializer, ComponentPayload, ComponentRegistry, ConstructorDescriptor, MaterializeRequest,
     };
     use gpui::{AnyElement, IntoElement as _, div};
     use std::sync::Arc;
@@ -925,19 +663,11 @@ fn registered_argument_conversion_has_recursive_depth_and_aggregate_budgets(
     }
 
     cx.update(crate::init);
-    let mut registry = ComponentRegistry::new(
-        COMPONENT_REGISTRY_API_VERSION,
-        crate::DEFAULT_COMPONENT_MODULE,
-    )
-    .unwrap();
+    let mut registry = ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, crate::DEFAULT_COMPONENT_MODULE).unwrap();
     registry
         .register(
             ComponentDescriptor::new("BudgetBox", Arc::new(EmptyMaterializer))
-                .with_constructors(vec![ConstructorDescriptor::new(
-                    "BudgetBox",
-                    vec![ArgumentDescriptor::new("value", ArgumentSchema::String)],
-                    |_| Ok(ComponentPayload::new(())),
-                )])
+                .with_constructors(vec![ConstructorDescriptor::new("BudgetBox", vec![ArgumentDescriptor::new("value", ArgumentSchema::String)], |_| Ok(ComponentPayload::new(())))])
                 .with_methods(Vec::new()),
         )
         .unwrap();
@@ -946,27 +676,17 @@ fn registered_argument_conversion_has_recursive_depth_and_aggregate_budgets(
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
 
     for (name, body, expected) in [
-        (
-            "deep.js",
-            "let value = 'x'; for (let i = 0; i < 40; i++) value = [value]; return new BudgetBox(value);",
-            "nested too deeply",
-        ),
+        ("deep.js", "let value = 'x'; for (let i = 0; i < 40; i++) value = [value]; return new BudgetBox(value);", "nested too deeply"),
         (
             "wide.js",
             "let value = []; for (let i = 0; i < 101; i++) { let row = []; for (let j = 0; j < 100; j++) row.push('x'); value.push(row); } return new BudgetBox(value);",
             "too many nested values",
         ),
     ] {
-        let source = format!(
-            "import {{ View }} from 'gpui-kit'; import {{ BudgetBox }} from 'gpui-component'; export default class Budgeted extends View {{ render() {{ {body} }} }}"
-        );
+        let source = format!("import {{ View }} from 'gpui-kit'; import {{ BudgetBox }} from 'gpui-component'; export default class Budgeted extends View {{ render() {{ {body} }} }}");
         let view_type = runtime.load_source(name, &source).unwrap();
-        let object = context
-            .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-            .unwrap();
-        let error = context
-            .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-            .unwrap_err();
+        let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).unwrap();
+        let error = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).unwrap_err();
         assert!(error.to_string().contains(expected), "{error:#}");
     }
 }
@@ -974,9 +694,8 @@ fn registered_argument_conversion_has_recursive_depth_and_aggregate_budgets(
 #[gpui::test]
 fn failed_registered_factory_does_not_claim_elements_or_persist_callbacks(cx: &mut TestAppContext) {
     use crate::{
-        ArgumentDescriptor, ArgumentSchema, COMPONENT_REGISTRY_API_VERSION, ComponentDescriptor,
-        ComponentMaterializer, ComponentPayload, ComponentRegistry, ConstructorDescriptor,
-        MaterializeRequest, MethodDescriptor,
+        ArgumentDescriptor, ArgumentSchema, COMPONENT_REGISTRY_API_VERSION, ComponentDescriptor, ComponentMaterializer, ComponentPayload, ComponentRegistry, ConstructorDescriptor, MaterializeRequest,
+        MethodDescriptor,
     };
     use gpui::{AnyElement, IntoElement as _, div};
     use std::sync::Arc;
@@ -989,51 +708,27 @@ fn failed_registered_factory_does_not_claim_elements_or_persist_callbacks(cx: &m
     }
 
     cx.update(crate::init);
-    let mut registry = ComponentRegistry::new(
-        COMPONENT_REGISTRY_API_VERSION,
-        crate::DEFAULT_COMPONENT_MODULE,
-    )
-    .unwrap();
+    let mut registry = ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, crate::DEFAULT_COMPONENT_MODULE).unwrap();
     registry
         .register(
             ComponentDescriptor::new("RejectBox", Arc::new(EmptyMaterializer))
                 .with_constructors(vec![
                     ConstructorDescriptor::new(
                         "RejectBox",
-                        vec![
-                            ArgumentDescriptor::new("child", ArgumentSchema::Element),
-                            ArgumentDescriptor::new(
-                                "handler",
-                                ArgumentSchema::Callback("() => void"),
-                            ),
-                        ],
+                        vec![ArgumentDescriptor::new("child", ArgumentSchema::Element), ArgumentDescriptor::new("handler", ArgumentSchema::Callback("() => void"))],
                         |_| Err("RejectBox deliberately rejects its payload".into()),
                     ),
-                    ConstructorDescriptor::new("MethodBox", Vec::new(), |_| {
-                        Ok(ComponentPayload::new(()))
-                    }),
+                    ConstructorDescriptor::new("MethodBox", Vec::new(), |_| Ok(ComponentPayload::new(()))),
                     ConstructorDescriptor::new(
                         "ValidateBox",
-                        vec![
-                            ArgumentDescriptor::new(
-                                "handler",
-                                ArgumentSchema::Callback("() => void"),
-                            ),
-                            ArgumentDescriptor::new("enabled", ArgumentSchema::Boolean),
-                        ],
+                        vec![ArgumentDescriptor::new("handler", ArgumentSchema::Callback("() => void")), ArgumentDescriptor::new("enabled", ArgumentSchema::Boolean)],
                         |_| Ok(ComponentPayload::new(())),
                     ),
                 ])
                 .with_methods(vec![
                     MethodDescriptor::new(
                         "reject",
-                        vec![
-                            ArgumentDescriptor::new("child", ArgumentSchema::Element),
-                            ArgumentDescriptor::new(
-                                "handler",
-                                ArgumentSchema::Callback("() => void"),
-                            ),
-                        ],
+                        vec![ArgumentDescriptor::new("child", ArgumentSchema::Element), ArgumentDescriptor::new("handler", ArgumentSchema::Callback("() => void"))],
                         |_| Err("reject deliberately rejects its payload".into()),
                     )
                     .with_documentation("A test-only method."),
@@ -1062,14 +757,8 @@ export default class Transactional extends View {
         .unwrap();
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .unwrap();
-    let snapshot = context
-        .update(|window, cx| {
-            runtime.build_snapshot(&object, None, crate::policy::default(), window, cx)
-        })
-        .unwrap();
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).unwrap();
+    let snapshot = context.update(|window, cx| runtime.build_snapshot(&object, None, crate::policy::default(), window, cx)).unwrap();
 
     assert_eq!(snapshot.debug_tree(), "div\n  div\n  div\n");
     assert_eq!(runtime.live_callbacks(), 0);
@@ -1078,9 +767,8 @@ export default class Transactional extends View {
 #[gpui::test]
 fn registered_entity_arguments_validate_the_actual_entity_kind(cx: &mut TestAppContext) {
     use crate::{
-        ArgumentDescriptor, ArgumentSchema, COMPONENT_REGISTRY_API_VERSION, ComponentDescriptor,
-        ComponentMaterializer, ComponentPayload, ComponentRegistry, ConstructorDescriptor,
-        MaterializeRequest, MethodDescriptor,
+        ArgumentDescriptor, ArgumentSchema, COMPONENT_REGISTRY_API_VERSION, ComponentDescriptor, ComponentMaterializer, ComponentPayload, ComponentRegistry, ConstructorDescriptor, MaterializeRequest,
+        MethodDescriptor,
     };
     use gpui::{AnyElement, IntoElement as _, div};
     use std::sync::Arc;
@@ -1093,44 +781,16 @@ fn registered_entity_arguments_validate_the_actual_entity_kind(cx: &mut TestAppC
     }
 
     cx.update(crate::init);
-    let mut registry = ComponentRegistry::new(
-        COMPONENT_REGISTRY_API_VERSION,
-        crate::DEFAULT_COMPONENT_MODULE,
-    )
-    .unwrap();
+    let mut registry = ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, crate::DEFAULT_COMPONENT_MODULE).unwrap();
     registry
         .register(
             ComponentDescriptor::new("FocusBox", Arc::new(EmptyMaterializer))
-                .with_constructors(vec![ConstructorDescriptor::new(
-                    "FocusBox",
-                    vec![ArgumentDescriptor::new(
-                        "focus",
-                        ArgumentSchema::Entity("FocusHandle"),
-                    )],
-                    |_| Ok(ComponentPayload::new(())),
-                )])
+                .with_constructors(vec![ConstructorDescriptor::new("FocusBox", vec![ArgumentDescriptor::new("focus", ArgumentSchema::Entity("FocusHandle"))], |_| Ok(ComponentPayload::new(())))])
                 .with_methods(vec![
-                    MethodDescriptor::new(
-                        "disabled",
-                        vec![ArgumentDescriptor::new("disabled", ArgumentSchema::Boolean)],
-                        |_| Ok(ComponentPayload::new(())),
-                    )
-                    .with_documentation("A test-only method."),
-                    MethodDescriptor::new(
-                        "selected",
-                        vec![ArgumentDescriptor::new("selected", ArgumentSchema::Boolean)],
-                        |_| Ok(ComponentPayload::new(())),
-                    )
-                    .with_documentation("A test-only method."),
-                    MethodDescriptor::new(
-                        "on_click",
-                        vec![ArgumentDescriptor::new(
-                            "handler",
-                            ArgumentSchema::Callback("(event, cx) => void"),
-                        )],
-                        |_| Ok(ComponentPayload::new(())),
-                    )
-                    .with_documentation("A test-only method."),
+                    MethodDescriptor::new("disabled", vec![ArgumentDescriptor::new("disabled", ArgumentSchema::Boolean)], |_| Ok(ComponentPayload::new(()))).with_documentation("A test-only method."),
+                    MethodDescriptor::new("selected", vec![ArgumentDescriptor::new("selected", ArgumentSchema::Boolean)], |_| Ok(ComponentPayload::new(()))).with_documentation("A test-only method."),
+                    MethodDescriptor::new("on_click", vec![ArgumentDescriptor::new("handler", ArgumentSchema::Callback("(event, cx) => void"))], |_| Ok(ComponentPayload::new(())))
+                        .with_documentation("A test-only method."),
                 ]),
         )
         .unwrap();
@@ -1151,27 +811,17 @@ export default class WrongKind extends View {
         .unwrap();
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .unwrap();
-    let error = context
-        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-        .unwrap_err();
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).unwrap();
+    let error = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).unwrap_err();
 
-    assert!(
-        error
-            .to_string()
-            .contains("FocusBox(focus) expects a FocusHandle entity"),
-        "{error:#}"
-    );
+    assert!(error.to_string().contains("FocusBox(focus) expects a FocusHandle entity"), "{error:#}");
 }
 
 #[gpui::test]
 fn materialize_request_resolves_opaque_component_arguments(cx: &mut TestAppContext) {
     use crate::{
-        ArgumentDescriptor, ArgumentSchema, COMPONENT_REGISTRY_API_VERSION, ComponentArgument,
-        ComponentCallback, ComponentDescriptor, ComponentMaterializer, ComponentPayload,
-        ComponentRegistry, ConstructorDescriptor, MaterializeRequest,
+        ArgumentDescriptor, ArgumentSchema, COMPONENT_REGISTRY_API_VERSION, ComponentArgument, ComponentCallback, ComponentDescriptor, ComponentMaterializer, ComponentPayload, ComponentRegistry,
+        ConstructorDescriptor, MaterializeRequest,
     };
     use gpui::{AnyElement, IntoElement as _, ParentElement as _, div};
     use std::{cell::RefCell, sync::Arc};
@@ -1183,11 +833,7 @@ fn materialize_request_resolves_opaque_component_arguments(cx: &mut TestAppConte
     struct ResolvingMaterializer;
     impl ComponentMaterializer for ResolvingMaterializer {
         fn materialize(&self, mut request: MaterializeRequest<'_>) -> anyhow::Result<AnyElement> {
-            let arguments = request
-                .payload()
-                .downcast_ref::<Vec<ComponentArgument>>()
-                .unwrap()
-                .clone();
+            let arguments = request.payload().downcast_ref::<Vec<ComponentArgument>>().unwrap().clone();
             let child = request.resolve_element(&arguments[0])?;
             let entity = request.resolve_entity(&arguments[1])?;
             anyhow::ensure!(entity.kind() == "FocusHandle");
@@ -1198,11 +844,7 @@ fn materialize_request_resolves_opaque_component_arguments(cx: &mut TestAppConte
     }
 
     cx.update(crate::init);
-    let mut registry = ComponentRegistry::new(
-        COMPONENT_REGISTRY_API_VERSION,
-        crate::DEFAULT_COMPONENT_MODULE,
-    )
-    .unwrap();
+    let mut registry = ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, crate::DEFAULT_COMPONENT_MODULE).unwrap();
     registry
         .register(
             ComponentDescriptor::new("ResolvedBox", Arc::new(ResolvingMaterializer))
@@ -1238,49 +880,29 @@ export default class Resolved extends View {
         .unwrap();
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .unwrap();
-    let snapshot = context
-        .update(|window, cx| {
-            runtime.build_snapshot(&object, None, crate::policy::default(), window, cx)
-        })
-        .unwrap();
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).unwrap();
+    let snapshot = context.update(|window, cx| runtime.build_snapshot(&object, None, crate::policy::default(), window, cx)).unwrap();
     context.update(|window, cx| {
-        drop(crate::materialize::materialize(
-            &runtime, &snapshot, window, cx,
-        ));
+        drop(crate::materialize::materialize(&runtime, &snapshot, window, cx));
     });
     let callback = CALLBACK.with(|stored| stored.borrow_mut().take().unwrap());
     let error = context
         .update(|window, cx| {
             callback.invoke_with(
-                &[
-                    crate::ComponentCallbackArgument::String("alpha".into()),
-                    crate::ComponentCallbackArgument::Number(2.5),
-                    crate::ComponentCallbackArgument::Boolean(true),
-                ],
+                &[crate::ComponentCallbackArgument::String("alpha".into()), crate::ComponentCallbackArgument::Number(2.5), crate::ComponentCallbackArgument::Boolean(true)],
                 window,
                 cx,
             )
         })
         .unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("adapter callback ran: alpha|2.5|true|function"),
-        "{error:#}"
-    );
+    assert!(error.to_string().contains("adapter callback ran: alpha|2.5|true|function"), "{error:#}");
 }
 
 #[gpui::test]
-fn registered_component_state_is_created_once_and_updated_during_materialization(
-    cx: &mut TestAppContext,
-) {
+fn registered_component_state_is_created_once_and_updated_during_materialization(cx: &mut TestAppContext) {
     use crate::{
-        ArgumentDescriptor, ArgumentSchema, COMPONENT_REGISTRY_API_VERSION, ComponentArgument,
-        ComponentDescriptor, ComponentMaterializer, ComponentPayload, ComponentRegistry,
-        ConstructorDescriptor, MaterializeRequest, StateDescriptor,
+        ArgumentDescriptor, ArgumentSchema, COMPONENT_REGISTRY_API_VERSION, ComponentArgument, ComponentDescriptor, ComponentMaterializer, ComponentPayload, ComponentRegistry, ConstructorDescriptor,
+        MaterializeRequest, StateDescriptor,
     };
     use gpui::{AnyElement, IntoElement as _, div};
     use std::cell::RefCell;
@@ -1296,11 +918,7 @@ fn registered_component_state_is_created_once_and_updated_during_materialization
     struct Adapter(Arc<AtomicUsize>);
     impl ComponentMaterializer for Adapter {
         fn materialize(&self, request: MaterializeRequest<'_>) -> anyhow::Result<AnyElement> {
-            let argument = request
-                .payload()
-                .downcast_ref::<ComponentArgument>()
-                .unwrap()
-                .clone();
+            let argument = request.payload().downcast_ref::<ComponentArgument>().unwrap().clone();
             let value = request.with_state::<usize, _>(&argument, |value| *value)?;
             let handle = request.state_handle(&argument)?;
             STATE_HANDLE.with(|stored| *stored.borrow_mut() = Some(handle));
@@ -1313,41 +931,20 @@ fn registered_component_state_is_created_once_and_updated_during_materialization
     let created = Arc::new(AtomicUsize::new(0));
     let observed = Arc::new(AtomicUsize::new(0));
     let factory_created = created.clone();
-    let mut registry = ComponentRegistry::new(
-        COMPONENT_REGISTRY_API_VERSION,
-        crate::DEFAULT_COMPONENT_MODULE,
-    )
-    .unwrap();
+    let mut registry = ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, crate::DEFAULT_COMPONENT_MODULE).unwrap();
     registry
-        .register_state(StateDescriptor::new(
-            "CounterState",
-            "CounterState",
-            vec![],
-            move |_, _, _| {
-                factory_created.fetch_add(1, Ordering::SeqCst);
-                Ok(Box::new(40usize))
-            },
-        ))
+        .register_state(StateDescriptor::new("CounterState", "CounterState", vec![], move |_, _, _| {
+            factory_created.fetch_add(1, Ordering::SeqCst);
+            Ok(Box::new(40usize))
+        }))
         .unwrap();
-    registry
-        .register_state(StateDescriptor::new(
-            "OtherState",
-            "OtherState",
-            vec![],
-            |_, _, _| Ok(Box::new(())),
-        ))
-        .unwrap();
+    registry.register_state(StateDescriptor::new("OtherState", "OtherState", vec![], |_, _, _| Ok(Box::new(())))).unwrap();
     registry
         .register(
             ComponentDescriptor::new("StatefulBox", Arc::new(Adapter(observed.clone())))
-                .with_constructors(vec![ConstructorDescriptor::new(
-                    "StatefulBox",
-                    vec![ArgumentDescriptor::new(
-                        "state",
-                        ArgumentSchema::Entity("CounterState"),
-                    )],
-                    |arguments| Ok(ComponentPayload::new(arguments[0].clone())),
-                )])
+                .with_constructors(vec![ConstructorDescriptor::new("StatefulBox", vec![ArgumentDescriptor::new("state", ArgumentSchema::Entity("CounterState"))], |arguments| {
+                    Ok(ComponentPayload::new(arguments[0].clone()))
+                })])
                 .with_methods(vec![]),
         )
         .unwrap();
@@ -1366,33 +963,13 @@ export default class Stateful extends View {
         .unwrap();
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&class, window, cx))
-        .unwrap();
+    let object = context.update(|window, cx| runtime.instantiate(&class, window, cx)).unwrap();
     for expected in [40, 41] {
-        let snapshot = context
-            .update(|window, cx| {
-                runtime.build_snapshot(&object, None, crate::policy::default(), window, cx)
-            })
-            .unwrap();
-        context.update(|window, cx| {
-            drop(crate::materialize::materialize(
-                &runtime, &snapshot, window, cx,
-            ))
-        });
+        let snapshot = context.update(|window, cx| runtime.build_snapshot(&object, None, crate::policy::default(), window, cx)).unwrap();
+        context.update(|window, cx| drop(crate::materialize::materialize(&runtime, &snapshot, window, cx)));
         assert_eq!(observed.load(Ordering::SeqCst), expected);
         if expected == 40 {
-            context
-                .update(|window, cx| {
-                    STATE_HANDLE.with(|stored| {
-                        stored
-                            .borrow()
-                            .as_ref()
-                            .unwrap()
-                            .update(window, cx, |value, _, _| *value += 1)
-                    })
-                })
-                .unwrap();
+            context.update(|window, cx| STATE_HANDLE.with(|stored| stored.borrow().as_ref().unwrap().update(window, cx, |value, _, _| *value += 1))).unwrap();
         }
     }
     assert_eq!(created.load(Ordering::SeqCst), 1);
@@ -1410,19 +987,9 @@ export default class Forged extends View {
 }"#,
         )
         .unwrap();
-    let forged = context
-        .update(|window, cx| runtime.instantiate(&forged, window, cx))
-        .unwrap();
-    let error = context
-        .update(|window, cx| {
-            runtime.build_snapshot(&forged, None, crate::policy::default(), window, cx)
-        })
-        .err()
-        .expect("forged retained state must be rejected");
-    assert!(
-        error.to_string().contains("expects a CounterState entity"),
-        "{error:#}"
-    );
+    let forged = context.update(|window, cx| runtime.instantiate(&forged, window, cx)).unwrap();
+    let error = context.update(|window, cx| runtime.build_snapshot(&forged, None, crate::policy::default(), window, cx)).err().expect("forged retained state must be rejected");
+    assert!(error.to_string().contains("expects a CounterState entity"), "{error:#}");
 
     let wrong_kind = runtime
         .load_source(
@@ -1436,44 +1003,21 @@ export default class WrongKind extends View {
 }"#,
         )
         .unwrap();
-    let wrong_kind = context
-        .update(|window, cx| runtime.instantiate(&wrong_kind, window, cx))
-        .unwrap();
-    let error = context
-        .update(|window, cx| {
-            runtime.build_snapshot(&wrong_kind, None, crate::policy::default(), window, cx)
-        })
-        .err()
-        .expect("wrong retained state kind must be rejected");
-    assert!(
-        error.to_string().contains("expects a CounterState entity"),
-        "{error:#}"
-    );
+    let wrong_kind = context.update(|window, cx| runtime.instantiate(&wrong_kind, window, cx)).unwrap();
+    let error = context.update(|window, cx| runtime.build_snapshot(&wrong_kind, None, crate::policy::default(), window, cx)).err().expect("wrong retained state kind must be rejected");
+    assert!(error.to_string().contains("expects a CounterState entity"), "{error:#}");
 }
 
 #[gpui::test]
 fn failed_registered_state_factory_rolls_back_without_retaining_a_slot(cx: &mut TestAppContext) {
-    use crate::{
-        ArgumentDescriptor, ArgumentSchema, COMPONENT_REGISTRY_API_VERSION, ComponentRegistry,
-        StateDescriptor,
-    };
+    use crate::{ArgumentDescriptor, ArgumentSchema, COMPONENT_REGISTRY_API_VERSION, ComponentRegistry, StateDescriptor};
 
     cx.update(crate::init);
-    let mut registry = ComponentRegistry::new(
-        COMPONENT_REGISTRY_API_VERSION,
-        crate::DEFAULT_COMPONENT_MODULE,
-    )
-    .unwrap();
+    let mut registry = ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, crate::DEFAULT_COMPONENT_MODULE).unwrap();
     registry
-        .register_state(StateDescriptor::new(
-            "BrokenState",
-            "BrokenState",
-            vec![ArgumentDescriptor::new(
-                "callback",
-                ArgumentSchema::Callback("() => void"),
-            )],
-            |_, _, _| Err("state factory refused creation".into()),
-        ))
+        .register_state(StateDescriptor::new("BrokenState", "BrokenState", vec![ArgumentDescriptor::new("callback", ArgumentSchema::Callback("() => void"))], |_, _, _| {
+            Err("state factory refused creation".into())
+        }))
         .unwrap();
     let runtime = ShellRuntime::new_isolated_with_components(registry.freeze().unwrap()).unwrap();
     let class = runtime
@@ -1488,42 +1032,21 @@ export default class Broken extends View { init() { BrokenState(() => {}); } ren
         .unwrap();
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let error = context
-        .update(|window, cx| runtime.instantiate(&class, window, cx))
-        .unwrap_err();
-    assert!(
-        error.to_string().contains("state factory refused creation"),
-        "{error:#}"
-    );
+    let error = context.update(|window, cx| runtime.instantiate(&class, window, cx)).unwrap_err();
+    assert!(error.to_string().contains("state factory refused creation"), "{error:#}");
     assert_eq!(runtime.retained_component_state_count(), 0);
     assert_eq!(runtime.live_callbacks(), 0);
 }
 
 #[gpui::test]
-fn failed_application_load_releases_states_created_during_module_evaluation(
-    cx: &mut TestAppContext,
-) {
+fn failed_application_load_releases_states_created_during_module_evaluation(cx: &mut TestAppContext) {
     use crate::{COMPONENT_REGISTRY_API_VERSION, ComponentRegistry, StateDescriptor};
 
     cx.update(crate::init);
-    let mut registry = ComponentRegistry::new(
-        COMPONENT_REGISTRY_API_VERSION,
-        crate::DEFAULT_COMPONENT_MODULE,
-    )
-    .unwrap();
-    registry
-        .register_state(StateDescriptor::new(
-            "LoadState",
-            "LoadState",
-            vec![],
-            |_, _, _| Ok(Box::new(())),
-        ))
-        .unwrap();
+    let mut registry = ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, crate::DEFAULT_COMPONENT_MODULE).unwrap();
+    registry.register_state(StateDescriptor::new("LoadState", "LoadState", vec![], |_, _, _| Ok(Box::new(())))).unwrap();
     let runtime = ShellRuntime::new_isolated_with_components(registry.freeze().unwrap()).unwrap();
-    let directory = std::env::temp_dir().join(format!(
-        "gpui-shell-failed-state-load-{}",
-        std::process::id()
-    ));
+    let directory = std::env::temp_dir().join(format!("gpui-shell-failed-state-load-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&directory);
     std::fs::create_dir_all(&directory).unwrap();
     std::fs::write(
@@ -1540,52 +1063,25 @@ export default class Never {}
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
     let error = context
         .update(|window, cx| {
-            let (_scope, _) = crate::scope::enter_runtime(
-                &runtime,
-                window,
-                cx,
-                crate::scope::ScopePhase::Event,
-                None,
-            );
+            let (_scope, _) = crate::scope::enter_runtime(&runtime, window, cx, crate::scope::ScopePhase::Event, None);
             runtime.load_app(&directory, "main.js")
         })
         .err()
         .expect("application load must fail");
-    assert!(
-        error
-            .to_string()
-            .contains("module load failed after state creation"),
-        "{error:#}"
-    );
+    assert!(error.to_string().contains("module load failed after state creation"), "{error:#}");
     assert_eq!(runtime.retained_component_state_count(), 0);
     let _ = std::fs::remove_dir_all(&directory);
 }
 
 #[gpui::test]
-fn successful_application_reload_purges_old_state_and_keeps_new_generation(
-    cx: &mut TestAppContext,
-) {
+fn successful_application_reload_purges_old_state_and_keeps_new_generation(cx: &mut TestAppContext) {
     use crate::{COMPONENT_REGISTRY_API_VERSION, ComponentRegistry, StateDescriptor};
 
     cx.update(crate::init);
-    let mut registry = ComponentRegistry::new(
-        COMPONENT_REGISTRY_API_VERSION,
-        crate::DEFAULT_COMPONENT_MODULE,
-    )
-    .unwrap();
-    registry
-        .register_state(StateDescriptor::new(
-            "ReloadState",
-            "ReloadState",
-            vec![],
-            |_, _, _| Ok(Box::new(())),
-        ))
-        .unwrap();
+    let mut registry = ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, crate::DEFAULT_COMPONENT_MODULE).unwrap();
+    registry.register_state(StateDescriptor::new("ReloadState", "ReloadState", vec![], |_, _, _| Ok(Box::new(())))).unwrap();
     let runtime = ShellRuntime::new_isolated_with_components(registry.freeze().unwrap()).unwrap();
-    let directory = std::env::temp_dir().join(format!(
-        "gpui-shell-successful-state-reload-{}",
-        std::process::id()
-    ));
+    let directory = std::env::temp_dir().join(format!("gpui-shell-successful-state-reload-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&directory);
     std::fs::create_dir_all(&directory).unwrap();
     let source = |version| {
@@ -1604,35 +1100,19 @@ export default class Reloaded {{
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
     let first = context
         .update(|window, cx| {
-            let (_scope, _) = crate::scope::enter_runtime(
-                &runtime,
-                window,
-                cx,
-                crate::scope::ScopePhase::Event,
-                None,
-            );
+            let (_scope, _) = crate::scope::enter_runtime(&runtime, window, cx, crate::scope::ScopePhase::Event, None);
             runtime.load_app(&directory, "main.js")
         })
         .unwrap();
     std::fs::write(directory.join("main.js"), source(22)).unwrap();
     let second = context
         .update(|window, cx| {
-            let (_scope, _) = crate::scope::enter_runtime(
-                &runtime,
-                window,
-                cx,
-                crate::scope::ScopePhase::Event,
-                None,
-            );
+            let (_scope, _) = crate::scope::enter_runtime(&runtime, window, cx, crate::scope::ScopePhase::Event, None);
             runtime.load_app(&directory, "main.js")
         })
         .unwrap();
-    let first = context
-        .update(|window, cx| runtime.instantiate(&first, window, cx))
-        .unwrap();
-    let second = context
-        .update(|window, cx| runtime.instantiate(&second, window, cx))
-        .unwrap();
+    let first = context.update(|window, cx| runtime.instantiate(&first, window, cx)).unwrap();
+    let second = context.update(|window, cx| runtime.instantiate(&second, window, cx)).unwrap();
     assert_eq!(runtime.retained_component_state_count(), 2);
     let old = first.application_generation().unwrap();
     let new = second.application_generation().unwrap();
@@ -1649,10 +1129,7 @@ export default class Reloaded {{
 
 #[gpui::test]
 fn registered_parent_can_inspect_and_materialize_a_registered_typed_child(cx: &mut TestAppContext) {
-    use crate::{
-        COMPONENT_REGISTRY_API_VERSION, ComponentDescriptor, ComponentMaterializer,
-        ComponentPayload, ComponentRegistry, ConstructorDescriptor, MaterializeRequest,
-    };
+    use crate::{COMPONENT_REGISTRY_API_VERSION, ComponentDescriptor, ComponentMaterializer, ComponentPayload, ComponentRegistry, ConstructorDescriptor, MaterializeRequest};
     use gpui::{AnyElement, ParentElement as _, div};
     use std::{cell::RefCell, sync::Arc};
 
@@ -1679,29 +1156,14 @@ fn registered_parent_can_inspect_and_materialize_a_registered_typed_child(cx: &m
         }
     }
 
-    fn descriptor(
-        name: &'static str,
-        materializer: Arc<dyn ComponentMaterializer>,
-    ) -> ComponentDescriptor {
-        ComponentDescriptor::new(name, materializer)
-            .with_constructors(vec![ConstructorDescriptor::new(name, Vec::new(), |_| {
-                Ok(ComponentPayload::new(()))
-            })])
-            .with_methods(Vec::new())
+    fn descriptor(name: &'static str, materializer: Arc<dyn ComponentMaterializer>) -> ComponentDescriptor {
+        ComponentDescriptor::new(name, materializer).with_constructors(vec![ConstructorDescriptor::new(name, Vec::new(), |_| Ok(ComponentPayload::new(())))]).with_methods(Vec::new())
     }
 
     cx.update(crate::init);
-    let mut registry = ComponentRegistry::new(
-        COMPONENT_REGISTRY_API_VERSION,
-        crate::DEFAULT_COMPONENT_MODULE,
-    )
-    .unwrap();
-    registry
-        .register(descriptor("TypedLeaf", Arc::new(LeafMaterializer)))
-        .unwrap();
-    registry
-        .register(descriptor("TypedParent", Arc::new(ParentMaterializer)))
-        .unwrap();
+    let mut registry = ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, crate::DEFAULT_COMPONENT_MODULE).unwrap();
+    registry.register(descriptor("TypedLeaf", Arc::new(LeafMaterializer))).unwrap();
+    registry.register(descriptor("TypedParent", Arc::new(ParentMaterializer))).unwrap();
     let runtime = ShellRuntime::new_isolated_with_components(registry.freeze().unwrap()).unwrap();
     let view_type = runtime
         .load_source(
@@ -1717,18 +1179,10 @@ export default class TypedChildView extends View {
         .unwrap();
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .unwrap();
-    let snapshot = context
-        .update(|window, cx| {
-            runtime.build_snapshot(&object, None, crate::policy::default(), window, cx)
-        })
-        .unwrap();
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).unwrap();
+    let snapshot = context.update(|window, cx| runtime.build_snapshot(&object, None, crate::policy::default(), window, cx)).unwrap();
     context.update(|window, cx| {
-        drop(crate::materialize::materialize(
-            &runtime, &snapshot, window, cx,
-        ));
+        drop(crate::materialize::materialize(&runtime, &snapshot, window, cx));
     });
 
     assert_eq!(CHILD_NAME.with(|name| *name.borrow()), Some("TypedLeaf"));
@@ -1745,9 +1199,8 @@ fn registered_button_receives_common_parts_and_dispatches_click(cx: &mut TestApp
     use gpui_base::Button;
 
     use crate::{
-        ArgumentDescriptor, ArgumentSchema, COMPONENT_REGISTRY_API_VERSION, ComponentDescriptor,
-        ComponentMaterializer, ComponentPayload, ComponentRegistry, ConstructorDescriptor,
-        MaterializeRequest, MethodDescriptor,
+        ArgumentDescriptor, ArgumentSchema, COMPONENT_REGISTRY_API_VERSION, ComponentDescriptor, ComponentMaterializer, ComponentPayload, ComponentRegistry, ConstructorDescriptor, MaterializeRequest,
+        MethodDescriptor,
     };
 
     #[derive(Default)]
@@ -1761,12 +1214,7 @@ fn registered_button_receives_common_parts_and_dispatches_click(cx: &mut TestApp
     impl ComponentMaterializer for AdapterButton {
         fn materialize(&self, request: MaterializeRequest<'_>) -> anyhow::Result<AnyElement> {
             let id = request.payload().downcast_ref::<String>().unwrap().clone();
-            self.0.states.lock().unwrap().push((
-                id.clone(),
-                request.disabled(),
-                request.selected(),
-                request.children_len(),
-            ));
+            self.0.states.lock().unwrap().push((id.clone(), request.disabled(), request.selected(), request.children_len()));
             let mut button = Button::new(id).disabled(request.disabled());
             if let Some(on_click) = request.on_click() {
                 button = button.on_click(move |event, window, cx| {
@@ -1780,77 +1228,33 @@ fn registered_button_receives_common_parts_and_dispatches_click(cx: &mut TestApp
     cx.update(crate::init);
     let observed = Arc::new(Observed::default());
     let observed_clicks = Arc::clone(&observed);
-    let mut registry = ComponentRegistry::new(
-        COMPONENT_REGISTRY_API_VERSION,
-        crate::DEFAULT_COMPONENT_MODULE,
-    )
-    .unwrap();
+    let mut registry = ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, crate::DEFAULT_COMPONENT_MODULE).unwrap();
     registry
         .register(
-            ComponentDescriptor::new(
-                "AdapterButton",
-                Arc::new(AdapterButton(Arc::clone(&observed))),
-            )
-            .with_constructors(vec![ConstructorDescriptor::new(
-                "AdapterButton",
-                vec![ArgumentDescriptor::new("id", ArgumentSchema::String)],
-                |arguments| match arguments {
+            ComponentDescriptor::new("AdapterButton", Arc::new(AdapterButton(Arc::clone(&observed))))
+                .with_constructors(vec![ConstructorDescriptor::new("AdapterButton", vec![ArgumentDescriptor::new("id", ArgumentSchema::String)], |arguments| match arguments {
                     [crate::ComponentArgument::String(id)] => Ok(ComponentPayload::new(id.clone())),
                     _ => unreachable!("argument schema validated before payload construction"),
-                },
-            )])
-            .with_methods(vec![
-                MethodDescriptor::new(
-                    "disabled",
-                    vec![ArgumentDescriptor::new("disabled", ArgumentSchema::Boolean)],
-                    |_| Ok(ComponentPayload::new(())),
-                )
-                .with_documentation("A test-only method."),
-                MethodDescriptor::new(
-                    "selected",
-                    vec![ArgumentDescriptor::new("selected", ArgumentSchema::Boolean)],
-                    |_| Ok(ComponentPayload::new(())),
-                )
-                .with_documentation("A test-only method."),
-                MethodDescriptor::new(
-                    "on_click",
-                    vec![ArgumentDescriptor::new(
-                        "handler",
-                        ArgumentSchema::Callback("(event, cx) => void"),
-                    )],
-                    move |_| {
-                        observed_clicks
-                            .click_recordings
-                            .fetch_add(1, Ordering::SeqCst);
+                })])
+                .with_methods(vec![
+                    MethodDescriptor::new("disabled", vec![ArgumentDescriptor::new("disabled", ArgumentSchema::Boolean)], |_| Ok(ComponentPayload::new(()))).with_documentation("A test-only method."),
+                    MethodDescriptor::new("selected", vec![ArgumentDescriptor::new("selected", ArgumentSchema::Boolean)], |_| Ok(ComponentPayload::new(()))).with_documentation("A test-only method."),
+                    MethodDescriptor::new("on_click", vec![ArgumentDescriptor::new("handler", ArgumentSchema::Callback("(event, cx) => void"))], move |_| {
+                        observed_clicks.click_recordings.fetch_add(1, Ordering::SeqCst);
                         Ok(ComponentPayload::new(()))
-                    },
-                )
-                .with_documentation("A test-only method."),
-            ]),
+                    })
+                    .with_documentation("A test-only method."),
+                ]),
         )
         .unwrap();
     registry
         .register(
-            ComponentDescriptor::new(
-                "RejectClick",
-                Arc::new(AdapterButton(Arc::clone(&observed))),
-            )
-            .with_constructors(vec![ConstructorDescriptor::new(
-                "RejectClick",
-                Vec::new(),
-                |_| Ok(ComponentPayload::new(String::from("reject"))),
-            )])
-            .with_methods(vec![
-                MethodDescriptor::new(
-                    "on_click",
-                    vec![ArgumentDescriptor::new(
-                        "handler",
-                        ArgumentSchema::Callback("(event, cx) => void"),
-                    )],
-                    |_| Err("click recorder refused the handler".into()),
-                )
-                .with_documentation("A test-only method."),
-            ]),
+            ComponentDescriptor::new("RejectClick", Arc::new(AdapterButton(Arc::clone(&observed))))
+                .with_constructors(vec![ConstructorDescriptor::new("RejectClick", Vec::new(), |_| Ok(ComponentPayload::new(String::from("reject"))))])
+                .with_methods(vec![
+                    MethodDescriptor::new("on_click", vec![ArgumentDescriptor::new("handler", ArgumentSchema::Callback("(event, cx) => void"))], |_| Err("click recorder refused the handler".into()))
+                        .with_documentation("A test-only method."),
+                ]),
         )
         .unwrap();
     let runtime = ShellRuntime::new_isolated_with_components(registry.freeze().unwrap()).unwrap();
@@ -1873,9 +1277,7 @@ export default class AdapterButtons extends View {
     let view_type = runtime.load_source("adapter-button.js", source).unwrap();
     let runtime_for_view = Rc::clone(&runtime);
     let window = cx.add_window(move |window, cx| {
-        let object = runtime_for_view
-            .instantiate(&view_type, window, cx)
-            .expect("instantiate");
+        let object = runtime_for_view.instantiate(&view_type, window, cx).expect("instantiate");
         ScriptView::new(runtime_for_view, object)
     });
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
@@ -1891,24 +1293,11 @@ export default class RefusingClick extends View {
 "#,
         )
         .unwrap();
-    let object = context
-        .update(|window, cx| runtime.instantiate(&refusing, window, cx))
-        .unwrap();
+    let object = context.update(|window, cx| runtime.instantiate(&refusing, window, cx)).unwrap();
     let callbacks_before = runtime.live_callbacks();
-    let error = context
-        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-        .unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("click recorder refused the handler"),
-        "{error:#}"
-    );
-    assert_eq!(
-        runtime.live_callbacks(),
-        callbacks_before,
-        "a recorder failure must roll back the callback it validated"
-    );
+    let error = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).unwrap_err();
+    assert!(error.to_string().contains("click recorder refused the handler"), "{error:#}");
+    assert_eq!(runtime.live_callbacks(), callbacks_before, "a recorder failure must roll back the callback it validated");
 
     let undeclared = runtime
         .load_source(
@@ -1922,17 +1311,9 @@ export default class UndeclaredCommon extends View {
 "#,
         )
         .unwrap();
-    let object = context
-        .update(|window, cx| runtime.instantiate(&undeclared, window, cx))
-        .unwrap();
-    let error = context
-        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-        .unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("unknown element method `checked`")
-    );
+    let object = context.update(|window, cx| runtime.instantiate(&undeclared, window, cx)).unwrap();
+    let error = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).unwrap_err();
+    assert!(error.to_string().contains("unknown element method `checked`"));
 
     let view = window.root(&mut context).unwrap();
     context.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
@@ -1940,50 +1321,24 @@ export default class UndeclaredCommon extends View {
     context.update(|window, _| window.refresh());
     context.update(|window, cx| window.draw(cx).clear(cx));
 
-    let initial_tree = context.update(|_, cx| {
-        view.read(cx)
-            .snapshot()
-            .map(crate::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    });
-    assert!(
-        !initial_tree.is_empty(),
-        "script view did not publish a snapshot"
-    );
+    let initial_tree = context.update(|_, cx| view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default());
+    assert!(!initial_tree.is_empty(), "script view did not publish a snapshot");
     let states = observed.states.lock().unwrap().clone();
-    assert!(
-        states.contains(&("disabled".into(), true, true, 1)),
-        "{states:?}"
-    );
-    assert!(
-        states.contains(&("active".into(), false, false, 1)),
-        "{states:?}"
-    );
+    assert!(states.contains(&("disabled".into(), true, true, 1)), "{states:?}");
+    assert!(states.contains(&("active".into(), false, false, 1)), "{states:?}");
     assert_eq!(observed.click_recordings.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        runtime.live_callbacks(),
-        1,
-        "the descriptor transaction and common Behavior must share one callback"
-    );
+    assert_eq!(runtime.live_callbacks(), 1, "the descriptor transaction and common Behavior must share one callback");
 
     context.simulate_click(point(px(20.), px(60.)), Modifiers::default());
     context.run_until_parked();
     let view = window.root(&mut context).unwrap();
-    let tree = context.update(|_, cx| {
-        view.read(cx)
-            .snapshot()
-            .map(crate::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    });
+    let tree = context.update(|_, cx| view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default());
     assert!(tree.contains("Clicks: 1"), "{tree}");
 }
 
 #[gpui::test]
 fn deprecated_alias_constructs_the_same_component_and_warns_once(cx: &mut TestAppContext) {
-    use crate::{
-        COMPONENT_REGISTRY_API_VERSION, ComponentDescriptor, ComponentMaterializer,
-        ComponentPayload, ComponentRegistry, ConstructorDescriptor, MaterializeRequest,
-    };
+    use crate::{COMPONENT_REGISTRY_API_VERSION, ComponentDescriptor, ComponentMaterializer, ComponentPayload, ComponentRegistry, ConstructorDescriptor, MaterializeRequest};
     use gpui::{AnyElement, IntoElement as _, div};
     use std::sync::Arc;
 
@@ -1995,22 +1350,13 @@ fn deprecated_alias_constructs_the_same_component_and_warns_once(cx: &mut TestAp
     }
 
     cx.update(crate::init);
-    let mut registry = ComponentRegistry::new(
-        COMPONENT_REGISTRY_API_VERSION,
-        crate::DEFAULT_COMPONENT_MODULE,
-    )
-    .unwrap();
+    let mut registry = ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, crate::DEFAULT_COMPONENT_MODULE).unwrap();
     registry
         .register(
             ComponentDescriptor::new("TestBox", Arc::new(EmptyMaterializer))
                 .with_constructors(vec![
-                    ConstructorDescriptor::new("TestBox", Vec::new(), |_| {
-                        Ok(ComponentPayload::new(()))
-                    }),
-                    ConstructorDescriptor::new("OldTestBox", Vec::new(), |_| {
-                        Ok(ComponentPayload::new(()))
-                    })
-                    .with_deprecation("TestBox", "Use TestBox instead."),
+                    ConstructorDescriptor::new("TestBox", Vec::new(), |_| Ok(ComponentPayload::new(()))),
+                    ConstructorDescriptor::new("OldTestBox", Vec::new(), |_| Ok(ComponentPayload::new(()))).with_deprecation("TestBox", "Use TestBox instead."),
                 ])
                 .with_methods(Vec::new())
                 .with_documentation("A test box."),
@@ -2032,13 +1378,9 @@ export default class Alias extends View { render() { return new OldTestBox(); } 
         .unwrap();
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .unwrap();
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).unwrap();
     for _ in 0..2 {
-        let tree = context
-            .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-            .unwrap();
+        let tree = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).unwrap();
         assert_eq!(tree, "TestBox\n");
     }
     assert_eq!(runtime.deprecation_warning_count("OldTestBox"), 1);
@@ -2046,10 +1388,7 @@ export default class Alias extends View { render() { return new OldTestBox(); } 
 
 #[test]
 fn isolated_runtimes_write_their_own_component_declarations() {
-    use crate::{
-        COMPONENT_REGISTRY_API_VERSION, ComponentDescriptor, ComponentMaterializer,
-        ComponentPayload, ComponentRegistry, ConstructorDescriptor, MaterializeRequest,
-    };
+    use crate::{COMPONENT_REGISTRY_API_VERSION, ComponentDescriptor, ComponentMaterializer, ComponentPayload, ComponentRegistry, ConstructorDescriptor, MaterializeRequest};
     use gpui::{AnyElement, IntoElement as _, div};
     use std::sync::Arc;
 
@@ -2061,27 +1400,18 @@ fn isolated_runtimes_write_their_own_component_declarations() {
     }
 
     let runtime = |export: &'static str| {
-        let mut registry = ComponentRegistry::new(
-            COMPONENT_REGISTRY_API_VERSION,
-            crate::DEFAULT_COMPONENT_MODULE,
-        )
-        .unwrap();
+        let mut registry = ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, crate::DEFAULT_COMPONENT_MODULE).unwrap();
         registry
             .register(
                 ComponentDescriptor::new(export, Arc::new(EmptyMaterializer))
-                    .with_constructors(vec![ConstructorDescriptor::new(export, Vec::new(), |_| {
-                        Ok(ComponentPayload::new(()))
-                    })])
+                    .with_constructors(vec![ConstructorDescriptor::new(export, Vec::new(), |_| Ok(ComponentPayload::new(())))])
                     .with_methods(Vec::new()),
             )
             .unwrap();
         ShellRuntime::new_isolated_with_components(registry.freeze().unwrap()).unwrap()
     };
 
-    let unique = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
     let root = std::env::temp_dir().join(format!("gpui-shell-component-types-{unique}"));
     let first = root.join("first");
     let second = root.join("second");
@@ -2121,23 +1451,14 @@ export default class MappedElement extends View {
   }
 }
 "#;
-    let view_type = runtime
-        .load_source("mapped-element.js", source)
-        .expect("load");
+    let view_type = runtime.load_source("mapped-element.js", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
-    let tree = context
-        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-        .expect("render");
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
+    let tree = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).expect("render");
 
     assert!(tree.contains("mapped-root"), "missing mapped root: {tree}");
-    assert!(
-        tree.contains("text \"mapped child\""),
-        "missing mapped result: {tree}"
-    );
+    assert!(tree.contains("text \"mapped child\""), "missing mapped result: {tree}");
 }
 
 #[gpui::test]
@@ -2158,28 +1479,14 @@ export default class PointerHandlers extends View {
   }
 }
 "##;
-    let view_type = runtime
-        .load_source("pointer-handlers.js", source)
-        .expect("load");
+    let view_type = runtime.load_source("pointer-handlers.js", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
-    let tree = context.update(|window, cx| {
-        runtime
-            .render_to_spec(&object, None, window, cx)
-            .expect("render")
-    });
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
+    let tree = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx).expect("render"));
 
-    assert!(
-        tree.contains(":on_mouse_move(fn)"),
-        "missing move handler: {tree}"
-    );
-    assert!(
-        tree.contains(":on_hover(fn)"),
-        "missing hover handler: {tree}"
-    );
+    assert!(tree.contains(":on_mouse_move(fn)"), "missing move handler: {tree}");
+    assert!(tree.contains(":on_hover(fn)"), "missing hover handler: {tree}");
 }
 
 #[gpui::test]
@@ -2243,25 +1550,16 @@ export default class PointerRebuild extends View {
   }
 }
 "#;
-    let view_type = runtime
-        .load_source("pointer-rebuild.js", source)
-        .expect("load");
+    let view_type = runtime.load_source("pointer-rebuild.js", source).expect("load");
     let runtime_for_view = Rc::clone(&runtime);
     let window = cx.add_window(move |window, cx| {
-        let object = runtime_for_view
-            .instantiate(&view_type, window, cx)
-            .expect("instantiate");
+        let object = runtime_for_view.instantiate(&view_type, window, cx).expect("instantiate");
         ScriptView::new(runtime_for_view, object)
     });
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
     let tree = |context: &mut VisualTestContext| {
         let view = window.root(context).expect("view");
-        context.update(|_, cx| {
-            view.read(cx)
-                .snapshot()
-                .map(crate::RenderSnapshot::debug_tree)
-                .unwrap_or_default()
-        })
+        context.update(|_, cx| view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default())
     };
 
     context.update(|window, cx| window.draw(cx).clear(cx));
@@ -2271,10 +1569,7 @@ export default class PointerRebuild extends View {
     assert!(tree(&mut context).contains("Moves: 1"));
     assert!(tree(&mut context).contains("Move function: false"));
     assert!(tree(&mut context).contains("Hovered: true"));
-    assert!(
-        tree(&mut context).contains("Hover events: 1"),
-        "replacing a snapshot under a stationary pointer must not dispatch a stale exit"
-    );
+    assert!(tree(&mut context).contains("Hover events: 1"), "replacing a snapshot under a stationary pointer must not dispatch a stale exit");
 
     context.simulate_mouse_move(point(px(20.), px(120.)), None, Modifiers::default());
     context.run_until_parked();
@@ -2282,10 +1577,7 @@ export default class PointerRebuild extends View {
     assert!(tree(&mut context).contains("Hovered: false"));
     assert!(tree(&mut context).contains("Button hovered: true"));
     assert!(tree(&mut context).contains("Button hover events: 1"));
-    assert!(
-        tree(&mut context).contains("Hover events: 2"),
-        "leaving the element must still dispatch a real exit"
-    );
+    assert!(tree(&mut context).contains("Hover events: 2"), "leaving the element must still dispatch a real exit");
 
     context.simulate_mouse_move(point(px(20.), px(200.)), None, Modifiers::default());
     context.run_until_parked();
@@ -2332,14 +1624,10 @@ export default class ClickableFlexes extends View {
   }
 }
 "#;
-    let view_type = runtime
-        .load_source("clickable-flexes.js", source)
-        .expect("load");
+    let view_type = runtime.load_source("clickable-flexes.js", source).expect("load");
     let runtime_for_view = Rc::clone(&runtime);
     let window = cx.add_window(move |window, cx| {
-        let object = runtime_for_view
-            .instantiate(&view_type, window, cx)
-            .expect("instantiate");
+        let object = runtime_for_view.instantiate(&view_type, window, cx).expect("instantiate");
         ScriptView::new(runtime_for_view, object)
     });
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
@@ -2350,12 +1638,7 @@ export default class ClickableFlexes extends View {
     context.update(|window, cx| window.draw(cx).clear(cx));
 
     let view = window.root(&mut context).expect("view");
-    let tree = context.update(|_, cx| {
-        view.read(cx)
-            .snapshot()
-            .map(crate::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    });
+    let tree = context.update(|_, cx| view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default());
     for label in ["div: 1", "h_flex: 1", "v_flex: 1"] {
         assert!(tree.contains(&format!("text {label:?}")), "{tree}");
     }
@@ -2375,12 +1658,8 @@ export default class BrandImage extends View {
     let view_type = runtime.load_source("brand-image.js", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
-    let tree = context
-        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-        .expect("render");
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
+    let tree = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).expect("render");
 
     assert!(tree.contains("image \"assets/brand.svg\""), "{tree}");
     let view = context.update(|_, cx| cx.new(|_| ScriptView::new(runtime, object)));
@@ -2403,25 +1682,14 @@ export default class ExternalLink extends View {
   }
 }
 "#;
-    let view_type = runtime
-        .load_source("external-link.js", source)
-        .expect("load");
+    let view_type = runtime.load_source("external-link.js", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
-    let tree = context.update(|window, cx| {
-        runtime
-            .render_to_spec(&object, None, window, cx)
-            .expect("render")
-    });
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
+    let tree = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx).expect("render"));
 
     assert!(tree.contains("Link \"authorize\""), "missing Link: {tree}");
-    assert!(
-        tree.contains(":href[Str(\"https://example.com/device\")]"),
-        "missing external target: {tree}"
-    );
+    assert!(tree.contains(":href[Str(\"https://example.com/device\")]"), "missing external target: {tree}");
 }
 
 #[gpui::test]
@@ -2436,22 +1704,13 @@ export default class InvalidExternalLink extends View {
   render() { return Link.new("broken").href("https://"); }
 }
 "#;
-    let view_type = runtime
-        .load_source("invalid-external-link.js", source)
-        .expect("load");
+    let view_type = runtime.load_source("invalid-external-link.js", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
 
-    let error = context
-        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-        .expect_err("a URL without an origin must be refused at the call site");
-    assert!(
-        error.to_string().contains("absolute HTTP(S) URL"),
-        "unexpected error: {error}"
-    );
+    let error = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).expect_err("a URL without an origin must be refused at the call site");
+    assert!(error.to_string().contains("absolute HTTP(S) URL"), "unexpected error: {error}");
 }
 
 #[gpui::test]
@@ -2472,27 +1731,13 @@ export default class Themed extends View {
 }
 
 "#;
-    let view_type = runtime
-        .load_source("context-theme.js", source)
-        .expect("load");
+    let view_type = runtime.load_source("context-theme.js", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
-    let tree = context.update(|window, cx| {
-        runtime
-            .render_to_spec(&object, None, window, cx)
-            .expect("render with cx.theme()")
-    });
-    assert!(
-        tree.contains("text_color[Str(\"#"),
-        "theme color was not resolved: {tree}"
-    );
-    assert!(
-        tree.contains("p[Number("),
-        "theme spacing was not resolved: {tree}"
-    );
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
+    let tree = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx).expect("render with cx.theme()"));
+    assert!(tree.contains("text_color[Str(\"#"), "theme color was not resolved: {tree}");
+    assert!(tree.contains("p[Number("), "theme spacing was not resolved: {tree}");
 }
 
 #[gpui::test]
@@ -2519,40 +1764,21 @@ export default class Themed extends View {
   }
 }
 "#;
-    let view_type = runtime
-        .load_source("cached-context-theme.js", source)
-        .expect("load");
+    let view_type = runtime.load_source("cached-context-theme.js", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
 
-    let first = context
-        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-        .expect("one render must transfer one theme snapshot");
-    assert!(
-        first.contains("text \"1:light\""),
-        "unexpected theme: {first}"
-    );
-    let unchanged = context
-        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-        .expect("an unchanged later render must reuse the transferred theme snapshot");
-    assert!(
-        unchanged.contains("text \"1:light\""),
-        "unchanged theme crossed the snapshot boundary again: {unchanged}"
-    );
+    let first = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).expect("one render must transfer one theme snapshot");
+    assert!(first.contains("text \"1:light\""), "unexpected theme: {first}");
+    let unchanged = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).expect("an unchanged later render must reuse the transferred theme snapshot");
+    assert!(unchanged.contains("text \"1:light\""), "unchanged theme crossed the snapshot boundary again: {unchanged}");
 
     context.update(|_, cx| {
         gpui_base::Theme::global_mut(cx).appearance = gpui_base::ThemeAppearance::Dark;
     });
-    let changed = context
-        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-        .expect("a changed appearance must refresh the transferred theme snapshot");
-    assert!(
-        changed.contains("text \"2:dark\""),
-        "changed theme did not cross the snapshot boundary exactly once: {changed}"
-    );
+    let changed = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).expect("a changed appearance must refresh the transferred theme snapshot");
+    assert!(changed.contains("text \"2:dark\""), "changed theme did not cross the snapshot boundary exactly once: {changed}");
 }
 
 #[gpui::test]
@@ -2575,18 +1801,12 @@ export default class Themed extends View {
   }
 }
 "#;
-    let view_type = runtime
-        .load_source("read-only-context-theme.js", source)
-        .expect("load");
+    let view_type = runtime.load_source("read-only-context-theme.js", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
 
-    context
-        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-        .expect("all nested theme token groups must be read-only");
+    context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).expect("all nested theme token groups must be read-only");
 }
 
 #[gpui::test]
@@ -2604,31 +1824,19 @@ export default class Themed extends View {
   }
 }
 "#;
-    let view_type = runtime
-        .load_source("stale-context-theme.js", source)
-        .expect("load");
+    let view_type = runtime.load_source("stale-context-theme.js", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
 
-    context
-        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-        .expect("first render captures cx.theme");
-    let error = context
-        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-        .expect_err("a theme reader from an earlier render must be stale");
-    assert!(
-        error.to_string().contains("cx is no longer valid"),
-        "{error}"
-    );
+    context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).expect("first render captures cx.theme");
+    let error = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).expect_err("a theme reader from an earlier render must be stale");
+    assert!(error.to_string().contains("cx is no longer valid"), "{error}");
 }
 
 #[test]
 fn link_typings_expose_a_real_external_target() {
-    let types =
-        crate::typings::declarations_with_components(&crate::FrozenComponentRegistry::default());
+    let types = crate::typings::declarations_with_components(&crate::FrozenComponentRegistry::default());
     assert!(types.contains("export const Link: ComponentType;"));
     assert!(types.contains("href<Self extends Element>(this: Self, url: string): Self;"));
 }
@@ -2656,18 +1864,11 @@ export default class Broken extends View {
 
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
 
-    let error = context
-        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-        .expect_err("reusing an element must fail");
+    let error = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).expect_err("reusing an element must fail");
 
-    assert!(
-        error.to_string().contains("already added to a parent"),
-        "unexpected error: {error}"
-    );
+    assert!(error.to_string().contains("already added to a parent"), "unexpected error: {error}");
 }
 
 #[gpui::test]
@@ -2691,18 +1892,11 @@ export default class Typo extends View {
 
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
 
-    let error = context
-        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-        .expect_err("a typo must fail");
+    let error = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).expect_err("a typo must fail");
 
-    assert!(
-        error.to_string().contains("items_center"),
-        "expected a suggestion, got: {error}"
-    );
+    assert!(error.to_string().contains("items_center"), "expected a suggestion, got: {error}");
 }
 
 #[gpui::test]
@@ -2718,20 +1912,14 @@ fn a_view_renders_through_gpui(cx: &mut TestAppContext) {
     // create retained state and that needs a live `Window`.
     let runtime_for_view = runtime.clone();
     let window = cx.add_window(|window, cx| {
-        let object = runtime_for_view
-            .instantiate(&view_type, window, cx)
-            .expect("instantiate");
+        let object = runtime_for_view.instantiate(&view_type, window, cx).expect("instantiate");
         ScriptView::new(runtime_for_view.clone(), object)
     });
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
 
     // A real paint must not panic: it exercises materialize, not just the
     // description.
-    context.draw(
-        gpui::Point::default(),
-        gpui::size(gpui::px(400.), gpui::px(300.)),
-        |_, _| gpui::div(),
-    );
+    context.draw(gpui::Point::default(), gpui::size(gpui::px(400.), gpui::px(300.)), |_, _| gpui::div());
     context.run_until_parked();
 }
 
@@ -2801,26 +1989,14 @@ export default class Parent extends View {
   }
 }
 "#;
-    let view_type = runtime
-        .load_source("nested-view-isolation.js", source)
-        .expect("load");
+    let view_type = runtime.load_source("nested-view-isolation.js", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let parent = context
-        .update(|window, cx| runtime.instantiate_view(&view_type, window, cx))
-        .expect("instantiate parent");
+    let parent = context.update(|window, cx| runtime.instantiate_view(&view_type, window, cx)).expect("instantiate parent");
 
     draw(&mut context, &parent);
     assert_eq!(runtime.metrics().read().script_renders(), 2);
-    let parent_tree = |context: &mut VisualTestContext| {
-        context.update(|_, cx| {
-            parent
-                .read(cx)
-                .snapshot()
-                .map(crate::RenderSnapshot::debug_tree)
-                .unwrap_or_default()
-        })
-    };
+    let parent_tree = |context: &mut VisualTestContext| context.update(|_, cx| parent.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default());
     assert!(parent_tree(&mut context).contains("parent renders:1"));
     let child = context.update(|_, cx| {
         let snapshot = parent.read(cx).snapshot().expect("parent snapshot");
@@ -2832,27 +2008,26 @@ export default class Parent extends View {
             })
             .expect("retained child entity")
     });
-    let change_callback =
-        |context: &mut VisualTestContext, view: &gpui::Entity<ScriptView>, target: &str| {
-            context.update(|_, cx| {
-                let snapshot = view.read(cx).snapshot().expect("view snapshot");
-                (0..snapshot.len() as u32)
-                    .filter_map(|id| snapshot.arena().node(id))
-                    .find(|node| {
-                        matches!(
-                            node.component(),
-                            Some(crate::spec::Component::Checkbox(id)) if id == target
-                        )
+    let change_callback = |context: &mut VisualTestContext, view: &gpui::Entity<ScriptView>, target: &str| {
+        context.update(|_, cx| {
+            let snapshot = view.read(cx).snapshot().expect("view snapshot");
+            (0..snapshot.len() as u32)
+                .filter_map(|id| snapshot.arena().node(id))
+                .find(|node| {
+                    matches!(
+                        node.component(),
+                        Some(crate::spec::Component::Checkbox(id)) if id == target
+                    )
+                })
+                .and_then(|node| {
+                    node.ops().iter().find_map(|op| match op {
+                        crate::spec::SpecOp::Callback("on_change", id) => Some(*id),
+                        _ => None,
                     })
-                    .and_then(|node| {
-                        node.ops().iter().find_map(|op| match op {
-                            crate::spec::SpecOp::Callback("on_change", id) => Some(*id),
-                            _ => None,
-                        })
-                    })
-                    .expect("on_change callback")
-            })
-        };
+                })
+                .expect("on_change callback")
+        })
+    };
 
     // Initial props reached `init`: the child only notifies when its label is
     // the expected initial value.
@@ -2909,14 +2084,10 @@ export default class Parent extends View {
   render() { return this.child; }
 }
 "#;
-    let view_type = runtime
-        .load_source("targeted-notify-during-init.js", source)
-        .expect("load");
+    let view_type = runtime.load_source("targeted-notify-during-init.js", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let parent = context
-        .update(|window, cx| runtime.instantiate_view(&view_type, window, cx))
-        .expect("a newly returned Entity is live for notification");
+    let parent = context.update(|window, cx| runtime.instantiate_view(&view_type, window, cx)).expect("a newly returned Entity is live for notification");
 
     draw(&mut context, &parent);
     let child_tree = context.update(|_, cx| {
@@ -2928,11 +2099,7 @@ export default class Parent extends View {
                 _ => None,
             })
             .expect("retained child entity");
-        child
-            .read(cx)
-            .snapshot()
-            .map(crate::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
+        child.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default()
     });
     assert!(child_tree.contains("child:after"), "{child_tree}");
 }
@@ -2981,14 +2148,10 @@ export default class Parent extends View {
   }
 }
 "#;
-    let view_type = runtime
-        .load_source("targeted-notify.js", source)
-        .expect("load");
+    let view_type = runtime.load_source("targeted-notify.js", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let parent = context
-        .update(|window, cx| runtime.instantiate_view(&view_type, window, cx))
-        .expect("instantiate parent");
+    let parent = context.update(|window, cx| runtime.instantiate_view(&view_type, window, cx)).expect("instantiate parent");
 
     draw(&mut context, &parent);
     let child = context.update(|_, cx| {
@@ -3026,25 +2189,10 @@ export default class Parent extends View {
 
     let delta = runtime.metrics().read().since(&before);
     assert_eq!(delta.script_renders(), 1, "two notifications coalesce");
-    let parent_tree = context.update(|_, cx| {
-        parent
-            .read(cx)
-            .snapshot()
-            .map(crate::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    });
+    let parent_tree = context.update(|_, cx| parent.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default());
     assert!(parent_tree.contains("parent renders:1"), "{parent_tree}");
-    let child_tree = context.update(|_, cx| {
-        child
-            .read(cx)
-            .snapshot()
-            .map(crate::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    });
-    assert!(
-        child_tree.contains("child:after:renders=2:updates=0"),
-        "{child_tree}"
-    );
+    let child_tree = context.update(|_, cx| child.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default());
+    assert!(child_tree.contains("child:after:renders=2:updates=0"), "{child_tree}");
 }
 
 #[gpui::test]
@@ -3081,14 +2229,10 @@ export default class Parent extends View {
   }
 }
 "#;
-    let view_type = runtime
-        .load_source("targeted-notify-errors.js", source)
-        .expect("load");
+    let view_type = runtime.load_source("targeted-notify-errors.js", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let parent = context
-        .update(|window, cx| runtime.instantiate_view(&view_type, window, cx))
-        .expect("instantiate parent");
+    let parent = context.update(|window, cx| runtime.instantiate_view(&view_type, window, cx)).expect("instantiate parent");
     draw(&mut context, &parent);
 
     let callback = |target: &str, context: &mut VisualTestContext| {
@@ -3111,15 +2255,7 @@ export default class Parent extends View {
                 .expect("targeted notify error callback")
         })
     };
-    let tree = |context: &mut VisualTestContext| {
-        context.update(|_, cx| {
-            parent
-                .read(cx)
-                .snapshot()
-                .map(crate::RenderSnapshot::debug_tree)
-                .unwrap_or_default()
-        })
-    };
+    let tree = |context: &mut VisualTestContext| context.update(|_, cx| parent.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default());
 
     let malformed = callback("malformed", &mut context);
     context.update(|window, cx| runtime.dispatch_change(malformed, true, window, cx));
@@ -3130,10 +2266,7 @@ export default class Parent extends View {
     context.update(|window, cx| runtime.dispatch_change(released, true, window, cx));
     draw(&mut context, &parent);
     let released_tree = tree(&mut context);
-    assert!(
-        released_tree.contains("expects a live Entity"),
-        "{released_tree}"
-    );
+    assert!(released_tree.contains("expects a live Entity"), "{released_tree}");
 }
 
 /// A generic `with_js` nested inside child construction must not recursively
@@ -3141,9 +2274,7 @@ export default class Parent extends View {
 /// ordered after its create, and each grandchild remains owned by the child
 /// whose init requested it.
 #[gpui::test]
-fn nested_view_operations_from_one_job_are_fifo_and_keep_descendant_ownership(
-    cx: &mut TestAppContext,
-) {
+fn nested_view_operations_from_one_job_are_fifo_and_keep_descendant_ownership(cx: &mut TestAppContext) {
     cx.update(crate::init);
     let runtime = ShellRuntime::new_isolated().expect("runtime");
     cx.update(|cx| runtime.set_global(cx));
@@ -3180,14 +2311,10 @@ export default class Parent extends View {
   }
 }
 "#;
-    let view_type = runtime
-        .load_source("nested-view-fifo.js", source)
-        .expect("load");
+    let view_type = runtime.load_source("nested-view-fifo.js", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let parent = context
-        .update(|window, cx| runtime.instantiate_view(&view_type, window, cx))
-        .expect("the queued creates and update must apply in source order");
+    let parent = context.update(|window, cx| runtime.instantiate_view(&view_type, window, cx)).expect("the queued creates and update must apply in source order");
 
     draw(&mut context, &parent);
     let children = context.update(|_, cx| {
@@ -3201,25 +2328,10 @@ export default class Parent extends View {
             .collect::<Vec<_>>()
     });
     assert_eq!(children.len(), 2);
-    let trees = context.update(|_, cx| {
-        children
-            .iter()
-            .map(|child| {
-                child
-                    .read(cx)
-                    .snapshot()
-                    .map(crate::RenderSnapshot::debug_tree)
-                    .unwrap_or_default()
-            })
-            .collect::<Vec<_>>()
-    });
+    let trees = context.update(|_, cx| children.iter().map(|child| child.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default()).collect::<Vec<_>>());
     assert!(trees[0].contains("updated"), "first child: {}", trees[0]);
     assert!(trees[1].contains("second"), "second child: {}", trees[1]);
-    assert_eq!(
-        runtime.entities().len(),
-        4,
-        "two children and their two owned grandchildren must be retained"
-    );
+    assert_eq!(runtime.entities().len(), 4, "two children and their two owned grandchildren must be retained");
 
     let release = context.update(|_, cx| {
         let snapshot = parent.read(cx).snapshot().expect("parent snapshot");
@@ -3240,11 +2352,7 @@ export default class Parent extends View {
             .expect("release callback")
     });
     context.update(|window, cx| runtime.dispatch_change(release, true, window, cx));
-    assert_eq!(
-        runtime.entities().len(),
-        2,
-        "releasing the first child must release its grandchild, not its sibling subtree"
-    );
+    assert_eq!(runtime.entities().len(), 2, "releasing the first child must release its grandchild, not its sibling subtree");
     assert!(context.update(|_, cx| children[0].read(cx).snapshot().is_none()));
     assert!(context.update(|_, cx| children[1].read(cx).snapshot().is_some()));
 }
@@ -3269,23 +2377,13 @@ export default class Parent extends View {
   render(cx) { return `released:${this.released}`; }
 }
 "#;
-    let view_type = runtime
-        .load_source("nested-view-in-flight-release.js", source)
-        .expect("load");
+    let view_type = runtime.load_source("nested-view-in-flight-release.js", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let parent = context
-        .update(|window, cx| runtime.instantiate_view(&view_type, window, cx))
-        .expect("instantiate parent");
+    let parent = context.update(|window, cx| runtime.instantiate_view(&view_type, window, cx)).expect("instantiate parent");
 
     draw(&mut context, &parent);
-    let tree = context.update(|_, cx| {
-        parent
-            .read(cx)
-            .snapshot()
-            .map(crate::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    });
+    let tree = context.update(|_, cx| parent.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default());
     assert!(tree.contains("released:true"), "{tree}");
     assert!(runtime.entities().is_empty(), "the candidate remained live");
 }
@@ -3337,14 +2435,10 @@ export default class Parent extends View {
   }
 }
 "#;
-    let view_type = runtime
-        .load_source("nested-update-rollback.js", source)
-        .expect("load");
+    let view_type = runtime.load_source("nested-update-rollback.js", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let parent = context
-        .update(|window, cx| runtime.instantiate_view(&view_type, window, cx))
-        .expect("instantiate parent");
+    let parent = context.update(|window, cx| runtime.instantiate_view(&view_type, window, cx)).expect("instantiate parent");
     draw(&mut context, &parent);
     let child = context.update(|_, cx| {
         let snapshot = parent.read(cx).snapshot().expect("parent snapshot");
@@ -3356,27 +2450,26 @@ export default class Parent extends View {
             })
             .expect("child")
     });
-    let change =
-        |context: &mut VisualTestContext, view: &gpui::Entity<ScriptView>, target: &str| {
-            context.update(|_, cx| {
-                let snapshot = view.read(cx).snapshot().expect("snapshot");
-                (0..snapshot.len() as u32)
-                    .filter_map(|id| snapshot.arena().node(id))
-                    .find(|node| {
-                        matches!(
-                            node.component(),
-                            Some(crate::spec::Component::Checkbox(id)) if id == target
-                        )
+    let change = |context: &mut VisualTestContext, view: &gpui::Entity<ScriptView>, target: &str| {
+        context.update(|_, cx| {
+            let snapshot = view.read(cx).snapshot().expect("snapshot");
+            (0..snapshot.len() as u32)
+                .filter_map(|id| snapshot.arena().node(id))
+                .find(|node| {
+                    matches!(
+                        node.component(),
+                        Some(crate::spec::Component::Checkbox(id)) if id == target
+                    )
+                })
+                .and_then(|node| {
+                    node.ops().iter().find_map(|op| match op {
+                        crate::spec::SpecOp::Callback("on_change", id) => Some(*id),
+                        _ => None,
                     })
-                    .and_then(|node| {
-                        node.ops().iter().find_map(|op| match op {
-                            crate::spec::SpecOp::Callback("on_change", id) => Some(*id),
-                            _ => None,
-                        })
-                    })
-                    .expect("change callback")
-            })
-        };
+                })
+                .expect("change callback")
+        })
+    };
     let retained_before = runtime.entities().len();
     let aliases_before = runtime.nested_view_alias_count();
     let tasks_before = crate::engine::quickjs::task_count();
@@ -3391,17 +2484,8 @@ export default class Parent extends View {
     let refresh = change(&mut context, &child, "child-after-failure");
     context.update(|window, cx| runtime.dispatch_change(refresh, true, window, cx));
     draw(&mut context, &parent);
-    let tree = context.update(|_, cx| {
-        child
-            .read(cx)
-            .snapshot()
-            .map(crate::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    });
-    assert!(
-        tree.contains("good:1:clean:callable-good"),
-        "failed update leaked into child: {tree}"
-    );
+    let tree = context.update(|_, cx| child.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default());
+    assert!(tree.contains("good:1:clean:callable-good"), "failed update leaked into child: {tree}");
 }
 
 /// Native retained-view tokens remain authority-bearing even when two
@@ -3411,10 +2495,7 @@ fn nested_view_tokens_reject_foreign_application_mount_update_and_release(cx: &m
     cx.update(crate::init);
     let runtime = ShellRuntime::new_isolated().expect("runtime");
     cx.update(|cx| runtime.set_global(cx));
-    let root = std::env::temp_dir().join(format!(
-        "gpui-shell-nested-token-provenance-{}",
-        std::process::id()
-    ));
+    let root = std::env::temp_dir().join(format!("gpui-shell-nested-token-provenance-{}", std::process::id()));
     let victim_dir = root.join("victim");
     let attacker_dir = root.join("attacker");
     let _ = std::fs::remove_dir_all(&root);
@@ -3454,21 +2535,13 @@ export default class Attacker extends View {
     )
     .expect("attacker source");
 
-    let victim_type = runtime
-        .load_app(&victim_dir, "main.js")
-        .expect("load victim");
-    let attacker_type = runtime
-        .load_app(&attacker_dir, "main.js")
-        .expect("load attacker");
+    let victim_type = runtime.load_app(&victim_dir, "main.js").expect("load victim");
+    let attacker_type = runtime.load_app(&attacker_dir, "main.js").expect("load attacker");
     let victim_policy = Rc::new(Policy::default());
     let attacker_policy = Rc::new(Policy::default());
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let victim = context
-        .update(|window, cx| {
-            runtime.instantiate_view_with_policy(&victim_type, victim_policy.clone(), window, cx)
-        })
-        .expect("instantiate victim");
+    let victim = context.update(|window, cx| runtime.instantiate_view_with_policy(&victim_type, victim_policy.clone(), window, cx)).expect("instantiate victim");
     draw(&mut context, &victim);
     let victim_child = context.update(|_, cx| {
         let snapshot = victim.read(cx).snapshot().expect("victim snapshot");
@@ -3480,25 +2553,9 @@ export default class Attacker extends View {
             })
             .expect("victim child")
     });
-    let attacker = context
-        .update(|window, cx| {
-            runtime.instantiate_view_with_policy(
-                &attacker_type,
-                attacker_policy.clone(),
-                window,
-                cx,
-            )
-        })
-        .expect("foreign operations must be synchronously catchable");
+    let attacker = context.update(|window, cx| runtime.instantiate_view_with_policy(&attacker_type, attacker_policy.clone(), window, cx)).expect("foreign operations must be synchronously catchable");
     draw(&mut context, &attacker);
-    let tree = |view: &gpui::Entity<ScriptView>, context: &mut VisualTestContext| {
-        context.update(|_, cx| {
-            view.read(cx)
-                .snapshot()
-                .map(crate::RenderSnapshot::debug_tree)
-                .unwrap_or_default()
-        })
-    };
+    let tree = |view: &gpui::Entity<ScriptView>, context: &mut VisualTestContext| context.update(|_, cx| view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default());
     assert!(tree(&victim_child, &mut context).contains("victim-intact"));
     let attacker_tree = tree(&attacker, &mut context);
     assert!(attacker_tree.contains("update-refused"), "{attacker_tree}");
@@ -3511,9 +2568,7 @@ export default class Attacker extends View {
 /// records, opaque aliases, tasks, callbacks and frame-retained snapshots all
 /// retire together while the parent stays mounted.
 #[gpui::test]
-fn public_nested_release_retires_descendants_callbacks_tasks_snapshots_and_aliases(
-    cx: &mut TestAppContext,
-) {
+fn public_nested_release_retires_descendants_callbacks_tasks_snapshots_and_aliases(cx: &mut TestAppContext) {
     cx.update(crate::init);
     let runtime = ShellRuntime::new_isolated().expect("runtime");
     cx.update(|cx| runtime.set_global(cx));
@@ -3549,14 +2604,10 @@ export default class Parent extends View {
 }
 "#;
     let baseline_tasks = crate::engine::quickjs::task_count();
-    let view_type = runtime
-        .load_source("nested-public-release-cleanup.js", source)
-        .expect("load");
+    let view_type = runtime.load_source("nested-public-release-cleanup.js", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let parent = context
-        .update(|window, cx| runtime.instantiate_view(&view_type, window, cx))
-        .expect("instantiate parent");
+    let parent = context.update(|window, cx| runtime.instantiate_view(&view_type, window, cx)).expect("instantiate parent");
     draw(&mut context, &parent);
     let child = context.update(|_, cx| {
         let snapshot = parent.read(cx).snapshot().expect("parent snapshot");
@@ -3606,11 +2657,7 @@ export default class Parent extends View {
     assert!(runtime.entities().is_empty());
     assert_eq!(runtime.nested_view_alias_count(), 0);
     assert_eq!(crate::engine::quickjs::task_count(), baseline_tasks);
-    assert_eq!(
-        runtime.live_callbacks(),
-        1,
-        "only the still-mounted parent's release callback may remain live"
-    );
+    assert_eq!(runtime.live_callbacks(), 1, "only the still-mounted parent's release callback may remain live");
     assert!(context.update(|_, cx| child.read(cx).snapshot().is_none()));
     assert!(context.update(|_, cx| grandchild.read(cx).snapshot().is_none()));
 }
@@ -3643,14 +2690,10 @@ export default class Parent extends View {
   }
 }
 "#;
-    let view_type = runtime
-        .load_source("nested-child-render-failure.js", source)
-        .expect("load");
+    let view_type = runtime.load_source("nested-child-render-failure.js", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let parent = context
-        .update(|window, cx| runtime.instantiate_view(&view_type, window, cx))
-        .expect("instantiate parent");
+    let parent = context.update(|window, cx| runtime.instantiate_view(&view_type, window, cx)).expect("instantiate parent");
     draw(&mut context, &parent);
     let child = context.update(|_, cx| {
         let snapshot = parent.read(cx).snapshot().expect("parent snapshot");
@@ -3662,13 +2705,7 @@ export default class Parent extends View {
             })
             .expect("child")
     });
-    let previous = context.update(|_, cx| {
-        child
-            .read(cx)
-            .snapshot()
-            .expect("good child snapshot")
-            .debug_tree()
-    });
+    let previous = context.update(|_, cx| child.read(cx).snapshot().expect("good child snapshot").debug_tree());
     let callback = context.update(|_, cx| {
         let snapshot = child.read(cx).snapshot().expect("child snapshot");
         (0..snapshot.len() as u32)
@@ -3686,20 +2723,10 @@ export default class Parent extends View {
 
     context.update(|_, cx| {
         let child = child.read(cx);
-        assert_eq!(
-            child.snapshot().map(crate::RenderSnapshot::debug_tree),
-            Some(previous)
-        );
-        assert!(
-            child
-                .build_error()
-                .is_some_and(|error| error.contains("child render rejected"))
-        );
+        assert_eq!(child.snapshot().map(crate::RenderSnapshot::debug_tree), Some(previous));
+        assert!(child.build_error().is_some_and(|error| error.contains("child render rejected")));
         let parent = parent.read(cx);
-        let tree = parent
-            .snapshot()
-            .map(crate::RenderSnapshot::debug_tree)
-            .unwrap_or_default();
+        let tree = parent.snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default();
         assert!(tree.contains("parent:1"), "parent rebuilt: {tree}");
     });
 }
@@ -3741,10 +2768,7 @@ export default class Parent extends View {
 }
 "#,
     );
-    assert!(
-        message.contains("once") && message.contains("snapshot"),
-        "unexpected error: {message}"
-    );
+    assert!(message.contains("once") && message.contains("snapshot"), "unexpected error: {message}");
 }
 
 #[gpui::test]
@@ -3763,10 +2787,7 @@ export default class Parent extends View {
 }
 "#,
     );
-    assert!(
-        message.contains("expects a View subclass"),
-        "unexpected class validation error: {message}"
-    );
+    assert!(message.contains("expects a View subclass"), "unexpected class validation error: {message}");
 }
 
 /// Constructor/init failures cannot be drained re-entrantly into the native
@@ -3774,9 +2795,7 @@ export default class Parent extends View {
 /// enclosing host entry. The failed public create still rolls back everything
 /// it retained before that error reached Rust.
 #[gpui::test]
-fn public_nested_constructor_failure_reaches_the_host_boundary_and_rolls_back(
-    cx: &mut TestAppContext,
-) {
+fn public_nested_constructor_failure_reaches_the_host_boundary_and_rolls_back(cx: &mut TestAppContext) {
     cx.update(crate::init);
     let runtime = ShellRuntime::new_isolated().expect("runtime");
     cx.update(|cx| runtime.set_global(cx));
@@ -3800,18 +2819,11 @@ export default class Parent extends View {
 }
 "#;
     let tasks = crate::engine::quickjs::task_count();
-    let view_type = runtime
-        .load_source("nested-public-constructor-failure.js", source)
-        .expect("load");
+    let view_type = runtime.load_source("nested-public-constructor-failure.js", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let error = context
-        .update(|window, cx| runtime.instantiate_view(&view_type, window, cx))
-        .expect_err("the enclosing host entry must report constructor failure");
-    assert!(
-        error.to_string().contains("child constructor rejected"),
-        "{error}"
-    );
+    let error = context.update(|window, cx| runtime.instantiate_view(&view_type, window, cx)).expect_err("the enclosing host entry must report constructor failure");
+    assert!(error.to_string().contains("child constructor rejected"), "{error}");
     assert!(runtime.entities().is_empty());
     assert_eq!(runtime.nested_view_alias_count(), 0);
     assert_eq!(crate::engine::quickjs::task_count(), tasks);
@@ -3833,10 +2845,7 @@ export default class Parent extends View {
 }
 "#,
     );
-    assert!(
-        creation.contains("cx.new") && creation.contains("during render"),
-        "unexpected creation error: {creation}"
-    );
+    assert!(creation.contains("cx.new") && creation.contains("during render"), "unexpected creation error: {creation}");
 
     let update = nested_view_build_error(
         cx,
@@ -3853,10 +2862,7 @@ export default class Parent extends View {
 }
 "#,
     );
-    assert!(
-        update.contains("set_props") && update.contains("during render"),
-        "unexpected update error: {update}"
-    );
+    assert!(update.contains("set_props") && update.contains("during render"), "unexpected update error: {update}");
 
     let release = nested_view_build_error(
         cx,
@@ -3873,10 +2879,7 @@ export default class Parent extends View {
 }
 "#,
     );
-    assert!(
-        release.contains("release") && release.contains("during render"),
-        "unexpected release error: {release}"
-    );
+    assert!(release.contains("release") && release.contains("during render"), "unexpected release error: {release}");
 }
 
 /// Layout callbacks can catch their own API errors. Publishing the messages in
@@ -3913,33 +2916,20 @@ export default class Parent extends View {
   }
 }
 "#;
-    let view_type = runtime
-        .load_source("nested-view-layout-phase.js", source)
-        .expect("load");
+    let view_type = runtime.load_source("nested-view-layout-phase.js", source).expect("load");
     let runtime_for_view = Rc::clone(&runtime);
     let window = cx.add_window(move |window, cx| {
-        let parent = runtime_for_view
-            .instantiate_view(&view_type, window, cx)
-            .expect("instantiate parent");
+        let parent = runtime_for_view.instantiate_view(&view_type, window, cx).expect("instantiate parent");
         RootedScriptView(parent)
     });
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
     context.update(|window, cx| window.draw(cx).clear(cx));
-    let parent = window
-        .root(&mut context)
-        .expect("parent view")
-        .read_with(&context, |root, _| root.0.clone());
+    let parent = window.root(&mut context).expect("parent view").read_with(&context, |root, _| root.0.clone());
     context.simulate_click(point(px(20.), px(20.)), Modifiers::default());
     context.run_until_parked();
     context.update(|window, cx| window.draw(cx).clear(cx));
 
-    let tree = context.update(|_, cx| {
-        parent
-            .read(cx)
-            .snapshot()
-            .map(crate::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    });
+    let tree = context.update(|_, cx| parent.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default());
     assert!(tree.contains("cx.new"), "creation error missing: {tree}");
     assert!(tree.contains("set_props"), "update error missing: {tree}");
     assert!(tree.contains("release"), "release error missing: {tree}");
@@ -3953,17 +2943,9 @@ fn nested_view_build_error(cx: &mut TestAppContext, name: &str, source: &str) ->
     let view_type = runtime.load_source(name, source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let parent = context
-        .update(|window, cx| runtime.instantiate_view(&view_type, window, cx))
-        .expect("instantiate parent");
+    let parent = context.update(|window, cx| runtime.instantiate_view(&view_type, window, cx)).expect("instantiate parent");
     draw(&mut context, &parent);
-    context.update(|_, cx| {
-        parent
-            .read(cx)
-            .build_error()
-            .expect("the nested-view call must fail where it was written")
-            .to_owned()
-    })
+    context.update(|_, cx| parent.read(cx).build_error().expect("the nested-view call must fail where it was written").to_owned())
 }
 
 struct Empty;
@@ -3973,21 +2955,13 @@ struct Empty;
 struct RootedScriptView(gpui::Entity<ScriptView>);
 
 impl gpui::Render for RootedScriptView {
-    fn render(
-        &mut self,
-        _: &mut gpui::Window,
-        _: &mut gpui::Context<Self>,
-    ) -> impl gpui::IntoElement {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
         self.0.clone()
     }
 }
 
 impl gpui::Render for Empty {
-    fn render(
-        &mut self,
-        _: &mut gpui::Window,
-        _: &mut gpui::Context<Self>,
-    ) -> impl gpui::IntoElement {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
         gpui::div()
     }
 }
@@ -4024,21 +2998,12 @@ export default class Styled extends View {
 
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
 
-    let tree = context.update(|window, cx| {
-        runtime
-            .render_to_spec(&object, None, window, cx)
-            .expect("render")
-    });
+    let tree = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx).expect("render"));
 
     assert!(tree.contains(":hover(.bg"), "hover not recorded: {tree}");
-    assert!(
-        tree.contains(":active(.opacity"),
-        "active not recorded: {tree}"
-    );
+    assert!(tree.contains(":active(.opacity"), "active not recorded: {tree}");
 }
 
 #[gpui::test]
@@ -4064,20 +3029,11 @@ export default class Motion extends View {
     let view_type = runtime.load_source("motion", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
 
-    let tree = context.update(|window, cx| {
-        runtime
-            .render_to_spec(&object, None, window, cx)
-            .expect("render")
-    });
+    let tree = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx).expect("render"));
 
-    assert!(
-        tree.contains(":transition(width, 180ms, 20ms, ease-out)"),
-        "the native motion target and policy were not retained in the snapshot: {tree}"
-    );
+    assert!(tree.contains(":transition(width, 180ms, 20ms, ease-out)"), "the native motion target and policy were not retained in the snapshot: {tree}");
 }
 
 #[gpui::test]
@@ -4108,25 +3064,11 @@ export default class ScrollableQuotes extends View {
     let view_type = runtime.load_source("scroll-y", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
 
-    let tree = context
-        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-        .expect("native overflow scroll methods must be supported behaviors");
-    for behavior in [
-        "overflow_scroll",
-        "overflow_x_scroll",
-        "overflow_y_scroll",
-        "overflow_scrollbar",
-        "overflow_x_scrollbar",
-        "overflow_y_scrollbar",
-    ] {
-        assert!(
-            tree.contains(&format!(":{behavior}")),
-            "missing {behavior}: {tree}"
-        );
+    let tree = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).expect("native overflow scroll methods must be supported behaviors");
+    for behavior in ["overflow_scroll", "overflow_x_scroll", "overflow_y_scroll", "overflow_scrollbar", "overflow_x_scrollbar", "overflow_y_scrollbar"] {
+        assert!(tree.contains(&format!(":{behavior}")), "missing {behavior}: {tree}");
     }
     let view = context.update(|_, cx| cx.new(|_| ScriptView::new(runtime, object)));
     draw(&mut context, &view);
@@ -4166,26 +3108,13 @@ export default class Watchlist extends View {
     let view_type = runtime.load_source("scrollbar", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
 
-    let tree = context
-        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-        .expect("Scrollbar must be a supported component");
+    let tree = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).expect("Scrollbar must be a supported component");
 
-    assert!(
-        tree.contains("Scrollbar \"watchlist\""),
-        "missing scrollbar: {tree}"
-    );
-    assert!(
-        tree.contains(":axis"),
-        "`Scrollbar.vertical` narrows the axis, so the description must carry it: {tree}"
-    );
-    assert!(
-        tree.contains(":mode") && tree.contains(":viewport_from_layout"),
-        "the show mode and the layout viewport must survive into the description: {tree}"
-    );
+    assert!(tree.contains("Scrollbar \"watchlist\""), "missing scrollbar: {tree}");
+    assert!(tree.contains(":axis"), "`Scrollbar.vertical` narrows the axis, so the description must carry it: {tree}");
+    assert!(tree.contains(":mode") && tree.contains(":viewport_from_layout"), "the show mode and the layout viewport must survive into the description: {tree}");
 
     // Two frames, because the pairing only exists once something has been laid
     // out: the first registers the scroll position under `watchlist`, and the
@@ -4226,34 +3155,15 @@ export default class Settings extends View {
     let view_type = runtime.load_source("tabs", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
 
-    let tree = context
-        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-        .expect("Tabs and Tab must be supported components");
+    let tree = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).expect("Tabs and Tab must be supported components");
 
-    assert!(
-        tree.contains("Tabs \"settings\""),
-        "missing tab list: {tree}"
-    );
-    assert!(
-        tree.contains("Tab \"settings-0\""),
-        "missing first tab: {tree}"
-    );
-    assert!(
-        tree.contains(":set_position"),
-        "the announced position must survive into the description: {tree}"
-    );
-    assert!(
-        tree.contains(":selected"),
-        "selection is controlled, so it must be described: {tree}"
-    );
-    assert!(
-        tree.contains(":on_click"),
-        "activation is reported back, so the handler must be described: {tree}"
-    );
+    assert!(tree.contains("Tabs \"settings\""), "missing tab list: {tree}");
+    assert!(tree.contains("Tab \"settings-0\""), "missing first tab: {tree}");
+    assert!(tree.contains(":set_position"), "the announced position must survive into the description: {tree}");
+    assert!(tree.contains(":selected"), "selection is controlled, so it must be described: {tree}");
+    assert!(tree.contains(":on_click"), "activation is reported back, so the handler must be described: {tree}");
 
     // And the whole thing has to materialize: `Tab` is a `Stateful<Div>` under
     // the hood, so a state style that has nowhere to land would fail here
@@ -4284,14 +3194,10 @@ export default class Gain extends View {
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
 
-    let Err(error) = context.update(|window, cx| runtime.instantiate(&view_type, window, cx))
-    else {
+    let Err(error) = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)) else {
         panic!("a logarithmic scale cannot start at zero");
     };
-    assert!(
-        error.to_string().contains("logarithmic"),
-        "the error has to name what is wrong: {error}"
-    );
+    assert!(error.to_string().contains("logarithmic"), "the error has to name what is wrong: {error}");
 }
 
 /// JavaScript numbers are f64, while Base stores slider numbers as f32. A
@@ -4316,15 +3222,10 @@ export default class Gain extends View {
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
 
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        context.update(|window, cx| runtime.instantiate(&view_type, window, cx))
-    }));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| context.update(|window, cx| runtime.instantiate(&view_type, window, cx))));
     let result = result.expect("a script number must not reach Base as infinity and panic");
     let error = result.expect_err("a number outside f32 must be a script error");
-    assert!(
-        error.to_string().contains("native slider"),
-        "the error must explain the representable boundary: {error}"
-    );
+    assert!(error.to_string().contains("native slider"), "the error must explain the representable boundary: {error}");
 }
 
 /// A slider is four parts the script composes, and one thing the script does
@@ -4371,40 +3272,22 @@ export default class Volume extends View {
     let view_type = runtime.load_source("slider", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
 
-    let tree = context
-        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-        .expect("Slider and its three parts must be supported components");
+    let tree = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).expect("Slider and its three parts must be supported components");
 
-    for part in [
-        "Slider #",
-        "SliderTrack #",
-        "SliderIndicator #",
-        "SliderThumb #",
-    ] {
+    for part in ["Slider #", "SliderTrack #", "SliderIndicator #", "SliderThumb #"] {
         assert!(tree.contains(part), "missing {part}: {tree}");
     }
-    assert!(
-        tree.contains(":range_style("),
-        "the fill is declared as a style, not described as an element: {tree}"
-    );
+    assert!(tree.contains(":range_style("), "the fill is declared as a style, not described as an element: {tree}");
     // The value reached the script, which is what makes a readout beside the
     // slider possible at all.
-    assert!(
-        tree.contains("40 of 100"),
-        "the state must be readable: {tree}"
-    );
+    assert!(tree.contains("40 of 100"), "the state must be readable: {tree}");
     // And none of the geometry did. `left`, `bottom` and `absolute` are what a
     // script would have had to compute; finding one here would mean the thumb
     // is pinned to the value this render saw.
     for frozen in [".left[", ".bottom[", ".absolute"] {
-        assert!(
-            !tree.contains(frozen),
-            "the description must carry no slider geometry, found `{frozen}`: {tree}"
-        );
+        assert!(!tree.contains(frozen), "the description must carry no slider geometry, found `{frozen}`: {tree}");
     }
 
     let view = context.update(|_, cx| cx.new(|_| ScriptView::new(runtime.clone(), object)));
@@ -4413,20 +3296,13 @@ export default class Volume extends View {
 
     // The claim, end to end: a value changed outside the script repaints the
     // slider — new geometry, new announcement — without entering the VM.
-    let state = runtime
-        .entities()
-        .first_slider()
-        .expect("the script's slider state");
+    let state = runtime.entities().first_slider().expect("the script's slider state");
     context.update(|window, cx| {
         state.update(cx, |state, cx| state.set_value(80.0f32, window, cx));
     });
     draw(&mut context, &view);
 
-    assert_eq!(
-        runtime.metrics().read().script_renders(),
-        renders,
-        "moving a slider must repaint without re-entering the script"
-    );
+    assert_eq!(runtime.metrics().read().script_renders(), renders, "moving a slider must repaint without re-entering the script");
 }
 
 /// A `NumberInput` holds no state of its own: the value lives in the same
@@ -4465,13 +3341,9 @@ export default class Quantity extends View {
     let view_type = runtime.load_source("quantity", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
 
-    let tree = context
-        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-        .expect("NumberInput must be a supported component");
+    let tree = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).expect("NumberInput must be a supported component");
 
     assert!(tree.contains("NumberInput #"), "missing the root: {tree}");
     for slot in ["@input", "@decrement_button", "@increment_button"] {
@@ -4481,14 +3353,8 @@ export default class Quantity extends View {
              survive into the description: {tree}"
         );
     }
-    assert!(
-        tree.contains(":controls_right"),
-        "where the buttons go is the script's choice, so it must be described: {tree}"
-    );
-    assert!(
-        tree.contains(":on_step(fn)"),
-        "stepping is reported back, so the handler must be described: {tree}"
-    );
+    assert!(tree.contains(":controls_right"), "where the buttons go is the script's choice, so it must be described: {tree}");
+    assert!(tree.contains(":on_step(fn)"), "stepping is reported back, so the handler must be described: {tree}");
 
     // And it has to materialize. The two button slots are replayed onto a
     // `Button` the base layer builds rather than materialized into elements of
@@ -4519,14 +3385,10 @@ export default class Code extends View {
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
 
-    let Err(error) = context.update(|window, cx| runtime.instantiate(&view_type, window, cx))
-    else {
+    let Err(error) = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)) else {
         panic!("a code with no cells is not a code");
     };
-    assert!(
-        error.to_string().contains("between 1 and 64"),
-        "the error has to name the range: {error}"
-    );
+    assert!(error.to_string().contains("between 1 and 64"), "the error has to name the range: {error}");
 }
 
 /// The one component whose contents the script does not describe.
@@ -4567,12 +3429,8 @@ export default class Code extends View {
     let view_type = runtime.load_source("otp", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
-    let tree = context
-        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-        .expect("OtpInput must be a supported component");
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
+    let tree = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).expect("OtpInput must be a supported component");
 
     assert!(tree.contains("OtpInput #"), "missing OtpInput: {tree}");
     for template in [":cell_style(", ":cell_active_style(", ":caret_style("] {
@@ -4584,10 +3442,7 @@ export default class Code extends View {
     }
     // The length reached the script, which is what makes a label beside the
     // code possible at all.
-    assert!(
-        tree.contains("6 digits"),
-        "the state must be readable: {tree}"
-    );
+    assert!(tree.contains("6 digits"), "the state must be readable: {tree}");
 
     let view = context.update(|_, cx| cx.new(|_| ScriptView::new(runtime.clone(), object)));
     draw(&mut context, &view);
@@ -4596,20 +3451,13 @@ export default class Code extends View {
     // The claim, end to end. `OtpState` emits `Change` only when the code is
     // complete, so a partial code reaching the screen is exactly the case a
     // script-described cell could not serve.
-    let state = runtime
-        .entities()
-        .first_otp()
-        .expect("the script's OTP state");
+    let state = runtime.entities().first_otp().expect("the script's OTP state");
     context.update(|window, cx| {
         state.update(cx, |state, cx| state.set_value("12", window, cx));
     });
     draw(&mut context, &view);
 
-    assert_eq!(
-        runtime.metrics().read().script_renders(),
-        renders,
-        "a digit landing must repaint without re-entering the script"
-    );
+    assert_eq!(runtime.metrics().read().script_renders(), renders, "a digit landing must repaint without re-entering the script");
 }
 
 /// The same claim from the other end: a real keystroke.
@@ -4642,18 +3490,13 @@ export default class Code extends View {
     let view_type = runtime.load_source("otp-keys", source).expect("load");
     let runtime_for_view = Rc::clone(&runtime);
     let (_root, context) = cx.add_window_view(move |window, cx| {
-        let object = runtime_for_view
-            .instantiate(&view_type, window, cx)
-            .expect("instantiate");
+        let object = runtime_for_view.instantiate(&view_type, window, cx).expect("instantiate");
         let view = cx.new(|_| ScriptView::new(runtime_for_view, object));
         crate::root::ShellRoot::new(view.into(), window, cx)
     });
     context.update(|window, cx| window.draw(cx).clear(cx));
 
-    let state = runtime
-        .entities()
-        .first_otp()
-        .expect("the script's OTP state");
+    let state = runtime.entities().first_otp().expect("the script's OTP state");
     context.update(|window, cx| {
         state.update(cx, |state, cx| state.focus(window, cx));
     });
@@ -4663,16 +3506,8 @@ export default class Code extends View {
     context.simulate_keystrokes("1 2");
     context.update(|window, cx| window.draw(cx).clear(cx));
 
-    assert_eq!(
-        context.update(|_, cx| state.read(cx).value().to_string()),
-        "12",
-        "keys typed into the code have to reach the state base owns"
-    );
-    assert_eq!(
-        runtime.metrics().read().script_renders(),
-        renders,
-        "and drawing them must not need the script"
-    );
+    assert_eq!(context.update(|_, cx| state.read(cx).value().to_string()), "12", "keys typed into the code have to reach the state base owns");
+    assert_eq!(runtime.metrics().read().script_renders(), renders, "and drawing them must not need the script");
 }
 
 /// `change` reports every edit; `complete` reports the transition to a full
@@ -4705,51 +3540,26 @@ export default class Code extends View {
     let view_type = runtime.load_source("otp-events.js", source).expect("load");
     let runtime_for_view = Rc::clone(&runtime);
     let window = cx.add_window(move |window, cx| {
-        let view = runtime_for_view
-            .instantiate_view(&view_type, window, cx)
-            .expect("instantiate");
+        let view = runtime_for_view.instantiate_view(&view_type, window, cx).expect("instantiate");
         RootedScriptView(view)
     });
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
     context.update(|window, cx| window.draw(cx).clear(cx));
-    let view = window
-        .root(&mut context)
-        .expect("view")
-        .read_with(&context, |root, _| root.0.clone());
+    let view = window.root(&mut context).expect("view").read_with(&context, |root, _| root.0.clone());
     let state = runtime.entities().first_otp().expect("OTP state");
     context.update(|window, cx| state.update(cx, |state, cx| state.focus(window, cx)));
     context.update(|window, cx| window.draw(cx).clear(cx));
 
     context.simulate_keystrokes("1");
     context.update(|window, cx| window.draw(cx).clear(cx));
-    assert_eq!(
-        context.update(|_, cx| state.read(cx).value().to_string()),
-        "1",
-        "the real key event must reach the focused OTP state"
-    );
-    let partial = context.update(|_, cx| {
-        view.read(cx)
-            .snapshot()
-            .map(crate::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    });
-    assert!(
-        partial.contains("changes 1 completes 0"),
-        "a partial edit is a change, not a completion: {partial}"
-    );
+    assert_eq!(context.update(|_, cx| state.read(cx).value().to_string()), "1", "the real key event must reach the focused OTP state");
+    let partial = context.update(|_, cx| view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default());
+    assert!(partial.contains("changes 1 completes 0"), "a partial edit is a change, not a completion: {partial}");
 
     context.simulate_keystrokes("2");
     context.update(|window, cx| window.draw(cx).clear(cx));
-    let complete = context.update(|_, cx| {
-        view.read(cx)
-            .snapshot()
-            .map(crate::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    });
-    assert!(
-        complete.contains("changes 2 completes 1"),
-        "the final edit reports both semantic events once: {complete}"
-    );
+    let complete = context.update(|_, cx| view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default());
+    assert!(complete.contains("changes 2 completes 1"), "the final edit reports both semantic events once: {complete}");
 }
 
 /// Retained-state setters are controlled shell mutations: native cells repaint
@@ -4784,56 +3594,29 @@ export default class Code extends View {
   }
 }
 "#;
-    let view_type = runtime
-        .load_source("otp-controlled.js", source)
-        .expect("load");
+    let view_type = runtime.load_source("otp-controlled.js", source).expect("load");
     let runtime_for_view = Rc::clone(&runtime);
     let window = cx.add_window(move |window, cx| {
-        let view = runtime_for_view
-            .instantiate_view(&view_type, window, cx)
-            .expect("instantiate");
+        let view = runtime_for_view.instantiate_view(&view_type, window, cx).expect("instantiate");
         RootedScriptView(view)
     });
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
     context.update(|window, cx| window.draw(cx).clear(cx));
-    let view = window
-        .root(&mut context)
-        .expect("view")
-        .read_with(&context, |root, _| root.0.clone());
+    let view = window.root(&mut context).expect("view").read_with(&context, |root, _| root.0.clone());
     let state = runtime.entities().first_otp().expect("OTP state");
     context.update(|window, cx| state.update(cx, |state, cx| state.focus(window, cx)));
     context.update(|window, cx| window.draw(cx).clear(cx));
 
     context.simulate_keystrokes("1");
     context.update(|window, cx| window.draw(cx).clear(cx));
-    assert_eq!(
-        context.update(|_, cx| state.read(cx).value().to_string()),
-        "1",
-        "the real key event must reach the focused OTP state"
-    );
-    let after_change = context.update(|_, cx| {
-        view.read(cx)
-            .snapshot()
-            .map(crate::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    });
-    assert!(
-        after_change.contains("value 1 masked false old 0 new 1"),
-        "registering the same event replaces the old listener: {after_change}"
-    );
+    assert_eq!(context.update(|_, cx| state.read(cx).value().to_string()), "1", "the real key event must reach the focused OTP state");
+    let after_change = context.update(|_, cx| view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default());
+    assert!(after_change.contains("value 1 masked false old 0 new 1"), "registering the same event replaces the old listener: {after_change}");
 
     context.simulate_click(point(px(50.), px(20.)), Modifiers::default());
     context.update(|window, cx| window.draw(cx).clear(cx));
-    let after_set = context.update(|_, cx| {
-        view.read(cx)
-            .snapshot()
-            .map(crate::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    });
-    assert!(
-        after_set.contains("value 42 masked true old 0 new 1"),
-        "rendered-event setters invalidate script-derived UI themselves: {after_set}"
-    );
+    let after_set = context.update(|_, cx| view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default());
+    assert!(after_set.contains("value 42 masked true old 0 new 1"), "rendered-event setters invalidate script-derived UI themselves: {after_set}");
 }
 
 /// A progress bar is three parts, and the script draws all of it: the root
@@ -4873,36 +3656,17 @@ export default class Download extends View {
     let view_type = runtime.load_source("progress", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
 
-    let tree = context
-        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-        .expect("Progress and its two parts must be supported components");
+    let tree = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).expect("Progress and its two parts must be supported components");
 
-    assert!(
-        tree.contains("Progress \"download\""),
-        "missing progress root: {tree}"
-    );
-    assert!(
-        tree.contains(":value[Number(40.0)]"),
-        "the announced percentage is controlled, so it must be described: {tree}"
-    );
-    assert!(
-        tree.contains(":accessibility_label[Str(\"Downloading\")]"),
-        "the progress name must survive into the description: {tree}"
-    );
-    assert!(
-        tree.contains("ProgressTrack") && tree.contains("ProgressIndicator"),
-        "the visible bar is built from the two parts: {tree}"
-    );
+    assert!(tree.contains("Progress \"download\""), "missing progress root: {tree}");
+    assert!(tree.contains(":value[Number(40.0)]"), "the announced percentage is controlled, so it must be described: {tree}");
+    assert!(tree.contains(":accessibility_label[Str(\"Downloading\")]"), "the progress name must survive into the description: {tree}");
+    assert!(tree.contains("ProgressTrack") && tree.contains("ProgressIndicator"), "the visible bar is built from the two parts: {tree}");
     // The bar is drawn entirely by the script, so the width it computed is the
     // only thing that can be asserted about the picture.
-    assert!(
-        tree.contains(".w[Str(\"40%\")]"),
-        "the indicator's own width has to survive into the description: {tree}"
-    );
+    assert!(tree.contains(".w[Str(\"40%\")]"), "the indicator's own width has to survive into the description: {tree}");
 
     // And the whole thing has to materialize: the two parts are not
     // interactive, so a `finish` that assumed otherwise would fail here rather
@@ -4934,17 +3698,10 @@ export default class Monitor extends View {
     let view_type = runtime.load_source("fps-monitor.js", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
 
-    let spec = context
-        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-        .expect("render spec");
-    assert!(
-        spec.contains("FpsMonitor :anchor") && spec.contains(":frame_budget[Number(8.33)]"),
-        "the snapshot must retain the native monitor and its performance options: {spec}"
-    );
+    let spec = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).expect("render spec");
+    assert!(spec.contains("FpsMonitor :anchor") && spec.contains(":frame_budget[Number(8.33)]"), "the snapshot must retain the native monitor and its performance options: {spec}");
 
     let view = context.update(|_, cx| cx.new(|_| ScriptView::new(runtime, object)));
     draw(&mut context, &view);
@@ -4989,31 +3746,15 @@ export default class Preferences extends View {
     let view_type = runtime.load_source("radio_toggle", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
 
-    let tree = context
-        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-        .expect("Radio and Toggle must be supported components");
+    let tree = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).expect("Radio and Toggle must be supported components");
 
-    assert!(
-        tree.contains("Radio \"appearance-0\""),
-        "missing first radio: {tree}"
-    );
+    assert!(tree.contains("Radio \"appearance-0\""), "missing first radio: {tree}");
     assert!(tree.contains("Toggle \"bold\""), "missing toggle: {tree}");
-    assert!(
-        tree.contains(":checked") && tree.contains(":pressed"),
-        "both controlled states must be described: {tree}"
-    );
-    assert!(
-        tree.contains(":set_position"),
-        "the announced position must survive into the description: {tree}"
-    );
-    assert!(
-        tree.contains(":on_change"),
-        "the reported change must be described: {tree}"
-    );
+    assert!(tree.contains(":checked") && tree.contains(":pressed"), "both controlled states must be described: {tree}");
+    assert!(tree.contains(":set_position"), "the announced position must survive into the description: {tree}");
+    assert!(tree.contains(":on_change"), "the reported change must be described: {tree}");
 
     // And the whole thing has to materialize: both are `Stateful<Div>` under
     // the hood, so a state style with nowhere to land would fail here rather
@@ -5066,45 +3807,20 @@ export default class Positions extends View {
     let view_type = runtime.load_source("table", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
 
-    let tree = context
-        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-        .expect("the Table family must be supported");
+    let tree = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).expect("the Table family must be supported");
 
-    assert!(
-        tree.contains("Table \"positions\""),
-        "missing table root: {tree}"
-    );
-    assert!(
-        tree.contains(":row_count") && tree.contains(":column_count"),
-        "the whole table's size must survive into the description: {tree}"
-    );
-    assert!(
-        tree.contains(":accessibility_label[Str(\"Open positions\")]"),
-        "the table name must survive into the description: {tree}"
-    );
+    assert!(tree.contains("Table \"positions\""), "missing table root: {tree}");
+    assert!(tree.contains(":row_count") && tree.contains(":column_count"), "the whole table's size must survive into the description: {tree}");
+    assert!(tree.contains(":accessibility_label[Str(\"Open positions\")]"), "the table name must survive into the description: {tree}");
     // The body's first row is the second row of the table, because the header
     // row is the first — which is exactly the arithmetic an index exists to
     // record, and exactly what a plain nest of divs cannot say.
-    assert!(
-        tree.contains("TableRow \"positions-row-0\" #2"),
-        "a row must carry its one-based index: {tree}"
-    );
-    assert!(
-        tree.contains("TableCell \"positions-cell-0-1\" #2"),
-        "a cell must carry its one-based column index: {tree}"
-    );
-    assert!(
-        tree.contains("TableCaption \"positions-caption\""),
-        "the caption slot must be described: {tree}"
-    );
-    assert!(
-        tree.contains(":on_click"),
-        "a row is where a table's click lands, so the handler must be described: {tree}"
-    );
+    assert!(tree.contains("TableRow \"positions-row-0\" #2"), "a row must carry its one-based index: {tree}");
+    assert!(tree.contains("TableCell \"positions-cell-0-1\" #2"), "a cell must carry its one-based column index: {tree}");
+    assert!(tree.contains("TableCaption \"positions-caption\""), "the caption slot must be described: {tree}");
+    assert!(tree.contains(":on_click"), "a row is where a table's click lands, so the handler must be described: {tree}");
 
     // And the whole thing has to materialize: every part is a `Stateful<Div>`,
     // so a state style that had nowhere to land would fail here rather than in
@@ -5134,18 +3850,11 @@ export default class BadTable extends View {
     let view_type = runtime.load_source("bad-table", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
 
-    let error = context
-        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-        .expect_err("a zero column index must fail at the script call site");
+    let error = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).expect_err("a zero column index must fail at the script call site");
 
-    assert!(
-        error.to_string().contains("whole number of at least 1"),
-        "the error must say what a valid index is: {error}"
-    );
+    assert!(error.to_string().contains("whole number of at least 1"), "the error must say what a valid index is: {error}");
 }
 
 #[gpui::test]
@@ -5153,55 +3862,22 @@ fn accessibility_counts_and_positions_reject_invalid_numbers(cx: &mut TestAppCon
     cx.update(|cx| crate::init(cx));
 
     for (name, expression, expected) in [
-        (
-            "position-zero",
-            "Tab.new('tab').set_position(0, 2)",
-            "set_position",
-        ),
-        (
-            "position-after-size",
-            "Tab.new('tab').set_position(3, 2)",
-            "set_position",
-        ),
-        (
-            "position-fraction",
-            "Tab.new('tab').set_position(1.5, 2)",
-            "set_position",
-        ),
-        (
-            "row-negative",
-            "Table.new('table').row_count(-1)",
-            "row_count",
-        ),
-        (
-            "column-fraction",
-            "Table.new('table').column_count(2.5)",
-            "column_count",
-        ),
-        (
-            "progress-nan",
-            "Progress.new('progress').value(NaN)",
-            "value",
-        ),
+        ("position-zero", "Tab.new('tab').set_position(0, 2)", "set_position"),
+        ("position-after-size", "Tab.new('tab').set_position(3, 2)", "set_position"),
+        ("position-fraction", "Tab.new('tab').set_position(1.5, 2)", "set_position"),
+        ("row-negative", "Table.new('table').row_count(-1)", "row_count"),
+        ("column-fraction", "Table.new('table').column_count(2.5)", "column_count"),
+        ("progress-nan", "Progress.new('progress').value(NaN)", "value"),
     ] {
         let runtime = ShellRuntime::new_isolated().expect("runtime");
-        let source = format!(
-            "import {{ View }} from 'gpui-kit'; import {{ Tab, Table, Progress }} from 'gpui-base'; export default class Bad extends View {{ render() {{ return {expression}; }} }}"
-        );
+        let source = format!("import {{ View }} from 'gpui-kit'; import {{ Tab, Table, Progress }} from 'gpui-base'; export default class Bad extends View {{ render() {{ return {expression}; }} }}");
         let view_type = runtime.load_source(name, &source).expect("load");
         let window = cx.add_window(|_, _| Empty);
         let mut context = VisualTestContext::from_window(*window.deref(), cx);
-        let object = context
-            .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-            .expect("instantiate");
+        let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
 
-        let error = context
-            .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-            .expect_err("an invalid accessibility number must fail at its call site");
-        assert!(
-            error.to_string().contains(expected),
-            "{name} must identify {expected}: {error}"
-        );
+        let error = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).expect_err("an invalid accessibility number must fail at its call site");
+        assert!(error.to_string().contains(expected), "{name} must identify {expected}: {error}");
     }
 }
 
@@ -5223,20 +3899,11 @@ export default class BadMotion extends View {
     let view_type = runtime.load_source("bad-motion", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
 
-    let error = context
-        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-        .expect_err("unsupported motion properties must fail at the script call site");
+    let error = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).expect_err("unsupported motion properties must fail at the script call site");
 
-    assert!(
-        error
-            .to_string()
-            .contains("opacity, width, height, left or top"),
-        "the error must name the supported native motion properties: {error}"
-    );
+    assert!(error.to_string().contains("opacity, width, height, left or top"), "the error must name the supported native motion properties: {error}");
 }
 
 #[gpui::test]
@@ -5261,19 +3928,10 @@ export default class Motion extends View {
     let view_type = runtime.load_source("spring-motion", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
 
-    let tree = context.update(|window, cx| {
-        runtime
-            .render_to_spec(&object, None, window, cx)
-            .expect("render")
-    });
-    assert!(
-        tree.contains(":spring(left, 250ms, 0.85, 0.25)"),
-        "the native spring target and policy were not retained in the snapshot: {tree}"
-    );
+    let tree = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx).expect("render"));
+    assert!(tree.contains(":spring(left, 250ms, 0.85, 0.25)"), "the native spring target and policy were not retained in the snapshot: {tree}");
 }
 
 #[gpui::test]
@@ -5292,18 +3950,9 @@ export default class BadMotion extends View {
     let view_type = runtime.load_source("bad-easing", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
-    let error = context
-        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-        .expect_err("an easing Rust cannot sample must fail at the call site");
-    assert!(
-        error
-            .to_string()
-            .contains("linear, ease-in, ease-out or ease-in-out"),
-        "the error must name the snapshot-safe easing values: {error}"
-    );
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
+    let error = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).expect_err("an easing Rust cannot sample must fail at the call site");
+    assert!(error.to_string().contains("linear, ease-in, ease-out or ease-in-out"), "the error must name the snapshot-safe easing values: {error}");
 }
 
 #[gpui::test]
@@ -5315,26 +3964,10 @@ fn motion_rejects_non_finite_or_physically_invalid_policies(cx: &mut TestAppCont
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
 
     for (name, declaration, expected) in [
-        (
-            "nan-duration",
-            r#"div().opacity(0.5).transition("opacity", { duration: NaN })"#,
-            "duration must be a finite non-negative number",
-        ),
-        (
-            "negative-delay",
-            r#"div().opacity(0.5).transition("opacity", { duration: 120, delay: -1 })"#,
-            "delay must be a finite non-negative number",
-        ),
-        (
-            "negative-damping",
-            r#"div().left(20).spring("left", { damping: -0.1 })"#,
-            "damping must be a finite non-negative number",
-        ),
-        (
-            "zero-epsilon",
-            r#"div().left(20).spring("left", { epsilon: 0 })"#,
-            "epsilon must be a finite positive number",
-        ),
+        ("nan-duration", r#"div().opacity(0.5).transition("opacity", { duration: NaN })"#, "duration must be a finite non-negative number"),
+        ("negative-delay", r#"div().opacity(0.5).transition("opacity", { duration: 120, delay: -1 })"#, "delay must be a finite non-negative number"),
+        ("negative-damping", r#"div().left(20).spring("left", { damping: -0.1 })"#, "damping must be a finite non-negative number"),
+        ("zero-epsilon", r#"div().left(20).spring("left", { epsilon: 0 })"#, "epsilon must be a finite positive number"),
     ] {
         let source = format!(
             r#"
@@ -5345,16 +3978,9 @@ export default class BadMotion extends View {{
 "#
         );
         let view_type = runtime.load_source(name, &source).expect("load");
-        let object = context
-            .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-            .expect("instantiate");
-        let error = context
-            .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-            .expect_err("invalid motion policies must fail at the script call site");
-        assert!(
-            error.to_string().contains(expected),
-            "`{name}` must explain its invalid field: {error}"
-        );
+        let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
+        let error = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).expect_err("invalid motion policies must fail at the script call site");
+        assert!(error.to_string().contains(expected), "`{name}` must explain its invalid field: {error}");
     }
 }
 
@@ -5370,10 +3996,7 @@ fn theme_tokens_resolve_outside_a_call_scope(cx: &mut TestAppContext) {
     // Materialization happens after the call scope closes, so a palette that
     // could only be read through the scope resolved every color to `None` and
     // painted an unstyled black window. This is that regression.
-    assert!(
-        crate::theme_tokens::token_color("background").is_some(),
-        "semantic tokens must resolve without an open call scope"
-    );
+    assert!(crate::theme_tokens::token_color("background").is_some(), "semantic tokens must resolve without an open call scope");
     assert!(crate::theme_tokens::token_color("primary").is_some());
     assert!(crate::theme_tokens::token_color("not_a_token").is_none());
 }
@@ -5414,10 +4037,7 @@ export default class ThemeSwitch extends View {
     context.update(|window, cx| window.draw(cx).clear(cx));
 
     context.update(|_, cx| {
-        assert_eq!(
-            gpui_base::Theme::global(cx).appearance,
-            gpui_base::ThemeAppearance::Dark
-        );
+        assert_eq!(gpui_base::Theme::global(cx).appearance, gpui_base::ThemeAppearance::Dark);
     });
 }
 
@@ -5469,26 +4089,10 @@ export default class TypeScale extends View {
 
     context.update(|_, cx| {
         let typography = gpui_base::Theme::global(cx).tokens.typography.clone();
-        assert_eq!(
-            typography.md.size,
-            gpui::px(12.),
-            "the size the script stated is the one the theme carries"
-        );
-        assert_eq!(
-            typography.md.line_height,
-            gpui_base::TypographyTokens::default().md.line_height,
-            "and an entry it left out keeps the value it had"
-        );
-        assert_eq!(
-            typography.sans,
-            gpui_base::TypographyTokens::default().sans,
-            "including the font families, which it never mentioned"
-        );
-        assert_eq!(
-            typography.sm.size,
-            gpui_base::TypographyTokens::default().sm.size,
-            "and the steps beside the one it named"
-        );
+        assert_eq!(typography.md.size, gpui::px(12.), "the size the script stated is the one the theme carries");
+        assert_eq!(typography.md.line_height, gpui_base::TypographyTokens::default().md.line_height, "and an entry it left out keeps the value it had");
+        assert_eq!(typography.sans, gpui_base::TypographyTokens::default().sans, "including the font families, which it never mentioned");
+        assert_eq!(typography.sm.size, gpui_base::TypographyTokens::default().sm.size, "and the steps beside the one it named");
     });
 }
 
@@ -5535,11 +4139,7 @@ export default class ZeroScale extends View {
     context.update(|window, cx| window.draw(cx).clear(cx));
 
     context.update(|_, cx| {
-        assert_eq!(
-            gpui_base::Theme::global(cx).tokens.typography.md.size,
-            gpui_base::TypographyTokens::default().md.size,
-            "a refused scale leaves the one that was working alone"
-        );
+        assert_eq!(gpui_base::Theme::global(cx).tokens.typography.md.size, gpui_base::TypographyTokens::default().md.size, "a refused scale leaves the one that was working alone");
     });
 }
 
@@ -5577,23 +4177,13 @@ export default class Note extends View {
     let view_type = runtime.load_source("note", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
 
-    let tree = context
-        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-        .expect("Textarea must be a supported component");
+    let tree = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).expect("Textarea must be a supported component");
 
     assert!(tree.contains("Textarea #"), "missing the textarea: {tree}");
-    assert!(
-        tree.contains("Input #"),
-        "the single-line input must still be its own component: {tree}"
-    );
-    assert!(
-        tree.contains("\"milk\""),
-        "the retained text must be readable from the script: {tree}"
-    );
+    assert!(tree.contains("Input #"), "the single-line input must still be its own component: {tree}");
+    assert!(tree.contains("\"milk\""), "the retained text must be readable from the script: {tree}");
 
     // And both have to materialize. A textarea handle that resolved as an input
     // — or the other way round — would fail here rather than in a story.
@@ -5632,12 +4222,8 @@ export default class Code extends View {
     let view_type = runtime.load_source("code", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
-    let tree = context
-        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-        .expect("editor render");
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
+    let tree = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).expect("editor render");
     assert!(tree.contains("Editor #"), "{tree}");
     assert!(tree.contains("Input #"), "{tree}");
     assert!(tree.contains("answer = 42"), "{tree}");
@@ -5654,9 +4240,7 @@ export default class Code extends View {
         })
     });
     draw(&mut context, &view);
-    let tree = context
-        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-        .expect("editor change event");
+    let tree = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).expect("editor change event");
     assert!(tree.contains("changes=1"), "{tree}");
 }
 
@@ -5686,12 +4270,8 @@ export default class Notes extends View {
     let view_type = runtime.load_source("selection", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
-    let tree = context
-        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-        .expect("editor render");
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
+    let tree = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).expect("editor render");
     assert!(tree.contains("héllo **world**"), "{tree}");
     assert!(tree.contains("picked=6-11 after=15-15"), "{tree}");
 }
@@ -5725,9 +4305,7 @@ export default class Code extends View {
     let view_type = runtime.load_source("wrap-code", source).expect("load");
     let runtime_for_view = runtime.clone();
     let (_root, context) = cx.add_window_view(move |window, cx| {
-        let object = runtime_for_view
-            .instantiate(&view_type, window, cx)
-            .expect("instantiate");
+        let object = runtime_for_view.instantiate(&view_type, window, cx).expect("instantiate");
         let view = cx.new(|_| ScriptView::new(runtime_for_view, object));
         crate::root::ShellRoot::new(view.into(), window, cx)
     });
@@ -5740,9 +4318,7 @@ export default class Code extends View {
             assert_eq!(state.value(), text);
             assert_eq!(state.selected_range(), 5..9);
             let top = |offset: usize| state.range_to_bounds(&(offset..offset)).map(|b| b.top());
-            top(text.len() - 1)
-                .zip(top(0))
-                .is_some_and(|(end, start)| end > start)
+            top(text.len() - 1).zip(top(0)).is_some_and(|(end, start)| end > start)
         })
     };
     assert!(!rows_below(context), "starts on one row");
@@ -5774,9 +4350,7 @@ export default class Code extends View {
     let view_type = runtime.load_source("readonly-code", source).expect("load");
     let runtime_for_view = runtime.clone();
     let (_root, context) = cx.add_window_view(move |window, cx| {
-        let object = runtime_for_view
-            .instantiate(&view_type, window, cx)
-            .expect("instantiate");
+        let object = runtime_for_view.instantiate(&view_type, window, cx).expect("instantiate");
         let view = cx.new(|_| ScriptView::new(runtime_for_view, object));
         crate::root::ShellRoot::new(view.into(), window, cx)
     });
@@ -5793,12 +4367,7 @@ export default class Code extends View {
     context.update(|window, cx| window.draw(cx).clear(cx));
     context.simulate_keystrokes("ctrl-c");
     context.update(|_, cx| {
-        assert_eq!(
-            cx.read_from_clipboard()
-                .and_then(|item| item.text())
-                .as_deref(),
-            Some("fn")
-        );
+        assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("fn"));
     });
     context.simulate_keystrokes("a backspace enter");
     context.update(|_, cx| {
@@ -5826,9 +4395,7 @@ export default class Code extends View {{
     let view_type = runtime.load_source("tab-code", &source).expect("load");
     let runtime_for_view = runtime.clone();
     let (_root, context) = cx.add_window_view(move |window, cx| {
-        let object = runtime_for_view
-            .instantiate(&view_type, window, cx)
-            .expect("instantiate");
+        let object = runtime_for_view.instantiate(&view_type, window, cx).expect("instantiate");
         let view = cx.new(|_| ScriptView::new(runtime_for_view, object));
         crate::root::ShellRoot::new(view.into(), window, cx)
     });
@@ -5848,23 +4415,12 @@ export default class Code extends View {{
 // HERDR: `tab_size` and `hard_tabs` decide what Tab inserts; omitted, it stays 2 spaces.
 #[gpui::test]
 fn a_script_editor_indents_by_its_tab_size(cx: &mut TestAppContext) {
-    let new = |options: &str| {
-        format!("this.code = EditorState.new({{ language: \"python\", value: \"x\", {options} }});")
-    };
+    let new = |options: &str| format!("this.code = EditorState.new({{ language: \"python\", value: \"x\", {options} }});");
     assert_eq!(editor_tab_inserts(cx, &new("")), "  x");
     assert_eq!(editor_tab_inserts(cx, &new("tab_size: 4")), "    x");
     assert_eq!(editor_tab_inserts(cx, &new("hard_tabs: true")), "\tx");
-    assert_eq!(
-        editor_tab_inserts(
-            cx,
-            &format!("{} this.code.set_tab_size(3);", new("hard_tabs: true"))
-        ),
-        "   x"
-    );
-    assert_eq!(
-        editor_tab_inserts(cx, &format!("{} this.code.set_tab_size(8, true);", new(""))),
-        "\tx"
-    );
+    assert_eq!(editor_tab_inserts(cx, &format!("{} this.code.set_tab_size(3);", new("hard_tabs: true"))), "   x");
+    assert_eq!(editor_tab_inserts(cx, &format!("{} this.code.set_tab_size(8, true);", new(""))), "\tx");
 }
 
 // HERDR: a tab size that is not a whole number of columns from 1 to 16 is refused.
@@ -5892,13 +4448,8 @@ export default class Bad extends View {{
 "#
         );
         let view_type = runtime.load_source(name, &source).expect("load");
-        let error = context
-            .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-            .expect_err(name);
-        assert!(
-            error.to_string().contains("a whole number from 1 to 16"),
-            "{name}: {error}"
-        );
+        let error = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect_err(name);
+        assert!(error.to_string().contains("a whole number from 1 to 16"), "{name}: {error}");
     }
 }
 
@@ -5929,14 +4480,9 @@ export default class Bad extends View {
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
 
-    let error = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect_err("an unknown event name must fail");
+    let error = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect_err("an unknown event name must fail");
 
-    assert!(
-        error.to_string().contains("submit"),
-        "the error should list the valid events, got: {error}"
-    );
+    assert!(error.to_string().contains("submit"), "the error should list the valid events, got: {error}");
 }
 
 /// Hot reload has to pick up a change in an imported module, not only in the
@@ -5968,40 +4514,23 @@ export default class Reloading extends View {
 "#,
     )
     .expect("write main");
-    std::fs::write(
-        directory.join("caption.js"),
-        "export const caption = () => \"before\";\n",
-    )
-    .expect("write caption");
+    std::fs::write(directory.join("caption.js"), "export const caption = () => \"before\";\n").expect("write caption");
 
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
 
     let render = |context: &mut VisualTestContext| {
         let view_type = runtime.load_app(&directory, "main.js").expect("load");
-        let object = context
-            .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-            .expect("instantiate");
-        context.update(|window, cx| {
-            runtime
-                .render_to_spec(&object, None, window, cx)
-                .expect("render")
-        })
+        let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
+        context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx).expect("render"))
     };
 
     assert!(render(&mut context).contains("before"));
 
-    std::fs::write(
-        directory.join("caption.js"),
-        "export const caption = () => \"after\";\n",
-    )
-    .expect("rewrite caption");
+    std::fs::write(directory.join("caption.js"), "export const caption = () => \"after\";\n").expect("rewrite caption");
 
     let reloaded = render(&mut context);
-    assert!(
-        reloaded.contains("after"),
-        "the imported module was served from the cache:\n{reloaded}"
-    );
+    assert!(reloaded.contains("after"), "the imported module was served from the cache:\n{reloaded}");
 
     std::fs::remove_dir_all(&directory).ok();
 }
@@ -6010,28 +4539,20 @@ export default class Reloading extends View {
 fn oversized_entry_and_imported_modules_are_refused(cx: &mut TestAppContext) {
     cx.update(crate::init);
     let runtime = ShellRuntime::new_isolated().expect("runtime");
-    let directory =
-        std::env::temp_dir().join(format!("gpui-shell-module-limit-{}", std::process::id()));
+    let directory = std::env::temp_dir().join(format!("gpui-shell-module-limit-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&directory);
     std::fs::create_dir_all(&directory).expect("application directory");
 
     let entry = directory.join("main.js");
     let file = std::fs::File::create(&entry).expect("entry module");
     file.set_len(8 * 1024 * 1024 + 1).expect("sparse entry");
-    let error = runtime
-        .load_app(&directory, "main.js")
-        .expect_err("oversized entry module must fail");
+    let error = runtime.load_app(&directory, "main.js").expect_err("oversized entry module must fail");
     assert!(error.to_string().contains("module") && error.to_string().contains("limit"));
 
-    std::fs::write(&entry, "import './huge.js'; export default class Panel {};")
-        .expect("entry module");
+    std::fs::write(&entry, "import './huge.js'; export default class Panel {};").expect("entry module");
     let imported = std::fs::File::create(directory.join("huge.js")).expect("imported module");
-    imported
-        .set_len(8 * 1024 * 1024 + 1)
-        .expect("sparse import");
-    let error = runtime
-        .load_app(&directory, "main.js")
-        .expect_err("oversized imported module must fail");
+    imported.set_len(8 * 1024 * 1024 + 1).expect("sparse import");
+    let error = runtime.load_app(&directory, "main.js").expect_err("oversized imported module must fail");
     assert!(error.to_string().contains("module") && error.to_string().contains("limit"));
     let _ = std::fs::remove_dir_all(directory);
 }
@@ -6069,26 +4590,15 @@ fn an_embedded_runtime_reloads_when_a_source_changes(cx: &mut TestAppContext) {
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
 
     let view = context.update(|window, cx| {
-        let object = runtime
-            .instantiate(&view_type, window, cx)
-            .expect("instantiate");
+        let object = runtime.instantiate(&view_type, window, cx).expect("instantiate");
         let view = cx.new(|_| ScriptView::new(runtime.clone(), object));
         // Exercise the watcher itself in both debug and release test builds.
-        let watch =
-            crate::watch::Watcher::start(&runtime, &view, directory.clone(), "main.js", window, cx)
-                .expect("watch");
+        let watch = crate::watch::Watcher::start(&runtime, &view, directory.clone(), "main.js", window, cx).expect("watch");
         watch.forget();
         view
     });
 
-    let description = |context: &mut VisualTestContext| {
-        context.update(|_, cx| {
-            view.read(cx)
-                .snapshot()
-                .map(crate::RenderSnapshot::debug_tree)
-                .unwrap_or_default()
-        })
-    };
+    let description = |context: &mut VisualTestContext| context.update(|_, cx| view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default());
 
     draw(&mut context, &view);
     assert!(description(&mut context).contains("before"));
@@ -6106,9 +4616,7 @@ fn an_embedded_runtime_reloads_when_a_source_changes(cx: &mut TestAppContext) {
     // second one — after the tree has been still for the debounce window —
     // reports it.
     let settle = |context: &mut VisualTestContext| {
-        context
-            .executor()
-            .advance_clock(crate::watch::POLL_INTERVAL * 2);
+        context.executor().advance_clock(crate::watch::POLL_INTERVAL * 2);
         context.run_until_parked();
     };
     settle(&mut context);
@@ -6117,11 +4625,7 @@ fn an_embedded_runtime_reloads_when_a_source_changes(cx: &mut TestAppContext) {
 
     draw(&mut context, &view);
 
-    assert!(
-        description(&mut context).contains("after"),
-        "a saved change should have reached the view without anyone asking: {}",
-        description(&mut context)
-    );
+    assert!(description(&mut context).contains("after"), "a saved change should have reached the view without anyone asking: {}", description(&mut context));
 
     let _ = std::fs::remove_dir_all(&directory);
 }
@@ -6130,14 +4634,11 @@ fn an_embedded_runtime_reloads_when_a_source_changes(cx: &mut TestAppContext) {
 /// must take provenance from the replacement object rather than the old root.
 /// Committing the reload retires the old child's snapshots and token alias.
 #[gpui::test]
-fn hot_reload_keeps_replacement_children_and_retires_old_snapshots_and_aliases(
-    cx: &mut TestAppContext,
-) {
+fn hot_reload_keeps_replacement_children_and_retires_old_snapshots_and_aliases(cx: &mut TestAppContext) {
     cx.update(crate::init);
     let runtime = ShellRuntime::new_isolated().expect("runtime");
     cx.update(|cx| runtime.set_global(cx));
-    let directory =
-        std::env::temp_dir().join(format!("gpui-shell-nested-reload-{}", std::process::id()));
+    let directory = std::env::temp_dir().join(format!("gpui-shell-nested-reload-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&directory);
     std::fs::create_dir_all(&directory).expect("application directory");
     let source = |caption: &str, probe_stale_token: bool| {
@@ -6161,9 +4662,7 @@ fn hot_reload_keeps_replacement_children_and_retires_old_snapshots_and_aliases(
     let view_type = runtime.load_app(&directory, "main.js").expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let parent = context
-        .update(|window, cx| runtime.instantiate_view(&view_type, window, cx))
-        .expect("instantiate parent");
+    let parent = context.update(|window, cx| runtime.instantiate_view(&view_type, window, cx)).expect("instantiate parent");
     draw(&mut context, &parent);
     let mounted_child = |context: &mut VisualTestContext| {
         context.update(|_, cx| {
@@ -6181,46 +4680,18 @@ fn hot_reload_keeps_replacement_children_and_retires_old_snapshots_and_aliases(
     assert_eq!(runtime.entities().len(), 1);
     assert_eq!(runtime.nested_view_alias_count(), 1);
 
-    std::fs::write(directory.join("main.js"), source("replacement child", true))
-        .expect("replacement source");
-    context
-        .update(|window, cx| {
-            crate::watch::reload(&runtime, &parent, &directory, "main.js", window, cx)
-        })
-        .expect("reload");
+    std::fs::write(directory.join("main.js"), source("replacement child", true)).expect("replacement source");
+    context.update(|window, cx| crate::watch::reload(&runtime, &parent, &directory, "main.js", window, cx)).expect("reload");
 
-    assert!(
-        context.update(|_, cx| old_child.read(cx).snapshot().is_none()),
-        "application retirement left the old mounted child snapshot live"
-    );
-    assert_eq!(
-        runtime.entities().len(),
-        1,
-        "only the replacement child lives"
-    );
-    assert_eq!(
-        runtime.nested_view_alias_count(),
-        1,
-        "the old opaque token alias survived application release"
-    );
+    assert!(context.update(|_, cx| old_child.read(cx).snapshot().is_none()), "application retirement left the old mounted child snapshot live");
+    assert_eq!(runtime.entities().len(), 1, "only the replacement child lives");
+    assert_eq!(runtime.nested_view_alias_count(), 1, "the old opaque token alias survived application release");
 
     draw(&mut context, &parent);
     let replacement = mounted_child(&mut context);
-    let tree = context.update(|_, cx| {
-        replacement
-            .read(cx)
-            .snapshot()
-            .map(crate::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    });
+    let tree = context.update(|_, cx| replacement.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default());
     assert!(tree.contains("replacement child"), "{tree}");
-    let parent_tree = context.update(|_, cx| {
-        parent
-            .read(cx)
-            .snapshot()
-            .map(crate::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    });
+    let parent_tree = context.update(|_, cx| parent.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default());
     assert!(parent_tree.contains("update-refused"), "{parent_tree}");
     assert!(parent_tree.contains("release-refused"), "{parent_tree}");
     assert!(parent_tree.contains("mount-refused"), "{parent_tree}");
@@ -6231,8 +4702,7 @@ fn hot_reload_keeps_replacement_children_and_retires_old_snapshots_and_aliases(
 fn reload_replaces_old_tasks_and_rolls_back_failed_new_tasks(cx: &mut TestAppContext) {
     cx.update(crate::init);
     let runtime = ShellRuntime::new_isolated().expect("runtime");
-    let directory =
-        std::env::temp_dir().join(format!("gpui-shell-reload-tasks-{}", std::process::id()));
+    let directory = std::env::temp_dir().join(format!("gpui-shell-reload-tasks-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&directory);
     std::fs::create_dir_all(&directory).expect("application directory");
 
@@ -6252,32 +4722,15 @@ fn reload_replaces_old_tasks_and_rolls_back_failed_new_tasks(cx: &mut TestAppCon
     let baseline = crate::engine::quickjs::task_count();
     let view = context.update(|window, cx| {
         let policy = Rc::new(Policy::default());
-        let (_scope, _) = crate::scope::enter_with_runtime(
-            &runtime,
-            window,
-            cx,
-            crate::scope::ScopePhase::Task,
-            None,
-            policy.clone(),
-        );
+        let (_scope, _) = crate::scope::enter_with_runtime(&runtime, window, cx, crate::scope::ScopePhase::Task, None, policy.clone());
         let view_type = runtime.load_app(&directory, "main.js").expect("load");
-        runtime
-            .instantiate_view_with_policy(&view_type, policy, window, cx)
-            .expect("instantiate")
+        runtime.instantiate_view_with_policy(&view_type, policy, window, cx).expect("instantiate")
     });
     assert_eq!(crate::engine::quickjs::task_count(), baseline + 1);
 
     std::fs::write(directory.join("main.js"), source("second")).expect("replacement source");
-    context
-        .update(|window, cx| {
-            crate::watch::reload(&runtime, &view, &directory, "main.js", window, cx)
-        })
-        .expect("successful reload");
-    assert_eq!(
-        crate::engine::quickjs::task_count(),
-        baseline + 1,
-        "the old instance's timer must be retired when the new one commits"
-    );
+    context.update(|window, cx| crate::watch::reload(&runtime, &view, &directory, "main.js", window, cx)).expect("successful reload");
+    assert_eq!(crate::engine::quickjs::task_count(), baseline + 1, "the old instance's timer must be retired when the new one commits");
 
     std::fs::write(
         directory.join("main.js"),
@@ -6286,16 +4739,8 @@ fn reload_replaces_old_tasks_and_rolls_back_failed_new_tasks(cx: &mut TestAppCon
          throw new Error(\"reload failed\");",
     )
     .expect("failing source");
-    context
-        .update(|window, cx| {
-            crate::watch::reload(&runtime, &view, &directory, "main.js", window, cx)
-        })
-        .expect_err("the replacement must fail");
-    assert_eq!(
-        crate::engine::quickjs::task_count(),
-        baseline + 1,
-        "work created by a failed reload must be rolled back"
-    );
+    context.update(|window, cx| crate::watch::reload(&runtime, &view, &directory, "main.js", window, cx)).expect_err("the replacement must fail");
+    assert_eq!(crate::engine::quickjs::task_count(), baseline + 1, "work created by a failed reload must be rolled back");
 
     std::fs::write(
         directory.join("main.js"),
@@ -6306,16 +4751,8 @@ fn reload_replaces_old_tasks_and_rolls_back_failed_new_tasks(cx: &mut TestAppCon
          }",
     )
     .expect("initialization-failing source");
-    context
-        .update(|window, cx| {
-            crate::watch::reload(&runtime, &view, &directory, "main.js", window, cx)
-        })
-        .expect_err("initialization failure must roll back the candidate generation");
-    assert_eq!(
-        crate::engine::quickjs::task_count(),
-        baseline + 1,
-        "work created by a candidate init must be rolled back without touching the live app"
-    );
+    context.update(|window, cx| crate::watch::reload(&runtime, &view, &directory, "main.js", window, cx)).expect_err("initialization failure must roll back the candidate generation");
+    assert_eq!(crate::engine::quickjs::task_count(), baseline + 1, "work created by a candidate init must be rolled back without touching the live app");
 
     let _ = std::fs::remove_dir_all(directory);
 }
@@ -6333,8 +4770,7 @@ fn reload_evaluates_modules_under_the_views_frozen_capabilities(cx: &mut TestApp
     }))
     .expect("`audit` is not a reserved name");
 
-    let directory =
-        std::env::temp_dir().join(format!("gpui-shell-reload-policy-{}", std::process::id()));
+    let directory = std::env::temp_dir().join(format!("gpui-shell-reload-policy-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&directory);
     std::fs::create_dir_all(&directory).expect("application directory");
     let source = |caption: &str| {
@@ -6355,23 +4791,14 @@ fn reload_evaluates_modules_under_the_views_frozen_capabilities(cx: &mut TestApp
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
     let view = context.update(|window, cx| {
         let view_type = runtime.load_app(&directory, "main.js").expect("load");
-        runtime
-            .instantiate_view(&view_type, window, cx)
-            .expect("instantiate")
+        runtime.instantiate_view(&view_type, window, cx).expect("instantiate")
     });
 
     crate::set_capabilities(Capabilities::new());
     observed.set(false);
     std::fs::write(directory.join("main.js"), source("second")).expect("replacement source");
-    context
-        .update(|window, cx| {
-            crate::watch::reload(&runtime, &view, &directory, "main.js", window, cx)
-        })
-        .expect("reload");
-    assert!(
-        observed.get(),
-        "module evaluation must keep the view's frozen capability grant"
-    );
+    context.update(|window, cx| crate::watch::reload(&runtime, &view, &directory, "main.js", window, cx)).expect("reload");
+    assert!(observed.get(), "module evaluation must keep the view's frozen capability grant");
 
     crate::clear_exported_modules();
     let _ = std::fs::remove_dir_all(directory);
@@ -6387,11 +4814,7 @@ fn loading_a_second_application_keeps_the_first_dynamic_import_root(cx: &mut Tes
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&first).expect("first application");
     std::fs::create_dir_all(&second).expect("second application");
-    std::fs::write(
-        first.join("feature.js"),
-        "export const label = 'first feature';",
-    )
-    .expect("first feature");
+    std::fs::write(first.join("feature.js"), "export const label = 'first feature';").expect("first feature");
     std::fs::write(
         first.join("main.js"),
         "import { View } from \"gpui-kit\";\n\
@@ -6419,33 +4842,18 @@ fn loading_a_second_application_keeps_the_first_dynamic_import_root(cx: &mut Tes
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
     let first_view = context.update(|window, cx| {
         let view_type = runtime.load_app(&first, "main.js").expect("load first");
-        runtime
-            .instantiate_view(&view_type, window, cx)
-            .expect("instantiate first")
+        runtime.instantiate_view(&view_type, window, cx).expect("instantiate first")
     });
     context.update(|window, cx| {
         let view_type = runtime.load_app(&second, "main.js").expect("load second");
-        runtime
-            .instantiate_view(&view_type, window, cx)
-            .expect("instantiate second")
+        runtime.instantiate_view(&view_type, window, cx).expect("instantiate second")
     });
 
-    context
-        .executor()
-        .advance_clock(std::time::Duration::from_millis(2));
+    context.executor().advance_clock(std::time::Duration::from_millis(2));
     context.run_until_parked();
     draw(&mut context, &first_view);
-    let tree = context.update(|_, cx| {
-        first_view
-            .read(cx)
-            .snapshot()
-            .map(crate::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    });
-    assert!(
-        tree.contains("first feature"),
-        "the first application's lazy import used the wrong root: {tree}"
-    );
+    let tree = context.update(|_, cx| first_view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default());
+    assert!(tree.contains("first feature"), "the first application's lazy import used the wrong root: {tree}");
 
     let _ = std::fs::remove_dir_all(base);
 }
@@ -6461,8 +4869,7 @@ fn an_unknown_built_in_module_names_the_ones_that_exist(cx: &mut TestAppContext)
     let runtime = ShellRuntime::new_isolated().expect("runtime");
     cx.update(|cx| runtime.set_global(cx));
 
-    let directory =
-        std::env::temp_dir().join(format!("gpui-shell-unknown-module-{}", std::process::id()));
+    let directory = std::env::temp_dir().join(format!("gpui-shell-unknown-module-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&directory);
     std::fs::create_dir_all(&directory).expect("application directory");
     std::fs::write(
@@ -6473,20 +4880,10 @@ fn an_unknown_built_in_module_names_the_ones_that_exist(cx: &mut TestAppContext)
     )
     .expect("main.js");
 
-    let error = runtime
-        .load_app(&directory, "main.js")
-        .expect_err("an unknown built-in must be refused");
+    let error = runtime.load_app(&directory, "main.js").expect_err("an unknown built-in must be refused");
     let message = error.to_string();
-    for expected in [
-        "`gpui-kit`",
-        "`gpui-base`",
-        "`gpui-fps`",
-        "different versions",
-    ] {
-        assert!(
-            message.contains(expected),
-            "the refusal must name {expected}: {message}"
-        );
+    for expected in ["`gpui-kit`", "`gpui-base`", "`gpui-fps`", "different versions"] {
+        assert!(message.contains(expected), "the refusal must name {expected}: {message}");
     }
 
     let _ = std::fs::remove_dir_all(directory);
@@ -6524,17 +4921,10 @@ export default class Wrong extends View {
 
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
-    let error = context
-        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-        .expect_err("a focus handle is not a child");
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
+    let error = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).expect_err("a focus handle is not a child");
     let message = error.to_string();
-    assert!(
-        message.contains("element, a string, or an entity"),
-        "the refusal must say what it wanted: {message}"
-    );
+    assert!(message.contains("element, a string, or an entity"), "the refusal must say what it wanted: {message}");
 }
 
 /// Work starts where the context is, which is `init`.
@@ -6548,8 +4938,7 @@ fn work_starts_from_init_where_the_context_is(cx: &mut TestAppContext) {
     let runtime = ShellRuntime::new_isolated().expect("runtime");
     cx.update(|cx| runtime.set_global(cx));
 
-    let directory =
-        std::env::temp_dir().join(format!("gpui-shell-top-level-{}", std::process::id()));
+    let directory = std::env::temp_dir().join(format!("gpui-shell-top-level-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&directory);
     std::fs::create_dir_all(&directory).expect("application directory");
     std::fs::write(
@@ -6574,25 +4963,12 @@ export default class Panel extends View {
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
     context.update(|window, cx| {
         let policy = Rc::new(Policy::default());
-        let (_scope, _) = crate::scope::enter_with_runtime(
-            &runtime,
-            window,
-            cx,
-            crate::scope::ScopePhase::Task,
-            None,
-            policy.clone(),
-        );
+        let (_scope, _) = crate::scope::enter_with_runtime(&runtime, window, cx, crate::scope::ScopePhase::Task, None, policy.clone());
         let view_type = runtime.load_app(&directory, "main.js").expect("load");
-        runtime
-            .instantiate_view_with_policy(&view_type, policy, window, cx)
-            .expect("instantiate")
+        runtime.instantiate_view_with_policy(&view_type, policy, window, cx).expect("instantiate")
     });
 
-    assert_eq!(
-        crate::engine::quickjs::task_count(),
-        before + 1,
-        "work started from init must reach the scheduler"
-    );
+    assert_eq!(crate::engine::quickjs::task_count(), before + 1, "work started from init must reach the scheduler");
 
     let _ = std::fs::remove_dir_all(directory);
 }
@@ -6642,38 +5018,20 @@ export default class Panel extends View {
     // `instantiate_view` rather than `instantiate`: the latter opens its scope
     // with no view attached, so a task started from `init` has no owner and its
     // `cx.notify()` reaches nothing.
-    let view = context.update(|window, cx| {
-        runtime
-            .instantiate_view(&view_type, window, cx)
-            .expect("instantiate")
-    });
+    let view = context.update(|window, cx| runtime.instantiate_view(&view_type, window, cx).expect("instantiate"));
 
     draw(&mut context, &view);
-    context
-        .executor()
-        .advance_clock(std::time::Duration::from_millis(5));
+    context.executor().advance_clock(std::time::Duration::from_millis(5));
     context.run_until_parked();
     draw(&mut context, &view);
 
-    let tree = context.update(|_, cx| {
-        view.read(cx)
-            .snapshot()
-            .map(crate::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    });
-    assert!(
-        tree.contains("resumed during task"),
-        "a task context must survive its await and report the live phase: {tree}"
-    );
+    let tree = context.update(|_, cx| view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default());
+    assert!(tree.contains("resumed during task"), "a task context must survive its await and report the live phase: {tree}");
 }
 
 fn draw(context: &mut VisualTestContext, view: &gpui::Entity<ScriptView>) {
     let view = view.clone();
-    context.draw(
-        gpui::Point::default(),
-        gpui::size(gpui::px(400.), gpui::px(300.)),
-        move |_, _| gpui::IntoElement::into_any_element(view),
-    );
+    context.draw(gpui::Point::default(), gpui::size(gpui::px(400.), gpui::px(300.)), move |_, _| gpui::IntoElement::into_any_element(view));
 }
 
 /// A grouping container carries the group semantics and nothing else: the state
@@ -6718,32 +5076,16 @@ export default class Preferences extends View {
     let view_type = runtime.load_source("groups", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
 
-    let tree = context
-        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-        .expect("RadioGroup and ToggleGroup must be supported components");
+    let tree = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).expect("RadioGroup and ToggleGroup must be supported components");
 
-    assert!(
-        tree.contains("RadioGroup \"density\""),
-        "missing radio group: {tree}"
-    );
-    assert!(
-        tree.contains("ToggleGroup \"formatting\""),
-        "missing toggle group: {tree}"
-    );
-    assert!(
-        tree.contains(":axis"),
-        "the announced orientation must survive into the description: {tree}"
-    );
+    assert!(tree.contains("RadioGroup \"density\""), "missing radio group: {tree}");
+    assert!(tree.contains("ToggleGroup \"formatting\""), "missing toggle group: {tree}");
+    assert!(tree.contains(":axis"), "the announced orientation must survive into the description: {tree}");
     // The layout is the script's, not the axis's: a group that says
     // `axis("vertical")` still has to say `flex_col()` to stack.
-    assert!(
-        tree.contains(".flex_col"),
-        "axis must not stand in for layout: {tree}"
-    );
+    assert!(tree.contains(".flex_col"), "axis must not stand in for layout: {tree}");
 
     let view = context.update(|_, cx| cx.new(|_| ScriptView::new(runtime, object)));
     draw(&mut context, &view);
@@ -6770,18 +5112,11 @@ export default class BadAxis extends View {
     let view_type = runtime.load_source("bad-axis", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
 
-    let error = context
-        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-        .expect_err("an unknown axis must fail at the script call site");
+    let error = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).expect_err("an unknown axis must fail at the script call site");
 
-    assert!(
-        error.to_string().contains("horizontal or vertical"),
-        "the error must name the legal axes: {error}"
-    );
+    assert!(error.to_string().contains("horizontal or vertical"), "the error must name the legal axes: {error}");
 }
 
 /// The source both slot tests render, with the open state substituted in.
@@ -6831,9 +5166,7 @@ fn collapsible_tree(cx: &mut TestAppContext, open: bool) -> String {
 
     let runtime_for_view = Rc::clone(&runtime);
     let window = cx.add_window(move |window, cx| {
-        let object = runtime_for_view
-            .instantiate(&view_type, window, cx)
-            .expect("instantiate");
+        let object = runtime_for_view.instantiate(&view_type, window, cx).expect("instantiate");
         ScriptView::new(runtime_for_view, object)
     });
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
@@ -6844,12 +5177,7 @@ fn collapsible_tree(cx: &mut TestAppContext, open: bool) -> String {
     context.update(|window, cx| window.draw(cx).clear(cx));
 
     let view = window.root(&mut context).expect("view");
-    context.update(|_, cx| {
-        view.read(cx)
-            .snapshot()
-            .map(crate::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    })
+    context.update(|_, cx| view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default())
 }
 
 /// An open `Collapsible` draws the element in its `content` slot, and the slot
@@ -6859,21 +5187,12 @@ fn an_open_collapsible_renders_the_element_in_its_content_slot(cx: &mut TestAppC
     let tree = collapsible_tree(cx, true);
 
     assert!(tree.contains("Collapsible"), "missing collapsible: {tree}");
-    assert!(
-        tree.contains(":open[Bool(true)]"),
-        "the open state is controlled, so it must be described: {tree}"
-    );
+    assert!(tree.contains(":open[Bool(true)]"), "the open state is controlled, so it must be described: {tree}");
     // Filling a slot detaches the element from `children`, so a dump that
     // walked children alone would lose it — which is why the slot is printed
     // under the node that holds it.
-    assert!(
-        tree.contains("@content"),
-        "the content must be described as a slot: {tree}"
-    );
-    assert!(
-        tree.contains("text \"Body: 1\""),
-        "an open collapsible must draw its content, so the click must land: {tree}"
-    );
+    assert!(tree.contains("@content"), "the content must be described as a slot: {tree}");
+    assert!(tree.contains("text \"Body: 1\""), "an open collapsible must draw its content, so the click must land: {tree}");
 }
 
 /// A closed one describes the same content and draws none of it.
@@ -6881,24 +5200,12 @@ fn an_open_collapsible_renders_the_element_in_its_content_slot(cx: &mut TestAppC
 fn a_closed_collapsible_describes_its_content_without_drawing_it(cx: &mut TestAppContext) {
     let tree = collapsible_tree(cx, false);
 
-    assert!(
-        tree.contains(":open[Bool(false)]"),
-        "the closed state must be described: {tree}"
-    );
+    assert!(tree.contains(":open[Bool(false)]"), "the closed state must be described: {tree}");
     // The description is open-agnostic: `open` gates what is rendered, not what
     // the script said. The header proves the collapsible itself is on screen.
-    assert!(
-        tree.contains("@content"),
-        "a closed collapsible still describes its content: {tree}"
-    );
-    assert!(
-        tree.contains("text \"Header\""),
-        "ordinary children are drawn either way: {tree}"
-    );
-    assert!(
-        !tree.contains("text \"Body: 1\""),
-        "a closed collapsible draws no content, so there is nothing there to click: {tree}"
-    );
+    assert!(tree.contains("@content"), "a closed collapsible still describes its content: {tree}");
+    assert!(tree.contains("text \"Header\""), "ordinary children are drawn either way: {tree}");
+    assert!(!tree.contains("text \"Body: 1\""), "a closed collapsible draws no content, so there is nothing there to click: {tree}");
 }
 
 /// Filling a slot consumes the element exactly as adding it to a parent does.
@@ -6926,23 +5233,13 @@ export default class Reused extends View {
     let view_type = runtime.load_source("reused-slot", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
 
-    let error = context
-        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-        .expect_err("an element given to a slot must not also be a child");
+    let error = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).expect_err("an element given to a slot must not also be a child");
 
     let message = error.to_string();
-    assert!(
-        message.contains("named slot such as content"),
-        "the error must name the reason the element is gone: {message}"
-    );
-    assert!(
-        !message.contains("this element holds the declarations of a state style"),
-        "a slot is not a state style, and the error must not say it is: {message}"
-    );
+    assert!(message.contains("named slot such as content"), "the error must name the reason the element is gone: {message}");
+    assert!(!message.contains("this element holds the declarations of a state style"), "a slot is not a state style, and the error must not say it is: {message}");
 }
 
 /// A granted `process.exit` reaches the host, with the code the script asked
@@ -6982,15 +5279,9 @@ export default class Quitter extends View {
 
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
+    context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
 
-    assert_eq!(
-        asked.get(),
-        Some(7),
-        "the host was never told the script asked to exit"
-    );
+    assert_eq!(asked.get(), Some(7), "the host was never told the script asked to exit");
 
     crate::clear_exit_handler();
 }
@@ -7025,27 +5316,18 @@ fn a_watcher_releases_its_view(cx: &mut TestAppContext) {
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
 
     let weak = context.update(|window, cx| {
-        let object = runtime
-            .instantiate(&view_type, window, cx)
-            .expect("instantiate");
+        let object = runtime.instantiate(&view_type, window, cx).expect("instantiate");
         let view = cx.new(|_| ScriptView::new(runtime.clone(), object));
-        let watch =
-            crate::watch::Watcher::start(&runtime, &view, directory.clone(), "main.js", window, cx)
-                .expect("watch");
+        let watch = crate::watch::Watcher::start(&runtime, &view, directory.clone(), "main.js", window, cx).expect("watch");
         watch.forget();
         view.downgrade()
     });
 
     // Nothing else is holding it: the panel it stood for has been removed.
-    context
-        .executor()
-        .advance_clock(crate::watch::POLL_INTERVAL * 2);
+    context.executor().advance_clock(crate::watch::POLL_INTERVAL * 2);
     context.run_until_parked();
 
-    assert!(
-        weak.upgrade().is_none(),
-        "the watcher is still holding the view it was watching for"
-    );
+    assert!(weak.upgrade().is_none(), "the watcher is still holding the view it was watching for");
 
     let _ = std::fs::remove_dir_all(&directory);
 }
@@ -7078,36 +5360,18 @@ fn a_scope_answers_with_the_policy_it_was_opened_under(cx: &mut TestAppContext) 
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
 
     crate::set_capabilities(Capabilities::new());
-    let plugin = Rc::new(
-        Policy::new().with_capabilities(Capabilities::new().read_roots([PathBuf::from("/tmp/p")])),
-    );
+    let plugin = Rc::new(Policy::new().with_capabilities(Capabilities::new().read_roots([PathBuf::from("/tmp/p")])));
     let runtime = ShellRuntime::new_isolated().expect("runtime");
 
     context.update(|window, cx| {
-        assert!(
-            !crate::scope::policy().capabilities().has_read_access(),
-            "the default grants nothing"
-        );
+        assert!(!crate::scope::policy().capabilities().has_read_access(), "the default grants nothing");
 
         // No view: the case a plugin's module top level runs in.
-        let (guard, _) = crate::scope::enter_with_runtime(
-            &runtime,
-            window,
-            cx,
-            crate::scope::ScopePhase::Task,
-            None,
-            plugin.clone(),
-        );
-        assert!(
-            crate::scope::policy().capabilities().has_read_access(),
-            "inside the scope the plugin's grant is what fs sees"
-        );
+        let (guard, _) = crate::scope::enter_with_runtime(&runtime, window, cx, crate::scope::ScopePhase::Task, None, plugin.clone());
+        assert!(crate::scope::policy().capabilities().has_read_access(), "inside the scope the plugin's grant is what fs sees");
         drop(guard);
 
-        assert!(
-            !crate::scope::policy().capabilities().has_read_access(),
-            "and it does not outlive the call"
-        );
+        assert!(!crate::scope::policy().capabilities().has_read_access(), "and it does not outlive the call");
     });
 }
 
@@ -7119,14 +5383,8 @@ fn a_scope_answers_with_the_policy_it_was_opened_under(cx: &mut TestAppContext) 
 fn two_policies_hold_two_grants_at_once(cx: &mut TestAppContext) {
     cx.update(|cx| crate::init(cx));
 
-    let reader = Rc::new(
-        Policy::default()
-            .with_capabilities(Capabilities::new().read_roots([PathBuf::from("/tmp/reader")])),
-    );
-    let writer = Rc::new(
-        Policy::default()
-            .with_capabilities(Capabilities::new().write_roots([PathBuf::from("/tmp/writer")])),
-    );
+    let reader = Rc::new(Policy::default().with_capabilities(Capabilities::new().read_roots([PathBuf::from("/tmp/reader")])));
+    let writer = Rc::new(Policy::default().with_capabilities(Capabilities::new().write_roots([PathBuf::from("/tmp/writer")])));
 
     assert!(reader.capabilities().has_read_access());
     assert!(!reader.capabilities().has_write_access());
@@ -7159,23 +5417,13 @@ export default class Late extends View {
     let view_type = runtime.load_source("late-focus", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
 
-    let error = context
-        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-        .expect_err("a focus handle created in render must be refused");
+    let error = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).expect_err("a focus handle created in render must be refused");
 
     let message = error.to_string();
-    assert!(
-        message.contains("cannot run during render"),
-        "the error must name the phase: {message}"
-    );
-    assert!(
-        message.contains("init()"),
-        "and where the handle belongs instead: {message}"
-    );
+    assert!(message.contains("cannot run during render"), "the error must name the phase: {message}");
+    assert!(message.contains("init()"), "and where the handle belongs instead: {message}");
 }
 
 #[gpui::test]
@@ -7195,25 +5443,14 @@ export default class LateFocus extends View {
   }
 }
 "#;
-    let view_type = runtime
-        .load_source("late-focus-mutation", source)
-        .expect("load");
+    let view_type = runtime.load_source("late-focus-mutation", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
 
-    let error = context
-        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-        .expect_err("focus mutation during render must be refused");
+    let error = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).expect_err("focus mutation during render must be refused");
 
-    assert!(
-        error
-            .to_string()
-            .contains("cannot run during render or layout"),
-        "the error must explain the phase boundary: {error}"
-    );
+    assert!(error.to_string().contains("cannot run during render or layout"), "the error must explain the phase boundary: {error}");
 }
 
 /// A script hears the keys typed at an element it holds the focus of.
@@ -7274,17 +5511,12 @@ export default class Keys extends View {
     // down the window's focus path, so an element painted outside one is never
     // on it and would hear nothing however well it was wired.
     let window = cx.add_window(move |window, cx| {
-        let view = runtime_for_view
-            .instantiate_view(&view_type, window, cx)
-            .expect("instantiate");
+        let view = runtime_for_view.instantiate_view(&view_type, window, cx).expect("instantiate");
         RootedScriptView(view)
     });
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
     context.update(|window, cx| window.draw(cx).clear(cx));
-    let view = window
-        .root(&mut context)
-        .expect("root view")
-        .read_with(&context, |root, _| root.0.clone());
+    let view = window.root(&mut context).expect("root view").read_with(&context, |root, _| root.0.clone());
 
     let handles = runtime.entities().focus_handles();
     assert_eq!(handles.len(), 1, "the script created one focus handle");
@@ -7296,26 +5528,13 @@ export default class Keys extends View {
     // `Window::dispatch_keystroke` dispatches a `KeyDownEvent` and stops — so
     // the release is posted directly. Without it `on_key_up` would be asserted
     // by a test that never delivered one.
-    context.simulate_event(gpui::KeyUpEvent {
-        keystroke: gpui::Keystroke::parse("escape").expect("keystroke"),
-    });
+    context.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("escape").expect("keystroke") });
     context.run_until_parked();
     context.update(|window, cx| window.draw(cx).clear(cx));
 
-    let tree = context.update(|_, cx| {
-        view.read(cx)
-            .snapshot()
-            .map(crate::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    });
-    assert!(
-        tree.contains("down=cmd-s/s/false escape/escape/false"),
-        "each press must arrive as the whole chord, the bare key and the held flag: {tree}"
-    );
-    assert!(
-        tree.contains("up=escape"),
-        "a release must arrive on the same focus path as a press: {tree}"
-    );
+    let tree = context.update(|_, cx| view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default());
+    assert!(tree.contains("down=cmd-s/s/false escape/escape/false"), "each press must arrive as the whole chord, the bare key and the held flag: {tree}");
+    assert!(tree.contains("up=escape"), "a release must arrive on the same focus path as a press: {tree}");
 }
 
 /// A script receives modifier-only transitions on the focused element.
@@ -7365,45 +5584,25 @@ export default class Modifiers extends View {
     let view_type = runtime.load_source("modifiers", source).expect("load");
     let runtime_for_view = Rc::clone(&runtime);
     let window = cx.add_window(move |window, cx| {
-        let view = runtime_for_view
-            .instantiate_view(&view_type, window, cx)
-            .expect("instantiate");
+        let view = runtime_for_view.instantiate_view(&view_type, window, cx).expect("instantiate");
         RootedScriptView(view)
     });
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
     context.update(|window, cx| window.draw(cx).clear(cx));
-    let view = window
-        .root(&mut context)
-        .expect("root view")
-        .read_with(&context, |root, _| root.0.clone());
+    let view = window.root(&mut context).expect("root view").read_with(&context, |root, _| root.0.clone());
 
     let handles = runtime.entities().focus_handles();
     assert_eq!(handles.len(), 1, "the script created one focus handle");
     context.update(|window, cx| handles[0].focus(window, cx));
     context.update(|window, cx| window.draw(cx).clear(cx));
 
-    context.simulate_event(gpui::ModifiersChangedEvent {
-        modifiers: gpui::Modifiers {
-            control: true,
-            function: true,
-            ..Default::default()
-        },
-        capslock: gpui::Capslock { on: true },
-    });
+    context.simulate_event(gpui::ModifiersChangedEvent { modifiers: gpui::Modifiers { control: true, function: true, ..Default::default() }, capslock: gpui::Capslock { on: true } });
     context.simulate_event(gpui::ModifiersChangedEvent::default());
     context.run_until_parked();
     context.update(|window, cx| window.draw(cx).clear(cx));
 
-    let tree = context.update(|_, cx| {
-        view.read(cx)
-            .snapshot()
-            .map(crate::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    });
-    assert!(
-        tree.contains("false/true/false/false/true/true false/false/false/false/false/false"),
-        "modifier press and release must preserve GPUI's complete event payload: {tree}"
-    );
+    let tree = context.update(|_, cx| view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default());
+    assert!(tree.contains("false/true/false/false/true/true false/false/false/false/false/false"), "modifier press and release must preserve GPUI's complete event payload: {tree}");
 }
 
 /// A script binds a chord to an action, and the action reaches its handler.
@@ -7465,17 +5664,12 @@ export default class Pane extends View {
     let view_type = runtime.load_source("actions", source).expect("load");
     let runtime_for_view = Rc::clone(&runtime);
     let window = cx.add_window(move |window, cx| {
-        let view = runtime_for_view
-            .instantiate_view(&view_type, window, cx)
-            .expect("instantiate");
+        let view = runtime_for_view.instantiate_view(&view_type, window, cx).expect("instantiate");
         RootedScriptView(view)
     });
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
     context.update(|window, cx| window.draw(cx).clear(cx));
-    let view = window
-        .root(&mut context)
-        .expect("root view")
-        .read_with(&context, |root, _| root.0.clone());
+    let view = window.root(&mut context).expect("root view").read_with(&context, |root, _| root.0.clone());
 
     let handles = runtime.entities().focus_handles();
     context.update(|window, cx| handles[0].focus(window, cx));
@@ -7487,12 +5681,7 @@ export default class Pane extends View {
     context.run_until_parked();
     context.update(|window, cx| window.draw(cx).clear(cx));
 
-    let tree = context.update(|_, cx| {
-        view.read(cx)
-            .snapshot()
-            .map(crate::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    });
+    let tree = context.update(|_, cx| view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default());
     assert!(
         tree.contains("log=save close"),
         "each bound chord must reach the handler registered for its action, \
@@ -7564,36 +5753,17 @@ export default class Faq extends View {
     let view_type = runtime.load_source("accordion", source).expect("load");
     let runtime_for_view = Rc::clone(&runtime);
     let window = cx.add_window(move |window, cx| {
-        let view = runtime_for_view
-            .instantiate_view(&view_type, window, cx)
-            .expect("instantiate");
+        let view = runtime_for_view.instantiate_view(&view_type, window, cx).expect("instantiate");
         RootedScriptView(view)
     });
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
     context.update(|window, cx| window.draw(cx).clear(cx));
-    let view = window
-        .root(&mut context)
-        .expect("root view")
-        .read_with(&context, |root, _| root.0.clone());
+    let view = window.root(&mut context).expect("root view").read_with(&context, |root, _| root.0.clone());
 
-    let tree = context.update(|_, cx| {
-        view.read(cx)
-            .snapshot()
-            .map(crate::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    });
-    assert!(
-        tree.contains("Accordion \"faq\"") && tree.contains("AccordionTrigger \"first-trigger\""),
-        "the root and each trigger must keep the ids they were built with: {tree}"
-    );
-    assert!(
-        tree.contains("@header") && tree.contains("@panel"),
-        "the header and panel must be recorded as slots, not as ordinary children: {tree}"
-    );
-    assert!(
-        tree.contains(":aria_level[Number(2.0)]") && tree.contains(":keep_mounted"),
-        "the announced heading level and the mounting policy must reach their parts: {tree}"
-    );
+    let tree = context.update(|_, cx| view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default());
+    assert!(tree.contains("Accordion \"faq\"") && tree.contains("AccordionTrigger \"first-trigger\""), "the root and each trigger must keep the ids they were built with: {tree}");
+    assert!(tree.contains("@header") && tree.contains("@panel"), "the header and panel must be recorded as slots, not as ordinary children: {tree}");
+    assert!(tree.contains(":aria_level[Number(2.0)]") && tree.contains(":keep_mounted"), "the announced heading level and the mounting policy must reach their parts: {tree}");
 
     // The first item is open and the second is shut. Both triggers are 40 tall,
     // and the open item's panel sits between them, so the second trigger is
@@ -7602,12 +5772,7 @@ export default class Faq extends View {
     context.run_until_parked();
     context.update(|window, cx| window.draw(cx).clear(cx));
 
-    let tree = context.update(|_, cx| {
-        view.read(cx)
-            .snapshot()
-            .map(crate::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    });
+    let tree = context.update(|_, cx| view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default());
     assert!(
         tree.contains("log=first:false"),
         "pressing the trigger of an open item must ask for it to close, which it can only \
@@ -7646,24 +5811,13 @@ export default class Picker extends View {
     let view_type = runtime.load_source("single-date", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let view = context
-        .update(|window, cx| runtime.instantiate_view(&view_type, window, cx))
-        .expect("instantiate");
+    let view = context.update(|window, cx| runtime.instantiate_view(&view_type, window, cx)).expect("instantiate");
     draw(&mut context, &view);
 
-    let state = runtime
-        .entities()
-        .first_calendar()
-        .expect("the script created a calendar state");
+    let state = runtime.entities().first_calendar().expect("the script created a calendar state");
     let date = context.update(|_, cx| state.read(cx).date());
-    assert!(
-        matches!(date, gpui_base::Date::Single(Some(_))),
-        "a plain string must select one day, not open a range: got {date:?}"
-    );
-    assert!(
-        date.is_single(),
-        "base has to agree it is a single date, because its own logic branches on that"
-    );
+    assert!(matches!(date, gpui_base::Date::Single(Some(_))), "a plain string must select one day, not open a range: got {date:?}");
+    assert!(date.is_single(), "base has to agree it is a single date, because its own logic branches on that");
 }
 
 /// Negative calendar years round-trip through set_value(), value(), and month_days().
@@ -7702,16 +5856,9 @@ export default class Picker extends View {
     let view_type = runtime.load_source("negative-date", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let view = context
-        .update(|window, cx| runtime.instantiate_view(&view_type, window, cx))
-        .expect("instantiate");
+    let view = context.update(|window, cx| runtime.instantiate_view(&view_type, window, cx)).expect("instantiate");
     draw(&mut context, &view);
-    let rendered = context.update(|_, cx| {
-        view.read(cx)
-            .snapshot()
-            .map(crate::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    });
+    let rendered = context.update(|_, cx| view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default());
     assert!(rendered.contains("first=-0001-01-01"), "got: {rendered}");
     assert!(rendered.contains("second=-0001-01-01"), "got: {rendered}");
     assert!(rendered.contains("grid=-0001-"), "got: {rendered}");
@@ -7750,9 +5897,7 @@ export default class FormWithTabs extends View {
     let view_type = runtime.load_source("tabs-not-tab-stop", source).expect("load");
     let runtime_for_view = Rc::clone(&runtime);
     let (root, context) = cx.add_window_view(move |window, cx| {
-        let object = runtime_for_view
-            .instantiate(&view_type, window, cx)
-            .expect("instantiate");
+        let object = runtime_for_view.instantiate(&view_type, window, cx).expect("instantiate");
         let view = cx.new(|_| ScriptView::new(runtime_for_view, object));
         crate::root::ShellRoot::new(view.into(), window, cx)
     });
@@ -7768,51 +5913,27 @@ export default class FormWithTabs extends View {
     context.update(|window, cx| window.focus(&handles[0], cx));
 
     context.simulate_keystrokes("tab");
-    assert_eq!(
-        context.update(|window, cx| window.focused(cx)).as_ref(),
-        Some(&handles[1]),
-        "Tab must skip ktrlr-shell Tabs and land directly on after"
-    );
+    assert_eq!(context.update(|window, cx| window.focused(cx)).as_ref(), Some(&handles[1]), "Tab must skip ktrlr-shell Tabs and land directly on after");
     context.simulate_keystrokes("tab");
-    let root_stop = context
-        .update(|window, cx| window.focused(cx))
-        .expect("ShellRoot stop on wrap");
+    let root_stop = context.update(|window, cx| window.focused(cx)).expect("ShellRoot stop on wrap");
     assert_ne!(root_stop, handles[0]);
     assert_ne!(root_stop, handles[1]);
     context.simulate_keystrokes("tab");
-    assert_eq!(
-        context.update(|window, cx| window.focused(cx)).as_ref(),
-        Some(&handles[0]),
-        "wrapped Tab must return to before without landing on Tabs"
-    );
+    assert_eq!(context.update(|window, cx| window.focused(cx)).as_ref(), Some(&handles[0]), "wrapped Tab must return to before without landing on Tabs");
 
     context.simulate_keystrokes("shift-tab");
-    assert_eq!(
-        context.update(|window, cx| window.focused(cx)).as_ref(),
-        Some(&root_stop),
-        "Shift-Tab from before wraps to ShellRoot stop"
-    );
+    assert_eq!(context.update(|window, cx| window.focused(cx)).as_ref(), Some(&root_stop), "Shift-Tab from before wraps to ShellRoot stop");
     context.simulate_keystrokes("shift-tab");
-    assert_eq!(
-        context.update(|window, cx| window.focused(cx)).as_ref(),
-        Some(&handles[1]),
-        "Shift-Tab from ShellRoot stop lands on after without landing on Tabs"
-    );
+    assert_eq!(context.update(|window, cx| window.focused(cx)).as_ref(), Some(&handles[1]), "Shift-Tab from ShellRoot stop lands on after without landing on Tabs");
     context.simulate_keystrokes("shift-tab");
-    assert_eq!(
-        context.update(|window, cx| window.focused(cx)).as_ref(),
-        Some(&handles[0]),
-        "Shift-Tab from after must skip ktrlr-shell Tabs directly back to before"
-    );
+    assert_eq!(context.update(|window, cx| window.focused(cx)).as_ref(), Some(&handles[0]), "Shift-Tab from after must skip ktrlr-shell Tabs directly back to before");
     let _ = root;
 }
 
 /// Mod `cx.bind_keys` loads with `DummyKeyboardMapper` so Windows platform key
 /// remapping cannot rewrite shifted punctuation bindings.
 #[gpui::test]
-fn mod_bind_keys_uses_dummy_mapper_even_when_platform_mapper_rewrites_shifted_keys(
-    cx: &mut TestAppContext,
-) {
+fn mod_bind_keys_uses_dummy_mapper_even_when_platform_mapper_rewrites_shifted_keys(cx: &mut TestAppContext) {
     cx.update(|cx| {
         crate::init(cx);
         cx.set_key_equivalent_mapper(|mut keystroke, _use_key_equivalents| {
@@ -7823,15 +5944,7 @@ fn mod_bind_keys_uses_dummy_mapper_even_when_platform_mapper_rewrites_shifted_ke
             gpui::KeybindingKeystroke::from_keystroke(keystroke)
         });
         // Sanity check: KeyBinding::load WOULD rewrite ctrl-shift-/ under this mapper.
-        let mapped = gpui::KeyBinding::load(
-            "ctrl-shift-/",
-            Box::new(gpui::NoAction),
-            None,
-            false,
-            None,
-            cx,
-        )
-        .unwrap();
+        let mapped = gpui::KeyBinding::load("ctrl-shift-/", Box::new(gpui::NoAction), None, false, None, cx).unwrap();
         assert_eq!(mapped.keystrokes()[0].inner().key, "?");
         assert!(!mapped.keystrokes()[0].inner().modifiers.shift);
     });
@@ -7854,17 +5967,9 @@ export default class Keys extends View {
     let view_type = runtime.load_source("dummy-mapper-keys", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let _view = context
-        .update(|window, cx| runtime.instantiate_view(&view_type, window, cx))
-        .expect("instantiate");
+    let _view = context.update(|window, cx| runtime.instantiate_view(&view_type, window, cx)).expect("instantiate");
 
-    let bindings = context.update(|_, cx| {
-        cx.key_bindings()
-            .borrow()
-            .bindings_for_action(&crate::action::ShellAction::new("r4_dummy_mapper_guard"))
-            .cloned()
-            .collect::<Vec<_>>()
-    });
+    let bindings = context.update(|_, cx| cx.key_bindings().borrow().bindings_for_action(&crate::action::ShellAction::new("r4_dummy_mapper_guard")).cloned().collect::<Vec<_>>());
     assert_eq!(bindings.len(), 1);
     let stroke = bindings[0].keystrokes()[0].inner();
     assert_eq!(stroke.key, "/");
@@ -7911,39 +6016,23 @@ export default class Picker extends View {
     let view_type = runtime.load_source("range", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let view = context
-        .update(|window, cx| runtime.instantiate_view(&view_type, window, cx))
-        .expect("instantiate");
+    let view = context.update(|window, cx| runtime.instantiate_view(&view_type, window, cx)).expect("instantiate");
     draw(&mut context, &view);
 
-    let state = runtime
-        .entities()
-        .first_calendar()
-        .expect("the script created a calendar state");
+    let state = runtime.entities().first_calendar().expect("the script created a calendar state");
     let date = context.update(|_, cx| state.read(cx).date());
     // The state was left holding the half-finished range, which is the case
     // worth pinning: it holds one date, exactly as a single selection does, and
     // only the variant tells them apart.
-    assert!(
-        matches!(date, gpui_base::Date::Range(Some(_), None)),
-        "a pair with an unset end must stay a range, not become a single date: got {date:?}"
-    );
+    assert!(matches!(date, gpui_base::Date::Range(Some(_), None)), "a pair with an unset end must stay a range, not become a single date: got {date:?}");
     assert!(
         !date.is_single(),
         "base branches on this, and a range mistaken for a single date takes the \
          wrong branch in every one of them"
     );
 
-    let tree = context.update(|_, cx| {
-        view.read(cx)
-            .snapshot()
-            .map(crate::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    });
-    assert!(
-        tree.contains("value=pair(2026-08-03|2026-08-09)"),
-        "a range must read back as a pair, not as its start: {tree}"
-    );
+    let tree = context.update(|_, cx| view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default());
+    assert!(tree.contains("value=pair(2026-08-03|2026-08-09)"), "a range must read back as a pair, not as its start: {tree}");
     assert!(
         tree.contains("open=pair(2026-08-03|)"),
         "a range whose end is not chosen yet must stay a pair, which is the whole \
@@ -8068,32 +6157,16 @@ export default class Surface extends View {
     let view_type = runtime.load_source("smoke", source).expect("load");
     let runtime_for_view = Rc::clone(&runtime);
     let window = cx.add_window(move |window, cx| {
-        let view = runtime_for_view
-            .instantiate_view(&view_type, window, cx)
-            .expect("instantiate");
+        let view = runtime_for_view.instantiate_view(&view_type, window, cx).expect("instantiate");
         RootedScriptView(view)
     });
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
     context.update(|window, cx| window.draw(cx).clear(cx));
-    let view = window
-        .root(&mut context)
-        .expect("root view")
-        .read_with(&context, |root, _| root.0.clone());
+    let view = window.root(&mut context).expect("root view").read_with(&context, |root, _| root.0.clone());
 
-    let tree = context.update(|_, cx| {
-        view.read(cx)
-            .snapshot()
-            .map(crate::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    });
-    assert!(
-        tree.contains("missing=[]"),
-        "every documented name must be reachable under that name: {tree}"
-    );
-    assert!(
-        tree.contains("items=5") && tree.contains("grid=true"),
-        "the two calculations must answer something usable, not an empty list: {tree}"
-    );
+    let tree = context.update(|_, cx| view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default());
+    assert!(tree.contains("missing=[]"), "every documented name must be reachable under that name: {tree}");
+    assert!(tree.contains("items=5") && tree.contains("grid=true"), "the two calculations must answer something usable, not an empty list: {tree}");
 }
 
 /// A `CalendarState` answers the month grid, and moves it.
@@ -8147,41 +6220,15 @@ export default class Month extends View {
     let view_type = runtime.load_source("calendar", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let view = context
-        .update(|window, cx| runtime.instantiate_view(&view_type, window, cx))
-        .expect("instantiate");
+    let view = context.update(|window, cx| runtime.instantiate_view(&view_type, window, cx)).expect("instantiate");
     draw(&mut context, &view);
 
-    let tree = context.update(|_, cx| {
-        view.read(cx)
-            .snapshot()
-            .map(crate::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    });
-    assert!(
-        tree.contains("weeks=6"),
-        "August 2026 starts on a Saturday and needs six weeks: {tree}"
-    );
-    assert!(
-        tree.contains(
-            "first=2026-07-26,2026-07-27,2026-07-28,2026-07-29,2026-07-30,2026-07-31,2026-08-01"
-        ),
-        "the first week must lead with the previous month's days: {tree}"
-    );
-    assert!(
-        tree.contains(
-            "last=2026-08-30,2026-08-31,2026-09-01,2026-09-02,2026-09-03,2026-09-04,2026-09-05"
-        ),
-        "the last week must run into the next month: {tree}"
-    );
-    assert!(
-        tree.contains("moved=2026-07-05"),
-        "prev_month must answer a different grid, not the same one: {tree}"
-    );
-    assert!(
-        tree.contains("value=2026-08-15"),
-        "a single date must round-trip as a plain string: {tree}"
-    );
+    let tree = context.update(|_, cx| view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default());
+    assert!(tree.contains("weeks=6"), "August 2026 starts on a Saturday and needs six weeks: {tree}");
+    assert!(tree.contains("first=2026-07-26,2026-07-27,2026-07-28,2026-07-29,2026-07-30,2026-07-31,2026-08-01"), "the first week must lead with the previous month's days: {tree}");
+    assert!(tree.contains("last=2026-08-30,2026-08-31,2026-09-01,2026-09-02,2026-09-03,2026-09-04,2026-09-05"), "the last week must run into the next month: {tree}");
+    assert!(tree.contains("moved=2026-07-05"), "prev_month must answer a different grid, not the same one: {tree}");
+    assert!(tree.contains("value=2026-08-15"), "a single date must round-trip as a plain string: {tree}");
 }
 
 /// `pagination_items` lays the page numbers out, gaps and all.
@@ -8220,35 +6267,19 @@ export default class Pager extends View {
     let view_type = runtime.load_source("pagination", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let view = context
-        .update(|window, cx| runtime.instantiate_view(&view_type, window, cx))
-        .expect("instantiate");
+    let view = context.update(|window, cx| runtime.instantiate_view(&view_type, window, cx)).expect("instantiate");
     draw(&mut context, &view);
 
-    let tree = context.update(|_, cx| {
-        view.read(cx)
-            .snapshot()
-            .map(crate::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    });
+    let tree = context.update(|_, cx| view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default());
     assert!(
         tree.contains("middle=1 [2-7] 8 9 10 11 12 [13-19] 20"),
         "a current page in the middle of twenty must keep both ends, hold a window of \
          five around it, and collapse each broken run into a gap naming the pages it \
          covers: {tree}"
     );
-    assert!(
-        tree.contains("short=1 2 3 4"),
-        "a total that fits needs no gaps at all: {tree}"
-    );
-    assert!(
-        tree.contains("single="),
-        "one page is not a control, and lays out nothing: {tree}"
-    );
-    assert!(
-        tree.contains("Pagination \"results\""),
-        "the root must carry the id it was built with: {tree}"
-    );
+    assert!(tree.contains("short=1 2 3 4"), "a total that fits needs no gaps at all: {tree}");
+    assert!(tree.contains("single="), "one page is not a control, and lays out nothing: {tree}");
+    assert!(tree.contains("Pagination \"results\""), "the root must carry the id it was built with: {tree}");
 }
 
 /// An `Avatar` renders its image slot, and falls back to the other when there
@@ -8292,29 +6323,13 @@ export default class People extends View {
     let view_type = runtime.load_source("avatar", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let view = context
-        .update(|window, cx| runtime.instantiate_view(&view_type, window, cx))
-        .expect("instantiate");
+    let view = context.update(|window, cx| runtime.instantiate_view(&view_type, window, cx)).expect("instantiate");
     draw(&mut context, &view);
 
-    let tree = context.update(|_, cx| {
-        view.read(cx)
-            .snapshot()
-            .map(crate::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    });
-    assert!(
-        tree.contains("AvatarImage") && tree.contains("avatars/ada.png"),
-        "the image slot must carry the path it was built with: {tree}"
-    );
-    assert!(
-        tree.contains("\"AL\"") && tree.contains("\"BB\""),
-        "both fallbacks must be described, whichever one base ends up drawing: {tree}"
-    );
-    assert!(
-        tree.contains("\"GH\""),
-        "a fallback passed as an ordinary child is still described: {tree}"
-    );
+    let tree = context.update(|_, cx| view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default());
+    assert!(tree.contains("AvatarImage") && tree.contains("avatars/ada.png"), "the image slot must carry the path it was built with: {tree}");
+    assert!(tree.contains("\"AL\"") && tree.contains("\"BB\""), "both fallbacks must be described, whichever one base ends up drawing: {tree}");
+    assert!(tree.contains("\"GH\""), "a fallback passed as an ordinary child is still described: {tree}");
 }
 
 /// An action nobody claimed carries on to an element further out.
@@ -8377,17 +6392,12 @@ export default class Nested extends View {
     let view_type = runtime.load_source("action-bubble", source).expect("load");
     let runtime_for_view = Rc::clone(&runtime);
     let window = cx.add_window(move |window, cx| {
-        let view = runtime_for_view
-            .instantiate_view(&view_type, window, cx)
-            .expect("instantiate");
+        let view = runtime_for_view.instantiate_view(&view_type, window, cx).expect("instantiate");
         RootedScriptView(view)
     });
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
     context.update(|window, cx| window.draw(cx).clear(cx));
-    let view = window
-        .root(&mut context)
-        .expect("root view")
-        .read_with(&context, |root, _| root.0.clone());
+    let view = window.root(&mut context).expect("root view").read_with(&context, |root, _| root.0.clone());
 
     let handles = runtime.entities().focus_handles();
     context.update(|window, cx| handles[0].focus(window, cx));
@@ -8399,16 +6409,8 @@ export default class Nested extends View {
     context.run_until_parked();
     context.update(|window, cx| window.draw(cx).clear(cx));
 
-    let tree = context.update(|_, cx| {
-        view.read(cx)
-            .snapshot()
-            .map(crate::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    });
-    assert!(
-        tree.contains("log=inner:inner outer:outer"),
-        "an action the inner element does not handle must reach the outer one: {tree}"
-    );
+    let tree = context.update(|_, cx| view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default());
+    assert!(tree.contains("log=inner:inner outer:outer"), "an action the inner element does not handle must reach the outer one: {tree}");
 }
 
 /// The window answers its own measurements, and refuses to be changed mid-frame.
@@ -8449,45 +6451,19 @@ export default class Metrics extends View {
     let view_type = runtime.load_source("metrics", source).expect("load");
     let runtime_for_view = Rc::clone(&runtime);
     let window = cx.add_window(move |window, cx| {
-        let view = runtime_for_view
-            .instantiate_view(&view_type, window, cx)
-            .expect("instantiate");
+        let view = runtime_for_view.instantiate_view(&view_type, window, cx).expect("instantiate");
         RootedScriptView(view)
     });
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
     context.update(|window, cx| window.draw(cx).clear(cx));
-    let view = window
-        .root(&mut context)
-        .expect("root view")
-        .read_with(&context, |root, _| root.0.clone());
+    let view = window.root(&mut context).expect("root view").read_with(&context, |root, _| root.0.clone());
 
     let expected = context.update(|window, _| window.viewport_size());
-    let tree = context.update(|_, cx| {
-        view.read(cx)
-            .snapshot()
-            .map(crate::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    });
-    assert!(
-        tree.contains(&format!(
-            "viewport={}x{}",
-            f32::from(expected.width),
-            f32::from(expected.height)
-        )),
-        "the viewport a script reads must be the one the window has: {tree}"
-    );
-    assert!(
-        tree.contains("rem=16"),
-        "the rem size must be the window's own, not a placeholder: {tree}"
-    );
-    assert!(
-        tree.contains("appearance=light"),
-        "the appearance must reduce to one of the two a script can draw for: {tree}"
-    );
-    assert!(
-        tree.contains("refused=yes"),
-        "changing the window from inside render() must be refused: {tree}"
-    );
+    let tree = context.update(|_, cx| view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default());
+    assert!(tree.contains(&format!("viewport={}x{}", f32::from(expected.width), f32::from(expected.height))), "the viewport a script reads must be the one the window has: {tree}");
+    assert!(tree.contains("rem=16"), "the rem size must be the window's own, not a placeholder: {tree}");
+    assert!(tree.contains("appearance=light"), "the appearance must reduce to one of the two a script can draw for: {tree}");
+    assert!(tree.contains("refused=yes"), "changing the window from inside render() must be refused: {tree}");
 }
 
 /// A script hears a press, a release, and a press that landed somewhere else.
@@ -8546,17 +6522,12 @@ export default class Surface extends View {
     let view_type = runtime.load_source("mouse", source).expect("load");
     let runtime_for_view = Rc::clone(&runtime);
     let window = cx.add_window(move |window, cx| {
-        let view = runtime_for_view
-            .instantiate_view(&view_type, window, cx)
-            .expect("instantiate");
+        let view = runtime_for_view.instantiate_view(&view_type, window, cx).expect("instantiate");
         RootedScriptView(view)
     });
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
     context.update(|window, cx| window.draw(cx).clear(cx));
-    let view = window
-        .root(&mut context)
-        .expect("root view")
-        .read_with(&context, |root, _| root.0.clone());
+    let view = window.root(&mut context).expect("root view").read_with(&context, |root, _| root.0.clone());
 
     // Inside the 100x50 box, then well outside it.
     let inside = point(px(20.), px(20.));
@@ -8569,12 +6540,7 @@ export default class Surface extends View {
     context.run_until_parked();
     context.update(|window, cx| window.draw(cx).clear(cx));
 
-    let tree = context.update(|_, cx| {
-        view.read(cx)
-            .snapshot()
-            .map(crate::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    });
+    let tree = context.update(|_, cx| view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default());
     assert!(
         tree.contains("log=down:left:1 up:left outside"),
         "a press and release inside, then a press outside, and no right-button \
@@ -8629,17 +6595,12 @@ export default class Surface extends View {
     let view_type = runtime.load_source("navigate", source).expect("load");
     let runtime_for_view = Rc::clone(&runtime);
     let window = cx.add_window(move |window, cx| {
-        let view = runtime_for_view
-            .instantiate_view(&view_type, window, cx)
-            .expect("instantiate");
+        let view = runtime_for_view.instantiate_view(&view_type, window, cx).expect("instantiate");
         RootedScriptView(view)
     });
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
     context.update(|window, cx| window.draw(cx).clear(cx));
-    let view = window
-        .root(&mut context)
-        .expect("root view")
-        .read_with(&context, |root, _| root.0.clone());
+    let view = window.root(&mut context).expect("root view").read_with(&context, |root, _| root.0.clone());
 
     let inside = point(px(20.), px(20.));
     let back = MouseButton::Navigate(NavigationDirection::Back);
@@ -8654,16 +6615,8 @@ export default class Surface extends View {
     context.run_until_parked();
     context.update(|window, cx| window.draw(cx).clear(cx));
 
-    let tree = context.update(|_, cx| {
-        view.read(cx)
-            .snapshot()
-            .map(crate::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    });
-    assert!(
-        tree.contains("log=down:back up:back down:forward"),
-        "back and forward each reach their own handlers, and a left press neither: {tree}"
-    );
+    let tree = context.update(|_, cx| view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default());
+    assert!(tree.contains("log=down:back up:back down:forward"), "back and forward each reach their own handlers, and a left press neither: {tree}");
 }
 
 /// Input reaches base's own controls, not just a plain element.
@@ -8741,17 +6694,12 @@ export default class Toolbar extends View {
     let view_type = runtime.load_source("control-input", source).expect("load");
     let runtime_for_view = Rc::clone(&runtime);
     let window = cx.add_window(move |window, cx| {
-        let view = runtime_for_view
-            .instantiate_view(&view_type, window, cx)
-            .expect("instantiate");
+        let view = runtime_for_view.instantiate_view(&view_type, window, cx).expect("instantiate");
         RootedScriptView(view)
     });
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
     context.update(|window, cx| window.draw(cx).clear(cx));
-    let view = window
-        .root(&mut context)
-        .expect("root view")
-        .read_with(&context, |root, _| root.0.clone());
+    let view = window.root(&mut context).expect("root view").read_with(&context, |root, _| root.0.clone());
 
     let handles = runtime.entities().focus_handles();
     assert_eq!(handles.len(), 2, "the script created two focus handles");
@@ -8765,29 +6713,13 @@ export default class Toolbar extends View {
     context.simulate_keystrokes("space");
 
     // The tab is the first 40-tall row.
-    context.simulate_mouse_move(
-        point(px(20.), px(20.)),
-        gpui::MouseButton::Right,
-        Modifiers::default(),
-    );
-    context.simulate_mouse_down(
-        point(px(20.), px(20.)),
-        gpui::MouseButton::Right,
-        Modifiers::default(),
-    );
+    context.simulate_mouse_move(point(px(20.), px(20.)), gpui::MouseButton::Right, Modifiers::default());
+    context.simulate_mouse_down(point(px(20.), px(20.)), gpui::MouseButton::Right, Modifiers::default());
     context.run_until_parked();
     context.update(|window, cx| window.draw(cx).clear(cx));
 
-    let tree = context.update(|_, cx| {
-        view.read(cx)
-            .snapshot()
-            .map(crate::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    });
-    assert!(
-        tree.contains("button:cmd-s"),
-        "a key typed at a Button must reach the handler written on it: {tree}"
-    );
+    let tree = context.update(|_, cx| view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default());
+    assert!(tree.contains("button:cmd-s"), "a key typed at a Button must reach the handler written on it: {tree}");
     assert!(tree.contains("checkbox:space"), "and at a Checkbox: {tree}");
     assert!(
         tree.contains("tab:right"),
@@ -8855,17 +6787,12 @@ export default class Nested extends View {
     let view_type = runtime.load_source("propagation", source).expect("load");
     let runtime_for_view = Rc::clone(&runtime);
     let window = cx.add_window(move |window, cx| {
-        let view = runtime_for_view
-            .instantiate_view(&view_type, window, cx)
-            .expect("instantiate");
+        let view = runtime_for_view.instantiate_view(&view_type, window, cx).expect("instantiate");
         RootedScriptView(view)
     });
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
     context.update(|window, cx| window.draw(cx).clear(cx));
-    let view = window
-        .root(&mut context)
-        .expect("root view")
-        .read_with(&context, |root, _| root.0.clone());
+    let view = window.root(&mut context).expect("root view").read_with(&context, |root, _| root.0.clone());
 
     let handles = runtime.entities().focus_handles();
     context.update(|window, cx| handles[0].focus(window, cx));
@@ -8875,16 +6802,8 @@ export default class Nested extends View {
     context.run_until_parked();
     context.update(|window, cx| window.draw(cx).clear(cx));
 
-    let tree = context.update(|_, cx| {
-        view.read(cx)
-            .snapshot()
-            .map(crate::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    });
-    assert!(
-        tree.contains("log=inner:a outer:a inner:b"),
-        "`a` must reach both handlers and `b` must stop at the inner one: {tree}"
-    );
+    let tree = context.update(|_, cx| view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default());
+    assert!(tree.contains("log=inner:a outer:a inner:b"), "`a` must reach both handlers and `b` must stop at the inner one: {tree}");
 }
 
 /// The keyboard actually reaches a script's controls.
@@ -8948,9 +6867,7 @@ export default class Form extends View {
     let view_type = runtime.load_source("tab-order", source).expect("load");
     let runtime_for_view = Rc::clone(&runtime);
     let (_root, context) = cx.add_window_view(move |window, cx| {
-        let object = runtime_for_view
-            .instantiate(&view_type, window, cx)
-            .expect("instantiate");
+        let object = runtime_for_view.instantiate(&view_type, window, cx).expect("instantiate");
         let view = cx.new(|_| ScriptView::new(runtime_for_view, object));
         crate::root::ShellRoot::new(view.into(), window, cx)
     });
@@ -8971,20 +6888,11 @@ export default class Form extends View {
     // plain element through GPUI's.
     for (step, expected) in handles.iter().enumerate() {
         context.simulate_keystrokes("tab");
-        assert_eq!(
-            context.update(|window, cx| window.focused(cx)).as_ref(),
-            Some(expected),
-            "Tab {} must land on the handle the script declared there",
-            step + 1
-        );
+        assert_eq!(context.update(|window, cx| window.focused(cx)).as_ref(), Some(expected), "Tab {} must land on the handle the script declared there", step + 1);
     }
 
     context.simulate_keystrokes("shift-tab");
-    assert_eq!(
-        context.update(|window, cx| window.focused(cx)),
-        Some(handles[2].clone()),
-        "Shift-Tab must walk the same order backwards"
-    );
+    assert_eq!(context.update(|window, cx| window.focused(cx)), Some(handles[2].clone()), "Shift-Tab must walk the same order backwards");
 }
 
 /// `is_focused()` answers about the element the handle was given to.
@@ -9027,27 +6935,15 @@ export default class Panel extends View {
     let view_type = runtime.load_source("tracked-focus", source).expect("load");
     let runtime_for_view = Rc::clone(&runtime);
     let window = cx.add_window(move |window, cx| {
-        let object = runtime_for_view
-            .instantiate(&view_type, window, cx)
-            .expect("instantiate");
+        let object = runtime_for_view.instantiate(&view_type, window, cx).expect("instantiate");
         ScriptView::new(runtime_for_view, object)
     });
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
     context.update(|window, cx| window.draw(cx).clear(cx));
 
     let view = window.root(&mut context).expect("view");
-    let described = |context: &mut VisualTestContext| {
-        context.update(|_, cx| {
-            view.read(cx)
-                .snapshot()
-                .map(crate::RenderSnapshot::debug_tree)
-                .unwrap_or_default()
-        })
-    };
-    assert!(
-        described(&mut context).contains("text \"focused: false\""),
-        "nothing has focus before the script asks for it"
-    );
+    let described = |context: &mut VisualTestContext| context.update(|_, cx| view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default());
+    assert!(described(&mut context).contains("text \"focused: false\""), "nothing has focus before the script asks for it");
 
     // The click lands on the plain element above the button, which is not
     // itself focusable — so the focus that arrives is the one the script moved,
@@ -9057,16 +6953,8 @@ export default class Panel extends View {
 
     let handles = runtime.entities().focus_handles();
     assert_eq!(handles.len(), 1);
-    assert_eq!(
-        context.update(|window, cx| window.focused(cx)),
-        Some(handles[0].clone()),
-        "focus() must move the window's focus to the script's handle"
-    );
-    assert!(
-        described(&mut context).contains("text \"focused: true\""),
-        "and the next render must read it back: {}",
-        described(&mut context)
-    );
+    assert_eq!(context.update(|window, cx| window.focused(cx)), Some(handles[0].clone()), "focus() must move the window's focus to the script's handle");
+    assert!(described(&mut context).contains("text \"focused: true\""), "and the next render must read it back: {}", described(&mut context));
 }
 
 /// `blur()` takes the keyboard off a text state without freeing it, and only
@@ -9128,16 +7016,11 @@ export default class Fields extends View {
     // Instantiated as a view, so the handlers subscribed in `init` know the
     // view their `cx.notify()` wakes.
     let window = cx.add_window(move |window, cx| {
-        let view = runtime_for_view
-            .instantiate_view(&view_type, window, cx)
-            .expect("instantiate");
+        let view = runtime_for_view.instantiate_view(&view_type, window, cx).expect("instantiate");
         RootedScriptView(view)
     });
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let view = window
-        .root(&mut context)
-        .expect("view")
-        .read_with(&context, |root, _| root.0.clone());
+    let view = window.root(&mut context).expect("view").read_with(&context, |root, _| root.0.clone());
     // GPUI reports focus and blur only in an active window.
     context.update(|window, _| window.activate_window());
     context.run_until_parked();
@@ -9151,63 +7034,29 @@ export default class Fields extends View {
         context.simulate_click(point(px(10.), px(row * 20. + 10.)), Modifiers::default());
         settle(context);
     };
-    let described = |context: &mut VisualTestContext| {
-        context.update(|_, cx| {
-            view.read(cx)
-                .snapshot()
-                .map(crate::RenderSnapshot::debug_tree)
-                .unwrap_or_default()
-        })
-    };
+    let described = |context: &mut VisualTestContext| context.update(|_, cx| view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default());
     let focused = |context: &mut VisualTestContext| context.update(|window, cx| window.focused(cx));
     settle(&mut context);
 
-    for (index, (name, expected)) in [
-        ("input", "blurs=1,0,0"),
-        ("textarea", "blurs=1,1,0"),
-        ("editor", "blurs=1,1,1"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    for (index, (name, expected)) in [("input", "blurs=1,0,0"), ("textarea", "blurs=1,1,0"), ("editor", "blurs=1,1,1")].into_iter().enumerate() {
         let focus_row = (index * 2) as f32;
         click(&mut context, focus_row);
-        assert!(
-            focused(&mut context).is_some(),
-            "focus() must give the {name} the keyboard first"
-        );
+        assert!(focused(&mut context).is_some(), "focus() must give the {name} the keyboard first");
 
         click(&mut context, focus_row + 1.);
-        assert_eq!(
-            focused(&mut context),
-            None,
-            "blur() must leave nothing in the window focused ({name})"
-        );
+        assert_eq!(focused(&mut context), None, "blur() must leave nothing in the window focused ({name})");
         let tree = described(&mut context);
-        assert!(
-            tree.contains(&format!("text \"{expected}\"")),
-            "the {name}'s blur event must fire once: {tree}"
-        );
-        assert!(
-            tree.contains("text \"kept input|kept textarea|kept editor\""),
-            "a blurred state must still be usable: {tree}"
-        );
+        assert!(tree.contains(&format!("text \"{expected}\"")), "the {name}'s blur event must fire once: {tree}");
+        assert!(tree.contains("text \"kept input|kept textarea|kept editor\""), "a blurred state must still be usable: {tree}");
     }
 
     // A blur on a field without the keyboard leaves another element's focus.
     click(&mut context, 6.);
     let other = focused(&mut context).expect("the script's own handle takes focus");
     click(&mut context, 1.);
-    assert_eq!(
-        focused(&mut context),
-        Some(other),
-        "blur() on an unfocused input must not take focus from another element"
-    );
+    assert_eq!(focused(&mut context), Some(other), "blur() on an unfocused input must not take focus from another element");
     let tree = described(&mut context);
-    assert!(
-        tree.contains("text \"blurs=1,1,1\""),
-        "and must fire no blur event: {tree}"
-    );
+    assert!(tree.contains("text \"blurs=1,1,1\""), "and must fire no blur event: {tree}");
 }
 
 /// A role and a selected state reach the description, and a name that is not a
@@ -9243,27 +7092,13 @@ export default class Options extends View {
     let view_type = runtime.load_source("options", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
 
-    let tree = context
-        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-        .expect("render");
+    let tree = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).expect("render");
 
-    assert!(
-        tree.contains(":role[Str(\"list_box\")]"),
-        "the container's role must survive into the description: {tree}"
-    );
-    assert!(
-        tree.contains(":aria_selected[Bool(true)]") && tree.contains(":aria_selected[Bool(false)]"),
-        "each option says whether it is the chosen one: {tree}"
-    );
-    assert_eq!(
-        tree.matches(":aria_active_descendant").count(),
-        1,
-        "exactly one option is the active descendant: {tree}"
-    );
+    assert!(tree.contains(":role[Str(\"list_box\")]"), "the container's role must survive into the description: {tree}");
+    assert!(tree.contains(":aria_selected[Bool(true)]") && tree.contains(":aria_selected[Bool(false)]"), "each option says whether it is the chosen one: {tree}");
+    assert_eq!(tree.matches(":aria_active_descendant").count(), 1, "exactly one option is the active descendant: {tree}");
 
     // And it materializes: `role` needs a stateful element, so a plain `div`
     // that never grew an identity would fail here rather than in a story.
@@ -9289,18 +7124,11 @@ export default class Wrong extends View {
     let view_type = runtime.load_source("wrong-role", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
 
-    let error = context
-        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-        .expect_err("a name that is not a role must fail at the script call site");
+    let error = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).expect_err("a name that is not a role must fail at the script call site");
 
-    assert!(
-        error.to_string().contains("unknown accessibility role"),
-        "got: {error}"
-    );
+    assert!(error.to_string().contains("unknown accessibility role"), "got: {error}");
 }
 
 /// The source the popover tests render, with the open state substituted in.
@@ -9362,9 +7190,7 @@ fn popover_tree(cx: &mut TestAppContext, open: bool) -> String {
 
     let runtime_for_view = Rc::clone(&runtime);
     let window = cx.add_window(move |window, cx| {
-        let object = runtime_for_view
-            .instantiate(&view_type, window, cx)
-            .expect("instantiate");
+        let object = runtime_for_view.instantiate(&view_type, window, cx).expect("instantiate");
         ScriptView::new(runtime_for_view, object)
     });
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
@@ -9376,12 +7202,7 @@ fn popover_tree(cx: &mut TestAppContext, open: bool) -> String {
     context.update(|window, cx| window.draw(cx).clear(cx));
 
     let view = window.root(&mut context).expect("view");
-    context.update(|_, cx| {
-        view.read(cx)
-            .snapshot()
-            .map(crate::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    })
+    context.update(|_, cx| view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default())
 }
 
 /// An open `Popover` draws the element in its `content` slot where a click can
@@ -9392,14 +7213,8 @@ fn an_open_popover_draws_its_content_where_it_can_be_clicked(cx: &mut TestAppCon
     let tree = popover_tree(cx, true);
 
     assert!(tree.contains("Popover \"menu\""), "missing popover: {tree}");
-    assert!(
-        tree.contains("@trigger") && tree.contains("@content"),
-        "both slots must be described as slots: {tree}"
-    );
-    assert!(
-        tree.contains("text \"Body: 1\""),
-        "an open popover must draw its content, so the click must land: {tree}"
-    );
+    assert!(tree.contains("@trigger") && tree.contains("@content"), "both slots must be described as slots: {tree}");
+    assert!(tree.contains("text \"Body: 1\""), "an open popover must draw its content, so the click must land: {tree}");
 }
 
 /// A closed one describes the same content and draws none of it.
@@ -9407,24 +7222,12 @@ fn an_open_popover_draws_its_content_where_it_can_be_clicked(cx: &mut TestAppCon
 fn a_closed_popover_describes_its_content_without_drawing_it(cx: &mut TestAppContext) {
     let tree = popover_tree(cx, false);
 
-    assert!(
-        tree.contains(":open[Bool(false)]"),
-        "the closed state must be described: {tree}"
-    );
+    assert!(tree.contains(":open[Bool(false)]"), "the closed state must be described: {tree}");
     // The description is open-agnostic: `open` gates what is rendered, not what
     // the script said. The trigger proves the popover itself is on screen.
-    assert!(
-        tree.contains("@content"),
-        "a closed popover still describes its content: {tree}"
-    );
-    assert!(
-        tree.contains("text \"Open\""),
-        "the trigger is drawn either way: {tree}"
-    );
-    assert!(
-        !tree.contains("text \"Body: 1\""),
-        "a closed popover draws no content, so there is nothing there to click: {tree}"
-    );
+    assert!(tree.contains("@content"), "a closed popover still describes its content: {tree}");
+    assert!(tree.contains("text \"Open\""), "the trigger is drawn either way: {tree}");
+    assert!(!tree.contains("text \"Body: 1\""), "a closed popover draws no content, so there is nothing there to click: {tree}");
 }
 
 /// The open state goes out through `on_open_change` and comes back in through
@@ -9445,9 +7248,7 @@ fn a_popover_reports_the_open_state_the_pointer_changed(cx: &mut TestAppContext)
 
     let runtime_for_view = Rc::clone(&runtime);
     let window = cx.add_window(move |window, cx| {
-        let object = runtime_for_view
-            .instantiate(&view_type, window, cx)
-            .expect("instantiate");
+        let object = runtime_for_view.instantiate(&view_type, window, cx).expect("instantiate");
         ScriptView::new(runtime_for_view, object)
     });
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
@@ -9455,47 +7256,30 @@ fn a_popover_reports_the_open_state_the_pointer_changed(cx: &mut TestAppContext)
 
     let tree = |context: &mut VisualTestContext| {
         let view = window.root(context).expect("view");
-        context.update(|_, cx| {
-            view.read(cx)
-                .snapshot()
-                .map(crate::RenderSnapshot::debug_tree)
-                .unwrap_or_default()
-        })
+        context.update(|_, cx| view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default())
     };
 
     context.simulate_click(on_the_trigger(), Modifiers::default());
     context.update(|window, cx| window.draw(cx).clear(cx));
     let opened = tree(&mut context);
-    assert!(
-        opened.contains(":open[Bool(true)]"),
-        "pressing the trigger must report the new open state to the script: {opened}"
-    );
+    assert!(opened.contains(":open[Bool(true)]"), "pressing the trigger must report the new open state to the script: {opened}");
 
     context.simulate_click(inside_the_surface(), Modifiers::default());
     context.update(|window, cx| window.draw(cx).clear(cx));
     let clicked = tree(&mut context);
-    assert!(
-        clicked.contains("text \"Body: 1\""),
-        "the content the script re-rendered must be on screen and clickable: {clicked}"
-    );
+    assert!(clicked.contains("text \"Body: 1\""), "the content the script re-rendered must be on screen and clickable: {clicked}");
 
     // Below the surface as well as beside it, so this is outside and nothing
     // else.
     context.simulate_click(point(px(300.), px(380.)), Modifiers::default());
     context.update(|window, cx| window.draw(cx).clear(cx));
     let dismissed = tree(&mut context);
-    assert!(
-        dismissed.contains(":open[Bool(false)]"),
-        "pressing outside must report the surface closed: {dismissed}"
-    );
+    assert!(dismissed.contains(":open[Bool(false)]"), "pressing outside must report the surface closed: {dismissed}");
 
     context.simulate_click(inside_the_surface(), Modifiers::default());
     context.update(|window, cx| window.draw(cx).clear(cx));
     let after = tree(&mut context);
-    assert!(
-        after.contains("text \"Body: 1\""),
-        "a dismissed popover draws nothing, so the second click must not land: {after}"
-    );
+    assert!(after.contains("text \"Body: 1\""), "a dismissed popover draws nothing, so the second click must not land: {after}");
 }
 
 /// The anchor grammar mirrors `gpui::Anchor`, so an unknown corner is a script
@@ -9517,20 +7301,13 @@ export default class BadAnchor extends View {
     let view_type = runtime.load_source("bad-anchor", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
 
-    let error = context
-        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-        .expect_err("an unknown anchor must fail at the script call site");
+    let error = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).expect_err("an unknown anchor must fail at the script call site");
 
     let message = error.to_string();
     for name in crate::materialize::ANCHOR_NAMES {
-        assert!(
-            message.contains(name),
-            "the error must list every legal corner, and `{name}` is missing: {message}"
-        );
+        assert!(message.contains(name), "the error must list every legal corner, and `{name}` is missing: {message}");
     }
 }
 
@@ -9576,9 +7353,7 @@ export default class Card extends View {
 
     let runtime_for_view = Rc::clone(&runtime);
     let window = cx.add_window(move |window, cx| {
-        let object = runtime_for_view
-            .instantiate(&view_type, window, cx)
-            .expect("instantiate");
+        let object = runtime_for_view.instantiate(&view_type, window, cx).expect("instantiate");
         ScriptView::new(runtime_for_view, object)
     });
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
@@ -9586,17 +7361,10 @@ export default class Card extends View {
 
     let tree = |context: &mut VisualTestContext| {
         let view = window.root(context).expect("view");
-        context.update(|_, cx| {
-            view.read(cx)
-                .snapshot()
-                .map(crate::RenderSnapshot::debug_tree)
-                .unwrap_or_default()
-        })
+        context.update(|_, cx| view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default())
     };
     let settle = |context: &mut VisualTestContext| {
-        context
-            .executor()
-            .advance_clock(std::time::Duration::from_millis(60));
+        context.executor().advance_clock(std::time::Duration::from_millis(60));
         context.run_until_parked();
         context.update(|window, cx| window.draw(cx).clear(cx));
         context.update(|window, cx| window.draw(cx).clear(cx));
@@ -9608,10 +7376,7 @@ export default class Card extends View {
     context.simulate_click(inside_the_surface(), Modifiers::default());
     context.update(|window, cx| window.draw(cx).clear(cx));
     let opened = tree(&mut context);
-    assert!(
-        opened.contains("HoverCard \"card\""),
-        "missing hover card: {opened}"
-    );
+    assert!(opened.contains("HoverCard \"card\""), "missing hover card: {opened}");
     assert!(
         opened.contains("text \"Body: 1\""),
         "resting on the trigger must put the content on screen, where a click reaches it: \
@@ -9624,10 +7389,7 @@ export default class Card extends View {
     context.simulate_click(inside_the_surface(), Modifiers::default());
     context.update(|window, cx| window.draw(cx).clear(cx));
     let closed = tree(&mut context);
-    assert!(
-        closed.contains("text \"Body: 1\""),
-        "the card closes once the pointer leaves, so the second click must not land: {closed}"
-    );
+    assert!(closed.contains("text \"Body: 1\""), "the card closes once the pointer leaves, so the second click must not land: {closed}");
 }
 
 /// The source the combobox tests render.
@@ -9730,9 +7492,7 @@ fn select_harness(cx: &mut TestAppContext) -> (VisualTestContext, gpui::Entity<S
 
     let runtime_for_view = Rc::clone(&runtime);
     let window = cx.add_window(move |window, cx| {
-        let object = runtime_for_view
-            .instantiate(&view_type, window, cx)
-            .expect("instantiate");
+        let object = runtime_for_view.instantiate(&view_type, window, cx).expect("instantiate");
         ScriptView::new(runtime_for_view, object)
     });
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
@@ -9745,12 +7505,7 @@ fn select_harness(cx: &mut TestAppContext) -> (VisualTestContext, gpui::Entity<S
 }
 
 fn described(context: &mut VisualTestContext, view: &gpui::Entity<ScriptView>) -> String {
-    context.update(|_, cx| {
-        view.read(cx)
-            .snapshot()
-            .map(crate::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    })
+    context.update(|_, cx| view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default())
 }
 
 /// Two frames, because a popup that has just been given content places it on
@@ -9769,42 +7524,25 @@ fn settle_popup(context: &mut VisualTestContext) {
 /// the same click stops landing. Escape also reports through `on_dismiss`
 /// first, which is what lets a script commit a pending value on the way out.
 #[gpui::test]
-fn a_select_carries_its_open_state_both_ways_and_draws_its_list_in_a_popup(
-    cx: &mut TestAppContext,
-) {
+fn a_select_carries_its_open_state_both_ways_and_draws_its_list_in_a_popup(cx: &mut TestAppContext) {
     let (mut context, view) = select_harness(cx);
 
     let before = described(&mut context, &view);
-    assert!(
-        before.contains("Select \"country\"") && before.contains("Popup \"country-popup\""),
-        "both roots must reach the description: {before}"
-    );
-    assert!(
-        before.contains("open:false"),
-        "a select starts shut: {before}"
-    );
+    assert!(before.contains("Select \"country\"") && before.contains("Popup \"country-popup\""), "both roots must reach the description: {before}");
+    assert!(before.contains("open:false"), "a select starts shut: {before}");
 
     // The pointer path first: the trigger the script drew owns the press, and
     // the list it drew appears in the popup above the window.
     context.simulate_click(on_the_select_trigger(), Modifiers::default());
     settle_popup(&mut context);
     let opened = described(&mut context, &view);
-    assert!(
-        opened.contains("open:true"),
-        "pressing the trigger must open the select: {opened}"
-    );
-    assert!(
-        opened.contains(":aria_active_descendant[]"),
-        "the script marks its own highlighted option; the root cannot: {opened}"
-    );
+    assert!(opened.contains("open:true"), "pressing the trigger must open the select: {opened}");
+    assert!(opened.contains(":aria_active_descendant[]"), "the script marks its own highlighted option; the root cannot: {opened}");
 
     context.simulate_click(inside_the_list(), Modifiers::default());
     settle_popup(&mut context);
     let chosen = described(&mut context, &view);
-    assert!(
-        chosen.contains("chosen:CN"),
-        "an open select must draw its list where a click reaches it: {chosen}"
-    );
+    assert!(chosen.contains("chosen:CN"), "an open select must draw its list where a click reaches it: {chosen}");
 
     // Escape needs the keyboard, and the root's actions are dispatched down the
     // focus path — a select nothing has focused hears no keys at all.
@@ -9813,32 +7551,20 @@ fn a_select_carries_its_open_state_both_ways_and_draws_its_list_in_a_popup(
     context.simulate_keystrokes("escape");
     settle_popup(&mut context);
     let dismissed = described(&mut context, &view);
-    assert!(
-        dismissed.contains("dismiss:1"),
-        "Escape must report the dismissal: {dismissed}"
-    );
-    assert!(
-        dismissed.contains("open:false"),
-        "and then the close, so the script can stop drawing the list: {dismissed}"
-    );
+    assert!(dismissed.contains("dismiss:1"), "Escape must report the dismissal: {dismissed}");
+    assert!(dismissed.contains("open:false"), "and then the close, so the script can stop drawing the list: {dismissed}");
 
     context.simulate_click(inside_the_list(), Modifiers::default());
     settle_popup(&mut context);
     let after = described(&mut context, &view);
-    assert!(
-        after.contains("open:false"),
-        "a closed select draws no list, so the click in it opens nothing: {after}"
-    );
+    assert!(after.contains("open:false"), "a closed select draws no list, so the click in it opens nothing: {after}");
 
     // And the keyboard opens it again, which is the other half of the loop: the
     // value goes out through `on_open_change` and comes back in through `open`.
     context.simulate_keystrokes("down");
     settle_popup(&mut context);
     let reopened = described(&mut context, &view);
-    assert!(
-        reopened.contains("open:true"),
-        "the down arrow must report the new open state back to the script: {reopened}"
-    );
+    assert!(reopened.contains("open:true"), "the down arrow must report the new open state back to the script: {reopened}");
 }
 
 /// Enter on an open root confirms; Enter on a shut one opens it instead, which
@@ -9853,18 +7579,12 @@ fn enter_confirms_an_open_select_and_opens_a_shut_one(cx: &mut TestAppContext) {
     context.simulate_keystrokes("enter");
     settle_popup(&mut context);
     let opened = described(&mut context, &view);
-    assert!(
-        opened.contains("open:true") && opened.contains("confirm:0"),
-        "Enter on a shut select opens it and confirms nothing: {opened}"
-    );
+    assert!(opened.contains("open:true") && opened.contains("confirm:0"), "Enter on a shut select opens it and confirms nothing: {opened}");
 
     context.simulate_keystrokes("enter");
     settle_popup(&mut context);
     let confirmed = described(&mut context, &view);
-    assert!(
-        confirmed.contains("confirm:1"),
-        "Enter on an open select confirms, with no payload to carry: {confirmed}"
-    );
+    assert!(confirmed.contains("confirm:1"), "Enter on an open select confirms, with no payload to carry: {confirmed}");
 }
 
 /// A `Popup` has no trigger to fall back on, so an omitted one is refused where
@@ -9883,10 +7603,7 @@ export default class NoTrigger extends View {
 }
 "#,
     );
-    assert!(
-        message.contains("Popup.new(id, trigger)"),
-        "the error must name the constructor: {message}"
-    );
+    assert!(message.contains("Popup.new(id, trigger)"), "the error must name the constructor: {message}");
 }
 
 /// The anchor grammar is one table shared by every anchored surface, so a
@@ -9907,10 +7624,7 @@ export default class BadAnchor extends View {
 "#,
     );
     for name in crate::materialize::ANCHOR_NAMES {
-        assert!(
-            message.contains(name),
-            "the error must list every legal corner, and `{name}` is missing: {message}"
-        );
+        assert!(message.contains(name), "the error must list every legal corner, and `{name}` is missing: {message}");
     }
 }
 
@@ -9932,18 +7646,9 @@ export default class NoHandle extends View {
 }
 "#,
     );
-    assert!(
-        message.contains("DatePicker.new(id, focus_handle)"),
-        "the error must name the constructor: {message}"
-    );
-    assert!(
-        message.contains("cx.focus_handle()"),
-        "and where a handle comes from: {message}"
-    );
-    assert!(
-        message.contains("no builder to supply one later"),
-        "and why it cannot simply be set afterwards: {message}"
-    );
+    assert!(message.contains("DatePicker.new(id, focus_handle)"), "the error must name the constructor: {message}");
+    assert!(message.contains("cx.focus_handle()"), "and where a handle comes from: {message}");
+    assert!(message.contains("no builder to supply one later"), "and why it cannot simply be set afterwards: {message}");
 }
 
 /// A picker holds no date, and in the shell it holds no keyboard either.
@@ -9992,9 +7697,7 @@ export default class Due extends View {
     let view_type = runtime.load_source("due.js", source).expect("load");
     let runtime_for_view = Rc::clone(&runtime);
     let (_root, context) = cx.add_window_view(move |window, cx| {
-        let object = runtime_for_view
-            .instantiate(&view_type, window, cx)
-            .expect("instantiate");
+        let object = runtime_for_view.instantiate(&view_type, window, cx).expect("instantiate");
         let view = cx.new(|_| ScriptView::new(runtime_for_view, object));
         crate::root::ShellRoot::new(view.into(), window, cx)
     });
@@ -10006,22 +7709,14 @@ export default class Due extends View {
     // The whole of what base wires for a picker: the constructor's handle is
     // its tab stop, so the window's focus order reaches the picker itself.
     context.update(|window, cx| window.focus_next(cx));
-    assert_eq!(
-        context.update(|window, cx| window.focused(cx)).as_ref(),
-        Some(&handles[0]),
-        "the constructor's handle must be the picker's tab stop"
-    );
+    assert_eq!(context.update(|window, cx| window.focused(cx)).as_ref(), Some(&handles[0]), "the constructor's handle must be the picker's tab stop");
 
     // And the documented gap: no key context, so no binding matches and the
     // controlled open state never moves.
     context.simulate_keystrokes("escape");
     context.simulate_keystrokes("enter");
     context.update(|window, cx| window.draw(cx).clear(cx));
-    assert_eq!(
-        context.update(|window, cx| window.focused(cx)).as_ref(),
-        Some(&handles[0]),
-        "nothing takes the keyboard away from the picker either"
-    );
+    assert_eq!(context.update(|window, cx| window.focused(cx)).as_ref(), Some(&handles[0]), "nothing takes the keyboard away from the picker either");
 }
 
 /// A tooltip is the one bound thing whose content outlives the render that
@@ -10061,58 +7756,31 @@ export default class Toolbar extends View {
     let view_type = runtime.load_source("toolbar.js", source).expect("load");
     let runtime_for_view = Rc::clone(&runtime);
     let (root, context) = cx.add_window_view(move |window, cx| {
-        let object = runtime_for_view
-            .instantiate(&view_type, window, cx)
-            .expect("instantiate");
+        let object = runtime_for_view.instantiate(&view_type, window, cx).expect("instantiate");
         let view = cx.new(|_| ScriptView::new(runtime_for_view, object));
         crate::root::ShellRoot::new(view.into(), window, cx)
     });
     context.update(|window, cx| window.draw(cx).clear(cx));
 
     let tree = context.update(|_, cx| {
-        root.read(cx)
-            .content()
-            .clone()
-            .downcast::<ScriptView>()
-            .ok()
-            .expect("the root was given a script view")
-            .read(cx)
-            .snapshot()
-            .map(crate::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
+        root.read(cx).content().clone().downcast::<ScriptView>().ok().expect("the root was given a script view").read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default()
     });
-    assert!(
-        tree.contains(r#":tooltip[Str("Save the document")]"#),
-        "the label has to survive into the description: {tree}"
-    );
+    assert!(tree.contains(r#":tooltip[Str("Save the document")]"#), "the label has to survive into the description: {tree}");
 
-    let overlay = context
-        .update(|window, cx| crate::root::ShellRoot::tooltip_overlay(window, cx))
-        .expect("a ShellRoot owns its window's tooltip layer");
+    let overlay = context.update(|window, cx| crate::root::ShellRoot::tooltip_overlay(window, cx)).expect("a ShellRoot owns its window's tooltip layer");
     let shows = Rc::new(Cell::new(0usize));
     let counter = Rc::clone(&shows);
-    let _subscription =
-        context.update(|_, cx| cx.observe(&overlay, move |_, _| counter.set(counter.get() + 1)));
+    let _subscription = context.update(|_, cx| cx.observe(&overlay, move |_, _| counter.set(counter.get() + 1)));
 
     // On the button, and still nothing: the delay is what stops a tooltip
     // appearing under a pointer that was only passing over the toolbar.
     context.simulate_mouse_move(point(px(20.), px(20.)), None, Modifiers::default());
     context.update(|window, cx| window.draw(cx).clear(cx));
-    assert_eq!(
-        shows.get(),
-        0,
-        "a tooltip must not appear the instant it is hovered"
-    );
+    assert_eq!(shows.get(), 0, "a tooltip must not appear the instant it is hovered");
 
-    context
-        .executor()
-        .advance_clock(std::time::Duration::from_millis(600));
+    context.executor().advance_clock(std::time::Duration::from_millis(600));
     context.run_until_parked();
-    assert_eq!(
-        shows.get(),
-        1,
-        "resting on the trigger must put the label up"
-    );
+    assert_eq!(shows.get(), 1, "resting on the trigger must put the label up");
 
     // And the layer actually renders what it was handed: the label view, the
     // positioner around it and the enter animation all run here.
@@ -10120,23 +7788,14 @@ export default class Toolbar extends View {
 
     context.simulate_mouse_move(point(px(20.), px(300.)), None, Modifiers::default());
     context.update(|window, cx| window.draw(cx).clear(cx));
-    context
-        .executor()
-        .advance_clock(std::time::Duration::from_millis(400));
+    context.executor().advance_clock(std::time::Duration::from_millis(400));
     context.run_until_parked();
-    assert_eq!(
-        shows.get(),
-        2,
-        "leaving the trigger must take the label away again"
-    );
+    assert_eq!(shows.get(), 2, "leaving the trigger must take the label away again");
 }
 
 #[gpui::test]
 fn a_click_cancels_the_pending_native_tooltip(cx: &mut TestAppContext) {
-    use gpui::{
-        AnyView, App, Context, InteractiveElement as _, IntoElement, Render,
-        StatefulInteractiveElement as _, Styled as _, Window, div,
-    };
+    use gpui::{AnyView, App, Context, InteractiveElement as _, IntoElement, Render, StatefulInteractiveElement as _, Styled as _, Window, div};
     use std::time::Duration;
 
     struct Label;
@@ -10155,7 +7814,10 @@ fn a_click_cancels_the_pending_native_tooltip(cx: &mut TestAppContext) {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let label = if self.folded { "Unfold sidebar" } else { "Fold sidebar" };
             let labels = self.labels.clone();
-            div().id("fold").w(px(200.)).h(px(40.))
+            div()
+                .id("fold")
+                .w(px(200.))
+                .h(px(40.))
                 .tooltip(move |_, cx: &mut App| -> AnyView {
                     labels.borrow_mut().push(label);
                     cx.new(|_| Label).into()
@@ -10216,14 +7878,8 @@ export default class Toolbar extends View {
 }
 "#,
     );
-    assert!(
-        message.contains("tooltip(text) expects a string"),
-        "the message has to name the method and the type it wanted: {message}"
-    );
-    assert!(
-        message.contains("not bound yet"),
-        "and has to say that the element form is the thing that is missing: {message}"
-    );
+    assert!(message.contains("tooltip(text) expects a string"), "the message has to name the method and the type it wanted: {message}");
+    assert!(message.contains("not bound yet"), "and has to say that the element form is the thing that is missing: {message}");
 
     let message = render_error(
         cx,
@@ -10239,10 +7895,7 @@ export default class Toolbar extends View {
 }
 "#,
     );
-    assert!(
-        message.contains("`tooltip` does not take a function"),
-        "a function is the mistake a script is most likely to make here: {message}"
-    );
+    assert!(message.contains("`tooltip` does not take a function"), "a function is the mistake a script is most likely to make here: {message}");
 }
 
 /// Renders `source` once and returns the message it failed with.
@@ -10254,14 +7907,9 @@ fn render_error(cx: &mut TestAppContext, name: &str, source: &str) -> String {
     let view_type = runtime.load_source(name, source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
 
-    context
-        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-        .expect_err("the script must fail where the call was written")
-        .to_string()
+    context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).expect_err("the script must fail where the call was written").to_string()
 }
 const RESIZABLE: &str = r#"
 import { View, div } from "gpui-kit";
@@ -10299,15 +7947,11 @@ fn a_resizable_group_sizes_its_panels_and_reports_a_drag(cx: &mut TestAppContext
 
     let runtime = ShellRuntime::new_isolated().expect("runtime");
     cx.update(|cx| runtime.set_global(cx));
-    let view_type = runtime
-        .load_source("workspace.js", RESIZABLE)
-        .expect("load");
+    let view_type = runtime.load_source("workspace.js", RESIZABLE).expect("load");
 
     let runtime_for_view = Rc::clone(&runtime);
     let window = cx.add_window(move |window, cx| {
-        let object = runtime_for_view
-            .instantiate(&view_type, window, cx)
-            .expect("instantiate");
+        let object = runtime_for_view.instantiate(&view_type, window, cx).expect("instantiate");
         ScriptView::new(runtime_for_view, object)
     });
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
@@ -10315,66 +7959,28 @@ fn a_resizable_group_sizes_its_panels_and_reports_a_drag(cx: &mut TestAppContext
     context.update(|window, cx| window.draw(cx).clear(cx));
 
     let view = window.root(&mut context).expect("view");
-    let tree = |context: &mut VisualTestContext| {
-        context.update(|_, cx| {
-            view.read(cx)
-                .snapshot()
-                .map(crate::RenderSnapshot::debug_tree)
-                .unwrap_or_default()
-        })
-    };
+    let tree = |context: &mut VisualTestContext| context.update(|_, cx| view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default());
 
     let described = tree(&mut context);
-    assert!(
-        described.contains("h_resizable \"workspace\""),
-        "the axis is the constructor, so the dump has to name which one: {described}"
-    );
-    assert!(
-        described.contains("resizable_panel :panel_size[Number(220.0)]"),
-        "a panel's initial size is the panel's, not a width and a height: {described}"
-    );
-    assert!(
-        described.contains(":size_range[Number(120.0), Number(320.0)]"),
-        "both ends of the range must survive into the description: {described}"
-    );
-    assert!(
-        described.contains(":panel_visible[Bool(true)]"),
-        "visibility is a panel builder, so it must be described: {described}"
-    );
+    assert!(described.contains("h_resizable \"workspace\""), "the axis is the constructor, so the dump has to name which one: {described}");
+    assert!(described.contains("resizable_panel :panel_size[Number(220.0)]"), "a panel's initial size is the panel's, not a width and a height: {described}");
+    assert!(described.contains(":size_range[Number(120.0), Number(320.0)]"), "both ends of the range must survive into the description: {described}");
+    assert!(described.contains(":panel_visible[Bool(true)]"), "visibility is a panel builder, so it must be described: {described}");
 
     // The boundary sits at 220; the handle straddles it, four pixels either
     // side. Each event is followed by a frame, because the group reads the
     // panel being dragged out of the state the previous frame left behind.
-    context.simulate_mouse_down(
-        point(px(218.), px(100.)),
-        gpui::MouseButton::Left,
-        Modifiers::default(),
-    );
+    context.simulate_mouse_down(point(px(218.), px(100.)), gpui::MouseButton::Left, Modifiers::default());
     context.update(|window, cx| window.draw(cx).clear(cx));
-    context.simulate_mouse_move(
-        point(px(240.), px(100.)),
-        Some(gpui::MouseButton::Left),
-        Modifiers::default(),
-    );
+    context.simulate_mouse_move(point(px(240.), px(100.)), Some(gpui::MouseButton::Left), Modifiers::default());
     context.update(|window, cx| window.draw(cx).clear(cx));
-    context.simulate_mouse_move(
-        point(px(300.), px(100.)),
-        Some(gpui::MouseButton::Left),
-        Modifiers::default(),
-    );
+    context.simulate_mouse_move(point(px(300.), px(100.)), Some(gpui::MouseButton::Left), Modifiers::default());
     context.update(|window, cx| window.draw(cx).clear(cx));
-    context.simulate_mouse_up(
-        point(px(300.), px(100.)),
-        gpui::MouseButton::Left,
-        Modifiers::default(),
-    );
+    context.simulate_mouse_up(point(px(300.), px(100.)), gpui::MouseButton::Left, Modifiers::default());
     context.update(|window, cx| window.draw(cx).clear(cx));
 
     let dragged = tree(&mut context);
-    assert!(
-        dragged.contains("text \"Editor 300/100\""),
-        "the drag must reach the script as a plain array of pixel sizes: {dragged}"
-    );
+    assert!(dragged.contains("text \"Editor 300/100\""), "the drag must reach the script as a plain array of pixel sizes: {dragged}");
 }
 
 /// A `resizable_panel()` renders only inside a group — base's panel reads its
@@ -10400,18 +8006,11 @@ export default class Loose extends View {
     let view_type = runtime.load_source("loose.js", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
 
-    let error = context
-        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-        .expect_err("a panel outside a group must fail at the script call site");
+    let error = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).expect_err("a panel outside a group must fail at the script call site");
 
-    assert!(
-        error.to_string().contains("h_resizable"),
-        "the error must name where a panel belongs: {error}"
-    );
+    assert!(error.to_string().contains("h_resizable"), "the error must name where a panel belongs: {error}");
 }
 
 #[gpui::test]
@@ -10432,10 +8031,7 @@ export default class Workspace extends View {
 }
 "#,
     );
-    assert!(
-        message.contains("maximum") && message.contains("minimum"),
-        "the range must be refused before a drag reaches Rust clamp: {message}"
-    );
+    assert!(message.contains("maximum") && message.contains("minimum"), "the range must be refused before a drag reaches Rust clamp: {message}");
 }
 
 /// The script every virtual list test below renders, parameterized by what the
@@ -10534,50 +8130,27 @@ export default class Rows extends View {
   }
 }
 "#;
-    let view_type = runtime
-        .load_source("pressed-list.js", source)
-        .expect("load");
+    let view_type = runtime.load_source("pressed-list.js", source).expect("load");
     let runtime_for_view = Rc::clone(&runtime);
     let window = cx.add_window(move |window, cx| {
-        let view = runtime_for_view
-            .instantiate_view(&view_type, window, cx)
-            .expect("instantiate");
+        let view = runtime_for_view.instantiate_view(&view_type, window, cx).expect("instantiate");
         RootedScriptView(view)
     });
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
     context.update(|window, cx| window.draw(cx).clear(cx));
     context.update(|window, cx| window.draw(cx).clear(cx));
-    let view = window
-        .root(&mut context)
-        .expect("view")
-        .read_with(&context, |root, _| root.0.clone());
+    let view = window.root(&mut context).expect("view").read_with(&context, |root, _| root.0.clone());
 
     // The second row spans 40..80; press ten pixels into it.
-    context.simulate_mouse_move(
-        point(px(150.), px(50.)),
-        gpui::MouseButton::Right,
-        Modifiers::default(),
-    );
-    context.simulate_mouse_down(
-        point(px(150.), px(50.)),
-        gpui::MouseButton::Right,
-        Modifiers::default(),
-    );
+    context.simulate_mouse_move(point(px(150.), px(50.)), gpui::MouseButton::Right, Modifiers::default());
+    context.simulate_mouse_down(point(px(150.), px(50.)), gpui::MouseButton::Right, Modifiers::default());
     context.run_until_parked();
     context.update(|window, cx| window.draw(cx).clear(cx));
 
-    let tree = context.update(|_, cx| {
-        view.read(cx)
-            .snapshot()
-            .map(crate::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    });
+    let tree = context.update(|_, cx| view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default());
     // The key names the row, the press is measured from that row's own box,
     // and a right press is not a click.
-    assert!(
-        tree.contains("pressed beta right at 10 of 40 clicked none"),
-        "a right press must reach the list's secondary handler with the row it landed on:\n{tree}"
-    );
+    assert!(tree.contains("pressed beta right at 10 of 40 clicked none"), "a right press must reach the list's secondary handler with the row it landed on:\n{tree}");
 }
 
 /// Rebuilds the description so that what the item renderer recorded during the
@@ -10594,56 +8167,28 @@ fn redraw_and_read(context: &mut VisualTestContext, view: &gpui::Entity<ScriptVi
         })
     });
     context.update(|window, cx| window.draw(cx).clear(cx));
-    context.update(|_, cx| {
-        view.read(cx)
-            .snapshot()
-            .map(crate::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    })
+    context.update(|_, cx| view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default())
 }
 
 /// The `start..end` the item renderer was last asked for, read out of the tree.
 fn reported_range(tree: &str) -> (usize, usize) {
-    let text = tree
-        .split("range ")
-        .nth(1)
-        .unwrap_or_else(|| panic!("no reported range in: {tree}"));
+    let text = tree.split("range ").nth(1).unwrap_or_else(|| panic!("no reported range in: {tree}"));
     let (start, rest) = text.split_once("..").expect("a start and an end");
-    let end = rest
-        .split(|character: char| !character.is_ascii_digit())
-        .next()
-        .expect("an end");
-    (
-        start.parse().expect("a start index"),
-        end.parse().expect("an end index"),
-    )
+    let end = rest.split(|character: char| !character.is_ascii_digit()).next().expect("an end");
+    (start.parse().expect("a start index"), end.parse().expect("an end index"))
 }
 
-fn mount_virtual_list(
-    cx: &mut TestAppContext,
-    extra: &str,
-) -> (
-    Rc<ShellRuntime>,
-    gpui::WindowHandle<RootedScriptView>,
-    gpui::Entity<ScriptView>,
-    VisualTestContext,
-) {
+fn mount_virtual_list(cx: &mut TestAppContext, extra: &str) -> (Rc<ShellRuntime>, gpui::WindowHandle<RootedScriptView>, gpui::Entity<ScriptView>, VisualTestContext) {
     mount_list_source(cx, &virtual_list_source(extra))
 }
 
 fn scroll_by(context: &mut VisualTestContext, dy: f32) {
-    context.simulate_event(gpui::ScrollEvent {
-        position: point(px(150.), px(100.)),
-        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(dy))),
-        ..Default::default()
-    });
+    context.simulate_event(gpui::ScrollEvent { position: point(px(150.), px(100.)), delta: gpui::ScrollDelta::Pixels(point(px(0.), px(dy))), ..Default::default() });
     context.update(|window, cx| window.draw(cx).clear(cx));
 }
 
 #[gpui::test]
-fn a_virtual_list_describes_only_the_visible_window_and_follows_the_scroll(
-    cx: &mut TestAppContext,
-) {
+fn a_virtual_list_describes_only_the_visible_window_and_follows_the_scroll(cx: &mut TestAppContext) {
     assert_the_visible_window_follows_the_scroll(cx, &virtual_list_source(""));
 }
 
@@ -10652,10 +8197,7 @@ fn a_virtual_lists_handlers_do_not_accumulate_while_it_is_scrolled(cx: &mut Test
     let (runtime, _window, view, mut context) = mount_virtual_list(cx, "");
 
     let settled = runtime.live_callbacks();
-    assert!(
-        settled > 0,
-        "the list registers its renderer, key resolver and click handler"
-    );
+    assert!(settled > 0, "the list registers its renderer, key resolver and click handler");
 
     // Forty passes over the item renderer — two per frame, one to measure and
     // one to place. Each describes twenty rows. If a row could register a
@@ -10679,33 +8221,17 @@ fn a_virtual_lists_handlers_do_not_accumulate_while_it_is_scrolled(cx: &mut Test
     for _ in 0..5 {
         redraw_and_read(&mut context, &view);
     }
-    assert_eq!(
-        runtime.live_callbacks(),
-        settled * 2,
-        "a rendered generation and the one it replaced, and nothing older"
-    );
+    assert_eq!(runtime.live_callbacks(), settled * 2, "a rendered generation and the one it replaced, and nothing older");
 }
 
 #[gpui::test]
 fn a_row_cannot_register_a_handler_of_its_own(cx: &mut TestAppContext) {
-    let (_runtime, _window, view, mut context) = mount_virtual_list(
-        cx,
-        "try { row.on_click(() => {}); } catch (error) { this.refused = String(error.message); }",
-    );
+    let (_runtime, _window, view, mut context) = mount_virtual_list(cx, "try { row.on_click(() => {}); } catch (error) { this.refused = String(error.message); }");
 
     let tree = redraw_and_read(&mut context, &view);
-    assert!(
-        tree.contains("refused"),
-        "the view reports what the row was told: {tree}"
-    );
-    let refused = tree
-        .split("refused ")
-        .nth(1)
-        .unwrap_or_else(|| panic!("no refusal in: {tree}"));
-    assert!(
-        refused.contains("on_item_click"),
-        "the refusal must name what to use instead: {refused}"
-    );
+    assert!(tree.contains("refused"), "the view reports what the row was told: {tree}");
+    let refused = tree.split("refused ").nth(1).unwrap_or_else(|| panic!("no refusal in: {tree}"));
+    assert!(refused.contains("on_item_click"), "the refusal must name what to use instead: {refused}");
 }
 
 /// The row helpers an application already has all take the `cx` of the render
@@ -10721,10 +8247,7 @@ fn an_item_renderer_may_use_the_cx_of_the_render_that_registered_it(cx: &mut Tes
     );
 
     let tree = redraw_and_read(&mut context, &view);
-    assert!(
-        tree.contains("refused none"),
-        "the enclosing render's cx must still speak for a live call here: {tree}"
-    );
+    assert!(tree.contains("refused none"), "the enclosing render's cx must still speak for a live call here: {tree}");
 }
 
 /// And no further than that. Adopting one generation is what keeps the rule
@@ -10778,26 +8301,18 @@ export default class Rows extends View {
     let view_type = runtime.load_source("stale-rows.js", source).expect("load");
     let runtime_for_view = Rc::clone(&runtime);
     let window = cx.add_window(move |window, cx| {
-        let view = runtime_for_view
-            .instantiate_view(&view_type, window, cx)
-            .expect("instantiate");
+        let view = runtime_for_view.instantiate_view(&view_type, window, cx).expect("instantiate");
         RootedScriptView(view)
     });
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
     context.update(|window, cx| window.draw(cx).clear(cx));
-    let view = window
-        .root(&mut context)
-        .expect("view")
-        .read_with(&context, |root, _| root.0.clone());
+    let view = window.root(&mut context).expect("view").read_with(&context, |root, _| root.0.clone());
 
     // The first pass has no earlier render to reach for; the second does, and
     // the third is what shows what the second decided.
     redraw_and_read(&mut context, &view);
     let tree = redraw_and_read(&mut context, &view);
-    assert!(
-        tree.contains("result refused"),
-        "only the render that registered the renderer is adopted: {tree}"
-    );
+    assert!(tree.contains("result refused"), "only the render that registered the renderer is adopted: {tree}");
 }
 
 #[gpui::test]
@@ -10852,9 +8367,7 @@ export default class Rows extends View {
     let view_type = runtime.load_source("stable-list.js", source).expect("load");
     let runtime_for_view = Rc::clone(&runtime);
     let window = cx.add_window(move |window, cx| {
-        let object = runtime_for_view
-            .instantiate(&view_type, window, cx)
-            .expect("instantiate");
+        let object = runtime_for_view.instantiate(&view_type, window, cx).expect("instantiate");
         ScriptView::new(runtime_for_view, object)
     });
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
@@ -10870,15 +8383,10 @@ export default class Rows extends View {
             .children()
             .iter()
             .find_map(|child| {
-                snapshot
-                    .arena()
-                    .node(*child)?
-                    .ops()
-                    .iter()
-                    .find_map(|op| match op {
-                        crate::spec::SpecOp::Callback("on_item_click", callback) => Some(*callback),
-                        _ => None,
-                    })
+                snapshot.arena().node(*child)?.ops().iter().find_map(|op| match op {
+                    crate::spec::SpecOp::Callback("on_item_click", callback) => Some(*callback),
+                    _ => None,
+                })
             })
             .expect("item click callback")
     });
@@ -10890,16 +8398,8 @@ export default class Rows extends View {
     context.update(|window, cx| runtime.dispatch_item_key(old_callback, "alpha", window, cx));
     context.update(|window, cx| window.draw(cx).clear(cx));
 
-    let tree = context.update(|_, cx| {
-        view.read(cx)
-            .snapshot()
-            .map(crate::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    });
-    assert!(
-        tree.contains("clicked alpha,alpha"),
-        "an old event must keep addressing the item that owned its hit box: {tree}"
-    );
+    let tree = context.update(|_, cx| view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default());
+    assert!(tree.contains("clicked alpha,alpha"), "an old event must keep addressing the item that owned its hit box: {tree}");
 }
 
 #[gpui::test]
@@ -10922,27 +8422,15 @@ export default class Both extends View {
     let view_type = runtime.load_source("both.js", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
-    let tree = context.update(|window, cx| {
-        runtime
-            .render_to_spec(&object, None, window, cx)
-            .expect("render")
-    });
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
+    let tree = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx).expect("render"));
 
     // One number and three numbers describe the same three items: the count is
     // the list's own argument either way, which is what keeps a hundred
     // thousand uniform rows from crossing the boundary a hundred thousand
     // times.
-    assert!(
-        tree.contains("v_virtual_list \"uniform\" \u{d7}3"),
-        "a uniform extent must still size every item: {tree}"
-    );
-    assert!(
-        tree.contains("h_virtual_list \"explicit\" \u{d7}3"),
-        "an explicit list of extents must survive: {tree}"
-    );
+    assert!(tree.contains("v_virtual_list \"uniform\" \u{d7}3"), "a uniform extent must still size every item: {tree}");
+    assert!(tree.contains("h_virtual_list \"explicit\" \u{d7}3"), "an explicit list of extents must survive: {tree}");
 }
 
 #[gpui::test]
@@ -10963,17 +8451,10 @@ export default class Mismatched extends View {
     let view_type = runtime.load_source("mismatched.js", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
 
-    let error = context
-        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-        .expect_err("two extents for three items must fail where it was written");
-    assert!(
-        error.to_string().contains("item sizes"),
-        "the error must say which argument disagrees: {error}"
-    );
+    let error = context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx)).expect_err("two extents for three items must fail where it was written");
+    assert!(error.to_string().contains("item sizes"), "the error must say which argument disagrees: {error}");
 }
 
 #[gpui::test]
@@ -11033,56 +8514,29 @@ export default class Probe extends View {
   }
 }
 "#;
-    let view_type = runtime
-        .load_source("dialog-rebuild.js", source)
-        .expect("load");
+    let view_type = runtime.load_source("dialog-rebuild.js", source).expect("load");
     let runtime_for_view = Rc::clone(&runtime);
     let (root, context) = cx.add_window_view(move |window, cx| {
-        let object = runtime_for_view
-            .instantiate(&view_type, window, cx)
-            .expect("instantiate");
+        let object = runtime_for_view.instantiate(&view_type, window, cx).expect("instantiate");
         let view = cx.new(|_| ScriptView::new(runtime_for_view, object));
         crate::root::ShellRoot::new(view.into(), window, cx)
     });
-    context
-        .executor()
-        .advance_clock(std::time::Duration::from_millis(10));
+    context.executor().advance_clock(std::time::Duration::from_millis(10));
     context.run_until_parked();
     context.update(|window, cx| window.draw(cx).clear(cx));
 
-    let dialog = context
-        .update(|_, cx| root.read(cx).topmost_dialog().cloned())
-        .expect("the dialog the script opened")
-        .downcast::<ScriptView>()
-        .expect("a script dialog");
-    let opened = context.update(|_, cx| {
-        dialog
-            .read(cx)
-            .snapshot()
-            .map(crate::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    });
+    let dialog = context.update(|_, cx| root.read(cx).topmost_dialog().cloned()).expect("the dialog the script opened").downcast::<ScriptView>().expect("a script dialog");
+    let opened = context.update(|_, cx| dialog.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default());
     assert!(opened.contains("dialog:pending"), "{opened}");
 
     // The state the closure reads moves, and nothing here is the dialog's own
     // view to notify -- `window.refresh()` is the call for exactly that.
-    context
-        .executor()
-        .advance_clock(std::time::Duration::from_millis(20));
+    context.executor().advance_clock(std::time::Duration::from_millis(20));
     context.run_until_parked();
     context.update(|window, cx| window.draw(cx).clear(cx));
 
-    let refreshed = context.update(|_, cx| {
-        dialog
-            .read(cx)
-            .snapshot()
-            .map(crate::RenderSnapshot::debug_tree)
-            .unwrap_or_default()
-    });
-    assert!(
-        refreshed.contains("dialog:settled"),
-        "the dialog must rebuild from the state it closes over:\n{refreshed}"
-    );
+    let refreshed = context.update(|_, cx| dialog.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default());
+    assert!(refreshed.contains("dialog:settled"), "the dialog must rebuild from the state it closes over:\n{refreshed}");
 }
 
 #[gpui::test]
@@ -11100,24 +8554,15 @@ export default class SparseSizes extends View {
   }
 }
 "#;
-    let view_type = runtime
-        .load_source("sparse-sizes.js", source)
-        .expect("load");
+    let view_type = runtime.load_source("sparse-sizes.js", source).expect("load");
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
 
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
-    }));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| context.update(|window, cx| runtime.render_to_spec(&object, None, window, cx))));
     let result = result.expect("a sparse array must not panic or abort the host");
     let error = result.expect_err("the sparse size array must be rejected");
-    assert!(
-        error.to_string().contains("item_sizes"),
-        "the error must identify the oversized argument: {error}"
-    );
+    assert!(error.to_string().contains("item_sizes"), "the error must identify the oversized argument: {error}");
 }
 
 /// An application effect installs native state that outlives the render that
@@ -11134,35 +8579,20 @@ fn retiring_an_application_generation_runs_its_app_effect_cleanups(cx: &mut Test
 
     cx.update(crate::init);
     let runtime = ShellRuntime::new_isolated().unwrap();
-    let directory = std::env::temp_dir().join(format!(
-        "gpui-shell-app-effect-retire-{}",
-        std::process::id()
-    ));
+    let directory = std::env::temp_dir().join(format!("gpui-shell-app-effect-retire-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&directory);
     std::fs::create_dir_all(&directory).unwrap();
-    std::fs::write(
-        directory.join("main.js"),
-        "export default class Effectful { render() { return \"effect\"; } }\n",
-    )
-    .unwrap();
+    std::fs::write(directory.join("main.js"), "export default class Effectful { render() { return \"effect\"; } }\n").unwrap();
 
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
     let view_type = context
         .update(|window, cx| {
-            let (_scope, _) = crate::scope::enter_runtime(
-                &runtime,
-                window,
-                cx,
-                crate::scope::ScopePhase::Event,
-                None,
-            );
+            let (_scope, _) = crate::scope::enter_runtime(&runtime, window, cx, crate::scope::ScopePhase::Event, None);
             runtime.load_app(&directory, "main.js")
         })
         .unwrap();
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .unwrap();
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).unwrap();
     let application = object.application_generation().unwrap();
     let runtime_for_view = runtime.clone();
     let view = context.update(|_, cx| cx.new(|_| ScriptView::new(runtime_for_view, object)));
@@ -11190,24 +8620,12 @@ fn retiring_an_application_generation_runs_its_app_effect_cleanups(cx: &mut Test
         })
         .unwrap();
     context.run_until_parked();
-    assert_eq!(
-        installs.load(Ordering::SeqCst),
-        1,
-        "the effect must install"
-    );
-    assert_eq!(
-        cleanups.load(Ordering::SeqCst),
-        0,
-        "an installed effect stays installed while its generation is live"
-    );
+    assert_eq!(installs.load(Ordering::SeqCst), 1, "the effect must install");
+    assert_eq!(cleanups.load(Ordering::SeqCst), 0, "an installed effect stays installed while its generation is live");
 
     context.update(|_, cx| runtime.release_application_generation(&application, cx));
 
-    assert_eq!(
-        cleanups.load(Ordering::SeqCst),
-        1,
-        "retiring the generation must run the cleanup, not wait for the view"
-    );
+    assert_eq!(cleanups.load(Ordering::SeqCst), 1, "retiring the generation must run the cleanup, not wait for the view");
     let _ = std::fs::remove_dir_all(&directory);
 }
 
@@ -11303,10 +8721,7 @@ fn assert_the_visible_window_follows_the_scroll(cx: &mut TestAppContext, source:
 
     let (start, end) = reported_range(&redraw_and_read(&mut context, &view));
     assert_eq!(start, 0, "an unscrolled list starts at its first item");
-    assert!(
-        (10..=13).contains(&end),
-        "a 200px box of 20px rows shows about ten of five hundred, not {end}"
-    );
+    assert!((10..=13).contains(&end), "a 200px box of 20px rows shows about ten of five hundred, not {end}");
 
     // Ten rows down. The script has to be asked again, with a different range:
     // that it is asked at all is the whole of what separates these components
@@ -11315,14 +8730,8 @@ fn assert_the_visible_window_follows_the_scroll(cx: &mut TestAppContext, source:
     scroll_by(&mut context, -200.);
 
     let (scrolled_start, scrolled_end) = reported_range(&redraw_and_read(&mut context, &view));
-    assert_eq!(
-        scrolled_start, 10,
-        "200px of 20px rows is ten items; the window must start there"
-    );
-    assert!(
-        scrolled_end > end,
-        "the window must have moved down the collection: {scrolled_start}..{scrolled_end}"
-    );
+    assert_eq!(scrolled_start, 10, "200px of 20px rows is ten items; the window must start there");
+    assert!(scrolled_end > end, "the window must have moved down the collection: {scrolled_start}..{scrolled_end}");
 }
 
 /// Rows are twenty pixels tall and the list starts at the top of the window, so
@@ -11334,10 +8743,7 @@ fn assert_a_click_reports_the_row_key(cx: &mut TestAppContext, source: &str, y: 
     context.update(|window, cx| window.draw(cx).clear(cx));
 
     let tree = redraw_and_read(&mut context, &view);
-    assert!(
-        tree.contains("clicked 2"),
-        "the click must arrive with the item's stable key: {tree}"
-    );
+    assert!(tree.contains("clicked 2"), "the click must arrive with the item's stable key: {tree}");
 }
 
 /// Loads one script source as the window's own root view and draws it once.
@@ -11346,15 +8752,7 @@ fn assert_a_click_reports_the_row_key(cx: &mut TestAppContext, source: &str, y: 
 /// throwaway element would leave every later frame going to the real root
 /// instead, and a lazy list only says anything once it has been laid out more
 /// than once.
-fn mount_list_source(
-    cx: &mut TestAppContext,
-    source: &str,
-) -> (
-    Rc<ShellRuntime>,
-    gpui::WindowHandle<RootedScriptView>,
-    gpui::Entity<ScriptView>,
-    VisualTestContext,
-) {
+fn mount_list_source(cx: &mut TestAppContext, source: &str) -> (Rc<ShellRuntime>, gpui::WindowHandle<RootedScriptView>, gpui::Entity<ScriptView>, VisualTestContext) {
     cx.update(crate::init);
     let runtime = ShellRuntime::new_isolated().expect("runtime");
     cx.update(|cx| runtime.set_global(cx));
@@ -11362,24 +8760,17 @@ fn mount_list_source(
 
     let runtime_for_view = Rc::clone(&runtime);
     let window = cx.add_window(move |window, cx| {
-        let view = runtime_for_view
-            .instantiate_view(&view_type, window, cx)
-            .expect("instantiate");
+        let view = runtime_for_view.instantiate_view(&view_type, window, cx).expect("instantiate");
         RootedScriptView(view)
     });
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
     context.update(|window, cx| window.draw(cx).clear(cx));
-    let view = window
-        .root(&mut context)
-        .expect("view")
-        .read_with(&context, |root, _| root.0.clone());
+    let view = window.root(&mut context).expect("view").read_with(&context, |root, _| root.0.clone());
     (runtime, window, view, context)
 }
 
 #[gpui::test]
-fn a_uniform_list_describes_only_the_visible_window_and_follows_the_scroll(
-    cx: &mut TestAppContext,
-) {
+fn a_uniform_list_describes_only_the_visible_window_and_follows_the_scroll(cx: &mut TestAppContext) {
     assert_the_visible_window_follows_the_scroll(cx, uniform_list_source());
 }
 
@@ -11407,10 +8798,7 @@ fn a_list_measures_each_item_and_follows_the_scroll(cx: &mut TestAppContext) {
     scroll_by(&mut context, -200.);
 
     let (_, scrolled_end) = reported_range(&redraw_and_read(&mut context, &view));
-    assert!(
-        scrolled_end > end,
-        "the window must have moved down the collection: ends at {scrolled_end}, was {end}"
-    );
+    assert!(scrolled_end > end, "the window must have moved down the collection: ends at {scrolled_end}, was {end}");
 }
 
 #[gpui::test]

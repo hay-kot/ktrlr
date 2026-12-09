@@ -65,25 +65,18 @@ impl Alert {
 
     fn card(self) -> Div {
         let color = c(self.token());
-        div()
-            .flex()
-            .flex_col()
-            .my(z(6.0))
-            .pl(z(14.0))
-            .border_l_4()
-            .border_color(color)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(z(6.0))
-                    .mb(z(2.0))
-                    .text_color(color)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(z(tokens::text::BODY))
-                    .child(ui::icon(self.icon(), 14.0, color))
-                    .child(self.title()),
-            )
+        div().flex().flex_col().my(z(6.0)).pl(z(14.0)).border_l_4().border_color(color).child(
+            div()
+                .flex()
+                .items_center()
+                .gap(z(6.0))
+                .mb(z(2.0))
+                .text_color(color)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(z(tokens::text::BODY))
+                .child(ui::icon(self.icon(), 14.0, color))
+                .child(self.title()),
+        )
     }
 }
 

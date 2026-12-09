@@ -44,12 +44,7 @@ const FAKE: &str = env!("CARGO_BIN_EXE_ktrl-test-fake");
 
 impl Scratch {
     pub fn new() -> Self {
-        let scratch = Scratch {
-            dir: tempfile::Builder::new()
-                .prefix("ktrl-")
-                .tempdir_in(scratch_base())
-                .unwrap(),
-        };
+        let scratch = Scratch { dir: tempfile::Builder::new().prefix("ktrl-").tempdir_in(scratch_base()).unwrap() };
         scratch.install_tool("hc");
         scratch.install_tool("ssh");
         scratch.install_tool("run-env");
@@ -171,12 +166,7 @@ impl Scratch {
     /// Runs `args`, expects exit 0 and parses the one JSON line on stdout.
     pub fn json(&self, args: &[&str]) -> serde_json::Value {
         let output = self.run(args);
-        assert_eq!(
-            output.status.code(),
-            Some(0),
-            "{args:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        assert_eq!(output.status.code(), Some(0), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
         parse_line(&output.stdout)
     }
 }
@@ -262,7 +252,16 @@ impl Scratch {
         std::fs::create_dir_all(self.path("data")).unwrap();
         let mut ids = vec!["t-same0001".to_owned(), "t-epic0001".to_owned()];
         let mut store = ktrlr_tasks::TaskStore::open(&self.path("data/ktrlr.db")).unwrap().with_ids(move |_| ids.pop().expect("a seeded id"));
-        let item = |kind, title: &str, parent_id: Option<String>| NewItem { kind, title: title.to_owned(), desc: String::new(), parent_id, repo: String::new(), tags: Vec::new(), session_id: String::new(), props: Default::default() };
+        let item = |kind, title: &str, parent_id: Option<String>| NewItem {
+            kind,
+            title: title.to_owned(),
+            desc: String::new(),
+            parent_id,
+            repo: String::new(),
+            tags: Vec::new(),
+            session_id: String::new(),
+            props: Default::default(),
+        };
         store.create(item(ItemType::Epic, &format!("{title} epic"), None)).unwrap();
         store.create(item(ItemType::Task, title, Some("t-epic0001".to_owned()))).unwrap();
         store.update("t-same0001", ItemUpdate { status: Some(status), ..ItemUpdate::default() }).unwrap();
@@ -273,9 +272,32 @@ impl Scratch {
         std::fs::create_dir_all(self.path("data")).unwrap();
         let mut store = runs::RunStore::open(&self.path("data/runs.db")).unwrap();
         let now = runs::Timestamp(at);
-        let run = runs::Run { id: id.into(), machine: "local".into(), kind: "command".into(), title: title.into(), status, links: runs::Links::default(), error: None, created_at: now, started_at: Some(now), ended_at: Some(now), tags: Vec::new() };
+        let run = runs::Run {
+            id: id.into(),
+            machine: "local".into(),
+            kind: "command".into(),
+            title: title.into(),
+            status,
+            links: runs::Links::default(),
+            error: None,
+            created_at: now,
+            started_at: Some(now),
+            ended_at: Some(now),
+            tags: Vec::new(),
+        };
         store.insert_run(&run).unwrap();
-        let step = runs::Step { run_id: id.into(), idx: 0, title: title.into(), command: Some(vec!["echo".into(), title.into()]), cwd: Some(cwd.into()), env: Default::default(), status: runs::StepStatus::Succeeded, exit_code: Some(0), started_at: Some(now), ended_at: Some(now) };
+        let step = runs::Step {
+            run_id: id.into(),
+            idx: 0,
+            title: title.into(),
+            command: Some(vec!["echo".into(), title.into()]),
+            cwd: Some(cwd.into()),
+            env: Default::default(),
+            status: runs::StepStatus::Succeeded,
+            exit_code: Some(0),
+            started_at: Some(now),
+            ended_at: Some(now),
+        };
         store.save_step(&step).unwrap();
         store.append_lines(id, &[runs::NewLine { step: 0, stream: runs::Stream::Stdout, text: format!("line of {}", self.path("data").display()), at: now }]).unwrap();
     }
@@ -406,22 +428,13 @@ impl Drop for Scratch {
 
 pub fn parse_line(bytes: &[u8]) -> serde_json::Value {
     let text = String::from_utf8_lossy(bytes);
-    assert_eq!(
-        text.trim_end().lines().count(),
-        1,
-        "expected one line, got {text:?}"
-    );
+    assert_eq!(text.trim_end().lines().count(), 1, "expected one line, got {text:?}");
     serde_json::from_str(text.trim()).unwrap()
 }
 
 /// Runs the command to the end, or kills it after 60 s.
 pub fn run_with_deadline(mut command: Command) -> Output {
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     // Drain both pipes on threads so a full pipe cannot stall the child.
     let mut stdout = child.stdout.take().unwrap();
     let mut stderr = child.stderr.take().unwrap();
@@ -438,11 +451,7 @@ pub fn run_with_deadline(mut command: Command) -> Output {
         }
         std::thread::sleep(Duration::from_millis(10));
     };
-    Output {
-        status,
-        stdout: out.join().unwrap(),
-        stderr: err.join().unwrap(),
-    }
+    Output { status, stdout: out.join().unwrap(), stderr: err.join().unwrap() }
 }
 
 fn read_all(r: &mut impl Read) -> Vec<u8> {

@@ -3,9 +3,9 @@
 //! `<app home>/sounds/`, so it survives the original moving.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 #[cfg(not(windows))]
 use std::process::Stdio;
+use std::sync::Mutex;
 #[cfg(not(windows))]
 use std::time::{Duration, Instant};
 
@@ -82,11 +82,7 @@ pub fn plan(sounds: &Sounds, dir: &Path, exists: impl Fn(&Path) -> bool) -> Plan
     }
     let Some(file) = sounds.file.as_deref().filter(|f| !f.is_empty()) else { return Plan::Bundled };
     let path = if Path::new(file).is_absolute() { PathBuf::from(file) } else { dir.join(file) };
-    if exists(&path) {
-        Plan::Custom(path)
-    } else {
-        Plan::Fallback(format!("{} is missing. Playing Ktrlr's sound.", name_of(file)))
-    }
+    if exists(&path) { Plan::Custom(path) } else { Plan::Fallback(format!("{} is missing. Playing Ktrlr's sound.", name_of(file))) }
 }
 
 pub fn name_of(file: &str) -> String {
@@ -227,14 +223,7 @@ fn play_file(path: &Path) -> Result<(), String> {
 
 #[cfg(not(windows))]
 fn run(program: &str, args: &[&str], path: &Path) -> Result<(), String> {
-    let mut child = crate::spawn::command(program)
-        .args(args)
-        .arg(path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| e.to_string())?;
+    let mut child = crate::spawn::command(program).args(args).arg(path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
     let start = Instant::now();
     loop {
         match child.try_wait() {

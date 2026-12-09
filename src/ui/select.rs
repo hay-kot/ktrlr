@@ -369,7 +369,16 @@ impl Render for Select {
             // Once any item carries a program mark the closed control shows the chosen item's mark,
             // so picking Custom does not shift the label.
             .when_some(self.selected.as_ref().filter(|_| self.items.iter().any(|i| i.program_icon.is_some())).and_then(SelectItem::mark), |d, mark| d.child(mark))
-            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(if shown.is_some() { c("foreground") } else { c("dim") }).child(shown.unwrap_or_else(|| self.placeholder.clone())))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_color(if shown.is_some() { c("foreground") } else { c("dim") })
+                    .child(shown.unwrap_or_else(|| self.placeholder.clone())),
+            )
             .child(icon(Icon::ChevronDown, 15.0, c("muted")));
         // Measured on the wrapper, not the trigger: a canvas inside the trigger covers only its padding box, 2 px short of the border.
         div().relative().w_full().child(canvas(move |b, _, _| cell.set(b), |_, _, _, _| {}).absolute().size_full()).child(trigger).when(self.open, |d| d.child(self.popover(bounds, window, cx)))
@@ -411,10 +420,33 @@ impl Select {
                                 .flex_1()
                                 .min_w_0()
                                 .gap(z(2.0))
-                                .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(z(tokens::text::FIELD)).line_height(z(17.0)).text_color(c("foreground")).child(item.label.clone()))
-                                .when_some(item.detail.clone(), |d, detail| d.child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(z(tokens::text::CAPTION)).line_height(z(14.0)).text_color(c("dim")).opacity(0.8).child(detail))),
+                                .child(
+                                    div()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .text_size(z(tokens::text::FIELD))
+                                        .line_height(z(17.0))
+                                        .text_color(c("foreground"))
+                                        .child(item.label.clone()),
+                                )
+                                .when_some(item.detail.clone(), |d, detail| {
+                                    d.child(
+                                        div()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .text_size(z(tokens::text::CAPTION))
+                                            .line_height(z(14.0))
+                                            .text_color(c("dim"))
+                                            .opacity(0.8)
+                                            .child(detail),
+                                    )
+                                }),
                         )
-                        .when_some(item.hint.clone(), |d, hint| d.child(div().flex_none().max_w(relative(0.4)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(hint)))
+                        .when_some(item.hint.clone(), |d, hint| {
+                            d.child(div().flex_none().max_w(relative(0.4)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(hint))
+                        })
                         .when_some(item.tip.clone(), |d, tip| d.tooltip(move |_, cx| cx.new(|_| super::Tip(tip.clone())).into()))
                         .when_some(item.note.clone(), |d, note| d.child(div().flex_none().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(note)))
                         .when(selected, |d| d.child(icon(Icon::Check, 14.0, warm())))
@@ -425,16 +457,16 @@ impl Select {
         };
         deferred(
             popover::place(MenuAt::Below(button)).child(
-            popover_chrome(SharedString::from(format!("{}-popover", self.id)))
-                .debug_selector(|| format!("{}-popover", self.id))
-                .w(button.size.width)
-                .on_mouse_down_out(cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                    if !trigger.get().contains(&event.position) {
-                        this.close(window, cx);
-                    }
-                }))
-                .when(self.searchable, |d| d.child(search_row(&self.search)))
-                .child(body),
+                popover_chrome(SharedString::from(format!("{}-popover", self.id)))
+                    .debug_selector(|| format!("{}-popover", self.id))
+                    .w(button.size.width)
+                    .on_mouse_down_out(cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        if !trigger.get().contains(&event.position) {
+                            this.close(window, cx);
+                        }
+                    }))
+                    .when(self.searchable, |d| d.child(search_row(&self.search)))
+                    .child(body),
             ),
         )
         .with_priority(POPOVER_PRIORITY)
@@ -476,20 +508,10 @@ fn group_header(before_row: usize, group: SharedString) -> AnyElement {
 /// The box every popover list sits in: border, fill, rounded corners and the
 /// two shadows. The caller places it and fills it.
 pub(crate) fn popover_chrome(id: impl Into<ElementId>) -> Stateful<Div> {
-    div()
-        .id(id)
-        .occlude()
-        .flex()
-        .flex_col()
-        .overflow_hidden()
-        .rounded(z(tokens::radius::XL))
-        .border_1()
-        .border_color(c("ring"))
-        .bg(c("popover"))
-        .shadow(vec![
-            BoxShadow { color: c("shadow"), offset: point(px(0.0), px(12.0)), blur_radius: px(32.0), spread_radius: px(0.0), inset: false },
-            BoxShadow { color: Hsla { a: c("shadow").a * 0.6, ..c("shadow") }, offset: point(px(0.0), px(2.0)), blur_radius: px(6.0), spread_radius: px(0.0), inset: false },
-        ])
+    div().id(id).occlude().flex().flex_col().overflow_hidden().rounded(z(tokens::radius::XL)).border_1().border_color(c("ring")).bg(c("popover")).shadow(vec![
+        BoxShadow { color: c("shadow"), offset: point(px(0.0), px(12.0)), blur_radius: px(32.0), spread_radius: px(0.0), inset: false },
+        BoxShadow { color: Hsla { a: c("shadow").a * 0.6, ..c("shadow") }, offset: point(px(0.0), px(2.0)), blur_radius: px(6.0), spread_radius: px(0.0), inset: false },
+    ])
 }
 
 /// The popover's search row: a magnifier and the input.

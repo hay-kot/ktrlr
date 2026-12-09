@@ -13,9 +13,19 @@ use crate::settings::{color as c, z};
 #[derive(Clone, Debug, PartialEq)]
 pub enum MenuEntry {
     Label(SharedString),
-    Item { id: SharedString, label: SharedString, icon: Option<Icon>, checked: bool, hint: Option<SharedString> },
+    Item {
+        id: SharedString,
+        label: SharedString,
+        icon: Option<Icon>,
+        checked: bool,
+        hint: Option<SharedString>,
+    },
     /// An action that cannot run now: it stays, faded, and `why` is its tooltip.
-    Disabled { label: SharedString, icon: Option<Icon>, why: SharedString },
+    Disabled {
+        label: SharedString,
+        icon: Option<Icon>,
+        why: SharedString,
+    },
     Separator,
 }
 
@@ -147,45 +157,47 @@ where
         .shadow_lg()
         .text_size(z(tokens::text::BODY))
         .on_mouse_down_out(move |_, window, cx| dismiss_outside(window, cx))
-        .children(entries.into_iter().enumerate().map(|(n, entry)| match entry {
-            MenuEntry::Label(text) => div().px(z(8.0)).pt(z(6.0)).pb(z(2.0)).text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(text).into_any_element(),
-            MenuEntry::Separator => div().my(z(4.0)).h(px(1.0)).bg(c("border")).into_any_element(),
-            MenuEntry::Disabled { label, icon: kind, why } => div()
-                .id(("menu-item", n))
-                .flex()
-                .items_center()
-                .gap(z(8.0))
-                .h(z(tokens::size::MENU_ROW))
-                .px(z(8.0))
-                .opacity(tokens::fade::DISABLED)
-                .text_color(c("foreground"))
-                .tooltip(move |_, cx| cx.new(|_| Tip(why.clone())).into())
-                .when_some(kind, |d, i| d.child(icon(i, 13.0, c("muted"))))
-                .child(div().flex_1().whitespace_nowrap().child(label))
-                .into_any_element(),
-            MenuEntry::Item { id, label, icon: kind, checked, hint } => {
-                let (on_select, on_dismiss) = (on_select.clone(), on_dismiss.clone());
-                div()
+        .children(entries.into_iter().enumerate().map(|(n, entry)| {
+            match entry {
+                MenuEntry::Label(text) => div().px(z(8.0)).pt(z(6.0)).pb(z(2.0)).text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(text).into_any_element(),
+                MenuEntry::Separator => div().my(z(4.0)).h(px(1.0)).bg(c("border")).into_any_element(),
+                MenuEntry::Disabled { label, icon: kind, why } => div()
                     .id(("menu-item", n))
                     .flex()
                     .items_center()
                     .gap(z(8.0))
                     .h(z(tokens::size::MENU_ROW))
                     .px(z(8.0))
-                    .rounded(z(tokens::radius::CONTROL_SM))
-                    .cursor_pointer()
+                    .opacity(tokens::fade::DISABLED)
                     .text_color(c("foreground"))
-                    .when(cursor == Some(n), |d| d.bg(c("selected")))
-                    .hover(|s| s.bg(c("hover")))
+                    .tooltip(move |_, cx| cx.new(|_| Tip(why.clone())).into())
                     .when_some(kind, |d, i| d.child(icon(i, 13.0, c("muted"))))
                     .child(div().flex_1().whitespace_nowrap().child(label))
-                    .when_some(hint, |d, hint| d.child(div().flex_none().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(hint)))
-                    .child(div().w(z(14.0)).when(checked, |d| d.child(icon(Icon::Check, 13.0, c("accent")))))
-                    .on_click(move |_, window, cx| {
-                        on_select(&id, window, cx);
-                        on_dismiss(window, cx);
-                    })
-                    .into_any_element()
+                    .into_any_element(),
+                MenuEntry::Item { id, label, icon: kind, checked, hint } => {
+                    let (on_select, on_dismiss) = (on_select.clone(), on_dismiss.clone());
+                    div()
+                        .id(("menu-item", n))
+                        .flex()
+                        .items_center()
+                        .gap(z(8.0))
+                        .h(z(tokens::size::MENU_ROW))
+                        .px(z(8.0))
+                        .rounded(z(tokens::radius::CONTROL_SM))
+                        .cursor_pointer()
+                        .text_color(c("foreground"))
+                        .when(cursor == Some(n), |d| d.bg(c("selected")))
+                        .hover(|s| s.bg(c("hover")))
+                        .when_some(kind, |d, i| d.child(icon(i, 13.0, c("muted"))))
+                        .child(div().flex_1().whitespace_nowrap().child(label))
+                        .when_some(hint, |d, hint| d.child(div().flex_none().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(hint)))
+                        .child(div().w(z(14.0)).when(checked, |d| d.child(icon(Icon::Check, 13.0, c("accent")))))
+                        .on_click(move |_, window, cx| {
+                            on_select(&id, window, cx);
+                            on_dismiss(window, cx);
+                        })
+                        .into_any_element()
+                }
             }
         }));
     deferred(popover::place(at).child(body)).with_priority(2)

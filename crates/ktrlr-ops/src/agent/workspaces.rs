@@ -7,8 +7,8 @@ use ktrlr_proto::{ErrorKind, RpcError};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::core::machines::MachineStatus;
 use crate::core::machines::LOCAL;
+use crate::core::machines::MachineStatus;
 use crate::{Effect, Layer, Op, Spec, Validate};
 
 const TOOLSET: &str = "workspaces";

@@ -21,7 +21,11 @@ fn typed<T: serde::de::DeserializeOwned>(method: &str, value: Value) -> Result<T
 
 pub enum Stream {
     Data(Vec<u8>),
-    SizeControl { cols: u16, rows: u16, leads: bool },
+    SizeControl {
+        cols: u16,
+        rows: u16,
+        leads: bool,
+    },
     /// The core ended the stream; the payload says why (e.g. the program exited).
     Closed(Value),
     /// The connection to the core dropped. The program is most likely still
@@ -43,12 +47,16 @@ struct Routes {
 pub struct RpcError(pub Value);
 
 impl RpcError {
-    pub fn kind(&self) -> Option<&str> { self.0.pointer("/data/kind").and_then(Value::as_str) }
+    pub fn kind(&self) -> Option<&str> {
+        self.0.pointer("/data/kind").and_then(Value::as_str)
+    }
 }
 impl std::fmt::Display for RpcError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", self.0.get("message").and_then(Value::as_str).unwrap_or("core call failed"))?;
-        if let Some(hint) = self.0.pointer("/data/hint").and_then(Value::as_str) { write!(f, " ({hint})")?; }
+        if let Some(hint) = self.0.pointer("/data/hint").and_then(Value::as_str) {
+            write!(f, " ({hint})")?;
+        }
         Ok(())
     }
 }
@@ -150,20 +158,17 @@ impl Core {
     /// and WSL stay out of this crate), says hello in framed mode and starts
     /// the reader and writer threads.
     pub fn connect(mut command: Command, options: ConnectOptions) -> Result<Arc<Core>> {
-        command
-            .arg("connect")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut child = spawn::spawn(&mut command)
-            .context("cannot run `hc connect`: is herdr-core installed?")?;
+        command.arg("connect").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = spawn::spawn(&mut command).context("cannot run `hc connect`: is herdr-core installed?")?;
         let mut stderr = child.stderr.take().unwrap();
         let (error_tx, errors) = mpsc::channel();
         std::thread::Builder::new().name("hc-stderr".into()).spawn(move || {
             let mut captured = Vec::new();
             let mut buffer = [0u8; 4096];
             while let Ok(n) = stderr.read(&mut buffer) {
-                if n == 0 { break; }
+                if n == 0 {
+                    break;
+                }
                 let _ = std::io::stderr().write_all(&buffer[..n]);
                 captured.extend_from_slice(&buffer[..n.min(65536 - captured.len())]);
             }
@@ -192,8 +197,12 @@ impl Core {
             Err(error) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                if error.is::<HelloTimeout>() { return Err(error); }
-                if let Some(error) = connect_error(&errors.recv_timeout(Duration::from_secs(1)).unwrap_or_default()) { return Err(error.into()); }
+                if error.is::<HelloTimeout>() {
+                    return Err(error);
+                }
+                if let Some(error) = connect_error(&errors.recv_timeout(Duration::from_secs(1)).unwrap_or_default()) {
+                    return Err(error.into());
+                }
                 return Err(error);
             }
         };
@@ -212,14 +221,7 @@ impl Core {
 
         let routes = Arc::new(Mutex::new(Routes::default()));
         let (lost_tx, lost) = async_channel::bounded::<()>(1);
-        let core = Arc::new(Core {
-            hello: hello.get("result").cloned().unwrap_or(Value::Null),
-            writer,
-            routes: routes.clone(),
-            next_id: AtomicU64::new(1),
-            child: Mutex::new(Some(child)),
-            lost,
-        });
+        let core = Arc::new(Core { hello: hello.get("result").cloned().unwrap_or(Value::Null), writer, routes: routes.clone(), next_id: AtomicU64::new(1), child: Mutex::new(Some(child)), lost });
         std::thread::Builder::new().name("hc-reader".into()).spawn(move || {
             let _lost_tx = lost_tx;
             while let Some((channel, kind, payload)) = read_frame(&mut reader) {
@@ -237,11 +239,9 @@ impl Core {
                 }
                 let item = match kind {
                     DATA => Stream::Data(payload),
-                    SIZE_CONTROL if let [c0, c1, r0, r1, flags] = payload.as_slice() => Stream::SizeControl {
-                        cols: u16::from_le_bytes([*c0, *c1]),
-                        rows: u16::from_le_bytes([*r0, *r1]),
-                        leads: flags & 1 != 0,
-                    },
+                    SIZE_CONTROL if let [c0, c1, r0, r1, flags] = payload.as_slice() => {
+                        Stream::SizeControl { cols: u16::from_le_bytes([*c0, *c1]), rows: u16::from_le_bytes([*r0, *r1]), leads: flags & 1 != 0 }
+                    }
                     CLOSE => Stream::Closed(serde_json::from_slice(&payload).unwrap_or(Value::Null)),
                     _ => continue,
                 };
@@ -294,7 +294,9 @@ impl Core {
         let (tx, rx) = mpsc::channel();
         {
             let mut routes = self.routes.lock().unwrap();
-            if routes.closed { bail!("{method}: lost the core"); }
+            if routes.closed {
+                bail!("{method}: lost the core");
+            }
             routes.replies.insert(id, tx);
         }
         let req = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
@@ -305,17 +307,14 @@ impl Core {
             Err(_) => {
                 self.routes.lock().unwrap().replies.remove(&id);
                 Err(NoReply { method: method.to_owned(), after: timeout }.into())
-            },
+            }
         }
     }
 
     /// Starts a terminal, here or on another machine (`spec.on`). Returns its address.
     pub fn run(&self, spec: &RunSpec) -> Result<String> {
         let r = self.call("terminal.run", spec.params())?;
-        r.get("address")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-            .ok_or_else(|| anyhow!("terminal.run returned no address: {r}"))
+        r.get("address").and_then(Value::as_str).map(str::to_owned).ok_or_else(|| anyhow!("terminal.run returned no address: {r}"))
     }
 
     /// The live terminals (all of them with `all`) that carry every label in `labels`.
@@ -338,11 +337,7 @@ impl Core {
         let mut params = serde_json::to_value(options)?;
         params["terminal"] = terminal.into();
         params["text"] = text.into();
-        let timeout = if options.wait {
-            Duration::from_secs_f64(options.timeout.unwrap_or(180.0).clamp(0.0, 86_400.0)) + Duration::from_secs(10)
-        } else {
-            Duration::from_secs(60)
-        };
+        let timeout = if options.wait { Duration::from_secs_f64(options.timeout.unwrap_or(180.0).clamp(0.0, 86_400.0)) + Duration::from_secs(10) } else { Duration::from_secs(60) };
         typed("terminal.send", self.call_timeout("terminal.send", params, timeout)?)
     }
 
@@ -379,7 +374,9 @@ impl Core {
         let channel = result["channel"].as_u64().ok_or_else(|| anyhow!("subscription returned no channel"))? as u32;
         let (tx, rx) = async_channel::unbounded();
         let mut r = self.routes.lock().unwrap();
-        for item in r.early.remove(&channel).unwrap_or_default() { let _ = tx.try_send(item); }
+        for item in r.early.remove(&channel).unwrap_or_default() {
+            let _ = tx.try_send(item);
+        }
         r.streams.insert(channel, tx);
         drop(r);
         self.credit(channel, 1024 * 1024);
@@ -397,9 +394,7 @@ impl Core {
             params["size_control"] = true.into();
             params["resumed"] = resumed.into();
         }
-        let channel_of = |result: &Value| {
-            result["channel"].as_u64().map(|ch| ch as u32).ok_or_else(|| anyhow!("attach returned no channel"))
-        };
+        let channel_of = |result: &Value| result["channel"].as_u64().map(|ch| ch as u32).ok_or_else(|| anyhow!("attach returned no channel"));
         let mut result = self.call("terminal.attach", params.clone())?;
         let mut channel = channel_of(&result)?;
         if size_control && resumed && result["size_control"] != true {
@@ -549,14 +544,7 @@ impl Core {
         let (lost_tx, lost) = async_channel::bounded(1);
         // A dropped sender would report the loss of the core.
         std::mem::forget(lost_tx);
-        let core = Core {
-            hello,
-            writer,
-            routes: Arc::new(Mutex::new(Routes::default())),
-            next_id: AtomicU64::new(1),
-            child: Mutex::new(None),
-            lost,
-        };
+        let core = Core { hello, writer, routes: Arc::new(Mutex::new(Routes::default())), next_id: AtomicU64::new(1), child: Mutex::new(None), lost };
         (core, frames)
     }
 
@@ -620,7 +608,8 @@ mod tests {
         let stderr = json!({"error": {
             "kind": "unavailable", "message": "the core pipe cannot be accessed",
             "hint": "stop it with hc server stop in an elevated terminal"
-        }}).to_string();
+        }})
+        .to_string();
         assert_eq!(connect_error(&stderr).unwrap().to_string(), "the core pipe cannot be accessed\n\nstop it with hc server stop in an elevated terminal");
         assert!(connect_error("not JSON").is_none());
     }
@@ -657,8 +646,7 @@ mod tests {
             assert_eq!(request["method"], "terminal.run");
             assert_eq!(request["params"]["size"], json!({"cols": 80, "rows": 24}));
             assert_eq!(request["params"]["display"], expected);
-            routes.lock().unwrap().replies.remove(&request["id"].as_u64().unwrap()).unwrap()
-                .send(Ok(json!({"address": "t1"}))).unwrap();
+            routes.lock().unwrap().replies.remove(&request["id"].as_u64().unwrap()).unwrap().send(Ok(json!({"address": "t1"}))).unwrap();
         });
         let mut spec = RunSpec::new(vec![]);
         spec.size = Some((80, 24));
@@ -682,8 +670,7 @@ mod tests {
             let reply = |request: Value, channel, paint: &[u8]| {
                 let mut routes = routes.lock().unwrap();
                 routes.early.insert(channel, vec![Stream::Data(paint.to_vec())]);
-                routes.replies.remove(&request["id"].as_u64().unwrap()).unwrap()
-                    .send(Ok(json!({"channel": channel, "size_control": false}))).unwrap();
+                routes.replies.remove(&request["id"].as_u64().unwrap()).unwrap().send(Ok(json!({"channel": channel, "size_control": false}))).unwrap();
             };
             reply(first, 7, b"wrong grid");
             let second = request();
@@ -701,7 +688,6 @@ mod tests {
         peer.join().unwrap();
     }
 
-
     #[test]
     fn replies_are_tagged_only_on_capable_attach_channels() {
         let (core, frames) = Core::for_test(Value::Null);
@@ -712,12 +698,7 @@ mod tests {
         core.automatic_input(8, b"old core reply");
         core.automatic_input(7, b"");
         let sent: Vec<_> = frames.try_iter().map(|frame| (frame[4], frame[HEADER..].to_vec())).collect();
-        assert_eq!(sent, vec![
-            (AUTOMATIC_INPUT, b"\x1b".to_vec()),
-            (AUTOMATIC_INPUT, b"[48;24;80t".to_vec()),
-            (DATA, b"x".to_vec()),
-            (DATA, b"old core reply".to_vec()),
-        ]);
+        assert_eq!(sent, vec![(AUTOMATIC_INPUT, b"\x1b".to_vec()), (AUTOMATIC_INPUT, b"[48;24;80t".to_vec()), (DATA, b"x".to_vec()), (DATA, b"old core reply".to_vec()),]);
     }
 
     #[test]
@@ -729,8 +710,7 @@ mod tests {
             let request: Value = serde_json::from_slice(&frame[HEADER..]).unwrap();
             assert_eq!(request["method"], "events.subscribe");
             assert_eq!(request["params"], json!({"labels": {"a": "b"}}));
-            routes.lock().unwrap().replies.remove(&request["id"].as_u64().unwrap()).unwrap()
-                .send(Ok(json!({"channel": 3, "seq": 0, "terminals": []}))).unwrap();
+            routes.lock().unwrap().replies.remove(&request["id"].as_u64().unwrap()).unwrap().send(Ok(json!({"channel": 3, "seq": 0, "terminals": []}))).unwrap();
         });
         let (channel, _stream, snapshot) = core.subscribe_with(json!({"labels": {"a": "b"}})).unwrap();
         assert_eq!(channel, 3);

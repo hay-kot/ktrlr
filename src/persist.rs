@@ -54,14 +54,7 @@ mod tests {
 
     #[test]
     fn atomic_write_preserves_symlink_chains_and_dangling_targets() {
-        let root = std::env::temp_dir().join(format!(
-            "ktrlr-persist-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let root = std::env::temp_dir().join(format!("ktrlr-persist-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         let links = root.join("links");
         std::fs::create_dir_all(&links).unwrap();
         let target = root.join("settings.json");

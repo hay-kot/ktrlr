@@ -78,15 +78,8 @@ pub fn to_text(graph: &Value) -> Result<String, String> {
         Some(_) => return Err("graph.name is text".into()),
     }
     write_description(&mut out, "", graph.get("description")).map_err(|e| format!("graph.{e}"))?;
-    let nodes = graph
-        .get("nodes")
-        .and_then(Value::as_array)
-        .ok_or("graph.nodes is a list")?;
-    out.push_str(if nodes.is_empty() {
-        "nodes: []\n"
-    } else {
-        "nodes:\n"
-    });
+    let nodes = graph.get("nodes").and_then(Value::as_array).ok_or("graph.nodes is a list")?;
+    out.push_str(if nodes.is_empty() { "nodes: []\n" } else { "nodes:\n" });
     for (index, node) in nodes.iter().enumerate() {
         write_node(&mut out, node).map_err(|e| format!("nodes[{index}]: {e}"))?;
     }
@@ -210,11 +203,7 @@ pub fn rename_text(text: &str, title: &str) -> Result<String, String> {
     let scalar = serde_yaml::to_string(title).map_err(|e| e.to_string())?;
     let scalar = scalar.trim_end_matches('\n');
     let name_line = format!("name: {scalar}");
-    let reads_back = |text: &str| {
-        serde_yaml::from_str::<serde_yaml::Value>(text)
-            .ok()
-            .and_then(|doc| doc.get("name").and_then(serde_yaml::Value::as_str).map(|name| name == title))
-    };
+    let reads_back = |text: &str| serde_yaml::from_str::<serde_yaml::Value>(text).ok().and_then(|doc| doc.get("name").and_then(serde_yaml::Value::as_str).map(|name| name == title));
     if reads_back(&name_line) != Some(true) {
         return Err(format!("the title {title:?} does not read back as the same text"));
     }
@@ -356,15 +345,8 @@ mod tests {
         let text = to_text(&graph).unwrap();
         assert_eq!(text, WORKFLOW);
         assert_eq!(from_text("work", &text).unwrap(), graph, "{text}");
-        assert_eq!(
-            workflow::parse("work", &text).unwrap(),
-            workflow::parse("work", WORKFLOW).unwrap()
-        );
-        assert_eq!(
-            to_text(&from_text("work", &text).unwrap()).unwrap(),
-            text,
-            "the layout is stable"
-        );
+        assert_eq!(workflow::parse("work", &text).unwrap(), workflow::parse("work", WORKFLOW).unwrap());
+        assert_eq!(to_text(&from_text("work", &text).unwrap()).unwrap(), text, "the layout is stable");
     }
 
     #[test]
@@ -406,10 +388,7 @@ mod tests {
         assert_eq!(graph["nodes"][0]["fields"]["env"], json!({"A": "b", "C": "d e"}));
         let written = to_text(&graph).unwrap();
         assert_eq!(from_text("w", &written).unwrap(), graph, "{written}");
-        assert_eq!(
-            workflow::parse("w", &written).unwrap(),
-            workflow::parse("w", text).unwrap()
-        );
+        assert_eq!(workflow::parse("w", &written).unwrap(), workflow::parse("w", text).unwrap());
     }
 
     #[test]
@@ -429,33 +408,16 @@ mod tests {
             (json!({"nodes": [], "extra": 1}), "extra"),
             (json!({"nodes": [{"type": "deliver"}]}), "id"),
             (json!({"nodes": [{"id": "a"}]}), "type"),
-            (
-                json!({"nodes": [{"id": "a", "type": "deliver", "pos": [1]}]}),
-                "pos",
-            ),
-            (
-                json!({"nodes": [{"id": "a", "type": "deliver", "color": "red"}]}),
-                "color",
-            ),
-            (
-                json!({"nodes": [], "wires": [{"from": "a"}]}),
-                "wires[0].to",
-            ),
-            (
-                json!({"nodes": [], "wires": [{"from": "a", "to": "b", "out": -1}]}),
-                "out",
-            ),
+            (json!({"nodes": [{"id": "a", "type": "deliver", "pos": [1]}]}), "pos"),
+            (json!({"nodes": [{"id": "a", "type": "deliver", "color": "red"}]}), "color"),
+            (json!({"nodes": [], "wires": [{"from": "a"}]}), "wires[0].to"),
+            (json!({"nodes": [], "wires": [{"from": "a", "to": "b", "out": -1}]}), "out"),
         ] {
             let error = to_text(&graph).unwrap_err();
             assert!(error.contains(expect), "{graph} gave {error:?}");
         }
         let unknown_field = to_text(&json!({"nodes": [{"id": "a", "type": "deliver", "fields": {"inbox": "in-t", "color": "red"}}]})).unwrap();
-        assert!(
-            workflow::parse("w", &unknown_field)
-                .unwrap_err()
-                .contains("color"),
-            "an unknown field is the parser's to refuse"
-        );
+        assert!(workflow::parse("w", &unknown_field).unwrap_err().contains("color"), "an unknown field is the parser's to refuse");
     }
 
     #[test]
@@ -484,9 +446,6 @@ mod tests {
     #[test]
     fn ports_follow_the_node_kind_and_the_scripts_outputs() {
         let workflow = workflow::parse("work", WORKFLOW).unwrap();
-        assert_eq!(
-            ports(&workflow),
-            json!({"prs": {"inputs": 0, "outputs": 1}, "split": {"inputs": 1, "outputs": 2}, "mine": {"inputs": 1, "outputs": 0}})
-        );
+        assert_eq!(ports(&workflow), json!({"prs": {"inputs": 0, "outputs": 1}, "split": {"inputs": 1, "outputs": 2}, "mine": {"inputs": 1, "outputs": 0}}));
     }
 }

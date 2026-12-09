@@ -188,7 +188,14 @@ pub fn schedules<'a>(workspaces: impl IntoIterator<Item = &'a Value>, filter: &F
             let disabled = schedule["disabled"].as_bool() == Some(true);
             out.push((
                 place.to_lowercase(),
-                Entry { id: format!("{workspace}#{id}"), machine: machine.to_owned(), title: format!("{name} \u{b7} {place}"), icon: Icon::Clock, tone: if disabled { "dim" } else { "muted" }, tags: own },
+                Entry {
+                    id: format!("{workspace}#{id}"),
+                    machine: machine.to_owned(),
+                    title: format!("{name} \u{b7} {place}"),
+                    icon: Icon::Clock,
+                    tone: if disabled { "dim" } else { "muted" },
+                    tags: own,
+                },
             ));
         }
     }
@@ -321,7 +328,12 @@ mod tests {
     #[test]
     fn a_tagged_drive_item_matches_by_its_tags_machine_and_its_projects_repo() {
         use crate::daemon::DriveTagged;
-        let item = |machine: &str, project: &str, path: &str, tags: &[&str]| DriveTagged { machine: machine.into(), project: format!("{machine}/drive/{project}"), path: path.into(), tags: tags.iter().map(|t| (*t).to_owned()).collect() };
+        let item = |machine: &str, project: &str, path: &str, tags: &[&str]| DriveTagged {
+            machine: machine.into(),
+            project: format!("{machine}/drive/{project}"),
+            path: path.into(),
+            tags: tags.iter().map(|t| (*t).to_owned()).collect(),
+        };
         let items: BTreeMap<String, DriveTagged> = [
             ("local/drive/hay-kot/ktrlr/plans/a.md", item("local", "hay-kot/ktrlr", "plans/a.md", &["project/demo"])),
             ("box/drive/shared/plans", item("box", "shared", "plans", &["project/demo"])),

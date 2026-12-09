@@ -13,7 +13,6 @@ use std::time::Duration;
 
 use jiff::{ToSpan, ZonedDateTime};
 
-
 /// How far past the start the search goes before giving up. An expression
 /// like `0 0 29 2 *` can wait eight years across a skipped leap day.
 const SEARCH_YEARS: i16 = 12;
@@ -72,35 +71,9 @@ const MONTH: Bounds = Bounds {
     name: "month",
     min: 1,
     max: 12,
-    names: &[
-        ("jan", 1),
-        ("feb", 2),
-        ("mar", 3),
-        ("apr", 4),
-        ("may", 5),
-        ("jun", 6),
-        ("jul", 7),
-        ("aug", 8),
-        ("sep", 9),
-        ("oct", 10),
-        ("nov", 11),
-        ("dec", 12),
-    ],
+    names: &[("jan", 1), ("feb", 2), ("mar", 3), ("apr", 4), ("may", 5), ("jun", 6), ("jul", 7), ("aug", 8), ("sep", 9), ("oct", 10), ("nov", 11), ("dec", 12)],
 };
-const DOW: Bounds = Bounds {
-    name: "day of week",
-    min: 0,
-    max: 6,
-    names: &[
-        ("sun", 0),
-        ("mon", 1),
-        ("tue", 2),
-        ("wed", 3),
-        ("thu", 4),
-        ("fri", 5),
-        ("sat", 6),
-    ],
-};
+const DOW: Bounds = Bounds { name: "day of week", min: 0, max: 6, names: &[("sun", 0), ("mon", 1), ("tue", 2), ("wed", 3), ("thu", 4), ("fri", 5), ("sat", 6)] };
 
 fn bad(expr: &str, why: impl std::fmt::Display) -> String {
     format!("cron {expr:?} is not valid: {why}")
@@ -131,25 +104,14 @@ impl Cron {
         };
         let fields: Vec<&str> = expanded.split_whitespace().collect();
         let [minute, hour, dom, month, dow] = fields[..] else {
-            return Err(bad(
-                expr,
-                format!("expected exactly 5 fields, found {}", fields.len()),
-            ));
+            return Err(bad(expr, format!("expected exactly 5 fields, found {}", fields.len())));
         };
         let (minutes, _) = parse_field(expr, minute, &MINUTE)?;
         let (hours, _) = parse_field(expr, hour, &HOUR)?;
         let (days_of_month, dom_wildcard) = parse_field(expr, dom, &DOM)?;
         let (months, _) = parse_field(expr, month, &MONTH)?;
         let (days_of_week, dow_wildcard) = parse_field(expr, dow, &DOW)?;
-        Ok(Cron {
-            minutes,
-            hours: hours as u32,
-            days_of_month: days_of_month as u32,
-            months: months as u16,
-            days_of_week: days_of_week as u8,
-            dom_wildcard,
-            dow_wildcard,
-        })
+        Ok(Cron { minutes, hours: hours as u32, days_of_month: days_of_month as u32, months: months as u16, days_of_week: days_of_week as u8, dom_wildcard, dow_wildcard })
     }
 
     /// The first matching minute strictly after `t`, in `t`'s zone. `None`
@@ -238,11 +200,7 @@ impl Cron {
     fn day_matches(&self, at: DateTime) -> bool {
         let dom = self.days_of_month & (1 << at.day()) != 0;
         let dow = self.days_of_week & (1 << weekday_from_sunday(at.weekday())) != 0;
-        if self.dom_wildcard || self.dow_wildcard {
-            dom && dow
-        } else {
-            dom || dow
-        }
+        if self.dom_wildcard || self.dow_wildcard { dom && dow } else { dom || dow }
     }
 }
 
@@ -283,10 +241,7 @@ fn parse_field(expr: &str, field: &str, bounds: &Bounds) -> Result<(u64, bool), 
         };
         wildcard |= star;
         if start > end {
-            return Err(bad(
-                expr,
-                format!("beginning of {} range ({start}) beyond end ({end})", bounds.name),
-            ));
+            return Err(bad(expr, format!("beginning of {} range ({start}) beyond end ({end})", bounds.name)));
         }
         let step = match step {
             None => 1,
@@ -308,23 +263,12 @@ fn parse_field(expr: &str, field: &str, bounds: &Bounds) -> Result<(u64, bool), 
 
 fn value(expr: &str, text: &str, bounds: &Bounds) -> Result<u32, String> {
     let lowered = text.to_ascii_lowercase();
-    let parsed = bounds
-        .names
-        .iter()
-        .find(|(name, _)| *name == lowered)
-        .map(|(_, v)| *v)
-        .or_else(|| text.parse::<u32>().ok());
+    let parsed = bounds.names.iter().find(|(name, _)| *name == lowered).map(|(_, v)| *v).or_else(|| text.parse::<u32>().ok());
     let Some(parsed) = parsed else {
         return Err(bad(expr, format!("failed to parse {text:?} as {}", bounds.name)));
     };
     if parsed < bounds.min || parsed > bounds.max {
-        return Err(bad(
-            expr,
-            format!(
-                "{} {parsed} is out of range [{}, {}]",
-                bounds.name, bounds.min, bounds.max
-            ),
-        ));
+        return Err(bad(expr, format!("{} {parsed} is out of range [{}, {}]", bounds.name, bounds.min, bounds.max)));
     }
     Ok(parsed)
 }
@@ -338,11 +282,7 @@ mod tests {
     }
 
     fn next(expr: &str, from: &str) -> String {
-        Cron::parse(expr)
-            .unwrap()
-            .after(&at(from))
-            .map(|z| z.to_string())
-            .unwrap_or_else(|| "none".into())
+        Cron::parse(expr).unwrap().after(&at(from)).map(|z| z.to_string()).unwrap_or_else(|| "none".into())
     }
 
     const CHI: &str = "[America/Chicago]";
@@ -399,11 +339,7 @@ mod tests {
 
     #[test]
     fn rejects_what_hive_rejects() {
-        for expr in [
-            "", "   ", "* * * *", "* * * * * *", "60 * * * *", "* 24 * * *", "* * 0 * *",
-            "* * * 13 *", "* * * * 7", "*/0 * * * *", "5-1 * * * *", "a * * * *", "@sometimes",
-            "* * 1,,2 * *",
-        ] {
+        for expr in ["", "   ", "* * * *", "* * * * * *", "60 * * * *", "* 24 * * *", "* * 0 * *", "* * * 13 *", "* * * * 7", "*/0 * * * *", "5-1 * * * *", "a * * * *", "@sometimes", "* * 1,,2 * *"] {
             assert!(Cron::parse(expr).is_err(), "{expr:?}");
         }
         for expr in ["@every 5m", "TZ=UTC 0 8 * * *", "CRON_TZ=UTC 0 8 * * *"] {

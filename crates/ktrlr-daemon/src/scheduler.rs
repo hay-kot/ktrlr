@@ -17,19 +17,19 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ::workspaces::manifest::{OnMissed, Schedule};
-use jiff::tz::TimeZone;
 use jiff::ZonedDateTime;
+use jiff::tz::TimeZone;
+use ktrlr_kernel::Timestamp;
+use ktrlr_kernel::cron::{Cron, LOOKBACK, clock_text, missed};
 use ktrlr_ops::agent::schedules::{NEXT_TIMES, ScheduleLast, ScheduleList, ScheduleListIn, ScheduleListOut, ScheduleListRow, SchedulePause, ScheduleRef, ScheduleResume, ScheduleRun, ScheduleRunOut};
 use ktrlr_ops::agent::workspaces::WorkspaceId;
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
-use ktrlr_kernel::Timestamp;
-use ktrlr_kernel::cron::{Cron, LOOKBACK, clock_text, missed};
 use serde_json::{Map, Value, json};
 use sessions::{Kind, ScheduleState, State as SessionState};
 
-use crate::contain::contain;
 use crate::agent_workspaces::{ScheduleSource, local_id, not_found, schedule_sources};
+use crate::contain::contain;
 use crate::plugins::{self, Piece};
 use crate::unattended::{self, StartRun};
 use crate::{Inner, Router, lock};
@@ -225,7 +225,12 @@ fn deal_with(inner: &Arc<Inner>, source: &ScheduleSource, schedule: &Schedule, n
 
 fn has_live_chat(inner: &Arc<Inner>, key: &str, schedule: &str) -> bool {
     let all = inner.state().sessions.list().unwrap_or_default();
-    all.iter().any(|s| s.kind == Kind::Chat && s.workspace.as_deref() == Some(key) && matches!(s.state, SessionState::Active | SessionState::Creating) && s.props.get(SCHEDULE_PROP).and_then(Value::as_str) == Some(schedule))
+    all.iter().any(|s| {
+        s.kind == Kind::Chat
+            && s.workspace.as_deref() == Some(key)
+            && matches!(s.state, SessionState::Active | SessionState::Creating)
+            && s.props.get(SCHEDULE_PROP).and_then(Value::as_str) == Some(schedule)
+    })
 }
 
 /// A session name from the schedule's name and the time: the name rules allow only some characters.
@@ -356,7 +361,12 @@ fn list(inner: &Arc<Inner>, input: &ScheduleListIn) -> Result<ScheduleListOut, R
 fn find(inner: &Arc<Inner>, input: &ScheduleRef) -> Result<(ScheduleSource, Schedule), RpcError> {
     let id = crate::agent_workspaces::canonical(inner, local_id(&input.workspace)?);
     let source = schedule_sources(inner).into_iter().find(|s| s.key == id.key).ok_or_else(|| not_found(inner, &id))?;
-    let schedule = source.schedules.iter().find(|s| s.id == input.schedule).cloned().ok_or_else(|| RpcError::new(ErrorKind::NotFound, format!("workspace {id} has no schedule {:?}", input.schedule)).hint("ktrl schedule list shows them"))?;
+    let schedule = source
+        .schedules
+        .iter()
+        .find(|s| s.id == input.schedule)
+        .cloned()
+        .ok_or_else(|| RpcError::new(ErrorKind::NotFound, format!("workspace {id} has no schedule {:?}", input.schedule)).hint("ktrl schedule list shows them"))?;
     Ok((source, schedule))
 }
 

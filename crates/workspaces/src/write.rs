@@ -39,10 +39,8 @@ pub fn write_workspace(path: &Path, workspace: &Workspace) -> Result<(), Error> 
     set_schedules(&mut document, &workspace.schedules);
     set_context(&mut document, &workspace.context);
 
-    let encoded = serde_yaml::to_string(&Value::Mapping(sorted(document)))
-        .map_err(|e| Error::invalid(format!("agent-workspace.yaml: encode: {e}")))?;
-    fsx::write_atomic(path, encoded.as_bytes(), mode.unwrap_or(NEW_FILE_MODE))
-        .map_err(|e| Error::io(format!("write {}", path.display()), e))
+    let encoded = serde_yaml::to_string(&Value::Mapping(sorted(document))).map_err(|e| Error::invalid(format!("agent-workspace.yaml: encode: {e}")))?;
+    fsx::write_atomic(path, encoded.as_bytes(), mode.unwrap_or(NEW_FILE_MODE)).map_err(|e| Error::io(format!("write {}", path.display()), e))
 }
 
 /// Checks that `dir` can be a folder under the root: one plain component that
@@ -50,9 +48,7 @@ pub fn write_workspace(path: &Path, workspace: &Workspace) -> Result<(), Error> 
 /// (`.shared`).
 pub fn validate_dir_name(dir: &str) -> Result<(), Error> {
     if !fsx::valid_dir_name(dir) || dir.starts_with('.') || dir.contains(['\r', '\n']) {
-        return Err(Error::invalid(format!(
-            "{dir:?} is not a valid workspace folder name: use one plain name, with no slash and no leading dot"
-        )));
+        return Err(Error::invalid(format!("{dir:?} is not a valid workspace folder name: use one plain name, with no slash and no leading dot")));
     }
     Ok(())
 }
@@ -82,23 +78,17 @@ pub fn create_workspace(root: &Path, dir: &str, workspace: &Workspace) -> Result
     write_workspace(&path.join(MANIFEST_FILE), workspace)?;
     let agents = path.join("AGENTS.md");
     if !fsx::exists_lstat(&agents).map_err(|e| Error::io(format!("stat {}", agents.display()), e))? {
-        fsx::write_atomic(&agents, format!("# {}\n", workspace.name).as_bytes(), NEW_FILE_MODE)
-            .map_err(|e| Error::io(format!("write {}", agents.display()), e))?;
+        fsx::write_atomic(&agents, format!("# {}\n", workspace.name).as_bytes(), NEW_FILE_MODE).map_err(|e| Error::io(format!("write {}", agents.display()), e))?;
     }
     Ok(path)
 }
 
 fn parse_mapping(path: &Path, raw: &[u8]) -> Result<Mapping, Error> {
-    let value: Value = serde_yaml::from_slice(raw).map_err(|e| {
-        Error::invalid(format!("agent-workspace.yaml {}: parse: {e}", path.display()))
-    })?;
+    let value: Value = serde_yaml::from_slice(raw).map_err(|e| Error::invalid(format!("agent-workspace.yaml {}: parse: {e}", path.display())))?;
     match value {
         Value::Mapping(mapping) => Ok(mapping),
         Value::Null => Ok(Mapping::new()),
-        _ => Err(Error::invalid(format!(
-            "agent-workspace.yaml {}: document is not a mapping",
-            path.display()
-        ))),
+        _ => Err(Error::invalid(format!("agent-workspace.yaml {}: document is not a mapping", path.display()))),
     }
 }
 
@@ -124,11 +114,7 @@ fn normalized_context(context: &str) -> String {
         }
         context = rest;
     }
-    if context.contains('\n') {
-        format!("{context}\n")
-    } else {
-        context.to_owned()
-    }
+    if context.contains('\n') { format!("{context}\n") } else { context.to_owned() }
 }
 
 fn set_context(mapping: &mut Mapping, context: &str) {
@@ -151,24 +137,11 @@ fn set_schedules(mapping: &mut Mapping, schedules: &[Schedule]) {
         mapping.remove("schedules");
         return;
     }
-    let existing: Vec<Mapping> = mapping
-        .get("schedules")
-        .and_then(Value::as_sequence)
-        .map(|entries| {
-            entries
-                .iter()
-                .filter_map(|entry| entry.as_mapping().cloned())
-                .collect()
-        })
-        .unwrap_or_default();
+    let existing: Vec<Mapping> = mapping.get("schedules").and_then(Value::as_sequence).map(|entries| entries.iter().filter_map(|entry| entry.as_mapping().cloned()).collect()).unwrap_or_default();
     let entries = schedules
         .iter()
         .map(|schedule| {
-            let mut entry = existing
-                .iter()
-                .find(|entry| entry.get("id").and_then(Value::as_str) == Some(&schedule.id))
-                .cloned()
-                .unwrap_or_default();
+            let mut entry = existing.iter().find(|entry| entry.get("id").and_then(Value::as_str) == Some(&schedule.id)).cloned().unwrap_or_default();
             apply_schedule(&mut entry, schedule);
             Value::Mapping(sorted(entry))
         })
@@ -203,9 +176,7 @@ fn apply_schedule(entry: &mut Mapping, schedule: &Schedule) {
 /// String keys in sorted order. A non-string key (not valid in a manifest)
 /// keeps its place after them.
 fn sorted(mapping: Mapping) -> Mapping {
-    let (mut strings, others): (Vec<_>, Vec<_>) = mapping
-        .into_iter()
-        .partition(|(key, _)| key.is_string());
+    let (mut strings, others): (Vec<_>, Vec<_>) = mapping.into_iter().partition(|(key, _)| key.is_string());
     strings.sort_by(|(a, _), (b, _)| a.as_str().cmp(&b.as_str()));
     strings.into_iter().chain(others).collect()
 }
@@ -255,11 +226,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write_workspace(&dir.path().join("agent-workspace.yaml"), &workspace()).unwrap();
         let text = read(dir.path());
-        let keys: Vec<&str> = text
-            .lines()
-            .filter(|line| !line.starts_with([' ', '-']) && line.contains(':'))
-            .map(|line| line.split(':').next().unwrap())
-            .collect();
+        let keys: Vec<&str> = text.lines().filter(|line| !line.starts_with([' ', '-']) && line.contains(':')).map(|line| line.split(':').next().unwrap()).collect();
         assert_eq!(keys, ["command", "context", "mcps", "name", "schedules", "skills", "version"]);
         assert!(text.contains("prompt: |"), "{text}");
         assert!(text.contains("context: |"), "{text}");
@@ -274,11 +241,7 @@ mod tests {
             "version: 6\nname: Old\ncommand: claude\nmcps: [a]\nskills: [b]\ncontext: hi\nfuture: {x: 1}\nschedules:\n  - id: nightly\n    cron: 0 8 * * *\n    prompt: p\n    extra: kept\n",
         )
         .unwrap();
-        let ws = Workspace {
-            name: "New".into(),
-            command: "claude".into(),
-            ..Workspace::default()
-        };
+        let ws = Workspace { name: "New".into(), command: "claude".into(), ..Workspace::default() };
         write_workspace(&path, &ws).unwrap();
         let text = read(dir.path());
         assert!(text.contains("future:"), "{text}");
@@ -289,11 +252,7 @@ mod tests {
 
         let mut with_schedule = workspace();
         with_schedule.schedules[0].id = "nightly".into();
-        fs::write(
-            &path,
-            "version: 6\nname: Old\ncommand: claude\nschedules:\n  - id: nightly\n    cron: 1 1 * * *\n    prompt: p\n    extra: kept\n",
-        )
-        .unwrap();
+        fs::write(&path, "version: 6\nname: Old\ncommand: claude\nschedules:\n  - id: nightly\n    cron: 1 1 * * *\n    prompt: p\n    extra: kept\n").unwrap();
         write_workspace(&path, &with_schedule).unwrap();
         let text = read(dir.path());
         assert!(text.contains("extra: kept"), "{text}");

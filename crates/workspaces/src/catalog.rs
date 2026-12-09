@@ -69,11 +69,7 @@ pub struct Server {
 
 impl Server {
     pub fn stdio(command: &str, args: &[&str]) -> Self {
-        Server {
-            command: command.to_owned(),
-            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
-            ..Server::default()
-        }
+        Server { command: command.to_owned(), args: args.iter().map(|arg| (*arg).to_owned()).collect(), ..Server::default() }
     }
 }
 
@@ -128,11 +124,7 @@ pub fn shipped(ktrl: Option<&Path>) -> BTreeMap<String, Descriptor> {
             server: Server::stdio("npx", &["-y", "@playwright/mcp@latest"]),
         },
     ];
-    entries
-        .into_iter()
-        .chain(ktrl_entry)
-        .map(|descriptor| (descriptor.id.to_owned(), descriptor))
-        .collect()
+    entries.into_iter().chain(ktrl_entry).map(|descriptor| (descriptor.id.to_owned(), descriptor)).collect()
 }
 
 /// One row of the merged catalogue: a shipped entry, a user library entry,
@@ -169,15 +161,7 @@ pub fn catalogue(library: &McpLibrary, ktrl: Option<&Path>) -> Vec<CatalogueEntr
         );
     }
     for (id, server) in &library.servers {
-        let mut entry = CatalogueEntry {
-            id: id.clone(),
-            title: server.title.clone(),
-            description: String::new(),
-            shipped: false,
-            stability: None,
-            shadows: None,
-            server: server_from_library(server),
-        };
+        let mut entry = CatalogueEntry { id: id.clone(), title: server.title.clone(), description: String::new(), shipped: false, stability: None, shadows: None, server: server_from_library(server) };
         if let Some(descriptor) = shipped.get(id) {
             entry.shadows = Some(id.clone());
             entry.stability = Some(descriptor.stability);
@@ -210,48 +194,23 @@ mod tests {
     use super::*;
 
     fn entry<'a>(entries: &'a [CatalogueEntry], id: &str) -> &'a CatalogueEntry {
-        entries
-            .iter()
-            .find(|entry| entry.id == id)
-            .unwrap_or_else(|| panic!("no catalogue entry {id:?}"))
+        entries.iter().find(|entry| entry.id == id).unwrap_or_else(|| panic!("no catalogue entry {id:?}"))
     }
 
     fn library(servers: &[(&str, McpServer)]) -> McpLibrary {
-        McpLibrary {
-            version: 1,
-            servers: servers
-                .iter()
-                .map(|(id, server)| ((*id).to_owned(), server.clone()))
-                .collect(),
-        }
+        McpLibrary { version: 1, servers: servers.iter().map(|(id, server)| ((*id).to_owned(), server.clone())).collect() }
     }
 
     #[test]
     fn user_entry_shadows_shipped() {
-        let lib = library(&[(
-            "playwright",
-            McpServer {
-                command: "/opt/homebrew/bin/custom-playwright".into(),
-                ..McpServer::default()
-            },
-        )]);
+        let lib = library(&[("playwright", McpServer { command: "/opt/homebrew/bin/custom-playwright".into(), ..McpServer::default() })]);
         let entries = catalogue(&lib, None);
         let playwright = entry(&entries, "playwright");
 
-        assert!(
-            !playwright.shipped,
-            "the user entry, not the shipped one, must win"
-        );
+        assert!(!playwright.shipped, "the user entry, not the shipped one, must win");
         assert_eq!(playwright.shadows.as_deref(), Some("playwright"));
-        assert_eq!(
-            playwright.server.command,
-            "/opt/homebrew/bin/custom-playwright"
-        );
-        assert_eq!(
-            entries.iter().filter(|e| e.id == "playwright").count(),
-            1,
-            "the shipped entry must not also appear"
-        );
+        assert_eq!(playwright.server.command, "/opt/homebrew/bin/custom-playwright");
+        assert_eq!(entries.iter().filter(|e| e.id == "playwright").count(), 1, "the shipped entry must not also appear");
     }
 
     #[test]
@@ -270,26 +229,14 @@ mod tests {
 
     #[test]
     fn entries_are_sorted_by_id() {
-        let lib = library(&[(
-            "aaa",
-            McpServer {
-                command: "true".into(),
-                ..McpServer::default()
-            },
-        )]);
+        let lib = library(&[("aaa", McpServer { command: "true".into(), ..McpServer::default() })]);
         let ids: Vec<String> = catalogue(&lib, None).into_iter().map(|e| e.id).collect();
         assert_eq!(ids, ["aaa", "chrome-devtools", "playwright"]);
     }
 
     #[test]
     fn a_shadowing_entry_without_a_title_takes_the_shipped_one() {
-        let lib = library(&[(
-            "playwright",
-            McpServer {
-                command: "x".into(),
-                ..McpServer::default()
-            },
-        )]);
+        let lib = library(&[("playwright", McpServer { command: "x".into(), ..McpServer::default() })]);
         assert_eq!(entry(&catalogue(&lib, None), "playwright").title, "Playwright");
     }
 
@@ -313,14 +260,7 @@ mod tests {
 
     #[test]
     fn remote_user_server_keeps_its_transport() {
-        let lib = library(&[(
-            "remote",
-            McpServer {
-                r#type: "http".into(),
-                url: "http://example.com/mcp".into(),
-                ..McpServer::default()
-            },
-        )]);
+        let lib = library(&[("remote", McpServer { r#type: "http".into(), url: "http://example.com/mcp".into(), ..McpServer::default() })]);
         let entries = catalogue(&lib, None);
         assert_eq!(entry(&entries, "remote").server.transport, Transport::Http);
     }

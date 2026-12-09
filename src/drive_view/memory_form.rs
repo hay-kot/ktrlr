@@ -262,12 +262,17 @@ impl Render for MemoryForm {
         let cites = if self.takes_paths {
             text_area_field("Cites, one PATH:QUOTE a line", true, &self.cites, cites_focused, 72.0).into_any_element()
         } else {
-            form_field("Cites", false, div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child("Only a repository's memories cite lines: a quote from a file under its root.")).into_any_element()
+            form_field("Cites", false, div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child("Only a repository's memories cite lines: a quote from a file under its root."))
+                .into_any_element()
         };
         let place = self.place.as_ref().map(|place| {
             let can_hide = place.chosen.takes_visibility();
             let weak = cx.entity().downgrade();
-            let why = if can_hide { "Private keeps it out of other people's lists. Anyone can still read it by id." } else { "Only your own memories can be private: the others are for everyone who works there." };
+            let why = if can_hide {
+                "Private keeps it out of other people's lists. Anyone can still read it by id."
+            } else {
+                "Only your own memories can be private: the others are for everyone who works there."
+            };
             let private = div()
                 .id("drive-memory-form-private")
                 .debug_selector(|| "drive-memory-form-private".into())
@@ -284,35 +289,35 @@ impl Render for MemoryForm {
                 .tooltip(move |_, cx| cx.new(|_| crate::ui::Tip(why.into())).into());
             div().flex().items_end().gap(z(12.0)).child(div().flex_1().min_w_0().child(form_field("Applies to", false, place.select.clone()))).child(private)
         });
-        div()
-            .id("drive-memory-form")
-            .debug_selector(|| "drive-memory-form".into())
-            .track_focus(&self.focus)
-            .size_full()
-            .overflow_y_scroll()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(z(16.0))
-                    .px(z(32.0))
-                    .py(z(24.0))
-                    .children(place)
-                    .child(text_field("Title", false, &self.title, title_focused))
-                    .child(div().flex().gap(z(12.0)).child(div().flex_1().child(text_field("Kind", false, &self.kind, kind_focused))).child(div().flex_1().child(form_field("Tags", true, self.tags.clone()))))
-                    .child(paths)
-                    .child(cites)
-                    .child(text_area_field("Body", true, &self.body, body_focused, 260.0))
-                    .when_some(self.error.clone(), |d, e| d.child(error_band(e, None).mx(px(0.)).mb(px(0.))))
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap(z(8.0))
-                            .child(Button::new("drive-memory-form-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(MemoryFormEvent::Cancel))))
-                            .child(Button::new("drive-memory-form-save", self.save_label(), ButtonKind::Primary).kbd(SAVE_KEYS).disabled(self.saving).on_click(cx.listener(|this, _, _, cx| this.save(cx)))),
-                    ),
-            )
+        div().id("drive-memory-form").debug_selector(|| "drive-memory-form".into()).track_focus(&self.focus).size_full().overflow_y_scroll().child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(z(16.0))
+                .px(z(32.0))
+                .py(z(24.0))
+                .children(place)
+                .child(text_field("Title", false, &self.title, title_focused))
+                .child(div().flex().gap(z(12.0)).child(div().flex_1().child(text_field("Kind", false, &self.kind, kind_focused))).child(div().flex_1().child(form_field(
+                    "Tags",
+                    true,
+                    self.tags.clone(),
+                ))))
+                .child(paths)
+                .child(cites)
+                .child(text_area_field("Body", true, &self.body, body_focused, 260.0))
+                .when_some(self.error.clone(), |d, e| d.child(error_band(e, None).mx(px(0.)).mb(px(0.))))
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(z(8.0))
+                        .child(Button::new("drive-memory-form-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(MemoryFormEvent::Cancel))))
+                        .child(
+                            Button::new("drive-memory-form-save", self.save_label(), ButtonKind::Primary).kbd(SAVE_KEYS).disabled(self.saving).on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                        ),
+                ),
+        )
     }
 }
 
@@ -491,15 +496,13 @@ impl Render for FeedbackForm {
                     .gap(z(8.0))
                     .child(div().flex_1().min_w_0().child(text_field("Note", true, &self.note, focused)))
                     // The buttons sit level with the field's box, not its label.
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(z(8.0))
-                            .h(z(40.0))
-                            .child(verdict("drive-memory-accurate", "Accurate", "accurate", "It holds: adds 1 to its score", cx))
-                            .child(verdict("drive-memory-wrong", "Wrong", "wrong", "It is wrong: takes 2 from its score, and recall ranks it lower", cx)),
-                    ),
+                    .child(div().flex().items_center().gap(z(8.0)).h(z(40.0)).child(verdict("drive-memory-accurate", "Accurate", "accurate", "It holds: adds 1 to its score", cx)).child(verdict(
+                        "drive-memory-wrong",
+                        "Wrong",
+                        "wrong",
+                        "It is wrong: takes 2 from its score, and recall ranks it lower",
+                        cx,
+                    ))),
             )
             .when_some(self.error.clone(), |d, e| d.child(error_band(e, None).mx(px(0.)).mb(px(0.))))
     }

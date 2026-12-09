@@ -11,10 +11,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ktrlr_ops::core::machines::LOCAL;
-use ktrlr_ops::agent::tasks::TaskListIn;
-use ktrlr_proto::{ErrorKind, RpcError};
 use ktrlr_kernel::tags;
+use ktrlr_ops::agent::tasks::TaskListIn;
+use ktrlr_ops::core::machines::LOCAL;
+use ktrlr_proto::{ErrorKind, RpcError};
 use ktrlr_tasks::{Item, Status, StatusFilter};
 use serde_json::{Value, json};
 
@@ -66,14 +66,17 @@ fn resolve(inner: &Inner, machine: Option<&str>, references: &[(&str, Option<&st
 
 fn connected(inner: &Inner, target: &Target) -> Result<(), RpcError> {
     match target {
-        Target::There(machine) if !linked(inner, machine) => Err(RpcError::new(ErrorKind::Unavailable, format!("machine {machine:?} is not connected")).hint("ktrl machine list shows the machines this daemon links to")),
+        Target::There(machine) if !linked(inner, machine) => {
+            Err(RpcError::new(ErrorKind::Unavailable, format!("machine {machine:?} is not connected")).hint("ktrl machine list shows the machines this daemon links to"))
+        }
         _ => Ok(()),
     }
 }
 
 fn assign_is_local_only(params: &Value, machine: &str) -> Result<(), RpcError> {
     if params["assign"].as_bool() == Some(true) {
-        return Err(RpcError::new(ErrorKind::Invalid, format!("assign is for tasks on the local machine; {machine} cannot tell which session on this machine is the caller")).hint("name the session instead: task update <id> --assign-session <session>"));
+        return Err(RpcError::new(ErrorKind::Invalid, format!("assign is for tasks on the local machine; {machine} cannot tell which session on this machine is the caller"))
+            .hint("name the session instead: task update <id> --assign-session <session>"));
     }
     Ok(())
 }
@@ -120,11 +123,7 @@ fn own_link(inner: &Inner, task_machine: &Target, field: &str, value: &str) -> R
         return Ok(String::new());
     }
     let (found, rest) = split(inner, value);
-    if found == *task_machine {
-        Ok(rest.to_owned())
-    } else {
-        Err(invalid(format!("{field} {value:?} is on {}, but the task is on {}", name(&found), name(task_machine))))
-    }
+    if found == *task_machine { Ok(rest.to_owned()) } else { Err(invalid(format!("{field} {value:?} is on {}, but the task is on {}", name(&found), name(task_machine)))) }
 }
 
 fn by_id(inner: &Arc<Inner>, method: &str, mut params: Value) -> Routed {
@@ -173,5 +172,10 @@ fn wanted(input: &TaskListIn, row: &Value) -> bool {
     let Ok(item) = serde_json::from_value::<Item>(row.clone()) else { return true };
     let status: Option<Status> = input.status.unwrap_or(StatusFilter::Open).status();
     let matches = |filter: &Option<String>, value: &str| filter.as_deref().is_none_or(|filter| filter.is_empty() || filter == value);
-    (input.archived || item.archived_at.is_none()) && status.is_none_or(|status| status == item.status) && matches(&input.epic_id, &item.epic_id) && matches(&input.session_id, &item.session_id) && matches(&input.repo, &item.repo) && tags::contains_all(&item.tags, &input.tags)
+    (input.archived || item.archived_at.is_none())
+        && status.is_none_or(|status| status == item.status)
+        && matches(&input.epic_id, &item.epic_id)
+        && matches(&input.session_id, &item.session_id)
+        && matches(&input.repo, &item.repo)
+        && tags::contains_all(&item.tags, &input.tags)
 }

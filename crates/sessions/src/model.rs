@@ -138,7 +138,18 @@ pub struct ScheduleState {
 
 impl ScheduleState {
     pub fn new(machine: &str, workspace: &str, schedule_id: &str, last_due: i64) -> Self {
-        ScheduleState { machine: machine.to_owned(), workspace: workspace.to_owned(), schedule_id: schedule_id.to_owned(), paused: false, last_due, last_at: None, last_status: None, last_session: None, last_run: None, last_error: None }
+        ScheduleState {
+            machine: machine.to_owned(),
+            workspace: workspace.to_owned(),
+            schedule_id: schedule_id.to_owned(),
+            paused: false,
+            last_due,
+            last_at: None,
+            last_status: None,
+            last_session: None,
+            last_run: None,
+            last_error: None,
+        }
     }
 }
 
@@ -197,10 +208,7 @@ impl State {
 /// its agent is the workspace's command, which
 /// `session.start` starts. `session.risk` answers for it with nothing at
 /// risk, so a delete asks the same way for every kind.
-pub const KIND_ONLY: &[(&str, Kind)] = &[
-    ("session.recycle", Kind::Code),
-    ("session.open:agent", Kind::Code),
-];
+pub const KIND_ONLY: &[(&str, Kind)] = &[("session.recycle", Kind::Code), ("session.open:agent", Kind::Code)];
 
 /// What a session is for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]

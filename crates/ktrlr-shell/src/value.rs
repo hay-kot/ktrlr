@@ -49,10 +49,7 @@ impl Bridged {
     pub fn as_f32(&self) -> ShellResult<f32> {
         match self {
             Bridged::Number(n) => Ok(*n as f32),
-            other => Err(ShellError::runtime(format!(
-                "expected a number, got {}",
-                other.describe()
-            ))),
+            other => Err(ShellError::runtime(format!("expected a number, got {}", other.describe()))),
         }
     }
 
@@ -69,10 +66,7 @@ impl Bridged {
     pub fn as_str(&self) -> ShellResult<&str> {
         match self {
             Bridged::Str(s) => Ok(s),
-            other => Err(ShellError::runtime(format!(
-                "expected a string, got {}",
-                other.describe()
-            ))),
+            other => Err(ShellError::runtime(format!("expected a string, got {}", other.describe()))),
         }
     }
 
@@ -89,15 +83,9 @@ impl Bridged {
     pub fn as_color(&self) -> ShellResult<Hsla> {
         let text = self.as_str()?;
         let Some(hex) = text.strip_prefix('#') else {
-            return Err(ShellError::runtime(format!(
-                "`{text}` is not a color value; pass a color from `cx.theme().colors` or a #rgb, #rrggbb, or #rrggbbaa literal"
-            )));
+            return Err(ShellError::runtime(format!("`{text}` is not a color value; pass a color from `cx.theme().colors` or a #rgb, #rrggbb, or #rrggbbaa literal")));
         };
-        parse_hex(hex).ok_or_else(|| {
-            ShellError::runtime(format!(
-                "`{text}` is not a valid color literal (expected #rgb, #rrggbb or #rrggbbaa)"
-            ))
-        })
+        parse_hex(hex).ok_or_else(|| ShellError::runtime(format!("`{text}` is not a valid color literal (expected #rgb, #rrggbb or #rrggbbaa)")))
     }
 
     fn describe(&self) -> String {
@@ -134,13 +122,7 @@ fn parse_hex(hex: &str) -> Option<Hsla> {
 
 /// Reads the positional arguments of a bound method.
 pub fn arg(args: &[Bridged], index: usize, method: &str) -> ShellResult<Bridged> {
-    args.get(index).cloned().ok_or_else(|| {
-        ShellError::runtime(format!(
-            "`{method}` expects at least {} argument(s), got {}",
-            index + 1,
-            args.len()
-        ))
-    })
+    args.get(index).cloned().ok_or_else(|| ShellError::runtime(format!("`{method}` expects at least {} argument(s), got {}", index + 1, args.len())))
 }
 
 #[cfg(test)]
@@ -158,22 +140,10 @@ mod tests {
 
     #[test]
     fn bridge_truthiness_matches_javascript_primitives() {
-        for falsy in [
-            Bridged::Nil,
-            Bridged::Bool(false),
-            Bridged::Number(0.0),
-            Bridged::Number(-0.0),
-            Bridged::Number(f64::NAN),
-            Bridged::Str(String::new()),
-        ] {
+        for falsy in [Bridged::Nil, Bridged::Bool(false), Bridged::Number(0.0), Bridged::Number(-0.0), Bridged::Number(f64::NAN), Bridged::Str(String::new())] {
             assert!(!falsy.is_truthy(), "{falsy:?}");
         }
-        for truthy in [
-            Bridged::Bool(true),
-            Bridged::Number(1.0),
-            Bridged::Number(-1.0),
-            Bridged::Str("false".to_owned()),
-        ] {
+        for truthy in [Bridged::Bool(true), Bridged::Number(1.0), Bridged::Number(-1.0), Bridged::Str("false".to_owned())] {
             assert!(truthy.is_truthy(), "{truthy:?}");
         }
     }

@@ -24,8 +24,7 @@ use std::{
 use anyhow::{Context as _, Result, anyhow};
 use gpui::{App, AppContext as _, ClickEvent, Entity, Global, Subscription, WeakEntity, Window};
 use rquickjs::{
-    Array, Context as JsContext, Ctx, Error as JsError, Exception, FromJs, Function, Object,
-    Persistent, Result as JsResult, Value,
+    Array, Context as JsContext, Ctx, Error as JsError, Exception, FromJs, Function, Object, Persistent, Result as JsResult, Value,
     function::{Args as JsArgs, Func, Opt, This},
     loader::{BuiltinResolver, ImportAttributes, Loader, ModuleLoader, Resolver},
     module::Declared,
@@ -37,8 +36,7 @@ use rquickjs_jit::JitRuntime;
 use smallvec::SmallVec;
 
 use crate::{
-    ArgumentDescriptor, ArgumentSchema, ComponentArgument, ComponentCallbackArgument,
-    ComponentCallbackValue, ComponentDataValue, ComponentPayload, FrozenComponentRegistry,
+    ArgumentDescriptor, ArgumentSchema, ComponentArgument, ComponentCallbackArgument, ComponentCallbackValue, ComponentDataValue, ComponentPayload, FrozenComponentRegistry,
     capability::is_openable_url,
     dependencies::{GitDependencyStore, MaterializedDependency},
     entities::{EntityHandle, EntityStore},
@@ -72,16 +70,10 @@ mod retained_component_state_tests {
     #[test]
     fn immutable_state_lookup_reports_reentrant_mutable_borrow() {
         let runtime = ShellRuntime::new_isolated().unwrap();
-        let handle = runtime
-            .component_states
-            .borrow_mut()
-            .insert("State", None, Box::new(1usize))
-            .unwrap();
+        let handle = runtime.component_states.borrow_mut().insert("State", None, Box::new(1usize)).unwrap();
         let _borrow = runtime.component_states.borrow_mut();
 
-        let error = runtime
-            .with_component_state::<usize, _>(handle, "State", |_| ())
-            .unwrap_err();
+        let error = runtime.with_component_state::<usize, _>(handle, "State", |_| ()).unwrap_err();
 
         assert!(error.to_string().contains("already mutably borrowed"));
     }
@@ -90,11 +82,7 @@ mod retained_component_state_tests {
     fn root_drop_release_path_purges_generation_owned_state() {
         let runtime = ShellRuntime::new_isolated().unwrap();
         let application = ApplicationGeneration::new(92);
-        runtime
-            .component_states
-            .borrow_mut()
-            .insert("State", Some(application.clone()), Box::new(()))
-            .unwrap();
+        runtime.component_states.borrow_mut().insert("State", Some(application.clone()), Box::new(())).unwrap();
 
         runtime.release_application_generation_without_context(&application);
 
@@ -107,30 +95,13 @@ mod retained_component_state_tests {
         let runtime = ShellRuntime::new_isolated().unwrap();
         let old = ApplicationGeneration::new(94);
         let new = ApplicationGeneration::new(95);
-        let old_handle = runtime
-            .component_states
-            .borrow_mut()
-            .insert("State", Some(old.clone()), Box::new(1usize))
-            .unwrap();
-        let new_handle = runtime
-            .component_states
-            .borrow_mut()
-            .insert("State", Some(new.clone()), Box::new(2usize))
-            .unwrap();
+        let old_handle = runtime.component_states.borrow_mut().insert("State", Some(old.clone()), Box::new(1usize)).unwrap();
+        let new_handle = runtime.component_states.borrow_mut().insert("State", Some(new.clone()), Box::new(2usize)).unwrap();
 
         runtime.release_application_generation_without_context(&old);
 
-        assert!(
-            runtime
-                .with_component_state::<usize, _>(old_handle, "State", |_| ())
-                .is_err()
-        );
-        assert_eq!(
-            runtime
-                .with_component_state::<usize, _>(new_handle, "State", |value| *value)
-                .unwrap(),
-            2
-        );
+        assert!(runtime.with_component_state::<usize, _>(old_handle, "State", |_| ()).is_err());
+        assert_eq!(runtime.with_component_state::<usize, _>(new_handle, "State", |value| *value).unwrap(), 2);
         assert!(new.is_active());
     }
 
@@ -138,75 +109,37 @@ mod retained_component_state_tests {
     fn generation_release_during_state_update_is_deferred_then_guaranteed(cx: &mut TestAppContext) {
         let runtime = ShellRuntime::new_isolated().unwrap();
         let application = ApplicationGeneration::new(93);
-        let handle = runtime
-            .component_states
-            .borrow_mut()
-            .insert("State", Some(application.clone()), Box::new(1usize))
-            .unwrap();
+        let handle = runtime.component_states.borrow_mut().insert("State", Some(application.clone()), Box::new(1usize)).unwrap();
         for value in 1..crate::component_registry::MAX_RETAINED_COMPONENT_STATES {
-            runtime
-                .component_states
-                .borrow_mut()
-                .insert("State", Some(application.clone()), Box::new(value))
-                .unwrap();
+            runtime.component_states.borrow_mut().insert("State", Some(application.clone()), Box::new(value)).unwrap();
         }
-        assert!(
-            runtime
-                .component_states
-                .borrow_mut()
-                .insert("State", None, Box::new(()))
-                .is_err()
-        );
+        assert!(runtime.component_states.borrow_mut().insert("State", None, Box::new(())).is_err());
         let window = cx.add_window(|_, _| gpui::Empty);
         let mut context = VisualTestContext::from_window(*window, cx);
 
         context
             .update(|window, cx| {
-                runtime.update_component_state::<usize, _>(
-                    handle,
-                    "State",
-                    window,
-                    cx,
-                    |value, _, _| {
-                        *value += 1;
-                        runtime.release_application_generation_without_context(&application);
-                    },
-                )
+                runtime.update_component_state::<usize, _>(handle, "State", window, cx, |value, _, _| {
+                    *value += 1;
+                    runtime.release_application_generation_without_context(&application);
+                })
             })
             .unwrap();
 
         assert_eq!(runtime.retained_component_state_count(), 0);
         assert!(!application.is_active());
-        runtime
-            .component_states
-            .borrow_mut()
-            .insert("State", None, Box::new(()))
-            .expect("released generation must recover state capacity");
+        runtime.component_states.borrow_mut().insert("State", None, Box::new(())).expect("released generation must recover state capacity");
     }
 
     #[gpui::test]
     fn state_update_reports_reentrant_immutable_borrow(cx: &mut TestAppContext) {
         let runtime = ShellRuntime::new_isolated().unwrap();
-        let handle = runtime
-            .component_states
-            .borrow_mut()
-            .insert("State", None, Box::new(1usize))
-            .unwrap();
+        let handle = runtime.component_states.borrow_mut().insert("State", None, Box::new(1usize)).unwrap();
         let window = cx.add_window(|_, _| gpui::Empty);
         let mut context = VisualTestContext::from_window(*window, cx);
         let _borrow = runtime.component_states.borrow();
 
-        let error = context
-            .update(|window, cx| {
-                runtime.update_component_state::<usize, _>(
-                    handle,
-                    "State",
-                    window,
-                    cx,
-                    |_, _, _| (),
-                )
-            })
-            .unwrap_err();
+        let error = context.update(|window, cx| runtime.update_component_state::<usize, _>(handle, "State", window, cx, |_, _, _| ())).unwrap_err();
 
         assert!(error.to_string().contains("already borrowed"));
     }
@@ -214,33 +147,18 @@ mod retained_component_state_tests {
     #[gpui::test]
     fn state_update_is_rejected_under_render_authority(cx: &mut TestAppContext) {
         let runtime = ShellRuntime::new_isolated().unwrap();
-        let handle = runtime
-            .component_states
-            .borrow_mut()
-            .insert("State", None, Box::new(1usize))
-            .unwrap();
+        let handle = runtime.component_states.borrow_mut().insert("State", None, Box::new(1usize)).unwrap();
         let window = cx.add_window(|_, _| gpui::Empty);
         let mut context = VisualTestContext::from_window(*window, cx);
 
         let error = context
             .update(|window, cx| {
-                let (_scope, _) =
-                    scope::enter_runtime(&runtime, window, cx, ScopePhase::Render, None);
-                runtime.update_component_state::<usize, _>(
-                    handle,
-                    "State",
-                    window,
-                    cx,
-                    |_, _, _| (),
-                )
+                let (_scope, _) = scope::enter_runtime(&runtime, window, cx, ScopePhase::Render, None);
+                runtime.update_component_state::<usize, _>(handle, "State", window, cx, |_, _, _| ())
             })
             .unwrap_err();
 
-        assert!(
-            error
-                .to_string()
-                .contains("cannot be updated during render")
-        );
+        assert!(error.to_string().contains("cannot be updated during render"));
     }
 }
 
@@ -275,43 +193,18 @@ mod component_callback_value_tests {
     fn returning_to_the_installed_app_effect_cancels_a_pending_replacement() {
         let key = "menu".to_owned();
         let mut pending = HashMap::new();
-        let mut installed = HashMap::from([(
-            key.clone(),
-            InstalledAppEffect {
-                revision: "a".into(),
-                cleanup: None,
-            },
-        )]);
+        let mut installed = HashMap::from([(key.clone(), InstalledAppEffect { revision: "a".into(), cleanup: None })]);
 
-        assert!(queue_component_app_effect(
-            &mut pending,
-            &installed,
-            &key,
-            "b"
-        ));
+        assert!(queue_component_app_effect(&mut pending, &installed, &key, "b"));
         assert_eq!(pending.get(&key).map(String::as_str), Some("b"));
-        assert!(!queue_component_app_effect(
-            &mut pending,
-            &installed,
-            &key,
-            "a"
-        ));
+        assert!(!queue_component_app_effect(&mut pending, &installed, &key, "a"));
         assert!(!pending.contains_key(&key));
 
         installed.get_mut(&key).unwrap().revision = "b".into();
-        assert!(queue_component_app_effect(
-            &mut pending,
-            &installed,
-            &key,
-            "a"
-        ));
+        assert!(queue_component_app_effect(&mut pending, &installed, &key, "a"));
     }
 
-    fn callback(
-        runtime: &Rc<ShellRuntime>,
-        source: &str,
-        application: Option<Rc<ApplicationGeneration>>,
-    ) -> (CallbackId, u64) {
+    fn callback(runtime: &Rc<ShellRuntime>, source: &str, application: Option<Rc<ApplicationGeneration>>) -> (CallbackId, u64) {
         let value = runtime
             .with_js(|ctx| {
                 let function: Function<'_> = ctx.eval(source)?;
@@ -320,12 +213,7 @@ mod component_callback_value_tests {
             .unwrap();
         let mut callbacks = runtime.callbacks.borrow_mut();
         let generation = callbacks.begin();
-        let id = callbacks.push(CallbackEntry {
-            value,
-            view: None,
-            application,
-            registered_in: None,
-        });
+        let id = callbacks.push(CallbackEntry { value, view: None, application, registered_in: None });
         callbacks.commit();
         (id, generation)
     }
@@ -355,88 +243,36 @@ mod component_callback_value_tests {
         let window = cx.add_window(|_, _| Empty);
         let mut context = VisualTestContext::from_window(*window.deref(), cx);
         let invoke = |kind: &str, context: &mut VisualTestContext| {
-            context.update(|window, cx| {
-                runtime.dispatch_component_callback_value(
-                    callback,
-                    &[ComponentCallbackArgument::String(kind.into())],
-                    window,
-                    cx,
-                )
-            })
+            context.update(|window, cx| runtime.dispatch_component_callback_value(callback, &[ComponentCallbackArgument::String(kind.into())], window, cx))
         };
 
-        assert_eq!(
-            invoke("undefined", &mut context).unwrap(),
-            ComponentCallbackValue::Null
-        );
-        assert_eq!(
-            invoke("null", &mut context).unwrap(),
-            ComponentCallbackValue::Null
-        );
-        assert_eq!(
-            invoke("bool", &mut context).unwrap(),
-            ComponentCallbackValue::Boolean(true)
-        );
-        assert_eq!(
-            invoke("number", &mut context).unwrap(),
-            ComponentCallbackValue::Number(2.5)
-        );
-        for kind in [
-            "nan",
-            "infinity",
-            "negative-infinity",
-            "function",
-            "element",
-            "promise",
-            "rejected-promise",
-        ] {
-            assert!(invoke(kind, &mut context).unwrap_err().to_string().contains(
-                "component callbacks may only return null, boolean, finite number, or string"
-            ));
+        assert_eq!(invoke("undefined", &mut context).unwrap(), ComponentCallbackValue::Null);
+        assert_eq!(invoke("null", &mut context).unwrap(), ComponentCallbackValue::Null);
+        assert_eq!(invoke("bool", &mut context).unwrap(), ComponentCallbackValue::Boolean(true));
+        assert_eq!(invoke("number", &mut context).unwrap(), ComponentCallbackValue::Number(2.5));
+        for kind in ["nan", "infinity", "negative-infinity", "function", "element", "promise", "rejected-promise"] {
+            assert!(invoke(kind, &mut context).unwrap_err().to_string().contains("component callbacks may only return null, boolean, finite number, or string"));
         }
-        assert_eq!(
-            invoke("queued", &mut context).unwrap(),
-            ComponentCallbackValue::String("queued".into())
-        );
-        assert!(
-            runtime
-                .with_js(|ctx| ctx.eval::<bool, _>("globalThis.__componentJobDrained === true"))
-                .unwrap()
-        );
+        assert_eq!(invoke("queued", &mut context).unwrap(), ComponentCallbackValue::String("queued".into()));
+        assert!(runtime.with_js(|ctx| ctx.eval::<bool, _>("globalThis.__componentJobDrained === true")).unwrap());
     }
 
     #[gpui::test]
-    fn component_delegate_data_is_recursive_bounded_and_does_not_drain_jobs(
-        cx: &mut TestAppContext,
-    ) {
+    fn component_delegate_data_is_recursive_bounded_and_does_not_drain_jobs(cx: &mut TestAppContext) {
         let runtime = ShellRuntime::new_isolated().unwrap();
-        let (id, _) = callback(
-            &runtime,
-            r#"() => { Promise.resolve().then(() => globalThis.__delegateJob = true); return {id: "a", cells: [1, true, null]}; }"#,
-            None,
-        );
+        let (id, _) = callback(&runtime, r#"() => { Promise.resolve().then(() => globalThis.__delegateJob = true); return {id: "a", cells: [1, true, null]}; }"#, None);
         let data_callback = crate::ComponentDataCallback::from_runtime(&runtime, id);
         let window = cx.add_window(|_, _| Empty);
         let mut context = VisualTestContext::from_window(*window.deref(), cx);
-        let value = context
-            .update(|window, cx| data_callback.snapshot_with(&[], window, cx))
-            .unwrap();
-        let crate::ComponentDataValue::Object(fields) = value else {
-            panic!("object")
-        };
+        let value = context.update(|window, cx| data_callback.snapshot_with(&[], window, cx)).unwrap();
+        let crate::ComponentDataValue::Object(fields) = value else { panic!("object") };
         assert_eq!(fields[0].0, "id");
-        assert!(
-            !runtime
-                .with_js(|ctx| ctx.eval::<bool, _>("globalThis.__delegateJob === true"))
-                .unwrap()
-        );
+        assert!(!runtime.with_js(|ctx| ctx.eval::<bool, _>("globalThis.__delegateJob === true")).unwrap());
         let (leaky, _) = callback(&runtime, "() => { __div(); return {ok: true}; }", None);
         let leaky = crate::ComponentDataCallback::from_runtime(&runtime, leaky);
         let arena_len = runtime.arena.borrow().len();
         for _ in 0..2 {
-            context
-                .update(|window, cx| leaky.snapshot_with(&[], window, cx))
-                .unwrap();
+            context.update(|window, cx| leaky.snapshot_with(&[], window, cx)).unwrap();
             assert_eq!(runtime.arena.borrow().len(), arena_len);
         }
     }
@@ -450,55 +286,20 @@ mod component_callback_value_tests {
         let bad = crate::ComponentElementCallback::from_runtime(&runtime, bad);
         let window = cx.add_window(|_, _| Empty);
         let mut context = VisualTestContext::from_window(*window.deref(), cx);
-        assert!(
-            context
-                .update(|window, cx| good.build_with(
-                    &[ComponentCallbackArgument::String("row".into())],
-                    window,
-                    cx
-                ))
-                .unwrap()
-                .is_some()
-        );
-        assert!(
-            context
-                .update(|window, cx| bad.build_with(&[], window, cx))
-                .is_err()
-        );
-        let row = ComponentDataValue::Object(vec![
-            ("label".into(), ComponentDataValue::String("Ada".into())),
-            (
-                "__proto__".into(),
-                ComponentDataValue::String("safe".into()),
-            ),
-        ]);
-        let (row_renderer, _) = callback(
-            &runtime,
-            "(row) => Object.getPrototypeOf(row) === null && Object.prototype.hasOwnProperty.call(row, '__proto__') && row.__proto__ === 'safe' ? row.label : ({bad: true})",
-            None,
-        );
+        assert!(context.update(|window, cx| good.build_with(&[ComponentCallbackArgument::String("row".into())], window, cx)).unwrap().is_some());
+        assert!(context.update(|window, cx| bad.build_with(&[], window, cx)).is_err());
+        let row = ComponentDataValue::Object(vec![("label".into(), ComponentDataValue::String("Ada".into())), ("__proto__".into(), ComponentDataValue::String("safe".into()))]);
+        let (row_renderer, _) =
+            callback(&runtime, "(row) => Object.getPrototypeOf(row) === null && Object.prototype.hasOwnProperty.call(row, '__proto__') && row.__proto__ === 'safe' ? row.label : ({bad: true})", None);
         let row_renderer = crate::ComponentElementCallback::from_runtime(&runtime, row_renderer);
-        assert!(
-            context
-                .update(|window, cx| row_renderer.build_data_with(&[row], window, cx))
-                .unwrap()
-                .is_some()
-        );
+        assert!(context.update(|window, cx| row_renderer.build_data_with(&[row], window, cx)).unwrap().is_some());
     }
 
     #[gpui::test]
     fn inline_element_callbacks_retire_with_their_element(cx: &mut TestAppContext) {
         let runtime = ShellRuntime::new_isolated().unwrap();
-        let (good, _) = callback(
-            &runtime,
-            r#"() => __gpui.Button.new("child").on_click(() => {})"#,
-            None,
-        );
-        let (bad, _) = callback(
-            &runtime,
-            r#"() => { __gpui.Button.new("child").on_click(() => {}); throw new Error("failed render"); }"#,
-            None,
-        );
+        let (good, _) = callback(&runtime, r#"() => __gpui.Button.new("child").on_click(() => {})"#, None);
+        let (bad, _) = callback(&runtime, r#"() => { __gpui.Button.new("child").on_click(() => {}); throw new Error("failed render"); }"#, None);
         let good = crate::ComponentElementCallback::from_runtime(&runtime, good);
         let bad = crate::ComponentElementCallback::from_runtime(&runtime, bad);
         let baseline = runtime.callbacks.borrow().len();
@@ -507,11 +308,7 @@ mod component_callback_value_tests {
             failed: bool,
         }
         impl gpui::Render for Probe {
-            fn render(
-                &mut self,
-                window: &mut Window,
-                cx: &mut gpui::Context<Self>,
-            ) -> impl gpui::IntoElement {
+            fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
                 use gpui::IntoElement as _;
                 let Some(renderer) = &self.renderer else {
                     return gpui::div().into_any_element();
@@ -525,10 +322,7 @@ mod component_callback_value_tests {
                 }
             }
         }
-        let window = cx.add_window(|_, _| Probe {
-            renderer: None,
-            failed: false,
-        });
+        let window = cx.add_window(|_, _| Probe { renderer: None, failed: false });
         let mut context = VisualTestContext::from_window(*window.deref(), cx);
         let probe = window.root(&mut context).unwrap();
         for _ in 0..8 {
@@ -558,24 +352,14 @@ mod component_callback_value_tests {
     }
 
     #[gpui::test]
-    fn temporary_delegate_arena_restores_after_panic_and_later_materializes(
-        cx: &mut TestAppContext,
-    ) {
+    fn temporary_delegate_arena_restores_after_panic_and_later_materializes(cx: &mut TestAppContext) {
         let runtime = ShellRuntime::new_isolated().unwrap();
         let window = cx.add_window(|_, _| Empty);
         let mut context = VisualTestContext::from_window(*window.deref(), cx);
         let before = runtime.arena.borrow().len();
         let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             context.update(|window, cx| {
-                let (_scope, _) = scope::enter_with_application(
-                    &runtime,
-                    window,
-                    cx,
-                    ScopePhase::Layout,
-                    None,
-                    crate::policy::default(),
-                    None,
-                );
+                let (_scope, _) = scope::enter_with_application(&runtime, window, cx, ScopePhase::Layout, None, crate::policy::default(), None);
                 let _temporary = TemporarySpecArena::enter(&runtime);
                 runtime
                     .with_js(|ctx| {
@@ -594,18 +378,11 @@ mod component_callback_value_tests {
         let mut context = VisualTestContext::from_window(*window.deref(), cx);
         let (id, _) = callback(&runtime, "() => 'still works'", None);
         let callback = crate::ComponentElementCallback::from_runtime(&runtime, id);
-        assert!(
-            context
-                .update(|window, cx| callback.build_with(&[], window, cx))
-                .unwrap()
-                .is_some()
-        );
+        assert!(context.update(|window, cx| callback.build_with(&[], window, cx)).unwrap().is_some());
     }
 
     #[gpui::test]
-    fn component_delegate_capabilities_reject_invalid_data_and_stale_lifetimes(
-        cx: &mut TestAppContext,
-    ) {
+    fn component_delegate_capabilities_reject_invalid_data_and_stale_lifetimes(cx: &mut TestAppContext) {
         let runtime = ShellRuntime::new_isolated().unwrap();
         let application = ApplicationGeneration::new(991);
         let (invalid, _) = callback(
@@ -629,53 +406,21 @@ mod component_callback_value_tests {
         let notify = crate::ComponentDataCallback::from_runtime(&runtime, notify);
         let window = cx.add_window(|_, _| Empty);
         let mut context = VisualTestContext::from_window(*window.deref(), cx);
-        for kind in [
-            "promise",
-            "function",
-            "element",
-            "accessor",
-            "prototype",
-            "number",
-        ] {
-            assert!(
-                context
-                    .update(|window, cx| invalid.snapshot_with(
-                        &[ComponentCallbackArgument::String(kind.into())],
-                        window,
-                        cx
-                    ))
-                    .is_err()
-            );
+        for kind in ["promise", "function", "element", "accessor", "prototype", "number"] {
+            assert!(context.update(|window, cx| invalid.snapshot_with(&[ComponentCallbackArgument::String(kind.into())], window, cx)).is_err());
         }
-        assert!(
-            !runtime
-                .with_js(|ctx| ctx.eval::<bool, _>("globalThis.__delegateAccessorRan === true"))
-                .unwrap(),
-            "delegate validation must reject accessors without invoking their getter"
-        );
-        let notify_error = context
-            .update(|window, cx| notify.snapshot_with(&[], window, cx))
-            .unwrap_err();
-        assert!(
-            notify_error.to_string().contains("layout"),
-            "{notify_error:#}"
-        );
+        assert!(!runtime.with_js(|ctx| ctx.eval::<bool, _>("globalThis.__delegateAccessorRan === true")).unwrap(), "delegate validation must reject accessors without invoking their getter");
+        let notify_error = context.update(|window, cx| notify.snapshot_with(&[], window, cx)).unwrap_err();
+        assert!(notify_error.to_string().contains("layout"), "{notify_error:#}");
         runtime.callbacks.borrow_mut().retire(generation);
-        assert!(
-            context
-                .update(|window, cx| stale.snapshot_with(&[], window, cx))
-                .unwrap_err()
-                .to_string()
-                .contains("superseded render")
-        );
+        assert!(context.update(|window, cx| stale.snapshot_with(&[], window, cx)).unwrap_err().to_string().contains("superseded render"));
         application.retire();
         let retired_error = match context.update(|window, cx| retired.build_with(&[], window, cx)) {
             Ok(_) => panic!("retired element callback must fail"),
             Err(error) => error,
         };
         assert!(retired_error.to_string().contains("retired application"));
-        let snapshot =
-            crate::ComponentDelegateSnapshot::new(vec![ComponentDataValue::String("row".into())]);
+        let snapshot = crate::ComponentDelegateSnapshot::new(vec![ComponentDataValue::String("row".into())]);
         assert_eq!(snapshot.len(), 1);
         assert!(snapshot.row(1).is_err());
     }
@@ -691,34 +436,17 @@ mod component_callback_value_tests {
         let window = cx.add_window(|_, _| Empty);
         let mut context = VisualTestContext::from_window(*window.deref(), cx);
 
-        let snapshot_error = context
-            .update(|window, cx| {
-                runtime.dispatch_component_callback_value(retired_snapshot, &[], window, cx)
-            })
-            .unwrap_err();
+        let snapshot_error = context.update(|window, cx| runtime.dispatch_component_callback_value(retired_snapshot, &[], window, cx)).unwrap_err();
         assert!(snapshot_error.to_string().contains("superseded render"));
-        let application_error = context
-            .update(|window, cx| {
-                runtime.dispatch_component_callback_value(retired_application, &[], window, cx)
-            })
-            .unwrap_err();
-        assert!(
-            application_error
-                .to_string()
-                .contains("retired application")
-        );
+        let application_error = context.update(|window, cx| runtime.dispatch_component_callback_value(retired_application, &[], window, cx)).unwrap_err();
+        assert!(application_error.to_string().contains("retired application"));
     }
 
     #[gpui::test]
     fn window_effects_are_once_per_event_and_reset_after_errors(cx: &mut TestAppContext) {
         let runtime = ShellRuntime::new_isolated().unwrap();
-        let (reporter_id, _) = callback(
-            &runtime,
-            "(message) => { globalThis.__effectError = message; }",
-            None,
-        );
-        let reporter =
-            crate::component_registry::ComponentCallback::from_runtime(&runtime, reporter_id);
+        let (reporter_id, _) = callback(&runtime, "(message) => { globalThis.__effectError = message; }", None);
+        let reporter = crate::component_registry::ComponentCallback::from_runtime(&runtime, reporter_id);
         let effects = reporter.window_effects();
         let window = cx.add_window(|_, _| Empty);
         let mut context = VisualTestContext::from_window(*window.deref(), cx);
@@ -727,15 +455,8 @@ mod component_callback_value_tests {
         context
             .update(|window, cx| {
                 effects.event(window, cx, |event| -> anyhow::Result<()> {
-                    assert!(
-                        event
-                            .run_once::<()>("retry", |_, _| anyhow::bail!("retry me"))
-                            .is_err()
-                    );
-                    assert!(
-                        event.run_once("retry", |_, _| Ok(()))?.executed(),
-                        "a failed keyed body must remain retryable in the same event"
-                    );
+                    assert!(event.run_once::<()>("retry", |_, _| anyhow::bail!("retry me")).is_err());
+                    assert!(event.run_once("retry", |_, _| Ok(()))?.executed(), "a failed keyed body must remain retryable in the same event");
                     assert!(
                         event
                             .run_once("open", |_, _| {
@@ -757,12 +478,7 @@ mod component_callback_value_tests {
             })
             .unwrap_err();
         assert_eq!(runs.get(), 1);
-        assert_eq!(
-            runtime
-                .with_js(|ctx| ctx.eval::<String, _>("globalThis.__effectError"))
-                .unwrap(),
-            "candidate failed"
-        );
+        assert_eq!(runtime.with_js(|ctx| ctx.eval::<String, _>("globalThis.__effectError")).unwrap(), "candidate failed");
 
         context
             .update(|window, cx| {
@@ -786,44 +502,22 @@ mod component_callback_value_tests {
     fn window_effects_reject_reentry_and_stale_generations(cx: &mut TestAppContext) {
         let runtime = ShellRuntime::new_isolated().unwrap();
         let application = ApplicationGeneration::new(701);
-        let (reporter_id, generation) = callback(
-            &runtime,
-            "(message) => { globalThis.__effectError = message; }",
-            Some(application.clone()),
-        );
-        let effects =
-            crate::component_registry::ComponentCallback::from_runtime(&runtime, reporter_id)
-                .window_effects();
+        let (reporter_id, generation) = callback(&runtime, "(message) => { globalThis.__effectError = message; }", Some(application.clone()));
+        let effects = crate::component_registry::ComponentCallback::from_runtime(&runtime, reporter_id).window_effects();
         let window = cx.add_window(|_, _| Empty);
         let mut context = VisualTestContext::from_window(*window.deref(), cx);
 
-        let error = context
-            .update(|window, cx| {
-                effects.event(window, cx, |event| {
-                    event
-                        .run_once("nested", |window, cx| effects.event(window, cx, |_| Ok(())))
-                        .map(|_| ())
-                })
-            })
-            .unwrap_err();
+        let error = context.update(|window, cx| effects.event(window, cx, |event| event.run_once("nested", |window, cx| effects.event(window, cx, |_| Ok(()))).map(|_| ()))).unwrap_err();
         assert!(error.to_string().contains("already running"));
 
         runtime.callbacks.borrow_mut().retire(generation);
-        let error = context
-            .update(|window, cx| effects.event(window, cx, |_| Ok(())))
-            .unwrap_err();
+        let error = context.update(|window, cx| effects.event(window, cx, |_| Ok(()))).unwrap_err();
         assert!(error.to_string().contains("superseded render"));
 
         let (application_reporter, _) = callback(&runtime, "() => null", Some(application.clone()));
-        let application_effects = crate::component_registry::ComponentCallback::from_runtime(
-            &runtime,
-            application_reporter,
-        )
-        .window_effects();
+        let application_effects = crate::component_registry::ComponentCallback::from_runtime(&runtime, application_reporter).window_effects();
         application.retire();
-        let error = context
-            .update(|window, cx| application_effects.event(window, cx, |_| Ok(())))
-            .unwrap_err();
+        let error = context.update(|window, cx| application_effects.event(window, cx, |_| Ok(()))).unwrap_err();
         assert!(error.to_string().contains("retired application"));
     }
 
@@ -831,14 +525,10 @@ mod component_callback_value_tests {
     fn window_effect_panic_resets_the_event_guard(cx: &mut TestAppContext) {
         let runtime = ShellRuntime::new_isolated().unwrap();
         let (reporter_id, _) = callback(&runtime, "() => null", None);
-        let effects =
-            crate::component_registry::ComponentCallback::from_runtime(&runtime, reporter_id)
-                .window_effects();
+        let effects = crate::component_registry::ComponentCallback::from_runtime(&runtime, reporter_id).window_effects();
         let window = cx.add_window(|_, _| Empty);
         let mut context = VisualTestContext::from_window(*window.deref(), cx);
-        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            context.update(|window, cx| effects.event::<()>(window, cx, |_| panic!("effect panic")))
-        }));
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| context.update(|window, cx| effects.event::<()>(window, cx, |_| panic!("effect panic")))));
         assert!(panic.is_err());
         assert!(!effects.is_active());
     }
@@ -848,38 +538,20 @@ mod component_callback_value_tests {
         let runtime = ShellRuntime::new_isolated().unwrap();
         let (a_id, _) = callback(&runtime, "() => null", None);
         let (b_id, _) = callback(&runtime, "() => null", None);
-        let a = crate::component_registry::ComponentCallback::from_runtime(&runtime, a_id)
-            .window_effects();
-        let b = crate::component_registry::ComponentCallback::from_runtime(&runtime, b_id)
-            .window_effects();
+        let a = crate::component_registry::ComponentCallback::from_runtime(&runtime, a_id).window_effects();
+        let b = crate::component_registry::ComponentCallback::from_runtime(&runtime, b_id).window_effects();
         let window = cx.add_window(|_, _| Empty);
         let mut context = VisualTestContext::from_window(*window.deref(), cx);
 
         let error = context
             .update(|window, cx| {
-                let (_guard, _) = scope::enter_with_application(
-                    &runtime,
-                    window,
-                    cx,
-                    ScopePhase::Render,
-                    None,
-                    crate::policy::default(),
-                    None,
-                );
+                let (_guard, _) = scope::enter_with_application(&runtime, window, cx, ScopePhase::Render, None, crate::policy::default(), None);
                 a.event(window, cx, |_| Ok(()))
             })
             .unwrap_err();
         assert!(error.to_string().contains("during the `render` phase"));
 
-        context
-            .update(|window, cx| {
-                a.event(window, cx, |event| {
-                    event
-                        .run_once("a", |window, cx| b.event(window, cx, |_| Ok(())))
-                        .map(|_| ())
-                })
-            })
-            .unwrap();
+        context.update(|window, cx| a.event(window, cx, |event| event.run_once("a", |window, cx| b.event(window, cx, |_| Ok(()))).map(|_| ()))).unwrap();
     }
 }
 
@@ -905,11 +577,7 @@ impl ViewType {
     /// exactly as long as this does — which a lease taken here would only
     /// duplicate.
     fn from_panel_class(class: Persistent<Object<'static>>) -> Self {
-        Self {
-            value: class,
-            module_lease: None,
-            application: scope::current_application_generation(),
-        }
+        Self { value: class, module_lease: None, application: scope::current_application_generation() }
     }
 }
 
@@ -937,12 +605,7 @@ impl std::fmt::Debug for ViewObject {
 
 impl ViewObject {
     fn unscoped(value: Persistent<Object<'static>>) -> Self {
-        Self {
-            value,
-            module_lease: None,
-            application: None,
-            jit_warm: Rc::new(Cell::new(false)),
-        }
+        Self { value, module_lease: None, application: None, jit_warm: Rc::new(Cell::new(false)) }
     }
 
     fn restore<'js>(self, ctx: &Ctx<'js>) -> JsResult<Object<'js>> {
@@ -960,9 +623,7 @@ struct NestedViewClass(Persistent<Object<'static>>);
 
 impl<'js> FromJs<'js> for NestedViewClass {
     fn from_js(ctx: &Ctx<'js>, value: Value<'js>) -> JsResult<Self> {
-        let class = value.as_object().ok_or_else(|| {
-            Exception::throw_type(ctx, "cx.new(Class, props) expects a View subclass")
-        })?;
+        let class = value.as_object().ok_or_else(|| Exception::throw_type(ctx, "cx.new(Class, props) expects a View subclass"))?;
         Ok(Self(Persistent::save(ctx, class.clone())))
     }
 }
@@ -992,9 +653,7 @@ impl NestedViewProvenance {
             return false;
         }
         match (&self.application, scope::current_application_generation()) {
-            (Some(expected), Some(current)) => {
-                expected.is_active() && Rc::ptr_eq(expected, &current)
-            }
+            (Some(expected), Some(current)) => expected.is_active() && Rc::ptr_eq(expected, &current),
             (None, None) => true,
             _ => false,
         }
@@ -1067,11 +726,11 @@ impl Drop for NestedFlushGuard<'_> {
     }
 }
 
+mod code_cache;
 mod dock_api;
 mod entity_api;
 pub(crate) mod host;
 mod host_modules;
-mod code_cache;
 mod overlay;
 pub(crate) mod sandbox;
 mod scheduler;
@@ -1213,12 +872,7 @@ pub(crate) mod exports {
 
     /// The performance overlay, owned by `gpui-fps`: the element form, and
     /// the root-owned HUD a script switches on and off.
-    pub(crate) const GPUI_FPS: &[&str] = &[
-        "fps_monitor",
-        "show_fps_monitor",
-        "hide_fps_monitor",
-        "fps_monitor_visible",
-    ];
+    pub(crate) const GPUI_FPS: &[&str] = &["fps_monitor", "show_fps_monitor", "hide_fps_monitor", "fps_monitor_visible"];
 
     /// Shell-owned shared types. Module components are exported from their
     /// host modules rather than through a public generic dispatcher.
@@ -1329,8 +983,7 @@ fn random_component_state_proof() -> String {
     proof
 }
 
-type AppEffectInstall =
-    Box<dyn FnOnce(&mut App) -> crate::component_registry::ComponentAppEffectCleanup>;
+type AppEffectInstall = Box<dyn FnOnce(&mut App) -> crate::component_registry::ComponentAppEffectCleanup>;
 
 struct InstalledAppEffect {
     revision: String,
@@ -1348,19 +1001,11 @@ struct ComponentAppEffectGeneration {
     _release: Subscription,
 }
 
-fn queue_component_app_effect(
-    pending: &mut HashMap<String, String>,
-    installed: &HashMap<String, InstalledAppEffect>,
-    key: &str,
-    revision: &str,
-) -> bool {
+fn queue_component_app_effect(pending: &mut HashMap<String, String>, installed: &HashMap<String, InstalledAppEffect>, key: &str, revision: &str) -> bool {
     if pending.get(key).is_some_and(|value| value == revision) {
         return false;
     }
-    if installed
-        .get(key)
-        .is_some_and(|effect| effect.revision == revision)
-    {
+    if installed.get(key).is_some_and(|effect| effect.revision == revision) {
         pending.remove(key);
         return false;
     }
@@ -1551,23 +1196,17 @@ impl ShellRuntime {
         let nonce = std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), &name);
         let stop = format!("__ktrlr_link_check_{nonce:016x}__");
         let expected = format!("Could not find export '{stop}' in module 'gpui-shell'");
-        let source = format!("import {{ {export} as entry }} from {specifier};\n\
-            import {{ {stop} }} from 'gpui-shell';");
-        runtime.with_js(|ctx| {
-            match Module::declare(ctx.clone(), name, source)?.eval() {
-                Err(JsError::Exception) => {
-                    let error = ctx.catch();
-                    if error.as_exception().and_then(Exception::message).as_deref()
-                        == Some(expected.as_str())
-                    {
-                        Ok(())
-                    } else {
-                        Err(ctx.throw(error))
-                    }
-                }
-                Err(error) => Err(error),
-                Ok(_) => Err(Exception::throw_message(ctx, "module export check did not stop at linking")),
+        let source = format!(
+            "import {{ {export} as entry }} from {specifier};\n\
+            import {{ {stop} }} from 'gpui-shell';"
+        );
+        runtime.with_js(|ctx| match Module::declare(ctx.clone(), name, source)?.eval() {
+            Err(JsError::Exception) => {
+                let error = ctx.catch();
+                if error.as_exception().and_then(Exception::message).as_deref() == Some(expected.as_str()) { Ok(()) } else { Err(ctx.throw(error)) }
             }
+            Err(error) => Err(error),
+            Ok(_) => Err(Exception::throw_message(ctx, "module export check did not stop at linking")),
         })
     }
 
@@ -1584,9 +1223,7 @@ impl ShellRuntime {
         cx: &mut App,
     ) -> impl std::future::Future<Output = Result<String>> + use<> {
         let directory = directory.to_path_buf();
-        let prepare = cx.background_executor().spawn(async move {
-            prepare_module(&GitDependencyStore::for_user()?, &directory, entry)
-        });
+        let prepare = cx.background_executor().spawn(async move { prepare_module(&GitDependencyStore::for_user()?, &directory, entry) });
         let window = window.window_handle();
         let mut app = cx.to_async();
         let argument = argument.clone();
@@ -1616,7 +1253,8 @@ impl ShellRuntime {
         let name = module_name(root, ".ktrlr-call.js", &lease);
         let specifier = serde_json::to_string(&format!("./{entry}"))?;
         let export = serde_json::to_string(export)?;
-        let source = format!(r#"
+        let source = format!(
+            r#"
             export async function invoke(arg, resolve, reject) {{
                 try {{
                     const handler = (await import({specifier}))[{export}];
@@ -1626,31 +1264,31 @@ impl ShellRuntime {
                     reject(error);
                 }}
             }}
-        "#);
+        "#
+        );
         let (tx, rx) = async_channel::bounded(1);
         let reject = tx.clone();
         let argument = serde_json::to_string(argument)?;
         {
-            let (_scope, _) = scope::enter_with_application(
-                &runtime, window, cx, ScopePhase::Event, None, policy, None,
-            );
-            runtime.with_jit_suspended(|| runtime.with_js(|ctx| {
-                let (module, loaded) = Module::declare(ctx.clone(), name, source)?.eval()?;
-                loaded.finish::<()>()?;
-                let invoke: Function = module.get("invoke")?;
-                let resolve = Func::from(move |value: Value<'_>| {
-                    let result = value.as_string().and_then(|s| s.to_string().ok())
-                        .ok_or_else(|| "expected a string result".to_owned());
-                    let _ = tx.try_send(result);
-                });
-                let reject = Func::from(move |value: Value<'_>| {
-                    let ctx = value.ctx();
-                    let error = CodeError::capture(ctx, ctx.throw(value.clone()));
-                    let _ = reject.try_send(Err(error.to_string()));
-                });
-                invoke.call::<_, Value>((ctx.json_parse(argument)?, resolve, reject))?;
-                Ok(())
-            }))?;
+            let (_scope, _) = scope::enter_with_application(&runtime, window, cx, ScopePhase::Event, None, policy, None);
+            runtime.with_jit_suspended(|| {
+                runtime.with_js(|ctx| {
+                    let (module, loaded) = Module::declare(ctx.clone(), name, source)?.eval()?;
+                    loaded.finish::<()>()?;
+                    let invoke: Function = module.get("invoke")?;
+                    let resolve = Func::from(move |value: Value<'_>| {
+                        let result = value.as_string().and_then(|s| s.to_string().ok()).ok_or_else(|| "expected a string result".to_owned());
+                        let _ = tx.try_send(result);
+                    });
+                    let reject = Func::from(move |value: Value<'_>| {
+                        let ctx = value.ctx();
+                        let error = CodeError::capture(ctx, ctx.throw(value.clone()));
+                        let _ = reject.try_send(Err(error.to_string()));
+                    });
+                    invoke.call::<_, Value>((ctx.json_parse(argument)?, resolve, reject))?;
+                    Ok(())
+                })
+            })?;
             scheduler::drain_jobs_transactionally(&runtime, window, cx)?;
         }
         Ok(async move {
@@ -1665,16 +1303,8 @@ impl ShellRuntime {
     /// Reuses evaluated code for an unchanged revision, but returns a fresh
     /// copy lifetime. Constructor/init run when mounted. Module-scope state is
     /// shared by copies and remains alive after the last copy closes.
-    pub fn load_application(
-        self: &Rc<Self>,
-        directory: &Path,
-        entry: &str,
-    ) -> Result<LoadedApplication> {
-        Ok(LoadedApplication {
-            runtime: Rc::downgrade(self),
-            view_type: self.load_app(directory, entry)?,
-            mounted: Cell::new(false),
-        })
+    pub fn load_application(self: &Rc<Self>, directory: &Path, entry: &str) -> Result<LoadedApplication> {
+        Ok(LoadedApplication { runtime: Rc::downgrade(self), view_type: self.load_app(directory, entry)?, mounted: Cell::new(false) })
     }
 
     /// Creates, initializes and mounts a loaded application as a [`ScriptView`].
@@ -1682,29 +1312,10 @@ impl ShellRuntime {
     /// The owner consumes the handle before construction. This makes a failed
     /// attempt terminal too, matching the application-generation cleanup that
     /// construction and initialization failures perform.
-    pub fn mount_application(
-        self: &Rc<Self>,
-        application: &LoadedApplication,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Result<Entity<ScriptView>> {
-        anyhow::ensure!(
-            application
-                .runtime
-                .upgrade()
-                .is_some_and(|runtime| Rc::ptr_eq(&runtime, self)),
-            "loaded application belongs to a different ShellRuntime"
-        );
-        anyhow::ensure!(
-            !application.mounted.replace(true),
-            "loaded application has already been mounted"
-        );
-        self.instantiate_view_with_policy(
-            &application.view_type,
-            crate::policy::default(),
-            window,
-            cx,
-        )
+    pub fn mount_application(self: &Rc<Self>, application: &LoadedApplication, window: &mut Window, cx: &mut App) -> Result<Entity<ScriptView>> {
+        anyhow::ensure!(application.runtime.upgrade().is_some_and(|runtime| Rc::ptr_eq(&runtime, self)), "loaded application belongs to a different ShellRuntime");
+        anyhow::ensure!(!application.mounted.replace(true), "loaded application has already been mounted");
+        self.instantiate_view_with_policy(&application.view_type, crate::policy::default(), window, cx)
     }
 
     /// Creates the application's default runtime and makes it available to
@@ -1715,14 +1326,9 @@ impl ShellRuntime {
 
     /// Creates the application's default runtime with a frozen external
     /// component catalog and makes it available to shell callbacks.
-    pub fn new_with_components(
-        cx: &mut App,
-        components: FrozenComponentRegistry,
-    ) -> Result<Rc<Self>> {
+    pub fn new_with_components(cx: &mut App, components: FrozenComponentRegistry) -> Result<Rc<Self>> {
         if Self::global(cx).is_some() {
-            return Err(anyhow!(
-                "a default gpui-shell runtime is already installed; use ShellRuntime::new_isolated() for an additional VM"
-            ));
+            return Err(anyhow!("a default gpui-shell runtime is already installed; use ShellRuntime::new_isolated() for an additional VM"));
         }
         let runtime = Self::new_isolated_with_components(components)?;
         runtime.set_global(cx);
@@ -1735,93 +1341,52 @@ impl ShellRuntime {
     /// call frame rather than in runtime-global state. Use this only when a host
     /// deliberately owns multiple isolated runtimes.
     pub fn new_isolated() -> Result<Rc<Self>> {
-        Self::new_isolated_with_components_and_dependency_store(
-            FrozenComponentRegistry::default(),
-            GitDependencyStore::for_user()?,
-        )
+        Self::new_isolated_with_components_and_dependency_store(FrozenComponentRegistry::default(), GitDependencyStore::for_user()?)
     }
 
     /// A runtime with the JIT attached, for the tests and benchmarks that
     /// compare against it.
     #[cfg(test)]
     pub(crate) fn new_isolated_jit() -> Result<Rc<Self>> {
-        let js_runtime = JitRuntime::builder()
-            .config(shell_jit_config()?)
-            .build()
-            .map_err(|error| anyhow!("failed to start the JavaScript JIT runtime: {error}"))?;
-        Self::new_isolated_with_components_dependency_store_and_runtime(
-            FrozenComponentRegistry::default(),
-            GitDependencyStore::for_user()?,
-            js_runtime,
-        )
+        let js_runtime = JitRuntime::builder().config(shell_jit_config()?).build().map_err(|error| anyhow!("failed to start the JavaScript JIT runtime: {error}"))?;
+        Self::new_isolated_with_components_dependency_store_and_runtime(FrozenComponentRegistry::default(), GitDependencyStore::for_user()?, js_runtime)
     }
 
     #[cfg(test)]
     pub(crate) fn new_isolated_interpreter() -> Result<Rc<Self>> {
-        let js_runtime = JitRuntime::builder()
-            .build_interpreter()
-            .map_err(|error| anyhow!("failed to start the JavaScript interpreter: {error}"))?;
-        Self::new_isolated_with_components_dependency_store_and_runtime(
-            FrozenComponentRegistry::default(),
-            GitDependencyStore::for_user()?,
-            js_runtime,
-        )
+        let js_runtime = JitRuntime::builder().build_interpreter().map_err(|error| anyhow!("failed to start the JavaScript interpreter: {error}"))?;
+        Self::new_isolated_with_components_dependency_store_and_runtime(FrozenComponentRegistry::default(), GitDependencyStore::for_user()?, js_runtime)
     }
 
     pub fn new_isolated_with_components(components: FrozenComponentRegistry) -> Result<Rc<Self>> {
-        Self::new_isolated_with_components_and_dependency_store(
-            components,
-            GitDependencyStore::for_user()?,
-        )
+        Self::new_isolated_with_components_and_dependency_store(components, GitDependencyStore::for_user()?)
     }
 
     #[cfg(test)]
-    fn new_isolated_with_dependency_store(
-        dependency_store: GitDependencyStore,
-    ) -> Result<Rc<Self>> {
-        Self::new_isolated_with_components_and_dependency_store(
-            FrozenComponentRegistry::default(),
-            dependency_store,
-        )
+    fn new_isolated_with_dependency_store(dependency_store: GitDependencyStore) -> Result<Rc<Self>> {
+        Self::new_isolated_with_components_and_dependency_store(FrozenComponentRegistry::default(), dependency_store)
     }
 
     // HERDR: the plain interpreter. In a long-lived window the JIT's upkeep ran
     // on the main thread and grew with every loaded mod copy (module
     // generations are never freed), freezing the window for seconds; mod JS
     // ran no faster with it outside tight numeric loops.
-    fn new_isolated_with_components_and_dependency_store(
-        components: FrozenComponentRegistry,
-        dependency_store: GitDependencyStore,
-    ) -> Result<Rc<Self>> {
-        let js_runtime = JitRuntime::builder()
-            .build_interpreter()
-            .map_err(|error| anyhow!("failed to start the JavaScript interpreter: {error}"))?;
-        Self::new_isolated_with_components_dependency_store_and_runtime(
-            components,
-            dependency_store,
-            js_runtime,
-        )
+    fn new_isolated_with_components_and_dependency_store(components: FrozenComponentRegistry, dependency_store: GitDependencyStore) -> Result<Rc<Self>> {
+        let js_runtime = JitRuntime::builder().build_interpreter().map_err(|error| anyhow!("failed to start the JavaScript interpreter: {error}"))?;
+        Self::new_isolated_with_components_dependency_store_and_runtime(components, dependency_store, js_runtime)
     }
 
-    fn new_isolated_with_components_dependency_store_and_runtime(
-        components: FrozenComponentRegistry,
-        dependency_store: GitDependencyStore,
-        js_runtime: JitRuntime,
-    ) -> Result<Rc<Self>> {
+    fn new_isolated_with_components_dependency_store_and_runtime(components: FrozenComponentRegistry, dependency_store: GitDependencyStore, js_runtime: JitRuntime) -> Result<Rc<Self>> {
         let jit_enabled = js_runtime.has_jit();
         if jit_enabled {
             js_runtime.jit().suspend()?;
         }
-        let entities = EntityStore::try_new()
-            .ok_or_else(|| anyhow!("gpui-shell entity store id space is exhausted"))?;
+        let entities = EntityStore::try_new().ok_or_else(|| anyhow!("gpui-shell entity store id space is exhausted"))?;
         let context = JsContext::full(&js_runtime).map_err(js_setup_error)?;
 
         let app_modules = AppModules::default();
         let component_state_proof = random_component_state_proof();
-        let component_module = RegisteredComponentModule {
-            specifier: components.module_specifier(),
-            source: components.javascript_module_source(&component_state_proof),
-        };
+        let component_module = RegisteredComponentModule { specifier: components.module_specifier(), source: components.javascript_module_source(&component_state_proof) };
         // Order is the namespace policy. The runtime's own modules resolve
         // first, so a host cannot take `gpui-kit` or `path` from under a script;
         // the application's files resolve last, so a HostModule cannot be
@@ -1829,20 +1394,8 @@ impl ShellRuntime {
         // refuses reserved names at registration, which is what turns the first
         // half of that from a silent shadowing into a sentence.
         js_runtime.set_loader(
-            (
-                component_module.clone(),
-                standard::resolver(),
-                builtin_resolver(),
-                host_modules::HostModuleLoader,
-                app_modules.clone(),
-            ),
-            (
-                component_module,
-                standard::loader(),
-                builtin_loader(),
-                host_modules::HostModuleLoader,
-                app_modules.clone(),
-            ),
+            (component_module.clone(), standard::resolver(), builtin_resolver(), host_modules::HostModuleLoader, app_modules.clone()),
+            (component_module, standard::loader(), builtin_loader(), host_modules::HostModuleLoader, app_modules.clone()),
         );
 
         // Resource limits belong to the sandbox policy, but only the engine
@@ -1903,18 +1456,9 @@ impl ShellRuntime {
         self.entities.borrow().kind(handle)
     }
 
-    pub(crate) fn with_component_state<T: std::any::Any, R>(
-        &self,
-        handle: u64,
-        kind: &'static str,
-        body: impl FnOnce(&T) -> R,
-    ) -> anyhow::Result<R> {
+    pub(crate) fn with_component_state<T: std::any::Any, R>(&self, handle: u64, kind: &'static str, body: impl FnOnce(&T) -> R) -> anyhow::Result<R> {
         self.flush_component_state_releases();
-        let result = self
-            .component_states
-            .try_borrow()
-            .map_err(|_| anyhow!("retained component state is already mutably borrowed"))?
-            .with(handle, kind, body);
+        let result = self.component_states.try_borrow().map_err(|_| anyhow!("retained component state is already mutably borrowed"))?.with(handle, kind, body);
         self.flush_component_state_releases();
         result
     }
@@ -1927,28 +1471,16 @@ impl ShellRuntime {
         cx: &mut App,
         body: impl FnOnce(&mut T, &mut Window, &mut App) -> R,
     ) -> anyhow::Result<R> {
-        anyhow::ensure!(
-            !matches!(
-                scope::current_phase(),
-                Some(ScopePhase::Render | ScopePhase::Layout)
-            ),
-            "retained component state cannot be updated during render or layout"
-        );
+        anyhow::ensure!(!matches!(scope::current_phase(), Some(ScopePhase::Render | ScopePhase::Layout)), "retained component state cannot be updated during render or layout");
         let (_scope, _) = scope::enter_runtime(self, window, cx, ScopePhase::Event, None);
         self.flush_component_state_releases();
-        let result = self
-            .component_states
-            .try_borrow_mut()
-            .map_err(|_| anyhow!("retained component state is already borrowed"))?
-            .with_mut(handle, kind, |state| body(state, window, cx));
+        let result = self.component_states.try_borrow_mut().map_err(|_| anyhow!("retained component state is already borrowed"))?.with_mut(handle, kind, |state| body(state, window, cx));
         self.flush_component_state_releases();
         result
     }
 
     fn release_component_states(&self, application: &Rc<ApplicationGeneration>) {
-        self.pending_component_state_releases
-            .borrow_mut()
-            .push(application.clone());
+        self.pending_component_state_releases.borrow_mut().push(application.clone());
         self.flush_component_state_releases();
     }
 
@@ -1963,41 +1495,22 @@ impl ShellRuntime {
         cx: &mut App,
         install: AppEffectInstall,
     ) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            application.is_active(),
-            "component app effect belongs to a retired application"
-        );
-        let view = view
-            .upgrade()
-            .ok_or_else(|| anyhow!("component app effects require a live root view"))?;
+        anyhow::ensure!(application.is_active(), "component app effect belongs to a retired application");
+        let view = view.upgrade().ok_or_else(|| anyhow!("component app effects require a live root view"))?;
         let application_key = Rc::as_ptr(&application) as usize;
 
         let mut generations = self.component_app_effects.borrow_mut();
-        if let std::collections::hash_map::Entry::Vacant(slot) = generations.entry(application_key)
-        {
+        if let std::collections::hash_map::Entry::Vacant(slot) = generations.entry(application_key) {
             let runtime = Rc::downgrade(self);
             let release = cx.observe_release(&view, move |_, cx| {
                 if let Some(runtime) = runtime.upgrade() {
                     runtime.cleanup_component_app_effects(application_key, cx);
                 }
             });
-            slot.insert(ComponentAppEffectGeneration {
-                application: application.clone(),
-                view: view.downgrade(),
-                pending: HashMap::new(),
-                installed: HashMap::new(),
-                _release: release,
-            });
+            slot.insert(ComponentAppEffectGeneration { application: application.clone(), view: view.downgrade(), pending: HashMap::new(), installed: HashMap::new(), _release: release });
         }
-        let generation = generations
-            .get_mut(&application_key)
-            .expect("inserted above");
-        if !queue_component_app_effect(
-            &mut generation.pending,
-            &generation.installed,
-            &key,
-            &revision,
-        ) {
+        let generation = generations.get_mut(&application_key).expect("inserted above");
+        if !queue_component_app_effect(&mut generation.pending, &generation.installed, &key, &revision) {
             return Ok(());
         }
         drop(generations);
@@ -2012,46 +1525,24 @@ impl ShellRuntime {
         Ok(())
     }
 
-    fn apply_component_app_effect(
-        &self,
-        application_key: usize,
-        key: String,
-        revision: String,
-        install: AppEffectInstall,
-        cx: &mut App,
-    ) {
+    fn apply_component_app_effect(&self, application_key: usize, key: String, revision: String, install: AppEffectInstall, cx: &mut App) {
         let old_cleanup = {
             let mut generations = self.component_app_effects.borrow_mut();
             let Some(generation) = generations.get_mut(&application_key) else {
                 return;
             };
-            if !generation.application.is_active()
-                || generation.pending.get(&key) != Some(&revision)
-            {
+            if !generation.application.is_active() || generation.pending.get(&key) != Some(&revision) {
                 return;
             }
             generation.pending.remove(&key);
-            generation
-                .installed
-                .remove(&key)
-                .and_then(|mut effect| effect.cleanup.take())
+            generation.installed.remove(&key).and_then(|mut effect| effect.cleanup.take())
         };
         if let Some(cleanup) = old_cleanup {
             cleanup(cx);
         }
         let cleanup = install(cx);
-        if let Some(generation) = self
-            .component_app_effects
-            .borrow_mut()
-            .get_mut(&application_key)
-        {
-            generation.installed.insert(
-                key,
-                InstalledAppEffect {
-                    revision,
-                    cleanup: Some(cleanup),
-                },
-            );
+        if let Some(generation) = self.component_app_effects.borrow_mut().get_mut(&application_key) {
+            generation.installed.insert(key, InstalledAppEffect { revision, cleanup: Some(cleanup) });
         } else {
             cleanup(cx);
         }
@@ -2066,17 +1557,9 @@ impl ShellRuntime {
     /// scoped per generation, so the new install adds to the old rather than
     /// replacing it. The release subscription remains the backstop for paths
     /// that have no `App` to run cleanups against.
-    fn retire_component_app_effects(
-        &self,
-        application: &Rc<ApplicationGeneration>,
-        cx: &mut impl gpui::AppContext,
-    ) {
+    fn retire_component_app_effects(&self, application: &Rc<ApplicationGeneration>, cx: &mut impl gpui::AppContext) {
         let application_key = Rc::as_ptr(application) as usize;
-        let Some(generation) = self
-            .component_app_effects
-            .borrow_mut()
-            .remove(&application_key)
-        else {
+        let Some(generation) = self.component_app_effects.borrow_mut().remove(&application_key) else {
             return;
         };
         let Some(view) = generation.view.upgrade() else {
@@ -2094,11 +1577,7 @@ impl ShellRuntime {
     }
 
     fn cleanup_component_app_effects(&self, application_key: usize, cx: &mut App) {
-        let Some(mut generation) = self
-            .component_app_effects
-            .borrow_mut()
-            .remove(&application_key)
-        else {
+        let Some(mut generation) = self.component_app_effects.borrow_mut().remove(&application_key) else {
             return;
         };
         for (_, mut effect) in generation.installed.drain() {
@@ -2115,9 +1594,7 @@ impl ShellRuntime {
                 return;
             }
             let Ok(mut states) = self.component_states.try_borrow_mut() else {
-                self.pending_component_state_releases
-                    .borrow_mut()
-                    .extend(pending);
+                self.pending_component_state_releases.borrow_mut().extend(pending);
                 return;
             };
             for application in pending {
@@ -2128,9 +1605,7 @@ impl ShellRuntime {
 
     #[cfg(test)]
     pub(crate) fn retained_component_state_count(&self) -> usize {
-        self.component_states
-            .try_borrow()
-            .map_or(0, |states| states.len())
+        self.component_states.try_borrow().map_or(0, |states| states.len())
     }
 
     pub fn type_declarations(&self) -> String {
@@ -2167,8 +1642,7 @@ impl ShellRuntime {
     }
 
     pub(crate) fn global(cx: &App) -> Option<Rc<Self>> {
-        cx.try_global::<RuntimeGlobal>()
-            .and_then(|global| global.0.upgrade())
+        cx.try_global::<RuntimeGlobal>().and_then(|global| global.0.upgrade())
     }
 
     /// What the runtime is spending: script renders and materializations, with
@@ -2183,10 +1657,7 @@ impl ShellRuntime {
 
     #[cfg(test)]
     pub(crate) fn use_direct_http_for_tests(&self) {
-        *self.test_http_client.borrow_mut() = Some(
-            standard::direct_test_http_client()
-                .expect("the direct test HTTP client should be constructible"),
-        );
+        *self.test_http_client.borrow_mut() = Some(standard::direct_test_http_client().expect("the direct test HTTP client should be constructible"));
     }
 
     #[cfg(test)]
@@ -2243,18 +1714,12 @@ impl ShellRuntime {
     }
 
     fn purge_released_view_aliases(&self, release: &crate::entities::EntityRelease) {
-        self.nested_view_handles
-            .borrow_mut()
-            .retain(|_, alias| !release.contains(alias.handle));
+        self.nested_view_handles.borrow_mut().retain(|_, alias| !release.contains(alias.handle));
     }
 
     /// Resolves a release entirely under the store borrow, then performs all
     /// GPUI and callback/task retirement after the borrow has ended.
-    pub(crate) fn release_view_handle(
-        &self,
-        handle: EntityHandle,
-        cx: &mut impl gpui::AppContext,
-    ) -> bool {
+    pub(crate) fn release_view_handle(&self, handle: EntityHandle, cx: &mut impl gpui::AppContext) -> bool {
         let release = { self.entities().release_view(handle) };
         let Some(release) = release else {
             return false;
@@ -2264,11 +1729,7 @@ impl ShellRuntime {
         true
     }
 
-    pub(crate) fn release_application_generation(
-        &self,
-        application: &Rc<ApplicationGeneration>,
-        cx: &mut impl gpui::AppContext,
-    ) {
+    pub(crate) fn release_application_generation(&self, application: &Rc<ApplicationGeneration>, cx: &mut impl gpui::AppContext) {
         self.retire_component_app_effects(application, cx);
         self.release_component_states(application);
         let release = { self.entities().release_application(application) };
@@ -2283,10 +1744,7 @@ impl ShellRuntime {
     /// Application effects are deliberately left to the release subscription
     /// here: their cleanups need an `App`, and this path exists precisely for
     /// callers that have none.
-    pub(crate) fn release_application_generation_without_context(
-        &self,
-        application: &Rc<ApplicationGeneration>,
-    ) {
+    pub(crate) fn release_application_generation_without_context(&self, application: &Rc<ApplicationGeneration>) {
         self.release_component_states(application);
         let release = { self.entities().release_application(application) };
         self.purge_released_view_aliases(&release);
@@ -2295,12 +1753,7 @@ impl ShellRuntime {
         self.retire_templates(application);
     }
 
-    fn rollback_retained_since(
-        &self,
-        entities: crate::entities::EntityCheckpoint,
-        tasks: scheduler::TaskCheckpoint,
-        cx: &mut impl gpui::AppContext,
-    ) {
+    fn rollback_retained_since(&self, entities: crate::entities::EntityCheckpoint, tasks: scheduler::TaskCheckpoint, cx: &mut impl gpui::AppContext) {
         scheduler::rollback_runtime_tasks(tasks);
         let release = { self.entities().rollback(entities) };
         self.purge_released_view_aliases(&release);
@@ -2313,10 +1766,7 @@ impl ShellRuntime {
     }
 
     fn job_queue_error(&self) -> Option<anyhow::Error> {
-        self.terminal_job_error
-            .borrow()
-            .as_ref()
-            .map(|message| anyhow!(message.clone()))
+        self.terminal_job_error.borrow().as_ref().map(|message| anyhow!(message.clone()))
     }
 
     /// Permanently quarantines a runtime with an opaque unfinished job wave.
@@ -2348,9 +1798,7 @@ impl ShellRuntime {
 
         let revision = self.source_revision.borrow().as_ref().and_then(|provider| provider(&root));
         let fingerprint = code_cache::fingerprint(&root, entry, &dependencies, revision);
-        let cached = self.code_cache.borrow().get(&fingerprint)
-            .and_then(|versions| versions.last())
-            .filter(|code| code.sources.current()).cloned();
+        let cached = self.code_cache.borrow().get(&fingerprint).and_then(|versions| versions.last()).filter(|code| code.sources.current()).cloned();
         let application = self.new_application_generation();
 
         let code = match cached {
@@ -2373,21 +1821,14 @@ impl ShellRuntime {
                 let code_application = self.new_application_generation();
                 let _application_scope = scope::enter_application(code_application.clone());
                 let result = read_module_source(&entry).and_then(|source| {
-                    self.load_source_with_lease(
-                        &format!("{}?v={}", entry.to_string_lossy(), lease.generation()),
-                        &source, Some(lease.clone()), Some(code_application.clone()),
-                    ).map(|view_type| code_cache::EvaluatedCode {
-                        class: view_type.value, lease, _application: code_application.clone(),
-                    })
+                    self.load_source_with_lease(&format!("{}?v={}", entry.to_string_lossy(), lease.generation()), &source, Some(lease.clone()), Some(code_application.clone()))
+                        .map(|view_type| code_cache::EvaluatedCode { class: view_type.value, lease, _application: code_application.clone() })
                 });
-                let cacheable = !sources.transient_failure.get() && result.as_ref().err()
-                    .is_none_or(|error| error.downcast_ref::<CodeError>().is_some_and(|error| error.cacheable));
+                let cacheable = !sources.transient_failure.get() && result.as_ref().err().is_none_or(|error| error.downcast_ref::<CodeError>().is_some_and(|error| error.cacheable));
                 if result.is_err() {
                     self.release_application_generation_without_context(&code_application);
                 }
-                let code = Rc::new(code_cache::CachedCode {
-                    result: result.map_err(|error| format!("{error:#}")), sources,
-                });
+                let code = Rc::new(code_cache::CachedCode { result: result.map_err(|error| format!("{error:#}")), sources });
                 if cacheable {
                     self.code_cache.borrow_mut().entry(fingerprint).or_default().push(code.clone());
                 }
@@ -2395,11 +1836,7 @@ impl ShellRuntime {
             }
         };
         match &code.result {
-            Ok(code) => Ok(ViewType {
-                value: code.class.clone(),
-                module_lease: Some(code.lease.clone()),
-                application: Some(application),
-            }),
+            Ok(code) => Ok(ViewType { value: code.class.clone(), module_lease: Some(code.lease.clone()), application: Some(application) }),
             Err(message) => {
                 self.release_application_generation_without_context(&application);
                 Err(anyhow!(message.clone()))
@@ -2409,8 +1846,7 @@ impl ShellRuntime {
 
     fn new_application_generation(&self) -> Rc<ApplicationGeneration> {
         let generation = self.next_application_generation.get();
-        self.next_application_generation.set(generation.checked_add(1)
-            .expect("a shell runtime exhausted its application generations"));
+        self.next_application_generation.set(generation.checked_add(1).expect("a shell runtime exhausted its application generations"));
         ApplicationGeneration::new(generation)
     }
 
@@ -2421,31 +1857,17 @@ impl ShellRuntime {
         self.load_source_with_lease(name, source, None, None)
     }
 
-    fn load_source_with_lease(
-        self: &Rc<Self>,
-        name: &str,
-        source: &str,
-        module_lease: Option<ApplicationModuleLease>,
-        application: Option<Rc<ApplicationGeneration>>,
-    ) -> Result<ViewType> {
+    fn load_source_with_lease(self: &Rc<Self>, name: &str, source: &str, module_lease: Option<ApplicationModuleLease>, application: Option<Rc<ApplicationGeneration>>) -> Result<ViewType> {
         self.with_jit_suspended(|| {
             self.with_js(|ctx| {
-                let (module, promise) =
-                    rquickjs::Module::declare(ctx.clone(), name, source)?.eval()?;
+                let (module, promise) = rquickjs::Module::declare(ctx.clone(), name, source)?.eval()?;
                 promise.finish::<()>()?;
 
                 let default: Value = module.get("default")?;
                 let Some(class) = default.as_object() else {
-                    return Err(Exception::throw_message(
-                        ctx,
-                        "main.js must `export default` a class that extends View",
-                    ));
+                    return Err(Exception::throw_message(ctx, "main.js must `export default` a class that extends View"));
                 };
-                Ok(ViewType {
-                    value: Persistent::save(ctx, class.clone()),
-                    module_lease,
-                    application,
-                })
+                Ok(ViewType { value: Persistent::save(ctx, class.clone()), module_lease, application })
             })
         })
     }
@@ -2456,22 +1878,9 @@ impl ShellRuntime {
     /// creating an entity needs a `Window` and an `App`. So construction opens
     /// a scope of its own rather than running in the gap between host calls.
     #[cfg(test)]
-    pub(crate) fn instantiate(
-        self: &Rc<Self>,
-        view_type: &ViewType,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Result<ViewObject> {
+    pub(crate) fn instantiate(self: &Rc<Self>, view_type: &ViewType, window: &mut Window, cx: &mut App) -> Result<ViewObject> {
         let application = view_type.application.clone();
-        let (_guard, _generation) = scope::enter_with_application(
-            self,
-            window,
-            cx,
-            ScopePhase::Event,
-            None,
-            crate::policy::default(),
-            application.clone(),
-        );
+        let (_guard, _generation) = scope::enter_with_application(self, window, cx, ScopePhase::Event, None, crate::policy::default(), application.clone());
         let instance = match self.construct(view_type) {
             Ok(instance) => instance,
             Err(error) => {
@@ -2496,32 +1905,13 @@ impl ShellRuntime {
     /// what gives those tasks an owner, so a later `cx.notify()` can invalidate
     /// this view and dropping the view can cancel its work.
     #[cfg(test)]
-    pub(crate) fn instantiate_view(
-        self: &Rc<Self>,
-        view_type: &ViewType,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Result<Entity<ScriptView>> {
+    pub(crate) fn instantiate_view(self: &Rc<Self>, view_type: &ViewType, window: &mut Window, cx: &mut App) -> Result<Entity<ScriptView>> {
         self.instantiate_view_with_policy(view_type, crate::policy::default(), window, cx)
     }
 
-    pub(crate) fn instantiate_view_with_policy(
-        self: &Rc<Self>,
-        view_type: &ViewType,
-        policy: Rc<crate::policy::Policy>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Result<Entity<ScriptView>> {
+    pub(crate) fn instantiate_view_with_policy(self: &Rc<Self>, view_type: &ViewType, policy: Rc<crate::policy::Policy>, window: &mut Window, cx: &mut App) -> Result<Entity<ScriptView>> {
         let application = view_type.application.clone();
-        let (construct_scope, _) = scope::enter_with_application(
-            self,
-            window,
-            cx,
-            ScopePhase::Event,
-            None,
-            policy.clone(),
-            application.clone(),
-        );
+        let (construct_scope, _) = scope::enter_with_application(self, window, cx, ScopePhase::Event, None, policy.clone(), application.clone());
         let object = match self.construct(view_type) {
             Ok(object) => object,
             Err(error) => {
@@ -2535,15 +1925,7 @@ impl ShellRuntime {
         let view = cx.new(|_| ScriptView::with_policy(self.clone(), object, policy.clone()));
         let object = view.read(cx).object().clone();
 
-        let (_initialize_scope, _) = scope::enter_with_application(
-            self,
-            window,
-            cx,
-            ScopePhase::Event,
-            Some(view.clone()),
-            policy,
-            application.clone(),
-        );
+        let (_initialize_scope, _) = scope::enter_with_application(self, window, cx, ScopePhase::Event, Some(view.clone()), policy, application.clone());
         let initialized = self.initialize(&object, None);
         let nested = self.flush_pending_nested_views(window, cx);
         if let Err(error) = initialized.and(nested) {
@@ -2578,15 +1960,7 @@ impl ShellRuntime {
         let task_checkpoint = scheduler::checkpoint_runtime_tasks(self);
 
         let application = view_type.application.clone();
-        let (construct_scope, _) = scope::enter_with_application(
-            self,
-            window,
-            cx,
-            ScopePhase::Event,
-            None,
-            policy.clone(),
-            application.clone(),
-        );
+        let (construct_scope, _) = scope::enter_with_application(self, window, cx, ScopePhase::Event, None, policy.clone(), application.clone());
         let constructed = self.construct(view_type);
         let construction_jobs = scheduler::drain_jobs_transactionally(self, window, cx);
         drop(construct_scope);
@@ -2598,12 +1972,8 @@ impl ShellRuntime {
             }
         };
 
-        let view =
-            cx.new(|cx| ScriptView::nested(self.clone(), object, policy.clone(), cx.entity_id()));
-        let handle = match self
-            .entities()
-            .create_view(view.clone(), application.clone(), self)
-        {
+        let view = cx.new(|cx| ScriptView::nested(self.clone(), object, policy.clone(), cx.entity_id()));
+        let handle = match self.entities().create_view(view.clone(), application.clone(), self) {
             Ok(handle) => handle,
             Err(_) => {
                 self.rollback_retained_since(entity_checkpoint, task_checkpoint, cx);
@@ -2615,15 +1985,7 @@ impl ShellRuntime {
         };
         let object = view.read(cx).object().clone();
 
-        let (_initialize_scope, _) = scope::enter_with_application(
-            self,
-            window,
-            cx,
-            ScopePhase::Event,
-            Some(view.clone()),
-            policy,
-            application,
-        );
+        let (_initialize_scope, _) = scope::enter_with_application(self, window, cx, ScopePhase::Event, Some(view.clone()), policy, application);
         let initialized = self.initialize(&object, initial_props);
         let nested = self.flush_pending_nested_views(window, cx);
         // The queue was empty before init entered. Draining its whole causal
@@ -2646,12 +2008,7 @@ impl ShellRuntime {
     /// active `Context::with` lock has been released. The opaque token is all
     /// JavaScript keeps; it is resolved to the typed entity handle before the
     /// enclosing engine entry returns.
-    fn queue_nested_view_creation(
-        self: &Rc<Self>,
-        ctx: &Ctx<'_>,
-        class: Persistent<Object<'static>>,
-        props: Persistent<Value<'static>>,
-    ) -> JsResult<u32> {
+    fn queue_nested_view_creation(self: &Rc<Self>, ctx: &Ctx<'_>, class: Persistent<Object<'static>>, props: Persistent<Value<'static>>) -> JsResult<u32> {
         let parent = scope::current_view().ok_or_else(|| {
             Exception::throw_type(
                 ctx,
@@ -2664,203 +2021,101 @@ impl ShellRuntime {
             (parent.object().clone(), parent.policy())
         })
         .ok_or_else(|| nested_view_needs_call(ctx, "cx.new(Class, props)"))?;
-        let provenance = self
-            .initializing_views
-            .borrow()
-            .last()
-            .cloned()
-            .unwrap_or(parent_object);
-        let application =
-            scope::current_application_generation().or_else(|| provenance.application_generation());
+        let provenance = self.initializing_views.borrow().last().cloned().unwrap_or(parent_object);
+        let application = scope::current_application_generation().or_else(|| provenance.application_generation());
         let token = self.next_nested_view_token.get();
-        let next = token.checked_add(1).ok_or_else(|| {
-            Exception::throw_range(ctx, "the nested Entity token space is exhausted")
-        })?;
+        let next = token.checked_add(1).ok_or_else(|| Exception::throw_range(ctx, "the nested Entity token space is exhausted"))?;
         self.next_nested_view_token.set(next);
-        self.pending_nested
-            .borrow_mut()
-            .push_back(PendingNestedOperation::Create {
-                runtime: Rc::downgrade(self),
-                token,
-                owner: parent,
-                view_type: ViewType {
-                    value: class,
-                    module_lease: provenance.module_lease.clone(),
-                    application,
-                },
-                policy,
-                props,
-            });
+        self.pending_nested.borrow_mut().push_back(PendingNestedOperation::Create {
+            runtime: Rc::downgrade(self),
+            token,
+            owner: parent,
+            view_type: ViewType { value: class, module_lease: provenance.module_lease.clone(), application },
+            policy,
+            props,
+        });
         Ok(token)
     }
 
-    fn queue_nested_view_update(
-        self: &Rc<Self>,
-        ctx: &Ctx<'_>,
-        token: u32,
-        props: Persistent<Value<'static>>,
-    ) -> JsResult<()> {
+    fn queue_nested_view_update(self: &Rc<Self>, ctx: &Ctx<'_>, token: u32, props: Persistent<Value<'static>>) -> JsResult<()> {
         let resolved = self.nested_view_handles.borrow().get(&token).cloned();
         let pending = self.pending_nested.borrow();
         let pending_create = pending.iter().find_map(|operation| match operation {
-            PendingNestedOperation::Create {
-                token: candidate,
-                view_type,
-                policy,
-                ..
-            } if *candidate == token => Some(NestedViewProvenance {
-                application: view_type.application.clone(),
-                policy: policy.clone(),
-            }),
+            PendingNestedOperation::Create { token: candidate, view_type, policy, .. } if *candidate == token => {
+                Some(NestedViewProvenance { application: view_type.application.clone(), policy: policy.clone() })
+            }
             _ => None,
         });
-        let pending_release = pending.iter().any(|operation| {
-            matches!(operation, PendingNestedOperation::Release { token: candidate, .. } if *candidate == token)
-        });
+        let pending_release = pending.iter().any(|operation| matches!(operation, PendingNestedOperation::Release { token: candidate, .. } if *candidate == token));
         drop(pending);
-        let provenance = resolved
-            .as_ref()
-            .map(|alias| alias.provenance.clone())
-            .or(pending_create)
-            .or_else(|| self.in_flight_nested.borrow().get(&token).cloned());
+        let provenance = resolved.as_ref().map(|alias| alias.provenance.clone()).or(pending_create).or_else(|| self.in_flight_nested.borrow().get(&token).cloned());
         if pending_release || provenance.as_ref().is_none_or(|owner| !owner.is_current()) {
-            return Err(Exception::throw_type(
-                ctx,
-                "this Entity has been released and can no longer be updated",
-            ));
+            return Err(Exception::throw_type(ctx, "this Entity has been released and can no longer be updated"));
         }
-        if resolved
-            .as_ref()
-            .is_some_and(|alias| self.entities().view(alias.handle).is_none())
-        {
+        if resolved.as_ref().is_some_and(|alias| self.entities().view(alias.handle).is_none()) {
             self.nested_view_handles.borrow_mut().remove(&token);
-            return Err(Exception::throw_type(
-                ctx,
-                "this Entity has been released and can no longer be updated",
-            ));
+            return Err(Exception::throw_type(ctx, "this Entity has been released and can no longer be updated"));
         }
-        self.pending_nested
-            .borrow_mut()
-            .push_back(PendingNestedOperation::Update {
-                runtime: Rc::downgrade(self),
-                token,
-                provenance: provenance.expect("validated nested provenance"),
-                props,
-            });
+        self.pending_nested.borrow_mut().push_back(PendingNestedOperation::Update { runtime: Rc::downgrade(self), token, provenance: provenance.expect("validated nested provenance"), props });
         Ok(())
     }
 
     fn queue_nested_view_notify(self: &Rc<Self>, ctx: &Ctx<'_>, token: u32) -> JsResult<()> {
         let pending = self.pending_nested.borrow();
         let pending_create = pending.iter().find_map(|operation| match operation {
-            PendingNestedOperation::Create {
-                token: candidate,
-                view_type,
-                policy,
-                ..
-            } if *candidate == token => Some(NestedViewProvenance {
-                application: view_type.application.clone(),
-                policy: policy.clone(),
-            }),
+            PendingNestedOperation::Create { token: candidate, view_type, policy, .. } if *candidate == token => {
+                Some(NestedViewProvenance { application: view_type.application.clone(), policy: policy.clone() })
+            }
             _ => None,
         });
-        let pending_release = pending.iter().any(|operation| {
-            matches!(operation, PendingNestedOperation::Release { token: candidate, .. } if *candidate == token)
-        });
+        let pending_release = pending.iter().any(|operation| matches!(operation, PendingNestedOperation::Release { token: candidate, .. } if *candidate == token));
         drop(pending);
         let resolved = self.nested_view_handles.borrow().get(&token).cloned();
-        let provenance = resolved
-            .as_ref()
-            .map(|alias| alias.provenance.clone())
-            .or(pending_create)
-            .or_else(|| self.in_flight_nested.borrow().get(&token).cloned());
+        let provenance = resolved.as_ref().map(|alias| alias.provenance.clone()).or(pending_create).or_else(|| self.in_flight_nested.borrow().get(&token).cloned());
         if pending_release || provenance.as_ref().is_none_or(|owner| !owner.is_current()) {
-            return Err(Exception::throw_type(
-                ctx,
-                "cx.notify(entity) expects a live Entity from the current application",
-            ));
+            return Err(Exception::throw_type(ctx, "cx.notify(entity) expects a live Entity from the current application"));
         }
-        if resolved
-            .as_ref()
-            .is_some_and(|alias| self.entities().view(alias.handle).is_none())
-        {
+        if resolved.as_ref().is_some_and(|alias| self.entities().view(alias.handle).is_none()) {
             self.nested_view_handles.borrow_mut().remove(&token);
-            return Err(Exception::throw_type(
-                ctx,
-                "cx.notify(entity) expects a live Entity from the current application",
-            ));
+            return Err(Exception::throw_type(ctx, "cx.notify(entity) expects a live Entity from the current application"));
         }
-        self.pending_nested
-            .borrow_mut()
-            .push_back(PendingNestedOperation::Notify {
-                runtime: Rc::downgrade(self),
-                token,
-                provenance: provenance.expect("validated nested provenance"),
-            });
+        self.pending_nested.borrow_mut().push_back(PendingNestedOperation::Notify { runtime: Rc::downgrade(self), token, provenance: provenance.expect("validated nested provenance") });
         Ok(())
     }
 
     fn queue_nested_view_release(self: &Rc<Self>, ctx: &Ctx<'_>, token: u32) -> JsResult<bool> {
         let pending = self.pending_nested.borrow();
-        let pending_release = pending.iter().any(|operation| {
-            matches!(operation, PendingNestedOperation::Release { token: candidate, .. } if *candidate == token)
-        });
+        let pending_release = pending.iter().any(|operation| matches!(operation, PendingNestedOperation::Release { token: candidate, .. } if *candidate == token));
         let pending_create = pending.iter().find_map(|operation| match operation {
-            PendingNestedOperation::Create {
-                token: candidate,
-                view_type,
-                policy,
-                ..
-            } if *candidate == token => Some(NestedViewProvenance {
-                application: view_type.application.clone(),
-                policy: policy.clone(),
-            }),
+            PendingNestedOperation::Create { token: candidate, view_type, policy, .. } if *candidate == token => {
+                Some(NestedViewProvenance { application: view_type.application.clone(), policy: policy.clone() })
+            }
             _ => None,
         });
         drop(pending);
         let resolved = self.nested_view_handles.borrow().get(&token).cloned();
-        let provenance = resolved
-            .as_ref()
-            .map(|alias| alias.provenance.clone())
-            .or(pending_create)
-            .or_else(|| self.in_flight_nested.borrow().get(&token).cloned());
+        let provenance = resolved.as_ref().map(|alias| alias.provenance.clone()).or(pending_create).or_else(|| self.in_flight_nested.borrow().get(&token).cloned());
         if provenance.as_ref().is_none_or(|owner| !owner.is_current()) {
-            return Err(Exception::throw_type(
-                ctx,
-                "this Entity has been released and can no longer be released",
-            ));
+            return Err(Exception::throw_type(ctx, "this Entity has been released and can no longer be released"));
         }
         // Authority is checked before resolving entity liveness or changing
         // the alias table. A foreign caller must not distinguish a live token
         // from a dead one, nor clean up an alias owned by another application.
-        if resolved
-            .as_ref()
-            .is_some_and(|alias| self.entities().view(alias.handle).is_none())
-        {
+        if resolved.as_ref().is_some_and(|alias| self.entities().view(alias.handle).is_none()) {
             self.nested_view_handles.borrow_mut().remove(&token);
             return Ok(false);
         }
         if pending_release {
             return Ok(false);
         }
-        self.pending_nested
-            .borrow_mut()
-            .push_back(PendingNestedOperation::Release {
-                runtime: Rc::downgrade(self),
-                token,
-                provenance: provenance.expect("validated nested provenance"),
-            });
+        self.pending_nested.borrow_mut().push_back(PendingNestedOperation::Release { runtime: Rc::downgrade(self), token, provenance: provenance.expect("validated nested provenance") });
         Ok(true)
     }
 
     /// Applies native nested-view requests only at an unlocked QuickJS
     /// boundary. Construction therefore goes through Task 2's exact
     /// `instantiate_nested_view` seam and its three bounded causal drains.
-    pub(super) fn flush_pending_nested_views(
-        &self,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Result<()> {
+    pub(super) fn flush_pending_nested_views(&self, window: &mut Window, cx: &mut App) -> Result<()> {
         if self.flushing_nested.replace(true) {
             return Ok(());
         }
@@ -2872,88 +2127,30 @@ impl ShellRuntime {
             };
             let result = (|| -> Result<()> {
                 match operation {
-                    PendingNestedOperation::Create {
-                        runtime,
-                        token,
-                        owner,
-                        view_type,
-                        policy,
-                        props,
-                    } => {
-                        let runtime = runtime.upgrade().ok_or_else(|| {
-                            anyhow!("the shell runtime shut down during child creation")
-                        })?;
-                        let provenance = NestedViewProvenance {
-                            application: view_type.application.clone(),
-                            policy: policy.clone(),
-                        };
+                    PendingNestedOperation::Create { runtime, token, owner, view_type, policy, props } => {
+                        let runtime = runtime.upgrade().ok_or_else(|| anyhow!("the shell runtime shut down during child creation"))?;
+                        let provenance = NestedViewProvenance { application: view_type.application.clone(), policy: policy.clone() };
                         if !provenance.is_current() {
-                            anyhow::bail!(
-                                "this Entity creation does not belong to the current application"
-                            );
+                            anyhow::bail!("this Entity creation does not belong to the current application");
                         }
-                        runtime
-                            .in_flight_nested
-                            .borrow_mut()
-                            .insert(token, provenance.clone());
-                        let (_owner_scope, _) = scope::enter_with_application(
-                            &runtime,
-                            window,
-                            cx,
-                            ScopePhase::Event,
-                            Some(owner),
-                            policy.clone(),
-                            view_type.application.clone(),
-                        );
-                        let handle = runtime.instantiate_nested_view(
-                            &view_type,
-                            policy,
-                            Some(props),
-                            window,
-                            cx,
-                        );
+                        runtime.in_flight_nested.borrow_mut().insert(token, provenance.clone());
+                        let (_owner_scope, _) = scope::enter_with_application(&runtime, window, cx, ScopePhase::Event, Some(owner), policy.clone(), view_type.application.clone());
+                        let handle = runtime.instantiate_nested_view(&view_type, policy, Some(props), window, cx);
                         runtime.in_flight_nested.borrow_mut().remove(&token);
                         let handle = handle?;
-                        runtime
-                            .nested_view_handles
-                            .borrow_mut()
-                            .insert(token, NestedViewAlias { handle, provenance });
+                        runtime.nested_view_handles.borrow_mut().insert(token, NestedViewAlias { handle, provenance });
                         Ok(())
                     }
-                    PendingNestedOperation::EditDock {
-                        runtime,
-                        dock,
-                        edit,
-                        provenance,
-                    } => {
-                        let runtime = runtime.upgrade().ok_or_else(|| {
-                            anyhow!("the shell runtime shut down before a dock edit was applied")
-                        })?;
+                    PendingNestedOperation::EditDock { runtime, dock, edit, provenance } => {
+                        let runtime = runtime.upgrade().ok_or_else(|| anyhow!("the shell runtime shut down before a dock edit was applied"))?;
                         if !provenance.is_current() {
-                            anyhow::bail!(
-                                "this dock edit does not belong to the current application"
-                            );
+                            anyhow::bail!("this dock edit does not belong to the current application");
                         }
-                        let (_scope, _) = scope::enter_with_application(
-                            &runtime,
-                            window,
-                            cx,
-                            ScopePhase::Event,
-                            scope::current_view(),
-                            provenance.policy.clone(),
-                            provenance.application.clone(),
-                        );
+                        let (_scope, _) = scope::enter_with_application(&runtime, window, cx, ScopePhase::Event, scope::current_view(), provenance.policy.clone(), provenance.application.clone());
                         dock_api::apply_edit(&runtime, dock, *edit, window, cx)
                     }
-                    PendingNestedOperation::Update {
-                        runtime,
-                        token,
-                        provenance,
-                        props,
-                    } => {
-                        let runtime = runtime.upgrade().ok_or_else(|| {
-                            anyhow!("the shell runtime shut down during child update")
-                        })?;
+                    PendingNestedOperation::Update { runtime, token, provenance, props } => {
+                        let runtime = runtime.upgrade().ok_or_else(|| anyhow!("the shell runtime shut down during child update"))?;
                         if !provenance.is_current() {
                             anyhow::bail!("this Entity does not belong to the current application");
                         }
@@ -2963,10 +2160,7 @@ impl ShellRuntime {
                             .get(&token)
                             .filter(|alias| {
                                 Rc::ptr_eq(&alias.provenance.policy, &provenance.policy)
-                                    && match (
-                                        &alias.provenance.application,
-                                        &provenance.application,
-                                    ) {
+                                    && match (&alias.provenance.application, &provenance.application) {
                                         (Some(left), Some(right)) => Rc::ptr_eq(left, right),
                                         (None, None) => true,
                                         _ => false,
@@ -2977,14 +2171,8 @@ impl ShellRuntime {
                         runtime.update_nested_view(handle, props, window, cx)?;
                         Ok(())
                     }
-                    PendingNestedOperation::Notify {
-                        runtime,
-                        token,
-                        provenance,
-                    } => {
-                        let runtime = runtime.upgrade().ok_or_else(|| {
-                            anyhow!("the shell runtime shut down during child notification")
-                        })?;
+                    PendingNestedOperation::Notify { runtime, token, provenance } => {
+                        let runtime = runtime.upgrade().ok_or_else(|| anyhow!("the shell runtime shut down during child notification"))?;
                         if !provenance.is_current() {
                             anyhow::bail!("this Entity does not belong to the current application");
                         }
@@ -2994,30 +2182,19 @@ impl ShellRuntime {
                             .get(&token)
                             .filter(|alias| {
                                 Rc::ptr_eq(&alias.provenance.policy, &provenance.policy)
-                                    && match (
-                                        &alias.provenance.application,
-                                        &provenance.application,
-                                    ) {
+                                    && match (&alias.provenance.application, &provenance.application) {
                                         (Some(left), Some(right)) => Rc::ptr_eq(left, right),
                                         (None, None) => true,
                                         _ => false,
                                     }
                             })
                             .and_then(|alias| runtime.entities().view(alias.handle))
-                            .ok_or_else(|| {
-                                anyhow!("this Entity was released before its notification")
-                            })?;
+                            .ok_or_else(|| anyhow!("this Entity was released before its notification"))?;
                         view.update(cx, |view, cx| view.refresh(cx));
                         Ok(())
                     }
-                    PendingNestedOperation::Release {
-                        runtime,
-                        token,
-                        provenance,
-                    } => {
-                        let runtime = runtime.upgrade().ok_or_else(|| {
-                            anyhow!("the shell runtime shut down during child release")
-                        })?;
+                    PendingNestedOperation::Release { runtime, token, provenance } => {
+                        let runtime = runtime.upgrade().ok_or_else(|| anyhow!("the shell runtime shut down during child release"))?;
                         if !provenance.is_current() {
                             anyhow::bail!("this Entity does not belong to the current application");
                         }
@@ -3028,18 +2205,13 @@ impl ShellRuntime {
                             .cloned()
                             .filter(|alias| {
                                 Rc::ptr_eq(&alias.provenance.policy, &provenance.policy)
-                                    && match (
-                                        &alias.provenance.application,
-                                        &provenance.application,
-                                    ) {
+                                    && match (&alias.provenance.application, &provenance.application) {
                                         (Some(left), Some(right)) => Rc::ptr_eq(left, right),
                                         (None, None) => true,
                                         _ => false,
                                     }
                             })
-                            .ok_or_else(|| {
-                                anyhow!("this Entity was released before its release operation")
-                            })?;
+                            .ok_or_else(|| anyhow!("this Entity was released before its release operation"))?;
                         runtime.nested_view_handles.borrow_mut().remove(&token);
                         let handle = alias.handle;
                         let released = runtime.release_view_handle(handle, cx);
@@ -3065,25 +2237,14 @@ impl ShellRuntime {
     /// redefinable/deletable. Private/internal JS state, non-configurable
     /// additions/hardening and destructive release of pre-existing native
     /// handles are outside that boundary.
-    fn update_nested_view(
-        self: &Rc<Self>,
-        handle: EntityHandle,
-        props: Persistent<Value<'static>>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Result<()> {
+    fn update_nested_view(self: &Rc<Self>, handle: EntityHandle, props: Persistent<Value<'static>>, window: &mut Window, cx: &mut App) -> Result<()> {
         scheduler::drain_jobs_transactionally(self, window, cx)?;
         // End the store borrow before update or any continuation can re-enter
         // JavaScript.
-        let view = { self.entities().view(handle) }
-            .ok_or_else(|| anyhow!("this Entity has been released and cannot be updated"))?;
+        let view = { self.entities().view(handle) }.ok_or_else(|| anyhow!("this Entity has been released and cannot be updated"))?;
         let (object, policy, application) = {
             let child = view.read(cx);
-            (
-                child.object().clone(),
-                child.policy(),
-                child.application_generation(),
-            )
+            (child.object().clone(), child.policy(), child.application_generation())
         };
         // Only when the child has an `update` to run. Nothing else in this
         // path is script, so a child without one has nothing that could need
@@ -3095,15 +2256,7 @@ impl ShellRuntime {
         let state_checkpoint = self.checkpoint_view_object_if_updatable(&object)?;
         let entity_checkpoint = { self.entities().checkpoint() };
         let task_checkpoint = scheduler::checkpoint_runtime_tasks(self);
-        let (event_scope, _) = scope::enter_with_application(
-            self,
-            window,
-            cx,
-            ScopePhase::Event,
-            Some(view.clone()),
-            policy,
-            application,
-        );
+        let (event_scope, _) = scope::enter_with_application(self, window, cx, ScopePhase::Event, Some(view.clone()), policy, application);
         let updated = self.with_js(|ctx| {
             let props = props.restore(ctx)?;
             self.update_in_context(ctx, &object, props)
@@ -3129,24 +2282,10 @@ impl ShellRuntime {
         }
     }
 
-    pub(crate) fn instantiate_for_view(
-        self: &Rc<Self>,
-        view_type: &ViewType,
-        view: Entity<ScriptView>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Result<ViewObject> {
+    pub(crate) fn instantiate_for_view(self: &Rc<Self>, view_type: &ViewType, view: Entity<ScriptView>, window: &mut Window, cx: &mut App) -> Result<ViewObject> {
         let policy = view.read(cx).policy();
         let application = view_type.application.clone();
-        let (_guard, _) = scope::enter_with_application(
-            self,
-            window,
-            cx,
-            ScopePhase::Event,
-            Some(view),
-            policy,
-            application.clone(),
-        );
+        let (_guard, _) = scope::enter_with_application(self, window, cx, ScopePhase::Event, Some(view), policy, application.clone());
         let object = match self.construct(view_type) {
             Ok(object) => object,
             Err(error) => {
@@ -3173,12 +2312,7 @@ impl ShellRuntime {
                 let class = view_type.value.clone().restore(ctx)?;
                 let construct: Function = ctx.globals().get("__construct")?;
                 let instance: Object = construct.call((class,))?;
-                Ok(ViewObject {
-                    value: Persistent::save(ctx, instance),
-                    module_lease: view_type.module_lease.clone(),
-                    application: view_type.application.clone(),
-                    jit_warm: Rc::new(Cell::new(false)),
-                })
+                Ok(ViewObject { value: Persistent::save(ctx, instance), module_lease: view_type.module_lease.clone(), application: view_type.application.clone(), jit_warm: Rc::new(Cell::new(false)) })
             })
         })
     }
@@ -3195,10 +2329,7 @@ impl ShellRuntime {
     /// `update_in_context` returns without calling anything when the instance
     /// has no `update`, so for such a child the walk journals a graph nothing
     /// is going to touch.
-    fn checkpoint_view_object_if_updatable(
-        &self,
-        object: &ViewObject,
-    ) -> Result<Option<ViewStateCheckpoint>> {
+    fn checkpoint_view_object_if_updatable(&self, object: &ViewObject) -> Result<Option<ViewStateCheckpoint>> {
         let updatable = self.with_js(|ctx| {
             let instance = object.value.clone().restore(ctx)?;
             let update: Value = instance.get("update")?;
@@ -3228,18 +2359,10 @@ impl ShellRuntime {
 
     /// Whether `object` is the instance whose `init` is running now.
     pub(super) fn is_initializing<'js>(&self, ctx: &Ctx<'js>, object: &Object<'js>) -> bool {
-        self.initializing_views
-            .borrow()
-            .last()
-            .and_then(|view| view.value.clone().restore(ctx).ok())
-            .is_some_and(|value| &value == object)
+        self.initializing_views.borrow().last().and_then(|view| view.value.clone().restore(ctx).ok()).is_some_and(|value| &value == object)
     }
 
-    fn initialize(
-        &self,
-        object: &ViewObject,
-        initial_props: Option<Persistent<Value<'static>>>,
-    ) -> Result<()> {
+    fn initialize(&self, object: &ViewObject, initial_props: Option<Persistent<Value<'static>>>) -> Result<()> {
         self.initializing_views.borrow_mut().push(object.clone());
         let initialized = self.with_jit_suspended(|| {
             self.with_js(|ctx| {
@@ -3257,20 +2380,13 @@ impl ShellRuntime {
         initialized
     }
 
-    fn update_in_context<'js>(
-        &self,
-        ctx: &Ctx<'js>,
-        object: &ViewObject,
-        props: Value<'js>,
-    ) -> JsResult<()> {
+    fn update_in_context<'js>(&self, ctx: &Ctx<'js>, object: &ViewObject, props: Value<'js>) -> JsResult<()> {
         let instance = object.value.clone().restore(ctx)?;
         let update: Value = instance.get("update")?;
         if update.is_undefined() || update.is_null() {
             return Ok(());
         }
-        let update = update.as_function().ok_or_else(|| {
-            Exception::throw_type(ctx, "a nested view's update property must be a function")
-        })?;
+        let update = update.as_function().ok_or_else(|| Exception::throw_type(ctx, "a nested view's update property must be a function"))?;
         update.call::<_, ()>((This(instance), props))
     }
 
@@ -3304,23 +2420,11 @@ impl ShellRuntime {
         let first_render = !object.jit_warm.get();
         let render = || {
             self.metrics.time_script_render(|| {
-                let (_guard, generation) = scope::enter_with_application(
-                    self,
-                    window,
-                    cx,
-                    ScopePhase::Render,
-                    view.clone(),
-                    policy.clone(),
-                    object.application_generation(),
-                );
+                let (_guard, generation) = scope::enter_with_application(self, window, cx, ScopePhase::Render, view.clone(), policy.clone(), object.application_generation());
                 (self.call_render(object, generation), policy)
             })
         };
-        let (root, policy) = if first_render {
-            self.with_jit_suspended(|| Ok(render()))?
-        } else {
-            render()
-        };
+        let (root, policy) = if first_render { self.with_jit_suspended(|| Ok(render()))? } else { render() };
 
         let root = match root {
             Ok(root) => {
@@ -3342,14 +2446,7 @@ impl ShellRuntime {
         // arena behind, so the snapshot owns its nodes outright rather than
         // sharing them with the next build.
         let arena = std::mem::take(&mut *self.arena.borrow_mut());
-        let snapshot = RenderSnapshot::new(
-            self,
-            callbacks,
-            root,
-            arena,
-            object.application_generation(),
-            view.as_ref().map(Entity::downgrade),
-        );
+        let snapshot = RenderSnapshot::new(self, callbacks, root, arena, object.application_generation(), view.as_ref().map(Entity::downgrade));
 
         // Promise callbacks only run when the host drains QuickJS's job queue.
         // That drain is deferred to the event loop rather than run here: a
@@ -3370,20 +2467,9 @@ impl ShellRuntime {
     /// description that has already been built, use
     /// [`RenderSnapshot::debug_tree`] instead — that path never enters the VM.
     #[cfg(test)]
-    pub(crate) fn render_to_spec(
-        self: &Rc<Self>,
-        object: &ViewObject,
-        view: Option<Entity<ScriptView>>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Result<String> {
-        let policy = view
-            .as_ref()
-            .map(|view| view.read(cx).policy())
-            .unwrap_or_else(crate::policy::default);
-        Ok(self
-            .build_snapshot(object, view, policy, window, cx)?
-            .debug_tree())
+    pub(crate) fn render_to_spec(self: &Rc<Self>, object: &ViewObject, view: Option<Entity<ScriptView>>, window: &mut Window, cx: &mut App) -> Result<String> {
+        let policy = view.as_ref().map(|view| view.read(cx).policy()).unwrap_or_else(crate::policy::default);
+        Ok(self.build_snapshot(object, view, policy, window, cx)?.debug_tree())
     }
 
     /// Releases the handlers registered while one snapshot was built.
@@ -3397,12 +2483,7 @@ impl ShellRuntime {
     /// Retires every callback registered by one retained view, including
     /// generations still held by a rendered frame.
     pub(crate) fn retire_view_callbacks(&self, entity_id: gpui::EntityId) {
-        self.callbacks.borrow_mut().retain(|entry| {
-            entry
-                .view
-                .as_ref()
-                .is_none_or(|owner| owner.entity_id() != entity_id)
-        });
+        self.callbacks.borrow_mut().retain(|entry| entry.view.as_ref().is_none_or(|owner| owner.entity_id() != entity_id));
     }
 
     /// How many handlers are callable right now. See [`CallbackArena::len`].
@@ -3440,40 +2521,18 @@ impl ShellRuntime {
     ///   running one part-way through GPUI's layout pass is the last place it
     ///   belongs. Queued jobs wait for the event loop, as they would have
     ///   anyway.
-    pub(crate) fn render_virtual_items(
-        self: &Rc<Self>,
-        id: CallbackId,
-        get_key: CallbackId,
-        range: std::ops::Range<usize>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Option<crate::spec::ItemSpecs> {
+    pub(crate) fn render_virtual_items(self: &Rc<Self>, id: CallbackId, get_key: CallbackId, range: std::ops::Range<usize>, window: &mut Window, cx: &mut App) -> Option<crate::spec::ItemSpecs> {
         let entry = self.callbacks.borrow().get(id)?;
         let key_entry = self.callbacks.borrow().get(get_key)?;
 
-        if entry
-            .application
-            .as_ref()
-            .is_some_and(|application| !application.is_active())
-        {
+        if entry.application.as_ref().is_some_and(|application| !application.is_active()) {
             tracing::debug!("item renderer {id} belongs to a retired application");
             return None;
         }
 
         let view = entry.live_view()?;
-        let policy = view
-            .as_ref()
-            .map(|view| view.read(cx).policy())
-            .unwrap_or_else(crate::policy::default);
-        let (_guard, generation) = scope::enter_with_application(
-            self,
-            window,
-            cx,
-            ScopePhase::Layout,
-            view,
-            policy,
-            entry.application.clone(),
-        );
+        let policy = view.as_ref().map(|view| view.read(cx).policy()).unwrap_or_else(crate::policy::default);
+        let (_guard, generation) = scope::enter_with_application(self, window, cx, ScopePhase::Layout, view, policy, entry.application.clone());
         // The renderer is a closure the script wrote inside `render(cx)`, and
         // the row helpers it calls take that `cx`. Layout is a frame of its own,
         // so without this the enclosing render's `cx` would read as stale here
@@ -3487,30 +2546,21 @@ impl ShellRuntime {
             let payload = Object::new(ctx.clone())?;
             payload.set("start", range.start)?;
             payload.set("end", range.end)?;
-            let produced: Value =
-                handler.call((payload, context_object(ctx, ContextBinding::Call(generation))?))?;
-            let items = produced.into_array().ok_or_else(|| {
-                Exception::throw_type(
-                    ctx,
-                    "a virtual list's item renderer must return an array of elements, one per                      item in the range it was given",
-                )
-            })?;
+            let produced: Value = handler.call((payload, context_object(ctx, ContextBinding::Call(generation))?))?;
+            let items = produced
+                .into_array()
+                .ok_or_else(|| Exception::throw_type(ctx, "a virtual list's item renderer must return an array of elements, one per                      item in the range it was given"))?;
             let mut roots = SmallVec::new();
             for item in items.iter::<Value>() {
                 roots.push(element_id(ctx, &item?)?);
             }
             let mut keys = Vec::new();
-            keys.try_reserve_exact(range.len()).map_err(|_| {
-                Exception::throw_range(ctx, "the virtual list item-key table could not be allocated")
-            })?;
+            keys.try_reserve_exact(range.len()).map_err(|_| Exception::throw_range(ctx, "the virtual list item-key table could not be allocated"))?;
             let mut unique = HashSet::new();
             for index in range.clone() {
                 let key: String = key_handler.call((index,))?;
                 if !unique.insert(key.clone()) {
-                    return Err(Exception::throw_type(
-                        ctx,
-                        &format!("virtual list get_key returned duplicate key `{key}` in one visible range"),
-                    ));
+                    return Err(Exception::throw_type(ctx, &format!("virtual list get_key returned duplicate key `{key}` in one visible range")));
                 }
                 keys.push(key);
             }
@@ -3548,40 +2598,19 @@ impl ShellRuntime {
     /// The outer `None` means the handler was unavailable or threw and must not
     /// be cached. An inner `None` root is a successful `null`: valid empty
     /// chrome which the caller can cache like any other description.
-    pub(super) fn describe_dock_chrome(
-        self: &Rc<Self>,
-        id: CallbackId,
-        payload: &serde_json::Value,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Option<(SpecArena, Option<SpecId>)> {
+    pub(super) fn describe_dock_chrome(self: &Rc<Self>, id: CallbackId, payload: &serde_json::Value, window: &mut Window, cx: &mut App) -> Option<(SpecArena, Option<SpecId>)> {
         let entry = self.callbacks.borrow().get(id)?;
 
-        if entry
-            .application
-            .as_ref()
-            .is_some_and(|application| !application.is_active())
-        {
+        if entry.application.as_ref().is_some_and(|application| !application.is_active()) {
             tracing::debug!("dock chrome handler {id} belongs to a retired application");
             return None;
         }
 
         let view = entry.live_view()?;
-        let policy = view
-            .as_ref()
-            .map(|view| view.read(cx).policy())
-            .unwrap_or_else(crate::policy::default);
+        let policy = view.as_ref().map(|view| view.read(cx).policy()).unwrap_or_else(crate::policy::default);
 
         self.metrics.time_frame_script(|| {
-            let (_guard, generation) = scope::enter_with_application(
-                self,
-                window,
-                cx,
-                ScopePhase::Layout,
-                view,
-                policy,
-                entry.application.clone(),
-            );
+            let (_guard, generation) = scope::enter_with_application(self, window, cx, ScopePhase::Layout, view, policy, entry.application.clone());
             // The handler is a closure the script wrote inside `render(cx)`,
             // and the element helpers it calls take that `cx`. Layout is a
             // frame of its own, so without this the enclosing render's `cx`
@@ -3592,10 +2621,7 @@ impl ShellRuntime {
             let outer = std::mem::take(&mut *self.arena.borrow_mut());
             let described = self.with_js(|ctx| {
                 let handler = entry.value.clone().restore(ctx)?;
-                let produced: Value = handler.call((
-                    dock_api::to_js(ctx, payload)?,
-                    context_object(ctx, ContextBinding::Call(generation))?,
-                ))?;
+                let produced: Value = handler.call((dock_api::to_js(ctx, payload)?, context_object(ctx, ContextBinding::Call(generation))?))?;
                 if produced.is_null() || produced.is_undefined() {
                     return Ok(None);
                 }
@@ -3615,38 +2641,16 @@ impl ShellRuntime {
 
     /// Teaches the panel registry to rebuild `panel` from `class`, and answers
     /// with the interned name it registered under.
-    pub(super) fn register_panel_class(
-        self: &Rc<Self>,
-        ctx: &Ctx<'_>,
-        panel: &str,
-        view_type: ViewType,
-    ) -> JsResult<String> {
-        let policy = scope::current_policy().ok_or_else(|| {
-            Exception::throw_type(
-                ctx,
-                "DockArea.register_panel(name, Class) needs a live host call; call it from                  init() or an event handler",
-            )
-        })?;
+    pub(super) fn register_panel_class(self: &Rc<Self>, ctx: &Ctx<'_>, panel: &str, view_type: ViewType) -> JsResult<String> {
+        let policy = scope::current_policy()
+            .ok_or_else(|| Exception::throw_type(ctx, "DockArea.register_panel(name, Class) needs a live host call; call it from                  init() or an event handler"))?;
         let application = policy.application().to_owned();
-        let script = Rc::new(dock_api::ScriptPanelClass::new(
-            Rc::downgrade(self),
-            view_type,
-            policy,
-        ));
+        let script = Rc::new(dock_api::ScriptPanelClass::new(Rc::downgrade(self), view_type, policy));
 
-        let name = scope::with_current_app(|cx| {
-            crate::dock::register_panel(&application, panel, script.clone(), cx)
-        })
-        .ok_or_else(|| {
-            Exception::throw_type(
-                ctx,
-                "DockArea.register_panel(name, Class) needs a live host call; call it from                  init() or an event handler",
-            )
-        })?;
+        let name = scope::with_current_app(|cx| crate::dock::register_panel(&application, panel, script.clone(), cx))
+            .ok_or_else(|| Exception::throw_type(ctx, "DockArea.register_panel(name, Class) needs a live host call; call it from                  init() or an event handler"))?;
 
-        self.panel_scripts
-            .borrow_mut()
-            .insert(name.to_owned(), script);
+        self.panel_scripts.borrow_mut().insert(name.to_owned(), script);
         Ok(name.to_owned())
     }
 
@@ -3656,10 +2660,7 @@ impl ShellRuntime {
     /// a restored one does — otherwise a layout would round-trip only after a
     /// restart, which is the one time nobody is watching.
     pub(super) fn panel_script(&self, name: &str) -> Option<Rc<dyn crate::dock::PanelScript>> {
-        self.panel_scripts
-            .borrow()
-            .get(name)
-            .map(|script| script.clone() as Rc<dyn crate::dock::PanelScript>)
+        self.panel_scripts.borrow().get(name).map(|script| script.clone() as Rc<dyn crate::dock::PanelScript>)
     }
 
     /// One panel's `serialize()`, or `None` for a panel that has none.
@@ -3691,31 +2692,13 @@ impl ShellRuntime {
     }
 
     /// Hands a persisted payload to one panel's `deserialize(data)`.
-    pub(super) fn call_panel_deserialize(
-        self: &Rc<Self>,
-        view: &Entity<ScriptView>,
-        data: &serde_json::Value,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
+    pub(super) fn call_panel_deserialize(self: &Rc<Self>, view: &Entity<ScriptView>, data: &serde_json::Value, window: &mut Window, cx: &mut App) {
         let (object, policy, application) = {
             let view = view.read(cx);
-            (
-                view.object().clone(),
-                view.policy(),
-                view.application_generation(),
-            )
+            (view.object().clone(), view.policy(), view.application_generation())
         };
 
-        let (_guard, _) = scope::enter_with_application(
-            self,
-            window,
-            cx,
-            ScopePhase::Event,
-            Some(view.clone()),
-            policy,
-            application,
-        );
+        let (_guard, _) = scope::enter_with_application(self, window, cx, ScopePhase::Event, Some(view.clone()), policy, application);
 
         let result = self.with_js_nested(|ctx| {
             let instance = object.value.clone().restore(ctx)?;
@@ -3733,77 +2716,35 @@ impl ShellRuntime {
     }
 
     /// Queues a layout change to be applied at the next unlocked boundary.
-    pub(super) fn queue_dock_edit(
-        self: &Rc<Self>,
-        ctx: &Ctx<'_>,
-        dock: EntityHandle,
-        edit: dock_api::DockEdit,
-        api: &str,
-    ) -> JsResult<()> {
+    pub(super) fn queue_dock_edit(self: &Rc<Self>, ctx: &Ctx<'_>, dock: EntityHandle, edit: dock_api::DockEdit, api: &str) -> JsResult<()> {
         let policy = scope::current_policy().ok_or_else(|| nested_view_needs_call(ctx, api))?;
-        let provenance = NestedViewProvenance {
-            application: scope::current_application_generation(),
-            policy,
-        };
-        self.pending_nested
-            .borrow_mut()
-            .push_back(PendingNestedOperation::EditDock {
-                runtime: Rc::downgrade(self),
-                dock,
-                edit: Box::new(edit),
-                provenance,
-            });
+        let provenance = NestedViewProvenance { application: scope::current_application_generation(), policy };
+        self.pending_nested.borrow_mut().push_back(PendingNestedOperation::EditDock { runtime: Rc::downgrade(self), dock, edit: Box::new(edit), provenance });
         Ok(())
     }
 
     /// The entity handle behind one `cx.new(Class)` token, once the creation it
     /// was queued alongside has been applied.
     pub(super) fn nested_view_for_token(&self, token: u32) -> Option<EntityHandle> {
-        self.nested_view_handles
-            .borrow()
-            .get(&token)
-            .filter(|alias| alias.provenance.is_current())
-            .map(|alias| alias.handle)
+        self.nested_view_handles.borrow().get(&token).filter(|alias| alias.provenance.is_current()).map(|alias| alias.handle)
     }
 
     /// The authority and owner a long-lived subscription runs under.
     pub(super) fn callback_owner(&self) -> InputCallbackOwner {
-        InputCallbackOwner {
-            policy: scope::policy(),
-            application: scope::current_application_generation(),
-            view: scope::current_view().map(|view| view.downgrade()),
-        }
+        InputCallbackOwner { policy: scope::policy(), application: scope::current_application_generation(), view: scope::current_view().map(|view| view.downgrade()) }
     }
 
     /// Tells a script that the layout it is watching changed.
     ///
     /// The event carries nothing: what changed is the whole layout, and
     /// `dump()` is how a subscriber reads it.
-    pub(super) fn dispatch_dock_event(
-        self: &Rc<Self>,
-        handler: &Persistent<Function<'static>>,
-        owner: &InputCallbackOwner,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        if owner
-            .application
-            .as_ref()
-            .is_some_and(|application| !application.is_active())
-        {
+    pub(super) fn dispatch_dock_event(self: &Rc<Self>, handler: &Persistent<Function<'static>>, owner: &InputCallbackOwner, window: &mut Window, cx: &mut App) {
+        if owner.application.as_ref().is_some_and(|application| !application.is_active()) {
             tracing::debug!("dock callback belongs to a retired application");
             return;
         }
         let view = owner.view.as_ref().and_then(WeakEntity::upgrade);
-        let (_guard, generation) = scope::enter_with_application(
-            self,
-            window,
-            cx,
-            ScopePhase::Event,
-            view,
-            owner.policy.clone(),
-            owner.application.clone(),
-        );
+        let (_guard, generation) = scope::enter_with_application(self, window, cx, ScopePhase::Event, view, owner.policy.clone(), owner.application.clone());
 
         let result = self.with_js(|ctx| {
             let handler = handler.clone().restore(ctx)?;
@@ -3816,16 +2757,8 @@ impl ShellRuntime {
     }
 
     /// Reports which stable item of a collection something happened to.
-    pub(crate) fn dispatch_item_key(
-        self: &Rc<Self>,
-        id: CallbackId,
-        key: &str,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        self.dispatch_item(id, "item click", window, cx, |_, handler, context| {
-            handler.call::<_, ()>((key, context))
-        });
+    pub(crate) fn dispatch_item_key(self: &Rc<Self>, id: CallbackId, key: &str, window: &mut Window, cx: &mut App) {
+        self.dispatch_item(id, "item click", window, cx, |_, handler, context| handler.call::<_, ()>((key, context)));
     }
 
     /// Delivers a secondary press on a virtual list row: the row's key, then
@@ -3845,8 +2778,7 @@ impl ShellRuntime {
         cx: &mut App,
     ) {
         self.dispatch_item(id, "item press", window, cx, |ctx, handler, context| {
-            let event =
-                mouse_button_payload(ctx, button, position, click_count, modifiers, bounds)?;
+            let event = mouse_button_payload(ctx, button, position, click_count, modifiers, bounds)?;
             handler.call::<_, ()>((key, event, context))
         });
     }
@@ -3854,24 +2786,13 @@ impl ShellRuntime {
     /// The lifetime checks, scope entry and job drain every row-level dispatch
     /// shares. The call itself is the caller's, because the two row events
     /// hand the handler different argument lists.
-    fn dispatch_item(
-        self: &Rc<Self>,
-        id: CallbackId,
-        what: &str,
-        window: &mut Window,
-        cx: &mut App,
-        call: impl for<'js> FnOnce(&Ctx<'js>, Function<'js>, Object<'js>) -> JsResult<()>,
-    ) {
+    fn dispatch_item(self: &Rc<Self>, id: CallbackId, what: &str, window: &mut Window, cx: &mut App, call: impl for<'js> FnOnce(&Ctx<'js>, Function<'js>, Object<'js>) -> JsResult<()>) {
         let Some(entry) = self.callbacks.borrow().get(id) else {
             tracing::debug!("{what} callback {id} belongs to a superseded render pass");
             return;
         };
 
-        if entry
-            .application
-            .as_ref()
-            .is_some_and(|application| !application.is_active())
-        {
+        if entry.application.as_ref().is_some_and(|application| !application.is_active()) {
             tracing::debug!("{what} callback {id} belongs to a retired application");
             return;
         }
@@ -3880,19 +2801,8 @@ impl ShellRuntime {
             tracing::debug!("{what} callback {id} owner has been released");
             return;
         };
-        let policy = view
-            .as_ref()
-            .map(|view| view.read(cx).policy())
-            .unwrap_or_else(crate::policy::default);
-        let (_guard, generation) = scope::enter_with_application(
-            self,
-            window,
-            cx,
-            ScopePhase::Event,
-            view,
-            policy,
-            entry.application.clone(),
-        );
+        let policy = view.as_ref().map(|view| view.read(cx).policy()).unwrap_or_else(crate::policy::default);
+        let (_guard, generation) = scope::enter_with_application(self, window, cx, ScopePhase::Event, view, policy, entry.application.clone());
 
         let result = self.with_js(|ctx| {
             let handler = entry.value.clone().restore(ctx)?;
@@ -3907,40 +2817,18 @@ impl ShellRuntime {
     }
 
     /// Delivers a one-time-code event to a long-lived script subscription.
-    pub(super) fn dispatch_otp_event(
-        self: &Rc<Self>,
-        handler: &Persistent<Function<'static>>,
-        owner: &InputCallbackOwner,
-        _event: &gpui_base::OtpEvent,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        if owner
-            .application
-            .as_ref()
-            .is_some_and(|application| !application.is_active())
-        {
+    pub(super) fn dispatch_otp_event(self: &Rc<Self>, handler: &Persistent<Function<'static>>, owner: &InputCallbackOwner, _event: &gpui_base::OtpEvent, window: &mut Window, cx: &mut App) {
+        if owner.application.as_ref().is_some_and(|application| !application.is_active()) {
             tracing::debug!("OTP callback belongs to a retired application");
             return;
         }
         let view = owner.view.as_ref().and_then(WeakEntity::upgrade);
-        let (_guard, generation) = scope::enter_with_application(
-            self,
-            window,
-            cx,
-            ScopePhase::Event,
-            view,
-            owner.policy.clone(),
-            owner.application.clone(),
-        );
+        let (_guard, generation) = scope::enter_with_application(self, window, cx, ScopePhase::Event, view, owner.policy.clone(), owner.application.clone());
 
         let result = self.with_js(|ctx| {
             let handler = handler.clone().restore(ctx)?;
             let payload = Object::new(ctx.clone())?;
-            handler.call::<_, ()>((
-                payload,
-                context_object(ctx, ContextBinding::Call(generation))?,
-            ))
+            handler.call::<_, ()>((payload, context_object(ctx, ContextBinding::Call(generation))?))
         });
 
         if let Err(error) = result {
@@ -3949,23 +2837,13 @@ impl ShellRuntime {
         scheduler::drain_runtime_jobs(self, window, cx);
     }
 
-    pub(crate) fn dispatch_click(
-        self: &Rc<Self>,
-        id: CallbackId,
-        event: &ClickEvent,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
+    pub(crate) fn dispatch_click(self: &Rc<Self>, id: CallbackId, event: &ClickEvent, window: &mut Window, cx: &mut App) {
         let Some(entry) = self.callbacks.borrow().get(id) else {
             tracing::debug!("click callback {id} belongs to a superseded render pass");
             return;
         };
 
-        if entry
-            .application
-            .as_ref()
-            .is_some_and(|application| !application.is_active())
-        {
+        if entry.application.as_ref().is_some_and(|application| !application.is_active()) {
             tracing::debug!("click callback {id} belongs to a retired application");
             return;
         }
@@ -3974,19 +2852,8 @@ impl ShellRuntime {
             tracing::debug!("click callback {id} owner has been released");
             return;
         };
-        let policy = view
-            .as_ref()
-            .map(|view| view.read(cx).policy())
-            .unwrap_or_else(crate::policy::default);
-        let (_guard, generation) = scope::enter_with_application(
-            self,
-            window,
-            cx,
-            ScopePhase::Event,
-            view,
-            policy,
-            entry.application.clone(),
-        );
+        let policy = view.as_ref().map(|view| view.read(cx).policy()).unwrap_or_else(crate::policy::default);
+        let (_guard, generation) = scope::enter_with_application(self, window, cx, ScopePhase::Event, view, policy, entry.application.clone());
         let click_count = event.click_count();
         let modifiers = event.modifiers();
 
@@ -3997,10 +2864,7 @@ impl ShellRuntime {
 
             payload.set("modifiers", modifiers_object(&ctx, modifiers)?)?;
 
-            handler.call::<_, ()>((
-                payload,
-                context_object(ctx, ContextBinding::Call(generation))?,
-            ))
+            handler.call::<_, ()>((payload, context_object(ctx, ContextBinding::Call(generation))?))
         });
 
         if let Err(error) = result {
@@ -4013,38 +2877,19 @@ impl ShellRuntime {
     ///
     /// Unlike a rendered callback this handler outlives the pass that created
     /// it, so it lives with the entity rather than in the per-frame arena.
-    pub(super) fn dispatch_input_event(
-        self: &Rc<Self>,
-        handler: &Persistent<Function<'static>>,
-        owner: &InputCallbackOwner,
-        event: &gpui_base::input::InputEvent,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
+    pub(super) fn dispatch_input_event(self: &Rc<Self>, handler: &Persistent<Function<'static>>, owner: &InputCallbackOwner, event: &gpui_base::input::InputEvent, window: &mut Window, cx: &mut App) {
         use gpui_base::input::InputEvent;
 
         // Both owner and policy are captured when the script subscribes. The
         // input entity may outlive a view, so only a weak owner is retained; if
         // that owner is gone the callback may still run, but notify has no dead
         // view to keep alive or invalidate.
-        if owner
-            .application
-            .as_ref()
-            .is_some_and(|application| !application.is_active())
-        {
+        if owner.application.as_ref().is_some_and(|application| !application.is_active()) {
             tracing::debug!("input callback belongs to a retired application");
             return;
         }
         let view = owner.view.as_ref().and_then(WeakEntity::upgrade);
-        let (_guard, generation) = scope::enter_with_application(
-            self,
-            window,
-            cx,
-            ScopePhase::Event,
-            view,
-            owner.policy.clone(),
-            owner.application.clone(),
-        );
+        let (_guard, generation) = scope::enter_with_application(self, window, cx, ScopePhase::Event, view, owner.policy.clone(), owner.application.clone());
 
         let result = self.with_js(|ctx| {
             let handler = handler.clone().restore(ctx)?;
@@ -4056,10 +2901,7 @@ impl ShellRuntime {
                 }
                 InputEvent::Change | InputEvent::Focus | InputEvent::Blur | InputEvent::PasteWithoutText => {}
             }
-            handler.call::<_, ()>((
-                payload,
-                context_object(ctx, ContextBinding::Call(generation))?,
-            ))
+            handler.call::<_, ()>((payload, context_object(ctx, ContextBinding::Call(generation))?))
         });
 
         if let Err(error) = result {
@@ -4078,34 +2920,15 @@ impl ShellRuntime {
     /// The payload is the same two-slot array `value()` answers, and the
     /// prelude narrows it the same way — so a handler and a read see the same
     /// shape for the same date.
-    pub(super) fn dispatch_calendar_event(
-        self: &Rc<Self>,
-        handler: &Persistent<Function<'static>>,
-        owner: &InputCallbackOwner,
-        date: gpui_base::Date,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
+    pub(super) fn dispatch_calendar_event(self: &Rc<Self>, handler: &Persistent<Function<'static>>, owner: &InputCallbackOwner, date: gpui_base::Date, window: &mut Window, cx: &mut App) {
         use rquickjs::IntoJs as _;
 
-        if owner
-            .application
-            .as_ref()
-            .is_some_and(|application| !application.is_active())
-        {
+        if owner.application.as_ref().is_some_and(|application| !application.is_active()) {
             tracing::debug!("calendar callback belongs to a retired application");
             return;
         }
         let view = owner.view.as_ref().and_then(WeakEntity::upgrade);
-        let (_guard, generation) = scope::enter_with_application(
-            self,
-            window,
-            cx,
-            ScopePhase::Event,
-            view,
-            owner.policy.clone(),
-            owner.application.clone(),
-        );
+        let (_guard, generation) = scope::enter_with_application(self, window, cx, ScopePhase::Event, view, owner.policy.clone(), owner.application.clone());
 
         // The same conversion `value()` answers with, not a second copy of it:
         // a handler and a read that disagreed about the shape of one date
@@ -4113,10 +2936,7 @@ impl ShellRuntime {
         let parts = entity_api::date_to_parts(date);
         let result = self.with_js(|ctx| {
             let handler = handler.clone().restore(ctx)?;
-            handler.call::<_, ()>((
-                parts.into_js(ctx)?,
-                context_object(ctx, ContextBinding::Call(generation))?,
-            ))
+            handler.call::<_, ()>((parts.into_js(ctx)?, context_object(ctx, ContextBinding::Call(generation))?))
         });
         if let Err(error) = result {
             tracing::error!("error in calendar handler: {error}");
@@ -4138,37 +2958,20 @@ impl ShellRuntime {
         // Captured when the script subscribed, for the same reason an input's
         // are: the state outlives any one view, so the grant a handler runs
         // under has to be the one it was registered with.
-        if owner
-            .application
-            .as_ref()
-            .is_some_and(|application| !application.is_active())
-        {
+        if owner.application.as_ref().is_some_and(|application| !application.is_active()) {
             tracing::debug!("slider callback belongs to a retired application");
             return;
         }
         let view = owner.view.as_ref().and_then(WeakEntity::upgrade);
-        let (_guard, generation) = scope::enter_with_application(
-            self,
-            window,
-            cx,
-            ScopePhase::Event,
-            view,
-            owner.policy.clone(),
-            owner.application.clone(),
-        );
+        let (_guard, generation) = scope::enter_with_application(self, window, cx, ScopePhase::Event, view, owner.policy.clone(), owner.application.clone());
 
         let result = self.with_js(|ctx| {
             let handler = handler.clone().restore(ctx)?;
             let payload = match value {
                 SliderValue::Single(value) => f64::from(value).into_js(ctx)?,
-                SliderValue::Range(start, end) => {
-                    vec![f64::from(start), f64::from(end)].into_js(ctx)?
-                }
+                SliderValue::Range(start, end) => vec![f64::from(start), f64::from(end)].into_js(ctx)?,
             };
-            handler.call::<_, ()>((
-                payload,
-                context_object(ctx, ContextBinding::Call(generation))?,
-            ))
+            handler.call::<_, ()>((payload, context_object(ctx, ContextBinding::Call(generation))?))
         });
 
         if let Err(error) = result {
@@ -4184,23 +2987,13 @@ impl ShellRuntime {
     /// element state under the group's own id, so a drag survives every repaint
     /// that never enters the VM. This is a notification — persist it, mirror it
     /// into a title bar — and a group that ignores it still resizes.
-    pub(crate) fn dispatch_resize(
-        self: &Rc<Self>,
-        id: CallbackId,
-        sizes: Vec<f32>,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
+    pub(crate) fn dispatch_resize(self: &Rc<Self>, id: CallbackId, sizes: Vec<f32>, window: &mut Window, cx: &mut App) {
         let Some(entry) = self.callbacks.borrow().get(id) else {
             tracing::debug!("resize callback {id} belongs to a superseded render pass");
             return;
         };
 
-        if entry
-            .application
-            .as_ref()
-            .is_some_and(|application| !application.is_active())
-        {
+        if entry.application.as_ref().is_some_and(|application| !application.is_active()) {
             tracing::debug!("resize callback {id} belongs to a retired application");
             return;
         }
@@ -4209,19 +3002,8 @@ impl ShellRuntime {
             tracing::debug!("resize callback {id} owner has been released");
             return;
         };
-        let policy = view
-            .as_ref()
-            .map(|view| view.read(cx).policy())
-            .unwrap_or_else(crate::policy::default);
-        let (_guard, generation) = scope::enter_with_application(
-            self,
-            window,
-            cx,
-            ScopePhase::Event,
-            view,
-            policy,
-            entry.application.clone(),
-        );
+        let policy = view.as_ref().map(|view| view.read(cx).policy()).unwrap_or_else(crate::policy::default);
+        let (_guard, generation) = scope::enter_with_application(self, window, cx, ScopePhase::Event, view, policy, entry.application.clone());
 
         let result = self.with_js(|ctx| {
             let handler = entry.value.clone().restore(ctx)?;
@@ -4229,10 +3011,7 @@ impl ShellRuntime {
             for (index, size) in sizes.iter().enumerate() {
                 payload.set(index, *size)?;
             }
-            handler.call::<_, ()>((
-                payload,
-                context_object(ctx, ContextBinding::Call(generation))?,
-            ))
+            handler.call::<_, ()>((payload, context_object(ctx, ContextBinding::Call(generation))?))
         });
 
         if let Err(error) = result {
@@ -4246,23 +3025,14 @@ impl ShellRuntime {
     }
 
     /// False when a newer render already replaced the callback: the caller must offer the size again.
-    pub(crate) fn dispatch_size_change(
-        self: &Rc<Self>,
-        id: CallbackId,
-        size: gpui::Size<gpui::Pixels>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> bool {
+    pub(crate) fn dispatch_size_change(self: &Rc<Self>, id: CallbackId, size: gpui::Size<gpui::Pixels>, window: &mut Window, cx: &mut App) -> bool {
         let Some(entry) = self.callbacks.borrow().get(id) else { return false };
         if entry.application.as_ref().is_some_and(|application| !application.is_active()) {
             return true;
         }
         let Some(view) = entry.live_view() else { return true };
-        let policy = view.as_ref().map(|view| view.read(cx).policy())
-            .unwrap_or_else(crate::policy::default);
-        let (_guard, generation) = scope::enter_with_application(
-            self, window, cx, ScopePhase::Event, view, policy, entry.application.clone(),
-        );
+        let policy = view.as_ref().map(|view| view.read(cx).policy()).unwrap_or_else(crate::policy::default);
+        let (_guard, generation) = scope::enter_with_application(self, window, cx, ScopePhase::Event, view, policy, entry.application.clone());
         let result = self.with_js(|ctx| {
             let handler = entry.value.clone().restore(ctx)?;
             let payload = Object::new(ctx.clone())?;
@@ -4290,11 +3060,7 @@ impl ShellRuntime {
             tracing::debug!("mouse move callback {id} belongs to a superseded render pass");
             return;
         };
-        if entry
-            .application
-            .as_ref()
-            .is_some_and(|application| !application.is_active())
-        {
+        if entry.application.as_ref().is_some_and(|application| !application.is_active()) {
             tracing::debug!("mouse move callback {id} belongs to a retired application");
             return;
         }
@@ -4302,19 +3068,8 @@ impl ShellRuntime {
             tracing::debug!("mouse move callback {id} owner has been released");
             return;
         };
-        let policy = view
-            .as_ref()
-            .map(|view| view.read(cx).policy())
-            .unwrap_or_else(crate::policy::default);
-        let (_guard, generation) = scope::enter_with_application(
-            self,
-            window,
-            cx,
-            ScopePhase::Event,
-            view,
-            policy,
-            entry.application.clone(),
-        );
+        let policy = view.as_ref().map(|view| view.read(cx).policy()).unwrap_or_else(crate::policy::default);
+        let (_guard, generation) = scope::enter_with_application(self, window, cx, ScopePhase::Event, view, policy, entry.application.clone());
         let result = self.with_js(|ctx| {
             let handler = entry.value.clone().restore(ctx)?;
             let payload = Object::new(ctx.clone())?;
@@ -4344,10 +3099,7 @@ impl ShellRuntime {
             if let Some(pressed) = pressed {
                 payload.set("pressed_button", pressed)?;
             }
-            handler.call::<_, ()>((
-                payload,
-                context_object(ctx, ContextBinding::Call(generation))?,
-            ))
+            handler.call::<_, ()>((payload, context_object(ctx, ContextBinding::Call(generation))?))
         });
         if let Err(error) = result {
             tracing::error!("error in mouse move handler: {error}");
@@ -4355,13 +3107,7 @@ impl ShellRuntime {
         scheduler::drain_runtime_jobs(self, window, cx);
     }
 
-    pub(crate) fn dispatch_file_drop(
-        self: &Rc<Self>,
-        id: CallbackId,
-        paths: &[std::path::PathBuf],
-        window: &mut Window,
-        cx: &mut App,
-    ) {
+    pub(crate) fn dispatch_file_drop(self: &Rc<Self>, id: CallbackId, paths: &[std::path::PathBuf], window: &mut Window, cx: &mut App) {
         let paths: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
         self.dispatch_simple_event(id, "file drop", window, cx, move |ctx| {
             let payload = Object::new(ctx.clone())?;
@@ -4380,13 +3126,7 @@ impl ShellRuntime {
     /// action: a script that routes several ids into one function has the name
     /// it needs without closing over it, and a handler that ignores the
     /// argument costs nothing.
-    pub(crate) fn dispatch_action(
-        self: &Rc<Self>,
-        id: CallbackId,
-        action: &str,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
+    pub(crate) fn dispatch_action(self: &Rc<Self>, id: CallbackId, action: &str, window: &mut Window, cx: &mut App) {
         let action = action.to_owned();
         self.dispatch_simple_event(id, "action", window, cx, move |ctx| {
             let payload = Object::new(ctx.clone())?;
@@ -4419,9 +3159,7 @@ impl ShellRuntime {
         window: &mut Window,
         cx: &mut App,
     ) {
-        self.dispatch_simple_event(id, "mouse button", window, cx, move |ctx| {
-            mouse_button_payload(ctx, button, position, click_count, modifiers, bounds)
-        });
+        self.dispatch_simple_event(id, "mouse button", window, cx, move |ctx| mouse_button_payload(ctx, button, position, click_count, modifiers, bounds));
     }
 
     /// Delivers one wheel or trackpad scroll to a script handler.
@@ -4465,14 +3203,7 @@ impl ShellRuntime {
     }
 
     /// Delivers one trackpad pinch to a script handler.
-    pub(crate) fn dispatch_pinch(
-        self: &Rc<Self>,
-        id: CallbackId,
-        event: &gpui::PinchEvent,
-        bounds: Option<gpui::Bounds<gpui::Pixels>>,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
+    pub(crate) fn dispatch_pinch(self: &Rc<Self>, id: CallbackId, event: &gpui::PinchEvent, bounds: Option<gpui::Bounds<gpui::Pixels>>, window: &mut Window, cx: &mut App) {
         let delta = event.delta;
         let position = event.position;
         let modifiers = event.modifiers;
@@ -4494,23 +3225,12 @@ impl ShellRuntime {
     /// is that the handler takes one object and a `cx` and its return value is
     /// ignored. A dispatch that has to read an answer back — a controlled
     /// value, a confirm — does its own thing.
-    fn dispatch_simple_event(
-        self: &Rc<Self>,
-        id: CallbackId,
-        what: &str,
-        window: &mut Window,
-        cx: &mut App,
-        payload: impl for<'js> FnOnce(&Ctx<'js>) -> JsResult<Object<'js>>,
-    ) {
+    fn dispatch_simple_event(self: &Rc<Self>, id: CallbackId, what: &str, window: &mut Window, cx: &mut App, payload: impl for<'js> FnOnce(&Ctx<'js>) -> JsResult<Object<'js>>) {
         let Some(entry) = self.callbacks.borrow().get(id) else {
             tracing::debug!("{what} callback {id} belongs to a superseded render pass");
             return;
         };
-        if entry
-            .application
-            .as_ref()
-            .is_some_and(|application| !application.is_active())
-        {
+        if entry.application.as_ref().is_some_and(|application| !application.is_active()) {
             tracing::debug!("{what} callback {id} belongs to a retired application");
             return;
         }
@@ -4518,25 +3238,11 @@ impl ShellRuntime {
             tracing::debug!("{what} callback {id} owner has been released");
             return;
         };
-        let policy = view
-            .as_ref()
-            .map(|view| view.read(cx).policy())
-            .unwrap_or_else(crate::policy::default);
-        let (_guard, generation) = scope::enter_with_application(
-            self,
-            window,
-            cx,
-            ScopePhase::Event,
-            view,
-            policy,
-            entry.application.clone(),
-        );
+        let policy = view.as_ref().map(|view| view.read(cx).policy()).unwrap_or_else(crate::policy::default);
+        let (_guard, generation) = scope::enter_with_application(self, window, cx, ScopePhase::Event, view, policy, entry.application.clone());
         let result = self.with_js(|ctx| {
             let handler = entry.value.clone().restore(ctx)?;
-            handler.call::<_, ()>((
-                payload(ctx)?,
-                context_object(ctx, ContextBinding::Call(generation))?,
-            ))
+            handler.call::<_, ()>((payload(ctx)?, context_object(ctx, ContextBinding::Call(generation))?))
         });
         if let Err(error) = result {
             tracing::error!("error in {what} handler: {error}");
@@ -4544,13 +3250,7 @@ impl ShellRuntime {
         scheduler::drain_runtime_jobs(self, window, cx);
     }
 
-    pub(crate) fn dispatch_modifiers_changed(
-        self: &Rc<Self>,
-        id: CallbackId,
-        event: &gpui::ModifiersChangedEvent,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
+    pub(crate) fn dispatch_modifiers_changed(self: &Rc<Self>, id: CallbackId, event: &gpui::ModifiersChangedEvent, window: &mut Window, cx: &mut App) {
         let modifiers = event.modifiers;
         let capslock = event.capslock;
         self.dispatch_simple_event(id, "modifiers changed", window, cx, move |ctx| {
@@ -4576,23 +3276,12 @@ impl ShellRuntime {
     /// — the `"cmd-shift-s"` spelling a key binding is written in — which is
     /// the form a comparison is actually written against, and reproducing it
     /// from the parts is exactly the fiddly work that belongs on this side.
-    pub(crate) fn dispatch_key(
-        self: &Rc<Self>,
-        id: CallbackId,
-        keystroke: &gpui::Keystroke,
-        is_held: Option<bool>,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
+    pub(crate) fn dispatch_key(self: &Rc<Self>, id: CallbackId, keystroke: &gpui::Keystroke, is_held: Option<bool>, window: &mut Window, cx: &mut App) {
         let Some(entry) = self.callbacks.borrow().get(id) else {
             tracing::debug!("key callback {id} belongs to a superseded render pass");
             return;
         };
-        if entry
-            .application
-            .as_ref()
-            .is_some_and(|application| !application.is_active())
-        {
+        if entry.application.as_ref().is_some_and(|application| !application.is_active()) {
             tracing::debug!("key callback {id} belongs to a retired application");
             return;
         }
@@ -4600,19 +3289,8 @@ impl ShellRuntime {
             tracing::debug!("key callback {id} owner has been released");
             return;
         };
-        let policy = view
-            .as_ref()
-            .map(|view| view.read(cx).policy())
-            .unwrap_or_else(crate::policy::default);
-        let (_guard, generation) = scope::enter_with_application(
-            self,
-            window,
-            cx,
-            ScopePhase::Event,
-            view,
-            policy,
-            entry.application.clone(),
-        );
+        let policy = view.as_ref().map(|view| view.read(cx).policy()).unwrap_or_else(crate::policy::default);
+        let (_guard, generation) = scope::enter_with_application(self, window, cx, ScopePhase::Event, view, policy, entry.application.clone());
         let result = self.with_js(|ctx| {
             let handler = entry.value.clone().restore(ctx)?;
             let payload = Object::new(ctx.clone())?;
@@ -4626,10 +3304,7 @@ impl ShellRuntime {
                 payload.set("is_held", is_held)?;
             }
             payload.set("modifiers", modifiers_object(ctx, keystroke.modifiers)?)?;
-            handler.call::<_, ()>((
-                payload,
-                context_object(ctx, ContextBinding::Call(generation))?,
-            ))
+            handler.call::<_, ()>((payload, context_object(ctx, ContextBinding::Call(generation))?))
         });
         if let Err(error) = result {
             tracing::error!("error in key handler: {error}");
@@ -4639,23 +3314,13 @@ impl ShellRuntime {
 
     /// Controlled-value handlers report intent; the script stores the value and
     /// notifies. The host never mutates script state on its behalf.
-    pub(crate) fn dispatch_change(
-        self: &Rc<Self>,
-        id: CallbackId,
-        checked: bool,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
+    pub(crate) fn dispatch_change(self: &Rc<Self>, id: CallbackId, checked: bool, window: &mut Window, cx: &mut App) {
         let Some(entry) = self.callbacks.borrow().get(id) else {
             tracing::debug!("change callback {id} belongs to a superseded render pass");
             return;
         };
 
-        if entry
-            .application
-            .as_ref()
-            .is_some_and(|application| !application.is_active())
-        {
+        if entry.application.as_ref().is_some_and(|application| !application.is_active()) {
             tracing::debug!("change callback {id} belongs to a retired application");
             return;
         }
@@ -4664,26 +3329,12 @@ impl ShellRuntime {
             tracing::debug!("change callback {id} owner has been released");
             return;
         };
-        let policy = view
-            .as_ref()
-            .map(|view| view.read(cx).policy())
-            .unwrap_or_else(crate::policy::default);
-        let (_guard, generation) = scope::enter_with_application(
-            self,
-            window,
-            cx,
-            ScopePhase::Event,
-            view,
-            policy,
-            entry.application.clone(),
-        );
+        let policy = view.as_ref().map(|view| view.read(cx).policy()).unwrap_or_else(crate::policy::default);
+        let (_guard, generation) = scope::enter_with_application(self, window, cx, ScopePhase::Event, view, policy, entry.application.clone());
 
         let result = self.with_js(|ctx| {
             let handler = entry.value.clone().restore(ctx)?;
-            handler.call::<_, ()>((
-                checked,
-                context_object(ctx, ContextBinding::Call(generation))?,
-            ))
+            handler.call::<_, ()>((checked, context_object(ctx, ContextBinding::Call(generation))?))
         });
 
         if let Err(error) = result {
@@ -4692,47 +3343,23 @@ impl ShellRuntime {
         scheduler::drain_runtime_jobs(self, window, cx);
     }
 
-    pub(crate) fn dispatch_host_event(
-        self: &Rc<Self>,
-        id: CallbackId,
-        payload: HostValue,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
+    pub(crate) fn dispatch_host_event(self: &Rc<Self>, id: CallbackId, payload: HostValue, window: &mut Window, cx: &mut App) {
         let Some(entry) = self.callbacks.borrow().get(id) else {
             tracing::debug!("host component callback {id} belongs to a superseded render pass");
             return;
         };
-        if entry
-            .application
-            .as_ref()
-            .is_some_and(|application| !application.is_active())
-        {
+        if entry.application.as_ref().is_some_and(|application| !application.is_active()) {
             return;
         }
         let Some(view) = entry.live_view() else {
             return;
         };
-        let policy = view
-            .as_ref()
-            .map(|view| view.read(cx).policy())
-            .unwrap_or_else(crate::policy::default);
-        let (_guard, generation) = scope::enter_with_application(
-            self,
-            window,
-            cx,
-            ScopePhase::Event,
-            view,
-            policy,
-            entry.application.clone(),
-        );
+        let policy = view.as_ref().map(|view| view.read(cx).policy()).unwrap_or_else(crate::policy::default);
+        let (_guard, generation) = scope::enter_with_application(self, window, cx, ScopePhase::Event, view, policy, entry.application.clone());
         let result = self.with_js(|ctx| {
             let handler = entry.value.clone().restore(ctx)?;
             let payload = host_modules::into_js(ctx, payload)?;
-            handler.call::<_, ()>((
-                payload,
-                context_object(ctx, ContextBinding::Call(generation))?,
-            ))
+            handler.call::<_, ()>((payload, context_object(ctx, ContextBinding::Call(generation))?))
         });
         if let Err(error) = result {
             tracing::error!("error in host component handler: {error}");
@@ -4747,23 +3374,13 @@ impl ShellRuntime {
     /// be one: `dispatch_change`'s `true` means "checked", and a handler reading
     /// `true` as "up" would be reading the wrong word. The script gets
     /// `"increment"` or `"decrement"`, which is what base calls them.
-    pub(crate) fn dispatch_step(
-        self: &Rc<Self>,
-        id: CallbackId,
-        action: &'static str,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
+    pub(crate) fn dispatch_step(self: &Rc<Self>, id: CallbackId, action: &'static str, window: &mut Window, cx: &mut App) {
         let Some(entry) = self.callbacks.borrow().get(id) else {
             tracing::debug!("step callback {id} belongs to a superseded render pass");
             return;
         };
 
-        if entry
-            .application
-            .as_ref()
-            .is_some_and(|application| !application.is_active())
-        {
+        if entry.application.as_ref().is_some_and(|application| !application.is_active()) {
             tracing::debug!("step callback {id} belongs to a retired application");
             return;
         }
@@ -4772,26 +3389,12 @@ impl ShellRuntime {
             tracing::debug!("step callback {id} owner has been released");
             return;
         };
-        let policy = view
-            .as_ref()
-            .map(|view| view.read(cx).policy())
-            .unwrap_or_else(crate::policy::default);
-        let (_guard, generation) = scope::enter_with_application(
-            self,
-            window,
-            cx,
-            ScopePhase::Event,
-            view,
-            policy,
-            entry.application.clone(),
-        );
+        let policy = view.as_ref().map(|view| view.read(cx).policy()).unwrap_or_else(crate::policy::default);
+        let (_guard, generation) = scope::enter_with_application(self, window, cx, ScopePhase::Event, view, policy, entry.application.clone());
 
         let result = self.with_js(|ctx| {
             let handler = entry.value.clone().restore(ctx)?;
-            handler.call::<_, ()>((
-                action,
-                context_object(ctx, ContextBinding::Call(generation))?,
-            ))
+            handler.call::<_, ()>((action, context_object(ctx, ContextBinding::Call(generation))?))
         });
 
         if let Err(error) = result {
@@ -4807,22 +3410,13 @@ impl ShellRuntime {
     /// is the action itself. The script still receives `(payload, cx)` with an
     /// empty payload, so every rendered handler has the same shape whether or
     /// not there was anything to put in it.
-    pub(crate) fn dispatch_signal(
-        self: &Rc<Self>,
-        id: CallbackId,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
+    pub(crate) fn dispatch_signal(self: &Rc<Self>, id: CallbackId, window: &mut Window, cx: &mut App) {
         let Some(entry) = self.callbacks.borrow().get(id) else {
             tracing::debug!("signal callback {id} belongs to a superseded render pass");
             return;
         };
 
-        if entry
-            .application
-            .as_ref()
-            .is_some_and(|application| !application.is_active())
-        {
+        if entry.application.as_ref().is_some_and(|application| !application.is_active()) {
             tracing::debug!("signal callback {id} belongs to a retired application");
             return;
         }
@@ -4831,26 +3425,12 @@ impl ShellRuntime {
             tracing::debug!("signal callback {id} owner has been released");
             return;
         };
-        let policy = view
-            .as_ref()
-            .map(|view| view.read(cx).policy())
-            .unwrap_or_else(crate::policy::default);
-        let (_guard, generation) = scope::enter_with_application(
-            self,
-            window,
-            cx,
-            ScopePhase::Event,
-            view,
-            policy,
-            entry.application.clone(),
-        );
+        let policy = view.as_ref().map(|view| view.read(cx).policy()).unwrap_or_else(crate::policy::default);
+        let (_guard, generation) = scope::enter_with_application(self, window, cx, ScopePhase::Event, view, policy, entry.application.clone());
 
         let result = self.with_js(|ctx| {
             let handler = entry.value.clone().restore(ctx)?;
-            handler.call::<_, ()>((
-                Object::new(ctx.clone())?,
-                context_object(ctx, ContextBinding::Call(generation))?,
-            ))
+            handler.call::<_, ()>((Object::new(ctx.clone())?, context_object(ctx, ContextBinding::Call(generation))?))
         });
 
         if let Err(error) = result {
@@ -4859,62 +3439,21 @@ impl ShellRuntime {
         scheduler::drain_runtime_jobs(self, window, cx);
     }
 
-    pub(crate) fn dispatch_component_callback_value(
-        self: &Rc<Self>,
-        id: CallbackId,
-        arguments: &[ComponentCallbackArgument],
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Result<ComponentCallbackValue> {
+    pub(crate) fn dispatch_component_callback_value(self: &Rc<Self>, id: CallbackId, arguments: &[ComponentCallbackArgument], window: &mut Window, cx: &mut App) -> Result<ComponentCallbackValue> {
         self.dispatch_component_event(id, EventArguments::Scalar(arguments), window, cx)
     }
-    pub(crate) fn dispatch_component_event_data(
-        self: &Rc<Self>,
-        id: CallbackId,
-        arguments: &[ComponentDataValue],
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Result<ComponentCallbackValue> {
+    pub(crate) fn dispatch_component_event_data(self: &Rc<Self>, id: CallbackId, arguments: &[ComponentDataValue], window: &mut Window, cx: &mut App) -> Result<ComponentCallbackValue> {
         self.dispatch_component_event(id, EventArguments::Data(arguments), window, cx)
     }
 
-    fn dispatch_component_event(
-        self: &Rc<Self>,
-        id: CallbackId,
-        arguments: EventArguments<'_>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Result<ComponentCallbackValue> {
-        let entry = self
-            .callbacks
-            .borrow()
-            .get(id)
-            .ok_or_else(|| anyhow!("component callback {id} belongs to a superseded render"))?;
-        if entry
-            .application
-            .as_ref()
-            .is_some_and(|application| !application.is_active())
-        {
-            return Err(anyhow!(
-                "component callback {id} belongs to a retired application"
-            ));
+    fn dispatch_component_event(self: &Rc<Self>, id: CallbackId, arguments: EventArguments<'_>, window: &mut Window, cx: &mut App) -> Result<ComponentCallbackValue> {
+        let entry = self.callbacks.borrow().get(id).ok_or_else(|| anyhow!("component callback {id} belongs to a superseded render"))?;
+        if entry.application.as_ref().is_some_and(|application| !application.is_active()) {
+            return Err(anyhow!("component callback {id} belongs to a retired application"));
         }
-        let view = entry
-            .live_view()
-            .ok_or_else(|| anyhow!("component callback {id} owner has been released"))?;
-        let policy = view
-            .as_ref()
-            .map(|view| view.read(cx).policy())
-            .unwrap_or_else(crate::policy::default);
-        let (_guard, generation) = scope::enter_with_application(
-            self,
-            window,
-            cx,
-            ScopePhase::Event,
-            view,
-            policy,
-            entry.application.clone(),
-        );
+        let view = entry.live_view().ok_or_else(|| anyhow!("component callback {id} owner has been released"))?;
+        let policy = view.as_ref().map(|view| view.read(cx).policy()).unwrap_or_else(crate::policy::default);
+        let (_guard, generation) = scope::enter_with_application(self, window, cx, ScopePhase::Event, view, policy, entry.application.clone());
         let result = self.with_js(|ctx| {
             let handler = entry.value.clone().restore(ctx)?;
             let mut js_arguments = JsArgs::new(ctx.clone(), arguments.len() + 1);
@@ -4941,50 +3480,22 @@ impl ShellRuntime {
             } else if let Some(value) = value.as_string() {
                 Ok(ComponentCallbackValue::String(value.to_string()?))
             } else {
-                Err(Exception::throw_type(
-                    &ctx,
-                    "component callbacks may only return null, boolean, finite number, or string",
-                ))
+                Err(Exception::throw_type(&ctx, "component callbacks may only return null, boolean, finite number, or string"))
             }
         });
         scheduler::drain_runtime_jobs(self, window, cx);
         result
     }
 
-    pub(crate) fn dispatch_component_data_callback(
-        self: &Rc<Self>,
-        id: CallbackId,
-        arguments: &[ComponentCallbackArgument],
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Result<ComponentDataValue> {
-        let entry = self
-            .callbacks
-            .borrow()
-            .get(id)
-            .ok_or_else(|| anyhow!("component callback {id} belongs to a superseded render"))?;
+    pub(crate) fn dispatch_component_data_callback(self: &Rc<Self>, id: CallbackId, arguments: &[ComponentCallbackArgument], window: &mut Window, cx: &mut App) -> Result<ComponentDataValue> {
+        let entry = self.callbacks.borrow().get(id).ok_or_else(|| anyhow!("component callback {id} belongs to a superseded render"))?;
         if entry.application.as_ref().is_some_and(|a| !a.is_active()) {
-            return Err(anyhow!(
-                "component callback {id} belongs to a retired application"
-            ));
+            return Err(anyhow!("component callback {id} belongs to a retired application"));
         }
-        let view = entry
-            .live_view()
-            .ok_or_else(|| anyhow!("component callback {id} owner has been released"))?;
-        let policy = view
-            .as_ref()
-            .map(|v| v.read(cx).policy())
-            .unwrap_or_else(crate::policy::default);
+        let view = entry.live_view().ok_or_else(|| anyhow!("component callback {id} owner has been released"))?;
+        let policy = view.as_ref().map(|v| v.read(cx).policy()).unwrap_or_else(crate::policy::default);
         self.metrics.time_frame_script(|| {
-            let (_guard, generation) = scope::enter_with_application(
-                self,
-                window,
-                cx,
-                ScopePhase::Layout,
-                view,
-                policy,
-                entry.application.clone(),
-            );
+            let (_guard, generation) = scope::enter_with_application(self, window, cx, ScopePhase::Layout, view, policy, entry.application.clone());
             scope::adopt(entry.registered_in);
             let temporary = TemporarySpecArena::enter(self);
             let result = self.with_js(|ctx| {
@@ -5000,40 +3511,15 @@ impl ShellRuntime {
         })
     }
 
-    pub(crate) fn dispatch_component_element_callback(
-        self: &Rc<Self>,
-        id: CallbackId,
-        arguments: &[ComponentCallbackArgument],
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Result<Option<gpui::AnyElement>> {
-        let entry = self
-            .callbacks
-            .borrow()
-            .get(id)
-            .ok_or_else(|| anyhow!("component callback {id} belongs to a superseded render"))?;
+    pub(crate) fn dispatch_component_element_callback(self: &Rc<Self>, id: CallbackId, arguments: &[ComponentCallbackArgument], window: &mut Window, cx: &mut App) -> Result<Option<gpui::AnyElement>> {
+        let entry = self.callbacks.borrow().get(id).ok_or_else(|| anyhow!("component callback {id} belongs to a superseded render"))?;
         if entry.application.as_ref().is_some_and(|a| !a.is_active()) {
-            return Err(anyhow!(
-                "component callback {id} belongs to a retired application"
-            ));
+            return Err(anyhow!("component callback {id} belongs to a retired application"));
         }
-        let view = entry
-            .live_view()
-            .ok_or_else(|| anyhow!("component callback {id} owner has been released"))?;
-        let policy = view
-            .as_ref()
-            .map(|v| v.read(cx).policy())
-            .unwrap_or_else(crate::policy::default);
+        let view = entry.live_view().ok_or_else(|| anyhow!("component callback {id} owner has been released"))?;
+        let policy = view.as_ref().map(|v| v.read(cx).policy()).unwrap_or_else(crate::policy::default);
         self.metrics.time_frame_script(|| {
-            let (_guard, generation) = scope::enter_with_application(
-                self,
-                window,
-                cx,
-                ScopePhase::Layout,
-                view,
-                policy,
-                entry.application.clone(),
-            );
+            let (_guard, generation) = scope::enter_with_application(self, window, cx, ScopePhase::Layout, view, policy, entry.application.clone());
             scope::adopt(entry.registered_in);
             let temporary = TemporarySpecArena::enter(self);
             let described = self.with_js(|ctx| {
@@ -5042,31 +3528,18 @@ impl ShellRuntime {
                 push_component_callback_arguments(ctx, &mut args, arguments)?;
                 args.push_arg(context_object(ctx, ContextBinding::Call(generation))?)?;
                 let value: Value = handler.call_arg(args)?;
-                if value.is_null() || value.is_undefined() {
-                    Ok(None)
-                } else {
-                    element_id(ctx, &value).map(Some)
-                }
+                if value.is_null() || value.is_undefined() { Ok(None) } else { element_id(ctx, &value).map(Some) }
             });
             let arena = temporary.finish();
             match described {
-                Ok(Some(root)) => {
-                    crate::materialize::try_materialize_subtree(self, &arena, root, window, cx)
-                        .map(Some)
-                }
+                Ok(Some(root)) => crate::materialize::try_materialize_subtree(self, &arena, root, window, cx).map(Some),
                 Ok(None) => Ok(None),
                 Err(error) => Err(error.into()),
             }
         })
     }
 
-    pub(crate) fn dispatch_component_element_data_callback(
-        self: &Rc<Self>,
-        id: CallbackId,
-        arguments: &[ComponentDataValue],
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Result<Option<gpui::AnyElement>> {
+    pub(crate) fn dispatch_component_element_data_callback(self: &Rc<Self>, id: CallbackId, arguments: &[ComponentDataValue], window: &mut Window, cx: &mut App) -> Result<Option<gpui::AnyElement>> {
         self.dispatch_inline_element_data(id, arguments, false, window, cx)
     }
 
@@ -5078,40 +3551,18 @@ impl ShellRuntime {
         window: &mut Window,
         cx: &mut App,
     ) -> Result<Option<gpui::AnyElement>> {
-        let entry = self
-            .callbacks
-            .borrow()
-            .get(id)
-            .ok_or_else(|| anyhow!("component callback {id} belongs to a superseded render"))?;
+        let entry = self.callbacks.borrow().get(id).ok_or_else(|| anyhow!("component callback {id} belongs to a superseded render"))?;
         if entry.application.as_ref().is_some_and(|a| !a.is_active()) {
-            return Err(anyhow!(
-                "component callback {id} belongs to a retired application"
-            ));
+            return Err(anyhow!("component callback {id} belongs to a retired application"));
         }
-        let view = entry
-            .live_view()
-            .ok_or_else(|| anyhow!("component callback {id} owner has been released"))?;
-        let policy = view
-            .as_ref()
-            .map(|v| v.read(cx).policy())
-            .unwrap_or_else(crate::policy::default);
+        let view = entry.live_view().ok_or_else(|| anyhow!("component callback {id} owner has been released"))?;
+        let policy = view.as_ref().map(|v| v.read(cx).policy()).unwrap_or_else(crate::policy::default);
         self.metrics.time_frame_script(|| {
-            let (_guard, generation) = scope::enter_with_application(
-                self,
-                window,
-                cx,
-                ScopePhase::Layout,
-                view,
-                policy,
-                entry.application.clone(),
-            );
+            let (_guard, generation) = scope::enter_with_application(self, window, cx, ScopePhase::Layout, view, policy, entry.application.clone());
             scope::adopt(entry.registered_in);
             let temporary = TemporarySpecArena::enter(self);
             let callback_generation = if interactive {
-                anyhow::ensure!(
-                    !self.callbacks.borrow().is_building(),
-                    "inline renderer cannot nest callback recording"
-                );
+                anyhow::ensure!(!self.callbacks.borrow().is_building(), "inline renderer cannot nest callback recording");
                 Some(self.callbacks.borrow_mut().begin())
             } else {
                 None
@@ -5129,11 +3580,7 @@ impl ShellRuntime {
                     }
                 }
             }
-            let mut callbacks = CallbackGuard {
-                runtime: self,
-                previous: self.interactive_inline_layout.replace(interactive),
-                active: interactive,
-            };
+            let mut callbacks = CallbackGuard { runtime: self, previous: self.interactive_inline_layout.replace(interactive), active: interactive };
             let described = self.with_js(|ctx| {
                 let handler = entry.value.clone().restore(ctx)?;
                 let mut args = JsArgs::new(ctx.clone(), arguments.len() + 1);
@@ -5142,11 +3589,7 @@ impl ShellRuntime {
                 }
                 args.push_arg(context_object(ctx, ContextBinding::Call(generation))?)?;
                 let value: Value = handler.call_arg(args)?;
-                if value.is_null() || value.is_undefined() {
-                    Ok(None)
-                } else {
-                    element_id(ctx, &value).map(Some)
-                }
+                if value.is_null() || value.is_undefined() { Ok(None) } else { element_id(ctx, &value).map(Some) }
             });
             let arena = temporary.finish();
             match described {
@@ -5154,21 +3597,8 @@ impl ShellRuntime {
                     if let Some(generation) = callback_generation {
                         self.callbacks.borrow_mut().commit();
                         callbacks.active = false;
-                        let snapshot = RenderSnapshot::new(
-                            self,
-                            generation,
-                            root,
-                            arena,
-                            entry.application.clone(),
-                            entry.view.clone(),
-                        );
-                        let element = crate::materialize::try_materialize_subtree(
-                            self,
-                            snapshot.arena(),
-                            root,
-                            window,
-                            cx,
-                        )?;
+                        let snapshot = RenderSnapshot::new(self, generation, root, arena, entry.application.clone(), entry.view.clone());
+                        let element = crate::materialize::try_materialize_subtree(self, snapshot.arena(), root, window, cx)?;
                         use gpui::{InteractiveElement as _, IntoElement as _, ParentElement as _};
                         // The frame's event table holds the lease until the next frame replaces it.
                         Ok(Some(
@@ -5180,8 +3610,7 @@ impl ShellRuntime {
                                 .into_any_element(),
                         ))
                     } else {
-                        crate::materialize::try_materialize_subtree(self, &arena, root, window, cx)
-                            .map(Some)
+                        crate::materialize::try_materialize_subtree(self, &arena, root, window, cx).map(Some)
                     }
                 }
                 Ok(None) => Ok(None),
@@ -5190,48 +3619,15 @@ impl ShellRuntime {
         })
     }
 
-    pub(crate) fn with_component_callback_event<R>(
-        self: &Rc<Self>,
-        id: CallbackId,
-        window: &mut Window,
-        cx: &mut App,
-        body: impl FnOnce(&mut Window, &mut App) -> Result<R>,
-    ) -> Result<R> {
+    pub(crate) fn with_component_callback_event<R>(self: &Rc<Self>, id: CallbackId, window: &mut Window, cx: &mut App, body: impl FnOnce(&mut Window, &mut App) -> Result<R>) -> Result<R> {
         if let Some(phase) = scope::current_phase() {
-            anyhow::ensure!(
-                phase.allows_notify(),
-                "component window effects are not allowed during the `{}` phase",
-                phase.as_str()
-            );
+            anyhow::ensure!(phase.allows_notify(), "component window effects are not allowed during the `{}` phase", phase.as_str());
         }
-        let entry = self
-            .callbacks
-            .borrow()
-            .get(id)
-            .ok_or_else(|| anyhow!("component callback {id} belongs to a superseded render"))?;
-        anyhow::ensure!(
-            entry
-                .application
-                .as_ref()
-                .is_none_or(|application| application.is_active()),
-            "component callback {id} belongs to a retired application"
-        );
-        let view = entry
-            .live_view()
-            .ok_or_else(|| anyhow!("component callback {id} owner has been released"))?;
-        let policy = view
-            .as_ref()
-            .map(|view| view.read(cx).policy())
-            .unwrap_or_else(crate::policy::default);
-        let (_guard, _) = scope::enter_with_application(
-            self,
-            window,
-            cx,
-            ScopePhase::Event,
-            view,
-            policy,
-            entry.application,
-        );
+        let entry = self.callbacks.borrow().get(id).ok_or_else(|| anyhow!("component callback {id} belongs to a superseded render"))?;
+        anyhow::ensure!(entry.application.as_ref().is_none_or(|application| application.is_active()), "component callback {id} belongs to a retired application");
+        let view = entry.live_view().ok_or_else(|| anyhow!("component callback {id} owner has been released"))?;
+        let policy = view.as_ref().map(|view| view.read(cx).policy()).unwrap_or_else(crate::policy::default);
+        let (_guard, _) = scope::enter_with_application(self, window, cx, ScopePhase::Event, view, policy, entry.application);
         body(window, cx)
     }
 
@@ -5268,13 +3664,8 @@ impl ShellRuntime {
             let prepare_theme: Function = ctx.globals().get("__prepare_theme")?;
             prepare_theme.call::<_, ()>(())?;
             let instance = object.value.clone().restore(ctx)?;
-            let render: Function = instance.get("render").map_err(|_| {
-                Exception::throw_message(ctx, "view class has no render(cx) method")
-            })?;
-            let produced: Value = render.call((
-                This(instance),
-                context_object(ctx, ContextBinding::Call(generation))?,
-            ))?;
+            let render: Function = instance.get("render").map_err(|_| Exception::throw_message(ctx, "view class has no render(cx) method"))?;
+            let produced: Value = render.call((This(instance), context_object(ctx, ContextBinding::Call(generation))?))?;
             element_id(ctx, &produced)
         })
     }
@@ -5301,9 +3692,7 @@ impl ShellRuntime {
         match result {
             Ok(value) => Ok(value),
             Err(error) => {
-                self.pending_nested
-                    .borrow_mut()
-                    .truncate(pending_checkpoint);
+                self.pending_nested.borrow_mut().truncate(pending_checkpoint);
                 Err(error)
             }
         }
@@ -5360,10 +3749,7 @@ impl ShellRuntime {
         };
 
         let node = self.arena.borrow_mut().push(Component::Div);
-        self.arena
-            .borrow_mut()
-            .claim(node)
-            .map_err(|error| Exception::throw_type(ctx, &error.to_string()))?;
+        self.arena.borrow_mut().claim(node).map_err(|error| Exception::throw_type(ctx, &error.to_string()))?;
         self.push_op_checked(ctx, self.push_op(id, SpecOp::StateStyle(interned, node)))?;
         Ok(node)
     }
@@ -5391,17 +3777,11 @@ impl ShellRuntime {
             "decrement_button" => "decrement_button",
             "increment_button" => "increment_button",
             other => {
-                return Err(Exception::throw_type(
-                    ctx,
-                    &format!("unknown element slot `{other}`"),
-                ));
+                return Err(Exception::throw_type(ctx, &format!("unknown element slot `{other}`")));
             }
         };
 
-        self.arena
-            .borrow_mut()
-            .claim(element)
-            .map_err(|error| Exception::throw_type(ctx, &error.to_string()))?;
+        self.arena.borrow_mut().claim(element).map_err(|error| Exception::throw_type(ctx, &error.to_string()))?;
         self.push_op_checked(ctx, self.push_op(id, SpecOp::Slot(interned, element)))
     }
 
@@ -5436,9 +3816,7 @@ fn shell_jit_config() -> Result<JitConfig> {
     #[cfg(debug_assertions)]
     let builder = builder.call_threshold(u32::MAX).loop_threshold(u32::MAX);
 
-    builder
-        .build()
-        .map_err(|error| anyhow!("invalid JavaScript JIT configuration: {error}"))
+    builder.build().map_err(|error| anyhow!("invalid JavaScript JIT configuration: {error}"))
 }
 
 /// Resolves and loads an application's own modules, and nothing else.
@@ -5457,37 +3835,15 @@ struct RegisteredComponentModule {
 }
 
 impl Resolver for RegisteredComponentModule {
-    fn resolve<'js>(
-        &mut self,
-        _ctx: &Ctx<'js>,
-        base: &str,
-        name: &str,
-        _attributes: Option<ImportAttributes<'js>>,
-    ) -> JsResult<String> {
-        if self.specifier == Some(name) {
-            Ok(name.to_owned())
-        } else {
-            Err(JsError::new_resolving_message(
-                base,
-                name,
-                "not the registered component module",
-            ))
-        }
+    fn resolve<'js>(&mut self, _ctx: &Ctx<'js>, base: &str, name: &str, _attributes: Option<ImportAttributes<'js>>) -> JsResult<String> {
+        if self.specifier == Some(name) { Ok(name.to_owned()) } else { Err(JsError::new_resolving_message(base, name, "not the registered component module")) }
     }
 }
 
 impl Loader for RegisteredComponentModule {
-    fn load<'js>(
-        &mut self,
-        ctx: &Ctx<'js>,
-        name: &str,
-        _attributes: Option<ImportAttributes<'js>>,
-    ) -> JsResult<Module<'js, Declared>> {
+    fn load<'js>(&mut self, ctx: &Ctx<'js>, name: &str, _attributes: Option<ImportAttributes<'js>>) -> JsResult<Module<'js, Declared>> {
         if self.specifier != Some(name) {
-            return Err(JsError::new_loading_message(
-                name,
-                "not the registered component module",
-            ));
+            return Err(JsError::new_loading_message(name, "not the registered component module"));
         }
         Module::declare(ctx.clone(), name, self.source.clone())
     }
@@ -5522,17 +3878,9 @@ struct ApplicationModuleRegistration {
 
 // HERDR: standalone entries use the same dependencies as views. Preparing
 // them needs no runtime, so a click can wait for Git off the UI thread.
-fn prepare_module(
-    store: &GitDependencyStore,
-    directory: &Path,
-    entry: &str,
-) -> Result<(std::path::PathBuf, BTreeMap<String, MaterializedDependency>)> {
+fn prepare_module(store: &GitDependencyStore, directory: &Path, entry: &str) -> Result<(std::path::PathBuf, BTreeMap<String, MaterializedDependency>)> {
     let root = crate::runtime::resolve_app_root(directory, entry)?;
-    let dependencies = if root.join(crate::plugin::MANIFEST_FILE).is_file() {
-        store.materialize_all(&crate::plugin::PluginManifest::read(&root)?)?
-    } else {
-        BTreeMap::new()
-    };
+    let dependencies = if root.join(crate::plugin::MANIFEST_FILE).is_file() { store.materialize_all(&crate::plugin::PluginManifest::read(&root)?)? } else { BTreeMap::new() };
     Ok((root, dependencies))
 }
 
@@ -5548,9 +3896,7 @@ impl ApplicationModuleLease {
 
 impl Drop for ApplicationModuleRegistration {
     fn drop(&mut self) {
-        self.applications.borrow_mut().retain(|application| {
-            application.root != self.root || application.generation != self.generation
-        });
+        self.applications.borrow_mut().retain(|application| application.root != self.root || application.generation != self.generation);
     }
 }
 
@@ -5560,26 +3906,12 @@ impl AppModules {
         self.register_with_dependencies(root, BTreeMap::new())
     }
 
-    fn register_with_dependencies(
-        &self,
-        root: std::path::PathBuf,
-        dependencies: BTreeMap<String, MaterializedDependency>,
-    ) -> ApplicationModuleLease {
+    fn register_with_dependencies(&self, root: std::path::PathBuf, dependencies: BTreeMap<String, MaterializedDependency>) -> ApplicationModuleLease {
         let generation = self.next_generation.get().wrapping_add(1);
         self.next_generation.set(generation);
         let sources = Rc::new(code_cache::SourceFiles::default());
-        self.applications.borrow_mut().push(ApplicationModules {
-            root: root.clone(),
-            generation,
-            dependencies,
-            sources: sources.clone(),
-        });
-        ApplicationModuleLease(Rc::new(ApplicationModuleRegistration {
-            applications: self.applications.clone(),
-            root,
-            generation,
-            sources,
-        }))
+        self.applications.borrow_mut().push(ApplicationModules { root: root.clone(), generation, dependencies, sources: sources.clone() });
+        ApplicationModuleLease(Rc::new(ApplicationModuleRegistration { applications: self.applications.clone(), root, generation, sources }))
     }
 
     /// Strips the generation tag a resolved name carries.
@@ -5594,12 +3926,7 @@ impl AppModules {
             .borrow()
             .iter()
             .filter(|application| {
-                application.generation == generation
-                    && (base.starts_with(&application.root)
-                        || application
-                            .dependencies
-                            .values()
-                            .any(|dependency| base.starts_with(&dependency.root)))
+                application.generation == generation && (base.starts_with(&application.root) || application.dependencies.values().any(|dependency| base.starts_with(&dependency.root)))
             })
             .max_by_key(|application| application.root.components().count())
             .cloned()
@@ -5614,31 +3941,16 @@ impl AppModules {
         self.applications.borrow().len()
     }
 
-    fn candidate(
-        &self,
-        application: &ApplicationModules,
-        base: &str,
-        name: &str,
-    ) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+    fn candidate(&self, application: &ApplicationModules, base: &str, name: &str) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
         let base_path = Path::new(Self::untag(base));
-        let importing_dependency = application
-            .dependencies
-            .values()
-            .find(|dependency| base_path.starts_with(&dependency.root));
+        let importing_dependency = application.dependencies.values().find(|dependency| base_path.starts_with(&dependency.root));
         let (joined, boundary) = if name.starts_with('.') {
-            let boundary = importing_dependency
-                .map(|dependency| dependency.root.clone())
-                .unwrap_or_else(|| application.root.clone());
+            let boundary = importing_dependency.map(|dependency| dependency.root.clone()).unwrap_or_else(|| application.root.clone());
             (base_path.parent()?.join(name), boundary)
         } else if let Some((dependency_name, dependency)) = application
             .dependencies
             .iter()
-            .filter(|(dependency_name, _)| {
-                name == dependency_name.as_str()
-                    || name
-                        .strip_prefix(dependency_name.as_str())
-                        .is_some_and(|tail| tail.starts_with('/'))
-            })
+            .filter(|(dependency_name, _)| name == dependency_name.as_str() || name.strip_prefix(dependency_name.as_str()).is_some_and(|tail| tail.starts_with('/')))
             .max_by_key(|(dependency_name, _)| dependency_name.len())
         {
             if name == dependency_name {
@@ -5655,7 +3967,8 @@ impl AppModules {
         for candidate in [joined.clone(), joined.with_extension("js")] {
             application.sources.record(&candidate);
             if let Err(error) = candidate.metadata()
-                && transient_source_io(&error) {
+                && transient_source_io(&error)
+            {
                 application.sources.transient_failure.set(true);
             }
             if candidate.is_file() {
@@ -5667,18 +3980,9 @@ impl AppModules {
 }
 
 impl Resolver for AppModules {
-    fn resolve<'js>(
-        &mut self,
-        ctx: &Ctx<'js>,
-        base: &str,
-        name: &str,
-        _attributes: Option<ImportAttributes<'js>>,
-    ) -> JsResult<String> {
+    fn resolve<'js>(&mut self, ctx: &Ctx<'js>, base: &str, name: &str, _attributes: Option<ImportAttributes<'js>>) -> JsResult<String> {
         let Some(application) = self.application_for_base(base) else {
-            return Err(Exception::throw_message(
-                ctx,
-                &format!("cannot identify the application importing `{name}` from `{base}`"),
-            ));
+            return Err(Exception::throw_message(ctx, &format!("cannot identify the application importing `{name}` from `{base}`")));
         };
         let Some((path, boundary)) = self.candidate(&application, base, name) else {
             // A bare specifier reached the last resolver in the chain, so it is
@@ -5698,37 +4002,19 @@ impl Resolver for AppModules {
                     ),
                 ));
             }
-            return Err(Exception::throw_message(
-                ctx,
-                &format!("cannot resolve module `{name}` from `{base}`"),
-            ));
+            return Err(Exception::throw_message(ctx, &format!("cannot resolve module `{name}` from `{base}`")));
         };
 
         if !path.starts_with(&boundary) {
-            return Err(Exception::throw_message(
-                ctx,
-                &format!(
-                    "module `{name}` resolves outside the application directory `{}`",
-                    boundary.display()
-                ),
-            ));
+            return Err(Exception::throw_message(ctx, &format!("module `{name}` resolves outside the application directory `{}`", boundary.display())));
         }
 
-        Ok(format!(
-            "{}?v={}",
-            path.to_string_lossy(),
-            application.generation
-        ))
+        Ok(format!("{}?v={}", path.to_string_lossy(), application.generation))
     }
 }
 
 impl Loader for AppModules {
-    fn load<'js>(
-        &mut self,
-        ctx: &Ctx<'js>,
-        name: &str,
-        _attributes: Option<ImportAttributes<'js>>,
-    ) -> JsResult<Module<'js, Declared>> {
+    fn load<'js>(&mut self, ctx: &Ctx<'js>, name: &str, _attributes: Option<ImportAttributes<'js>>) -> JsResult<Module<'js, Declared>> {
         let path = Self::untag(name);
         let application = self.application_for_base(name);
         if let Some(application) = &application {
@@ -5736,7 +4022,8 @@ impl Loader for AppModules {
         }
         let source = read_module_source(Path::new(path)).map_err(|error| {
             if let Some(application) = &application
-                && error.downcast_ref::<CodeError>().is_none_or(|error| !error.cacheable) {
+                && error.downcast_ref::<CodeError>().is_none_or(|error| !error.cacheable)
+            {
                 application.sources.transient_failure.set(true);
             }
             Exception::throw_message(ctx, &error.to_string())
@@ -5748,8 +4035,7 @@ impl Loader for AppModules {
 fn transient_source_io(error: &std::io::Error) -> bool {
     use std::io::ErrorKind;
     // Windows sharing/lock violations can appear as PermissionDenied mid-save.
-    (cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33)))
-        || !matches!(error.kind(), ErrorKind::InvalidData | ErrorKind::PermissionDenied | ErrorKind::NotFound)
+    (cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33))) || !matches!(error.kind(), ErrorKind::InvalidData | ErrorKind::PermissionDenied | ErrorKind::NotFound)
 }
 
 #[cfg(test)]
@@ -5764,32 +4050,23 @@ fn read_module_source(path: &Path) -> Result<String> {
         #[cfg(test)]
         if let Some(error) = SOURCE_READ_FAILURE.with(|failure| {
             let mut failure = failure.borrow_mut();
-            if failure.as_ref().is_some_and(|(target, _)| target == path) {
-                failure.take().map(|(_, error)| error)
-            } else {
-                None
-            }
+            if failure.as_ref().is_some_and(|(target, _)| target == path) { failure.take().map(|(_, error)| error) } else { None }
         }) {
             return Err(error.into());
         }
-        let mut file = std::fs::File::open(path)
-            .with_context(|| format!("reading module {}", path.display()))?;
+        let mut file = std::fs::File::open(path).with_context(|| format!("reading module {}", path.display()))?;
         let size = file.metadata()?.len();
         if size > MAX_MODULE_BYTES {
             anyhow::bail!("module `{}` is {size} bytes, over the {MAX_MODULE_BYTES}-byte limit", path.display());
         }
         let mut source = String::with_capacity(size as usize);
-        file.by_ref().take(MAX_MODULE_BYTES + 1).read_to_string(&mut source)
-            .with_context(|| format!("reading module {}", path.display()))?;
+        file.by_ref().take(MAX_MODULE_BYTES + 1).read_to_string(&mut source).with_context(|| format!("reading module {}", path.display()))?;
         if source.len() as u64 > MAX_MODULE_BYTES {
             anyhow::bail!("module `{}` grew over the {MAX_MODULE_BYTES}-byte limit", path.display());
         }
         Ok(source)
     };
-    read().map_err(|error| CodeError {
-        cacheable: !error.downcast_ref::<std::io::Error>().is_some_and(transient_source_io),
-        message: format!("{error:#}"),
-    }.into())
+    read().map_err(|error| CodeError { cacheable: !error.downcast_ref::<std::io::Error>().is_some_and(transient_source_io), message: format!("{error:#}") }.into())
 }
 
 /// Installed once per context. It builds the element prototype from the style
@@ -7592,19 +5869,14 @@ impl ShellRuntime {
                         return Err(Exception::throw_type(&ctx, "a component needs a non-empty string id"));
                     }
                     let registry = crate::host_modules::modules();
-                    registry
-                        .get(&module)
-                        .and_then(|found| found.resolve_component(&name))
-                        .map_err(|error| Exception::throw_message(&ctx, error.message()))?;
-                    Ok(upgrade(&component_runtime, &ctx)?.push_node(Component::Module(
-                        crate::spec::ModuleComponentSpec {
-                            module: module.into(),
-                            component: name.into(),
-                            id: id.into(),
-                            props,
-                            policy: crate::scope::policy(),
-                        },
-                    )))
+                    registry.get(&module).and_then(|found| found.resolve_component(&name)).map_err(|error| Exception::throw_message(&ctx, error.message()))?;
+                    Ok(upgrade(&component_runtime, &ctx)?.push_node(Component::Module(crate::spec::ModuleComponentSpec {
+                        module: module.into(),
+                        component: name.into(),
+                        id: id.into(),
+                        props,
+                        policy: crate::scope::policy(),
+                    })))
                 }),
             )?;
             text_constructor(&globals, "__text", runtime.clone(), Component::Text)?;
@@ -7617,260 +5889,96 @@ impl ShellRuntime {
                         "markdown" => crate::spec::TextViewFormat::Markdown,
                         _ => return Err(Exception::throw_type(&ctx, "TextView format must be html or markdown")),
                     };
-                    Ok(upgrade(&text_view_runtime, &ctx)?.push_node(Component::TextView(
-                        crate::spec::TextViewSpec {
-                            id: id.into(),
-                            text: text.into(),
-                            format,
-                            policy: crate::scope::policy(),
-                        },
-                    )))
+                    Ok(upgrade(&text_view_runtime, &ctx)?.push_node(Component::TextView(crate::spec::TextViewSpec { id: id.into(), text: text.into(), format, policy: crate::scope::policy() })))
                 }),
             )?;
             text_constructor(&globals, "__svg", runtime.clone(), Component::Svg)?;
             text_constructor(&globals, "__image", runtime.clone(), Component::Image)?;
-            text_constructor(
-                &globals,
-                "__accordion",
-                runtime.clone(),
-                Component::Accordion,
-            )?;
-            constructor(&globals, "__accordion_item", runtime.clone(), || {
-                Component::AccordionItem
-            })?;
-            constructor(&globals, "__accordion_header", runtime.clone(), || {
-                Component::AccordionHeader
-            })?;
-            constructor(&globals, "__accordion_panel", runtime.clone(), || {
-                Component::AccordionPanel
-            })?;
-            text_constructor(
-                &globals,
-                "__accordion_trigger",
-                runtime.clone(),
-                Component::AccordionTrigger,
-            )?;
-            text_constructor(
-                &globals,
-                "__pagination",
-                runtime.clone(),
-                Component::Pagination,
-            )?;
+            text_constructor(&globals, "__accordion", runtime.clone(), Component::Accordion)?;
+            constructor(&globals, "__accordion_item", runtime.clone(), || Component::AccordionItem)?;
+            constructor(&globals, "__accordion_header", runtime.clone(), || Component::AccordionHeader)?;
+            constructor(&globals, "__accordion_panel", runtime.clone(), || Component::AccordionPanel)?;
+            text_constructor(&globals, "__accordion_trigger", runtime.clone(), Component::AccordionTrigger)?;
+            text_constructor(&globals, "__pagination", runtime.clone(), Component::Pagination)?;
             globals.set("__pagination_items", Func::from(pagination_items))?;
             constructor(&globals, "__avatar", runtime.clone(), || Component::Avatar)?;
-            text_constructor(
-                &globals,
-                "__avatar_image",
-                runtime.clone(),
-                Component::AvatarImage,
-            )?;
-            constructor(&globals, "__avatar_fallback", runtime.clone(), || {
-                Component::AvatarFallback
-            })?;
+            text_constructor(&globals, "__avatar_image", runtime.clone(), Component::AvatarImage)?;
+            constructor(&globals, "__avatar_fallback", runtime.clone(), || Component::AvatarFallback)?;
             let path_runtime = runtime.clone();
             globals.set(
                 "__path",
-                Func::from(
-                    move |ctx: Ctx<'_>,
-                          fill: bool,
-                          kind: String,
-                          values: Array<'_>,
-                          opacity: f64,
-                          color_space: String,
-                          width: f64|
-                          -> JsResult<SpecId> {
-                        if !width.is_finite() || width < 0.0 {
-                            return Err(Exception::throw_type(
-                                &ctx,
-                                "path stroke width must be finite and non-negative",
-                            ));
+                Func::from(move |ctx: Ctx<'_>, fill: bool, kind: String, values: Array<'_>, opacity: f64, color_space: String, width: f64| -> JsResult<SpecId> {
+                    if !width.is_finite() || width < 0.0 {
+                        return Err(Exception::throw_type(&ctx, "path stroke width must be finite and non-negative"));
+                    }
+                    if !opacity.is_finite() || opacity < 0.0 {
+                        return Err(Exception::throw_type(&ctx, "path background opacity must be finite and non-negative"));
+                    }
+                    let value_count = crate::engine::quickjs::host_modules::bridge_array_len(&ctx, &values)?;
+                    let mut value_strings = Vec::new();
+                    value_strings.try_reserve_exact(value_count).map_err(|_| Exception::throw_range(&ctx, "path background values are too large"))?;
+                    for index in 0..value_count {
+                        value_strings.push(values.get::<String>(index)?);
+                    }
+                    let number = |index: usize, name: &str| -> JsResult<f32> {
+                        value_strings.get(index).and_then(|value| value.parse::<f32>().ok()).filter(|value| value.is_finite()).ok_or_else(|| Exception::throw_type(&ctx, name))
+                    };
+                    let text = |index: usize, name: &str| -> JsResult<String> { value_strings.get(index).cloned().ok_or_else(|| Exception::throw_type(&ctx, name)) };
+                    let kind = match kind.as_str() {
+                        "solid" => crate::spec::BackgroundKind::Solid { color: text(0, "solid background needs a color")? },
+                        "linear-gradient" => crate::spec::BackgroundKind::LinearGradient {
+                            angle: number(0, "gradient angle must be finite")?,
+                            from: (text(1, "gradient needs a from color")?, number(2, "gradient from percentage must be finite")?),
+                            to: (text(3, "gradient needs a to color")?, number(4, "gradient to percentage must be finite")?),
+                            color_space,
+                        },
+                        "pattern-slash" => crate::spec::BackgroundKind::PatternSlash {
+                            color: text(0, "slash pattern needs a color")?,
+                            width: number(1, "slash pattern width must be finite")?,
+                            interval: number(2, "slash pattern interval must be finite")?,
+                        },
+                        "checkerboard" => crate::spec::BackgroundKind::Checkerboard { color: text(0, "checkerboard needs a color")?, size: number(1, "checkerboard size must be finite")? },
+                        _ => {
+                            return Err(Exception::throw_type(&ctx, "unknown Background kind"));
                         }
-                        if !opacity.is_finite() || opacity < 0.0 {
-                            return Err(Exception::throw_type(
-                                &ctx,
-                                "path background opacity must be finite and non-negative",
-                            ));
-                        }
-                        let value_count =
-                            crate::engine::quickjs::host_modules::bridge_array_len(&ctx, &values)?;
-                        let mut value_strings = Vec::new();
-                        value_strings.try_reserve_exact(value_count).map_err(|_| {
-                            Exception::throw_range(&ctx, "path background values are too large")
-                        })?;
-                        for index in 0..value_count {
-                            value_strings.push(values.get::<String>(index)?);
-                        }
-                        let number = |index: usize, name: &str| -> JsResult<f32> {
-                            value_strings
-                                .get(index)
-                                .and_then(|value| value.parse::<f32>().ok())
-                                .filter(|value| value.is_finite())
-                                .ok_or_else(|| Exception::throw_type(&ctx, name))
-                        };
-                        let text = |index: usize, name: &str| -> JsResult<String> {
-                            value_strings
-                                .get(index)
-                                .cloned()
-                                .ok_or_else(|| Exception::throw_type(&ctx, name))
-                        };
-                        let kind = match kind.as_str() {
-                            "solid" => crate::spec::BackgroundKind::Solid {
-                                color: text(0, "solid background needs a color")?,
-                            },
-                            "linear-gradient" => crate::spec::BackgroundKind::LinearGradient {
-                                angle: number(0, "gradient angle must be finite")?,
-                                from: (
-                                    text(1, "gradient needs a from color")?,
-                                    number(2, "gradient from percentage must be finite")?,
-                                ),
-                                to: (
-                                    text(3, "gradient needs a to color")?,
-                                    number(4, "gradient to percentage must be finite")?,
-                                ),
-                                color_space,
-                            },
-                            "pattern-slash" => crate::spec::BackgroundKind::PatternSlash {
-                                color: text(0, "slash pattern needs a color")?,
-                                width: number(1, "slash pattern width must be finite")?,
-                                interval: number(2, "slash pattern interval must be finite")?,
-                            },
-                            "checkerboard" => crate::spec::BackgroundKind::Checkerboard {
-                                color: text(0, "checkerboard needs a color")?,
-                                size: number(1, "checkerboard size must be finite")?,
-                            },
-                            _ => {
-                                return Err(Exception::throw_type(&ctx, "unknown Background kind"));
-                            }
-                        };
-                        Ok(upgrade(&path_runtime, &ctx)?.push_node(Component::Path {
-                            fill,
-                            background: crate::spec::BackgroundSpec {
-                                kind,
-                                opacity: opacity as f32,
-                            },
-                            stroke_width: width as f32,
-                        }))
-                    },
-                ),
+                    };
+                    Ok(upgrade(&path_runtime, &ctx)?.push_node(Component::Path { fill, background: crate::spec::BackgroundSpec { kind, opacity: opacity as f32 }, stroke_width: width as f32 }))
+                }),
             )?;
             text_constructor(&globals, "__button", runtime.clone(), Component::Button)?;
             text_constructor(&globals, "__link", runtime.clone(), Component::Link)?;
             text_constructor(&globals, "__checkbox", runtime.clone(), Component::Checkbox)?;
             text_constructor(&globals, "__switch", runtime.clone(), Component::Switch)?;
-            text_constructor(
-                &globals,
-                "__scrollbar",
-                runtime.clone(),
-                Component::Scrollbar,
-            )?;
+            text_constructor(&globals, "__scrollbar", runtime.clone(), Component::Scrollbar)?;
             text_constructor(&globals, "__tabs", runtime.clone(), Component::Tabs)?;
             text_constructor(&globals, "__tab", runtime.clone(), Component::Tab)?;
             text_constructor(&globals, "__progress", runtime.clone(), Component::Progress)?;
-            constructor(&globals, "__progress_track", runtime.clone(), || {
-                Component::ProgressTrack
-            })?;
-            constructor(&globals, "__progress_indicator", runtime.clone(), || {
-                Component::ProgressIndicator
-            })?;
-            constructor(&globals, "__fps_monitor", runtime.clone(), || {
-                Component::FpsMonitor
-            })?;
+            constructor(&globals, "__progress_track", runtime.clone(), || Component::ProgressTrack)?;
+            constructor(&globals, "__progress_indicator", runtime.clone(), || Component::ProgressIndicator)?;
+            constructor(&globals, "__fps_monitor", runtime.clone(), || Component::FpsMonitor)?;
             text_constructor(&globals, "__radio", runtime.clone(), Component::Radio)?;
             text_constructor(&globals, "__toggle", runtime.clone(), Component::Toggle)?;
-            text_constructor(
-                &globals,
-                "__radio_group",
-                runtime.clone(),
-                Component::RadioGroup,
-            )?;
-            text_constructor(
-                &globals,
-                "__toggle_group",
-                runtime.clone(),
-                Component::ToggleGroup,
-            )?;
+            text_constructor(&globals, "__radio_group", runtime.clone(), Component::RadioGroup)?;
+            text_constructor(&globals, "__toggle_group", runtime.clone(), Component::ToggleGroup)?;
             text_constructor(&globals, "__table", runtime.clone(), Component::Table)?;
-            text_constructor(
-                &globals,
-                "__table_header",
-                runtime.clone(),
-                Component::TableHeader,
-            )?;
-            text_constructor(
-                &globals,
-                "__table_body",
-                runtime.clone(),
-                Component::TableBody,
-            )?;
-            text_constructor(
-                &globals,
-                "__table_caption",
-                runtime.clone(),
-                Component::TableCaption,
-            )?;
-            indexed_constructor(
-                &globals,
-                "__table_row",
-                runtime.clone(),
-                Component::TableRow,
-            )?;
-            indexed_constructor(
-                &globals,
-                "__table_head",
-                runtime.clone(),
-                Component::TableHead,
-            )?;
-            indexed_constructor(
-                &globals,
-                "__table_cell",
-                runtime.clone(),
-                Component::TableCell,
-            )?;
+            text_constructor(&globals, "__table_header", runtime.clone(), Component::TableHeader)?;
+            text_constructor(&globals, "__table_body", runtime.clone(), Component::TableBody)?;
+            text_constructor(&globals, "__table_caption", runtime.clone(), Component::TableCaption)?;
+            indexed_constructor(&globals, "__table_row", runtime.clone(), Component::TableRow)?;
+            indexed_constructor(&globals, "__table_head", runtime.clone(), Component::TableHead)?;
+            indexed_constructor(&globals, "__table_cell", runtime.clone(), Component::TableCell)?;
             // The axis comes from the constructor, so each one is a closure
             // over the variant rather than a second builder method.
-            text_constructor(&globals, "__h_resizable", runtime.clone(), |id| {
-                Component::Resizable(id, gpui::Axis::Horizontal)
-            })?;
-            text_constructor(&globals, "__v_resizable", runtime.clone(), |id| {
-                Component::Resizable(id, gpui::Axis::Vertical)
-            })?;
-            constructor(&globals, "__resizable_panel", runtime.clone(), || {
-                Component::ResizablePanel
-            })?;
-            constructor(&globals, "__collapsible", runtime.clone(), || {
-                Component::Collapsible
-            })?;
+            text_constructor(&globals, "__h_resizable", runtime.clone(), |id| Component::Resizable(id, gpui::Axis::Horizontal))?;
+            text_constructor(&globals, "__v_resizable", runtime.clone(), |id| Component::Resizable(id, gpui::Axis::Vertical))?;
+            constructor(&globals, "__resizable_panel", runtime.clone(), || Component::ResizablePanel)?;
+            constructor(&globals, "__collapsible", runtime.clone(), || Component::Collapsible)?;
             text_constructor(&globals, "__popover", runtime.clone(), Component::Popover)?;
-            text_constructor(
-                &globals,
-                "__hover_card",
-                runtime.clone(),
-                Component::HoverCard,
-            )?;
-            virtual_list_constructor(
-                &globals,
-                "__v_virtual_list",
-                runtime.clone(),
-                gpui::Axis::Vertical,
-            )?;
-            virtual_list_constructor(
-                &globals,
-                "__h_virtual_list",
-                runtime.clone(),
-                gpui::Axis::Horizontal,
-            )?;
-            list_constructor(
-                &globals,
-                "__list",
-                runtime.clone(),
-                crate::spec::ListKind::Measured,
-            )?;
-            list_constructor(
-                &globals,
-                "__uniform_list",
-                runtime.clone(),
-                crate::spec::ListKind::Uniform,
-            )?;
+            text_constructor(&globals, "__hover_card", runtime.clone(), Component::HoverCard)?;
+            virtual_list_constructor(&globals, "__v_virtual_list", runtime.clone(), gpui::Axis::Vertical)?;
+            virtual_list_constructor(&globals, "__h_virtual_list", runtime.clone(), gpui::Axis::Horizontal)?;
+            list_constructor(&globals, "__list", runtime.clone(), crate::spec::ListKind::Measured)?;
+            list_constructor(&globals, "__uniform_list", runtime.clone(), crate::spec::ListKind::Uniform)?;
             text_constructor(&globals, "__popup", runtime.clone(), Component::Popup)?;
             text_constructor(&globals, "__select", runtime.clone(), Component::Select)?;
             text_constructor(&globals, "__combobox", runtime.clone(), Component::Combobox)?;
@@ -7882,39 +5990,28 @@ impl ShellRuntime {
             let date_picker_runtime = runtime.clone();
             globals.set(
                 "__date_picker",
-                Func::from(
-                    move |ctx: Ctx<'_>,
-                          id: String,
-                          handle: crate::entities::EntityHandle|
-                          -> JsResult<SpecId> {
-                        let store = upgrade(&date_picker_runtime, &ctx)?;
-                        if store.entities().focus(handle).is_none() {
-                            return Err(Exception::throw_type(
-                                &ctx,
-                                "the focus handle given to DatePicker.new(id, focus_handle) has \
+                Func::from(move |ctx: Ctx<'_>, id: String, handle: crate::entities::EntityHandle| -> JsResult<SpecId> {
+                    let store = upgrade(&date_picker_runtime, &ctx)?;
+                    if store.entities().focus(handle).is_none() {
+                        return Err(Exception::throw_type(
+                            &ctx,
+                            "the focus handle given to DatePicker.new(id, focus_handle) has \
                                  been released; a date picker takes the keyboard through that \
                                  handle, so it needs a live one",
-                            ));
-                        }
-                        Ok(store.push_node(Component::DatePicker(id, handle)))
-                    },
-                ),
+                        ));
+                    }
+                    Ok(store.push_node(Component::DatePicker(id, handle)))
+                }),
             )?;
 
             let create_view = runtime.clone();
             globals.set(
                 "__view_new",
-                Func::from(
-                    move |ctx: Ctx<'_>, class: NestedViewClass, props: NestedViewProps| {
-                        refuse_nested_view_mutation(
-                            &ctx,
-                            "cx.new(Class, props)",
-                            "create",
-                        )?;
-                        let runtime = upgrade(&create_view, &ctx)?;
-                        runtime.queue_nested_view_creation(&ctx, class.0, props.0)
-                    },
-                ),
+                Func::from(move |ctx: Ctx<'_>, class: NestedViewClass, props: NestedViewProps| {
+                    refuse_nested_view_mutation(&ctx, "cx.new(Class, props)", "create")?;
+                    let runtime = upgrade(&create_view, &ctx)?;
+                    runtime.queue_nested_view_creation(&ctx, class.0, props.0)
+                }),
             )?;
 
             let update_view = runtime.clone();
@@ -7942,13 +6039,8 @@ impl ShellRuntime {
                 "__child_view",
                 Func::from(move |ctx: Ctx<'_>, token: u32| -> JsResult<SpecId> {
                     let runtime = upgrade(&mount_view, &ctx)?;
-                    if runtime.pending_nested.borrow().iter().any(|operation| {
-                        matches!(operation, PendingNestedOperation::Release { token: candidate, .. } if *candidate == token)
-                    }) {
-                        return Err(Exception::throw_type(
-                            &ctx,
-                            "this Entity has been released and can no longer be mounted",
-                        ));
+                    if runtime.pending_nested.borrow().iter().any(|operation| matches!(operation, PendingNestedOperation::Release { token: candidate, .. } if *candidate == token)) {
+                        return Err(Exception::throw_type(&ctx, "this Entity has been released and can no longer be mounted"));
                     }
                     let handle = runtime
                         .nested_view_handles
@@ -7956,60 +6048,26 @@ impl ShellRuntime {
                         .get(&token)
                         .filter(|alias| alias.provenance.is_current())
                         .map(|alias| alias.handle)
-                        .ok_or_else(|| {
-                            Exception::throw_type(
-                                &ctx,
-                                "this Entity has been released and can no longer be mounted",
-                            )
-                        })?;
+                        .ok_or_else(|| Exception::throw_type(&ctx, "this Entity has been released and can no longer be mounted"))?;
                     // Resolve and clone before borrowing the arena. The
                     // snapshot keeps this entity alive after handle release.
-                    let view = { runtime.entities().view(handle) }.ok_or_else(|| {
-                        Exception::throw_type(
-                            &ctx,
-                            "this Entity has been released and can no longer be mounted",
-                        )
-                    })?;
-                    runtime
-                        .arena
-                        .borrow_mut()
-                        .push_child_view(ChildViewSpec::new(handle, view))
-                        .map_err(|error| Exception::throw_type(&ctx, &error.to_string()))
+                    let view = { runtime.entities().view(handle) }.ok_or_else(|| Exception::throw_type(&ctx, "this Entity has been released and can no longer be mounted"))?;
+                    runtime.arena.borrow_mut().push_child_view(ChildViewSpec::new(handle, view)).map_err(|error| Exception::throw_type(&ctx, &error.to_string()))
                 }),
             )?;
 
             let state_runtime = runtime.clone();
-            globals.set(
-                "__state",
-                Func::from(
-                    move |ctx: Ctx<'_>, id: u32, name: String| -> JsResult<SpecId> {
-                        upgrade(&state_runtime, &ctx)?.begin_state(&ctx, id, &name)
-                    },
-                ),
-            )?;
+            globals.set("__state", Func::from(move |ctx: Ctx<'_>, id: u32, name: String| -> JsResult<SpecId> { upgrade(&state_runtime, &ctx)?.begin_state(&ctx, id, &name) }))?;
 
-            globals.set(
-                "__unknown",
-                Func::from(|ctx: Ctx<'_>, name: String| -> JsResult<()> {
-                    Err(Exception::throw_type(&ctx, &unknown_method(&name)))
-                }),
-            )?;
+            globals.set("__unknown", Func::from(|ctx: Ctx<'_>, name: String| -> JsResult<()> { Err(Exception::throw_type(&ctx, &unknown_method(&name))) }))?;
 
             // A `cx` for code the host is not calling with one in hand: the
             // `View` constructor, and `init` through it. Ambient, so it works
             // wherever a call is running and says so where none is.
-            globals.set(
-                "__async_cx",
-                Func::from(async_context_object),
-            )?;
+            globals.set("__async_cx", Func::from(async_context_object))?;
 
             let attach_runtime = runtime.clone();
-            globals.set(
-                "__attach",
-                Func::from(move |ctx: Ctx<'_>, id: u32, child: u32| -> JsResult<()> {
-                    upgrade(&attach_runtime, &ctx)?.attach(&ctx, id, child)
-                }),
-            )?;
+            globals.set("__attach", Func::from(move |ctx: Ctx<'_>, id: u32, child: u32| -> JsResult<()> { upgrade(&attach_runtime, &ctx)?.attach(&ctx, id, child) }))?;
 
             let nullary_style_runtime = runtime.clone();
             globals.set(
@@ -8023,23 +6081,19 @@ impl ShellRuntime {
             let param_style_runtime = runtime.clone();
             globals.set(
                 "__applyParamStyle",
-                Func::from(
-                    move |ctx: Ctx<'_>, id: u32, index: usize, value: Opt<StyleArgument>| {
-                        let runtime = upgrade(&param_style_runtime, &ctx)?;
-                        runtime.apply_param_style(&ctx, id, index, value.0)
-                    },
-                ),
+                Func::from(move |ctx: Ctx<'_>, id: u32, index: usize, value: Opt<StyleArgument>| {
+                    let runtime = upgrade(&param_style_runtime, &ctx)?;
+                    runtime.apply_param_style(&ctx, id, index, value.0)
+                }),
             )?;
 
             let apply_runtime = runtime.clone();
             globals.set(
                 "__apply",
-                Func::from(
-                    move |ctx: Ctx<'_>, id: u32, name: String, args: Arguments| {
-                        let runtime = upgrade(&apply_runtime, &ctx)?;
-                        runtime.apply(&ctx, id, &name, args)
-                    },
-                ),
+                Func::from(move |ctx: Ctx<'_>, id: u32, name: String, args: Arguments| {
+                    let runtime = upgrade(&apply_runtime, &ctx)?;
+                    runtime.apply(&ctx, id, &name, args)
+                }),
             )?;
 
             // Templates. `begin` swaps the description being recorded for a
@@ -8047,17 +6101,9 @@ impl ShellRuntime {
             // out, and `abort` puts the interrupted one back when the body
             // threw. Three calls rather than one because the body runs in
             // JavaScript between them.
-            globals.set(
-                "__template_owner",
-                Func::from(template_owner_binding(runtime.clone())),
-            )?;
+            globals.set("__template_owner", Func::from(template_owner_binding(runtime.clone())))?;
             let end_runtime = runtime.clone();
-            globals.set(
-                "__template_end",
-                Func::from(move |ctx: Ctx<'_>, root: Option<SpecId>| {
-                    upgrade(&end_runtime, &ctx)?.end_template(&ctx, root)
-                }),
-            )?;
+            globals.set("__template_end", Func::from(move |ctx: Ctx<'_>, root: Option<SpecId>| upgrade(&end_runtime, &ctx)?.end_template(&ctx, root)))?;
             let abort_runtime = runtime.clone();
             globals.set(
                 "__template_abort",
@@ -8067,17 +6113,9 @@ impl ShellRuntime {
                 }),
             )?;
             let instantiate_runtime = runtime.clone();
-            globals.set(
-                "__template_instantiate",
-                Func::from(instantiate_template_binding(instantiate_runtime)),
-            )?;
+            globals.set("__template_instantiate", Func::from(instantiate_template_binding(instantiate_runtime)))?;
             let text_slot_runtime = runtime.clone();
-            globals.set(
-                "__text_slot",
-                Func::from(move |ctx: Ctx<'_>, argument: u16| {
-                    upgrade(&text_slot_runtime, &ctx)?.text_slot(&ctx, argument)
-                }),
-            )?;
+            globals.set("__text_slot", Func::from(move |ctx: Ctx<'_>, argument: u16| upgrade(&text_slot_runtime, &ctx)?.text_slot(&ctx, argument)))?;
 
             // Test-only probes for `tests::benchmark`. Each one accepts a
             // prefix of `__apply`'s signature and does nothing with it, so the
@@ -8090,10 +6128,7 @@ impl ShellRuntime {
             {
                 globals.set("__benchId", Func::from(|_id: u32| {}))?;
                 globals.set("__benchName", Func::from(|_id: u32, _name: String| {}))?;
-                globals.set(
-                    "__benchArgs",
-                    Func::from(|_id: u32, _name: String, _args: Arguments| {}),
-                )?;
+                globals.set("__benchArgs", Func::from(|_id: u32, _name: String, _args: Arguments| {}))?;
             }
 
             // Before the prelude, which builds the `window` object over these.
@@ -8108,28 +6143,33 @@ impl ShellRuntime {
             // replace the former for every module that reads the global table.
             let module: Object = ctx.globals().get("__gpui")?;
             let component_module = Object::new(ctx.clone())?;
-            ctx.globals()
-                .set("__gpui_components", component_module.clone())?;
+            ctx.globals().set("__gpui_components", component_module.clone())?;
             for descriptor in self.components.states() {
                 for method in descriptor.methods() {
                     let method_runtime = runtime.clone();
                     let kind = descriptor.kind();
                     let method = method.clone();
-                    component_module.set(format!("{}.{}", descriptor.export(), method.name()), Func::from(move |ctx: Ctx<'_>, proof: String, handle: u64, arguments: PlainDataArguments| -> JsResult<DataResult> {
-                        let runtime = upgrade(&method_runtime, &ctx)?;
-                        if proof != runtime.component_state_proof { return Err(Exception::throw_type(&ctx, "state belongs to another runtime")); }
-                        if !method.is_readonly() && matches!(scope::current_phase(), Some(ScopePhase::Render | ScopePhase::Layout)) {
-                            return Err(Exception::throw_type(&ctx, "state cannot be changed during render or layout"));
-                        }
-                        runtime.flush_component_state_releases();
-                        let call = {
-                            let store = runtime.component_states.try_borrow().map_err(|_| Exception::throw_type(&ctx, "state registry is already borrowed"))?;
-                            method.prepare(&store, handle, kind, arguments.0).map_err(|e| state_operation_error(&ctx, e))?
-                        };
-                        scope::with_current(move |window, cx| call(window, cx))
-                            .ok_or_else(|| Exception::throw_type(&ctx, "state operation requires a live host call"))?
-                            .map(DataResult).map_err(|e| state_operation_error(&ctx, e))
-                    }))?;
+                    component_module.set(
+                        format!("{}.{}", descriptor.export(), method.name()),
+                        Func::from(move |ctx: Ctx<'_>, proof: String, handle: u64, arguments: PlainDataArguments| -> JsResult<DataResult> {
+                            let runtime = upgrade(&method_runtime, &ctx)?;
+                            if proof != runtime.component_state_proof {
+                                return Err(Exception::throw_type(&ctx, "state belongs to another runtime"));
+                            }
+                            if !method.is_readonly() && matches!(scope::current_phase(), Some(ScopePhase::Render | ScopePhase::Layout)) {
+                                return Err(Exception::throw_type(&ctx, "state cannot be changed during render or layout"));
+                            }
+                            runtime.flush_component_state_releases();
+                            let call = {
+                                let store = runtime.component_states.try_borrow().map_err(|_| Exception::throw_type(&ctx, "state registry is already borrowed"))?;
+                                method.prepare(&store, handle, kind, arguments.0).map_err(|e| state_operation_error(&ctx, e))?
+                            };
+                            scope::with_current(move |window, cx| call(window, cx))
+                                .ok_or_else(|| Exception::throw_type(&ctx, "state operation requires a live host call"))?
+                                .map(DataResult)
+                                .map_err(|e| state_operation_error(&ctx, e))
+                        }),
+                    )?;
                 }
                 let state_runtime = runtime.clone();
                 let descriptor = descriptor.clone();
@@ -8151,24 +6191,10 @@ impl ShellRuntime {
                         Func::from(move |ctx: Ctx<'_>, arguments: Arguments| -> JsResult<SpecId> {
                             let runtime = upgrade(&constructor_runtime, &ctx)?;
                             if let Some(deprecation) = &constructor.deprecation() {
-                                runtime.warn_deprecated_export(
-                                    constructor.export(),
-                                    deprecation.replacement(),
-                                    deprecation.message(),
-                                );
+                                runtime.warn_deprecated_export(constructor.export(), deprecation.replacement(), deprecation.message());
                             }
-                            let payload = runtime.component_payload_transaction(
-                                &ctx,
-                                constructor.export(),
-                                &constructor.arguments(),
-                                &arguments,
-                                |arguments| constructor.payload(arguments),
-                            )?;
-                            let component = crate::spec::RegisteredComponentSpec::new(
-                                id,
-                                component_name,
-                                payload,
-                            );
+                            let payload = runtime.component_payload_transaction(&ctx, constructor.export(), &constructor.arguments(), &arguments, |arguments| constructor.payload(arguments))?;
+                            let component = crate::spec::RegisteredComponentSpec::new(id, component_name, payload);
                             Ok(runtime.push_node(Component::Registered(component)))
                         }),
                     )?;
@@ -8198,8 +6224,7 @@ impl ShellRuntime {
         let orphan = {
             let arena = self.arena.borrow();
             let component = |node| arena.node(node).and_then(crate::spec::SpecNode::component);
-            matches!(component(child), Some(Component::ResizablePanel))
-                && !matches!(component(id), Some(Component::Resizable(..)))
+            matches!(component(child), Some(Component::ResizablePanel)) && !matches!(component(id), Some(Component::Resizable(..)))
         };
         if orphan {
             return Err(Exception::throw_type(
@@ -8218,15 +6243,8 @@ impl ShellRuntime {
     /// the prelude closed over the position in the parametric table when it
     /// bound the method, so this resolves a name by indexing rather than by
     /// looking a string up.
-    fn apply_param_style(
-        &self,
-        ctx: &Ctx<'_>,
-        id: SpecId,
-        index: usize,
-        value: Option<StyleArgument>,
-    ) -> JsResult<()> {
-        let name = style::param_style_at(index)
-            .ok_or_else(|| Exception::throw_type(ctx, "unknown element method"))?;
+    fn apply_param_style(&self, ctx: &Ctx<'_>, id: SpecId, index: usize, value: Option<StyleArgument>) -> JsResult<()> {
+        let name = style::param_style_at(index).ok_or_else(|| Exception::throw_type(ctx, "unknown element method"))?;
         let value = match value {
             Some(StyleArgument::Value(value)) => value,
             // The value is not known yet, so neither is whether it is valid.
@@ -8239,16 +6257,12 @@ impl ShellRuntime {
                 return self.record_slot_at_last_op(ctx, id, 0, argument);
             }
             Some(StyleArgument::Handler) => {
-                return Err(Exception::throw_type(
-                    ctx,
-                    &format!("`{name}` does not take a function"),
-                ));
+                return Err(Exception::throw_type(ctx, &format!("`{name}` does not take a function")));
             }
             // Said by the same code that says it for every other bound method,
             // so a missing argument reads the same wherever it is missed.
             None => {
-                let error = crate::value::arg(&[], 0, name)
-                    .expect_err("argument 0 of an empty list is always missing");
+                let error = crate::value::arg(&[], 0, name).expect_err("argument 0 of an empty list is always missing");
                 return Err(Exception::throw_type(ctx, error.message()));
             }
         };
@@ -8256,8 +6270,7 @@ impl ShellRuntime {
         let args: SmallVec<[Bridged; 2]> = smallvec::smallvec![value];
         // Validate eagerly so a bad argument reports at the call site instead
         // of surfacing during materialize.
-        style::apply_param(name, &args, Default::default())
-            .map_err(|error| Exception::throw_type(ctx, error.message()))?;
+        style::apply_param(name, &args, Default::default()).map_err(|error| Exception::throw_type(ctx, error.message()))?;
         self.push_op_checked(ctx, self.push_op(id, SpecOp::ParamStyle(name, args)))
     }
 
@@ -8268,12 +6281,7 @@ impl ShellRuntime {
         // path would reject the sentinel as neither a value nor a function.
         if let Some((position, argument)) = args.first_slot() {
             if self.is_registered_component(id) {
-                return Err(Exception::throw_type(
-                    ctx,
-                    &format!(
-                        "`{method}` cannot take a template argument yet; registered component methods are validated when their values are recorded"
-                    ),
-                ));
+                return Err(Exception::throw_type(ctx, &format!("`{method}` cannot take a template argument yet; registered component methods are validated when their values are recorded")));
             }
             return self.apply_slot(ctx, id, method, position, argument);
         }
@@ -8281,117 +6289,50 @@ impl ShellRuntime {
         let registered_method = self.registered_method_descriptor(id, method);
         // The declarations withhold these from a registered component that does
         // not declare them, so the two lists must agree — see the test below.
-        let registered_common_behavior =
-            crate::typings::REGISTERED_COMMON_BEHAVIORS.contains(&method);
-        let registered_common_slot = matches!(
-            method,
-            "content"
-                | "trigger"
-                | "input"
-                | "decrement_button"
-                | "increment_button"
-                | "image"
-                | "fallback"
-                | "header"
-                | "footer"
-                | "panel"
-        );
-        if registered_common_behavior
-            && self.is_registered_component(id)
-            && registered_method.is_none()
-        {
+        let registered_common_behavior = crate::typings::REGISTERED_COMMON_BEHAVIORS.contains(&method);
+        let registered_common_slot = matches!(method, "content" | "trigger" | "input" | "decrement_button" | "increment_button" | "image" | "fallback" | "header" | "footer" | "panel");
+        if registered_common_behavior && self.is_registered_component(id) && registered_method.is_none() {
             return Err(Exception::throw_type(ctx, &unknown_method(method)));
         }
         if registered_common_behavior && let Some(descriptor) = registered_method.as_ref() {
-            self.arena
-                .borrow()
-                .check_live(id)
-                .map_err(|error| Exception::throw_type(ctx, &error.to_string()))?;
+            self.arena.borrow().check_live(id).map_err(|error| Exception::throw_type(ctx, &error.to_string()))?;
             let mut callback = None;
-            self.component_payload_transaction(
-                ctx,
-                descriptor.name(),
-                descriptor.arguments(),
-                &args,
-                |arguments| {
-                    if method == "on_click"
-                        && let [ComponentArgument::Callback(id)] = arguments
-                    {
-                        callback = Some(*id);
-                    }
-                    descriptor.record(arguments)
-                },
-            )?;
+            self.component_payload_transaction(ctx, descriptor.name(), descriptor.arguments(), &args, |arguments| {
+                if method == "on_click"
+                    && let [ComponentArgument::Callback(id)] = arguments
+                {
+                    callback = Some(*id);
+                }
+                descriptor.record(arguments)
+            })?;
             if method == "on_click" {
-                let callback = callback.ok_or_else(|| {
-                    Exception::throw_type(
-                        ctx,
-                        "on_click descriptor must declare exactly one callback argument",
-                    )
-                })?;
-                return self.push_op_checked(
-                    ctx,
-                    self.push_op(id, SpecOp::Callback("on_click", callback)),
-                );
+                let callback = callback.ok_or_else(|| Exception::throw_type(ctx, "on_click descriptor must declare exactly one callback argument"))?;
+                return self.push_op_checked(ctx, self.push_op(id, SpecOp::Callback("on_click", callback)));
             }
         }
         if !registered_common_behavior && let Some(descriptor) = registered_method {
-            self.arena
-                .borrow()
-                .check_live(id)
-                .map_err(|error| Exception::throw_type(ctx, &error.to_string()))?;
-            let payload = self.component_payload_transaction(
-                ctx,
-                descriptor.name(),
-                descriptor.arguments(),
-                &args,
-                |arguments| descriptor.record(arguments),
-            )?;
-            return self.push_op_checked(
-                ctx,
-                self.push_op(
-                    id,
-                    SpecOp::RegisteredMethod(crate::RecordedComponentMethod::new(
-                        descriptor.name(),
-                        payload,
-                    )),
-                ),
-            );
+            self.arena.borrow().check_live(id).map_err(|error| Exception::throw_type(ctx, &error.to_string()))?;
+            let payload = self.component_payload_transaction(ctx, descriptor.name(), descriptor.arguments(), &args, |arguments| descriptor.record(arguments))?;
+            return self.push_op_checked(ctx, self.push_op(id, SpecOp::RegisteredMethod(crate::RecordedComponentMethod::new(descriptor.name(), payload))));
         }
-        if self.is_registered_component(id)
-            && !registered_common_behavior
-            && !registered_common_slot
-        {
+        if self.is_registered_component(id) && !registered_common_behavior && !registered_common_slot {
             return Err(Exception::throw_type(ctx, &unknown_method(method)));
         }
 
         match method {
             "child" => {
-                let child = args
-                    .first_value()
-                    .and_then(|value| value.as_f32().ok())
-                    .ok_or_else(|| {
-                        Exception::throw_type(ctx, "child(element) expects an element")
-                    })? as SpecId;
+                let child = args.first_value().and_then(|value| value.as_f32().ok()).ok_or_else(|| Exception::throw_type(ctx, "child(element) expects an element"))? as SpecId;
                 self.attach(ctx, id, child)
             }
-            "content" | "trigger" | "input" | "decrement_button" | "increment_button" | "image"
-            | "fallback" | "header" | "footer" | "panel" => {
-                let element = args
-                    .first_value()
-                    .and_then(|value| value.as_f32().ok())
-                    .ok_or_else(|| {
-                        Exception::throw_type(ctx, &format!("{method}(element) expects an element"))
-                    })? as SpecId;
+            "content" | "trigger" | "input" | "decrement_button" | "increment_button" | "image" | "fallback" | "header" | "footer" | "panel" => {
+                let element = args.first_value().and_then(|value| value.as_f32().ok()).ok_or_else(|| Exception::throw_type(ctx, &format!("{method}(element) expects an element")))? as SpecId;
                 self.fill_slot(ctx, id, method, element)
             }
             // The script's own name for an action, plus the handler. It is not
             // a `Callback` op because the name is discovered at run time and a
             // `Callback` holds a `&'static str`; see `SpecOp::ActionCallback`.
             "on_action" => {
-                if scope::current_phase() == Some(ScopePhase::Layout)
-                    && !self.interactive_inline_layout.get()
-                {
+                if scope::current_phase() == Some(ScopePhase::Layout) && !self.interactive_inline_layout.get() {
                     return Err(Exception::throw_type(
                         ctx,
                         "`on_action` cannot be registered from a virtual list's item \
@@ -8399,42 +6340,28 @@ impl ShellRuntime {
                          registered there would pile up for as long as the view stood",
                     ));
                 }
-                let action = args
-                    .first_value()
-                    .and_then(|value| value.as_str().ok().map(str::to_owned))
-                    .filter(|action| !action.is_empty())
-                    .ok_or_else(|| {
-                        Exception::throw_type(
-                            ctx,
-                            "on_action(action, handler) expects the action's name first, \
-                             as a non-empty string",
-                        )
-                    })?;
-                let saved = args.handler_at(1).ok_or_else(|| {
+                let action = args.first_value().and_then(|value| value.as_str().ok().map(str::to_owned)).filter(|action| !action.is_empty()).ok_or_else(|| {
                     Exception::throw_type(
                         ctx,
-                        "on_action(action, handler) expects a function second",
+                        "on_action(action, handler) expects the action's name first, \
+                             as a non-empty string",
                     )
                 })?;
+                let saved = args.handler_at(1).ok_or_else(|| Exception::throw_type(ctx, "on_action(action, handler) expects a function second"))?;
                 let callback = self.callbacks.borrow_mut().push(CallbackEntry {
                     value: saved,
                     view: scope::current_view().map(|view| view.downgrade()),
                     application: scope::current_application_generation(),
                     registered_in: scope::current_generation(),
                 });
-                self.push_op_checked(
-                    ctx,
-                    self.push_op(id, SpecOp::ActionCallback(action.into(), callback)),
-                )
+                self.push_op_checked(ctx, self.push_op(id, SpecOp::ActionCallback(action.into(), callback)))
             }
             // The only two element methods that take an argument *and* a
             // handler. The button is folded into the recorded op name — three
             // fixed names GPUI's own `MouseButton` maps onto — so the op stays
             // the `(&'static str, CallbackId)` pair every other callback uses.
             "on_mouse_down" | "on_mouse_up" | "on_window_mouse_up" => {
-                if scope::current_phase() == Some(ScopePhase::Layout)
-                    && !self.interactive_inline_layout.get()
-                {
+                if scope::current_phase() == Some(ScopePhase::Layout) && !self.interactive_inline_layout.get() {
                     return Err(Exception::throw_type(
                         ctx,
                         &format!(
@@ -8444,24 +6371,16 @@ impl ShellRuntime {
                         ),
                     ));
                 }
-                let button = args
-                    .first_value()
-                    .and_then(|value| value.as_str().ok().map(str::to_owned))
-                    .ok_or_else(|| {
-                        Exception::throw_type(
-                            ctx,
-                            &format!(
-                                "{method}(button, handler) expects a button first: \
-                                 \"left\", \"right\", \"middle\", \"back\" or \"forward\""
-                            ),
-                        )
-                    })?;
-                let saved = args.handler_at(1).ok_or_else(|| {
+                let button = args.first_value().and_then(|value| value.as_str().ok().map(str::to_owned)).ok_or_else(|| {
                     Exception::throw_type(
                         ctx,
-                        &format!("{method}(button, handler) expects a function second"),
+                        &format!(
+                            "{method}(button, handler) expects a button first: \
+                                 \"left\", \"right\", \"middle\", \"back\" or \"forward\""
+                        ),
                     )
                 })?;
+                let saved = args.handler_at(1).ok_or_else(|| Exception::throw_type(ctx, &format!("{method}(button, handler) expects a function second")))?;
                 let name = match (method, button.as_str()) {
                     ("on_mouse_down", "left") => "on_mouse_down_left",
                     ("on_mouse_down", "right") => "on_mouse_down_right",
@@ -8536,9 +6455,7 @@ impl ShellRuntime {
                 // leaked quietly. `on_item_click` on the list is the one
                 // handler that covers the rows, and it is registered from
                 // `render()` like every other.
-                if scope::current_phase() == Some(ScopePhase::Layout)
-                    && !self.interactive_inline_layout.get()
-                {
+                if scope::current_phase() == Some(ScopePhase::Layout) && !self.interactive_inline_layout.get() {
                     return Err(Exception::throw_type(
                         ctx,
                         &format!(
@@ -8552,9 +6469,7 @@ impl ShellRuntime {
                         ),
                     ));
                 }
-                let saved = args.first_handler().ok_or_else(|| {
-                    Exception::throw_type(ctx, &format!("{method}(handler) expects a function"))
-                })?;
+                let saved = args.first_handler().ok_or_else(|| Exception::throw_type(ctx, &format!("{method}(handler) expects a function")))?;
                 let callback = self.callbacks.borrow_mut().push(CallbackEntry {
                     value: saved,
                     view: scope::current_view().map(|view| view.downgrade()),
@@ -8683,12 +6598,7 @@ impl ShellRuntime {
                     "drag_paths" => "drag_paths",
                     _ => "accessibility_label",
                 };
-                if name == "id"
-                    && bridged
-                        .first()
-                        .and_then(|value| value.as_str().ok())
-                        .is_none()
-                {
+                if name == "id" && bridged.first().and_then(|value| value.as_str().ok()).is_none() {
                     return Err(Exception::throw_type(
                         ctx,
                         "id(name) expects a string; it is the element's stable identity, so it \
@@ -8698,12 +6608,7 @@ impl ShellRuntime {
                 // Dropping a non-string here would leave an element that
                 // looks tooltipped and shows nothing on hover. It is also the
                 // one place to say that the element form is not bound yet.
-                if name == "tooltip"
-                    && bridged
-                        .first()
-                        .and_then(|value| value.as_str().ok())
-                        .is_none()
-                {
+                if name == "tooltip" && bridged.first().and_then(|value| value.as_str().ok()).is_none() {
                     return Err(Exception::throw_type(
                         ctx,
                         "tooltip(text) expects a string; a tooltip built from an element is not \
@@ -8714,55 +6619,29 @@ impl ShellRuntime {
                 // arrived as a string is the kind of bug that gets blamed on
                 // the layout. Say it at the call site instead.
                 if name == "value" && bridged.first().and_then(finite_number).is_none() {
-                    return Err(Exception::throw_type(
-                        ctx,
-                        "value(percent) expects a number between 0 and 100",
-                    ));
+                    return Err(Exception::throw_type(ctx, "value(percent) expects a number between 0 and 100"));
                 }
                 if name == "set_position" {
                     let position = bridged.first().and_then(finite_whole_number);
                     let size = bridged.get(1).and_then(finite_whole_number);
-                    if !matches!((position, size), (Some(position), Some(size)) if position >= 1.0 && size >= position && size <= usize::MAX as f32)
-                    {
-                        return Err(Exception::throw_type(
-                            ctx,
-                            "set_position(position, size) expects whole finite numbers with 1 <= position <= size",
-                        ));
+                    if !matches!((position, size), (Some(position), Some(size)) if position >= 1.0 && size >= position && size <= usize::MAX as f32) {
+                        return Err(Exception::throw_type(ctx, "set_position(position, size) expects whole finite numbers with 1 <= position <= size"));
                     }
                 }
                 if name == "size_range" {
                     let Some(min) = bridged.first().and_then(finite_number) else {
-                        return Err(Exception::throw_range(
-                            ctx,
-                            "size_range minimum does not fit the native pixel range",
-                        ));
+                        return Err(Exception::throw_range(ctx, "size_range minimum does not fit the native pixel range"));
                     };
                     let max = match bridged.get(1) {
-                        Some(value) => Some(finite_number(value).ok_or_else(|| {
-                            Exception::throw_range(
-                                ctx,
-                                "size_range maximum does not fit the native pixel range",
-                            )
-                        })?),
+                        Some(value) => Some(finite_number(value).ok_or_else(|| Exception::throw_range(ctx, "size_range maximum does not fit the native pixel range"))?),
                         None => None,
                     };
                     if max.is_some_and(|max| max < min) {
-                        return Err(Exception::throw_range(
-                            ctx,
-                            "size_range maximum must be greater than or equal to its minimum",
-                        ));
+                        return Err(Exception::throw_range(ctx, "size_range maximum must be greater than or equal to its minimum"));
                     }
                 }
-                if matches!(name, "row_count" | "column_count")
-                    && !bridged
-                        .first()
-                        .and_then(finite_whole_number)
-                        .is_some_and(|count| count >= 0.0 && count <= usize::MAX as f32)
-                {
-                    return Err(Exception::throw_type(
-                        ctx,
-                        &format!("{name}(count) expects a non-negative whole finite number"),
-                    ));
+                if matches!(name, "row_count" | "column_count") && !bridged.first().and_then(finite_whole_number).is_some_and(|count| count >= 0.0 && count <= usize::MAX as f32) {
+                    return Err(Exception::throw_type(ctx, &format!("{name}(count) expects a non-negative whole finite number")));
                 }
                 // An unknown role is silence in the accessibility tree, and
                 // silence is exactly what `role` was called to prevent. The
@@ -8770,10 +6649,7 @@ impl ShellRuntime {
                 // role" is not the answer to a script that asked for it.
                 if name == "role" {
                     let Some(named) = bridged.first().and_then(|value| value.as_str().ok()) else {
-                        return Err(Exception::throw_type(
-                            ctx,
-                            "role(name) expects a string; see the Role type in gpui-kit.d.ts",
-                        ));
+                        return Err(Exception::throw_type(ctx, "role(name) expects a string; see the Role type in gpui-kit.d.ts"));
                     };
                     if named == crate::a11y::FILTERED_ROLE {
                         return Err(Exception::throw_type(
@@ -8796,26 +6672,15 @@ impl ShellRuntime {
                 // A tab index of 1.5 is not a position in the tab order; it is
                 // a number the script computed wrongly, and rounding it here
                 // would put the control somewhere nobody chose.
-                if name == "tab_index"
-                    && !bridged
-                        .first()
-                        .and_then(|value| value.as_f32().ok())
-                        .is_some_and(|index| index.fract() == 0.0)
-                {
-                    return Err(Exception::throw_type(
-                        ctx,
-                        "tab_index(index) expects a whole number",
-                    ));
+                if name == "tab_index" && !bridged.first().and_then(|value| value.as_f32().ok()).is_some_and(|index| index.fract() == 0.0) {
+                    return Err(Exception::throw_type(ctx, "tab_index(index) expects a whole number"));
                 }
                 if name == "href" {
                     let Some(target) = bridged.first().and_then(|value| value.as_str().ok()) else {
                         return Err(Exception::throw_type(ctx, "href(url) expects a string"));
                     };
                     if !is_openable_url(target) {
-                        return Err(Exception::throw_type(
-                            ctx,
-                            "href(url) expects an absolute HTTP(S) URL with a host",
-                        ));
+                        return Err(Exception::throw_type(ctx, "href(url) expects an absolute HTTP(S) URL with a host"));
                     }
                 }
                 self.push_op_checked(ctx, self.push_op(id, SpecOp::Method(name, bridged)))
@@ -8825,8 +6690,7 @@ impl ShellRuntime {
             // click at all — a chrome handler runs once per frame for as long
             // as the dock is on screen, so a callback registered inside one
             // would pile up the way a virtual list's row handlers would.
-            "select_tab" | "close_panel" | "toggle_zoom" | "drag_tab" | "drop_tab"
-            | "toggle_dock" | "resize_dock" => {
+            "select_tab" | "close_panel" | "toggle_zoom" | "drag_tab" | "drop_tab" | "toggle_dock" | "resize_dock" => {
                 let bridged = args.values(method)?;
                 let name = match method {
                     "select_tab" => "select_tab",
@@ -8837,22 +6701,12 @@ impl ShellRuntime {
                     "toggle_dock" => "toggle_dock",
                     _ => "resize_dock",
                 };
-                if !bridged
-                    .first()
-                    .and_then(|value| value.as_f32().ok())
-                    .is_some_and(|handle| handle >= 0.0)
-                {
-                    return Err(Exception::throw_type(
-                        ctx,
-                        &format!(
-                            "{name}(...) expects the group or dock its chrome handler was given as its first argument"
-                        ),
-                    ));
+                if !bridged.first().and_then(|value| value.as_f32().ok()).is_some_and(|handle| handle >= 0.0) {
+                    return Err(Exception::throw_type(ctx, &format!("{name}(...) expects the group or dock its chrome handler was given as its first argument")));
                 }
                 self.push_op_checked(ctx, self.push_op(id, SpecOp::Method(name, bridged)))
             }
-            "move_to" | "line_to" | "curve_to" | "cubic_bezier_to" | "arc_to" | "close"
-            | "dash_array" => {
+            "move_to" | "line_to" | "curve_to" | "cubic_bezier_to" | "arc_to" | "close" | "dash_array" => {
                 let bridged = args.values(method)?;
                 let name = match method {
                     "move_to" => "move_to",
@@ -8867,17 +6721,14 @@ impl ShellRuntime {
             }
             _ => {
                 if let Some(index) = style::nullary_index(method) {
-                    return self
-                        .push_op_checked(ctx, self.push_op(id, SpecOp::NullaryStyle(index)));
+                    return self.push_op_checked(ctx, self.push_op(id, SpecOp::NullaryStyle(index)));
                 }
                 if let Some(name) = style::param_style_name(method) {
                     let bridged = args.values(name)?;
                     // Validate eagerly so a bad argument reports at the call
                     // site instead of surfacing during materialize.
-                    style::apply_param(name, &bridged, Default::default())
-                        .map_err(|error| Exception::throw_type(ctx, error.message()))?;
-                    return self
-                        .push_op_checked(ctx, self.push_op(id, SpecOp::ParamStyle(name, bridged)));
+                    style::apply_param(name, &bridged, Default::default()).map_err(|error| Exception::throw_type(ctx, error.message()))?;
+                    return self.push_op_checked(ctx, self.push_op(id, SpecOp::ParamStyle(name, bridged)));
                 }
                 Err(Exception::throw_type(ctx, &unknown_method(method)))
             }
@@ -8895,16 +6746,9 @@ impl ShellRuntime {
         Some(component_id)
     }
 
-    fn warn_deprecated_export(
-        &self,
-        export: &'static str,
-        replacement: &'static str,
-        message: &'static str,
-    ) {
+    fn warn_deprecated_export(&self, export: &'static str, replacement: &'static str, message: &'static str) {
         if self.warned_deprecated_exports.borrow_mut().insert(export) {
-            tracing::warn!(
-                "JavaScript component export `{export}` is deprecated; use `{replacement}`. {message}"
-            );
+            tracing::warn!("JavaScript component export `{export}` is deprecated; use `{replacement}`. {message}");
         }
     }
 
@@ -8917,36 +6761,14 @@ impl ShellRuntime {
         self.registered_component_id(id).is_some()
     }
 
-    fn registered_method_descriptor(
-        &self,
-        id: SpecId,
-        method: &str,
-    ) -> Option<crate::MethodDescriptor> {
+    fn registered_method_descriptor(&self, id: SpecId, method: &str) -> Option<crate::MethodDescriptor> {
         let component_id = self.registered_component_id(id)?;
-        self.components
-            .descriptor(component_id)?
-            .methods()
-            .iter()
-            .find(|descriptor| descriptor.name() == method)
-            .cloned()
+        self.components.descriptor(component_id)?.methods().iter().find(|descriptor| descriptor.name() == method).cloned()
     }
 
-    fn validate_component_arguments(
-        &self,
-        ctx: &Ctx<'_>,
-        api: &str,
-        descriptors: &[ArgumentDescriptor],
-        arguments: &Arguments,
-    ) -> JsResult<Vec<ComponentArgument>> {
+    fn validate_component_arguments(&self, ctx: &Ctx<'_>, api: &str, descriptors: &[ArgumentDescriptor], arguments: &Arguments) -> JsResult<Vec<ComponentArgument>> {
         if arguments.0.len() > descriptors.len() {
-            return Err(Exception::throw_type(
-                ctx,
-                &format!(
-                    "{api}(...) expects at most {} argument{}",
-                    descriptors.len(),
-                    if descriptors.len() == 1 { "" } else { "s" }
-                ),
-            ));
+            return Err(Exception::throw_type(ctx, &format!("{api}(...) expects at most {} argument{}", descriptors.len(), if descriptors.len() == 1 { "" } else { "s" })));
         }
         descriptors
             .iter()
@@ -8975,23 +6797,12 @@ impl ShellRuntime {
                 collect_component_elements(argument, &mut element_ids);
             }
             let mut unique = HashSet::with_capacity(element_ids.len());
-            if let Some(duplicate) = element_ids
-                .iter()
-                .copied()
-                .find(|element| !unique.insert(*element))
-            {
-                return Err(Exception::throw_type(
-                    ctx,
-                    &format!("{api}(...) cannot consume element {duplicate} twice"),
-                ));
+            if let Some(duplicate) = element_ids.iter().copied().find(|element| !unique.insert(*element)) {
+                return Err(Exception::throw_type(ctx, &format!("{api}(...) cannot consume element {duplicate} twice")));
             }
-            let payload =
-                factory(&arguments).map_err(|error| Exception::throw_type(ctx, &error))?;
+            let payload = factory(&arguments).map_err(|error| Exception::throw_type(ctx, &error))?;
             for element in element_ids {
-                self.arena
-                    .borrow_mut()
-                    .claim(element)
-                    .map_err(|error| Exception::throw_type(ctx, &error.to_string()))?;
+                self.arena.borrow_mut().claim(element).map_err(|error| Exception::throw_type(ctx, &error.to_string()))?;
             }
             Ok(payload)
         })();
@@ -9002,37 +6813,18 @@ impl ShellRuntime {
         result
     }
 
-    fn retained_state_transaction(
-        &self,
-        ctx: &Ctx<'_>,
-        descriptor: &crate::StateDescriptor,
-        arguments: &Arguments,
-    ) -> JsResult<u64> {
+    fn retained_state_transaction(&self, ctx: &Ctx<'_>, descriptor: &crate::StateDescriptor, arguments: &Arguments) -> JsResult<u64> {
         self.flush_component_state_releases();
         let callback_checkpoint = self.callbacks.borrow().checkpoint();
         let result = (|| {
-            let arguments = self.validate_component_arguments(
-                ctx,
-                descriptor.export(),
-                descriptor.arguments(),
-                arguments,
-            )?;
-            let state = scope::with_current(|window, cx| {
-                descriptor.create(&arguments, window, cx)
-            })
-            .ok_or_else(|| {
-                Exception::throw_type(
-                    ctx,
-                    "retained component state can only be created during a live Window/App call",
-                )
-            })?
-            .map_err(|error| Exception::throw_type(ctx, &error))?;
+            let arguments = self.validate_component_arguments(ctx, descriptor.export(), descriptor.arguments(), arguments)?;
+            let state = scope::with_current(|window, cx| descriptor.create(&arguments, window, cx))
+                .ok_or_else(|| Exception::throw_type(ctx, "retained component state can only be created during a live Window/App call"))?
+                .map_err(|error| Exception::throw_type(ctx, &error))?;
             let owner = scope::current_application_generation();
             self.component_states
                 .try_borrow_mut()
-                .map_err(|_| {
-                    Exception::throw_type(ctx, "retained component state is already borrowed")
-                })?
+                .map_err(|_| Exception::throw_type(ctx, "retained component state is already borrowed"))?
                 .insert(descriptor.kind(), owner, state)
                 .map_err(|error| Exception::throw_range(ctx, &error))
         })();
@@ -9043,94 +6835,34 @@ impl ShellRuntime {
         result
     }
 
-    fn validate_component_argument(
-        &self,
-        ctx: &Ctx<'_>,
-        api: &str,
-        descriptor: &ArgumentDescriptor,
-        argument: Option<&Argument>,
-    ) -> JsResult<ComponentArgument> {
+    fn validate_component_argument(&self, ctx: &Ctx<'_>, api: &str, descriptor: &ArgumentDescriptor, argument: Option<&Argument>) -> JsResult<ComponentArgument> {
         if let ArgumentSchema::Optional(inner) = &descriptor.schema() {
             return match argument {
                 None | Some(Argument::Value(Bridged::Nil)) => Ok(ComponentArgument::Optional(None)),
-                Some(argument) => self
-                    .validate_component_argument_kind(ctx, api, descriptor.name(), inner, argument)
-                    .map(|argument| ComponentArgument::Optional(Some(Box::new(argument)))),
+                Some(argument) => self.validate_component_argument_kind(ctx, api, descriptor.name(), inner, argument).map(|argument| ComponentArgument::Optional(Some(Box::new(argument)))),
             };
         }
-        let argument = argument.ok_or_else(|| {
-            Exception::throw_type(
-                ctx,
-                &format!(
-                    "{api}({}) expects {}",
-                    descriptor.name(),
-                    schema_name(&descriptor.schema())
-                ),
-            )
-        })?;
-        self.validate_component_argument_kind(
-            ctx,
-            api,
-            descriptor.name(),
-            &descriptor.schema(),
-            argument,
-        )
+        let argument = argument.ok_or_else(|| Exception::throw_type(ctx, &format!("{api}({}) expects {}", descriptor.name(), schema_name(&descriptor.schema()))))?;
+        self.validate_component_argument_kind(ctx, api, descriptor.name(), &descriptor.schema(), argument)
     }
 
-    fn validate_component_argument_kind(
-        &self,
-        ctx: &Ctx<'_>,
-        api: &str,
-        name: &str,
-        schema: &ArgumentSchema,
-        argument: &Argument,
-    ) -> JsResult<ComponentArgument> {
+    fn validate_component_argument_kind(&self, ctx: &Ctx<'_>, api: &str, name: &str, schema: &ArgumentSchema, argument: &Argument) -> JsResult<ComponentArgument> {
         let validated = match (schema, argument) {
-            (ArgumentSchema::String, Argument::Value(Bridged::Str(value))) => {
-                Some(ComponentArgument::String(value.clone()))
-            }
-            (ArgumentSchema::Number, Argument::Value(Bridged::Number(value)))
-                if value.is_finite() =>
-            {
-                Some(ComponentArgument::Number(*value))
-            }
-            (ArgumentSchema::Boolean, Argument::Value(Bridged::Bool(value))) => {
-                Some(ComponentArgument::Boolean(*value))
-            }
+            (ArgumentSchema::String, Argument::Value(Bridged::Str(value))) => Some(ComponentArgument::String(value.clone())),
+            (ArgumentSchema::Number, Argument::Value(Bridged::Number(value))) if value.is_finite() => Some(ComponentArgument::Number(*value)),
+            (ArgumentSchema::Boolean, Argument::Value(Bridged::Bool(value))) => Some(ComponentArgument::Boolean(*value)),
             (ArgumentSchema::Element, Argument::Element(id)) => {
-                self.arena
-                    .borrow()
-                    .ensure_claimable(*id)
-                    .map_err(|error| Exception::throw_type(ctx, &error.to_string()))?;
+                self.arena.borrow().ensure_claimable(*id).map_err(|error| Exception::throw_type(ctx, &error.to_string()))?;
                 Some(ComponentArgument::Element(*id))
             }
-            (ArgumentSchema::Entity(kind), Argument::Entity(handle))
-                if self.entities.borrow().kind(*handle) == Some(*kind) =>
-            {
-                Some(ComponentArgument::Entity {
-                    kind,
-                    handle: *handle,
-                })
-            }
+            (ArgumentSchema::Entity(kind), Argument::Entity(handle)) if self.entities.borrow().kind(*handle) == Some(*kind) => Some(ComponentArgument::Entity { kind, handle: *handle }),
             (ArgumentSchema::Entity(kind), Argument::RetainedState { handle, proof }) => {
                 let matches = if proof != &self.component_state_proof {
                     false
                 } else {
-                    self.component_states
-                        .try_borrow()
-                        .map_err(|_| {
-                            Exception::throw_type(
-                                ctx,
-                                "retained component state is already mutably borrowed",
-                            )
-                        })?
-                        .kind(*handle)
-                        == Some(*kind)
+                    self.component_states.try_borrow().map_err(|_| Exception::throw_type(ctx, "retained component state is already mutably borrowed"))?.kind(*handle) == Some(*kind)
                 };
-                matches.then_some(ComponentArgument::Entity {
-                    kind,
-                    handle: *handle,
-                })
+                matches.then_some(ComponentArgument::Entity { kind, handle: *handle })
             }
             (ArgumentSchema::Callback(_), Argument::Handler(handler)) => {
                 let callback = self.callbacks.borrow_mut().push(CallbackEntry {
@@ -9141,37 +6873,21 @@ impl ShellRuntime {
                 });
                 Some(ComponentArgument::Callback(callback))
             }
-            (ArgumentSchema::Enum(values), Argument::Value(Bridged::Str(value)))
-                if values.contains(&value.as_str()) =>
-            {
-                Some(ComponentArgument::Enum(value.clone()))
-            }
+            (ArgumentSchema::Enum(values), Argument::Value(Bridged::Str(value))) if values.contains(&value.as_str()) => Some(ComponentArgument::Enum(value.clone())),
             (ArgumentSchema::Array(item), Argument::Array(values)) => {
                 let mut validated = Vec::with_capacity(values.len());
                 for value in values {
-                    validated
-                        .push(self.validate_component_argument_kind(ctx, api, name, item, value)?);
+                    validated.push(self.validate_component_argument_kind(ctx, api, name, item, value)?);
                 }
                 Some(ComponentArgument::Array(validated))
             }
-            (ArgumentSchema::Optional(inner), value) => Some(ComponentArgument::Optional(Some(
-                Box::new(self.validate_component_argument_kind(ctx, api, name, inner, value)?),
-            ))),
+            (ArgumentSchema::Optional(inner), value) => Some(ComponentArgument::Optional(Some(Box::new(self.validate_component_argument_kind(ctx, api, name, inner, value)?)))),
             _ => None,
         };
-        validated.ok_or_else(|| {
-            Exception::throw_type(
-                ctx,
-                &format!("{api}({name}) expects {}", schema_name(schema)),
-            )
-        })
+        validated.ok_or_else(|| Exception::throw_type(ctx, &format!("{api}({name}) expects {}", schema_name(schema))))
     }
 
-    fn push_op_checked<E: std::fmt::Display>(
-        &self,
-        ctx: &Ctx<'_>,
-        result: Result<(), E>,
-    ) -> JsResult<()> {
+    fn push_op_checked<E: std::fmt::Display>(&self, ctx: &Ctx<'_>, result: Result<(), E>) -> JsResult<()> {
         result.map_err(|error| Exception::throw_type(ctx, &error.to_string()))
     }
 }
@@ -9184,32 +6900,12 @@ fn finite_whole_number(value: &Bridged) -> Option<f32> {
     finite_number(value).filter(|number| number.fract() == 0.0)
 }
 
-fn constructor(
-    globals: &Object<'_>,
-    name: &str,
-    runtime: Weak<ShellRuntime>,
-    build: fn() -> Component,
-) -> JsResult<()> {
-    globals.set(
-        name,
-        Func::from(move |ctx: Ctx<'_>| -> JsResult<SpecId> {
-            Ok(upgrade(&runtime, &ctx)?.push_node(build()))
-        }),
-    )
+fn constructor(globals: &Object<'_>, name: &str, runtime: Weak<ShellRuntime>, build: fn() -> Component) -> JsResult<()> {
+    globals.set(name, Func::from(move |ctx: Ctx<'_>| -> JsResult<SpecId> { Ok(upgrade(&runtime, &ctx)?.push_node(build())) }))
 }
 
-fn text_constructor(
-    globals: &Object<'_>,
-    name: &str,
-    runtime: Weak<ShellRuntime>,
-    build: fn(String) -> Component,
-) -> JsResult<()> {
-    globals.set(
-        name,
-        Func::from(move |ctx: Ctx<'_>, value: String| -> JsResult<SpecId> {
-            Ok(upgrade(&runtime, &ctx)?.push_node(build(value)))
-        }),
-    )
+fn text_constructor(globals: &Object<'_>, name: &str, runtime: Weak<ShellRuntime>, build: fn(String) -> Component) -> JsResult<()> {
+    globals.set(name, Func::from(move |ctx: Ctx<'_>, value: String| -> JsResult<SpecId> { Ok(upgrade(&runtime, &ctx)?.push_node(build(value))) }))
 }
 
 /// A constructor whose second argument is a one-based accessibility index.
@@ -9220,20 +6916,8 @@ fn text_constructor(
 /// place. The script side refuses anything that is not a whole number of at
 /// least one, so the cast here cannot quietly floor a fraction into a
 /// plausible-looking index.
-fn indexed_constructor(
-    globals: &Object<'_>,
-    name: &str,
-    runtime: Weak<ShellRuntime>,
-    build: fn(String, usize) -> Component,
-) -> JsResult<()> {
-    globals.set(
-        name,
-        Func::from(
-            move |ctx: Ctx<'_>, value: String, index: usize| -> JsResult<SpecId> {
-                Ok(upgrade(&runtime, &ctx)?.push_node(build(value, index)))
-            },
-        ),
-    )
+fn indexed_constructor(globals: &Object<'_>, name: &str, runtime: Weak<ShellRuntime>, build: fn(String, usize) -> Component) -> JsResult<()> {
+    globals.set(name, Func::from(move |ctx: Ctx<'_>, value: String, index: usize| -> JsResult<SpecId> { Ok(upgrade(&runtime, &ctx)?.push_node(build(value, index))) }))
 }
 
 /// How far apart a virtualized list's items are: `number | number[]`.
@@ -9252,22 +6936,11 @@ impl<'js> FromJs<'js> for ItemExtents {
         if let Some(uniform) = value.as_number() {
             return Ok(Self::Uniform(uniform));
         }
-        let items = value.as_array().ok_or_else(|| {
-            Exception::throw_type(ctx, "item_sizes must be a number or an array of numbers")
-        })?;
-        let length = host_modules::bridge_array_len(ctx, &items).map_err(|_| {
-            Exception::throw_range(
-                ctx,
-                &format!(
-                    "item_sizes may contain at most {} entries",
-                    host_modules::MAX_BRIDGE_ARRAY_ITEMS
-                ),
-            )
-        })?;
+        let items = value.as_array().ok_or_else(|| Exception::throw_type(ctx, "item_sizes must be a number or an array of numbers"))?;
+        let length =
+            host_modules::bridge_array_len(ctx, &items).map_err(|_| Exception::throw_range(ctx, &format!("item_sizes may contain at most {} entries", host_modules::MAX_BRIDGE_ARRAY_ITEMS)))?;
         let mut extents = Vec::new();
-        extents.try_reserve_exact(length).map_err(|_| {
-            Exception::throw_range(ctx, "the item_sizes array could not be allocated")
-        })?;
+        extents.try_reserve_exact(length).map_err(|_| Exception::throw_range(ctx, "the item_sizes array could not be allocated"))?;
         for extent in items.iter::<f64>() {
             extents.push(extent?);
         }
@@ -9284,12 +6957,8 @@ struct ItemRenderer(Persistent<Function<'static>>);
 
 impl<'js> FromJs<'js> for ItemRenderer {
     fn from_js(ctx: &Ctx<'js>, value: Value<'js>) -> JsResult<Self> {
-        let function = value.as_function().ok_or_else(|| {
-            Exception::throw_type(
-                ctx,
-                "a virtual list needs a render function; it is called with the visible range,                  not once per item",
-            )
-        })?;
+        let function =
+            value.as_function().ok_or_else(|| Exception::throw_type(ctx, "a virtual list needs a render function; it is called with the visible range,                  not once per item"))?;
         Ok(Self(Persistent::save(ctx, function.clone())))
     }
 }
@@ -9299,12 +6968,7 @@ struct ItemKeyResolver(Persistent<Function<'static>>);
 
 impl<'js> FromJs<'js> for ItemKeyResolver {
     fn from_js(ctx: &Ctx<'js>, value: Value<'js>) -> JsResult<Self> {
-        let function = value.as_function().ok_or_else(|| {
-            Exception::throw_type(
-                ctx,
-                "a virtual list needs get_key(index) to return each item's stable string key",
-            )
-        })?;
+        let function = value.as_function().ok_or_else(|| Exception::throw_type(ctx, "a virtual list needs get_key(index) to return each item's stable string key"))?;
         Ok(Self(Persistent::save(ctx, function.clone())))
     }
 }
@@ -9326,11 +6990,7 @@ const MAX_VIRTUAL_ITEMS_PER_RENDER: usize = 1_000_000;
 /// could ever match. The budget claim has to come before the size table,
 /// because a count the script fat-fingered is an allocation measured in
 /// gigabytes.
-fn guard_lazy_list(
-    ctx: &Ctx<'_>,
-    runtime: &Weak<ShellRuntime>,
-    count: usize,
-) -> JsResult<Rc<ShellRuntime>> {
+fn guard_lazy_list(ctx: &Ctx<'_>, runtime: &Weak<ShellRuntime>, count: usize) -> JsResult<Rc<ShellRuntime>> {
     if scope::current_phase() == Some(ScopePhase::Layout) {
         return Err(Exception::throw_type(
             ctx,
@@ -9340,11 +7000,7 @@ fn guard_lazy_list(
         ));
     }
     let store = upgrade(runtime, ctx)?;
-    if !store
-        .arena
-        .borrow_mut()
-        .claim_virtual_items(count, MAX_VIRTUAL_ITEMS_PER_RENDER)
-    {
+    if !store.arena.borrow_mut().claim_virtual_items(count, MAX_VIRTUAL_ITEMS_PER_RENDER) {
         return Err(Exception::throw_type(
             ctx,
             &format!(
@@ -9357,11 +7013,7 @@ fn guard_lazy_list(
 }
 
 /// Files a lazy list's two script functions against the open generation.
-fn register_item_callbacks(
-    store: &Rc<ShellRuntime>,
-    get_key: ItemKeyResolver,
-    render: ItemRenderer,
-) -> (CallbackId, CallbackId) {
+fn register_item_callbacks(store: &Rc<ShellRuntime>, get_key: ItemKeyResolver, render: ItemRenderer) -> (CallbackId, CallbackId) {
     let entry = |value| {
         store.callbacks.borrow_mut().push(CallbackEntry {
             value,
@@ -9380,89 +7032,56 @@ fn register_item_callbacks(
 /// be registered from inside another item renderer: by then the generation that
 /// would own it has been committed, and a callback pushed with no open
 /// generation is one no lookup can ever match.
-fn virtual_list_constructor(
-    globals: &Object<'_>,
-    name: &str,
-    runtime: Weak<ShellRuntime>,
-    axis: gpui::Axis,
-) -> JsResult<()> {
+fn virtual_list_constructor(globals: &Object<'_>, name: &str, runtime: Weak<ShellRuntime>, axis: gpui::Axis) -> JsResult<()> {
     globals.set(
         name,
-        Func::from(
-            move |ctx: Ctx<'_>,
-                  id: String,
-                  count: usize,
-                  extents: ItemExtents,
-                  get_key: ItemKeyResolver,
-                  render: ItemRenderer|
-                  -> JsResult<SpecId> {
-                let store = guard_lazy_list(&ctx, &runtime, count)?;
+        Func::from(move |ctx: Ctx<'_>, id: String, count: usize, extents: ItemExtents, get_key: ItemKeyResolver, render: ItemRenderer| -> JsResult<SpecId> {
+            let store = guard_lazy_list(&ctx, &runtime, count)?;
 
-                let extent = |value: f64| -> JsResult<gpui::Size<gpui::Pixels>> {
-                    if !value.is_finite() || value < 0.0 {
+            let extent = |value: f64| -> JsResult<gpui::Size<gpui::Pixels>> {
+                if !value.is_finite() || value < 0.0 {
+                    return Err(Exception::throw_type(&ctx, "every item size must be a finite, non-negative number of pixels"));
+                }
+                // Only the extent along the list's own axis is read; the
+                // other is inferred by measuring one item. Writing zero
+                // there says so, rather than inventing a number base would
+                // ignore.
+                let extent = crate::value::scaled_px(value as f32);
+                Ok(match axis {
+                    gpui::Axis::Vertical => gpui::size(gpui::px(0.), extent),
+                    gpui::Axis::Horizontal => gpui::size(extent, gpui::px(0.)),
+                })
+            };
+
+            let reserve =
+                |values: &mut Vec<gpui::Size<gpui::Pixels>>| values.try_reserve_exact(count).map_err(|_| Exception::throw_range(&ctx, "the virtual list's native size table could not be allocated"));
+            let sizes = match extents {
+                ItemExtents::Uniform(value) => {
+                    let value = extent(value)?;
+                    let mut values = Vec::new();
+                    reserve(&mut values)?;
+                    values.resize(count, value);
+                    values
+                }
+                ItemExtents::PerItem(values) => {
+                    if values.len() != count {
                         return Err(Exception::throw_type(
                             &ctx,
-                            "every item size must be a finite, non-negative number of pixels",
+                            &format!("this list was given {} item sizes for {count} items; pass                                      one number for a uniform extent, or one per item", values.len()),
                         ));
                     }
-                    // Only the extent along the list's own axis is read; the
-                    // other is inferred by measuring one item. Writing zero
-                    // there says so, rather than inventing a number base would
-                    // ignore.
-                    let extent = crate::value::scaled_px(value as f32);
-                    Ok(match axis {
-                        gpui::Axis::Vertical => gpui::size(gpui::px(0.), extent),
-                        gpui::Axis::Horizontal => gpui::size(extent, gpui::px(0.)),
-                    })
-                };
-
-                let reserve = |values: &mut Vec<gpui::Size<gpui::Pixels>>| {
-                    values.try_reserve_exact(count).map_err(|_| {
-                        Exception::throw_range(
-                            &ctx,
-                            "the virtual list's native size table could not be allocated",
-                        )
-                    })
-                };
-                let sizes = match extents {
-                    ItemExtents::Uniform(value) => {
-                        let value = extent(value)?;
-                        let mut values = Vec::new();
-                        reserve(&mut values)?;
-                        values.resize(count, value);
-                        values
+                    let mut extents = Vec::new();
+                    reserve(&mut extents)?;
+                    for value in values {
+                        extents.push(extent(value)?);
                     }
-                    ItemExtents::PerItem(values) => {
-                        if values.len() != count {
-                            return Err(Exception::throw_type(
-                                &ctx,
-                                &format!(
-                                    "this list was given {} item sizes for {count} items; pass                                      one number for a uniform extent, or one per item",
-                                    values.len()
-                                ),
-                            ));
-                        }
-                        let mut extents = Vec::new();
-                        reserve(&mut extents)?;
-                        for value in values {
-                            extents.push(extent(value)?);
-                        }
-                        extents
-                    }
-                };
+                    extents
+                }
+            };
 
-                let (get_key, callback) = register_item_callbacks(&store, get_key, render);
-                Ok(store.push_node(Component::VirtualList(Rc::new(
-                    crate::spec::VirtualListSpec::new(
-                        id,
-                        axis,
-                        Rc::new(sizes),
-                        get_key,
-                        callback,
-                    ),
-                ))))
-            },
-        ),
+            let (get_key, callback) = register_item_callbacks(&store, get_key, render);
+            Ok(store.push_node(Component::VirtualList(Rc::new(crate::spec::VirtualListSpec::new(id, axis, Rc::new(sizes), get_key, callback)))))
+        }),
     )
 }
 
@@ -9473,31 +7092,15 @@ fn virtual_list_constructor(
 /// registered from inside another list's item renderer. The item budget is
 /// claimed too, because `gpui::list` keeps one entry per item whether or not
 /// the item is ever drawn.
-fn list_constructor(
-    globals: &Object<'_>,
-    name: &str,
-    runtime: Weak<ShellRuntime>,
-    kind: crate::spec::ListKind,
-) -> JsResult<()> {
+fn list_constructor(globals: &Object<'_>, name: &str, runtime: Weak<ShellRuntime>, kind: crate::spec::ListKind) -> JsResult<()> {
     globals.set(
         name,
-        Func::from(
-            move |ctx: Ctx<'_>,
-                  id: String,
-                  count: usize,
-                  get_key: ItemKeyResolver,
-                  render: ItemRenderer|
-                  -> JsResult<SpecId> {
-                let store = guard_lazy_list(&ctx, &runtime, count)?;
+        Func::from(move |ctx: Ctx<'_>, id: String, count: usize, get_key: ItemKeyResolver, render: ItemRenderer| -> JsResult<SpecId> {
+            let store = guard_lazy_list(&ctx, &runtime, count)?;
 
-                let (get_key, callback) = register_item_callbacks(&store, get_key, render);
-                Ok(
-                    store.push_node(Component::List(Rc::new(crate::spec::ListSpec::new(
-                        id, kind, count, get_key, callback,
-                    )))),
-                )
-            },
-        ),
+            let (get_key, callback) = register_item_callbacks(&store, get_key, render);
+            Ok(store.push_node(Component::List(Rc::new(crate::spec::ListSpec::new(id, kind, count, get_key, callback)))))
+        }),
     )
 }
 
@@ -9514,10 +7117,7 @@ fn element_id(ctx: &Ctx<'_>, value: &Value<'_>) -> JsResult<SpecId> {
         return make.call((value.get::<String>()?,));
     }
     let Some(object) = value.as_object() else {
-        return Err(Exception::throw_type(
-            ctx,
-            "render(cx) must return an element, an Entity, or a string",
-        ));
+        return Err(Exception::throw_type(ctx, "render(cx) must return an element, an Entity, or a string"));
     };
     if let Ok(id) = object.get::<_, u32>("__id") {
         return Ok(id as SpecId);
@@ -9527,22 +7127,10 @@ fn element_id(ctx: &Ctx<'_>, value: &Value<'_>) -> JsResult<SpecId> {
         let handle: u32 = object.get("__handle")?;
         return child_view.call((handle,));
     }
-    value
-        .as_object()
-        .and_then(|object| object.get::<_, u32>("__id").ok())
-        .ok_or_else(|| {
-            Exception::throw_type(
-                ctx,
-                "render(cx) must return an element, an Entity, or a string",
-            )
-        })
+    value.as_object().and_then(|object| object.get::<_, u32>("__id").ok()).ok_or_else(|| Exception::throw_type(ctx, "render(cx) must return an element, an Entity, or a string"))
 }
 
-fn push_component_callback_arguments<'js>(
-    ctx: &Ctx<'js>,
-    arguments: &mut JsArgs<'js>,
-    values: &[ComponentCallbackArgument],
-) -> JsResult<()> {
+fn push_component_callback_arguments<'js>(ctx: &Ctx<'js>, arguments: &mut JsArgs<'js>, values: &[ComponentCallbackArgument]) -> JsResult<()> {
     for value in values {
         arguments.push_arg(callback_argument_to_js(ctx, value)?)?;
     }
@@ -9569,17 +7157,11 @@ struct TemporarySpecArena {
 impl TemporarySpecArena {
     fn enter(runtime: &Rc<ShellRuntime>) -> Self {
         let outer = std::mem::take(&mut *runtime.arena.borrow_mut());
-        Self {
-            runtime: runtime.clone(),
-            outer: Some(outer),
-        }
+        Self { runtime: runtime.clone(), outer: Some(outer) }
     }
 
     fn finish(mut self) -> SpecArena {
-        let generated = std::mem::replace(
-            &mut *self.runtime.arena.borrow_mut(),
-            self.outer.take().expect("temporary arena outer"),
-        );
+        let generated = std::mem::replace(&mut *self.runtime.arena.borrow_mut(), self.outer.take().expect("temporary arena outer"));
         generated
     }
 }
@@ -9592,26 +7174,13 @@ impl Drop for TemporarySpecArena {
     }
 }
 
-fn component_data_from_js<'js>(
-    ctx: &Ctx<'js>,
-    value: Value<'js>,
-    depth: usize,
-    budget: &mut ComponentDataBudget,
-) -> JsResult<ComponentDataValue> {
+fn component_data_from_js<'js>(ctx: &Ctx<'js>, value: Value<'js>, depth: usize, budget: &mut ComponentDataBudget) -> JsResult<ComponentDataValue> {
     if depth > MAX_COMPONENT_DATA_DEPTH {
-        return Err(Exception::throw_range(
-            ctx,
-            "component delegate data is nested too deeply",
-        ));
+        return Err(Exception::throw_range(ctx, "component delegate data is nested too deeply"));
     }
-    budget.nodes = budget.nodes.checked_add(1).ok_or_else(|| {
-        Exception::throw_range(ctx, "component delegate data contains too many values")
-    })?;
+    budget.nodes = budget.nodes.checked_add(1).ok_or_else(|| Exception::throw_range(ctx, "component delegate data contains too many values"))?;
     if budget.nodes > MAX_COMPONENT_DATA_NODES {
-        return Err(Exception::throw_range(
-            ctx,
-            "component delegate data contains too many values",
-        ));
+        return Err(Exception::throw_range(ctx, "component delegate data contains too many values"));
     }
     if value.is_null() || value.is_undefined() {
         return Ok(ComponentDataValue::Null);
@@ -9621,10 +7190,7 @@ fn component_data_from_js<'js>(
     }
     if let Some(v) = value.as_number() {
         if !v.is_finite() {
-            return Err(Exception::throw_type(
-                ctx,
-                "component delegate numbers must be finite",
-            ));
+            return Err(Exception::throw_type(ctx, "component delegate numbers must be finite"));
         }
         return Ok(ComponentDataValue::Number(v));
     }
@@ -9632,37 +7198,22 @@ fn component_data_from_js<'js>(
         let v = v.to_string()?;
         budget.string_bytes = budget.string_bytes.saturating_add(v.len());
         if budget.string_bytes > MAX_COMPONENT_DATA_STRING_BYTES {
-            return Err(Exception::throw_range(
-                ctx,
-                "component delegate strings exceed the byte limit",
-            ));
+            return Err(Exception::throw_range(ctx, "component delegate strings exceed the byte limit"));
         }
         return Ok(ComponentDataValue::String(v));
     }
     if value.as_function().is_some() {
-        return Err(Exception::throw_type(
-            ctx,
-            "component delegate data cannot contain functions",
-        ));
+        return Err(Exception::throw_type(ctx, "component delegate data cannot contain functions"));
     }
     if value.is_promise() {
-        return Err(Exception::throw_type(
-            ctx,
-            "component delegate data cannot contain promises",
-        ));
+        return Err(Exception::throw_type(ctx, "component delegate data cannot contain promises"));
     }
     if let Some(array) = value.as_array() {
         let len = host_modules::bridge_array_len(ctx, &array)?;
         let mut out = Vec::new();
-        out.try_reserve_exact(len)
-            .map_err(|_| Exception::throw_range(ctx, "component delegate array is too large"))?;
+        out.try_reserve_exact(len).map_err(|_| Exception::throw_range(ctx, "component delegate array is too large"))?;
         for ix in 0..len {
-            out.push(component_data_from_js(
-                ctx,
-                array.get(ix)?,
-                depth + 1,
-                budget,
-            )?);
+            out.push(component_data_from_js(ctx, array.get(ix)?, depth + 1, budget)?);
         }
         return Ok(ComponentDataValue::Array(out));
     }
@@ -9672,18 +7223,12 @@ fn component_data_from_js<'js>(
         let prototype: Value = get_prototype.call((object.clone(),))?;
         let ordinary_prototype: Value = object_constructor.get("prototype")?;
         if !prototype.is_null() && prototype != ordinary_prototype {
-            return Err(Exception::throw_type(
-                ctx,
-                "component delegate objects must have Object.prototype or null prototype",
-            ));
+            return Err(Exception::throw_type(ctx, "component delegate objects must have Object.prototype or null prototype"));
         }
         let get_symbols: Function = object_constructor.get("getOwnPropertySymbols")?;
         let symbols: Array = get_symbols.call((object.clone(),))?;
         if host_modules::bridge_array_len(ctx, &symbols)? != 0 {
-            return Err(Exception::throw_type(
-                ctx,
-                "component delegate objects cannot contain symbol keys",
-            ));
+            return Err(Exception::throw_type(ctx, "component delegate objects cannot contain symbol keys"));
         }
         let get_descriptors: Function = object_constructor.get("getOwnPropertyDescriptors")?;
         let descriptors: Object = get_descriptors.call((object.clone(),))?;
@@ -9691,43 +7236,28 @@ fn component_data_from_js<'js>(
         for key in object.keys::<String>() {
             budget.keys += 1;
             if budget.keys > MAX_COMPONENT_DATA_OBJECT_KEYS {
-                return Err(Exception::throw_range(
-                    ctx,
-                    "component delegate objects contain too many keys",
-                ));
+                return Err(Exception::throw_range(ctx, "component delegate objects contain too many keys"));
             }
             let key = key?;
             budget.string_bytes = budget.string_bytes.saturating_add(key.len());
             if budget.string_bytes > MAX_COMPONENT_DATA_STRING_BYTES {
-                return Err(Exception::throw_range(
-                    ctx,
-                    "component delegate strings exceed the byte limit",
-                ));
+                return Err(Exception::throw_range(ctx, "component delegate strings exceed the byte limit"));
             }
             let descriptor: Object = descriptors.get(key.as_str())?;
             let getter: Value = descriptor.get("get")?;
             let setter: Value = descriptor.get("set")?;
             if !getter.is_undefined() || !setter.is_undefined() {
-                return Err(Exception::throw_type(
-                    ctx,
-                    "component delegate objects cannot contain accessors",
-                ));
+                return Err(Exception::throw_type(ctx, "component delegate objects cannot contain accessors"));
             }
             if matches!(key.as_str(), "__id" | "__handle" | "__componentStateHandle") {
-                return Err(Exception::throw_type(
-                    ctx,
-                    "component delegate data cannot contain shell handles or elements",
-                ));
+                return Err(Exception::throw_type(ctx, "component delegate data cannot contain shell handles or elements"));
             }
             let value: Value = descriptor.get("value")?;
             out.push((key, component_data_from_js(ctx, value, depth + 1, budget)?));
         }
         return Ok(ComponentDataValue::Object(out));
     }
-    Err(Exception::throw_type(
-        ctx,
-        "component delegate callbacks may return only plain data",
-    ))
+    Err(Exception::throw_type(ctx, "component delegate callbacks may return only plain data"))
 }
 
 fn component_data_into_js<'js>(ctx: &Ctx<'js>, value: &ComponentDataValue) -> JsResult<Value<'js>> {
@@ -9735,9 +7265,7 @@ fn component_data_into_js<'js>(ctx: &Ctx<'js>, value: &ComponentDataValue) -> Js
         ComponentDataValue::Null => Value::new_null(ctx.clone()),
         ComponentDataValue::Boolean(value) => Value::new_bool(ctx.clone(), *value),
         ComponentDataValue::Number(value) => Value::new_number(ctx.clone(), *value),
-        ComponentDataValue::String(value) => {
-            rquickjs::String::from_str(ctx.clone(), value)?.into_value()
-        }
+        ComponentDataValue::String(value) => rquickjs::String::from_str(ctx.clone(), value)?.into_value(),
         ComponentDataValue::Array(values) => {
             let array = Array::new(ctx.clone())?;
             for (index, value) in values.iter().enumerate() {
@@ -9749,13 +7277,7 @@ fn component_data_into_js<'js>(ctx: &Ctx<'js>, value: &ComponentDataValue) -> Js
             let object = Object::new(ctx.clone())?;
             object.set_prototype(None)?;
             for (key, value) in fields {
-                object.prop(
-                    key.as_str(),
-                    rquickjs::object::Property::from(component_data_into_js(ctx, value)?)
-                        .writable()
-                        .enumerable()
-                        .configurable(),
-                )?;
+                object.prop(key.as_str(), rquickjs::object::Property::from(component_data_into_js(ctx, value)?).writable().enumerable().configurable())?;
             }
             object.into_value()
         }
@@ -9795,9 +7317,7 @@ pub(crate) struct TaskBinding {
 
 impl TaskBinding {
     fn ended(&self) -> bool {
-        self.application
-            .as_ref()
-            .is_some_and(|generation| generation.upgrade().is_none_or(|g| !g.is_active()))
+        self.application.as_ref().is_some_and(|generation| generation.upgrade().is_none_or(|g| !g.is_active()))
     }
 
     /// The view a bare `cx.notify()` redraws: the owner; the running view only
@@ -9819,8 +7339,7 @@ impl ContextBinding {
     /// The `App` of the call this `cx` speaks for.
     fn with_app<R>(&self, ctx: &Ctx<'_>, body: impl FnOnce(&mut App) -> R) -> JsResult<R> {
         match self {
-            Self::Call(generation) => scope::with_context(*generation, |_, app| body(app))
-                .map_err(|error| Exception::throw_type(ctx, &error.to_string())),
+            Self::Call(generation) => scope::with_context(*generation, |_, app| body(app)).map_err(|error| Exception::throw_type(ctx, &error.to_string())),
             Self::Task(task) if task.ended() => Err(Exception::throw_type(
                 ctx,
                 "this cx belongs to a build of the script that was reloaded or closed; its \
@@ -9843,12 +7362,7 @@ impl ContextBinding {
 /// A plain calculation rather than a component: what it answers is which page
 /// numbers to draw and where the gaps fall, and the buttons themselves are the
 /// script's. Legal from `render`, because that is where a script builds them.
-fn pagination_items<'js>(
-    ctx: Ctx<'js>,
-    current_page: f64,
-    total_pages: f64,
-    visible_pages: f64,
-) -> JsResult<Array<'js>> {
+fn pagination_items<'js>(ctx: Ctx<'js>, current_page: f64, total_pages: f64, visible_pages: f64) -> JsResult<Array<'js>> {
     let clamp = |value: f64| -> JsResult<usize> {
         if !value.is_finite() || value < 0.0 {
             return Err(Exception::throw_type(
@@ -9859,9 +7373,7 @@ fn pagination_items<'js>(
         }
         Ok(value as usize)
     };
-    let items = gpui_base::PaginationState::new(clamp(current_page)?, clamp(total_pages)?)
-        .visible_pages(clamp(visible_pages)?)
-        .items();
+    let items = gpui_base::PaginationState::new(clamp(current_page)?, clamp(total_pages)?).visible_pages(clamp(visible_pages)?).items();
 
     let out = Array::new(ctx.clone())?;
     for (index, item) in items.into_iter().enumerate() {
@@ -9982,12 +7494,7 @@ fn touch_phase_name(phase: gpui::TouchPhase) -> &'static str {
     }
 }
 
-fn set_pointer_geometry<'js>(
-    ctx: &Ctx<'js>,
-    payload: &Object<'js>,
-    position: gpui::Point<gpui::Pixels>,
-    bounds: Option<gpui::Bounds<gpui::Pixels>>,
-) -> JsResult<()> {
+fn set_pointer_geometry<'js>(ctx: &Ctx<'js>, payload: &Object<'js>, position: gpui::Point<gpui::Pixels>, bounds: Option<gpui::Bounds<gpui::Pixels>>) -> JsResult<()> {
     let window_position = Object::new(ctx.clone())?;
     window_position.set("x", f32::from(position.x))?;
     window_position.set("y", f32::from(position.y))?;
@@ -10044,77 +7551,59 @@ fn context_object<'js>(ctx: &Ctx<'js>, binding: ContextBinding) -> JsResult<Obje
     let stop_binding = binding.clone();
     object.set(
         "notify",
-        Func::from(
-            move |ctx: Ctx<'_>, target: Opt<Value<'_>>| -> JsResult<()> {
-                let binding = &notify_binding;
-                let phase = scope::current_phase();
-                if !phase.is_some_and(ScopePhase::allows_notify) {
-                    let api = if target.0.as_ref().is_some_and(|value| !value.is_undefined()) {
-                        "cx.notify(entity)"
-                    } else {
-                        "cx.notify()"
-                    };
-                    return Err(Exception::throw_type(
-                        &ctx,
-                        &format!(
-                            "{api} is not allowed during the `{}` phase; \
+        Func::from(move |ctx: Ctx<'_>, target: Opt<Value<'_>>| -> JsResult<()> {
+            let binding = &notify_binding;
+            let phase = scope::current_phase();
+            if !phase.is_some_and(ScopePhase::allows_notify) {
+                let api = if target.0.as_ref().is_some_and(|value| !value.is_undefined()) { "cx.notify(entity)" } else { "cx.notify()" };
+                return Err(Exception::throw_type(
+                    &ctx,
+                    &format!(
+                        "{api} is not allowed during the `{}` phase; \
                          request a re-render from an event handler instead",
-                            phase.map(ScopePhase::as_str).unwrap_or("none")
-                        ),
-                    ));
-                }
+                        phase.map(ScopePhase::as_str).unwrap_or("none")
+                    ),
+                ));
+            }
 
-                let current = match binding {
-                    ContextBinding::Task(task) => task.view(),
-                    _ => scope::current_view(),
-                };
-                let target = match target.0 {
-                    None => None,
-                    Some(value) if value.is_undefined() => None,
-                    Some(value) => {
-                        let object = value.as_object().ok_or_else(|| {
-                            Exception::throw_type(&ctx, "cx.notify(entity) expects an Entity")
-                        })?;
-                        let branded = object.get::<_, bool>("__entity").unwrap_or(false);
-                        let token = object.get::<_, u32>("__handle").map_err(|_| {
-                            Exception::throw_type(&ctx, "cx.notify(entity) expects an Entity")
-                        })?;
-                        if !branded {
-                            return Err(Exception::throw_type(
-                                &ctx,
-                                "cx.notify(entity) expects an Entity",
-                            ));
-                        }
-                        Some(token)
+            let current = match binding {
+                ContextBinding::Task(task) => task.view(),
+                _ => scope::current_view(),
+            };
+            let target = match target.0 {
+                None => None,
+                Some(value) if value.is_undefined() => None,
+                Some(value) => {
+                    let object = value.as_object().ok_or_else(|| Exception::throw_type(&ctx, "cx.notify(entity) expects an Entity"))?;
+                    let branded = object.get::<_, bool>("__entity").unwrap_or(false);
+                    let token = object.get::<_, u32>("__handle").map_err(|_| Exception::throw_type(&ctx, "cx.notify(entity) expects an Entity"))?;
+                    if !branded {
+                        return Err(Exception::throw_type(&ctx, "cx.notify(entity) expects an Entity"));
+                    }
+                    Some(token)
+                }
+            };
+            let notify_ctx = ctx.clone();
+            binding.with_app(&ctx, move |app| -> JsResult<()> {
+                let view = match target {
+                    None => current,
+                    Some(token) => {
+                        let current = current.as_ref().ok_or_else(|| Exception::throw_type(&notify_ctx, "cx.notify(entity) requires a current script view"))?;
+                        let runtime = { current.read(app).runtime() };
+                        runtime.queue_nested_view_notify(&notify_ctx, token)?;
+                        None
                     }
                 };
-                let notify_ctx = ctx.clone();
-                binding.with_app(&ctx, move |app| -> JsResult<()> {
-                    let view = match target {
-                        None => current,
-                        Some(token) => {
-                            let current = current.as_ref().ok_or_else(|| {
-                                Exception::throw_type(
-                                    &notify_ctx,
-                                    "cx.notify(entity) requires a current script view",
-                                )
-                            })?;
-                            let runtime = { current.read(app).runtime() };
-                            runtime.queue_nested_view_notify(&notify_ctx, token)?;
-                            None
-                        }
-                    };
-                    if let Some(view) = view {
-                        // Two halves, and both matter. Invalidating says the script
-                        // description may have moved, which is the only thing that
-                        // lets the next frame enter the VM; notifying hands the
-                        // scheduling and coalescing of that frame back to GPUI.
-                        view.update(app, |view, cx| view.refresh(cx));
-                    }
-                    Ok(())
-                })?
-            },
-        ),
+                if let Some(view) = view {
+                    // Two halves, and both matter. Invalidating says the script
+                    // description may have moved, which is the only thing that
+                    // lets the next frame enter the VM; notifying hands the
+                    // scheduling and coalescing of that frame back to GPUI.
+                    view.update(app, |view, cx| view.refresh(cx));
+                }
+                Ok(())
+            })?
+        }),
     )?;
 
     // GPUI dispatches an event to every handler on the path unless one of them
@@ -10122,28 +7611,10 @@ fn context_object<'js>(ctx: &Ctx<'js>, binding: ContextBinding) -> JsResult<Obje
     // hears both. These are the two halves of `App`'s own answer to that, under
     // their own names — the mirror is exact, so what a script learns here is
     // what GPUI documents.
-    object.set(
-        "stop_propagation",
-        Func::from(move |ctx: Ctx<'_>| -> JsResult<()> {
-            stop_binding.with_app(&ctx, |app| app.stop_propagation())
-        }),
-    )?;
-    object.set(
-        "propagate",
-        Func::from(move |ctx: Ctx<'_>| -> JsResult<()> {
-            binding.with_app(&ctx, |app| app.propagate())
-        }),
-    )?;
+    object.set("stop_propagation", Func::from(move |ctx: Ctx<'_>| -> JsResult<()> { stop_binding.with_app(&ctx, |app| app.stop_propagation()) }))?;
+    object.set("propagate", Func::from(move |ctx: Ctx<'_>| -> JsResult<()> { binding.with_app(&ctx, |app| app.propagate()) }))?;
 
-    object.set(
-        "phase",
-        Func::from(|| {
-            scope::current_phase()
-                .map(ScopePhase::as_str)
-                .unwrap_or("none")
-                .to_owned()
-        }),
-    )?;
+    object.set("phase", Func::from(|| scope::current_phase().map(ScopePhase::as_str).unwrap_or("none").to_owned()))?;
 
     Ok(object)
 }
@@ -10187,10 +7658,7 @@ impl<'js> FromJs<'js> for PlainDataArguments {
     fn from_js(ctx: &Ctx<'js>, value: Value<'js>) -> JsResult<Self> {
         match component_data_from_js(ctx, value, 0, &mut ComponentDataBudget::default())? {
             ComponentDataValue::Array(values) => Ok(Self(values)),
-            _ => Err(Exception::throw_type(
-                ctx,
-                "state operation expects an argument array",
-            )),
+            _ => Err(Exception::throw_type(ctx, "state operation expects an argument array")),
         }
     }
 }
@@ -10265,10 +7733,7 @@ fn bridge(ctx: &Ctx<'_>, value: &Value<'_>) -> JsResult<Bridged> {
     } else if let Some(text) = value.as_string() {
         Bridged::Str(text.to_string()?)
     } else {
-        return Err(Exception::throw_type(
-            ctx,
-            "unsupported argument type; expected null, boolean, number, string or function",
-        ));
+        return Err(Exception::throw_type(ctx, "unsupported argument type; expected null, boolean, number, string or function"));
     })
 }
 
@@ -10278,11 +7743,7 @@ impl Arguments {
             .iter()
             .map(|argument| match argument {
                 Argument::Value(value) => Ok(value.clone()),
-                Argument::Handler(_) => Err(JsError::new_from_js_message(
-                    "function",
-                    "value",
-                    format!("`{method}` does not take a function"),
-                )),
+                Argument::Handler(_) => Err(JsError::new_from_js_message("function", "value", format!("`{method}` does not take a function"))),
                 Argument::Slot(_) => Err(JsError::new_from_js_message(
                     "template argument",
                     "value",
@@ -10292,14 +7753,9 @@ impl Arguments {
                          template is called and pass the result"
                     ),
                 )),
-                Argument::Element(_)
-                | Argument::Entity(_)
-                | Argument::RetainedState { .. }
-                | Argument::Array(_) => Err(JsError::new_from_js_message(
-                    "object",
-                    "value",
-                    format!("`{method}` does not take an object or array"),
-                )),
+                Argument::Element(_) | Argument::Entity(_) | Argument::RetainedState { .. } | Argument::Array(_) => {
+                    Err(JsError::new_from_js_message("object", "value", format!("`{method}` does not take an object or array")))
+                }
             })
             .collect()
     }
@@ -10307,13 +7763,10 @@ impl Arguments {
     /// The first sentinel among these arguments, and which parameter it stands
     /// for.
     fn first_slot(&self) -> Option<(usize, u16)> {
-        self.0
-            .iter()
-            .enumerate()
-            .find_map(|(index, argument)| match argument {
-                Argument::Slot(slot) => Some((index, *slot)),
-                _ => None,
-            })
+        self.0.iter().enumerate().find_map(|(index, argument)| match argument {
+            Argument::Slot(slot) => Some((index, *slot)),
+            _ => None,
+        })
     }
 
     fn first_value(&self) -> Option<&Bridged> {
@@ -10339,20 +7792,13 @@ impl Arguments {
 
 impl<'js> FromJs<'js> for Arguments {
     fn from_js(ctx: &Ctx<'js>, value: Value<'js>) -> JsResult<Self> {
-        let array = value
-            .into_array()
-            .ok_or_else(|| Exception::throw_type(ctx, "expected an argument list"))?;
+        let array = value.into_array().ok_or_else(|| Exception::throw_type(ctx, "expected an argument list"))?;
 
         let length = host_modules::bridge_array_len(ctx, &array)?;
         let mut converted = SmallVec::with_capacity(length);
         let mut budget = ComponentArgumentBudget::default();
         for index in 0..length {
-            converted.push(component_argument_from_js(
-                ctx,
-                array.get(index)?,
-                0,
-                &mut budget,
-            )?);
+            converted.push(component_argument_from_js(ctx, array.get(index)?, 0, &mut budget)?);
         }
 
         Ok(Self(converted))
@@ -10367,26 +7813,13 @@ struct ComponentArgumentBudget {
     nodes: usize,
 }
 
-fn component_argument_from_js<'js>(
-    ctx: &Ctx<'js>,
-    value: Value<'js>,
-    depth: usize,
-    budget: &mut ComponentArgumentBudget,
-) -> JsResult<Argument> {
+fn component_argument_from_js<'js>(ctx: &Ctx<'js>, value: Value<'js>, depth: usize, budget: &mut ComponentArgumentBudget) -> JsResult<Argument> {
     if depth > MAX_COMPONENT_ARGUMENT_DEPTH {
-        return Err(Exception::throw_range(
-            ctx,
-            "component arguments are nested too deeply",
-        ));
+        return Err(Exception::throw_range(ctx, "component arguments are nested too deeply"));
     }
-    budget.nodes = budget.nodes.checked_add(1).ok_or_else(|| {
-        Exception::throw_range(ctx, "component arguments contain too many nested values")
-    })?;
+    budget.nodes = budget.nodes.checked_add(1).ok_or_else(|| Exception::throw_range(ctx, "component arguments contain too many nested values"))?;
     if budget.nodes > MAX_COMPONENT_ARGUMENT_NODES {
-        return Err(Exception::throw_range(
-            ctx,
-            "component arguments contain too many nested values",
-        ));
+        return Err(Exception::throw_range(ctx, "component arguments contain too many nested values"));
     }
     if let Some(handler) = value.as_function() {
         return Ok(Argument::Handler(Persistent::save(ctx, handler.clone())));
@@ -10398,12 +7831,7 @@ fn component_argument_from_js<'js>(
         let length = host_modules::bridge_array_len(ctx, &array)?;
         let mut converted = Vec::with_capacity(length);
         for index in 0..length {
-            converted.push(component_argument_from_js(
-                ctx,
-                array.get(index)?,
-                depth + 1,
-                budget,
-            )?);
+            converted.push(component_argument_from_js(ctx, array.get(index)?, depth + 1, budget)?);
         }
         return Ok(Argument::Array(converted));
     }
@@ -10414,10 +7842,7 @@ fn component_argument_from_js<'js>(
         if let Ok(handle) = object.get::<_, u64>("__handle") {
             return Ok(Argument::Entity(handle));
         }
-        if let (Ok(handle), Ok(proof)) = (
-            object.get::<_, u64>("__componentStateHandle"),
-            object.get::<_, String>("__componentStateProof"),
-        ) {
+        if let (Ok(handle), Ok(proof)) = (object.get::<_, u64>("__componentStateHandle"), object.get::<_, String>("__componentStateProof")) {
             return Ok(Argument::RetainedState { handle, proof });
         }
     }
@@ -10425,10 +7850,7 @@ fn component_argument_from_js<'js>(
 }
 
 /// One callback argument as a JavaScript value.
-fn callback_argument_to_js<'js>(
-    ctx: &Ctx<'js>,
-    argument: &ComponentCallbackArgument,
-) -> JsResult<Value<'js>> {
+fn callback_argument_to_js<'js>(ctx: &Ctx<'js>, argument: &ComponentCallbackArgument) -> JsResult<Value<'js>> {
     use rquickjs::IntoJs as _;
 
     match argument {
@@ -10453,11 +7875,7 @@ fn schema_name(schema: &ArgumentSchema) -> String {
         ArgumentSchema::Element => "an Element".into(),
         ArgumentSchema::Entity(kind) => format!("a {kind} entity"),
         ArgumentSchema::Callback(_) => "a function".into(),
-        ArgumentSchema::Enum(values) => values
-            .iter()
-            .map(|value| format!("`{value}`"))
-            .collect::<Vec<_>>()
-            .join(", "),
+        ArgumentSchema::Enum(values) => values.iter().map(|value| format!("`{value}`")).collect::<Vec<_>>().join(", "),
         ArgumentSchema::Array(item) => format!("an array of {}", schema_name(item)),
         ArgumentSchema::Optional(item) => format!("an optional {}", schema_name(item)),
     }
@@ -10484,15 +7902,11 @@ fn collect_component_elements(argument: &ComponentArgument, elements: &mut Vec<S
     }
 }
 
-fn template_owner_binding(
-    runtime: Weak<ShellRuntime>,
-) -> impl for<'js> Fn(Ctx<'js>) -> JsResult<Function<'js>> {
+fn template_owner_binding(runtime: Weak<ShellRuntime>) -> impl for<'js> Fn(Ctx<'js>) -> JsResult<Function<'js>> {
     move |ctx| {
         let owner = scope::current_application_generation();
         let runtime = runtime.clone();
-        Function::new(ctx, move |ctx: Ctx<'_>, arity: usize| {
-            upgrade(&runtime, &ctx)?.begin_template(&ctx, arity, owner.clone())
-        })
+        Function::new(ctx, move |ctx: Ctx<'_>, arity: usize| upgrade(&runtime, &ctx)?.begin_template(&ctx, arity, owner.clone()))
     }
 }
 
@@ -10502,9 +7916,7 @@ fn template_owner_binding(
 /// A closure would give the two elided lifetimes no reason to be the same one,
 /// and `Value<'js>` is invariant — so the binding is built by a function that
 /// names the lifetime once and quantifies over it.
-fn instantiate_template_binding(
-    runtime: Weak<ShellRuntime>,
-) -> impl for<'js> Fn(Ctx<'js>, u32, Vec<rquickjs::Value<'js>>) -> JsResult<SpecId> {
+fn instantiate_template_binding(runtime: Weak<ShellRuntime>) -> impl for<'js> Fn(Ctx<'js>, u32, Vec<rquickjs::Value<'js>>) -> JsResult<SpecId> {
     move |ctx, id, arguments| {
         let runtime = upgrade(&runtime, &ctx)?;
         runtime.instantiate_template(&ctx, id, arguments)
@@ -10574,13 +7986,7 @@ fn prelude_checked_vocabularies() -> Vec<(String, Vec<String>)> {
             None => rest,
         };
         if body.contains("__anchorNames.includes") {
-            found.push((
-                name,
-                crate::materialize::ANCHOR_NAMES
-                    .iter()
-                    .map(|value| (*value).to_owned())
-                    .collect(),
-            ));
+            found.push((name, crate::materialize::ANCHOR_NAMES.iter().map(|value| (*value).to_owned()).collect()));
             continue;
         }
         let Some(open) = body.find('[') else { continue };
@@ -10605,9 +8011,7 @@ fn prelude_checked_vocabularies() -> Vec<(String, Vec<String>)> {
 
 #[cfg(test)]
 fn prelude_owned_element_methods() -> Vec<&'static str> {
-    let generic_dispatch = PRELUDE
-        .find("for (const name of __behaviorNames) define(name);")
-        .expect("the prelude installs descriptor methods generically");
+    let generic_dispatch = PRELUDE.find("for (const name of __behaviorNames) define(name);").expect("the prelude installs descriptor methods generically");
     let mut names = Vec::new();
     let mut rest = &PRELUDE[generic_dispatch..];
     while let Some(at) = rest.find("\n  methods.") {
@@ -10652,16 +8056,11 @@ fn refuse_nested_view_mutation(ctx: &Ctx<'_>, api: &str, action: &str) -> JsResu
 }
 
 fn nested_view_needs_call(ctx: &Ctx<'_>, api: &str) -> JsError {
-    Exception::throw_type(
-        ctx,
-        &format!("{api} needs a live host call; use it from init(), an event handler or a task"),
-    )
+    Exception::throw_type(ctx, &format!("{api} needs a live host call; use it from init(), an event handler or a task"))
 }
 
 fn upgrade(runtime: &Weak<ShellRuntime>, ctx: &Ctx<'_>) -> JsResult<Rc<ShellRuntime>> {
-    runtime
-        .upgrade()
-        .ok_or_else(|| Exception::throw_message(ctx, "the shell runtime has already shut down"))
+    runtime.upgrade().ok_or_else(|| Exception::throw_message(ctx, "the shell runtime has already shut down"))
 }
 
 /// Turns a QuickJS error into a message that includes the script's own stack,
@@ -10683,19 +8082,14 @@ impl std::error::Error for CodeError {}
 impl CodeError {
     fn capture(ctx: &Ctx<'_>, error: JsError) -> Self {
         if !matches!(error, JsError::Exception) {
-            return Self {
-                cacheable: matches!(error, JsError::Resolving { .. } | JsError::DuplicateExports | JsError::InvalidExport),
-                message: error.to_string(),
-            };
+            return Self { cacheable: matches!(error, JsError::Resolving { .. } | JsError::DuplicateExports | JsError::InvalidExport), message: error.to_string() };
         }
         let value = ctx.catch();
         // The engine marks interrupts uncatchable. Its OOM exception has no
         // distinct class; inspect that native InternalError before formatting.
         let interrupted = unsafe { rquickjs::qjs::JS_IsUncatchableError(value.as_raw()) };
-        let out_of_memory = value.as_exception().is_some_and(|error| {
-            error.message().as_deref() == Some("out of memory")
-                && error.as_object().get::<_, String>("name").is_ok_and(|name| name == "InternalError")
-        });
+        let out_of_memory =
+            value.as_exception().is_some_and(|error| error.message().as_deref() == Some("out of memory") && error.as_object().get::<_, String>("name").is_ok_and(|name| name == "InternalError"));
         let cacheable = !value.is_null() && !interrupted && !out_of_memory;
         Self { message: describe_exception(&value), cacheable }
     }
@@ -10711,10 +8105,7 @@ fn describe(ctx: &Ctx<'_>, error: JsError) -> String {
 fn describe_exception(value: &Value<'_>) -> String {
     match value.as_exception() {
         Some(exception) => match exception.stack() {
-            Some(stack) => format!(
-                "{}\n{stack}",
-                exception.message().unwrap_or_else(|| "error".into())
-            ),
+            Some(stack) => format!("{}\n{stack}", exception.message().unwrap_or_else(|| "error".into())),
             None => exception.message().unwrap_or_else(|| "error".into()),
         },
         None => format!("{value:?}"),
@@ -10739,21 +8130,10 @@ mod keystroke_tests {
     /// agreed with it.
     #[test]
     fn the_platform_modifier_is_spelled_cmd_everywhere() {
-        let chord = |modifiers: Modifiers, key: &str| {
-            super::script_keystroke(&Keystroke {
-                modifiers,
-                key: key.to_owned(),
-                key_char: None,
-                ..Default::default()
-            })
-        };
+        let chord = |modifiers: Modifiers, key: &str| super::script_keystroke(&Keystroke { modifiers, key: key.to_owned(), key_char: None, ..Default::default() });
 
         assert_eq!(chord(Modifiers::command(), "s"), "cmd-s");
-        assert_eq!(
-            chord(Modifiers::command_shift(), "p"),
-            "cmd-shift-p",
-            "the modifier order is GPUI's own, so a chord round-trips through parse"
-        );
+        assert_eq!(chord(Modifiers::command_shift(), "p"), "cmd-shift-p", "the modifier order is GPUI's own, so a chord round-trips through parse");
         assert_eq!(chord(Modifiers::control(), "c"), "ctrl-c");
         assert_eq!(chord(Modifiers::alt(), "f"), "alt-f");
         assert_eq!(chord(Modifiers::none(), "escape"), "escape");
@@ -10769,11 +8149,7 @@ mod keystroke_tests {
     fn the_spelling_round_trips_through_gpui_parse() {
         for chord in ["cmd-s", "cmd-shift-p", "ctrl-alt-delete", "escape"] {
             let parsed = Keystroke::parse(chord).expect("every spelling here must parse");
-            assert_eq!(
-                super::script_keystroke(&parsed),
-                chord,
-                "`{chord}` must come back as it went in"
-            );
+            assert_eq!(super::script_keystroke(&parsed), chord, "`{chord}` must come back as it went in");
         }
     }
 }
@@ -10829,29 +8205,14 @@ export default class Panel extends View { render() { return div(); } }
         let first_importer = format!("{}/main.js?v={}", root.display(), first.generation());
         let second_importer = format!("{}/main.js?v={}", root.display(), second.generation());
 
-        assert_eq!(
-            modules
-                .application_for_base(&first_importer)
-                .expect("first generation")
-                .generation,
-            first.generation()
-        );
-        assert_eq!(
-            modules
-                .application_for_base(&second_importer)
-                .expect("second generation")
-                .generation,
-            second.generation()
-        );
+        assert_eq!(modules.application_for_base(&first_importer).expect("first generation").generation, first.generation());
+        assert_eq!(modules.application_for_base(&second_importer).expect("second generation").generation, second.generation());
     }
 
     #[test]
     fn an_older_same_root_class_keeps_its_import_generation() {
         let runtime = ShellRuntime::new_isolated().expect("runtime");
-        let root = std::env::temp_dir().join(format!(
-            "gpui-shell-same-root-generation-{}",
-            std::process::id()
-        ));
+        let root = std::env::temp_dir().join(format!("gpui-shell-same-root-generation-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("application directory");
         std::fs::write(
@@ -10862,12 +8223,10 @@ export default class Panel extends View { render() { return div(); } }
              }",
         )
         .expect("entry module");
-        std::fs::write(root.join("feature.js"), "export const label = 'first';")
-            .expect("first feature");
+        std::fs::write(root.join("feature.js"), "export const label = 'first';").expect("first feature");
 
         let first = runtime.load_app(&root, "main.js").expect("first load");
-        std::fs::write(root.join("feature.js"), "export const label = 'second';")
-            .expect("second feature");
+        std::fs::write(root.join("feature.js"), "export const label = 'second';").expect("second feature");
         let second = runtime.load_app(&root, "main.js").expect("second load");
 
         let label = |view_type: &super::ViewType| {
@@ -10884,29 +8243,19 @@ export default class Panel extends View { render() { return div(); } }
 
         drop(first);
         drop(second);
-        assert_eq!(runtime.app_modules.registration_count(), 2,
-            "evaluated versions stay registered for reopened copies and dynamic imports");
+        assert_eq!(runtime.app_modules.registration_count(), 2, "evaluated versions stay registered for reopened copies and dynamic imports");
         let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
     fn a_failed_load_releases_its_module_registration() {
         let runtime = ShellRuntime::new_isolated().expect("runtime");
-        let root = std::env::temp_dir().join(format!(
-            "gpui-shell-failed-module-generation-{}",
-            std::process::id()
-        ));
+        let root = std::env::temp_dir().join(format!("gpui-shell-failed-module-generation-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("application directory");
-        std::fs::write(
-            root.join("main.js"),
-            "import './missing.js'; export default class Panel {}",
-        )
-        .expect("entry module");
+        std::fs::write(root.join("main.js"), "import './missing.js'; export default class Panel {}").expect("entry module");
 
-        runtime
-            .load_app(&root, "main.js")
-            .expect_err("missing import must reject the load");
+        runtime.load_app(&root, "main.js").expect_err("missing import must reject the load");
         assert_eq!(runtime.app_modules.registration_count(), 0);
         let _ = std::fs::remove_dir_all(root);
     }
@@ -10914,39 +8263,20 @@ export default class Panel extends View { render() { return div(); } }
     #[test]
     fn a_bare_dependency_import_loads_its_entry_and_relative_modules() {
         let runtime = ShellRuntime::new_isolated().expect("runtime");
-        let root = std::env::temp_dir().join(format!(
-            "gpui-shell-third-party-module-{}",
-            std::process::id()
-        ));
+        let root = std::env::temp_dir().join(format!("gpui-shell-third-party-module-{}", std::process::id()));
         let application = root.join("application");
         let dependency = root.join("dependency");
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&application).expect("application directory");
         std::fs::create_dir_all(&dependency).expect("dependency directory");
-        std::fs::write(
-            dependency.join("index.js"),
-            "export { label } from './theme.js';",
-        )
-        .expect("dependency entry");
-        std::fs::write(
-            dependency.join("theme.js"),
-            "export const label = 'third party'; export const tone = 'dark';",
-        )
-        .expect("dependency relative module");
+        std::fs::write(dependency.join("index.js"), "export { label } from './theme.js';").expect("dependency entry");
+        std::fs::write(dependency.join("theme.js"), "export const label = 'third party'; export const tone = 'dark';").expect("dependency relative module");
 
         let application = application.canonicalize().expect("application root");
         let dependency = dependency.canonicalize().expect("dependency root");
         let mut dependencies = BTreeMap::new();
-        dependencies.insert(
-            "omarchy-ui".to_owned(),
-            MaterializedDependency {
-                entry: dependency.join("index.js"),
-                root: dependency,
-            },
-        );
-        let lease = runtime
-            .app_modules
-            .register_with_dependencies(application.clone(), dependencies);
+        dependencies.insert("omarchy-ui".to_owned(), MaterializedDependency { entry: dependency.join("index.js"), root: dependency });
+        let lease = runtime.app_modules.register_with_dependencies(application.clone(), dependencies);
         let generation = lease.generation();
         let view_type = runtime
             .load_source_with_lease(
@@ -10971,44 +8301,23 @@ export default class Panel extends View { render() { return div(); } }
     #[test]
     fn a_dependency_relative_import_cannot_escape_its_checkout() {
         let runtime = ShellRuntime::new_isolated().expect("runtime");
-        let root = std::env::temp_dir().join(format!(
-            "gpui-shell-third-party-escape-{}",
-            std::process::id()
-        ));
+        let root = std::env::temp_dir().join(format!("gpui-shell-third-party-escape-{}", std::process::id()));
         let application = root.join("application");
         let dependency = root.join("dependency");
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&application).expect("application directory");
         std::fs::create_dir_all(&dependency).expect("dependency directory");
-        std::fs::write(root.join("secret.js"), "export const secret = true;")
-            .expect("outside module");
-        std::fs::write(
-            dependency.join("index.js"),
-            "export { secret } from '../secret.js';",
-        )
-        .expect("dependency entry");
+        std::fs::write(root.join("secret.js"), "export const secret = true;").expect("outside module");
+        std::fs::write(dependency.join("index.js"), "export { secret } from '../secret.js';").expect("dependency entry");
 
         let application = application.canonicalize().expect("application root");
         let dependency = dependency.canonicalize().expect("dependency root");
         let mut dependencies = BTreeMap::new();
-        dependencies.insert(
-            "third-party".to_owned(),
-            MaterializedDependency {
-                entry: dependency.join("index.js"),
-                root: dependency,
-            },
-        );
-        let lease = runtime
-            .app_modules
-            .register_with_dependencies(application.clone(), dependencies);
+        dependencies.insert("third-party".to_owned(), MaterializedDependency { entry: dependency.join("index.js"), root: dependency });
+        let lease = runtime.app_modules.register_with_dependencies(application.clone(), dependencies);
         let generation = lease.generation();
         let error = runtime
-            .load_source_with_lease(
-                &format!("{}/main.js?v={generation}", application.display()),
-                "import 'third-party'; export default class Panel {}",
-                Some(lease),
-                None,
-            )
+            .load_source_with_lease(&format!("{}/main.js?v={generation}", application.display()), "import 'third-party'; export default class Panel {}", Some(lease), None)
             .expect_err("dependency traversal must be refused");
 
         assert!(error.to_string().contains("outside"), "{error:#}");
@@ -11017,8 +8326,7 @@ export default class Panel extends View { render() { return div(); } }
 
     #[test]
     fn loading_an_application_fetches_its_manifest_git_dependencies() {
-        let root =
-            std::env::temp_dir().join(format!("gpui-shell-fetch-module-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("gpui-shell-fetch-module-{}", std::process::id()));
         let application = root.join("application");
         let remote = root.join("remote");
         let cache = root.join("cache");
@@ -11026,32 +8334,15 @@ export default class Panel extends View { render() { return div(); } }
         std::fs::create_dir_all(&application).expect("application directory");
         std::fs::create_dir_all(&remote).expect("remote directory");
         let git = |arguments: &[&str]| {
-            let output = Command::new("git")
-                .args(arguments)
-                .current_dir(&remote)
-                .output()
-                .expect("git fixture command");
-            assert!(
-                output.status.success(),
-                "git {} failed: {}",
-                arguments.join(" "),
-                String::from_utf8_lossy(&output.stderr)
-            );
+            let output = Command::new("git").args(arguments).current_dir(&remote).output().expect("git fixture command");
+            assert!(output.status.success(), "git {} failed: {}", arguments.join(" "), String::from_utf8_lossy(&output.stderr));
         };
         git(&["init", "--initial-branch=main"]);
         git(&["config", "user.name", "gpui-shell test"]);
         git(&["config", "user.email", "gpui-shell@example.invalid"]);
         std::fs::create_dir_all(remote.join("dist")).expect("dependency dist directory");
-        std::fs::write(
-            remote.join("dist/public.js"),
-            "export const label = 'downloaded from package main';",
-        )
-        .expect("dependency source");
-        std::fs::write(
-            remote.join("package.json"),
-            r#"{ "main": "dist/public.js" }"#,
-        )
-        .expect("dependency package manifest");
+        std::fs::write(remote.join("dist/public.js"), "export const label = 'downloaded from package main';").expect("dependency source");
+        std::fs::write(remote.join("package.json"), r#"{ "main": "dist/public.js" }"#).expect("dependency package manifest");
         git(&["add", "."]);
         git(&["commit", "-m", "dependency"]);
 
@@ -11064,23 +8355,14 @@ export default class Panel extends View { render() { return div(); } }
                     "entry": "main.js",
                     "dependencies": {{ "omarchy-ui": {} }}
                 }}"#,
-                serde_json::to_string(&format!("file://{}#main", remote.display()))
-                    .expect("remote URL")
+                serde_json::to_string(&format!("file://{}#main", remote.display())).expect("remote URL")
             ),
         )
         .expect("application manifest");
-        std::fs::write(
-            application.join("main.js"),
-            "import { label } from 'omarchy-ui'; export default class Panel { static label() { return label; } }",
-        )
-        .expect("application source");
+        std::fs::write(application.join("main.js"), "import { label } from 'omarchy-ui'; export default class Panel { static label() { return label; } }").expect("application source");
 
-        let runtime =
-            ShellRuntime::new_isolated_with_dependency_store(GitDependencyStore::new(cache))
-                .expect("runtime");
-        let view_type = runtime
-            .load_app(&application, "main.js")
-            .expect("application load");
+        let runtime = ShellRuntime::new_isolated_with_dependency_store(GitDependencyStore::new(cache)).expect("runtime");
+        let view_type = runtime.load_app(&application, "main.js").expect("application load");
         let label = runtime
             .with_js(|ctx| {
                 let class = view_type.value.clone().restore(ctx)?;
@@ -11102,19 +8384,13 @@ mod nested_view_lifecycle_tests {
     struct ChildMount(Entity<ScriptView>);
 
     impl gpui::Render for ChildMount {
-        fn render(
-            &mut self,
-            _: &mut Window,
-            _: &mut gpui::Context<Self>,
-        ) -> impl gpui::IntoElement {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
             self.0.clone()
         }
     }
 
     fn child_type(runtime: &Rc<ShellRuntime>, source: &str) -> ViewType {
-        let mut view_type = runtime
-            .load_source("nested-child.js", source)
-            .expect("load child view");
+        let mut view_type = runtime.load_source("nested-child.js", source).expect("load child view");
         view_type.application = Some(ApplicationGeneration::new(7));
         view_type
     }
@@ -11136,57 +8412,25 @@ export default class Child extends View { render(cx) { return "child"; } }
         view_type.application = Some(owner_application.clone());
         let window = cx.add_window(|_, _| gpui::Empty);
         let mut context = VisualTestContext::from_window(*window, cx);
-        let handle = context
-            .update(|window, cx| {
-                runtime.instantiate_nested_view(&view_type, owner_policy.clone(), None, window, cx)
-            })
-            .expect("child");
+        let handle = context.update(|window, cx| runtime.instantiate_nested_view(&view_type, owner_policy.clone(), None, window, cx)).expect("child");
         let token = 91;
-        runtime.nested_view_handles.borrow_mut().insert(
-            token,
-            NestedViewAlias {
-                handle,
-                provenance: NestedViewProvenance {
-                    application: Some(owner_application.clone()),
-                    policy: owner_policy.clone(),
-                },
-            },
-        );
-        let release = runtime
-            .entities()
-            .release_view(handle)
-            .expect("typed child release");
+        runtime
+            .nested_view_handles
+            .borrow_mut()
+            .insert(token, NestedViewAlias { handle, provenance: NestedViewProvenance { application: Some(owner_application.clone()), policy: owner_policy.clone() } });
+        let release = runtime.entities().release_view(handle).expect("typed child release");
         context.update(|_, cx| release.retire(cx));
         assert!(runtime.entities().view(handle).is_none());
 
         let foreign = context.update(|window, cx| {
-            let (_scope, _) = scope::enter_with_application(
-                &runtime,
-                window,
-                cx,
-                ScopePhase::Event,
-                None,
-                foreign_policy,
-                Some(foreign_application),
-            );
+            let (_scope, _) = scope::enter_with_application(&runtime, window, cx, ScopePhase::Event, None, foreign_policy, Some(foreign_application));
             runtime.with_js(|ctx| runtime.queue_nested_view_release(ctx, token))
         });
         assert!(foreign.is_err(), "foreign authority must be rejected");
-        assert!(
-            runtime.nested_view_handles.borrow().contains_key(&token),
-            "foreign release observed liveness and removed the dead alias"
-        );
+        assert!(runtime.nested_view_handles.borrow().contains_key(&token), "foreign release observed liveness and removed the dead alias");
 
         let owner = context.update(|window, cx| {
-            let (_scope, _) = scope::enter_with_application(
-                &runtime,
-                window,
-                cx,
-                ScopePhase::Event,
-                None,
-                owner_policy,
-                Some(owner_application),
-            );
+            let (_scope, _) = scope::enter_with_application(&runtime, window, cx, ScopePhase::Event, None, owner_policy, Some(owner_application));
             runtime.with_js(|ctx| runtime.queue_nested_view_release(ctx, token))
         });
         assert_eq!(owner.expect("owner call"), false);
@@ -11210,60 +8454,29 @@ export default class Child extends View { render(cx) { return "child"; } }
         view_type.application = Some(owner_application.clone());
         let window = cx.add_window(|_, _| gpui::Empty);
         let mut context = VisualTestContext::from_window(*window, cx);
-        let handle = context
-            .update(|window, cx| {
-                runtime.instantiate_nested_view(&view_type, owner_policy.clone(), None, window, cx)
-            })
-            .expect("child");
+        let handle = context.update(|window, cx| runtime.instantiate_nested_view(&view_type, owner_policy.clone(), None, window, cx)).expect("child");
         let token = 92;
-        runtime.nested_view_handles.borrow_mut().insert(
-            token,
-            NestedViewAlias {
-                handle,
-                provenance: NestedViewProvenance {
-                    application: Some(owner_application.clone()),
-                    policy: owner_policy.clone(),
-                },
-            },
-        );
+        runtime
+            .nested_view_handles
+            .borrow_mut()
+            .insert(token, NestedViewAlias { handle, provenance: NestedViewProvenance { application: Some(owner_application.clone()), policy: owner_policy.clone() } });
 
         let foreign = context.update(|window, cx| {
-            let (_scope, _) = scope::enter_with_application(
-                &runtime,
-                window,
-                cx,
-                ScopePhase::Event,
-                None,
-                foreign_policy,
-                Some(foreign_application),
-            );
+            let (_scope, _) = scope::enter_with_application(&runtime, window, cx, ScopePhase::Event, None, foreign_policy, Some(foreign_application));
             runtime.with_js(|ctx| runtime.queue_nested_view_notify(ctx, token))
         });
         assert!(foreign.is_err(), "foreign application must be rejected");
-        assert!(
-            runtime.nested_view_handles.borrow().contains_key(&token),
-            "a foreign notify must not invalidate the owner's alias"
-        );
+        assert!(runtime.nested_view_handles.borrow().contains_key(&token), "a foreign notify must not invalidate the owner's alias");
 
         let owner = context.update(|window, cx| {
-            let (_scope, _) = scope::enter_with_application(
-                &runtime,
-                window,
-                cx,
-                ScopePhase::Event,
-                None,
-                owner_policy,
-                Some(owner_application),
-            );
+            let (_scope, _) = scope::enter_with_application(&runtime, window, cx, ScopePhase::Event, None, owner_policy, Some(owner_application));
             runtime.with_js(|ctx| runtime.queue_nested_view_notify(ctx, token))
         });
         owner.expect("owner application can notify its live child");
     }
 
     #[gpui::test]
-    fn releasing_a_rendered_child_retires_callbacks_while_a_frame_retains_it(
-        cx: &mut TestAppContext,
-    ) {
+    fn releasing_a_rendered_child_retires_callbacks_while_a_frame_retains_it(cx: &mut TestAppContext) {
         let runtime = ShellRuntime::new_isolated().expect("runtime");
         let view_type = child_type(
             &runtime,
@@ -11284,47 +8497,25 @@ export default class Child extends View {
         let handle_slot = Rc::new(Cell::new(None));
         let handle_for_window = handle_slot.clone();
         let window = cx.add_window(move |window, cx| {
-            let handle = runtime_for_window
-                .instantiate_nested_view(&view_type, crate::policy::default(), None, window, cx)
-                .expect("child");
+            let handle = runtime_for_window.instantiate_nested_view(&view_type, crate::policy::default(), None, window, cx).expect("child");
             handle_for_window.set(Some(handle));
-            ChildMount(
-                runtime_for_window
-                    .entities()
-                    .view(handle)
-                    .expect("retained child"),
-            )
+            ChildMount(runtime_for_window.entities().view(handle).expect("retained child"))
         });
         let mut context = VisualTestContext::from_window(*window, cx);
         context.update(|window, cx| window.draw(cx).clear(cx));
 
         let handle = handle_slot.get().expect("child handle");
         let retained_frame = runtime.entities().view(handle).expect("frame entity clone");
-        let callback = runtime
-            .live_callback_ids()
-            .into_iter()
-            .next()
-            .expect("rendered click callback");
+        let callback = runtime.live_callback_ids().into_iter().next().expect("rendered click callback");
         assert_eq!(runtime.live_callbacks(), 1);
 
         assert!(context.update(|_, cx| runtime.release_view_handle(handle, cx)));
-        assert_eq!(
-            runtime.live_callbacks(),
-            0,
-            "release must retire current and previous callback generations immediately"
-        );
-        context.update(|window, cx| {
-            runtime.dispatch_click(callback, &ClickEvent::default(), window, cx)
-        });
-        let hits = runtime
-            .with_js(|ctx| ctx.globals().get::<_, usize>("child_hits"))
-            .expect("child hit count");
+        assert_eq!(runtime.live_callbacks(), 0, "release must retire current and previous callback generations immediately");
+        context.update(|window, cx| runtime.dispatch_click(callback, &ClickEvent::default(), window, cx));
+        let hits = runtime.with_js(|ctx| ctx.globals().get::<_, usize>("child_hits")).expect("child hit count");
         assert_eq!(hits, 0, "a released callback must be inert");
         assert!(runtime.entities().view(handle).is_none());
-        assert!(
-            !context.update(|_, cx| runtime.release_view_handle(handle, cx)),
-            "typed release must reject a stale view handle"
-        );
+        assert!(!context.update(|_, cx| runtime.release_view_handle(handle, cx)), "typed release must reject a stale view handle");
 
         drop(retained_frame);
         context.update(|window, _| window.remove_window());
@@ -11332,10 +8523,7 @@ export default class Child extends View {
         drop(context);
         let weak_runtime = Rc::downgrade(&runtime);
         drop(runtime);
-        assert!(
-            weak_runtime.upgrade().is_none(),
-            "retired callbacks must not keep the child and runtime in a cycle"
-        );
+        assert!(weak_runtime.upgrade().is_none(), "retired callbacks must not keep the child and runtime in a cycle");
     }
 
     #[gpui::test]
@@ -11372,55 +8560,20 @@ export default class Child extends View {
         let tasks_before = task_count();
         let records_before = runtime.entities().len();
 
-        let handle = context
-            .update(|window, cx| {
-                runtime.instantiate_nested_view(
-                    &view_type,
-                    crate::policy::default(),
-                    Some(props),
-                    window,
-                    cx,
-                )
-            })
-            .expect("instantiate nested child");
+        let handle = context.update(|window, cx| runtime.instantiate_nested_view(&view_type, crate::policy::default(), Some(props), window, cx)).expect("instantiate nested child");
 
-        let view = runtime
-            .entities()
-            .view(handle)
-            .expect("the returned handle retains the child entity");
-        assert!(
-            runtime.entities().focus(handle).is_none(),
-            "a view handle must never resolve as another retained type"
-        );
+        let view = runtime.entities().view(handle).expect("the returned handle retains the child entity");
+        assert!(runtime.entities().focus(handle).is_none(), "a view handle must never resolve as another retained type");
         let object = context.update(|_, cx| view.read(cx).object().clone());
-        let label = runtime
-            .with_js(|ctx| object.clone().restore(ctx)?.get::<_, String>("label"))
-            .expect("read initialized label");
+        let label = runtime.with_js(|ctx| object.clone().restore(ctx)?.get::<_, String>("label")).expect("read initialized label");
         assert_eq!(label, "from props");
-        let continued = runtime
-            .with_js(|ctx| object.clone().restore(ctx)?.get::<_, bool>("continued"))
-            .expect("read init continuation marker");
-        assert!(
-            continued,
-            "successful init promise jobs must drain before the child scope exits"
-        );
-        assert_eq!(
-            runtime.entities().len(),
-            records_before + 2,
-            "the continuation's retained state must be owned beside its child view"
-        );
-        assert_eq!(
-            task_count(),
-            tasks_before + 1,
-            "init work must be registered under the final child owner"
-        );
+        let continued = runtime.with_js(|ctx| object.clone().restore(ctx)?.get::<_, bool>("continued")).expect("read init continuation marker");
+        assert!(continued, "successful init promise jobs must drain before the child scope exits");
+        assert_eq!(runtime.entities().len(), records_before + 2, "the continuation's retained state must be owned beside its child view");
+        assert_eq!(task_count(), tasks_before + 1, "init work must be registered under the final child owner");
 
         assert!(context.update(|_, cx| runtime.release_view_handle(handle, cx)));
-        assert_eq!(
-            task_count(),
-            tasks_before,
-            "releasing the handle must cancel its exact-owner task even while a frame retains the entity"
-        );
+        assert_eq!(task_count(), tasks_before, "releasing the handle must cancel its exact-owner task even while a frame retains the entity");
         assert_eq!(runtime.entities().len(), records_before);
         drop(view);
         context.update(|_, _| {});
@@ -11471,72 +8624,24 @@ export default class Child extends View {
         let mut context = VisualTestContext::from_window(*window, cx);
         let records_before = runtime.entities().len();
         let tasks_before = task_count();
-        let parent = context
-            .update(|window, cx| {
-                runtime.instantiate_nested_view(
-                    &parent_type,
-                    crate::policy::default(),
-                    None,
-                    window,
-                    cx,
-                )
-            })
-            .expect("parent");
+        let parent = context.update(|window, cx| runtime.instantiate_nested_view(&parent_type, crate::policy::default(), None, window, cx)).expect("parent");
         let parent_entity = runtime.entities().view(parent).expect("parent entity");
         let child = context
             .update(|window, cx| {
-                let (_scope, _) = scope::enter_with_application(
-                    &runtime,
-                    window,
-                    cx,
-                    ScopePhase::Event,
-                    Some(parent_entity.clone()),
-                    crate::policy::default(),
-                    application.clone(),
-                );
-                runtime
-                    .with_js(|ctx| {
-                        ctx.globals()
-                            .get::<_, Function>("queue_parent_job")?
-                            .call::<_, ()>((context_object(ctx, ContextBinding::Ambient)?,))
-                    })
-                    .expect("queue parent continuation");
-                runtime.instantiate_nested_view(
-                    &child_type,
-                    crate::policy::default(),
-                    None,
-                    window,
-                    cx,
-                )
+                let (_scope, _) = scope::enter_with_application(&runtime, window, cx, ScopePhase::Event, Some(parent_entity.clone()), crate::policy::default(), application.clone());
+                runtime.with_js(|ctx| ctx.globals().get::<_, Function>("queue_parent_job")?.call::<_, ()>((context_object(ctx, ContextBinding::Ambient)?,))).expect("queue parent continuation");
+                runtime.instantiate_nested_view(&child_type, crate::policy::default(), None, window, cx)
             })
             .expect("child");
 
-        assert_eq!(
-            runtime
-                .with_js(|ctx| ctx.globals().get::<_, usize>("parent_continuations"))
-                .expect("parent count"),
-            1
-        );
-        assert_eq!(
-            runtime
-                .with_js(|ctx| ctx.globals().get::<_, usize>("child_continuations"))
-                .expect("child count"),
-            1
-        );
+        assert_eq!(runtime.with_js(|ctx| ctx.globals().get::<_, usize>("parent_continuations")).expect("parent count"), 1);
+        assert_eq!(runtime.with_js(|ctx| ctx.globals().get::<_, usize>("child_continuations")).expect("child count"), 1);
         assert_eq!(runtime.entities().len(), records_before + 4);
         assert_eq!(task_count(), tasks_before + 2);
 
         assert!(context.update(|_, cx| runtime.release_view_handle(child, cx)));
-        assert_eq!(
-            runtime.entities().len(),
-            records_before + 2,
-            "child release must preserve the parent view and its continuation-owned input"
-        );
-        assert_eq!(
-            task_count(),
-            tasks_before + 1,
-            "child release must preserve the parent continuation-owned timer"
-        );
+        assert_eq!(runtime.entities().len(), records_before + 2, "child release must preserve the parent view and its continuation-owned input");
+        assert_eq!(task_count(), tasks_before + 1, "child release must preserve the parent continuation-owned timer");
 
         assert!(context.update(|_, cx| runtime.release_view_handle(parent, cx)));
         assert_eq!(runtime.entities().len(), records_before);
@@ -11546,9 +8651,7 @@ export default class Child extends View {
     }
 
     #[gpui::test]
-    fn throwing_child_init_rolls_back_its_job_but_not_a_preexisting_parent_job(
-        cx: &mut TestAppContext,
-    ) {
+    fn throwing_child_init_rolls_back_its_job_but_not_a_preexisting_parent_job(cx: &mut TestAppContext) {
         let runtime = ShellRuntime::new_isolated().expect("runtime");
         let parent_type = child_type(
             &runtime,
@@ -11593,69 +8696,21 @@ export default class BrokenChild extends View {
         let mut context = VisualTestContext::from_window(*window, cx);
         let records_before = runtime.entities().len();
         let tasks_before = task_count();
-        let parent = context
-            .update(|window, cx| {
-                runtime.instantiate_nested_view(
-                    &parent_type,
-                    crate::policy::default(),
-                    None,
-                    window,
-                    cx,
-                )
-            })
-            .expect("parent");
+        let parent = context.update(|window, cx| runtime.instantiate_nested_view(&parent_type, crate::policy::default(), None, window, cx)).expect("parent");
         let parent_entity = runtime.entities().view(parent).expect("parent entity");
         let error = context
             .update(|window, cx| {
-                let (_scope, _) = scope::enter_with_application(
-                    &runtime,
-                    window,
-                    cx,
-                    ScopePhase::Event,
-                    Some(parent_entity.clone()),
-                    crate::policy::default(),
-                    application.clone(),
-                );
-                runtime
-                    .with_js(|ctx| {
-                        ctx.globals()
-                            .get::<_, Function>("queue_parent_job")?
-                            .call::<_, ()>((context_object(ctx, ContextBinding::Ambient)?,))
-                    })
-                    .expect("queue parent continuation");
-                runtime.instantiate_nested_view(
-                    &child_type,
-                    crate::policy::default(),
-                    None,
-                    window,
-                    cx,
-                )
+                let (_scope, _) = scope::enter_with_application(&runtime, window, cx, ScopePhase::Event, Some(parent_entity.clone()), crate::policy::default(), application.clone());
+                runtime.with_js(|ctx| ctx.globals().get::<_, Function>("queue_parent_job")?.call::<_, ()>((context_object(ctx, ContextBinding::Ambient)?,))).expect("queue parent continuation");
+                runtime.instantiate_nested_view(&child_type, crate::policy::default(), None, window, cx)
             })
             .expect_err("child init must fail");
 
         assert!(error.to_string().contains("mixed init failed"), "{error}");
-        assert_eq!(
-            runtime
-                .with_js(|ctx| ctx.globals().get::<_, usize>("parent_continuations"))
-                .expect("parent count"),
-            1
-        );
-        assert_eq!(
-            runtime
-                .with_js(|ctx| ctx.globals().get::<_, usize>("child_continuations"))
-                .expect("child count"),
-            1
-        );
-        assert_eq!(
-            runtime.entities().len(),
-            records_before + 2,
-            "failed child rollback must preserve the parent view and continuation-owned input"
-        );
-        assert_eq!(
-            task_count(),
-            tasks_before + 1,
-            "failed child rollback must preserve the parent continuation-owned timer"
-        );
+        assert_eq!(runtime.with_js(|ctx| ctx.globals().get::<_, usize>("parent_continuations")).expect("parent count"), 1);
+        assert_eq!(runtime.with_js(|ctx| ctx.globals().get::<_, usize>("child_continuations")).expect("child count"), 1);
+        assert_eq!(runtime.entities().len(), records_before + 2, "failed child rollback must preserve the parent view and continuation-owned input");
+        assert_eq!(task_count(), tasks_before + 1, "failed child rollback must preserve the parent continuation-owned timer");
 
         assert!(context.update(|_, cx| runtime.release_view_handle(parent, cx)));
         assert_eq!(runtime.entities().len(), records_before);
@@ -11665,9 +8720,7 @@ export default class BrokenChild extends View {
     }
 
     #[gpui::test]
-    fn successor_first_init_chain_fails_the_runtime_and_rolls_back_the_child(
-        cx: &mut TestAppContext,
-    ) {
+    fn successor_first_init_chain_fails_the_runtime_and_rolls_back_the_child(cx: &mut TestAppContext) {
         let runtime = ShellRuntime::new_isolated().expect("runtime");
         let parent_type = child_type(
             &runtime,
@@ -11701,63 +8754,22 @@ export default class BrokenChild extends View {
         );
         let window = cx.add_window(|_, _| gpui::Empty);
         let mut context = VisualTestContext::from_window(*window, cx);
-        let parent = context
-            .update(|window, cx| {
-                runtime.instantiate_nested_view(
-                    &parent_type,
-                    crate::policy::default(),
-                    None,
-                    window,
-                    cx,
-                )
-            })
-            .expect("parent");
+        let parent = context.update(|window, cx| runtime.instantiate_nested_view(&parent_type, crate::policy::default(), None, window, cx)).expect("parent");
         let parent_entity = runtime.entities().view(parent).expect("parent entity");
         let records_before = runtime.entities().len();
         let tasks_before = task_count();
 
         let error = context
-            .update(|window, cx| {
-                runtime.instantiate_nested_view(
-                    &child_type,
-                    crate::policy::default(),
-                    None,
-                    window,
-                    cx,
-                )
-            })
+            .update(|window, cx| runtime.instantiate_nested_view(&child_type, crate::policy::default(), None, window, cx))
             .expect_err("a non-quiescing init wave must fail within the host job bound");
 
         assert!(error.to_string().contains("job queue"), "{error}");
-        assert_eq!(
-            runtime.entities().len(),
-            records_before,
-            "terminal job failure must roll back the candidate child locally"
-        );
+        assert_eq!(runtime.entities().len(), records_before, "terminal job failure must roll back the candidate child locally");
         assert_eq!(task_count(), tasks_before);
-        context.update(|window, cx| {
-            scheduler::drain_after_render(
-                &runtime,
-                parent_entity.clone(),
-                crate::policy::default(),
-                window,
-                cx,
-            )
-        });
-        assert_eq!(
-            task_count(),
-            tasks_before,
-            "terminal pending jobs must not register a later deferred drain"
-        );
-        let disabled = context.update(|window, cx| {
-            runtime.instantiate_nested_view(&child_type, crate::policy::default(), None, window, cx)
-        });
-        assert!(
-            disabled
-                .expect_err("the failed runtime must refuse later script execution")
-                .to_string()
-                .contains("job queue")
-        );
+        context.update(|window, cx| scheduler::drain_after_render(&runtime, parent_entity.clone(), crate::policy::default(), window, cx));
+        assert_eq!(task_count(), tasks_before, "terminal pending jobs must not register a later deferred drain");
+        let disabled = context.update(|window, cx| runtime.instantiate_nested_view(&child_type, crate::policy::default(), None, window, cx));
+        assert!(disabled.expect_err("the failed runtime must refuse later script execution").to_string().contains("job queue"));
         assert!(context.update(|_, cx| runtime.release_view_handle(parent, cx)));
         drop(parent_entity);
     }
@@ -11765,11 +8777,7 @@ export default class BrokenChild extends View {
     #[gpui::test]
     fn nested_view_retains_the_real_loaded_application_lease(cx: &mut TestAppContext) {
         let runtime = ShellRuntime::new_isolated().expect("runtime");
-        let root = std::env::temp_dir().join(format!(
-            "gpui-shell-nested-view-lease-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
+        let root = std::env::temp_dir().join(format!("gpui-shell-nested-view-lease-{}-{:?}", std::process::id(), std::thread::current().id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("application directory");
         std::fs::write(
@@ -11783,50 +8791,25 @@ export default class Child extends View {
         )
         .expect("application source");
         let view_type = runtime.load_app(&root, "main.js").expect("loaded app");
-        let application = view_type
-            .application
-            .clone()
-            .expect("real application lease");
+        let application = view_type.application.clone().expect("real application lease");
         assert_eq!(runtime.app_modules.registration_count(), 1);
         let window = cx.add_window(|_, _| gpui::Empty);
         let mut context = VisualTestContext::from_window(*window, cx);
-        let handle = context
-            .update(|window, cx| {
-                runtime.instantiate_nested_view(
-                    &view_type,
-                    crate::policy::default(),
-                    None,
-                    window,
-                    cx,
-                )
-            })
-            .expect("nested loaded child");
+        let handle = context.update(|window, cx| runtime.instantiate_nested_view(&view_type, crate::policy::default(), None, window, cx)).expect("nested loaded child");
         let view = runtime.entities().view(handle).expect("retained child");
-        let child_application = context.update(|_, cx| {
-            view.read(cx)
-                .application_generation()
-                .expect("child application")
-        });
+        let child_application = context.update(|_, cx| view.read(cx).application_generation().expect("child application"));
         assert!(Rc::ptr_eq(&child_application, &application));
 
         drop(view_type);
-        assert_eq!(
-            runtime.app_modules.registration_count(),
-            1,
-            "the retained child object must keep its evaluated module lease"
-        );
+        assert_eq!(runtime.app_modules.registration_count(), 1, "the retained child object must keep its evaluated module lease");
         context.update(|_, cx| runtime.release_application_generation(&application, cx));
         cancel_application_tasks(&application);
-        assert!(
-            runtime.entities().view(handle).is_none(),
-            "application unload must remove the child's retained handle"
-        );
+        assert!(runtime.entities().view(handle).is_none(), "application unload must remove the child's retained handle");
         drop(view);
         drop(child_application);
         drop(application);
         context.update(|_, _| {});
-        assert_eq!(runtime.app_modules.registration_count(), 1,
-            "the code cache retains the resolver, not the retired incarnation");
+        assert_eq!(runtime.app_modules.registration_count(), 1, "the code cache retains the resolver, not the retired incarnation");
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -11852,54 +8835,19 @@ export default class Child extends View {
         let window = cx.add_window(|_, _| gpui::Empty);
         let mut context = VisualTestContext::from_window(*window, cx);
         let tasks_before = task_count();
-        let application_focus = context
-            .update(|_, cx| runtime.entities().create_focus(Some(application), cx))
-            .expect("room for one focus handle");
-        assert!(
-            !context.update(|_, cx| runtime.release_view_handle(application_focus, cx)),
-            "typed view release must reject a live handle of another retained type"
-        );
-        let first = context
-            .update(|window, cx| {
-                runtime.instantiate_nested_view(
-                    &view_type,
-                    crate::policy::default(),
-                    None,
-                    window,
-                    cx,
-                )
-            })
-            .expect("first child");
-        let second = context
-            .update(|window, cx| {
-                runtime.instantiate_nested_view(
-                    &view_type,
-                    crate::policy::default(),
-                    None,
-                    window,
-                    cx,
-                )
-            })
-            .expect("second child");
+        let application_focus = context.update(|_, cx| runtime.entities().create_focus(Some(application), cx)).expect("room for one focus handle");
+        assert!(!context.update(|_, cx| runtime.release_view_handle(application_focus, cx)), "typed view release must reject a live handle of another retained type");
+        let first = context.update(|window, cx| runtime.instantiate_nested_view(&view_type, crate::policy::default(), None, window, cx)).expect("first child");
+        let second = context.update(|window, cx| runtime.instantiate_nested_view(&view_type, crate::policy::default(), None, window, cx)).expect("second child");
 
         assert_eq!(task_count(), tasks_before + 2);
         assert!(context.update(|_, cx| runtime.release_view_handle(first, cx)));
         context.update(|_, _| {});
 
         assert!(runtime.entities().view(first).is_none());
-        assert!(
-            runtime.entities().view(second).is_some(),
-            "releasing one child must preserve its sibling"
-        );
-        assert!(
-            runtime.entities().focus(application_focus).is_some(),
-            "nested cleanup must not release application-owned retained state"
-        );
-        assert_eq!(
-            task_count(),
-            tasks_before + 1,
-            "nested cleanup must cancel only the released child's task"
-        );
+        assert!(runtime.entities().view(second).is_some(), "releasing one child must preserve its sibling");
+        assert!(runtime.entities().focus(application_focus).is_some(), "nested cleanup must not release application-owned retained state");
+        assert_eq!(task_count(), tasks_before + 1, "nested cleanup must cancel only the released child's task");
 
         assert!(context.update(|_, cx| runtime.release_view_handle(second, cx)));
         assert!(runtime.entities().release(application_focus));
@@ -11925,52 +8873,21 @@ export default class Child extends View {
         let window = cx.add_window(|_, _| gpui::Empty);
         let mut context = VisualTestContext::from_window(*window, cx);
         let tasks_before = task_count();
-        let parent = context
-            .update(|window, cx| {
-                runtime.instantiate_nested_view(
-                    &view_type,
-                    crate::policy::default(),
-                    None,
-                    window,
-                    cx,
-                )
-            })
-            .expect("parent child");
+        let parent = context.update(|window, cx| runtime.instantiate_nested_view(&view_type, crate::policy::default(), None, window, cx)).expect("parent child");
         let parent_entity = runtime.entities().view(parent).expect("parent entity");
         let descendant = context
             .update(|window, cx| {
-                let (_scope, _) = scope::enter_with_application(
-                    &runtime,
-                    window,
-                    cx,
-                    ScopePhase::Event,
-                    Some(parent_entity.clone()),
-                    crate::policy::default(),
-                    application.clone(),
-                );
-                runtime.instantiate_nested_view(
-                    &view_type,
-                    crate::policy::default(),
-                    None,
-                    window,
-                    cx,
-                )
+                let (_scope, _) = scope::enter_with_application(&runtime, window, cx, ScopePhase::Event, Some(parent_entity.clone()), crate::policy::default(), application.clone());
+                runtime.instantiate_nested_view(&view_type, crate::policy::default(), None, window, cx)
             })
             .expect("descendant child");
-        let retained_descendant = runtime
-            .entities()
-            .view(descendant)
-            .expect("descendant entity clone");
+        let retained_descendant = runtime.entities().view(descendant).expect("descendant entity clone");
 
         assert_eq!(task_count(), tasks_before + 2);
         assert!(context.update(|_, cx| runtime.release_view_handle(parent, cx)));
         assert!(runtime.entities().view(parent).is_none());
         assert!(runtime.entities().view(descendant).is_none());
-        assert_eq!(
-            task_count(),
-            tasks_before,
-            "subtree cleanup must cancel descendant tasks even while GPUI retains their entities"
-        );
+        assert_eq!(task_count(), tasks_before, "subtree cleanup must cancel descendant tasks even while GPUI retains their entities");
 
         drop(retained_descendant);
         drop(parent_entity);
@@ -12007,48 +8924,17 @@ export default class Child extends View {
         let mut context_a = VisualTestContext::from_window(*window_a, cx);
         let mut context_b = VisualTestContext::from_window(*window_b, &mut other);
         let tasks_before = task_count();
-        let handle_a = context_a
-            .update(|window, cx| {
-                runtime_a.instantiate_nested_view(
-                    &view_type_a,
-                    crate::policy::default(),
-                    None,
-                    window,
-                    cx,
-                )
-            })
-            .expect("first child");
-        let handle_b = context_b
-            .update(|window, cx| {
-                runtime_b.instantiate_nested_view(
-                    &view_type_b,
-                    crate::policy::default(),
-                    None,
-                    window,
-                    cx,
-                )
-            })
-            .expect("second child");
+        let handle_a = context_a.update(|window, cx| runtime_a.instantiate_nested_view(&view_type_a, crate::policy::default(), None, window, cx)).expect("first child");
+        let handle_b = context_b.update(|window, cx| runtime_b.instantiate_nested_view(&view_type_b, crate::policy::default(), None, window, cx)).expect("second child");
         let entity_a = runtime_a.entities().view(handle_a).expect("first entity");
         let entity_b = runtime_b.entities().view(handle_b).expect("second entity");
 
-        assert_eq!(
-            entity_a.entity_id(),
-            entity_b.entity_id(),
-            "fresh Apps must reproduce the local EntityId collision exercised by this test"
-        );
-        assert!(
-            !context_b.update(|_, cx| runtime_b.release_view_handle(handle_a, cx)),
-            "typed release must reject a handle from another runtime's store"
-        );
+        assert_eq!(entity_a.entity_id(), entity_b.entity_id(), "fresh Apps must reproduce the local EntityId collision exercised by this test");
+        assert!(!context_b.update(|_, cx| runtime_b.release_view_handle(handle_a, cx)), "typed release must reject a handle from another runtime's store");
         assert!(runtime_b.entities().view(handle_b).is_some());
         assert_eq!(task_count(), tasks_before + 2);
         assert!(context_a.update(|_, cx| runtime_a.release_view_handle(handle_a, cx)));
-        assert_eq!(
-            task_count(),
-            tasks_before + 1,
-            "releasing one App's colliding EntityId must preserve the other runtime's task"
-        );
+        assert_eq!(task_count(), tasks_before + 1, "releasing one App's colliding EntityId must preserve the other runtime's task");
         assert!(runtime_b.entities().view(handle_b).is_some());
 
         assert!(context_b.update(|_, cx| runtime_b.release_view_handle(handle_b, cx)));
@@ -12091,46 +8977,18 @@ export default class BrokenChild extends View {
             .expect("props");
         let window = cx.add_window(|_, _| gpui::Empty);
         let mut context = VisualTestContext::from_window(*window, cx);
-        let application_focus = context
-            .update(|_, cx| runtime.entities().create_focus(Some(application), cx))
-            .expect("room for one focus handle");
+        let application_focus = context.update(|_, cx| runtime.entities().create_focus(Some(application), cx)).expect("room for one focus handle");
         let records_before = runtime.entities().len();
         let tasks_before = task_count();
 
-        let error = context
-            .update(|window, cx| {
-                runtime.instantiate_nested_view(
-                    &view_type,
-                    crate::policy::default(),
-                    Some(props),
-                    window,
-                    cx,
-                )
-            })
-            .expect_err("child init must fail");
+        let error = context.update(|window, cx| runtime.instantiate_nested_view(&view_type, crate::policy::default(), Some(props), window, cx)).expect_err("child init must fail");
 
         assert!(error.to_string().contains("child init failed"), "{error}");
-        assert_eq!(
-            runtime.entities().len(),
-            records_before,
-            "the child handle and retained state created by init must roll back"
-        );
-        assert!(
-            runtime.entities().focus(application_focus).is_some(),
-            "rollback must preserve application-owned state"
-        );
-        assert_eq!(
-            task_count(),
-            tasks_before,
-            "rollback must cancel the candidate child's exact-owner task"
-        );
-        let continuations = runtime
-            .with_js(|ctx| ctx.globals().get::<_, usize>("failed_child_continuations"))
-            .expect("continuation count");
-        assert_eq!(
-            continuations, 1,
-            "init promise jobs must drain while the candidate child still owns the scope"
-        );
+        assert_eq!(runtime.entities().len(), records_before, "the child handle and retained state created by init must roll back");
+        assert!(runtime.entities().focus(application_focus).is_some(), "rollback must preserve application-owned state");
+        assert_eq!(task_count(), tasks_before, "rollback must cancel the candidate child's exact-owner task");
+        let continuations = runtime.with_js(|ctx| ctx.globals().get::<_, usize>("failed_child_continuations")).expect("continuation count");
+        assert_eq!(continuations, 1, "init promise jobs must drain while the candidate child still owns the scope");
 
         context.update(|window, cx| scheduler::drain_runtime_jobs(&runtime, window, cx));
         assert_eq!(runtime.entities().len(), records_before);
@@ -12154,10 +9012,7 @@ mod reserved_element_method_tests {
     /// would keep offering it on every component and the call would throw.
     #[test]
     fn the_declarations_withhold_exactly_the_behaviors_the_engine_gates() {
-        assert_eq!(
-            crate::typings::REGISTERED_COMMON_BEHAVIORS,
-            ["disabled", "selected", "on_click"]
-        );
+        assert_eq!(crate::typings::REGISTERED_COMMON_BEHAVIORS, ["disabled", "selected", "on_click"]);
     }
 
     /// A descriptor method whose name the prelude also defines is unreachable:
@@ -12169,14 +9024,8 @@ mod reserved_element_method_tests {
         let found = super::prelude_checked_vocabularies();
         let declared = crate::component_registry::prelude_checked_vocabularies_for_test();
         assert_eq!(
-            found
-                .iter()
-                .map(|(name, values)| (name.as_str(), values.len()))
-                .collect::<Vec<_>>(),
-            declared
-                .iter()
-                .map(|(name, values)| (*name, values.len()))
-                .collect::<Vec<_>>(),
+            found.iter().map(|(name, values)| (name.as_str(), values.len())).collect::<Vec<_>>(),
+            declared.iter().map(|(name, values)| (*name, values.len())).collect::<Vec<_>>(),
             "the prelude and PRELUDE_CHECKED_VOCABULARIES have drifted; a check \
              added to the prelude must be recorded there, or a registered \
              component can declare a vocabulary that never runs"
@@ -12193,10 +9042,7 @@ mod reserved_element_method_tests {
     fn the_prelude_still_owns_the_names_the_check_covers() {
         let owned = super::prelude_owned_element_methods();
         for (name, _) in crate::component_registry::prelude_checked_vocabularies_for_test() {
-            assert!(
-                owned.contains(&name),
-                "the prelude no longer defines `{name}`"
-            );
+            assert!(owned.contains(&name), "the prelude no longer defines `{name}`");
         }
     }
 }

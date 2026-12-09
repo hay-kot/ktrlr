@@ -145,7 +145,18 @@ pub fn ink_on(fill: Hsla) -> Hsla {
 /// A key chip: the shortcut a control answers to, in the colors of the
 /// surface it sits on.
 pub fn kbd(keys: impl Into<SharedString>, fg: Hsla, bg: Hsla) -> Div {
-    div().flex().flex_none().items_center().h(z(20.0)).px(z(6.0)).rounded(z(tokens::radius::CONTROL_SM)).bg(bg).text_color(fg).text_size(z(tokens::text::CAPTION)).font_weight(FontWeight::NORMAL).child(keys.into())
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(z(20.0))
+        .px(z(6.0))
+        .rounded(z(tokens::radius::CONTROL_SM))
+        .bg(bg)
+        .text_color(fg)
+        .text_size(z(tokens::text::CAPTION))
+        .font_weight(FontWeight::NORMAL)
+        .child(keys.into())
 }
 
 #[cfg(test)]

@@ -39,10 +39,7 @@ impl AppWindow {
     fn placed_sections(&self) -> Vec<Placed> {
         let Some(column) = self.shown_chrome().find(session_tree::SECTIONS) else { return Vec::new() };
         let bounds = self.bounds.borrow();
-        column.children().iter().enumerate()
-            .filter(|(_, n)| n.title.is_some() && !n.hidden)
-            .filter_map(|(i, n)| Some((n.id.clone(), i, *bounds.get(&n.id)?)))
-            .collect()
+        column.children().iter().enumerate().filter(|(_, n)| n.title.is_some() && !n.hidden).filter_map(|(i, n)| Some((n.id.clone(), i, *bounds.get(&n.id)?))).collect()
     }
 
     fn section_press(&mut self, at: Point<Pixels>) {
@@ -94,31 +91,39 @@ impl AppWindow {
             Some(div().absolute().left(column.left()).w(column.size.width).top(y - px(1.)).h(px(2.)).bg(c(settings::DRAG)))
         });
         let this = cx.entity().downgrade();
-        div().id("section-drag-layer").absolute().inset_0()
+        div()
+            .id("section-drag-layer")
+            .absolute()
+            .inset_0()
             .when(moving, |d| d.occlude().cursor(CursorStyle::ClosedHand))
             .children(line)
-            .child(canvas(|_, _, _| {}, move |_, _, window, _| {
-                let t = this.clone();
-                window.on_mouse_event(move |ev: &MouseDownEvent, phase, _, cx| {
-                    if phase == DispatchPhase::Capture && ev.button == MouseButton::Left && ev.click_count == 1 {
-                        let _ = t.update(cx, |this, _| this.section_press(ev.position));
-                    }
-                });
-                let t = this.clone();
-                window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
-                    if phase == DispatchPhase::Capture {
-                        let _ = t.update(cx, |this, cx| this.section_move(ev.position, ev.pressed_button == Some(MouseButton::Left), cx));
-                    }
-                });
-                let t = this.clone();
-                window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Capture && ev.button == MouseButton::Left
-                        && t.update(cx, |this, cx| this.section_release(window, cx)).unwrap_or(false)
-                    {
-                        cx.stop_propagation();
-                    }
-                });
-            }).absolute().size_full())
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |_, _, window, _| {
+                        let t = this.clone();
+                        window.on_mouse_event(move |ev: &MouseDownEvent, phase, _, cx| {
+                            if phase == DispatchPhase::Capture && ev.button == MouseButton::Left && ev.click_count == 1 {
+                                let _ = t.update(cx, |this, _| this.section_press(ev.position));
+                            }
+                        });
+                        let t = this.clone();
+                        window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                            if phase == DispatchPhase::Capture {
+                                let _ = t.update(cx, |this, cx| this.section_move(ev.position, ev.pressed_button == Some(MouseButton::Left), cx));
+                            }
+                        });
+                        let t = this.clone();
+                        window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
+                            if phase == DispatchPhase::Capture && ev.button == MouseButton::Left && t.update(cx, |this, cx| this.section_release(window, cx)).unwrap_or(false) {
+                                cx.stop_propagation();
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
             .into_any_element()
     }
 }
@@ -130,8 +135,7 @@ mod tests {
 
     fn sections() -> Vec<(String, usize, Bounds<gpui::Pixels>)> {
         // Three shown sections, 100 px tall, with a hidden one at index 1.
-        [("sessions", 0, 0.), ("terminals", 2, 100.), ("agents", 3, 200.)]
-            .into_iter().map(|(id, i, top)| (id.to_owned(), i, Bounds::new(point(px(0.), px(top)), size(px(200.), px(100.))))).collect()
+        [("sessions", 0, 0.), ("terminals", 2, 100.), ("agents", 3, 200.)].into_iter().map(|(id, i, top)| (id.to_owned(), i, Bounds::new(point(px(0.), px(top)), size(px(200.), px(100.))))).collect()
     }
 
     #[test]

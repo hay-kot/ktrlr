@@ -57,11 +57,7 @@ pub(crate) fn runs_skill(commands: &[CommandChoice], text: &str) -> bool {
 /// The row of a skill the person ran: `summary` is what they typed, `text` the Markdown the agent got (empty until it
 /// is known; a live claude stream never sends it).
 pub(crate) fn item(id: &str, typed: &str, body: &str) -> Item {
-    Item {
-        text: clip(body, MAX_BODY),
-        event: Some(HarnessEvent { kind: EventKind::Skill, summary: typed.trim().to_owned(), failed: false }),
-        ..adapter::item(id, ItemKind::Event)
-    }
+    Item { text: clip(body, MAX_BODY), event: Some(HarnessEvent { kind: EventKind::Skill, summary: typed.trim().to_owned(), failed: false }), ..adapter::item(id, ItemKind::Event) }
 }
 
 #[cfg(test)]

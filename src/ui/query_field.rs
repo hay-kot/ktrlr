@@ -44,12 +44,9 @@ pub enum Part {
 
 /// `-key:value` split into its parts, or None for a plain word.
 pub fn shape(token: &str) -> Option<(bool, String, &str)> {
-    let (negated, rest) = token
-        .strip_prefix('-')
-        .map_or((false, token), |r| (true, r));
+    let (negated, rest) = token.strip_prefix('-').map_or((false, token), |r| (true, r));
     let (key, value) = rest.split_once(':')?;
-    (!key.is_empty() && key.chars().all(|c| c.is_ascii_alphabetic()) && !value.is_empty())
-        .then(|| (negated, key.to_ascii_lowercase(), value))
+    (!key.is_empty() && key.chars().all(|c| c.is_ascii_alphabetic()) && !value.is_empty()).then(|| (negated, key.to_ascii_lowercase(), value))
 }
 
 fn words(text: &str) -> impl Iterator<Item = (usize, &str)> {
@@ -89,51 +86,28 @@ impl Grammar {
     /// Completions for the word that ends at `cursor`: a key while there is
     /// no colon, else values of that key from `values`. Nothing for a value
     /// typed out in full.
-    pub fn complete(
-        &self,
-        text: &str,
-        cursor: usize,
-        values: impl Fn(&str) -> Vec<String>,
-    ) -> Option<Completion> {
+    pub fn complete(&self, text: &str, cursor: usize, values: impl Fn(&str) -> Vec<String>) -> Option<Completion> {
         let before = text.get(..cursor)?;
         let start = before.rfind(char::is_whitespace).map_or(0, |i| i + 1);
         let word = &before[start..];
         let bare = word.strip_prefix('-').unwrap_or(word);
         let lead = word.len() - bare.len();
         let Some((key, typed)) = bare.split_once(':') else {
-            let items: Vec<String> = self
-                .keys
-                .iter()
-                .filter(|k| !bare.is_empty() && k.starts_with(&bare.to_ascii_lowercase()))
-                .map(|k| (*k).to_owned())
-                .collect();
-            return (!items.is_empty()).then(|| Completion {
-                range: start + lead..cursor,
-                items,
-            });
+            let items: Vec<String> = self.keys.iter().filter(|k| !bare.is_empty() && k.starts_with(&bare.to_ascii_lowercase())).map(|k| (*k).to_owned()).collect();
+            return (!items.is_empty()).then(|| Completion { range: start + lead..cursor, items });
         };
         let key = key.to_ascii_lowercase();
-        let from = if self.lists.contains(&key.as_str()) {
-            typed.rfind([',', '+']).map_or(0, |i| i + 1)
-        } else {
-            0
-        };
+        let from = if self.lists.contains(&key.as_str()) { typed.rfind([',', '+']).map_or(0, |i| i + 1) } else { 0 };
         let part = typed[from..].to_lowercase();
         let all = values(&key);
         if all.iter().any(|v| v.to_lowercase() == part) {
             return None;
         }
-        let (mut prefix, contains): (Vec<String>, Vec<String>) = all
-            .into_iter()
-            .filter(|v| v.to_lowercase().contains(&part))
-            .partition(|v| v.to_lowercase().starts_with(&part));
+        let (mut prefix, contains): (Vec<String>, Vec<String>) = all.into_iter().filter(|v| v.to_lowercase().contains(&part)).partition(|v| v.to_lowercase().starts_with(&part));
         prefix.extend(contains);
         prefix.truncate(8);
         let at = start + lead + key.len() + 1 + from;
-        (!prefix.is_empty()).then(|| Completion {
-            range: at..cursor,
-            items: prefix,
-        })
+        (!prefix.is_empty()).then(|| Completion { range: at..cursor, items: prefix })
     }
 }
 
@@ -148,15 +122,7 @@ pub struct Completion {
 /// The values each key completes: the dropdown's own lists, so typing and
 /// the dropdown offer the same things.
 pub fn completes(fields: &[FilterField]) -> HashMap<String, Vec<String>> {
-    fields
-        .iter()
-        .map(|f| {
-            (
-                f.key.to_string(),
-                f.values.iter().map(|v| v.value.to_string()).collect(),
-            )
-        })
-        .collect()
+    fields.iter().map(|f| (f.key.to_string(), f.values.iter().map(|v| v.value.to_string()).collect())).collect()
 }
 
 pub enum QueryEvent {
@@ -192,13 +158,7 @@ pub struct QueryField {
 impl EventEmitter<QueryEvent> for QueryField {}
 
 impl QueryField {
-    pub fn new(
-        id: &str,
-        placeholder: &str,
-        grammar: &'static Grammar,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(id: &str, placeholder: &str, grammar: &'static Grammar, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder.to_owned()));
         let changes = cx.subscribe(&input, |this: &mut Self, input, event: &InputEvent, cx| {
             if let InputEvent::Change = event {
@@ -209,34 +169,25 @@ impl QueryField {
             }
         });
         let menu = cx.new(|cx| FilterMenu::new(format!("{id}-filter-menu"), window, cx));
-        let menu_events = cx.subscribe_in(
-            &menu,
-            window,
-            |this, menu, event: &FilterEvent, window, cx| match event {
-                FilterEvent::Toggle { field, value } => {
-                    let next = (this.grammar.toggle)(&this.text(cx), field, value);
-                    this.input.update(cx, |s, cx| s.set_value(next, window, cx));
-                    cx.notify();
+        let menu_events = cx.subscribe_in(&menu, window, |this, menu, event: &FilterEvent, window, cx| match event {
+            FilterEvent::Toggle { field, value } => {
+                let next = (this.grammar.toggle)(&this.text(cx), field, value);
+                this.input.update(cx, |s, cx| s.set_value(next, window, cx));
+                cx.notify();
+            }
+            FilterEvent::Close => {
+                if menu.read(cx).has_focus(window, cx) {
+                    cx.emit(QueryEvent::MenuClosed);
                 }
-                FilterEvent::Close => {
-                    if menu.read(cx).has_focus(window, cx) {
-                        cx.emit(QueryEvent::MenuClosed);
-                    }
-                }
-            },
-        );
+            }
+        });
         let weak = cx.entity().downgrade();
         // The inputs bind the arrows, Enter and Esc as actions that run first.
         let keys = cx.intercept_keystrokes(move |event, window, cx| {
             let handled = weak
                 .update(cx, |this, cx| {
-                    let handled = this
-                        .menu
-                        .update(cx, |menu, cx| menu.handle_key(&event.keystroke, window, cx))
-                        || this.completion_key(&event.keystroke, window, cx);
-                    let plain_escape = event.keystroke.key == "escape"
-                        && !event.keystroke.modifiers.modified()
-                        && this.input.read(cx).focus_handle(cx).is_focused(window);
+                    let handled = this.menu.update(cx, |menu, cx| menu.handle_key(&event.keystroke, window, cx)) || this.completion_key(&event.keystroke, window, cx);
+                    let plain_escape = event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() && this.input.read(cx).focus_handle(cx).is_focused(window);
                     if !handled && plain_escape {
                         cx.emit(QueryEvent::Escape);
                     }
@@ -285,13 +236,7 @@ impl QueryField {
     /// A text that differs only in its surrounding spaces keeps the field as
     /// typed: owners save the query trimmed and write it back on each change,
     /// which would eat the space before the next term (t-zcl4zef3).
-    pub fn set_text(
-        &mut self,
-        text: String,
-        focus: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn set_text(&mut self, text: String, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.text(cx).trim() != text.trim() {
             let end = text.len();
             self.input.update(cx, |s, cx| {
@@ -315,12 +260,7 @@ impl QueryField {
 
     /// What the dropdown lists and the field completes: `extra` adds values
     /// for keys the dropdown does not show.
-    pub fn set_fields(
-        &mut self,
-        fields: Vec<FilterField>,
-        extra: HashMap<String, Vec<String>>,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn set_fields(&mut self, fields: Vec<FilterField>, extra: HashMap<String, Vec<String>>, cx: &mut Context<Self>) {
         let mut all = completes(&fields);
         all.extend(extra);
         self.completes = all;
@@ -328,37 +268,19 @@ impl QueryField {
     }
 
     /// Opens the dropdown under its button, at `field` when given, or closes it.
-    pub fn open_filter(
-        &mut self,
-        open: bool,
-        field: Option<&str>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn open_filter(&mut self, open: bool, field: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         if !open {
             self.menu.update(cx, |menu, cx| menu.close(window, cx));
             return;
         }
         let at = self.anchors.below("filter", point(px(0.0), px(0.0)));
-        self.menu
-            .update(cx, |menu, cx| menu.open(at, field, window, cx));
+        self.menu.update(cx, |menu, cx| menu.open(at, field, window, cx));
     }
 
     /// The Filter button: opens the dropdown below it, or closes it.
-    pub fn toggle_filter(
-        &mut self,
-        pointer: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn toggle_filter(&mut self, pointer: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let at = self.anchors.below("filter", pointer);
-        self.menu.update(cx, |menu, cx| {
-            if menu.is_open() {
-                menu.close(window, cx)
-            } else {
-                menu.open(at, None, window, cx)
-            }
-        });
+        self.menu.update(cx, |menu, cx| if menu.is_open() { menu.close(window, cx) } else { menu.open(at, None, window, cx) });
     }
 
     fn completion(&self, cx: &App) -> Option<Completion> {
@@ -367,18 +289,11 @@ impl QueryField {
         if self.completion_closed.as_deref() == Some(text.as_str()) {
             return None;
         }
-        self.grammar.complete(&text, input.cursor(), |key| {
-            self.completes.get(key).cloned().unwrap_or_default()
-        })
+        self.grammar.complete(&text, input.cursor(), |key| self.completes.get(key).cloned().unwrap_or_default())
     }
 
     /// Arrows, Tab, Enter and Esc for the completions while the field types.
-    fn completion_key(
-        &mut self,
-        keystroke: &Keystroke,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    fn completion_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.input.read(cx).focus_handle(cx).is_focused(window) {
             return false;
         }
@@ -403,13 +318,7 @@ impl QueryField {
 
     /// Puts the item in place of the typed word. A value at the end of the
     /// text gets a space after it, so the next token can start.
-    fn accept(
-        &mut self,
-        completion: &Completion,
-        at: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn accept(&mut self, completion: &Completion, at: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(item) = completion.items.get(at) else {
             return;
         };
@@ -439,25 +348,14 @@ impl QueryField {
             .into_iter()
             .filter_map(|(range, part)| {
                 let style = match part {
-                    Part::Key => HighlightStyle {
-                        color: Some(c("dim")),
-                        ..Default::default()
-                    },
+                    Part::Key => HighlightStyle { color: Some(c("dim")), ..Default::default() },
                     Part::Value => return None,
-                    Part::Unknown => HighlightStyle {
-                        underline: Some(UnderlineStyle {
-                            thickness: px(1.0),
-                            color: Some(super::danger()),
-                            wavy: true,
-                        }),
-                        ..Default::default()
-                    },
+                    Part::Unknown => HighlightStyle { underline: Some(UnderlineStyle { thickness: px(1.0), color: Some(super::danger()), wavy: true }), ..Default::default() },
                 };
                 Some(TextDecoration::new(range, style))
             })
             .collect();
-        self.input
-            .update(cx, |s, cx| s.set_decorations(decorations, cx));
+        self.input.update(cx, |s, cx| s.set_decorations(decorations, cx));
         self.decorated = Some(text.to_owned());
     }
 
@@ -471,34 +369,21 @@ impl QueryField {
         let at = self.completion_at.min(completion.items.len() - 1);
         let rows = completion.items.iter().enumerate().map(|(n, item)| {
             let shown = completion.clone();
-            super::select::row(
-                SharedString::from(format!("{}-complete-{n}", self.id)),
-                n == at,
-                true,
-            )
-            .cursor_pointer()
-            .font_family(SharedString::from(settings::get().font_family.clone()))
-            .text_size(z(tokens::text::BODY))
-            .child(item.clone())
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.accept(&shown, n, window, cx);
-                }),
-            )
+            super::select::row(SharedString::from(format!("{}-complete-{n}", self.id)), n == at, true)
+                .cursor_pointer()
+                .font_family(SharedString::from(settings::get().font_family.clone()))
+                .text_size(z(tokens::text::BODY))
+                .child(item.clone())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.accept(&shown, n, window, cx);
+                    }),
+                )
         });
-        let list =
-            super::select::popover_chrome(SharedString::from(format!("{}-completion", self.id)))
-                .min_w(z(220.0))
-                .max_w(field.size.width.max(z(220.0)))
-                .p(z(4.0))
-                .children(rows);
-        Some(
-            deferred(super::popover::place(MenuAt::Below(field)).child(list))
-                .with_priority(40)
-                .into_any_element(),
-        )
+        let list = super::select::popover_chrome(SharedString::from(format!("{}-completion", self.id))).min_w(z(220.0)).max_w(field.size.width.max(z(220.0))).p(z(4.0)).children(rows);
+        Some(deferred(super::popover::place(MenuAt::Below(field)).child(list)).with_priority(40).into_any_element())
     }
 
     /// The X in the field: clears the whole text. Faded, not gone, when there is nothing to clear.
@@ -507,22 +392,28 @@ impl QueryField {
         let el = if self.sidebar {
             sidebar_clear(id, empty)
         } else {
-            div().id(id).flex_none().rounded(z(tokens::radius::SM)).hover(|s| s.bg(c("hover"))).child(super::icon(Icon::Close, 12.0, c("dim"))).when(empty, |d| d.opacity(tokens::fade::DISABLED)).when(!empty, |d| d.cursor_pointer())
+            div()
+                .id(id)
+                .flex_none()
+                .rounded(z(tokens::radius::SM))
+                .hover(|s| s.bg(c("hover")))
+                .child(super::icon(Icon::Close, 12.0, c("dim")))
+                .when(empty, |d| d.opacity(tokens::fade::DISABLED))
+                .when(!empty, |d| d.cursor_pointer())
         };
         el.when(!empty, |d| {
-                d.on_click(cx.listener(|this, _, window, cx| {
-                    this.input.update(cx, |s, cx| s.set_value("", window, cx));
-                    this.focus(window, cx);
-                    cx.notify();
-                }))
-            })
+            d.on_click(cx.listener(|this, _, window, cx| {
+                this.input.update(cx, |s, cx| s.set_value("", window, cx));
+                this.focus(window, cx);
+                cx.notify();
+            }))
+        })
     }
 }
 
 impl Render for QueryField {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.input
-            .update(cx, |s, _| s.set_editor_style(super::input_style()));
+        self.input.update(cx, |s, _| s.set_editor_style(super::input_style()));
         let text = self.text(cx);
         self.decorate(&text, cx);
         let count = (self.grammar.count)(&text);
@@ -543,9 +434,7 @@ impl Render for QueryField {
             .child(super::icon(Icon::Filter, 13.0, c("muted")))
             .child("Filter")
             .children(badge)
-            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
-                this.toggle_filter(event.position(), window, cx)
-            }));
+            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| this.toggle_filter(event.position(), window, cx)));
         let completion = self.render_completion(window, cx);
         let hint = self.hint.clone().unwrap_or_default();
         if self.sidebar {
@@ -577,42 +466,20 @@ impl QueryField {
     /// The sidebar row: search icon, the text, its clear X, and Filter as a
     /// header icon. A filter that is on turns Filter's icon to the accent with
     /// a dot, the one state a sidebar header icon shows.
-    fn render_sidebar(
-        &self,
-        hint: SharedString,
-        count: usize,
-        open: bool,
-        text: &str,
-        completion: Option<AnyElement>,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    fn render_sidebar(&self, hint: SharedString, count: usize, open: bool, text: &str, completion: Option<AnyElement>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let on = count > 0;
         let tip = if on { format!("Filter ({count} on)") } else { "Filter".to_owned() };
         let button = sidebar_icons::header_frame(SharedString::from(format!("{}-filter", self.id)))
             .when(open, |d| d.bg(c("hover")))
             .child(self.anchors.track("filter"))
-            .child(if on {
-                super::icon(Icon::Filter, sidebar_icons::HEADER_ICON, c("accent"))
-            } else {
-                sidebar_icons::button_icon(Icon::Filter, sidebar_icons::HEADER_ICON)
-            })
+            .child(if on { super::icon(Icon::Filter, sidebar_icons::HEADER_ICON, c("accent")) } else { sidebar_icons::button_icon(Icon::Filter, sidebar_icons::HEADER_ICON) })
             .when(on, |d| d.child(div().absolute().top(z(3.0)).right(z(3.0)).size(z(5.0)).rounded_full().bg(c("accent"))))
             .tooltip(move |_, cx| cx.new(|_| super::Tip(tip.clone().into())).into())
-            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
-                this.toggle_filter(event.position(), window, cx)
-            }));
+            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| this.toggle_filter(event.position(), window, cx)));
         let field = sidebar_search(SharedString::from(format!("{}-field", self.id)), &self.input, self.clear_button(text.is_empty(), cx))
             .child(self.anchors.track("search"))
             .tooltip(move |_, cx| cx.new(|_| super::Tip(hint.clone())).into());
-        div()
-            .flex()
-            .items_center()
-            .gap(z(2.0))
-            .w_full()
-            .child(field)
-            .child(button)
-            .children(completion)
-            .child(self.menu.clone())
+        div().flex().items_center().gap(z(2.0)).w_full().child(field).child(button).children(completion).child(self.menu.clone())
     }
 }
 

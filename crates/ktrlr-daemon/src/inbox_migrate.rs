@@ -12,18 +12,16 @@ use std::sync::Arc;
 use ::inbox::workflow;
 use ::inbox::{FolderRecord, InboxMove, Migration, SheetMove, graph};
 use ktrlr_ops::core::machines::LOCAL;
-use ktrlr_ops::core::workflow::{
-    MigratedInbox, MigratedSheet, WorkflowMigrateIn, WorkflowMigrateOut,
-};
+use ktrlr_ops::core::workflow::{MigratedInbox, MigratedSheet, WorkflowMigrateIn, WorkflowMigrateOut};
 use ktrlr_proto::{ErrorKind, RpcError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sessions::{ItemKind, LOCAL_MACHINE};
 
-use crate::plugins::Piece;
 use crate::Inner;
 use crate::errors::session_error;
 use crate::inbox::{DIR, now_ms};
+use crate::plugins::Piece;
 
 const OLD_DIR: &str = "inbox";
 const PLAN_FILE: &str = ".migration.json";
@@ -80,20 +78,8 @@ fn old_sheets(inner: &Inner) -> Vec<(String, PathBuf)> {
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|entry| {
-            !entry.file_name().to_string_lossy().starts_with('.')
-                && entry
-                    .path()
-                    .extension()
-                    .is_some_and(|ext| ext == OLD_EXTENSION)
-                && entry.path().is_file()
-        })
-        .filter_map(|entry| {
-            Some((
-                entry.path().file_stem()?.to_string_lossy().into_owned(),
-                entry.path(),
-            ))
-        })
+        .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.') && entry.path().extension().is_some_and(|ext| ext == OLD_EXTENSION) && entry.path().is_file())
+        .filter_map(|entry| Some((entry.path().file_stem()?.to_string_lossy().into_owned(), entry.path())))
         .collect();
     found.sort();
     found
@@ -106,28 +92,13 @@ fn pending(inner: &Inner) -> bool {
 /// Reads a sheet in the old shape and writes it in the new one: every `inbox` node becomes a `deliver` node with the same id and
 /// position that names a new inbox, whose id `next_inbox_id` makes. The layout is the editor's, so comments are not kept
 /// (the `.yaml.migrated` file has them).
-fn translate(
-    stem: &str,
-    text: &str,
-    mut next_inbox_id: impl FnMut() -> String,
-) -> Result<(String, String, Vec<InboxPlan>), String> {
+fn translate(stem: &str, text: &str, mut next_inbox_id: impl FnMut() -> String) -> Result<(String, String, Vec<InboxPlan>), String> {
     let raw: serde_yaml::Value = serde_yaml::from_str(text).map_err(|e| e.to_string())?;
-    let title = raw
-        .get("name")
-        .and_then(serde_yaml::Value::as_str)
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .unwrap_or(stem)
-        .to_owned();
+    let title = raw.get("name").and_then(serde_yaml::Value::as_str).map(str::trim).filter(|name| !name.is_empty()).unwrap_or(stem).to_owned();
     let mut nodes = Vec::new();
     let mut inboxes = Vec::new();
-    for node in raw
-        .get("nodes")
-        .and_then(serde_yaml::Value::as_sequence)
-        .ok_or("nodes is a list")?
-    {
-        let Value::Object(mut fields) = serde_json::to_value(node).map_err(|e| e.to_string())?
-        else {
+    for node in raw.get("nodes").and_then(serde_yaml::Value::as_sequence).ok_or("nodes is a list")? {
+        let Value::Object(mut fields) = serde_json::to_value(node).map_err(|e| e.to_string())? else {
             return Err("a node is a mapping".into());
         };
         let id = fields.remove("id").unwrap_or(Value::Null);
@@ -135,29 +106,11 @@ fn translate(
         let pos = fields.remove("pos").unwrap_or(Value::Null);
         if kind == "inbox" {
             let node_id = id.as_str().ok_or("a node needs an id")?;
-            let title = fields
-                .get("title")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|title| !title.is_empty())
-                .ok_or_else(|| format!("inbox node {node_id:?} needs a title"))?
-                .to_owned();
-            let folder = fields
-                .get("folder")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|folder| !folder.is_empty())
-                .map(str::to_owned);
+            let title = fields.get("title").and_then(Value::as_str).map(str::trim).filter(|title| !title.is_empty()).ok_or_else(|| format!("inbox node {node_id:?} needs a title"))?.to_owned();
+            let folder = fields.get("folder").and_then(Value::as_str).map(str::trim).filter(|folder| !folder.is_empty()).map(str::to_owned);
             let inbox = next_inbox_id();
-            inboxes.push(InboxPlan {
-                from: format!("{stem}/{node_id}"),
-                id: inbox.clone(),
-                title,
-                folder,
-            });
-            nodes.push(
-                json!({ "id": id, "type": "deliver", "pos": pos, "fields": { "inbox": inbox } }),
-            );
+            inboxes.push(InboxPlan { from: format!("{stem}/{node_id}"), id: inbox.clone(), title, folder });
+            nodes.push(json!({ "id": id, "type": "deliver", "pos": pos, "fields": { "inbox": inbox } }));
         } else {
             nodes.push(json!({ "id": id, "type": kind, "pos": pos, "fields": fields }));
         }
@@ -179,82 +132,41 @@ fn build_plan(inner: &Inner) -> Plan {
     for (stem, path) in old_sheets(inner) {
         let old_text = std::fs::read_to_string(&path).unwrap_or_default();
         let workflow = ::inbox::new_workflow_id();
-        let translated = translate(&stem, &old_text, ::inbox::new_inbox_id).and_then(
-            |(title, new_text, inboxes)| {
-                workflow::parse(&workflow, &new_text)?;
-                Ok((title, new_text, inboxes))
-            },
-        );
+        let translated = translate(&stem, &old_text, ::inbox::new_inbox_id).and_then(|(title, new_text, inboxes)| {
+            workflow::parse(&workflow, &new_text)?;
+            Ok((title, new_text, inboxes))
+        });
         match translated {
             Ok((title, new_text, inboxes)) => {
                 for name in inboxes.iter().filter_map(|inbox| inbox.folder.as_ref()) {
                     if !folders.iter().any(|folder| folder.name == *name) {
-                        folders.push(FolderPlan {
-                            id: ::inbox::new_folder_id(),
-                            name: name.clone(),
-                        });
+                        folders.push(FolderPlan { id: ::inbox::new_folder_id(), name: name.clone() });
                     }
                 }
-                sheets.push(SheetPlan {
-                    sheet: stem,
-                    workflow,
-                    title,
-                    old_text,
-                    new_text: Some(new_text),
-                    error: None,
-                    inboxes,
-                });
+                sheets.push(SheetPlan { sheet: stem, workflow, title, old_text, new_text: Some(new_text), error: None, inboxes });
             }
-            Err(error) => sheets.push(SheetPlan {
-                workflow: stem.clone(),
-                title: stem.clone(),
-                sheet: stem,
-                old_text,
-                new_text: None,
-                error: Some(error),
-                inboxes: Vec::new(),
-            }),
+            Err(error) => sheets.push(SheetPlan { workflow: stem.clone(), title: stem.clone(), sheet: stem, old_text, new_text: None, error: Some(error), inboxes: Vec::new() }),
         }
     }
     Plan { sheets, folders }
 }
 
 fn load_or_build(inner: &Inner) -> Plan {
-    std::fs::read_to_string(plan_file(inner))
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_else(|| build_plan(inner))
+    std::fs::read_to_string(plan_file(inner)).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_else(|| build_plan(inner))
 }
 
 fn folder_id<'a>(plan: &'a Plan, name: &str) -> Option<&'a str> {
-    plan.folders
-        .iter()
-        .find(|folder| folder.name == name)
-        .map(|folder| folder.id.as_str())
+    plan.folders.iter().find(|folder| folder.name == name).map(|folder| folder.id.as_str())
 }
 
 fn to_migration(plan: &Plan) -> Migration {
     Migration {
-        sheets: plan
-            .sheets
-            .iter()
-            .filter(|sheet| sheet.error.is_none())
-            .map(|sheet| SheetMove {
-                sheet: sheet.sheet.clone(),
-                workflow: sheet.workflow.clone(),
-            })
-            .collect(),
+        sheets: plan.sheets.iter().filter(|sheet| sheet.error.is_none()).map(|sheet| SheetMove { sheet: sheet.sheet.clone(), workflow: sheet.workflow.clone() }).collect(),
         folders: plan
             .folders
             .iter()
             .enumerate()
-            .map(|(position, folder)| FolderRecord {
-                id: folder.id.clone(),
-                name: folder.name.clone(),
-                parent: None,
-                position: position as i64,
-                collapsed: false,
-            })
+            .map(|(position, folder)| FolderRecord { id: folder.id.clone(), name: folder.name.clone(), parent: None, position: position as i64, collapsed: false })
             .collect(),
         inboxes: plan
             .sheets
@@ -264,11 +176,7 @@ fn to_migration(plan: &Plan) -> Migration {
                 from: inbox.from.clone(),
                 id: inbox.id.clone(),
                 title: inbox.title.clone(),
-                folder: inbox
-                    .folder
-                    .as_deref()
-                    .and_then(|name| folder_id(plan, name))
-                    .map(str::to_owned),
+                folder: inbox.folder.as_deref().and_then(|name| folder_id(plan, name)).map(str::to_owned),
             })
             .collect(),
     }
@@ -276,19 +184,10 @@ fn to_migration(plan: &Plan) -> Migration {
 
 /// `(old target, new id)` for the tags of inboxes and of folders. An old folder target is `<sheet>/<folder name>`.
 fn tag_moves(plan: &Plan) -> (Vec<(String, String)>, Vec<(String, String)>) {
-    let inboxes = plan
-        .sheets
-        .iter()
-        .flat_map(|sheet| sheet.inboxes.iter())
-        .map(|inbox| (inbox.from.clone(), inbox.id.clone()))
-        .collect();
+    let inboxes = plan.sheets.iter().flat_map(|sheet| sheet.inboxes.iter()).map(|inbox| (inbox.from.clone(), inbox.id.clone())).collect();
     let mut folders = Vec::new();
     for sheet in &plan.sheets {
-        for name in sheet
-            .inboxes
-            .iter()
-            .filter_map(|inbox| inbox.folder.as_ref())
-        {
+        for name in sheet.inboxes.iter().filter_map(|inbox| inbox.folder.as_ref()) {
             let old = format!("{}/{name}", sheet.sheet);
             if let Some(id) = folder_id(plan, name)
                 && !folders.iter().any(|(known, _)| *known == old)
@@ -300,20 +199,14 @@ fn tag_moves(plan: &Plan) -> (Vec<(String, String)>, Vec<(String, String)>) {
     (inboxes, folders)
 }
 
-pub(crate) fn migrate(
-    inner: &Arc<Inner>,
-    input: &WorkflowMigrateIn,
-) -> Result<WorkflowMigrateOut, RpcError> {
+pub(crate) fn migrate(inner: &Arc<Inner>, input: &WorkflowMigrateIn) -> Result<WorkflowMigrateOut, RpcError> {
     run(inner, input.dry_run)
 }
 
 /// What the daemon does at start. A failure leaves the old files where they are and says why.
 pub(crate) fn run_at_start(inner: &Arc<Inner>) {
     match run(inner, false) {
-        Ok(done) if done.pending => tracing::info!(
-            sheets = done.sheets.len(),
-            "migrated the inbox sheets to workflows"
-        ),
+        Ok(done) if done.pending => tracing::info!(sheets = done.sheets.len(), "migrated the inbox sheets to workflows"),
         Ok(_) => {}
         Err(error) => {
             tracing::error!(error = %error.message, "cannot migrate the inbox sheets to workflows; the old files are untouched")
@@ -322,18 +215,7 @@ pub(crate) fn run_at_start(inner: &Arc<Inner>) {
 }
 
 fn run(inner: &Arc<Inner>, dry_run: bool) -> Result<WorkflowMigrateOut, RpcError> {
-    let nothing = |pending| WorkflowMigrateOut {
-        machine: LOCAL.to_owned(),
-        dry_run,
-        pending,
-        sheets: Vec::new(),
-        folders: Vec::new(),
-        memberships: 0,
-        marks: 0,
-        exec_items: 0,
-        kv_rows: 0,
-        tagged: 0,
-    };
+    let nothing = |pending| WorkflowMigrateOut { machine: LOCAL.to_owned(), dry_run, pending, sheets: Vec::new(), folders: Vec::new(), memberships: 0, marks: 0, exec_items: 0, kv_rows: 0, tagged: 0 };
     if !pending(inner) {
         return Ok(nothing(false));
     }
@@ -342,54 +224,24 @@ fn run(inner: &Arc<Inner>, dry_run: bool) -> Result<WorkflowMigrateOut, RpcError
     let (inbox_tags, folder_tags) = tag_moves(&plan);
     if dry_run {
         let state = inner.state();
-        let counts = state
-            .inbox
-            .store
-            .count_migration(&migration)
-            .map_err(unavailable)?;
-        let tagged = |kind: ItemKind, moves: &[(String, String)]| {
-            moves
-                .iter()
-                .filter(|(old, _)| {
-                    state
-                        .sessions
-                        .item_tags((LOCAL_MACHINE, kind, old))
-                        .is_ok_and(|tags| !tags.is_empty())
-                })
-                .count() as u64
-        };
+        let counts = state.inbox.store.count_migration(&migration).map_err(unavailable)?;
+        let tagged =
+            |kind: ItemKind, moves: &[(String, String)]| moves.iter().filter(|(old, _)| state.sessions.item_tags((LOCAL_MACHINE, kind, old)).is_ok_and(|tags| !tags.is_empty())).count() as u64;
         let tagged = tagged(ItemKind::Inbox, &inbox_tags) + tagged(ItemKind::Folder, &folder_tags);
         let sheets = plan
             .sheets
             .iter()
             .map(|sheet| MigratedSheet {
                 sheet: sheet.sheet.clone(),
-                workflow: if sheet.error.is_some() {
-                    sheet.workflow.clone()
-                } else {
-                    "wf-<new>".to_owned()
-                },
+                workflow: if sheet.error.is_some() { sheet.workflow.clone() } else { "wf-<new>".to_owned() },
                 title: sheet.title.clone(),
-                inboxes: sheet
-                    .inboxes
-                    .iter()
-                    .map(|inbox| MigratedInbox {
-                        from: inbox.from.clone(),
-                        id: "in-<new>".to_owned(),
-                        title: inbox.title.clone(),
-                        folder: inbox.folder.clone(),
-                    })
-                    .collect(),
+                inboxes: sheet.inboxes.iter().map(|inbox| MigratedInbox { from: inbox.from.clone(), id: "in-<new>".to_owned(), title: inbox.title.clone(), folder: inbox.folder.clone() }).collect(),
                 error: sheet.error.clone(),
             })
             .collect();
         return Ok(WorkflowMigrateOut {
             sheets,
-            folders: plan
-                .folders
-                .iter()
-                .map(|folder| folder.name.clone())
-                .collect(),
+            folders: plan.folders.iter().map(|folder| folder.name.clone()).collect(),
             memberships: counts.memberships as u64,
             marks: counts.marks as u64,
             exec_items: counts.exec_items as u64,
@@ -402,19 +254,9 @@ fn run(inner: &Arc<Inner>, dry_run: bool) -> Result<WorkflowMigrateOut, RpcError
     save_plan(inner, &plan)?;
     {
         let mut state = inner.state();
-        state
-            .inbox
-            .store
-            .apply_migration(&migration, now_ms())
-            .map_err(unavailable)?;
-        state
-            .sessions
-            .move_item_tags(LOCAL_MACHINE, ItemKind::Inbox, &inbox_tags)
-            .map_err(session_error)?;
-        state
-            .sessions
-            .move_item_tags(LOCAL_MACHINE, ItemKind::Folder, &folder_tags)
-            .map_err(session_error)?;
+        state.inbox.store.apply_migration(&migration, now_ms()).map_err(unavailable)?;
+        state.sessions.move_item_tags(LOCAL_MACHINE, ItemKind::Inbox, &inbox_tags).map_err(session_error)?;
+        state.sessions.move_item_tags(LOCAL_MACHINE, ItemKind::Folder, &folder_tags).map_err(session_error)?;
     }
     put_files_in_place(inner, &plan)?;
     let made: Vec<Piece> = plan.sheets.iter().map(|sheet| Piece::Workflow(&sheet.workflow)).collect();
@@ -422,8 +264,7 @@ fn run(inner: &Arc<Inner>, dry_run: bool) -> Result<WorkflowMigrateOut, RpcError
     for sheet in &plan.sheets {
         let old = old_dir(inner).join(format!("{}.{OLD_EXTENSION}", sheet.sheet));
         if old.exists() {
-            std::fs::rename(&old, old.with_extension("yaml.migrated"))
-                .map_err(|e| unavailable_text(format!("cannot rename {}: {e}", old.display())))?;
+            std::fs::rename(&old, old.with_extension("yaml.migrated")).map_err(|e| unavailable_text(format!("cannot rename {}: {e}", old.display())))?;
         }
     }
     let _ = std::fs::remove_file(plan_file(inner));
@@ -435,28 +276,11 @@ fn run(inner: &Arc<Inner>, dry_run: bool) -> Result<WorkflowMigrateOut, RpcError
             sheet: sheet.sheet.clone(),
             workflow: sheet.workflow.clone(),
             title: sheet.title.clone(),
-            inboxes: sheet
-                .inboxes
-                .iter()
-                .map(|inbox| MigratedInbox {
-                    from: inbox.from.clone(),
-                    id: inbox.id.clone(),
-                    title: inbox.title.clone(),
-                    folder: inbox.folder.clone(),
-                })
-                .collect(),
+            inboxes: sheet.inboxes.iter().map(|inbox| MigratedInbox { from: inbox.from.clone(), id: inbox.id.clone(), title: inbox.title.clone(), folder: inbox.folder.clone() }).collect(),
             error: sheet.error.clone(),
         })
         .collect();
-    Ok(WorkflowMigrateOut {
-        sheets,
-        folders: plan
-            .folders
-            .iter()
-            .map(|folder| folder.name.clone())
-            .collect(),
-        ..nothing(true)
-    })
+    Ok(WorkflowMigrateOut { sheets, folders: plan.folders.iter().map(|folder| folder.name.clone()).collect(), ..nothing(true) })
 }
 
 fn save_plan(inner: &Inner, plan: &Plan) -> Result<(), RpcError> {
@@ -465,8 +289,7 @@ fn save_plan(inner: &Inner, plan: &Plan) -> Result<(), RpcError> {
         return Ok(());
     }
     let text = serde_json::to_string_pretty(plan).map_err(|e| unavailable_text(e.to_string()))?;
-    std::fs::write(&path, text)
-        .map_err(|e| unavailable_text(format!("cannot write {}: {e}", path.display())))
+    std::fs::write(&path, text).map_err(|e| unavailable_text(format!("cannot write {}: {e}", path.display())))
 }
 
 /// Writes every new file into a staging folder and renames the folder to `workflows/`, so `workflows/` appears whole or not at all.
@@ -482,10 +305,7 @@ fn put_files_in_place(inner: &Inner, plan: &Plan) -> Result<(), RpcError> {
         std::fs::create_dir_all(&staging)?;
         for sheet in &plan.sheets {
             let text = sheet.new_text.as_deref().unwrap_or(&sheet.old_text);
-            std::fs::write(
-                staging.join(format!("{}.{OLD_EXTENSION}", sheet.workflow)),
-                text,
-            )?;
+            std::fs::write(staging.join(format!("{}.{OLD_EXTENSION}", sheet.workflow)), text)?;
         }
         std::fs::rename(&staging, &target)
     };

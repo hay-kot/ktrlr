@@ -310,12 +310,7 @@ impl Workflow {
     /// The deliver nodes a source node can reach, through script nodes or not, in the order of the nodes.
     pub fn deliveries_of(&self, source: &str) -> Vec<&Node> {
         let seen = self.reachable_from(source);
-        self.nodes
-            .iter()
-            .filter(|node| {
-                matches!(node.kind, NodeKind::Deliver(_)) && seen.contains(&node.id.as_str())
-            })
-            .collect()
+        self.nodes.iter().filter(|node| matches!(node.kind, NodeKind::Deliver(_)) && seen.contains(&node.id.as_str())).collect()
     }
 
     /// The notify nodes a source node can reach, in the order of the nodes.
@@ -534,20 +529,13 @@ pub fn valid_id(id: &str) -> bool {
 
 /// A workflow file's stem: letters, digits, `-`, `_` and `.`, not starting with a dot.
 pub fn valid_stem(stem: &str) -> bool {
-    !stem.is_empty()
-        && stem.len() <= 64
-        && !stem.starts_with('.')
-        && stem
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    !stem.is_empty() && stem.len() <= 64 && !stem.starts_with('.') && stem.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
 /// Reads `text` as the workflow `id`. The error names the first problem, with the node it is in.
 pub fn parse(id: &str, text: &str) -> Result<Workflow, String> {
     if !valid_id(id) {
-        return Err(format!(
-            "{id:?} is not a workflow id: use letters, digits, '-', '_' and '.' in the file name"
-        ));
+        return Err(format!("{id:?} is not a workflow id: use letters, digits, '-', '_' and '.' in the file name"));
     }
     let raw: RawWorkflow = serde_yaml::from_str(text).map_err(|e| e.to_string())?;
     let description = match raw.description {
@@ -572,16 +560,10 @@ pub fn parse(id: &str, text: &str) -> Result<Workflow, String> {
             NodeKind::Source(_) => 1,
             NodeKind::Script(script) => script.outputs,
             NodeKind::Deliver(_) => {
-                return Err(format!(
-                    "wires[{index}]: {} -> {}: a deliver node has no output",
-                    wire.from, wire.to
-                ));
+                return Err(format!("wires[{index}]: {} -> {}: a deliver node has no output", wire.from, wire.to));
             }
             NodeKind::Notify(_) => {
-                return Err(format!(
-                    "wires[{index}]: {} -> {}: a notify node has no output",
-                    wire.from, wire.to
-                ));
+                return Err(format!("wires[{index}]: {} -> {}: a notify node has no output", wire.from, wire.to));
             }
             NodeKind::Start(start) => {
                 return Err(format!("wires[{index}]: {} -> {}: a {} node has no output", wire.from, wire.to, start.type_name()));
@@ -593,38 +575,12 @@ pub fn parse(id: &str, text: &str) -> Result<Workflow, String> {
         if out >= outputs {
             return Err(format!("wires[{index}]: {} has {outputs} {}, so out {out} does not exist", wire.from, if outputs == 1 { "output" } else { "outputs" }));
         }
-        wires.push(Wire {
-            from: wire.from,
-            out,
-            to: wire.to,
-        });
+        wires.push(Wire { from: wire.from, out, to: wire.to });
     }
-    let workflow = Workflow {
-        id: id.to_owned(),
-        name: raw
-            .name
-            .filter(|name| !name.trim().is_empty())
-            .unwrap_or_else(|| id.to_owned()),
-        description,
-        nodes,
-        wires,
-    };
+    let workflow = Workflow { id: id.to_owned(), name: raw.name.filter(|name| !name.trim().is_empty()).unwrap_or_else(|| id.to_owned()), description, nodes, wires };
     if workflow.topological_order().len() != workflow.nodes.len() {
-        let stuck: Vec<&str> = workflow
-            .nodes
-            .iter()
-            .filter(|node| {
-                !workflow
-                    .topological_order()
-                    .iter()
-                    .any(|done| done.id == node.id)
-            })
-            .map(|node| node.id.as_str())
-            .collect();
-        return Err(format!(
-            "the wires make a cycle through {}",
-            stuck.join(", ")
-        ));
+        let stuck: Vec<&str> = workflow.nodes.iter().filter(|node| !workflow.topological_order().iter().any(|done| done.id == node.id)).map(|node| node.id.as_str()).collect();
+        return Err(format!("the wires make a cycle through {}", stuck.join(", ")));
     }
     Ok(workflow)
 }
@@ -649,9 +605,7 @@ fn parse_node(value: Value) -> Result<Node, String> {
         "chat" => NodeKind::Start(Start::Chat(chat(rest).map_err(|e| format!("node {id:?}: {e}"))?)),
         "session" => NodeKind::Start(Start::Session(session(rest).map_err(|e| format!("node {id:?}: {e}"))?)),
         other => {
-            return Err(format!(
-                "node {id:?}: {other:?} is not a node type this version reads (github, exec, cron, script, deliver, notify, chat, session)"
-            ));
+            return Err(format!("node {id:?}: {other:?} is not a node type this version reads (github, exec, cron, script, deliver, notify, chat, session)"));
         }
     };
     Ok(Node { id, description, pos, kind })
@@ -877,58 +831,29 @@ mod tests {
     #[test]
     fn a_workflow_reads_its_nodes_wires_and_defaults() {
         let workflow = parse("work", GOOD).unwrap();
-        assert_eq!(
-            (workflow.id.as_str(), workflow.name.as_str()),
-            ("work", "Work")
-        );
-        let NodeKind::Source(Source::Github(github)) = &workflow.nodes[0].kind else {
-            panic!("a github node")
-        };
-        assert_eq!(
-            (github.limit, github.interval, github.account.as_deref()),
-            (30, Duration::from_secs(120), None)
-        );
+        assert_eq!((workflow.id.as_str(), workflow.name.as_str()), ("work", "Work"));
+        let NodeKind::Source(Source::Github(github)) = &workflow.nodes[0].kind else { panic!("a github node") };
+        assert_eq!((github.limit, github.interval, github.account.as_deref()), (30, Duration::from_secs(120), None));
         assert_eq!(workflow.nodes[0].pos, Some([80.0, 120.0]));
-        let NodeKind::Deliver(deliver) = &workflow.nodes[1].kind else {
-            panic!("a deliver node")
-        };
+        let NodeKind::Deliver(deliver) = &workflow.nodes[1].kind else { panic!("a deliver node") };
         assert_eq!(deliver.target(), (None, "in-3k9x0abq"));
         assert_eq!(workflow.deliveries_of("my-prs").len(), 1);
 
-        let remote = parse(
-            "w",
-            "nodes:\n  - {id: d, type: deliver, inbox: \"box/in-1\"}\n",
-        )
-        .unwrap();
-        let NodeKind::Deliver(deliver) = &remote.nodes[0].kind else {
-            panic!()
-        };
+        let remote = parse("w", "nodes:\n  - {id: d, type: deliver, inbox: \"box/in-1\"}\n").unwrap();
+        let NodeKind::Deliver(deliver) = &remote.nodes[0].kind else { panic!() };
         assert_eq!(deliver.target(), (Some("box"), "in-1"));
         assert_eq!(deliver.binding(), None);
         let bound = parse("w", "nodes:\n  - {id: d, type: deliver, inbox: $inbox.infra_prs}\n").unwrap();
         let NodeKind::Deliver(deliver) = &bound.nodes[0].kind else { panic!() };
         assert_eq!(deliver.binding(), Some("infra_prs"));
         for bad in ["a/b/c", "/x", "x/", " ", "$inbox.", "$inbox.Alerts", "$inbox.a-b"] {
-            assert!(
-                parse(
-                    "w",
-                    &format!("nodes:\n  - {{id: d, type: deliver, inbox: \"{bad}\"}}\n")
-                )
-                .unwrap_err()
-                .contains("inbox"),
-                "{bad}"
-            );
+            assert!(parse("w", &format!("nodes:\n  - {{id: d, type: deliver, inbox: \"{bad}\"}}\n")).unwrap_err().contains("inbox"), "{bad}");
         }
 
         let bare = parse("w", "nodes:\n  - {id: a, type: github, query: x}\n  - {id: b, type: deliver, inbox: in-b}\nwires: [{from: a, to: b}]\n").unwrap();
         assert_eq!(bare.name, "w", "a workflow without a name takes its file's");
-        let NodeKind::Source(Source::Github(github)) = &bare.nodes[0].kind else {
-            panic!()
-        };
-        assert_eq!(
-            (github.limit, github.interval),
-            (DEFAULT_LIMIT, DEFAULT_INTERVAL)
-        );
+        let NodeKind::Source(Source::Github(github)) = &bare.nodes[0].kind else { panic!() };
+        assert_eq!((github.limit, github.interval), (DEFAULT_LIMIT, DEFAULT_INTERVAL));
     }
 
     #[test]
@@ -941,67 +866,25 @@ mod tests {
             ("nodes:\n  - {id: a, type: script, code: x, timeout: 2m}\n", "timeout"),
             ("nodes:\n  - {id: a, type: script, code: x, timeout: soon}\n", "timeout"),
             ("nodes:\n  - {id: a, type: script, code: \" \"}\n", "empty"),
-            (
-                "nodes:\n  - {id: a, type: github, query: x}\n  - {id: b, type: script, code: x}\nwires: [{from: b, to: a}]\n",
-                "takes no input",
-            ),
+            ("nodes:\n  - {id: a, type: github, query: x}\n  - {id: b, type: script, code: x}\nwires: [{from: b, to: a}]\n", "takes no input"),
             (
                 "nodes:\n  - {id: a, type: github, query: x}\n  - {id: b, type: script, code: x, outputs: 2}\n  - {id: c, type: deliver, inbox: in-t}\nwires: [{from: a, to: b}, {from: b, out: 2, to: c}]\n",
                 "does not exist",
             ),
-            (
-                "nodes:\n  - {id: a, type: script, code: x}\n  - {id: b, type: script, code: x}\nwires: [{from: a, to: b}, {from: b, to: a}]\n",
-                "cycle",
-            ),
-            (
-                "nodes:\n  - {id: a, type: script, code: x}\nwires: [{from: a, to: a}]\n",
-                "cycle",
-            ),
-            (
-                "nodes:\n  - {id: a, type: github, query: x, extra: 1}\n",
-                "extra",
-            ),
-            (
-                "nodes:\n  - {id: a, type: deliver, inbox: in-t, query: x}\n",
-                "query",
-            ),
+            ("nodes:\n  - {id: a, type: script, code: x}\n  - {id: b, type: script, code: x}\nwires: [{from: a, to: b}, {from: b, to: a}]\n", "cycle"),
+            ("nodes:\n  - {id: a, type: script, code: x}\nwires: [{from: a, to: a}]\n", "cycle"),
+            ("nodes:\n  - {id: a, type: github, query: x, extra: 1}\n", "extra"),
+            ("nodes:\n  - {id: a, type: deliver, inbox: in-t, query: x}\n", "query"),
             ("nodes:\n  - {id: a, type: github}\n", "query"),
-            (
-                "nodes:\n  - {id: a, type: github, query: x, limit: 101}\n",
-                "limit",
-            ),
-            (
-                "nodes:\n  - {id: a, type: github, query: x, limit: 0}\n",
-                "limit",
-            ),
-            (
-                "nodes:\n  - {id: a, type: github, query: x, interval: 30s}\n",
-                "interval",
-            ),
-            (
-                "nodes:\n  - {id: a, type: github, query: x, interval: soon}\n",
-                "interval",
-            ),
-            (
-                "nodes:\n  - {id: a, type: github, query: x}\n  - {id: a, type: deliver, inbox: in-t}\n",
-                "two nodes",
-            ),
-            (
-                "nodes:\n  - {id: a/b, type: deliver, inbox: in-t}\n",
-                "node id",
-            ),
-            (
-                "nodes:\n  - {id: a, type: github, query: x}\n  - {id: b, type: deliver, inbox: in-t}\nwires: [{from: a, to: c}]\n",
-                "no node \"c\"",
-            ),
-            (
-                "nodes:\n  - {id: a, type: github, query: x}\n  - {id: b, type: deliver, inbox: in-t}\nwires: [{from: b, to: a}]\n",
-                "no output",
-            ),
-            (
-                "nodes:\n  - {id: a, type: github, query: x}\n  - {id: b, type: deliver, inbox: in-t}\nwires: [{from: a, out: 1, to: b}]\n",
-                "does not exist",
-            ),
+            ("nodes:\n  - {id: a, type: github, query: x, limit: 101}\n", "limit"),
+            ("nodes:\n  - {id: a, type: github, query: x, limit: 0}\n", "limit"),
+            ("nodes:\n  - {id: a, type: github, query: x, interval: 30s}\n", "interval"),
+            ("nodes:\n  - {id: a, type: github, query: x, interval: soon}\n", "interval"),
+            ("nodes:\n  - {id: a, type: github, query: x}\n  - {id: a, type: deliver, inbox: in-t}\n", "two nodes"),
+            ("nodes:\n  - {id: a/b, type: deliver, inbox: in-t}\n", "node id"),
+            ("nodes:\n  - {id: a, type: github, query: x}\n  - {id: b, type: deliver, inbox: in-t}\nwires: [{from: a, to: c}]\n", "no node \"c\""),
+            ("nodes:\n  - {id: a, type: github, query: x}\n  - {id: b, type: deliver, inbox: in-t}\nwires: [{from: b, to: a}]\n", "no output"),
+            ("nodes:\n  - {id: a, type: github, query: x}\n  - {id: b, type: deliver, inbox: in-t}\nwires: [{from: a, out: 1, to: b}]\n", "does not exist"),
             ("nodes:\n  - {id: a, type: exec, timeout: 5s}\n", "command"),
             ("nodes:\n  - {id: a, type: exec, command: x}\n", "timeout"),
             ("nodes:\n  - {id: a, type: exec, command: \" \", timeout: 5s}\n", "command is empty"),
@@ -1055,7 +938,9 @@ mod tests {
         assert_eq!(starts, [("c", "chat", 1), ("s", "session", 3)]);
         let NodeKind::Start(Start::Session(session)) = &workflow.nodes[2].kind else { panic!("a session node") };
         assert_eq!((session.tags.as_slice(), session.task.as_deref(), session.machine.as_deref()), (&["a".to_owned()][..], None, None));
-        let plugin = parse("w", "nodes:\n  - {id: src, type: cron, schedule: \"@daily\"}\n  - {id: c, type: chat, workspace: \"orchestration:orchestration\", prompt: go}\nwires: [{from: src, to: c}]\n").unwrap();
+        let plugin =
+            parse("w", "nodes:\n  - {id: src, type: cron, schedule: \"@daily\"}\n  - {id: c, type: chat, workspace: \"orchestration:orchestration\", prompt: go}\nwires: [{from: src, to: c}]\n")
+                .unwrap();
         let NodeKind::Start(Start::Chat(chat)) = &plugin.nodes[1].kind else { panic!("a chat node") };
         assert_eq!(chat.workspace, "orchestration:orchestration", "a plugin workspace's key names it");
         let out = parse("w", "nodes:\n  - {id: c, type: chat, workspace: home, prompt: go}\n  - {id: d, type: deliver, inbox: in-1}\nwires: [{from: c, to: d}]\n").unwrap_err();
@@ -1100,45 +985,12 @@ mod tests {
     #[test]
     fn an_exec_node_reads_its_fields_and_defaults() {
         let workflow = parse("w", "nodes:\n  - id: e\n    type: exec\n    command: ./list.sh --all\n    timeout: 90s\n    cwd: ~/code\n    env: {A: b, C: d}\n    interval: 2m\n  - {id: d, type: exec, command: x, timeout: 500ms, cwd: /srv}\n  - {id: m, type: deliver, inbox: in-m}\nwires: [{from: e, to: m}]\n").unwrap();
-        let NodeKind::Source(source @ Source::Exec(exec)) = &workflow.nodes[0].kind else {
-            panic!("an exec node")
-        };
-        assert_eq!(
-            (
-                exec.command.as_str(),
-                exec.timeout,
-                exec.cwd.as_deref(),
-                exec.interval
-            ),
-            (
-                "./list.sh --all",
-                Duration::from_secs(90),
-                Some("~/code"),
-                Duration::from_secs(120)
-            )
-        );
-        assert_eq!(
-            exec.env,
-            BTreeMap::from([
-                ("A".to_owned(), "b".to_owned()),
-                ("C".to_owned(), "d".to_owned())
-            ])
-        );
-        assert_eq!(
-            (
-                source.type_name(),
-                source.key_scope("w/e"),
-                source.answers_completely()
-            ),
-            ("exec", "w/e".to_owned(), true)
-        );
-        let NodeKind::Source(Source::Exec(defaults)) = &workflow.nodes[1].kind else {
-            panic!()
-        };
-        assert_eq!(
-            (defaults.interval, defaults.env.len(), defaults.timeout),
-            (DEFAULT_EXEC_INTERVAL, 0, Duration::from_millis(500))
-        );
+        let NodeKind::Source(source @ Source::Exec(exec)) = &workflow.nodes[0].kind else { panic!("an exec node") };
+        assert_eq!((exec.command.as_str(), exec.timeout, exec.cwd.as_deref(), exec.interval), ("./list.sh --all", Duration::from_secs(90), Some("~/code"), Duration::from_secs(120)));
+        assert_eq!(exec.env, BTreeMap::from([("A".to_owned(), "b".to_owned()), ("C".to_owned(), "d".to_owned())]));
+        assert_eq!((source.type_name(), source.key_scope("w/e"), source.answers_completely()), ("exec", "w/e".to_owned(), true));
+        let NodeKind::Source(Source::Exec(defaults)) = &workflow.nodes[1].kind else { panic!() };
+        assert_eq!((defaults.interval, defaults.env.len(), defaults.timeout), (DEFAULT_EXEC_INTERVAL, 0, Duration::from_millis(500)));
         let many: String = (0..=MAX_EXEC_ENV).map(|n| format!("V{n}: x, ")).collect();
         assert!(parse("w", &format!("nodes:\n  - {{id: a, type: exec, command: x, timeout: 5s, env: {{{many}}}}}\n")).unwrap_err().contains("at most 32"));
         let github = Source::Github(Github { query: "q".into(), limit: 1, interval: DEFAULT_INTERVAL, account: Some("ghe.example".into()) });
@@ -1150,37 +1002,11 @@ mod tests {
     #[test]
     fn a_script_node_sits_between_a_source_and_inboxes() {
         let workflow = parse("w", ROUTED).unwrap();
-        let NodeKind::Script(script) = &workflow.nodes[1].kind else {
-            panic!("a script node")
-        };
-        assert_eq!(
-            (script.outputs, script.timeout, script.code.as_str()),
-            (2, Duration::from_millis(500), "return [msg, null];")
-        );
-        assert_eq!(
-            workflow.wires[2],
-            Wire {
-                from: "split".into(),
-                out: 1,
-                to: "b".into()
-            }
-        );
-        assert_eq!(
-            workflow
-                .deliveries_of("src")
-                .iter()
-                .map(|n| n.id.as_str())
-                .collect::<Vec<_>>(),
-            ["a", "b"]
-        );
-        assert_eq!(
-            workflow
-                .topological_order()
-                .iter()
-                .map(|n| n.id.as_str())
-                .collect::<Vec<_>>(),
-            ["src", "split", "a", "b"]
-        );
+        let NodeKind::Script(script) = &workflow.nodes[1].kind else { panic!("a script node") };
+        assert_eq!((script.outputs, script.timeout, script.code.as_str()), (2, Duration::from_millis(500), "return [msg, null];"));
+        assert_eq!(workflow.wires[2], Wire { from: "split".into(), out: 1, to: "b".into() });
+        assert_eq!(workflow.deliveries_of("src").iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+        assert_eq!(workflow.topological_order().iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), ["src", "split", "a", "b"]);
         let defaults = parse("w", "nodes:\n  - {id: s, type: script, code: x}\n").unwrap();
         let NodeKind::Script(script) = &defaults.nodes[0].kind else { panic!() };
         assert_eq!((script.outputs, script.timeout), (1, DEFAULT_TIMEOUT));
@@ -1197,10 +1023,7 @@ mod tests {
     fn a_notify_node_reads_its_fields_and_defaults() {
         let good = parse("w", "nodes:\n  - {id: n, type: notify, title: \"{{repo}}\", body: \"#{{num}}\", level: needs, cooldown: 1h}\n").unwrap();
         let NodeKind::Notify(notify) = &good.nodes[0].kind else { panic!("a notify node") };
-        assert_eq!(
-            (notify.title.as_str(), notify.body.as_deref(), notify.level, notify.cooldown),
-            ("{{repo}}", Some("#{{num}}"), NotifyLevel::Needs, Duration::from_secs(3600))
-        );
+        assert_eq!((notify.title.as_str(), notify.body.as_deref(), notify.level, notify.cooldown), ("{{repo}}", Some("#{{num}}"), NotifyLevel::Needs, Duration::from_secs(3600)));
         let bare = parse("w", "nodes:\n  - {id: n, type: notify}\n").unwrap();
         let NodeKind::Notify(notify) = &bare.nodes[0].kind else { panic!() };
         assert_eq!((notify.title.as_str(), notify.body.as_deref(), notify.level, notify.cooldown), ("{{title}}", None, NotifyLevel::Info, Duration::from_secs(300)));
@@ -1212,14 +1035,9 @@ mod tests {
 
     #[test]
     fn a_notify_node_refuses_bad_fields_and_an_output_wire() {
-        for (field, expect) in [
-            ("level: loud", "level"),
-            ("cooldown: 25h", "cooldown"),
-            ("cooldown: 2d", "cooldown"),
-            ("cooldown: soon", "cooldown"),
-            ("title: \" \"", "title"),
-            ("color: red", "color"),
-        ] {
+        for (field, expect) in
+            [("level: loud", "level"), ("cooldown: 25h", "cooldown"), ("cooldown: 2d", "cooldown"), ("cooldown: soon", "cooldown"), ("title: \" \"", "title"), ("color: red", "color")]
+        {
             let error = parse("w", &format!("nodes:\n  - {{id: n, type: notify, {field}}}\n")).unwrap_err();
             assert!(error.contains(expect), "{field}: {error}");
         }

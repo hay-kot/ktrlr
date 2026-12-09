@@ -150,7 +150,24 @@ mod tests {
     use crate::drive_view::memory_data::MemoryRow;
 
     fn row(title: &str, scope: &str, kind: &str, status: &str, author_kind: &str) -> MemoryRow {
-        MemoryRow { id: title.into(), machine: "local".into(), scope: scope.into(), title: title.into(), kind: kind.into(), author: String::new(), author_kind: author_kind.into(), score: 0, updated_at: String::new(), stale: false, status: status.into(), approved: false, private: false, tags: vec![], cites_stale: false, last_used: crate::ui::time::stamp(crate::ui::time::now() * 1000) }
+        MemoryRow {
+            id: title.into(),
+            machine: "local".into(),
+            scope: scope.into(),
+            title: title.into(),
+            kind: kind.into(),
+            author: String::new(),
+            author_kind: author_kind.into(),
+            score: 0,
+            updated_at: String::new(),
+            stale: false,
+            status: status.into(),
+            approved: false,
+            private: false,
+            tags: vec![],
+            cites_stale: false,
+            last_used: crate::ui::time::stamp(crate::ui::time::now() * 1000),
+        }
     }
 
     fn passes(q: &str, r: &MemoryRow) -> bool {
@@ -196,7 +213,11 @@ mod tests {
 
     #[test]
     fn the_dropdown_counts_values_and_writes_tokens() {
-        let rows = [row("a", "repo/acme/app", "lesson", "active", "agent"), row("b", "repo/acme/app", "hazard", "retired", "person"), MemoryRow { approved: true, ..row("c", "global", "lesson", "active", "agent") }];
+        let rows = [
+            row("a", "repo/acme/app", "lesson", "active", "agent"),
+            row("b", "repo/acme/app", "hazard", "retired", "person"),
+            MemoryRow { approved: true, ..row("c", "global", "lesson", "active", "agent") },
+        ];
         let built = fields(&rows, "kind:lesson,gone");
         let by = |key: &str| built.iter().find(|f| f.key == key).unwrap().values.iter().map(|v| (v.value.to_string(), v.count, v.checked)).collect::<Vec<_>>();
         assert_eq!(by("kind"), [("gone".into(), 0, true), ("hazard".into(), 1, false), ("lesson".into(), 2, true)]);

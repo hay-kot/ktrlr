@@ -28,4 +28,3 @@ pub fn code_view(state: &Entity<EditorState>) -> Div {
     let reader = settings();
     div().size_full().font_family(crate::settings::get().font_family.clone()).text_size(z(reader.text_size - 1.0)).child(Editor::new(state))
 }
-

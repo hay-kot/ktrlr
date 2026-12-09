@@ -82,11 +82,7 @@ impl AppWindow {
             "linux"
         };
         // Window buttons are the layout's to draw only where the system draws none.
-        let buttons = if cfg!(windows) {
-            self.titlebar() == Titlebar::Layout
-        } else {
-            !cfg!(target_os = "macos") && matches!(window.window_decorations(), Decorations::Client { .. })
-        };
+        let buttons = if cfg!(windows) { self.titlebar() == Titlebar::Layout } else { !cfg!(target_os = "macos") && matches!(window.window_decorations(), Decorations::Client { .. }) };
         json!({
             "platform": platform,
             "titlebar": if self.titlebar() == Titlebar::Layout { "none" } else { "system" },
@@ -101,28 +97,36 @@ impl AppWindow {
 
     /// Makes a node move the window when dragged and maximize it on a double-click.
     pub(super) fn window_drag(&self, el: Div, cx: &mut Context<Self>) -> Div {
-        el.on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, window, cx| {
-            if ev.click_count == 2 {
-                // Drag nodes nest (a topbar row around its page-tabs block); without
-                // this the outer one zooms again and the window bounces back.
-                cx.stop_propagation();
-                this.drag_from = None;
-                #[cfg(test)]
-                { this.title_double_clicks += 1; }
-                #[cfg(target_os = "macos")]
-                window.titlebar_double_click();
-                #[cfg(windows)]
-                win::toggle_maximize(window);
+        el.on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                if ev.click_count == 2 {
+                    // Drag nodes nest (a topbar row around its page-tabs block); without
+                    // this the outer one zooms again and the window bounces back.
+                    cx.stop_propagation();
+                    this.drag_from = None;
+                    #[cfg(test)]
+                    {
+                        this.title_double_clicks += 1;
+                    }
+                    #[cfg(target_os = "macos")]
+                    window.titlebar_double_click();
+                    #[cfg(windows)]
+                    win::toggle_maximize(window);
+                    #[cfg(not(any(target_os = "macos", windows)))]
+                    window.zoom_window();
+                } else {
+                    this.drag_from = Some(ev.position);
+                }
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(|_, _ev: &MouseDownEvent, _window, _| {
                 #[cfg(not(any(target_os = "macos", windows)))]
-                window.zoom_window();
-            } else {
-                this.drag_from = Some(ev.position);
-            }
-        }))
-        .on_mouse_down(MouseButton::Right, cx.listener(|_, _ev: &MouseDownEvent, _window, _| {
-            #[cfg(not(any(target_os = "macos", windows)))]
-            _window.show_window_menu(_ev.position);
-        }))
+                _window.show_window_menu(_ev.position);
+            }),
+        )
     }
 
     /// The root's pointer moves: a press on a drag node that moved far enough moves the window.
@@ -171,15 +175,10 @@ impl AppWindow {
             }
             let e = px(EDGE);
             let grip = |id: &'static str, edge: ResizeEdge, cursor: CursorStyle| {
-                div()
-                    .id(id)
-                    .absolute()
-                    .occlude()
-                    .cursor(cursor)
-                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                        cx.stop_propagation();
-                        window.start_window_resize(edge);
-                    })
+                div().id(id).absolute().occlude().cursor(cursor).on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    cx.stop_propagation();
+                    window.start_window_resize(edge);
+                })
             };
             let mut grips: Vec<AnyElement> = Vec::new();
             let (top, bottom, left, right) = (!tiling.top, !tiling.bottom, !tiling.left, !tiling.right);
@@ -278,8 +277,7 @@ mod win {
                 .items_center()
                 .justify_center()
                 .hover(move |s| s.bg(hover))
-                .child(svg().data(icon).size(settings::z(16.0)).text_color(c("dim"))
-                    .group_hover(id, move |s| s.text_color(hover_text)))
+                .child(svg().data(icon).size(settings::z(16.0)).text_color(c("dim")).group_hover(id, move |s| s.text_color(hover_text)))
         };
         let red: Hsla = rgb(0xc42b1c).into();
         div()
@@ -289,7 +287,13 @@ mod win {
             .flex()
             .child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag))
             .child(button("win-min", include_bytes!("../../defaults/ui-icons/win-min.svg"), WindowControlArea::Min, c("raised"), c("foreground")))
-            .child(button("win-max", if maximized { include_bytes!("../../defaults/ui-icons/win-restore.svg") } else { include_bytes!("../../defaults/ui-icons/win-max.svg") }, WindowControlArea::Max, c("raised"), c("foreground")))
+            .child(button(
+                "win-max",
+                if maximized { include_bytes!("../../defaults/ui-icons/win-restore.svg") } else { include_bytes!("../../defaults/ui-icons/win-max.svg") },
+                WindowControlArea::Max,
+                c("raised"),
+                c("foreground"),
+            ))
             .child(button("win-close", include_bytes!("../../defaults/ui-icons/win-close.svg"), WindowControlArea::Close, red, gpui::white()))
             .into_any_element()
     }

@@ -29,10 +29,7 @@ pub fn parse_tags(text: &str) -> Vec<String> {
 /// What turns `current` into `typed`. A tag that differs only in case is the same tag, so it is kept as it is.
 pub fn diff(current: &[String], typed: &[String]) -> TagChange {
     let has = |list: &[String], tag: &str| list.iter().any(|t| t.to_lowercase() == tag.to_lowercase());
-    TagChange {
-        add: typed.iter().filter(|t| !has(current, t)).cloned().collect(),
-        remove: current.iter().filter(|t| !has(typed, t)).cloned().collect(),
-    }
+    TagChange { add: typed.iter().filter(|t| !has(current, t)).cloned().collect(), remove: current.iter().filter(|t| !has(typed, t)).cloned().collect() }
 }
 
 /// The tags in a session record's `tags` field.

@@ -128,24 +128,10 @@ impl TryFrom<GitDependencyFile> for GitDependency {
 
     fn try_from(value: GitDependencyFile) -> Result<Self, Self::Error> {
         match value {
-            GitDependencyFile::Object(object) => Ok(Self {
-                git: object.git,
-                branch: object.branch,
-                tag: object.tag,
-                entry: object.entry,
-                reference: None,
-                package_entry: false,
-            }),
+            GitDependencyFile::Object(object) => Ok(Self { git: object.git, branch: object.branch, tag: object.tag, entry: object.entry, reference: None, package_entry: false }),
             GitDependencyFile::Shorthand(source) => {
                 let (git, reference) = parse_git_dependency_string(&source)?;
-                Ok(Self {
-                    git,
-                    branch: None,
-                    tag: None,
-                    entry: default_dependency_entry(),
-                    reference,
-                    package_entry: true,
-                })
+                Ok(Self { git, branch: None, tag: None, entry: default_dependency_entry(), reference, package_entry: true })
             }
         }
     }
@@ -153,10 +139,7 @@ impl TryFrom<GitDependencyFile> for GitDependency {
 
 fn parse_git_dependency_string(source: &str) -> Result<(String, Option<String>), String> {
     if source.trim() != source || source.is_empty() || source.matches('#').count() > 1 {
-        return Err(
-            "a string dependency must be a Git URL or GitHub owner/repository with one optional #Git ref"
-                .to_owned(),
-        );
+        return Err("a string dependency must be a Git URL or GitHub owner/repository with one optional #Git ref".to_owned());
     }
     let (remote, fragment) = match source.split_once('#') {
         Some((_remote, "")) => {
@@ -168,16 +151,11 @@ fn parse_git_dependency_string(source: &str) -> Result<(String, Option<String>),
     if let Some(reference) = fragment
         && !valid_git_ref_name(reference)
     {
-        return Err(format!(
-            "string dependency selector `{reference}` is not a valid Git ref"
-        ));
+        return Err(format!("string dependency selector `{reference}` is not a valid Git ref"));
     }
 
     if remote.contains("://") || looks_like_scp_git_url(remote) {
-        if remote.chars().any(char::is_whitespace)
-            || remote.ends_with("://")
-            || remote.starts_with("://")
-        {
+        if remote.chars().any(char::is_whitespace) || remote.ends_with("://") || remote.starts_with("://") {
             return Err("a string dependency must contain a valid Git URL".to_owned());
         }
         return Ok((remote.to_owned(), fragment.map(str::to_owned)));
@@ -186,19 +164,10 @@ fn parse_git_dependency_string(source: &str) -> Result<(String, Option<String>),
     let mut components = remote.split('/');
     let owner = components.next().unwrap_or_default();
     let repository = components.next().unwrap_or_default();
-    if components.next().is_some()
-        || !valid_github_component(owner)
-        || !valid_github_component(repository)
-    {
-        return Err(
-            "GitHub shorthand must contain exactly owner/repository plus an optional #Git ref"
-                .to_owned(),
-        );
+    if components.next().is_some() || !valid_github_component(owner) || !valid_github_component(repository) {
+        return Err("GitHub shorthand must contain exactly owner/repository plus an optional #Git ref".to_owned());
     }
-    Ok((
-        format!("https://github.com/{owner}/{repository}"),
-        Some(fragment.unwrap_or("main").to_owned()),
-    ))
+    Ok((format!("https://github.com/{owner}/{repository}"), Some(fragment.unwrap_or("main").to_owned())))
 }
 
 fn looks_like_scp_git_url(remote: &str) -> bool {
@@ -209,12 +178,7 @@ fn looks_like_scp_git_url(remote: &str) -> bool {
 }
 
 fn valid_github_component(component: &str) -> bool {
-    !component.is_empty()
-        && component != "."
-        && component != ".."
-        && component
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
+    !component.is_empty() && component != "." && component != ".." && component.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
 }
 
 impl GitDependency {
@@ -260,20 +224,13 @@ impl PluginManifest {
     /// in one pass and "missing field `id`" is not actionable without it.
     pub fn read(directory: &Path) -> Result<Self, ManifestError> {
         let path = directory.join(MANIFEST_FILE);
-        let source = std::fs::read_to_string(&path).map_err(|error| ManifestError {
-            path: Some(path.clone()),
-            problem: ManifestProblem::Unreadable(error.to_string()),
-        })?;
+        let source = std::fs::read_to_string(&path).map_err(|error| ManifestError { path: Some(path.clone()), problem: ManifestProblem::Unreadable(error.to_string()) })?;
 
-        Self::parse_inner(&source).map_err(|problem| ManifestError {
-            path: Some(path),
-            problem,
-        })
+        Self::parse_inner(&source).map_err(|problem| ManifestError { path: Some(path), problem })
     }
 
     fn parse_inner(source: &str) -> Result<Self, ManifestProblem> {
-        let value: serde_json::Value = serde_json::from_str(source)
-            .map_err(|error| ManifestProblem::NotJson(error.to_string()))?;
+        let value: serde_json::Value = serde_json::from_str(source).map_err(|error| ManifestProblem::NotJson(error.to_string()))?;
 
         let serde_json::Value::Object(fields) = value else {
             return Err(ManifestProblem::NotAnObject(json_type_of(&value)));
@@ -286,10 +243,7 @@ impl PluginManifest {
         // grant while its author believes it was granted everything listed.
         for field in fields.keys() {
             if !FIELDS.contains(&field.as_str()) {
-                return Err(ManifestProblem::UnknownField {
-                    field: field.clone(),
-                    suggestion: nearest_field(field),
-                });
+                return Err(ManifestProblem::UnknownField { field: field.clone(), suggestion: nearest_field(field) });
             }
         }
 
@@ -316,8 +270,7 @@ impl PluginManifest {
         validate_entry(&entry)?;
         let dependencies = match fields.get("dependencies") {
             None | Some(serde_json::Value::Null) => BTreeMap::new(),
-            Some(value) => serde_json::from_value::<BTreeMap<String, GitDependency>>(value.clone())
-                .map_err(|error| ManifestProblem::Dependencies(error.to_string()))?,
+            Some(value) => serde_json::from_value::<BTreeMap<String, GitDependency>>(value.clone()).map_err(|error| ManifestProblem::Dependencies(error.to_string()))?,
         };
         validate_dependencies(&dependencies)?;
 
@@ -328,21 +281,12 @@ impl PluginManifest {
         // nothing.
         let capabilities = match fields.get("capabilities") {
             None | Some(serde_json::Value::Null) => CapabilitiesFile::default(),
-            Some(value) => serde_json::from_value(value.clone())
-                .map_err(|error| ManifestProblem::Capabilities(error.to_string()))?,
+            Some(value) => serde_json::from_value(value.clone()).map_err(|error| ManifestProblem::Capabilities(error.to_string()))?,
         };
         capabilities.validate_placeholders()?;
         capabilities.validate_network()?;
 
-        Ok(Self {
-            id,
-            name,
-            version,
-            shell_version,
-            entry,
-            dependencies,
-            capabilities,
-        })
+        Ok(Self { id, name, version, shell_version, entry, dependencies, capabilities })
     }
 
     /// The namespace this plugin owns.
@@ -395,46 +339,24 @@ impl PluginManifest {
     }
 }
 
-const FIELDS: [&str; 7] = [
-    "id",
-    "name",
-    "version",
-    "shell-version",
-    "entry",
-    "dependencies",
-    "capabilities",
-];
+const FIELDS: [&str; 7] = ["id", "name", "version", "shell-version", "entry", "dependencies", "capabilities"];
 
-fn validate_dependencies(
-    dependencies: &BTreeMap<String, GitDependency>,
-) -> Result<(), ManifestProblem> {
+fn validate_dependencies(dependencies: &BTreeMap<String, GitDependency>) -> Result<(), ManifestProblem> {
     for (name, dependency) in dependencies {
-        if name.is_empty()
-            || name.starts_with(['.', '/'])
-            || name.contains(['\\', ':'])
-            || name.split('/').any(|part| part.is_empty() || part == "..")
-        {
-            return Err(ManifestProblem::Dependencies(format!(
-                "`{name}` is not a valid bare module name"
-            )));
+        if name.is_empty() || name.starts_with(['.', '/']) || name.contains(['\\', ':']) || name.split('/').any(|part| part.is_empty() || part == "..") {
+            return Err(ManifestProblem::Dependencies(format!("`{name}` is not a valid bare module name")));
         }
         if crate::host_modules::RESERVED_SPECIFIERS.contains(&name.as_str()) {
-            return Err(ManifestProblem::Dependencies(format!(
-                "`{name}` is reserved by gpui-shell and cannot name a Git dependency"
-            )));
+            return Err(ManifestProblem::Dependencies(format!("`{name}` is reserved by gpui-shell and cannot name a Git dependency")));
         }
         if dependency.git.trim().is_empty() {
-            return Err(ManifestProblem::Dependencies(format!(
-                "`{name}.git` must not be empty"
-            )));
+            return Err(ManifestProblem::Dependencies(format!("`{name}.git` must not be empty")));
         }
         if dependency.uses_package_entry() {
             if let Some(reference) = dependency.reference()
                 && !valid_git_ref_name(reference)
             {
-                return Err(ManifestProblem::Dependencies(format!(
-                    "`{name}` selector `{reference}` is not a valid Git ref"
-                )));
+                return Err(ManifestProblem::Dependencies(format!("`{name}` selector `{reference}` is not a valid Git ref")));
             }
             continue;
         }
@@ -442,26 +364,16 @@ fn validate_dependencies(
             (Some(branch), None) if !branch.trim().is_empty() => branch,
             (None, Some(tag)) if !tag.trim().is_empty() => tag,
             (Some(_), Some(_)) => {
-                return Err(ManifestProblem::Dependencies(format!(
-                    "`{name}` must select either `branch` or `tag`, not both"
-                )));
+                return Err(ManifestProblem::Dependencies(format!("`{name}` must select either `branch` or `tag`, not both")));
             }
             _ => {
-                return Err(ManifestProblem::Dependencies(format!(
-                    "`{name}` must select one non-empty `branch` or `tag`"
-                )));
+                return Err(ManifestProblem::Dependencies(format!("`{name}` must select one non-empty `branch` or `tag`")));
             }
         };
         if !valid_git_ref_name(reference) {
-            return Err(ManifestProblem::Dependencies(format!(
-                "`{name}` selector `{reference}` is not a valid Git ref name"
-            )));
+            return Err(ManifestProblem::Dependencies(format!("`{name}` selector `{reference}` is not a valid Git ref name")));
         }
-        validate_entry(&dependency.entry).map_err(|_| {
-            ManifestProblem::Dependencies(format!(
-                "`{name}.entry` must be a path inside the Git repository"
-            ))
-        })?;
+        validate_entry(&dependency.entry).map_err(|_| ManifestProblem::Dependencies(format!("`{name}.entry` must be a path inside the Git repository")))?;
     }
     Ok(())
 }
@@ -473,30 +385,16 @@ fn valid_git_ref_name(reference: &str) -> bool {
         && !reference.contains("..")
         && !reference.contains("@{")
         && !reference.contains("//")
-        && !reference.chars().any(|character| {
-            character.is_control()
-                || character.is_whitespace()
-                || matches!(character, '~' | '^' | ':' | '?' | '*' | '[' | '\\')
-        })
-        && reference.split('/').all(|component| {
-            !component.is_empty() && !component.starts_with('.') && !component.ends_with(".lock")
-        })
+        && !reference.chars().any(|character| character.is_control() || character.is_whitespace() || matches!(character, '~' | '^' | ':' | '?' | '*' | '[' | '\\'))
+        && reference.split('/').all(|component| !component.is_empty() && !component.starts_with('.') && !component.ends_with(".lock"))
 }
 
-fn string_field(
-    fields: &serde_json::Map<String, serde_json::Value>,
-    field: &'static str,
-) -> Result<String, ManifestProblem> {
+fn string_field(fields: &serde_json::Map<String, serde_json::Value>, field: &'static str) -> Result<String, ManifestProblem> {
     match fields.get(field) {
         None | Some(serde_json::Value::Null) => Err(ManifestProblem::MissingField(field)),
-        Some(serde_json::Value::String(value)) if value.trim().is_empty() => {
-            Err(ManifestProblem::EmptyField(field))
-        }
+        Some(serde_json::Value::String(value)) if value.trim().is_empty() => Err(ManifestProblem::EmptyField(field)),
         Some(serde_json::Value::String(value)) => Ok(value.clone()),
-        Some(other) => Err(ManifestProblem::WrongType {
-            field,
-            found: json_type_of(other),
-        }),
+        Some(other) => Err(ManifestProblem::WrongType { field, found: json_type_of(other) }),
     }
 }
 
@@ -509,23 +407,13 @@ fn string_field(
 /// uppercase, because two ids differing only in case would be one directory on
 /// a case-insensitive filesystem and two everywhere else.
 fn validate_id(id: &str) -> Result<(), ManifestProblem> {
-    if let Some(character) = id
-        .chars()
-        .find(|character| !matches!(character, 'a'..='z' | '0'..='9' | '.' | '-' | '_'))
-    {
-        return Err(ManifestProblem::InvalidId {
-            id: id.to_owned(),
-            reason: format!("`{character}` is not allowed"),
-        });
+    if let Some(character) = id.chars().find(|character| !matches!(character, 'a'..='z' | '0'..='9' | '.' | '-' | '_')) {
+        return Err(ManifestProblem::InvalidId { id: id.to_owned(), reason: format!("`{character}` is not allowed") });
     }
 
-    let bounded_by_separator =
-        |value: &str| value.starts_with(['.', '-', '_']) || value.ends_with(['.', '-', '_']);
+    let bounded_by_separator = |value: &str| value.starts_with(['.', '-', '_']) || value.ends_with(['.', '-', '_']);
     if bounded_by_separator(id) || id.contains("..") {
-        return Err(ManifestProblem::InvalidId {
-            id: id.to_owned(),
-            reason: "it must begin and end with a letter or a digit".to_owned(),
-        });
+        return Err(ManifestProblem::InvalidId { id: id.to_owned(), reason: "it must begin and end with a letter or a digit".to_owned() });
     }
 
     Ok(())
@@ -535,24 +423,14 @@ fn validate_id(id: &str) -> Result<(), ManifestProblem> {
 /// update that adds capabilities asks again), and comparison needs an agreed
 /// shape. Semver's is the one §23 already uses.
 fn validate_version(version: &str) -> Result<(), ManifestProblem> {
-    Version::parse(version)
-        .map(|_| ())
-        .map_err(|_| ManifestProblem::InvalidVersion(version.to_owned()))
+    Version::parse(version).map(|_| ()).map_err(|_| ManifestProblem::InvalidVersion(version.to_owned()))
 }
 
 fn validate_shell_version(version: &str) -> Result<(), ManifestProblem> {
-    let required = Version::parse(version)
-        .map_err(|_| ManifestProblem::InvalidShellVersion(version.to_owned()))?;
+    let required = Version::parse(version).map_err(|_| ManifestProblem::InvalidShellVersion(version.to_owned()))?;
     let runtime = Version::parse(SHELL_VERSION).expect("the crate version is semantic");
 
-    if runtime >= required {
-        Ok(())
-    } else {
-        Err(ManifestProblem::IncompatibleShellVersion {
-            required: version.to_owned(),
-            runtime: SHELL_VERSION.to_owned(),
-        })
-    }
+    if runtime >= required { Ok(()) } else { Err(ManifestProblem::IncompatibleShellVersion { required: version.to_owned(), runtime: SHELL_VERSION.to_owned() }) }
 }
 
 /// The entry is resolved inside the plugin directory, so it must be a path that
@@ -561,18 +439,9 @@ fn validate_shell_version(version: &str) -> Result<(), ManifestProblem> {
 /// the resolver would refuse anyway.
 fn validate_entry(entry: &str) -> Result<(), ManifestProblem> {
     let path = Path::new(entry);
-    let escapes = path.is_absolute()
-        || path
-            .components()
-            .any(|component| matches!(component, std::path::Component::ParentDir))
-        || entry.starts_with('\\')
-        || entry.contains(':');
+    let escapes = path.is_absolute() || path.components().any(|component| matches!(component, std::path::Component::ParentDir)) || entry.starts_with('\\') || entry.contains(':');
 
-    if escapes {
-        Err(ManifestProblem::InvalidEntry(entry.to_owned()))
-    } else {
-        Ok(())
-    }
+    if escapes { Err(ManifestProblem::InvalidEntry(entry.to_owned())) } else { Ok(()) }
 }
 
 fn json_type_of(value: &serde_json::Value) -> &'static str {
@@ -589,12 +458,7 @@ fn json_type_of(value: &serde_json::Value) -> &'static str {
 /// The closest known field name, so a typo is answered with the word the author
 /// meant rather than with a list they have to scan.
 fn nearest_field(unknown: &str) -> Option<&'static str> {
-    FIELDS
-        .iter()
-        .map(|field| (edit_distance(field, unknown), *field))
-        .filter(|(distance, _)| *distance <= 3)
-        .min_by_key(|(distance, _)| *distance)
-        .map(|(_, field)| field)
+    FIELDS.iter().map(|field| (edit_distance(field, unknown), *field)).filter(|(distance, _)| *distance <= 3).min_by_key(|(distance, _)| *distance).map(|(_, field)| field)
 }
 
 fn edit_distance(left: &str, right: &str) -> usize {
@@ -606,9 +470,7 @@ fn edit_distance(left: &str, right: &str) -> usize {
         current[0] = row + 1;
         for (column, right_character) in right.iter().enumerate() {
             let substitution = usize::from(left_character != *right_character);
-            current[column + 1] = (previous[column] + substitution)
-                .min(previous[column + 1] + 1)
-                .min(current[column] + 1);
+            current[column + 1] = (previous[column] + substitution).min(previous[column + 1] + 1).min(current[column] + 1);
         }
         std::mem::swap(&mut previous, &mut current);
     }
@@ -777,13 +639,7 @@ fn granted() -> bool {
 /// settings?" depends on whether the block exists at all.
 impl Default for CapabilitiesFile {
     fn default() -> Self {
-        Self {
-            fs: None,
-            network: None,
-            storage: granted(),
-            clipboard: None,
-            process: None,
-        }
+        Self { fs: None, network: None, storage: granted(), clipboard: None, process: None }
     }
 }
 
@@ -805,13 +661,7 @@ impl CapabilitiesFile {
             .execute(execute)
             .network_hosts(network.hosts.into_iter().map(|host| host.to_lowercase()))
             .http_requests(network.http.into_iter().map(|request| {
-                let mut grant = HttpRequestGrant::new(
-                    request.host,
-                    request.methods,
-                    request.paths,
-                    request.path_prefixes,
-                )
-                .scheme(request.scheme);
+                let mut grant = HttpRequestGrant::new(request.host, request.methods, request.paths, request.path_prefixes).scheme(request.scheme);
                 if let Some(port) = request.port {
                     grant = grant.port(port);
                 }
@@ -835,10 +685,7 @@ impl CapabilitiesFile {
         for (field, paths) in [("read", &fs.read), ("write", &fs.write)] {
             for path in paths {
                 if let Some(placeholder) = unknown_placeholder(path) {
-                    return Err(ManifestProblem::UnknownPlaceholder {
-                        field: format!("capabilities.fs.{field}"),
-                        placeholder,
-                    });
+                    return Err(ManifestProblem::UnknownPlaceholder { field: format!("capabilities.fs.{field}"), placeholder });
                 }
             }
         }
@@ -850,44 +697,27 @@ impl CapabilitiesFile {
         let Some(network) = &self.network else {
             return Ok(());
         };
-        for host in network
-            .hosts
-            .iter()
-            .chain(network.http.iter().map(|rule| &rule.host))
-        {
+        for host in network.hosts.iter().chain(network.http.iter().map(|rule| &rule.host)) {
             if host.is_empty() || host.contains("://") || host.contains('/') {
-                return Err(ManifestProblem::Capabilities(format!(
-                    "network host `{host}` must be a hostname without a scheme or path"
-                )));
+                return Err(ManifestProblem::Capabilities(format!("network host `{host}` must be a hostname without a scheme or path")));
             }
         }
         for (index, rule) in network.http.iter().enumerate() {
             if !matches!(rule.scheme.as_str(), "http" | "https") {
-                return Err(ManifestProblem::Capabilities(format!(
-                    "network.http[{index}].scheme must be `http` or `https`"
-                )));
+                return Err(ManifestProblem::Capabilities(format!("network.http[{index}].scheme must be `http` or `https`")));
             }
             if rule.methods.is_empty() {
-                return Err(ManifestProblem::Capabilities(format!(
-                    "network.http[{index}].methods must contain at least one HTTP method"
-                )));
+                return Err(ManifestProblem::Capabilities(format!("network.http[{index}].methods must contain at least one HTTP method")));
             }
             for method in &rule.methods {
                 if !matches!(method.as_str(), "GET" | "POST") {
-                    return Err(ManifestProblem::Capabilities(format!(
-                        "network.http[{index}].methods contains invalid HTTP method `{method}`"
-                    )));
+                    return Err(ManifestProblem::Capabilities(format!("network.http[{index}].methods contains invalid HTTP method `{method}`")));
                 }
             }
-            for (field, paths) in [
-                ("paths", &rule.paths),
-                ("path_prefixes", &rule.path_prefixes),
-            ] {
+            for (field, paths) in [("paths", &rule.paths), ("path_prefixes", &rule.path_prefixes)] {
                 for path in paths {
                     if !path.starts_with('/') {
-                        return Err(ManifestProblem::Capabilities(format!(
-                            "network.http[{index}].{field} entry `{path}` must start with `/`"
-                        )));
+                        return Err(ManifestProblem::Capabilities(format!("network.http[{index}].{field} entry `{path}` must start with `/`")));
                     }
                 }
             }
@@ -911,26 +741,14 @@ fn unknown_placeholder(value: &str) -> Option<String> {
 }
 
 fn expand_all(paths: &[String], plugin_dir: &Path, data_dir: &Path) -> Vec<PathBuf> {
-    paths
-        .iter()
-        .map(|path| expand(path, plugin_dir, data_dir))
-        .collect()
+    paths.iter().map(|path| expand(path, plugin_dir, data_dir)).collect()
 }
 
 fn expand(raw: &str, plugin_dir: &Path, data_dir: &Path) -> PathBuf {
-    let expanded = raw
-        .replace(
-            PLUGIN_DIR_PLACEHOLDER,
-            plugin_dir.to_string_lossy().as_ref(),
-        )
-        .replace(DATA_DIR_PLACEHOLDER, data_dir.to_string_lossy().as_ref());
+    let expanded = raw.replace(PLUGIN_DIR_PLACEHOLDER, plugin_dir.to_string_lossy().as_ref()).replace(DATA_DIR_PLACEHOLDER, data_dir.to_string_lossy().as_ref());
 
     let path = PathBuf::from(expanded);
-    if path.is_absolute() {
-        path
-    } else {
-        plugin_dir.join(path)
-    }
+    if path.is_absolute() { path } else { plugin_dir.join(path) }
 }
 
 // -----------------------------------------------------------------------------
@@ -962,10 +780,7 @@ impl ManifestError {
 
 impl From<ManifestProblem> for ManifestError {
     fn from(problem: ManifestProblem) -> Self {
-        Self {
-            path: None,
-            problem,
-        }
+        Self { path: None, problem }
     }
 }
 
@@ -992,33 +807,15 @@ pub enum ManifestProblem {
     NotAnObject(&'static str),
     MissingField(&'static str),
     EmptyField(&'static str),
-    WrongType {
-        field: &'static str,
-        found: &'static str,
-    },
-    UnknownField {
-        field: String,
-        suggestion: Option<&'static str>,
-    },
-    InvalidId {
-        id: String,
-        reason: String,
-    },
-    DuplicateId {
-        id: String,
-        first: PathBuf,
-    },
+    WrongType { field: &'static str, found: &'static str },
+    UnknownField { field: String, suggestion: Option<&'static str> },
+    InvalidId { id: String, reason: String },
+    DuplicateId { id: String, first: PathBuf },
     InvalidVersion(String),
     InvalidShellVersion(String),
-    IncompatibleShellVersion {
-        required: String,
-        runtime: String,
-    },
+    IncompatibleShellVersion { required: String, runtime: String },
     InvalidEntry(String),
-    UnknownPlaceholder {
-        field: String,
-        placeholder: String,
-    },
+    UnknownPlaceholder { field: String, placeholder: String },
     Capabilities(String),
     Dependencies(String),
 }
@@ -1028,17 +825,11 @@ pub enum ManifestProblem {
 /// put in it.
 fn field_expectation(field: &str) -> &'static str {
     match field {
-        "id" => {
-            "a reverse-DNS identifier such as \"com.example.inbox\"; it is also the plugin's namespace for panels, storage and permissions"
-        }
-        "name" => {
-            "a human-readable name such as \"Inbox\", shown in menus and in the permission prompt"
-        }
+        "id" => "a reverse-DNS identifier such as \"com.example.inbox\"; it is also the plugin's namespace for panels, storage and permissions",
+        "name" => "a human-readable name such as \"Inbox\", shown in menus and in the permission prompt",
         "version" => "the plugin's own semantic version such as \"1.2.0\"",
         "shell-version" => "the oldest compatible gpui-shell semantic version, such as \"0.1.0\"",
-        "entry" => {
-            "the module to evaluate at load, such as \"main.js\", relative to the plugin directory"
-        }
+        "entry" => "the module to evaluate at load, such as \"main.js\", relative to the plugin directory",
         _ => "a value",
     }
 }
@@ -1052,36 +843,16 @@ impl std::fmt::Display for ManifestProblem {
             ManifestProblem::NotJson(error) => {
                 write!(f, "the manifest is not valid JSON: {error}")
             }
-            ManifestProblem::NotAnObject(found) => write!(
-                f,
-                "the manifest must be a JSON object with the fields {}, found {found}",
-                FIELDS.join(", ")
-            ),
-            ManifestProblem::MissingField(field) => write!(
-                f,
-                "missing field `{field}`: expected {}",
-                field_expectation(field)
-            ),
-            ManifestProblem::EmptyField(field) => write!(
-                f,
-                "field `{field}` is empty: expected {}",
-                field_expectation(field)
-            ),
-            ManifestProblem::WrongType { field, found } => write!(
-                f,
-                "field `{field}` must be a string, found {found}: expected {}",
-                field_expectation(field)
-            ),
+            ManifestProblem::NotAnObject(found) => write!(f, "the manifest must be a JSON object with the fields {}, found {found}", FIELDS.join(", ")),
+            ManifestProblem::MissingField(field) => write!(f, "missing field `{field}`: expected {}", field_expectation(field)),
+            ManifestProblem::EmptyField(field) => write!(f, "field `{field}` is empty: expected {}", field_expectation(field)),
+            ManifestProblem::WrongType { field, found } => write!(f, "field `{field}` must be a string, found {found}: expected {}", field_expectation(field)),
             ManifestProblem::UnknownField { field, suggestion } => {
                 write!(f, "unknown field `{field}`")?;
                 if let Some(suggestion) = suggestion {
                     write!(f, "; did you mean `{suggestion}`?")?;
                 }
-                write!(
-                    f,
-                    " A manifest has exactly the fields {}. Commands, panels, keybindings, settings and themes are registered in script, not declared here.",
-                    FIELDS.join(", ")
-                )
+                write!(f, " A manifest has exactly the fields {}. Commands, panels, keybindings, settings and themes are registered in script, not declared here.", FIELDS.join(", "))
             }
             ManifestProblem::InvalidId { id, reason } => write!(
                 f,
@@ -1092,30 +863,19 @@ impl std::fmt::Display for ManifestProblem {
                 "`{id}` is already provided by {}; a plugin id is a namespace, and two plugins sharing one would share their storage, their panel names and their permissions",
                 first.display()
             ),
-            ManifestProblem::InvalidVersion(version) => write!(
-                f,
-                "invalid `version` \"{version}\": expected a semantic version such as \"1.2.0\""
-            ),
-            ManifestProblem::InvalidShellVersion(version) => write!(
-                f,
-                "invalid `shell-version` \"{version}\": expected a semantic version such as \"0.1.0\""
-            ),
-            ManifestProblem::IncompatibleShellVersion { required, runtime } => write!(
-                f,
-                "this application requires gpui-shell {required}, but this runtime is {runtime} and is not compatible"
-            ),
+            ManifestProblem::InvalidVersion(version) => write!(f, "invalid `version` \"{version}\": expected a semantic version such as \"1.2.0\""),
+            ManifestProblem::InvalidShellVersion(version) => write!(f, "invalid `shell-version` \"{version}\": expected a semantic version such as \"0.1.0\""),
+            ManifestProblem::IncompatibleShellVersion { required, runtime } => write!(f, "this application requires gpui-shell {required}, but this runtime is {runtime} and is not compatible"),
             ManifestProblem::InvalidEntry(entry) => write!(
                 f,
                 "invalid `entry` \"{entry}\": expected a path inside the plugin directory, such as \"main.js\"; an absolute path or one containing `..` is refused for the same reason an `import` of one is"
             ),
-            ManifestProblem::UnknownPlaceholder { field, placeholder } => write!(
-                f,
-                "unknown placeholder `{placeholder}` in {field}: the manifest may use {PLUGIN_DIR_PLACEHOLDER} and {DATA_DIR_PLACEHOLDER}"
-            ),
-            ManifestProblem::Capabilities(error) => write!(
-                f,
-                "invalid `capabilities`: {error}. The block accepts fs (read, write, execute), network (hosts, http), storage, clipboard (read, write) and process (exit)"
-            ),
+            ManifestProblem::UnknownPlaceholder { field, placeholder } => {
+                write!(f, "unknown placeholder `{placeholder}` in {field}: the manifest may use {PLUGIN_DIR_PLACEHOLDER} and {DATA_DIR_PLACEHOLDER}")
+            }
+            ManifestProblem::Capabilities(error) => {
+                write!(f, "invalid `capabilities`: {error}. The block accepts fs (read, write, execute), network (hosts, http), storage, clipboard (read, write) and process (exit)")
+            }
             ManifestProblem::Dependencies(error) => write!(
                 f,
                 "invalid `dependencies`: {error}. Use a GitHub owner/repository shorthand or full Git URL with an optional #ref, or an object with a Git URL, exactly one non-empty `branch` or `tag`, and an optional repository-relative `entry`"
@@ -1182,28 +942,17 @@ impl Plugin {
 
     fn shutdown(mut self) {
         if let Some(application) = self.application.take() {
-            self.runtime
-                .release_application_generation_without_context(&application);
+            self.runtime.release_application_generation_without_context(&application);
         }
         crate::engine::quickjs::cancel_policy_tasks(&self.policy);
     }
 }
 
-fn load_plugin(
-    runtime: &Rc<ShellRuntime>,
-    manifest: PluginManifest,
-    root: PathBuf,
-    data_dir: PathBuf,
-    window: &mut Window,
-    cx: &mut App,
-) -> Result<Plugin> {
+fn load_plugin(runtime: &Rc<ShellRuntime>, manifest: PluginManifest, root: PathBuf, data_dir: PathBuf, window: &mut Window, cx: &mut App) -> Result<Plugin> {
     let id = manifest.id().to_owned();
     let store_path = data_dir.join("store.json");
     if let Err(error) = std::fs::create_dir_all(&data_dir) {
-        tracing::warn!(
-            "storage is unavailable for `{id}`: cannot create {}: {error}",
-            data_dir.display()
-        );
+        tracing::warn!("storage is unavailable for `{id}`: cannot create {}: {error}", data_dir.display());
     }
 
     let policy = Rc::new(
@@ -1216,36 +965,16 @@ fn load_plugin(
             .with_storage_path(store_path.clone()),
     );
 
-    let view = load_view_with_policy(runtime, &root, manifest.entry(), policy.clone(), window, cx)
-        .with_context(|| format!("loading application `{id}`"))?;
+    let view = load_view_with_policy(runtime, &root, manifest.entry(), policy.clone(), window, cx).with_context(|| format!("loading application `{id}`"))?;
 
     let application = view.read(cx).application_generation();
-    Ok(Plugin {
-        manifest,
-        root,
-        data_dir,
-        store_path,
-        policy,
-        runtime: runtime.clone(),
-        application,
-        view,
-    })
+    Ok(Plugin { manifest, root, data_dir, store_path, policy, runtime: runtime.clone(), application, view })
 }
 
-fn load_view_with_policy(
-    runtime: &Rc<ShellRuntime>,
-    root: &Path,
-    entry: &str,
-    policy: Rc<Policy>,
-    window: &mut Window,
-    cx: &mut App,
-) -> Result<Entity<ScriptView>> {
+fn load_view_with_policy(runtime: &Rc<ShellRuntime>, root: &Path, entry: &str, policy: Rc<Policy>, window: &mut Window, cx: &mut App) -> Result<Entity<ScriptView>> {
     let loaded = {
-        let (_scope, _) =
-            scope::enter_with_runtime(runtime, window, cx, ScopePhase::Task, None, policy.clone());
-        runtime.load_app(root, entry).and_then(|view_type| {
-            runtime.instantiate_view_with_policy(&view_type, policy.clone(), window, cx)
-        })
+        let (_scope, _) = scope::enter_with_runtime(runtime, window, cx, ScopePhase::Task, None, policy.clone());
+        runtime.load_app(root, entry).and_then(|view_type| runtime.instantiate_view_with_policy(&view_type, policy.clone(), window, cx))
     };
 
     if loaded.is_err() {
@@ -1264,13 +993,7 @@ pub struct DescriptionSession {
 
 #[cfg(feature = "render-test-support")]
 impl DescriptionSession {
-    pub fn load(
-        runtime: Rc<ShellRuntime>,
-        root: impl AsRef<Path>,
-        policy: Policy,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Result<Self> {
+    pub fn load(runtime: Rc<ShellRuntime>, root: impl AsRef<Path>, policy: Policy, window: &mut Window, cx: &mut App) -> Result<Self> {
         let root = crate::runtime::resolve_app_root(root.as_ref(), "main.js")?;
         let view = load_view_with_policy(&runtime, &root, "main.js", Rc::new(policy), window, cx)?;
         Ok(Self { runtime, view, snapshot: None })
@@ -1292,13 +1015,7 @@ struct ApplicationLoadFailure {
 
 impl Render for ApplicationLoadFailure {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        failure_surface(
-            "This application could not be loaded",
-            &self.message,
-            "Fix the application and start it again.",
-            window,
-            cx,
-        )
+        failure_surface("This application could not be loaded", &self.message, "Fix the application and start it again.", window, cx)
     }
 }
 
@@ -1311,12 +1028,7 @@ impl ShellRuntime {
     /// the host installed. A load error becomes the normal selectable failure
     /// surface so a bad script cannot crash the host while constructing its
     /// window.
-    pub fn load(
-        self: &Rc<Self>,
-        root: impl AsRef<Path>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Entity<ShellRoot> {
+    pub fn load(self: &Rc<Self>, root: impl AsRef<Path>, window: &mut Window, cx: &mut App) -> Entity<ShellRoot> {
         match self.try_load(root, window, cx) {
             Ok(root) => root,
             Err(error) => load_failure_root(error.to_string(), window, cx),
@@ -1325,12 +1037,7 @@ impl ShellRuntime {
 
     /// Loads one application and preserves a structured error for hosts that
     /// do not want the convenience failure surface returned by [`Self::load`].
-    pub fn try_load(
-        self: &Rc<Self>,
-        root: impl AsRef<Path>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Result<Entity<ShellRoot>> {
+    pub fn try_load(self: &Rc<Self>, root: impl AsRef<Path>, window: &mut Window, cx: &mut App) -> Result<Entity<ShellRoot>> {
         let root = root.as_ref().to_path_buf();
         let manifest_path = root.join(MANIFEST_FILE);
         let entry = if manifest_path.is_file() {
@@ -1354,19 +1061,9 @@ impl ShellRuntime {
     /// materialization errors. A check-only root supplies GPUI's render context;
     /// the described elements are not laid out or painted. Deferred slots,
     /// nested view renders, and later interaction and asynchronous states do not run.
-    pub fn check(
-        self: &Rc<Self>,
-        root: impl AsRef<Path>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Result<String> {
+    pub fn check(self: &Rc<Self>, root: impl AsRef<Path>, window: &mut Window, cx: &mut App) -> Result<String> {
         let root = self.try_load(root, window, cx)?;
-        let view = root
-            .read(cx)
-            .application()
-            .expect("try_load always mounts an application")
-            .view
-            .clone();
+        let view = root.read(cx).application().expect("try_load always mounts an application").view.clone();
         let object = view.read(cx).object().clone();
         let policy = view.read(cx).policy();
         let snapshot = self.build_snapshot(&object, Some(view), policy, window, cx)?;
@@ -1431,13 +1128,7 @@ impl PluginManager {
     /// duplicate `id`, which is what lets a user's own copy shadow a bundled
     /// one.
     pub fn new(directories: Vec<PathBuf>) -> Self {
-        Self {
-            directories,
-            data_home: crate::runtime::data_home(),
-            catalog: Vec::new(),
-            discovered: false,
-            loaded: BTreeMap::new(),
-        }
+        Self { directories, data_home: crate::runtime::data_home(), catalog: Vec::new(), discovered: false, loaded: BTreeMap::new() }
     }
 
     /// Overrides where plugin data lives. A host that keeps a portable profile
@@ -1483,21 +1174,12 @@ impl PluginManager {
                 // than dropped: a shadowed plugin that simply never appears is
                 // the hardest kind of install problem to diagnose.
                 if let Some(first) = seen.get(manifest.id()) {
-                    results.push(Err(ManifestError {
-                        path: Some(root.join(MANIFEST_FILE)),
-                        problem: ManifestProblem::DuplicateId {
-                            id: manifest.id().to_owned(),
-                            first: first.clone(),
-                        },
-                    }));
+                    results.push(Err(ManifestError { path: Some(root.join(MANIFEST_FILE)), problem: ManifestProblem::DuplicateId { id: manifest.id().to_owned(), first: first.clone() } }));
                     continue;
                 }
 
                 seen.insert(manifest.id().to_owned(), root.clone());
-                self.catalog.push(CatalogEntry {
-                    manifest: manifest.clone(),
-                    root,
-                });
+                self.catalog.push(CatalogEntry { manifest: manifest.clone(), root });
                 results.push(Ok(manifest));
             }
         }
@@ -1518,18 +1200,9 @@ impl PluginManager {
     /// policy, because the entry module may use capabilities while registering.
     /// Call [`Self::discover`] first and handle every returned result; `load`
     /// never hides a malformed manifest behind a generic missing-id error.
-    pub fn load(
-        &mut self,
-        runtime: &Rc<ShellRuntime>,
-        id: &str,
-        authorize: impl FnOnce(&PluginManifest) -> bool,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Result<()> {
+    pub fn load(&mut self, runtime: &Rc<ShellRuntime>, id: &str, authorize: impl FnOnce(&PluginManifest) -> bool, window: &mut Window, cx: &mut App) -> Result<()> {
         if !self.discovered {
-            bail!(
-                "plugin discovery has not run; call PluginManager::discover() and handle every result before loading `{id}`"
-            );
+            bail!("plugin discovery has not run; call PluginManager::discover() and handle every result before loading `{id}`");
         }
 
         if self.loaded.contains_key(id) {
@@ -1584,20 +1257,9 @@ impl PluginManager {
     }
 
     fn known_ids_hint(&self) -> String {
-        let ids: Vec<&str> = self
-            .catalog
-            .iter()
-            .map(|entry| entry.manifest.id())
-            .collect();
+        let ids: Vec<&str> = self.catalog.iter().map(|entry| entry.manifest.id()).collect();
         if ids.is_empty() {
-            format!(
-                "; no plugin was found in {}",
-                self.directories
-                    .iter()
-                    .map(|directory| directory.display().to_string())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
+            format!("; no plugin was found in {}", self.directories.iter().map(|directory| directory.display().to_string()).collect::<Vec<_>>().join(", "))
         } else {
             format!("; found {}", ids.join(", "))
         }
@@ -1623,13 +1285,7 @@ fn plugin_roots(directory: &Path) -> Vec<PathBuf> {
         return vec![directory.to_path_buf()];
     }
 
-    let mut roots: Vec<PathBuf> = std::fs::read_dir(directory)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.join(MANIFEST_FILE).is_file())
-        .collect();
+    let mut roots: Vec<PathBuf> = std::fs::read_dir(directory).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| path.join(MANIFEST_FILE).is_file()).collect();
 
     // Directory order is filesystem-dependent; a plugin list that reorders
     // itself between runs is a bug report waiting to happen.
@@ -1687,10 +1343,7 @@ mod tests {
         fn new(label: &str) -> Self {
             static COUNTER: AtomicU64 = AtomicU64::new(0);
             let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "gpui-shell-plugin-{label}-{}-{unique}",
-                std::process::id()
-            ));
+            let path = std::env::temp_dir().join(format!("gpui-shell-plugin-{label}-{}-{unique}", std::process::id()));
             let _ = std::fs::remove_dir_all(&path);
             std::fs::create_dir_all(&path).expect("cannot create a temporary directory");
             Self(path)
@@ -1717,30 +1370,21 @@ mod tests {
     #[gpui::test]
     fn default_runtime_global_does_not_retain_the_runtime(cx: &mut TestAppContext) {
         cx.update(crate::init);
-        let runtime = cx
-            .update(ShellRuntime::new)
-            .expect("default application runtime");
+        let runtime = cx.update(ShellRuntime::new).expect("default application runtime");
         let weak = Rc::downgrade(&runtime);
 
         drop(runtime);
 
-        assert!(
-            weak.upgrade().is_none(),
-            "the App global must not keep an otherwise unowned runtime alive"
-        );
+        assert!(weak.upgrade().is_none(), "the App global must not keep an otherwise unowned runtime alive");
         assert!(cx.update(|cx| ShellRuntime::global(cx)).is_none());
 
-        let replacement = cx
-            .update(ShellRuntime::new)
-            .expect("a dead default runtime can be replaced");
+        let replacement = cx.update(ShellRuntime::new).expect("a dead default runtime can be replaced");
         let installed = cx.update(|cx| ShellRuntime::global(cx).expect("replacement runtime"));
         assert!(Rc::ptr_eq(&replacement, &installed));
     }
 
     #[gpui::test]
-    fn runtime_load_builds_the_window_root_without_plugin_manager_ceremony(
-        cx: &mut TestAppContext,
-    ) {
+    fn runtime_load_builds_the_window_root_without_plugin_manager_ceremony(cx: &mut TestAppContext) {
         cx.update(crate::init);
         let application = TempTree::new("direct-load");
         std::fs::write(
@@ -1754,44 +1398,25 @@ mod tests {
         )
         .expect("application source");
 
-        let runtime = cx
-            .update(ShellRuntime::new)
-            .expect("default application runtime");
+        let runtime = cx.update(ShellRuntime::new).expect("default application runtime");
         let installed = cx.update(|cx| ShellRuntime::global(cx).expect("installed runtime"));
         assert!(Rc::ptr_eq(&runtime, &installed));
         let duplicate = cx.update(ShellRuntime::new);
-        assert!(
-            duplicate
-                .as_ref()
-                .is_err_and(|error| error.to_string().contains("new_isolated")),
-            "constructing a second default runtime must not silently replace the first"
-        );
+        assert!(duplicate.as_ref().is_err_and(|error| error.to_string().contains("new_isolated")), "constructing a second default runtime must not silently replace the first");
 
         let window = cx.add_window(|_, _| gpui::Empty);
         let mut context = VisualTestContext::from_window(*window.deref(), cx);
         let root = context.update(|window, cx| runtime.load(application.path(), window, cx));
         context.update(|_, cx| {
             assert_eq!(root.read(cx).dialog_count(), 0);
-            assert!(
-                root.read(cx)
-                    .content()
-                    .clone()
-                    .downcast::<ScriptView>()
-                    .is_ok()
-            );
+            assert!(root.read(cx).content().clone().downcast::<ScriptView>().is_ok());
         });
-        let watch = context
-            .update(|window, cx| runtime.watch(&root, window, cx))
-            .expect("loaded root retains its source metadata");
+        let watch = context.update(|window, cx| runtime.watch(&root, window, cx)).expect("loaded root retains its source metadata");
         drop(watch);
-        context
-            .update(|_, cx| runtime.refresh(&root, cx))
-            .expect("loaded root can be refreshed without exposing ScriptView");
+        context.update(|_, cx| runtime.refresh(&root, cx)).expect("loaded root can be refreshed without exposing ScriptView");
 
         let other_runtime = ShellRuntime::new_isolated().expect("other runtime");
-        let error = context
-            .update(|_, cx| other_runtime.refresh(&root, cx))
-            .expect_err("a runtime must not refresh another runtime's application");
+        let error = context.update(|_, cx| other_runtime.refresh(&root, cx)).expect_err("a runtime must not refresh another runtime's application");
         assert!(error.to_string().contains("different gpui-shell runtime"));
     }
 
@@ -1799,19 +1424,13 @@ mod tests {
     fn runtime_try_load_preserves_the_structured_script_error(cx: &mut TestAppContext) {
         cx.update(crate::init);
         let application = TempTree::new("direct-try-load-error");
-        std::fs::write(application.path().join("main.js"), "this is not javascript")
-            .expect("broken source");
+        std::fs::write(application.path().join("main.js"), "this is not javascript").expect("broken source");
 
         let runtime = ShellRuntime::new_isolated().expect("runtime");
         let window = cx.add_window(|_, _| gpui::Empty);
         let mut context = VisualTestContext::from_window(*window.deref(), cx);
-        let error = context
-            .update(|window, cx| runtime.try_load(application.path(), window, cx))
-            .expect_err("try_load must not replace a structured error with a view");
-        assert!(
-            error.to_string().contains("main.js"),
-            "the source path must survive: {error:#}"
-        );
+        let error = context.update(|window, cx| runtime.try_load(application.path(), window, cx)).expect_err("try_load must not replace a structured error with a view");
+        assert!(error.to_string().contains("main.js"), "the source path must survive: {error:#}");
     }
 
     #[gpui::test]
@@ -1835,9 +1454,7 @@ mod tests {
         let runtime = ShellRuntime::new_isolated().expect("runtime");
         let window = cx.add_window(|_, _| gpui::Empty);
         let mut context = VisualTestContext::from_window(*window.deref(), cx);
-        let description = context
-            .update(|window, cx| runtime.check(application.path(), window, cx))
-            .expect("check application through the high-level facade");
+        let description = context.update(|window, cx| runtime.check(application.path(), window, cx)).expect("check application through the high-level facade");
 
         assert!(description.contains("checked through the facade"));
         let metrics = runtime.metrics().read();
@@ -1868,17 +1485,13 @@ mod tests {
         let window = cx.add_window(|_, _| gpui::Empty);
         let mut context = VisualTestContext::from_window(*window.deref(), cx);
         // CLI check only constructs elements; no layout or drawing is active.
-        let description = context
-            .update(|window, cx| runtime.check(application.path(), window, cx))
-            .expect("check TextViews outside the drawing lifecycle");
+        let description = context.update(|window, cx| runtime.check(application.path(), window, cx)).expect("check TextViews outside the drawing lifecycle");
         assert!(description.contains("# Markdown"));
         assert!(description.contains("<p>HTML</p>"));
     }
 
     #[gpui::test]
-    fn runtime_load_uses_the_manifest_entry_without_plugin_manager_ceremony(
-        cx: &mut TestAppContext,
-    ) {
+    fn runtime_load_uses_the_manifest_entry_without_plugin_manager_ceremony(cx: &mut TestAppContext) {
         cx.update(crate::init);
         let application = TempTree::new("direct-manifest-load");
         std::fs::write(
@@ -1905,33 +1518,17 @@ mod tests {
         )
         .expect("application source");
 
-        let runtime = cx
-            .update(ShellRuntime::new)
-            .expect("default application runtime");
+        let runtime = cx.update(ShellRuntime::new).expect("default application runtime");
         let window = cx.add_window(|_, _| gpui::Empty);
         let mut context = VisualTestContext::from_window(*window.deref(), cx);
         let root = context.update(|window, cx| runtime.load(application.path(), window, cx));
         let policy = context.update(|_, cx| {
-            let view = root
-                .read(cx)
-                .content()
-                .clone()
-                .downcast::<ScriptView>()
-                .expect("manifest entry view");
+            let view = root.read(cx).content().clone().downcast::<ScriptView>().expect("manifest entry view");
             view.read(cx).policy()
         });
-        assert!(
-            !Rc::ptr_eq(&policy, &crate::policy::default()),
-            "each loaded application needs its own task-cancellation identity"
-        );
-        assert!(
-            !policy.capabilities().may_exit(),
-            "a manifest requests capabilities; runtime.load must not approve them"
-        );
-        assert!(
-            !policy.capabilities().may_reach("api.example.com"),
-            "the host's default policy remains the permission ceiling"
-        );
+        assert!(!Rc::ptr_eq(&policy, &crate::policy::default()), "each loaded application needs its own task-cancellation identity");
+        assert!(!policy.capabilities().may_exit(), "a manifest requests capabilities; runtime.load must not approve them");
+        assert!(!policy.capabilities().may_reach("api.example.com"), "the host's default policy remains the permission ceiling");
     }
 
     #[gpui::test]
@@ -1953,29 +1550,16 @@ mod tests {
         )
         .expect("application source");
 
-        let runtime = cx
-            .update(ShellRuntime::new)
-            .expect("default application runtime");
+        let runtime = cx.update(ShellRuntime::new).expect("default application runtime");
         let tasks_before = crate::engine::quickjs::task_count();
         let window = cx.add_window(|_, _| gpui::Empty);
         let mut context = VisualTestContext::from_window(*window.deref(), cx);
         let root = context.update(|window, cx| runtime.load(application.path(), window, cx));
 
         context.update(|_, cx| {
-            assert!(
-                root.read(cx)
-                    .content()
-                    .clone()
-                    .downcast::<ScriptView>()
-                    .is_err(),
-                "a failed application must render the failure surface"
-            );
+            assert!(root.read(cx).content().clone().downcast::<ScriptView>().is_err(), "a failed application must render the failure surface");
         });
-        assert_eq!(
-            crate::engine::quickjs::task_count(),
-            tasks_before,
-            "tasks started before initialization failed must be cancelled"
-        );
+        assert_eq!(crate::engine::quickjs::task_count(), tasks_before, "tasks started before initialization failed must be cancelled");
     }
 
     #[gpui::test]
@@ -1992,8 +1576,7 @@ mod tests {
             }
         }"#;
         let root = plugins.plugin("async-init", manifest);
-        std::fs::write(root.join("message.txt"), "loaded through plugin policy")
-            .expect("write fixture");
+        std::fs::write(root.join("message.txt"), "loaded through plugin policy").expect("write fixture");
         std::fs::write(
             root.join("main.js"),
             r#"
@@ -2019,41 +1602,18 @@ mod tests {
         cx.update(|cx| runtime.set_global(cx));
         let window = cx.add_window(|_, _| Empty);
         let mut context = VisualTestContext::from_window(*window.deref(), cx);
-        let mut manager = PluginManager::new(vec![plugins.path().to_path_buf()])
-            .with_data_home(data.path().to_path_buf());
-        let undiscovered = context
-            .update(|window, cx| {
-                manager.load(&runtime, "com.example.async-init", |_| true, window, cx)
-            })
-            .expect_err("load must not hide discovery errors");
-        assert!(
-            undiscovered.to_string().contains("discover"),
-            "{undiscovered:#}"
-        );
+        let mut manager = PluginManager::new(vec![plugins.path().to_path_buf()]).with_data_home(data.path().to_path_buf());
+        let undiscovered = context.update(|window, cx| manager.load(&runtime, "com.example.async-init", |_| true, window, cx)).expect_err("load must not hide discovery errors");
+        assert!(undiscovered.to_string().contains("discover"), "{undiscovered:#}");
         let discovered = manager.discover();
-        assert!(
-            discovered.iter().all(Result::is_ok),
-            "test plugin must discover cleanly: {discovered:?}"
-        );
+        assert!(discovered.iter().all(Result::is_ok), "test plugin must discover cleanly: {discovered:?}");
 
-        let denied = context
-            .update(|window, cx| {
-                manager.load(&runtime, "com.example.async-init", |_| false, window, cx)
-            })
-            .expect_err("an unapproved manifest must not execute");
+        let denied = context.update(|window, cx| manager.load(&runtime, "com.example.async-init", |_| false, window, cx)).expect_err("an unapproved manifest must not execute");
         assert!(denied.to_string().contains("not approved"), "{denied:#}");
         assert_eq!(manager.loaded().count(), 0);
 
-        context
-            .update(|window, cx| {
-                manager.load(&runtime, "com.example.async-init", |_| true, window, cx)
-            })
-            .expect("load plugin");
-        let view = manager
-            .plugin("com.example.async-init")
-            .map(Plugin::view)
-            .expect("plugin view")
-            .clone();
+        context.update(|window, cx| manager.load(&runtime, "com.example.async-init", |_| true, window, cx)).expect("load plugin");
+        let view = manager.plugin("com.example.async-init").map(Plugin::view).expect("plugin view").clone();
 
         draw(&mut context, &view);
         assert!(snapshot_text(&mut context, &view).contains("pending"));
@@ -2061,10 +1621,7 @@ mod tests {
         draw(&mut context, &view);
 
         let settled = snapshot_text(&mut context, &view);
-        assert!(
-            settled.contains("loaded through plugin policy"),
-            "async init did not invalidate its own view: {settled}"
-        );
+        assert!(settled.contains("loaded through plugin policy"), "async init did not invalidate its own view: {settled}");
     }
 
     #[gpui::test]
@@ -2098,22 +1655,14 @@ mod tests {
         cx.update(|cx| runtime.set_global(cx));
         let window = cx.add_window(|_, _| Empty);
         let mut context = VisualTestContext::from_window(*window.deref(), cx);
-        let mut manager = PluginManager::new(vec![plugins.path().to_path_buf()])
-            .with_data_home(data.path().to_path_buf());
+        let mut manager = PluginManager::new(vec![plugins.path().to_path_buf()]).with_data_home(data.path().to_path_buf());
         assert!(manager.discover().iter().all(Result::is_ok));
 
-        context
-            .update(|window, cx| {
-                manager.load(&runtime, "com.example.retained-input", |_| true, window, cx)
-            })
-            .expect("load plugin");
+        context.update(|window, cx| manager.load(&runtime, "com.example.retained-input", |_| true, window, cx)).expect("load plugin");
         assert_eq!(runtime.entities().len(), 1);
 
         assert!(manager.unload("com.example.retained-input"));
-        assert!(
-            runtime.entities().is_empty(),
-            "unload must drop the input record and its GPUI subscriptions"
-        );
+        assert!(runtime.entities().is_empty(), "unload must drop the input record and its GPUI subscriptions");
     }
 
     #[gpui::test]
@@ -2148,63 +1697,34 @@ mod tests {
         let tasks_before = crate::engine::quickjs::task_count();
         let window = cx.add_window(|_, _| Empty);
         let mut context = VisualTestContext::from_window(*window.deref(), cx);
-        let mut manager = PluginManager::new(vec![plugins.path().to_path_buf()])
-            .with_data_home(data.path().to_path_buf());
+        let mut manager = PluginManager::new(vec![plugins.path().to_path_buf()]).with_data_home(data.path().to_path_buf());
         assert!(manager.discover().iter().all(Result::is_ok));
 
-        context
-            .update(|window, cx| {
-                manager.load(&runtime, "com.example.drop-manager", |_| true, window, cx)
-            })
-            .expect("load plugin");
-        let retained_view = manager
-            .plugin("com.example.drop-manager")
-            .expect("loaded plugin")
-            .view()
-            .clone();
+        context.update(|window, cx| manager.load(&runtime, "com.example.drop-manager", |_| true, window, cx)).expect("load plugin");
+        let retained_view = manager.plugin("com.example.drop-manager").expect("loaded plugin").view().clone();
         assert_eq!(runtime.entities().len(), 1);
         assert_eq!(crate::engine::quickjs::task_count(), tasks_before + 1);
 
         drop(manager);
 
-        assert!(
-            runtime.entities().is_empty(),
-            "dropping the manager must release application-owned entities even while GPUI retains the view"
-        );
-        assert_eq!(
-            crate::engine::quickjs::task_count(),
-            tasks_before,
-            "dropping the manager must cancel application-owned tasks"
-        );
+        assert!(runtime.entities().is_empty(), "dropping the manager must release application-owned entities even while GPUI retains the view");
+        assert_eq!(crate::engine::quickjs::task_count(), tasks_before, "dropping the manager must cancel application-owned tasks");
         drop(retained_view);
     }
 
     fn draw(context: &mut VisualTestContext, view: &Entity<ScriptView>) {
         let view = view.clone();
-        context.draw(
-            gpui::Point::default(),
-            gpui::size(gpui::px(400.), gpui::px(300.)),
-            move |_, _| view.into_any_element(),
-        );
+        context.draw(gpui::Point::default(), gpui::size(gpui::px(400.), gpui::px(300.)), move |_, _| view.into_any_element());
     }
 
     fn snapshot_text(context: &mut VisualTestContext, view: &Entity<ScriptView>) -> String {
-        context.update(|_, cx| {
-            view.read(cx)
-                .snapshot()
-                .map(crate::RenderSnapshot::debug_tree)
-                .unwrap_or_default()
-        })
+        context.update(|_, cx| view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree).unwrap_or_default())
     }
 
     struct Empty;
 
     impl gpui::Render for Empty {
-        fn render(
-            &mut self,
-            _: &mut gpui::Window,
-            _: &mut gpui::Context<Self>,
-        ) -> impl gpui::IntoElement {
+        fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
             gpui::div()
         }
     }
@@ -2219,8 +1739,7 @@ mod tests {
         assert_eq!(manifest.shell_version(), SHELL_VERSION);
         assert_eq!(manifest.entry(), "main.js");
 
-        let capabilities =
-            manifest.capabilities(Path::new("/plugins/inbox"), Path::new("/data/inbox"));
+        let capabilities = manifest.capabilities(Path::new("/plugins/inbox"), Path::new("/data/inbox"));
         assert!(capabilities.has_storage());
         assert!(capabilities.is_clipboard_writable());
         assert!(!capabilities.is_clipboard_readable());
@@ -2241,8 +1760,7 @@ mod tests {
             }
         }"#;
 
-        let manifest =
-            PluginManifest::parse(source).expect("a branch-pinned Git dependency should parse");
+        let manifest = PluginManifest::parse(source).expect("a branch-pinned Git dependency should parse");
         let dependency = &manifest.dependencies()["omarchy-ui"];
         assert_eq!(dependency.git(), "https://github.com/huacnlee/omarchy-ui");
         assert_eq!(dependency.branch(), Some("main"));
@@ -2253,26 +1771,10 @@ mod tests {
     #[test]
     fn a_manifest_accepts_git_dependency_strings() {
         for (source, expected_git, expected_reference) in [
-            (
-                "https://github.com/huacnlee/omarchy-ui#main",
-                "https://github.com/huacnlee/omarchy-ui",
-                Some("main"),
-            ),
-            (
-                "https://github.com/huacnlee/omarchy-ui#v1.2.0",
-                "https://github.com/huacnlee/omarchy-ui",
-                Some("v1.2.0"),
-            ),
-            (
-                "https://github.com/huacnlee/omarchy-ui#0123456789abcdef0123456789abcdef01234567",
-                "https://github.com/huacnlee/omarchy-ui",
-                Some("0123456789abcdef0123456789abcdef01234567"),
-            ),
-            (
-                "https://github.com/huacnlee/omarchy-ui",
-                "https://github.com/huacnlee/omarchy-ui",
-                None,
-            ),
+            ("https://github.com/huacnlee/omarchy-ui#main", "https://github.com/huacnlee/omarchy-ui", Some("main")),
+            ("https://github.com/huacnlee/omarchy-ui#v1.2.0", "https://github.com/huacnlee/omarchy-ui", Some("v1.2.0")),
+            ("https://github.com/huacnlee/omarchy-ui#0123456789abcdef0123456789abcdef01234567", "https://github.com/huacnlee/omarchy-ui", Some("0123456789abcdef0123456789abcdef01234567")),
+            ("https://github.com/huacnlee/omarchy-ui", "https://github.com/huacnlee/omarchy-ui", None),
         ] {
             let manifest = PluginManifest::parse(&format!(
                 r#"{{
@@ -2294,10 +1796,7 @@ mod tests {
 
     #[test]
     fn github_shorthand_expands_to_an_https_remote_and_defaults_to_main() {
-        for (source, expected_reference) in [
-            ("huacnlee/omarchy-ui", "main"),
-            ("huacnlee/omarchy-ui#stable", "stable"),
-        ] {
+        for (source, expected_reference) in [("huacnlee/omarchy-ui", "main"), ("huacnlee/omarchy-ui#stable", "stable")] {
             let manifest = PluginManifest::parse(&format!(
                 r#"{{
                     "id": "com.example.third-party-ui",
@@ -2318,16 +1817,9 @@ mod tests {
 
     #[test]
     fn malformed_or_ambiguous_git_dependency_strings_are_rejected() {
-        for source in [
-            "huacnlee",
-            "/omarchy-ui",
-            "huacnlee/",
-            "huacnlee/omarchy-ui/extra",
-            "huacnlee//omarchy-ui",
-            "huacnlee/omarchy-ui#",
-            "https://github.com/huacnlee/omarchy-ui#",
-            "not a git dependency",
-        ] {
+        for source in
+            ["huacnlee", "/omarchy-ui", "huacnlee/", "huacnlee/omarchy-ui/extra", "huacnlee//omarchy-ui", "huacnlee/omarchy-ui#", "https://github.com/huacnlee/omarchy-ui#", "not a git dependency"]
+        {
             let error = PluginManifest::parse(&format!(
                 r#"{{
                     "id": "com.example.third-party-ui",
@@ -2340,9 +1832,7 @@ mod tests {
             .expect_err("malformed string syntax must not select an unintended repository");
 
             assert!(
-                error.to_string().contains("Git URL")
-                    || error.to_string().contains("owner/repository")
-                    || error.to_string().contains("Git ref"),
+                error.to_string().contains("Git URL") || error.to_string().contains("owner/repository") || error.to_string().contains("Git ref"),
                 "`{source}` produced an unclear error: {error:#}"
             );
         }
@@ -2387,8 +1877,7 @@ mod tests {
             }
         }"#;
 
-        let manifest =
-            PluginManifest::parse(source).expect("a tag-pinned Git dependency should parse");
+        let manifest = PluginManifest::parse(source).expect("a tag-pinned Git dependency should parse");
         let dependency = &manifest.dependencies()["omarchy-ui"];
         assert_eq!(dependency.branch(), None);
         assert_eq!(dependency.tag(), Some("v1.2.0"));
@@ -2471,19 +1960,14 @@ mod tests {
 
     #[test]
     fn shell_version_is_declared_in_the_manifest_before_script_runs() {
-        let manifest = PluginManifest::parse(VALID)
-            .expect("the runtime version belongs in inert manifest metadata");
+        let manifest = PluginManifest::parse(VALID).expect("the runtime version belongs in inert manifest metadata");
         assert_eq!(manifest.shell_version(), SHELL_VERSION);
     }
 
     #[test]
     fn an_omitted_shell_version_accepts_the_current_runtime() {
-        let source = VALID.replace(
-            &format!("        \"shell-version\": \"{SHELL_VERSION}\",\n"),
-            "",
-        );
-        let manifest = PluginManifest::parse(&source)
-            .expect("omitting shell-version supports the runtime loading the application");
+        let source = VALID.replace(&format!("        \"shell-version\": \"{SHELL_VERSION}\",\n"), "");
+        let manifest = PluginManifest::parse(&source).expect("omitting shell-version supports the runtime loading the application");
         assert_eq!(manifest.shell_version(), SHELL_VERSION);
     }
 
@@ -2507,60 +1991,20 @@ mod tests {
         std::fs::create_dir_all(&data_dir).expect("a data directory");
         let capabilities = manifest.capabilities(&plugin_dir, &data_dir);
 
-        assert_eq!(
-            capabilities.execute_grant(),
-            &ExecuteGrant::Allowed(vec!["git".to_owned()])
-        );
+        assert_eq!(capabilities.execute_grant(), &ExecuteGrant::Allowed(vec!["git".to_owned()]));
         assert!(capabilities.may_run("git"));
         assert!(!capabilities.may_run("curl"));
         assert!(capabilities.may_reach("api.example.com"));
         assert!(!capabilities.may_reach("evil.example.com"));
-        assert!(capabilities.may_request(
-            "https",
-            "readonly.example.com",
-            None,
-            "GET",
-            "/v1/account"
-        ));
-        assert!(capabilities.may_request(
-            "https",
-            "readonly.example.com",
-            None,
-            "GET",
-            "/v1/quotes/AAPL.US"
-        ));
-        assert!(!capabilities.may_request(
-            "https",
-            "readonly.example.com",
-            None,
-            "POST",
-            "/v1/account"
-        ));
+        assert!(capabilities.may_request("https", "readonly.example.com", None, "GET", "/v1/account"));
+        assert!(capabilities.may_request("https", "readonly.example.com", None, "GET", "/v1/quotes/AAPL.US"));
+        assert!(!capabilities.may_request("https", "readonly.example.com", None, "POST", "/v1/account"));
 
         // The placeholders are the only way a manifest can name a directory it
         // does not know the path of.
-        assert_eq!(
-            capabilities
-                .open(Path::new("main.js"), crate::capability::Access::Read)
-                .expect("the plugin directory should be readable")
-                .path(),
-            Path::new("main.js")
-        );
-        assert_eq!(
-            capabilities
-                .open(
-                    &data_dir.join("items.json"),
-                    crate::capability::Access::Write
-                )
-                .expect("the data directory should be writable")
-                .path(),
-            Path::new("items.json")
-        );
-        assert!(
-            capabilities
-                .open(Path::new("/etc/passwd"), crate::capability::Access::Read)
-                .is_err()
-        );
+        assert_eq!(capabilities.open(Path::new("main.js"), crate::capability::Access::Read).expect("the plugin directory should be readable").path(), Path::new("main.js"));
+        assert_eq!(capabilities.open(&data_dir.join("items.json"), crate::capability::Access::Write).expect("the data directory should be writable").path(), Path::new("items.json"));
+        assert!(capabilities.open(Path::new("/etc/passwd"), crate::capability::Access::Read).is_err());
 
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -2570,10 +2014,7 @@ mod tests {
     /// `localStorage` without asking.
     #[test]
     fn an_absent_capabilities_block_grants_nothing_but_storage() {
-        let manifest = PluginManifest::parse(
-            r#"{"id": "a.b", "name": "B", "version": "0.1.0", "entry": "main.js"}"#,
-        )
-        .expect("capabilities may be omitted");
+        let manifest = PluginManifest::parse(r#"{"id": "a.b", "name": "B", "version": "0.1.0", "entry": "main.js"}"#).expect("capabilities may be omitted");
 
         let capabilities = manifest.capabilities(Path::new("/plugins/b"), Path::new("/data/b"));
         assert!(capabilities.has_storage());
@@ -2593,11 +2034,7 @@ mod tests {
         )
         .expect("storage may be declined");
 
-        assert!(
-            !manifest
-                .capabilities(Path::new("/plugins/b"), Path::new("/data/b"))
-                .has_storage()
-        );
+        assert!(!manifest.capabilities(Path::new("/plugins/b"), Path::new("/data/b")).has_storage());
     }
 
     /// The trap this default exists to close: declaring one unrelated grant
@@ -2610,18 +2047,13 @@ mod tests {
         )
         .expect("a network grant is legal on its own");
 
-        assert!(
-            manifest
-                .capabilities(Path::new("/plugins/b"), Path::new("/data/b"))
-                .has_storage()
-        );
+        assert!(manifest.capabilities(Path::new("/plugins/b"), Path::new("/data/b")).has_storage());
     }
 
     #[test]
     fn each_missing_field_names_itself() {
         for field in ["id", "name", "entry"] {
-            let mut fields: serde_json::Map<String, serde_json::Value> =
-                serde_json::from_str(VALID).expect("the fixture should be an object");
+            let mut fields: serde_json::Map<String, serde_json::Value> = serde_json::from_str(VALID).expect("the fixture should be an object");
             fields.remove(field);
             let source = serde_json::to_string(&fields).expect("re-encoding cannot fail");
 
@@ -2629,31 +2061,16 @@ mod tests {
             assert_eq!(error.problem(), &ManifestProblem::MissingField(field));
 
             let message = error.to_string();
-            assert!(
-                message.contains(&format!("`{field}`")),
-                "the message must name the field: {message}"
-            );
-            assert!(
-                message.contains("expected"),
-                "the message must say what was expected: {message}"
-            );
+            assert!(message.contains(&format!("`{field}`")), "the message must name the field: {message}");
+            assert!(message.contains("expected"), "the message must say what was expected: {message}");
         }
     }
 
     #[test]
     fn a_field_of_the_wrong_type_says_which_and_what() {
-        let error = PluginManifest::parse(
-            r#"{"id": "a.b", "name": 7, "version": "0.1.0", "entry": "main.js"}"#,
-        )
-        .expect_err("a numeric name is not a name");
+        let error = PluginManifest::parse(r#"{"id": "a.b", "name": 7, "version": "0.1.0", "entry": "main.js"}"#).expect_err("a numeric name is not a name");
 
-        assert_eq!(
-            error.problem(),
-            &ManifestProblem::WrongType {
-                field: "name",
-                found: "a number"
-            }
-        );
+        assert_eq!(error.problem(), &ManifestProblem::WrongType { field: "name", found: "a number" });
         assert!(error.to_string().contains("must be a string"));
     }
 
@@ -2662,18 +2079,9 @@ mod tests {
         let source = VALID.replacen("\"capabilities\"", "\"capabilites\"", 1);
         let error = PluginManifest::parse(&source).expect_err("an unknown field is not accepted");
 
-        assert_eq!(
-            error.problem(),
-            &ManifestProblem::UnknownField {
-                field: "capabilites".to_owned(),
-                suggestion: Some("capabilities"),
-            }
-        );
+        assert_eq!(error.problem(), &ManifestProblem::UnknownField { field: "capabilites".to_owned(), suggestion: Some("capabilities") });
         let message = error.to_string();
-        assert!(
-            message.contains("did you mean `capabilities`?"),
-            "{message}"
-        );
+        assert!(message.contains("did you mean `capabilities`?"), "{message}");
     }
 
     #[test]
@@ -2688,25 +2096,15 @@ mod tests {
 
     #[test]
     fn malformed_http_grants_are_rejected_at_manifest_parse_time() {
-        for (needle, replacement, expected) in [
-            (
-                "api.example.com",
-                "https://api.example.com",
-                "without a scheme",
-            ),
-            ("GET", "GETT", "invalid HTTP method"),
-            ("/v1/account", "v1/account", "must start with `/`"),
-        ] {
+        for (needle, replacement, expected) in
+            [("api.example.com", "https://api.example.com", "without a scheme"), ("GET", "GETT", "invalid HTTP method"), ("/v1/account", "v1/account", "must start with `/`")]
+        {
             let source = VALID.replacen(needle, replacement, 1);
             let error = PluginManifest::parse(&source).expect_err("invalid grant must fail fast");
             assert!(error.to_string().contains(expected), "{error}");
         }
 
-        let source = VALID.replacen(
-            "\"host\": \"readonly.example.com\"",
-            "\"scheme\": \"ftp\", \"host\": \"readonly.example.com\"",
-            1,
-        );
+        let source = VALID.replacen("\"host\": \"readonly.example.com\"", "\"scheme\": \"ftp\", \"host\": \"readonly.example.com\"", 1);
         let error = PluginManifest::parse(&source).expect_err("invalid scheme must fail fast");
         assert!(error.to_string().contains("must be `http` or `https`"));
     }
@@ -2723,19 +2121,9 @@ mod tests {
 
     #[test]
     fn an_id_that_could_leave_its_data_directory_is_refused() {
-        for id in [
-            "../escape",
-            "com.Example.Inbox",
-            "a/b",
-            "..",
-            ".hidden",
-            "inbox.",
-        ] {
+        for id in ["../escape", "com.Example.Inbox", "a/b", "..", ".hidden", "inbox."] {
             let source = VALID.replacen("com.example.inbox", id, 1);
-            assert!(
-                PluginManifest::parse(&source).is_err(),
-                "`{id}` must be refused: it becomes a directory name and a panel prefix"
-            );
+            assert!(PluginManifest::parse(&source).is_err(), "`{id}` must be refused: it becomes a directory name and a panel prefix");
         }
     }
 
@@ -2751,17 +2139,11 @@ mod tests {
     fn a_version_must_be_comparable() {
         let source = VALID.replacen("\"1.2.0\"", "\"latest\"", 1);
         let error = PluginManifest::parse(&source).expect_err("`latest` is not a version");
-        assert_eq!(
-            error.problem(),
-            &ManifestProblem::InvalidVersion("latest".to_owned())
-        );
+        assert_eq!(error.problem(), &ManifestProblem::InvalidVersion("latest".to_owned()));
 
         for version in ["1.2.0", "0.0.1", "1.2.0-beta.1", "2.0.0+build.5"] {
             let source = VALID.replacen("\"1.2.0\"", &format!("\"{version}\""), 1);
-            assert!(
-                PluginManifest::parse(&source).is_ok(),
-                "`{version}` should parse"
-            );
+            assert!(PluginManifest::parse(&source).is_ok(), "`{version}` should parse");
         }
     }
 
@@ -2776,13 +2158,7 @@ mod tests {
     fn an_unexpanded_placeholder_is_caught_before_it_becomes_a_directory() {
         let source = VALID.replacen("${dataDir}", "${homeDir}", 1);
         let error = PluginManifest::parse(&source).expect_err("`${homeDir}` does not exist");
-        assert_eq!(
-            error.problem(),
-            &ManifestProblem::UnknownPlaceholder {
-                field: "capabilities.fs.read".to_owned(),
-                placeholder: "${homeDir}".to_owned(),
-            }
-        );
+        assert_eq!(error.problem(), &ManifestProblem::UnknownPlaceholder { field: "capabilities.fs.read".to_owned(), placeholder: "${homeDir}".to_owned() });
     }
 
     #[test]
@@ -2814,17 +2190,13 @@ mod tests {
         tree.plugin("a-good", VALID);
         tree.plugin("b-broken", "{ \"id\": \"com.example.broken\" }");
         // Not a plugin: no manifest, so it is not reported at all.
-        std::fs::create_dir_all(tree.path().join("c-not-a-plugin"))
-            .expect("cannot create a directory");
+        std::fs::create_dir_all(tree.path().join("c-not-a-plugin")).expect("cannot create a directory");
 
         let mut manager = PluginManager::new(vec![tree.path().to_path_buf()]);
         let results = manager.discover();
 
         assert_eq!(results.len(), 2, "{results:?}");
-        assert_eq!(
-            results[0].as_ref().expect("the first is valid").id(),
-            "com.example.inbox"
-        );
+        assert_eq!(results[0].as_ref().expect("the first is valid").id(), "com.example.inbox");
         let error = results[1].as_ref().expect_err("the second is broken");
         assert_eq!(error.problem(), &ManifestProblem::MissingField("name"));
 
@@ -2852,35 +2224,19 @@ mod tests {
         first.plugin("inbox", VALID);
         second.plugin("inbox", VALID);
 
-        let mut manager = PluginManager::new(vec![
-            first.path().to_path_buf(),
-            second.path().to_path_buf(),
-        ]);
+        let mut manager = PluginManager::new(vec![first.path().to_path_buf(), second.path().to_path_buf()]);
         let results = manager.discover();
 
         assert_eq!(results.len(), 2);
         assert!(results[0].is_ok());
-        assert!(
-            matches!(
-                results[1]
-                    .as_ref()
-                    .expect_err("the copy is refused")
-                    .problem(),
-                ManifestProblem::DuplicateId { .. }
-            ),
-            "the second copy must not win silently"
-        );
+        assert!(matches!(results[1].as_ref().expect_err("the copy is refused").problem(), ManifestProblem::DuplicateId { .. }), "the second copy must not win silently");
         assert_eq!(manager.available().count(), 1);
     }
 
     #[test]
     fn storage_is_keyed_by_id_not_by_path() {
-        let manager =
-            PluginManager::new(Vec::new()).with_data_home(PathBuf::from("/home/user/.local/share"));
-        assert_eq!(
-            manager.data_dir("com.example.inbox"),
-            PathBuf::from("/home/user/.local/share/gpui-shell/plugins/com.example.inbox")
-        );
+        let manager = PluginManager::new(Vec::new()).with_data_home(PathBuf::from("/home/user/.local/share"));
+        assert_eq!(manager.data_dir("com.example.inbox"), PathBuf::from("/home/user/.local/share/gpui-shell/plugins/com.example.inbox"));
     }
 
     #[test]
@@ -2888,20 +2244,13 @@ mod tests {
         // Two readers of one file: `schemars` describes `ManifestFile`, while
         // `parse` walks the fields by hand to explain each failure. This is the
         // check that they still describe the same file.
-        let described: ManifestFile =
-            serde_json::from_str(VALID).expect("the schema type must accept a valid manifest");
+        let described: ManifestFile = serde_json::from_str(VALID).expect("the schema type must accept a valid manifest");
         let parsed = PluginManifest::parse(VALID).expect("and so must the parser");
 
         assert_eq!(described.id, parsed.id);
         assert_eq!(described.name, parsed.name);
-        assert_eq!(
-            described.version.as_deref().unwrap_or("unknown"),
-            parsed.version
-        );
-        assert_eq!(
-            described.shell_version.as_deref().unwrap_or(SHELL_VERSION),
-            parsed.shell_version
-        );
+        assert_eq!(described.version.as_deref().unwrap_or("unknown"), parsed.version);
+        assert_eq!(described.shell_version.as_deref().unwrap_or(SHELL_VERSION), parsed.shell_version);
         assert_eq!(described.entry, parsed.entry);
         assert_eq!(described.dependencies, parsed.dependencies);
         assert_eq!(described.capabilities, parsed.capabilities);
@@ -2913,34 +2262,11 @@ mod tests {
         for field in FIELDS {
             assert!(schema.contains(field), "the schema must mention `{field}`");
         }
-        for grant in [
-            "fs",
-            "read",
-            "write",
-            "execute",
-            "network",
-            "hosts",
-            "http",
-            "scheme",
-            "port",
-            "methods",
-            "paths",
-            "path_prefixes",
-            "storage",
-            "clipboard",
-            "process",
-            "exit",
-        ] {
-            assert!(
-                schema.contains(grant),
-                "the schema must mention `{grant}` inside capabilities"
-            );
+        for grant in ["fs", "read", "write", "execute", "network", "hosts", "http", "scheme", "port", "methods", "paths", "path_prefixes", "storage", "clipboard", "process", "exit"] {
+            assert!(schema.contains(grant), "the schema must mention `{grant}` inside capabilities");
         }
         // A seventh field must be a schema violation, not a silently ignored key.
-        assert!(
-            schema.contains("additionalProperties"),
-            "the schema must refuse unknown fields as the parser does"
-        );
+        assert!(schema.contains("additionalProperties"), "the schema must refuse unknown fields as the parser does");
     }
 
     #[test]
@@ -2949,42 +2275,24 @@ mod tests {
         let next_minor = Version::new(runtime.major, runtime.minor + 1, 0);
         let next_major = Version::new(runtime.major + 1, 0, 0);
         for required in [next_minor, next_major] {
-            let source = VALID.replacen(
-                &format!("\"{SHELL_VERSION}\""),
-                &format!("\"{required}\""),
-                1,
-            );
+            let source = VALID.replacen(&format!("\"{SHELL_VERSION}\""), &format!("\"{required}\""), 1);
             let error = PluginManifest::parse(&source).expect_err("incompatible shell version");
-            assert!(
-                matches!(
-                    error.problem(),
-                    ManifestProblem::IncompatibleShellVersion { .. }
-                ),
-                "{error}"
-            );
+            assert!(matches!(error.problem(), ManifestProblem::IncompatibleShellVersion { .. }), "{error}");
         }
     }
 
     #[test]
     fn older_shell_minor_versions_remain_compatible() {
         let source = VALID.replacen("\"0.1.0\"", "\"0.0.0\"", 1);
-        PluginManifest::parse(&source)
-            .expect("a manifest's shell-version is its minimum runtime version");
+        PluginManifest::parse(&source).expect("a manifest's shell-version is its minimum runtime version");
     }
 
     #[test]
     fn malformed_shell_versions_are_errors_not_panics() {
         for required in ["0.1.0-", "00.1.0", "0.1.184467440737095516160", "latest"] {
-            let source = VALID.replacen(
-                &format!("\"{SHELL_VERSION}\""),
-                &format!("\"{required}\""),
-                1,
-            );
+            let source = VALID.replacen(&format!("\"{SHELL_VERSION}\""), &format!("\"{required}\""), 1);
             let error = PluginManifest::parse(&source).expect_err("invalid semantic version");
-            assert_eq!(
-                error.problem(),
-                &ManifestProblem::InvalidShellVersion(required.to_owned())
-            );
+            assert_eq!(error.problem(), &ManifestProblem::InvalidShellVersion(required.to_owned()));
         }
     }
 }

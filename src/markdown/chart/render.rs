@@ -159,7 +159,8 @@ impl Plot {
         if self.chart.area {
             for (series, color) in self.chart.series.iter().zip(&self.colors) {
                 for run in runs(&series.values) {
-                    let area = Area::new().data(self.points(series, &run, &x, &y)).x(|p: &Point2| Some(p.0)).y0(plot_height).y1(|p: &Point2| Some(p.1)).fill(color.opacity(AREA_OPACITY)).curve(Curve::Linear);
+                    let area =
+                        Area::new().data(self.points(series, &run, &x, &y)).x(|p: &Point2| Some(p.0)).y0(plot_height).y1(|p: &Point2| Some(p.1)).fill(color.opacity(AREA_OPACITY)).curve(Curve::Linear);
                     area.paint(&plot, window);
                 }
             }

@@ -39,9 +39,9 @@ pub use button::{Button, ButtonKind};
 pub use dialog::Dialog;
 pub use filter::{FilterEvent, FilterField, FilterMenu, FilterValue};
 pub use icons::{Icon, icon, program_mark};
-pub use popover::{Anchors, MenuAt};
 pub use load::{Load, Place, failed_note, load_note};
 pub use menu::{MenuEntry, MenuKey, MenuList, menu};
+pub use popover::{Anchors, MenuAt};
 pub use query_field::{QueryEvent, QueryField};
 pub use select::{Select, SelectEvent, SelectItem};
 pub use status_mark::status_mark;
@@ -269,11 +269,11 @@ pub fn control(id: impl Into<ElementId>, open: bool) -> Stateful<Div> {
 /// A Code or Tasks tab's view switcher: the view it shows (or `all`), a dot when the tab's
 /// query differs from the view's, and a chevron. The tab's views and Save sit in its menu.
 pub fn view_switch(id: impl Into<ElementId>, label: SharedString, edited: bool) -> Stateful<Div> {
-    control(id, false)
-        .max_w(z(220.0))
-        .child(div().min_w_0().truncate().child(label))
-        .when(edited, |d| d.child(div().flex_none().size(z(6.0)).rounded_full().bg(c("accent"))))
-        .child(icon(Icon::ChevronDown, 12.0, c("dim")))
+    control(id, false).max_w(z(220.0)).child(div().min_w_0().truncate().child(label)).when(edited, |d| d.child(div().flex_none().size(z(6.0)).rounded_full().bg(c("accent")))).child(icon(
+        Icon::ChevronDown,
+        12.0,
+        c("dim"),
+    ))
 }
 
 /// The colors a text field takes from the theme.
@@ -340,8 +340,16 @@ pub fn empty_state(title: impl Into<SharedString>, body: Option<SharedString>) -
 /// An empty sidebar list's one line, in the place and box of its first row: the session tree's sections, the
 /// sheet-side mod's (`emptyHint` in `rows.js`), Drive's tree and the Runs list.
 pub fn empty_hint(text: impl Into<SharedString>) -> Div {
-    div().mt(z(tree::SESSIONS.gap_above())).py(z(6.0)).pl(z(tree::SESSIONS.indent(0))).pr(z(tree::SESSIONS.right()))
-        .text_size(z(tokens::text::BODY)).line_height(z(18.0)).text_color(c("dim")).whitespace_normal().child(text.into())
+    div()
+        .mt(z(tree::SESSIONS.gap_above()))
+        .py(z(6.0))
+        .pl(z(tree::SESSIONS.indent(0)))
+        .pr(z(tree::SESSIONS.right()))
+        .text_size(z(tokens::text::BODY))
+        .line_height(z(18.0))
+        .text_color(c("dim"))
+        .whitespace_normal()
+        .child(text.into())
 }
 
 /// The search box: a field with a magnifier.
@@ -354,18 +362,7 @@ pub fn search_field(state: &Entity<InputState>) -> Div {
 /// one selection look for every list). Children marked `hover_only` with `group` show while the
 /// row is hovered.
 pub fn list_row(id: impl Into<ElementId>, group: &'static str, height: f32, selected: bool) -> Stateful<Div> {
-    let row = div()
-        .id(id.into())
-        .group(group)
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(z(10.0))
-        .h(z(height))
-        .px(z(14.0))
-        .border_b_1()
-        .border_color(c("border"))
-        .cursor_pointer();
+    let row = div().id(id.into()).group(group).flex().flex_none().items_center().gap(z(10.0)).h(z(height)).px(z(14.0)).border_b_1().border_color(c("border")).cursor_pointer();
     if selected { quiet_selection(row) } else { row.hover(|s| s.bg(c("hover"))) }
 }
 

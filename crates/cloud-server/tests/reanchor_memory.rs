@@ -76,17 +76,9 @@ fn rewriting_every_other_line_under_an_anchored_thread_stays_under_64_mb() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         let owner = store.create_account("owner@example.com").unwrap();
-        let actor = Actor {
-            account_id: owner.id.clone(),
-            token: None,
-        };
+        let actor = Actor { account_id: owner.id.clone(), token: None };
         push(&store, &owner.id, &document(lines, false));
-        let id = store
-            .documents(&owner.id, &PageAt::first(1000))
-            .unwrap()
-            .items[0]
-            .id
-            .clone();
+        let id = store.documents(&owner.id, &PageAt::first(1000)).unwrap().items[0].id.clone();
         let doc = store.owned_doc(&owner.id, &id).unwrap().unwrap();
         let quoted = lines as u32 + 3;
         store
@@ -95,12 +87,7 @@ fn rewriting_every_other_line_under_an_anchored_thread_stays_under_64_mb() {
                 &actor,
                 &ThreadCreate {
                     document_sha256: doc.sha256.clone(),
-                    anchor: Some(Anchor {
-                        start_line: quoted,
-                        end_line: quoted,
-                        quote: "Keep the old ones.".into(),
-                        ..Anchor::default()
-                    }),
+                    anchor: Some(Anchor { start_line: quoted, end_line: quoted, quote: "Keep the old ones.".into(), ..Anchor::default() }),
                     body: "why?".into(),
                     agent: None,
                     person: false,
@@ -115,25 +102,10 @@ fn rewriting_every_other_line_under_an_anchored_thread_stays_under_64_mb() {
         PEAK.store(base, Ordering::Relaxed);
         push(&store, &owner.id, &next);
         let extra = PEAK.load(Ordering::Relaxed) - base;
-        assert!(
-            extra < LIMIT,
-            "{lines} lines: the push took {} MB more",
-            extra / (1024 * 1024)
-        );
+        assert!(extra < LIMIT, "{lines} lines: the push took {} MB more", extra / (1024 * 1024));
 
-        let thread = &store
-            .threads(
-                &id,
-                &ktrlr_cloud_server::threads::Readers::SignedIn,
-                &PageAt::first(1000),
-            )
-            .unwrap()
-            .items[0];
+        let thread = &store.threads(&id, &ktrlr_cloud_server::threads::Readers::SignedIn, &PageAt::first(1000)).unwrap().items[0];
         let anchor = thread.anchor.as_ref().unwrap();
-        assert_eq!(
-            (anchor.start_line, thread.outdated),
-            (quoted, false),
-            "{lines} lines"
-        );
+        assert_eq!((anchor.start_line, thread.outdated), (quoted, false), "{lines} lines");
     }
 }

@@ -8,14 +8,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use ktrlr_ops::agent::conversation::{CommandChoice, EventKind, HarnessEvent, ImageRef, Item, ItemKind, ModeInfo, ModelChoice, ToolCall, ToolKind, ToolStatus};
 use ktrlr_proto::RpcError;
-use ktrlr_ops::agent::conversation::{ToolKind, CommandChoice, EventKind, HarnessEvent, ImageRef, Item, ItemKind, ModeInfo, ModelChoice, ToolCall, ToolStatus};
 use serde_json::{Value, json};
 
-use super::adapter::{self, AgentAdapter, ModeRow, describe_mode, Fold as FoldApi, MAX_OUTPUT, clip, item};
+use super::adapter::{self, AgentAdapter, Fold as FoldApi, MAX_OUTPUT, ModeRow, clip, describe_mode, item};
 use super::attachments::Attachments;
 use super::store::{HistoryMeta, TranscriptStore};
-use super::{Agent, Inner, ModelNews, Refused, REQUESTS, Settings, Signal, Slot, Transcript, skills};
+use super::{Agent, Inner, ModelNews, REQUESTS, Refused, Settings, Signal, Slot, Transcript, skills};
 
 /// The flags that put claude in its structured mode. `--permission-prompt-tool stdio` sends a tool that needs
 /// permission to us as a `can_use_tool` control request instead of denying it.
@@ -371,7 +371,10 @@ impl Fold {
                 let request = &record["request"];
                 let Some(request_id) = record["request_id"].as_str() else { return (Vec::new(), Signal::None) };
                 let tool_id = request["tool_use_id"].as_str().map(str::to_owned).unwrap_or_else(|| format!("ask-{request_id}"));
-                let item = items.entry(&tool_id, || Item { tool: Some(ToolCall { name: request["tool_name"].as_str().unwrap_or_default().to_owned(), input: request["input"].clone(), ..ToolCall::default() }), ..item(tool_id.clone(), ItemKind::Tool) });
+                let item = items.entry(&tool_id, || Item {
+                    tool: Some(ToolCall { name: request["tool_name"].as_str().unwrap_or_default().to_owned(), input: request["input"].clone(), ..ToolCall::default() }),
+                    ..item(tool_id.clone(), ItemKind::Tool)
+                });
                 if let Some(tool) = item.tool.as_mut() {
                     tool.status = ToolStatus::Asking;
                     tool.request = Some(request_id.to_owned());
@@ -640,7 +643,11 @@ fn said(items: &mut Transcript, id: &str, origin: Option<&str>, text: &str, mut 
     let words = without_reminders(text);
     let trimmed = words.trim_start();
     if trimmed.starts_with("[Request interrupted") {
-        items.entry(id, || Item { text: trimmed.to_owned(), event: Some(HarnessEvent { kind: EventKind::Interrupted, summary: "Interrupted".into(), failed: false }), ..item(id.to_owned(), ItemKind::Event) });
+        items.entry(id, || Item {
+            text: trimmed.to_owned(),
+            event: Some(HarnessEvent { kind: EventKind::Interrupted, summary: "Interrupted".into(), failed: false }),
+            ..item(id.to_owned(), ItemKind::Event)
+        });
         return vec![id.to_owned()];
     }
     if images.is_empty() && (trimmed.is_empty() || trimmed.starts_with("<command-") || trimmed.starts_with("<local-command") || trimmed.starts_with("Caveat:")) {
@@ -747,11 +754,17 @@ fn partial_fields(raw: &str) -> Value {
         let rest = raw[at + key.len() + 2..].trim_start();
         let Some(rest) = rest.strip_prefix(':').map(str::trim_start).and_then(|r| r.strip_prefix('"')) else { continue };
         let mut escaped = false;
-        let Some(end) = rest.char_indices().find(|&(_, c)| {
-            let closes = c == '"' && !escaped;
-            escaped = c == '\\' && !escaped;
-            closes
-        }).map(|(i, _)| i) else { continue };
+        let Some(end) = rest
+            .char_indices()
+            .find(|&(_, c)| {
+                let closes = c == '"' && !escaped;
+                escaped = c == '\\' && !escaped;
+                closes
+            })
+            .map(|(i, _)| i)
+        else {
+            continue;
+        };
         if let Ok(value) = serde_json::from_str::<String>(&format!("\"{}\"", &rest[..end])) {
             fields.insert(key.to_owned(), Value::String(value));
         }
@@ -840,8 +853,25 @@ impl AgentAdapter for Adapter {
 
     fn valued_options(&self) -> &'static [&'static str] {
         &[
-            "--model", "--effort", "--permission-mode", "--append-system-prompt", "--system-prompt", "--add-dir", "--mcp-config", "--settings", "--allowedTools", "--allowed-tools", "--disallowedTools",
-            "--disallowed-tools", "--name", "-n", "--agent", "--plugin-dir", "--output-format", "--input-format", "--fallback-model",
+            "--model",
+            "--effort",
+            "--permission-mode",
+            "--append-system-prompt",
+            "--system-prompt",
+            "--add-dir",
+            "--mcp-config",
+            "--settings",
+            "--allowedTools",
+            "--allowed-tools",
+            "--disallowedTools",
+            "--disallowed-tools",
+            "--name",
+            "-n",
+            "--agent",
+            "--plugin-dir",
+            "--output-format",
+            "--input-format",
+            "--fallback-model",
         ]
     }
 
@@ -1153,7 +1183,8 @@ mod tests {
         let shown: Vec<_> = items.items.iter().map(|i| (i.kind, i.event.as_ref().map(|e| e.summary.clone()))).collect();
         assert_eq!(shown, [(ItemKind::Assistant, None), (ItemKind::Event, Some("Stop hook: Reply with BANANA.".into())), (ItemKind::Assistant, None)]);
 
-        let feedback = json!({"type": "user", "uuid": "u2", "isSynthetic": true, "message": {"role": "user", "content": [{"type": "text", "text": "Stop hook feedback:\n[hook.sh]: Reply with BANANA.\n"}]}});
+        let feedback =
+            json!({"type": "user", "uuid": "u2", "isSynthetic": true, "message": {"role": "user", "content": [{"type": "text", "text": "Stop hook feedback:\n[hook.sh]: Reply with BANANA.\n"}]}});
         let (items, _) = fold(&[init, said("m1", "ok"), hook("h1"), feedback, said("m2", "BANANA"), result("BANANA")]);
         let events: Vec<_> = items.items.iter().filter(|i| i.kind == ItemKind::Event).map(|i| i.id.as_str()).collect();
         assert_eq!(events, ["u2"], "a hook inside the turn shows once, from claude's own feedback record");
@@ -1163,7 +1194,8 @@ mod tests {
     #[test]
     fn the_note_claude_adds_to_a_shrunk_image_is_not_the_persons_message() {
         let note = "[Image: original 3200x600, displayed at 2576x483. Multiply coordinates by 1.24 to map to original image.]";
-        let call = json!({"type": "assistant", "message": {"id": "m1", "role": "assistant", "content": [{"type": "tool_use", "id": "toolu_r", "name": "Read", "input": {"file_path": "/w/wide.png"}}]}});
+        let call =
+            json!({"type": "assistant", "message": {"id": "m1", "role": "assistant", "content": [{"type": "tool_use", "id": "toolu_r", "name": "Read", "input": {"file_path": "/w/wide.png"}}]}});
         let image = json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="}});
         let result = json!({"type": "user", "uuid": "r1", "parent_tool_use_id": null, "message": {"role": "user", "content": [{"tool_use_id": "toolu_r", "type": "tool_result", "content": [image]}]}});
         let stream = json!({"type": "user", "parent_tool_use_id": null, "uuid": "n1", "isSynthetic": true, "message": {"role": "user", "content": [{"type": "text", "text": note}]}});
@@ -1204,7 +1236,11 @@ mod tests {
         let items = harness_fixture();
         let pasted = &items.get("img1").unwrap().images;
         assert_eq!(pasted.len(), 1);
-        assert_eq!((pasted[0].name.as_str(), pasted[0].path.as_deref(), pasted[0].media_type.as_str(), pasted[0].available), ("Shot 2026-12-05.png", Some("/Users/demo/Pictures/Shot 2026-12-05.png"), "image/png", true), "the source record names its parent's image");
+        assert_eq!(
+            (pasted[0].name.as_str(), pasted[0].path.as_deref(), pasted[0].media_type.as_str(), pasted[0].available),
+            ("Shot 2026-12-05.png", Some("/Users/demo/Pictures/Shot 2026-12-05.png"), "image/png", true),
+            "the source record names its parent's image"
+        );
         assert_eq!(items.get("q2").unwrap().images[0].name, "Image #3");
         let read = &items.get("toolu_read").unwrap().images;
         assert_eq!(read.len(), 1, "a Read of a PNG shows the image");

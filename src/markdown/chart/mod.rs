@@ -130,21 +130,8 @@ pub fn parse(body: &str) -> Result<Chart, String> {
         }
     }
     let more_series = series.len().saturating_sub(MAX_SERIES);
-    let series = series
-        .into_iter()
-        .take(MAX_SERIES)
-        .map(|s| Series { name: s.name, values: s.values.into_iter().map(|v| v.filter(|v| v.is_finite())).collect() })
-        .collect();
-    Ok(Chart {
-        title,
-        unit: Unit::parse(raw.unit.as_deref().unwrap_or("")),
-        as_of: raw.as_of.as_deref().map(as_of_label),
-        area,
-        times,
-        series,
-        more_series,
-        links: raw.links,
-    })
+    let series = series.into_iter().take(MAX_SERIES).map(|s| Series { name: s.name, values: s.values.into_iter().map(|v| v.filter(|v| v.is_finite())).collect() }).collect();
+    Ok(Chart { title, unit: Unit::parse(raw.unit.as_deref().unwrap_or("")), as_of: raw.as_of.as_deref().map(as_of_label), area, times, series, more_series, links: raw.links })
 }
 
 /// Only web pages open from a chart: a link comes from an agent's text.

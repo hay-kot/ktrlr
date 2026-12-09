@@ -400,10 +400,8 @@ impl Pins {
     fn replace(&mut self, seq: u64, pins: &[Value]) {
         self.loaded = true;
         self.seq = seq;
-        self.entries = pins
-            .iter()
-            .filter_map(|p| Some(PinEntry { kind: PinKind::parse(p["kind"].as_str()?)?, machine: p["machine"].as_str()?.to_owned(), target: p["target"].as_str()?.to_owned() }))
-            .collect();
+        self.entries =
+            pins.iter().filter_map(|p| Some(PinEntry { kind: PinKind::parse(p["kind"].as_str()?)?, machine: p["machine"].as_str()?.to_owned(), target: p["target"].as_str()?.to_owned() })).collect();
     }
 
     fn apply(&mut self, seq: u64, data: &Value) {
@@ -628,7 +626,8 @@ impl Runs {
     }
 
     fn prune(&mut self) {
-        let mut ended: Vec<(String, String)> = self.items.iter().filter(|(_, d)| is_final(&d["run"]["status"])).map(|(id, d)| (d["run"]["created_at"].as_str().unwrap_or_default().to_owned(), id.clone())).collect();
+        let mut ended: Vec<(String, String)> =
+            self.items.iter().filter(|(_, d)| is_final(&d["run"]["status"])).map(|(id, d)| (d["run"]["created_at"].as_str().unwrap_or_default().to_owned(), id.clone())).collect();
         if ended.len() > KEPT_RUNS {
             ended.sort();
             for (_, id) in ended.drain(..ended.len() - KEPT_RUNS) {
@@ -857,7 +856,42 @@ fn next_conversation_revision() -> u64 {
 
 impl Shared {
     fn new() -> Self {
-        Shared { status: Status { state: "starting", ..Status::default() }, reviews: ReviewSummaries::default(), review_changes: HashMap::new(), tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), workspaces: Workspaces::default(), machines: Machines::default(), pins: Pins::default(), session_orders: GroupOrders::default(), terminal_tags: TerminalTags::default(), drive_tags: DriveTags::default(), inbox_tags: Vec::new(), workflow_tags: Vec::new(), schedule_changes: HashMap::new(), drive_changes: HashMap::new(), drive_comment_changes: HashMap::new(), inbox_changes: 0, memory_changes: 0, daemon_config_changes: 0, plugin_changes: 0, diff_changes: HashMap::new(), file_changes: HashMap::new(), drive_moves: VecDeque::new(), drive_move_count: 0, drive_shows: Vec::new(), notification_news: Vec::new(), notification_state: NotificationState::default(), unread_notifications: Vec::new(), config_error: None, config_error_news: None, conversations: HashMap::new(), conversation_heads: 0, watchers: Vec::new() }
+        Shared {
+            status: Status { state: "starting", ..Status::default() },
+            reviews: ReviewSummaries::default(),
+            review_changes: HashMap::new(),
+            tasks: Tasks::default(),
+            sessions: Sessions::default(),
+            runs: Runs::default(),
+            workspaces: Workspaces::default(),
+            machines: Machines::default(),
+            pins: Pins::default(),
+            session_orders: GroupOrders::default(),
+            terminal_tags: TerminalTags::default(),
+            drive_tags: DriveTags::default(),
+            inbox_tags: Vec::new(),
+            workflow_tags: Vec::new(),
+            schedule_changes: HashMap::new(),
+            drive_changes: HashMap::new(),
+            drive_comment_changes: HashMap::new(),
+            inbox_changes: 0,
+            memory_changes: 0,
+            daemon_config_changes: 0,
+            plugin_changes: 0,
+            diff_changes: HashMap::new(),
+            file_changes: HashMap::new(),
+            drive_moves: VecDeque::new(),
+            drive_move_count: 0,
+            drive_shows: Vec::new(),
+            notification_news: Vec::new(),
+            notification_state: NotificationState::default(),
+            unread_notifications: Vec::new(),
+            config_error: None,
+            config_error_news: None,
+            conversations: HashMap::new(),
+            conversation_heads: 0,
+            watchers: Vec::new(),
+        }
     }
 
     /// Replaces the state of the machine a snapshot names, from the subscribe reply, a `missed` or a hub `snapshot`.
@@ -1625,7 +1659,23 @@ fn follow(paths: &Paths, launcher: Option<&Launcher>) -> Result<(), RpcError> {
     if let Some(old) = &connected.replaced {
         tracing::info!("replaced ktrl daemon {old} with {}", connected.version);
     }
-    let (reply, mut events) = client.subscribe(vec![Topic::Tasks, Topic::Sessions, Topic::Runs, Topic::Machines, Topic::Pins, Topic::Workspaces, Topic::Drive, Topic::Tags, Topic::Reviews, Topic::Config, Topic::Notifications, Topic::Inbox, Topic::Memories, Topic::Kv, Topic::Plugins])?;
+    let (reply, mut events) = client.subscribe(vec![
+        Topic::Tasks,
+        Topic::Sessions,
+        Topic::Runs,
+        Topic::Machines,
+        Topic::Pins,
+        Topic::Workspaces,
+        Topic::Drive,
+        Topic::Tags,
+        Topic::Reviews,
+        Topic::Config,
+        Topic::Notifications,
+        Topic::Inbox,
+        Topic::Memories,
+        Topic::Kv,
+        Topic::Plugins,
+    ])?;
     CONNECTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     change(|s| {
         s.status = Status { state: "connected", version: Some(connected.version.clone()), newer: connected.newer(), replaced: connected.replaced.clone(), error: None, hint: None };
@@ -1785,7 +1835,8 @@ fn group_kv_loop() {
         for name in names {
             match client.call("kv.list", json!({ "ns": SESSION_ORDER_NS, "machine": name })) {
                 Ok(reply) => {
-                    let entries: Vec<(String, Vec<String>)> = reply["entries"].as_array().into_iter().flatten().filter_map(|e| Some((e["key"].as_str()?.to_owned(), order_ids(&e["value"])?))).collect();
+                    let entries: Vec<(String, Vec<String>)> =
+                        reply["entries"].as_array().into_iter().flatten().filter_map(|e| Some((e["key"].as_str()?.to_owned(), order_ids(&e["value"])?))).collect();
                     change(|s| s.session_orders.replace_machine(&name, entries));
                 }
                 Err(e) => tracing::info!("kv.list of session orders on {name}: {}", e.message),
@@ -1820,7 +1871,8 @@ pub fn daemon_config_changes() -> u64 {
 }
 
 /// Fields of daemon records that hold a record id, or lists of them.
-const ID_FIELDS: &[&str] = &["id", "session", "run", "run_id", "review", "parent", "session_id", "task_id", "parent_id", "epic_id", "item_id", "retry_of", "batch_id", "blocker_ids", "deleted", "sessions", "ids"];
+const ID_FIELDS: &[&str] =
+    &["id", "session", "run", "run_id", "review", "parent", "session_id", "task_id", "parent_id", "epic_id", "item_id", "retry_of", "batch_id", "blocker_ids", "deleted", "sessions", "ids"];
 
 /// The daemon names this machine's records `local/s-1a2b`, and older daemons send them bare. The app keeps this machine's ids
 /// bare, as its space ids are (a session's space id is its session id), and the daemon takes a bare id as this machine's.
@@ -1915,12 +1967,15 @@ mod tests {
             "rows": [{"id": "local/s-1", "session": "local/fix/menu"}],
         });
         own_ids(&mut reply);
-        assert_eq!(reply, json!({
-            "id": "t-1", "title": "local/not-an-id", "parent_id": "t-0", "blocker_ids": ["t-2", "box/t-3"],
-            "session_id": "box/s-9", "workspace": "local/workspace/same",
-            "links": {"session_id": "s-1", "retry_of": "r-0"},
-            "rows": [{"id": "s-1", "session": "local/fix/menu"}],
-        }));
+        assert_eq!(
+            reply,
+            json!({
+                "id": "t-1", "title": "local/not-an-id", "parent_id": "t-0", "blocker_ids": ["t-2", "box/t-3"],
+                "session_id": "box/s-9", "workspace": "local/workspace/same",
+                "links": {"session_id": "s-1", "retry_of": "r-0"},
+                "rows": [{"id": "s-1", "session": "local/fix/menu"}],
+            })
+        );
     }
 
     #[test]
@@ -1960,10 +2015,17 @@ mod tests {
     #[test]
     fn conversation_events_update_only_a_conversation_a_view_read() {
         let mut shared = Shared::new();
-        let item = |seq, id: &str, text: &str| Event { seq, machine: "local".into(), kind: "conversation.item".into(), data: json!({ "machine": "local", "session": "local/s-1", "item": { "id": id, "kind": "assistant", "text": text } }) };
+        let item = |seq, id: &str, text: &str| Event {
+            seq,
+            machine: "local".into(),
+            kind: "conversation.item".into(),
+            data: json!({ "machine": "local", "session": "local/s-1", "item": { "id": id, "kind": "assistant", "text": text } }),
+        };
         assert!(!shared.apply_event(item(1, "m:0", "Hel")), "no view read s-1 yet");
         assert!(shared.conversations.is_empty());
-        shared.conversations.insert(("s-1".into(), None), Conversation::from_reply(json!({ "session": "s-1", "view": "conversation", "status": "idle", "items": [{ "id": "u-1", "kind": "user", "text": "hi" }] })));
+        shared
+            .conversations
+            .insert(("s-1".into(), None), Conversation::from_reply(json!({ "session": "s-1", "view": "conversation", "status": "idle", "items": [{ "id": "u-1", "kind": "user", "text": "hi" }] })));
         shared.apply_event(item(2, "m:0", "Hel"));
         shared.apply_event(item(3, "m:0", "Hello"));
         let changed = json!({ "machine": "local", "session": "local/s-1", "view": "conversation", "status": "working" });
@@ -1993,8 +2055,18 @@ mod tests {
     fn conversation_heads_move_with_the_agent_or_status_only() {
         let mut shared = Shared::new();
         shared.conversations.insert(("s-1".into(), None), Conversation::from_reply(json!({ "session": "s-1", "agent": "claude", "status": "idle", "items": [] })));
-        let changed = |seq, status: &str| Event { seq, machine: "local".into(), kind: "conversation.changed".into(), data: json!({ "machine": "local", "session": "local/s-1", "agent": "claude", "status": status }) };
-        let item = Event { seq: 1, machine: "local".into(), kind: "conversation.item".into(), data: json!({ "machine": "local", "session": "local/s-1", "item": { "id": "m:0", "kind": "assistant", "text": "Hel" } }) };
+        let changed = |seq, status: &str| Event {
+            seq,
+            machine: "local".into(),
+            kind: "conversation.changed".into(),
+            data: json!({ "machine": "local", "session": "local/s-1", "agent": "claude", "status": status }),
+        };
+        let item = Event {
+            seq: 1,
+            machine: "local".into(),
+            kind: "conversation.item".into(),
+            data: json!({ "machine": "local", "session": "local/s-1", "item": { "id": "m:0", "kind": "assistant", "text": "Hel" } }),
+        };
         shared.apply_event(item);
         assert_eq!(shared.conversation_heads, 0, "an item");
         shared.apply_event(changed(2, "idle"));
@@ -2011,16 +2083,24 @@ mod tests {
         let data = json!({ "machine": "box", "session": "box/s-1", "project": "box/drive/hay-kot/ktrlr", "path": "plans/x.md", "title": "X plan" });
         shared.apply_event(Event { seq: 2, machine: "box".into(), kind: "drive.show".into(), data });
         shared.apply_event(Event { seq: 3, machine: "local".into(), kind: "drive.show".into(), data: json!({ "session": "s-2", "project": "local/drive/p", "path": "a.md" }) });
-        assert_eq!(shared.drive_shows, [
-            DriveShow { session: "box/s-1".into(), project: "box/drive/hay-kot/ktrlr".into(), path: "plans/x.md".into(), title: Some("X plan".into()) },
-            DriveShow { session: "s-2".into(), project: "local/drive/p".into(), path: "a.md".into(), title: None },
-        ]);
+        assert_eq!(
+            shared.drive_shows,
+            [
+                DriveShow { session: "box/s-1".into(), project: "box/drive/hay-kot/ktrlr".into(), path: "plans/x.md".into(), title: Some("X plan".into()) },
+                DriveShow { session: "s-2".into(), project: "local/drive/p".into(), path: "a.md".into(), title: None },
+            ]
+        );
     }
 
     #[test]
     fn review_changed_keeps_a_summary_per_session_and_drops_one_with_nothing_waiting() {
         let mut shared = Shared::new();
-        let changed = |seq, machine: &str, session: &str, open, unseen| Event { seq, machine: machine.into(), kind: "review.changed".into(), data: json!({ "machine": machine, "session": session, "review": null, "open": open, "unseen": unseen }) };
+        let changed = |seq, machine: &str, session: &str, open, unseen| Event {
+            seq,
+            machine: machine.into(),
+            kind: "review.changed".into(),
+            data: json!({ "machine": machine, "session": session, "review": null, "open": open, "unseen": unseen }),
+        };
         shared.apply_event(changed(1, "local", "local/s-1", 2, true));
         shared.apply_event(changed(1, "box", "box/s-1", 1, false));
         assert_eq!(shared.reviews.by_session.get("s-1"), Some(&ReviewSummary { open: 2, unseen: true }));
@@ -2044,7 +2124,8 @@ mod tests {
     #[test]
     fn diff_changed_counts_per_session_under_the_apps_id() {
         let mut shared = Shared::new();
-        let changed = |seq, machine: &str, session: &str| Event { seq, machine: machine.into(), kind: "diff.changed".into(), data: json!({ "machine": machine, "session": session, "fingerprint": "f" }) };
+        let changed =
+            |seq, machine: &str, session: &str| Event { seq, machine: machine.into(), kind: "diff.changed".into(), data: json!({ "machine": machine, "session": session, "fingerprint": "f" }) };
         shared.apply_event(changed(1, "local", "local/s-1"));
         shared.apply_event(changed(2, "box", "box/s-1"));
         shared.apply_event(changed(3, "box", "box/s-1"));
@@ -2054,7 +2135,12 @@ mod tests {
     #[test]
     fn the_drive_move_log_hands_each_reader_a_move_once_and_keeps_the_last_64() {
         let mut shared = Shared::new();
-        let moved = |seq, project: &str, from: &str, to: &str| Event { seq, machine: "box".into(), kind: "drive.changed".into(), data: json!({ "project": project, "paths": [from, to], "moves": [{ "from": from, "to": to }] }) };
+        let moved = |seq, project: &str, from: &str, to: &str| Event {
+            seq,
+            machine: "box".into(),
+            kind: "drive.changed".into(),
+            data: json!({ "project": project, "paths": [from, to], "moves": [{ "from": from, "to": to }] }),
+        };
         let since = |shared: &Shared, cursor: u64| shared.moves_since(cursor);
         shared.apply_event(Event { seq: 1, machine: "box".into(), kind: "drive.changed".into(), data: json!({ "project": "box/drive/p", "paths": ["a.md"] }) });
         assert_eq!(since(&shared, 0), (0, vec![]), "a change with no moves logs nothing");
@@ -2079,7 +2165,12 @@ mod tests {
     #[test]
     fn a_schedule_changed_event_counts_under_the_workspace_of_the_machine_it_came_from() {
         let mut shared = Shared::new();
-        let event = |seq, machine: &str| Event { seq, machine: machine.into(), kind: "schedule.changed".into(), data: json!({ "machine": "local", "workspace": "local/workspace/ops", "schedule": "nightly" }) };
+        let event = |seq, machine: &str| Event {
+            seq,
+            machine: machine.into(),
+            kind: "schedule.changed".into(),
+            data: json!({ "machine": "local", "workspace": "local/workspace/ops", "schedule": "nightly" }),
+        };
         shared.apply_event(event(1, "local"));
         shared.apply_event(event(2, "box"));
         shared.apply_event(event(3, "box"));

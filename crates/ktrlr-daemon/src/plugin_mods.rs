@@ -23,11 +23,7 @@ fn roots(inner: &Inner) -> Vec<ModRoot> {
     crate::plugins::workspace_folders(inner)
         .into_iter()
         .filter(|folder| !folder.folder.as_os_str().is_empty())
-        .map(|folder| ModRoot {
-            mods: existing(&folder.folder.join(PLUGIN_MODS)),
-            layouts: existing(&folder.folder.join(PLUGIN_LAYOUTS)),
-            plugin: folder.plugin,
-        })
+        .map(|folder| ModRoot { mods: existing(&folder.folder.join(PLUGIN_MODS)), layouts: existing(&folder.folder.join(PLUGIN_LAYOUTS)), plugin: folder.plugin })
         .filter(|root| root.mods.is_some() || root.layouts.is_some())
         .collect()
 }
@@ -155,10 +151,13 @@ mod tests {
         std::fs::write(layouts.join("broken.json"), "{").unwrap();
         std::fs::write(layouts.join("notes.md"), "").unwrap();
 
-        let mut problems: Vec<(String, String)> = root_problems(&root(dir.path())).into_iter().map(|(plugin, piece, message)| {
-            assert_eq!(plugin, "lab");
-            (piece, message)
-        }).collect();
+        let mut problems: Vec<(String, String)> = root_problems(&root(dir.path()))
+            .into_iter()
+            .map(|(plugin, piece, message)| {
+                assert_eq!(plugin, "lab");
+                (piece, message)
+            })
+            .collect();
         problems.sort();
         let pieces: Vec<&str> = problems.iter().map(|(piece, _)| piece.as_str()).collect();
         assert_eq!(pieces, ["layout:broken", "mod:bad name", "mod:bad-json", "mod:empty", "mod:not-object"], "{problems:?}");

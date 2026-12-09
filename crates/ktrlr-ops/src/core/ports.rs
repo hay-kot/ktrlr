@@ -3,8 +3,8 @@
 //! reach each other. A forward lives as long as the hub's daemon.
 
 use clap::Args;
-use ktrlr_proto::{ErrorKind, RpcError};
 use ktrlr_kernel::Timestamp;
+use ktrlr_proto::{ErrorKind, RpcError};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

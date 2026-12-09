@@ -20,8 +20,8 @@ use objc2::{AnyThread as _, DefinedClass, MainThreadMarker, MainThreadOnly, Mess
 use objc2_app_kit::{NSAppearance, NSAppearanceCustomization as _, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSColor, NSImage};
 use objc2_foundation::{NSDictionary, NSError, NSHTTPURLResponse, NSPoint, NSRect, NSSize, NSString, NSURL, NSURLRequest};
 use objc2_web_kit::{
-    WKContentWorld, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationType, WKScriptMessage, WKScriptMessageHandler, WKSnapshotConfiguration, WKUIDelegate, WKURLSchemeHandler, WKURLSchemeTask, WKUserContentController, WKUserScript,
-    WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore, WKWindowFeatures,
+    WKContentWorld, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationType, WKScriptMessage, WKScriptMessageHandler, WKSnapshotConfiguration, WKUIDelegate,
+    WKURLSchemeHandler, WKURLSchemeTask, WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore, WKWindowFeatures,
 };
 
 use super::policy::{self, Decision, Nav};
@@ -56,7 +56,13 @@ pub fn create(backend: Arc<dyn Backend>, project: &str, path: &str, events: WebE
         // The comment script and its handler live in a world of their own: the page's scripts run in the page world
         // and can neither call the script nor post to the handler.
         let world = WKContentWorld::worldWithName(&NSString::from_str(bridge::WORLD), mtm);
-        let comments = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(WKUserScript::alloc(mtm), &NSString::from_str(bridge::SCRIPT), WKUserScriptInjectionTime::AtDocumentEnd, true, &world);
+        let comments = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
+            WKUserScript::alloc(mtm),
+            &NSString::from_str(bridge::SCRIPT),
+            WKUserScriptInjectionTime::AtDocumentEnd,
+            true,
+            &world,
+        );
         controller.addUserScript(&comments);
         controller.addScriptMessageHandler_contentWorld_name(ProtocolObject::from_ref(&*delegate), &world, &NSString::from_str(bridge::HANDLER));
         (WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0)), &configuration), world)
@@ -270,7 +276,11 @@ fn deliver(state: &RefCell<SchemeState>, id: u64, key: usize, task: &ProtocolObj
     let headers = NSDictionary::from_retained_objects(&key_refs, &values);
     unsafe {
         let Some(url) = task.request().URL() else { return };
-        let Some(http) = NSHTTPURLResponse::initWithURL_statusCode_HTTPVersion_headerFields(NSHTTPURLResponse::alloc(), &url, response.status as isize, Some(&NSString::from_str("HTTP/1.1")), Some(&headers)) else { return };
+        let Some(http) =
+            NSHTTPURLResponse::initWithURL_statusCode_HTTPVersion_headerFields(NSHTTPURLResponse::alloc(), &url, response.status as isize, Some(&NSString::from_str("HTTP/1.1")), Some(&headers))
+        else {
+            return;
+        };
         task.didReceiveResponse(&http);
         task.didReceiveData(&objc2_foundation::NSData::with_bytes(&response.body));
         task.didFinish();

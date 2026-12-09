@@ -1,7 +1,7 @@
 //! Where a link inside a document points. The rules are pure: they take the file lists of the
 //! projects, so they are tested without a disk. `Root::resolve_links` feeds them from disk.
 
-use super::{EntryKind, Root, DriveError, walk};
+use super::{DriveError, EntryKind, Root, walk};
 
 /// Every file of one project, as paths relative to it.
 pub struct ProjectFiles {
@@ -29,11 +29,7 @@ impl Root {
     /// the file `from` of `project`, one answer per input in the same order.
     pub fn resolve_links(&self, project: &str, from: Option<&str>, names: &[String], paths: &[String]) -> Result<Resolved, DriveError> {
         let own = self.project_files(project)?;
-        let others = if names.is_empty() {
-            Vec::new()
-        } else {
-            self.projects()?.into_iter().filter(|p| p.path != project).map(|p| self.project_files(&p.path)).collect::<Result<_, _>>()?
-        };
+        let others = if names.is_empty() { Vec::new() } else { self.projects()?.into_iter().filter(|p| p.path != project).map(|p| self.project_files(&p.path)).collect::<Result<_, _>>()? };
         let ordered: Vec<&ProjectFiles> = std::iter::once(&own).chain(others.iter()).collect();
         Ok(Resolved {
             names: names.iter().map(|name| resolve_name(name, &ordered)).collect(),
@@ -84,7 +80,8 @@ fn matches_name(path: &str, name: &str, extension_given: bool, ignore_case: bool
         return equal(key.rsplit('/').next().unwrap_or(key), name);
     }
     // A folder-qualified name may sit anywhere in the tree, but only on whole folder names.
-    equal(key, name) || (key.len() > name.len() && key.is_char_boundary(key.len() - name.len() - 1) && key.as_bytes()[key.len() - name.len() - 1] == b'/' && equal(&key[key.len() - name.len()..], name))
+    equal(key, name)
+        || (key.len() > name.len() && key.is_char_boundary(key.len() - name.len() - 1) && key.as_bytes()[key.len() - name.len() - 1] == b'/' && equal(&key[key.len() - name.len()..], name))
 }
 
 /// The file of `project` that a relative link in the document `from` points at. A link with a scheme, an absolute

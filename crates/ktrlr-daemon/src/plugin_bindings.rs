@@ -19,7 +19,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use ::plugins::{DriveSpec, InboxSpec, InputType};
-use ktrlr_ops::agent::plugin_bindings::{BindingListIn, BindingListOut, BindingRow, BindingSetIn, BindingUnsetIn, InputListIn, InputListOut, InputRow, InputSetIn, PluginBindingList, PluginBindingSet, PluginBindingUnset, PluginInputList, PluginInputSet};
+use ktrlr_ops::agent::plugin_bindings::{
+    BindingListIn, BindingListOut, BindingRow, BindingSetIn, BindingUnsetIn, InputListIn, InputListOut, InputRow, InputSetIn, PluginBindingList, PluginBindingSet, PluginBindingUnset, PluginInputList,
+    PluginInputSet,
+};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
 use serde_json::Value;
@@ -128,7 +131,14 @@ pub(crate) fn reconcile(inner: &Arc<Inner>) -> Vec<Binding> {
                 let bound = bindings.iter().find(|binding| binding.plugin == plugin.name && binding.kind == INBOX && binding.key == spec.key);
                 if let Some(bound) = bound {
                     if !inboxes.iter().any(|inbox| inbox.id == bound.target) {
-                        problems.push((plugin.name.clone(), piece(INBOX, &spec.key), format!("inboxes.{}: inbox {} is gone on this machine: bind the key to another inbox or a new one with ktrl plugin binding set {} inbox.{}", spec.key, bound.target, plugin.name, spec.key)));
+                        problems.push((
+                            plugin.name.clone(),
+                            piece(INBOX, &spec.key),
+                            format!(
+                                "inboxes.{}: inbox {} is gone on this machine: bind the key to another inbox or a new one with ktrl plugin binding set {} inbox.{}",
+                                spec.key, bound.target, plugin.name, spec.key
+                            ),
+                        ));
                     }
                     continue;
                 }
@@ -336,7 +346,8 @@ fn binding_row(inner: &Inner, plugin: &Bindable, kind: &str, key: &str, bindings
         INBOX => inboxes.iter().find(|inbox| inbox.id == binding.target).map(|inbox| inbox.title.clone()),
         _ => Some(drive_folder(inner, &binding.target).to_string_lossy().into_owned()),
     });
-    let problem = plugins::piece_problem(inner, &plugin.name, &piece(kind, key)).or_else(|| (bound.is_none() && !plugin.enabled).then(|| format!("plugin {} is disabled on this machine, so the key is not bound here", plugin.name)));
+    let problem = plugins::piece_problem(inner, &plugin.name, &piece(kind, key))
+        .or_else(|| (bound.is_none() && !plugin.enabled).then(|| format!("plugin {} is disabled on this machine, so the key is not bound here", plugin.name)));
     BindingRow {
         machine: LOCAL.to_owned(),
         plugin: plugin.name.clone(),
@@ -417,11 +428,16 @@ fn set_binding(inner: &Arc<Inner>, input: &BindingSetIn) -> Result<BindingRow, R
                 let (orphans, holders): (Vec<&Binding>, Vec<&Binding>) = others.partition(|binding| declared.orphaned(binding));
                 released = orphans;
                 if let Some(holder) = holders.first() {
-                    return Err(RpcError::new(ErrorKind::Conflict, format!("inbox {to} is bound to inbox.{} of plugin {}; nothing changed", holder.key, holder.plugin)).hint("an inbox takes one key: bind the other key elsewhere first"));
+                    return Err(RpcError::new(ErrorKind::Conflict, format!("inbox {to} is bound to inbox.{} of plugin {}; nothing changed", holder.key, holder.plugin))
+                        .hint("an inbox takes one key: bind the other key elsewhere first"));
                 }
                 (to, true)
             }
-            None => (crate::inbox::make_inbox(&mut inner.state(), &spec.title, spec.folder.as_deref()).map_err(|e| RpcError::new(ErrorKind::Internal, format!("cannot make the inbox: {e}; nothing changed")))?, false),
+            None => (
+                crate::inbox::make_inbox(&mut inner.state(), &spec.title, spec.folder.as_deref())
+                    .map_err(|e| RpcError::new(ErrorKind::Internal, format!("cannot make the inbox: {e}; nothing changed")))?,
+                false,
+            ),
         };
         plugins::with_db(inner, |db| {
             for orphan in &released {
@@ -442,10 +458,9 @@ fn unset_binding(inner: &Arc<Inner>, input: &BindingUnsetIn) -> Result<BindingRo
     let row = {
         let _turn = lock(&inner.plugins.binding_turn);
         let bindings = plugins::with_db(inner, |db| db.bindings()).map_err(|e| RpcError::new(ErrorKind::Internal, format!("cannot read plugins.db: {e}")))?;
-        let binding = bindings
-            .iter()
-            .find(|binding| binding.plugin == name && binding.kind == kind && binding.key == key)
-            .ok_or_else(|| RpcError::new(ErrorKind::NotFound, format!("plugin {name:?} has no binding {kind}.{key} on this machine; nothing changed")).hint("ktrl plugin binding list shows the bindings"))?;
+        let binding = bindings.iter().find(|binding| binding.plugin == name && binding.kind == kind && binding.key == key).ok_or_else(|| {
+            RpcError::new(ErrorKind::NotFound, format!("plugin {name:?} has no binding {kind}.{key} on this machine; nothing changed")).hint("ktrl plugin binding list shows the bindings")
+        })?;
         let declared = Declared::of(inner);
         if !declared.orphaned(binding) {
             return Err(RpcError::new(ErrorKind::Invalid, format!("plugin {name:?} still declares {kind}.{key}, so this machine would bind it again at once; nothing changed"))
@@ -520,9 +535,15 @@ fn set_input(inner: &Arc<Inner>, input: &InputSetIn) -> Result<InputRow, RpcErro
     let plugin = find_plugin(inner, name)?;
     let declared = plugin.provides.input(key).ok_or_else(|| {
         let keys: Vec<&str> = plugin.provides.inputs.iter().map(|input| input.key.as_str()).collect();
-        RpcError::new(ErrorKind::Invalid, format!("plugin {name:?} has no input {key:?}; it has {}; nothing changed", if keys.is_empty() { "none".to_owned() } else { keys.join(", ") })).hint("plugin_input.list shows the inputs")
+        RpcError::new(ErrorKind::Invalid, format!("plugin {name:?} has no input {key:?}; it has {}; nothing changed", if keys.is_empty() { "none".to_owned() } else { keys.join(", ") }))
+            .hint("plugin_input.list shows the inputs")
     })?;
-    let value = input.value.clone().map(|value| typed(declared.kind, value).and_then(|value| declared.check(&value).map(|()| value))).transpose().map_err(|e| RpcError::new(ErrorKind::Invalid, format!("input {key:?}: {e}; nothing changed")))?;
+    let value = input
+        .value
+        .clone()
+        .map(|value| typed(declared.kind, value).and_then(|value| declared.check(&value).map(|()| value)))
+        .transpose()
+        .map_err(|e| RpcError::new(ErrorKind::Invalid, format!("input {key:?}: {e}; nothing changed")))?;
     plugins::write_input(inner, name, key, value)?;
     plugins::reload(inner);
     input_rows(inner, Some(name)).into_iter().find(|row| row.key == key).ok_or_else(|| not_found(name))
@@ -577,13 +598,24 @@ fn prompt_ref(inner: &Inner, plugin: &Bindable, kind: &str, key: &str, here: boo
         "inputs" => {
             let input = plugin.provides.input(key).ok_or_else(|| format!("plugin {} has no input {key}", plugin.name))?;
             let values = plugins::input_values(inner, &plugin.name);
-            values.get(key).filter(|value| input.check(value).is_ok()).or(input.default.as_ref()).map(input_text).ok_or_else(|| format!("input {key} of plugin {} has no value on this machine: ktrl plugin input set {} {key} <value>", plugin.name, plugin.name))
+            values
+                .get(key)
+                .filter(|value| input.check(value).is_ok())
+                .or(input.default.as_ref())
+                .map(input_text)
+                .ok_or_else(|| format!("input {key} of plugin {} has no value on this machine: ktrl plugin input set {} {key} <value>", plugin.name, plugin.name))
         }
-        "inbox" | "drive" if !here => Err(format!("{{{{{kind}.{key}}}}} names an inbox or folder of this machine, and the chat runs on another: use ${} there, which that machine binds", if kind == "inbox" { format!("KTRLR_INBOX_{}", env_key(key)) } else { format!("KTRLR_DRIVE_{}", env_key(key)) })),
+        "inbox" | "drive" if !here => Err(format!(
+            "{{{{{kind}.{key}}}}} names an inbox or folder of this machine, and the chat runs on another: use ${} there, which that machine binds",
+            if kind == "inbox" { format!("KTRLR_INBOX_{}", env_key(key)) } else { format!("KTRLR_DRIVE_{}", env_key(key)) }
+        )),
         "inbox" | "drive" => {
             let kind_name = if kind == "inbox" { INBOX } else { DRIVE };
             let bindings = plugins::with_db(inner, |db| db.bindings()).unwrap_or_default();
-            let bound = bindings.iter().find(|binding| binding.plugin == plugin.name && binding.kind == kind_name && binding.key == key).ok_or_else(|| format!("plugin {} binds no {kind_name} {key} on this machine", plugin.name))?;
+            let bound = bindings
+                .iter()
+                .find(|binding| binding.plugin == plugin.name && binding.kind == kind_name && binding.key == key)
+                .ok_or_else(|| format!("plugin {} binds no {kind_name} {key} on this machine", plugin.name))?;
             Ok(if kind == "inbox" { bound.target.clone() } else { drive_folder(inner, &bound.target).to_string_lossy().into_owned() })
         }
         _ => unreachable!("only the three kinds reach here"),
@@ -641,7 +673,12 @@ pub(crate) fn fill_inputs(inner: &Inner, plugin: Option<&str>, mut workflow: ::i
         if !matches!(input.kind, InputType::Cron | InputType::String) {
             return Err(format!("node {:?}: input {key} is a {}, not a cron expression", node.id, input.kind.name()));
         }
-        let value = values.get(&key).filter(|value| value.is_string()).or(input.default.as_ref()).and_then(Value::as_str).ok_or_else(|| format!("node {:?}: input {key} has no value on this machine: ktrl plugin input set {name} {key} \"<cron>\"", node.id))?;
+        let value = values
+            .get(&key)
+            .filter(|value| value.is_string())
+            .or(input.default.as_ref())
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("node {:?}: input {key} has no value on this machine: ktrl plugin input set {name} {key} \"<cron>\"", node.id))?;
         cron.cron = Some(ktrlr_kernel::cron::Cron::parse(value.trim()).map_err(|e| format!("node {:?}: input {key} {value:?} is not a cron expression: {e}", node.id))?);
     }
     Ok(workflow)

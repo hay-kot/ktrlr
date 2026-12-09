@@ -32,10 +32,15 @@ use std::time::{Duration, Instant};
 
 use store::{HistoryMeta, TranscriptStore};
 
-use ktrlr_ops::agent::conversation::{AgentView, ConversationAnswer, ConversationAttach, ConversationClose, ConversationCloseIn, ConversationAttachIn, ConversationAttached, ConversationAnswerIn, ConversationFiles, ConversationFilesIn, ConversationFilesOut, ConversationImage, ConversationImageIn, ConversationImageShow, ConversationInterrupt, ConversationMode, ConversationModeIn, ConversationModel, ConversationModelIn, ConversationSend, ConversationSendIn, ConversationShow, ConversationStatus, ConversationSwitch, ConversationView, ConversationViewIn, Item, CommandChoice, ItemKind, ModelChoice, ToolStatus, CONVERSATIONS_PROP, EFFORT_PROP, MODE_PROP, MODEL_PROP, VIEW_PROP};
+use core_client::types::Terminal;
+use ktrlr_ops::agent::conversation::{
+    AgentView, CONVERSATIONS_PROP, CommandChoice, ConversationAnswer, ConversationAnswerIn, ConversationAttach, ConversationAttachIn, ConversationAttached, ConversationClose, ConversationCloseIn,
+    ConversationFiles, ConversationFilesIn, ConversationFilesOut, ConversationImage, ConversationImageIn, ConversationImageShow, ConversationInterrupt, ConversationMode, ConversationModeIn,
+    ConversationModel, ConversationModelIn, ConversationSend, ConversationSendIn, ConversationShow, ConversationStatus, ConversationSwitch, ConversationView, ConversationViewIn, EFFORT_PROP, Item,
+    ItemKind, MODE_PROP, MODEL_PROP, ModelChoice, ToolStatus, VIEW_PROP,
+};
 use ktrlr_ops::core::terminals::{SendText, SentOut};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
-use core_client::types::Terminal;
 use serde_json::{Map, Value, json};
 use sessions::view::{AGENT_SESSION_LABEL, AGENT_SLOT_LABEL, EXTRA_AGENT_SLOT, Role, TERMINAL_LABEL};
 use sessions::{Kind, Session, State as SessionState};
@@ -86,12 +91,17 @@ impl Transcript {
 pub(crate) enum Signal {
     None,
     /// A turn ended.
-    TurnDone { error: Option<String> },
+    TurnDone {
+        error: Option<String>,
+    },
     /// A turn began: one a send started, or one the agent started itself, as claude does when an `asyncRewake` Stop
     /// hook exits 2 after the turn ended.
     TurnBegan,
     /// A tool waits for an answer: (request id, tool item id).
-    Asking { request: String, tool: String },
+    Asking {
+        request: String,
+        tool: String,
+    },
     /// The conversation's id, as the agent reports it. codex picks it, so it can differ from the session's.
     SessionId(String),
 }
@@ -204,11 +214,7 @@ fn with_flag_values(line: &str, set: &[(&str, &[&str], Option<&str>)]) -> String
 
 /// `word` as one shell word: model ids carry brackets (`claude-opus-4-8[1m]`), which a shell reads as a glob.
 fn shell_word(word: &str) -> String {
-    if word.chars().all(|c| c.is_ascii_alphanumeric() || "._:/@=,+-".contains(c)) {
-        word.to_owned()
-    } else {
-        format!("'{}'", word.replace('\'', "'\\''"))
-    }
+    if word.chars().all(|c| c.is_ascii_alphanumeric() || "._:/@=,+-".contains(c)) { word.to_owned() } else { format!("'{}'", word.replace('\'', "'\\''")) }
 }
 
 fn word_ranges(line: &str) -> Vec<std::ops::Range<usize>> {
@@ -611,7 +617,8 @@ fn slot(inner: &Arc<Inner>, session: &Session, terminal: Option<&str>, command: 
             } else if main.is_none() && name == agent_name(&command) {
                 ConvKey::main(&session.id)
             } else {
-                return Err(RpcError::new(ErrorKind::NotFound, format!("session {} has no agent terminal {name}", session.id)).hint("name one of the session's agent terminals, or leave terminal out for its main agent"));
+                return Err(RpcError::new(ErrorKind::NotFound, format!("session {} has no agent terminal {name}", session.id))
+                    .hint("name one of the session's agent terminals, or leave terminal out for its main agent"));
             }
         }
     };
@@ -941,7 +948,8 @@ fn stop_hook_conflict(conversation: &Conversation, session: &str, change: &str, 
     if !conversation.driver.as_ref().is_some_and(|d| d.stop_hook_running()) {
         return Ok(());
     }
-    Err(RpcError::new(ErrorKind::Conflict, format!("the agent of session {session} is waiting on a Stop hook, and {change} ends its claude process, which ends the hook before it can wake the agent")).hint(hint))
+    Err(RpcError::new(ErrorKind::Conflict, format!("the agent of session {session} is waiting on a Stop hook, and {change} ends its claude process, which ends the hook before it can wake the agent"))
+        .hint(hint))
 }
 
 /// Whether the agent terminal of conversation `key` is in a turn. Another agent working beside it does not count: the
@@ -958,7 +966,8 @@ fn switch(inner: &Arc<Inner>, input: ConversationViewIn) -> Result<ConversationV
     }
     let command = agent_command(inner, &session)?;
     let Some(agent) = Agent::of(&command) else {
-        return Err(RpcError::new(ErrorKind::Invalid, format!("session {} runs {}, which has no conversation view yet", session.id, program(&command))).hint("claude and pi sessions and codex coding sessions have one so far"));
+        return Err(RpcError::new(ErrorKind::Invalid, format!("session {} runs {}, which has no conversation view yet", session.id, program(&command)))
+            .hint("claude and pi sessions and codex coding sessions have one so far"));
     };
     let slot = slot(inner, &session, input.terminal.as_deref(), command)?;
     let terminal = slot.key.terminal.clone();
@@ -1189,7 +1198,8 @@ fn conversation_session(inner: &Arc<Inner>, reference: &str, terminal: Option<&s
     let slot = slot(inner, &session, terminal, command)?;
     if AgentView::of(&slot.session.props) != AgentView::Conversation {
         let flag = slot.key.terminal.as_ref().map_or_else(String::new, |name| format!(" --terminal {name}"));
-        return Err(RpcError::new(ErrorKind::Conflict, format!("session {} shows this agent in a terminal", session.id)).hint(format!("switch it first: ktrl conversation switch {} conversation{flag}", session.id)));
+        return Err(RpcError::new(ErrorKind::Conflict, format!("session {} shows this agent in a terminal", session.id))
+            .hint(format!("switch it first: ktrl conversation switch {} conversation{flag}", session.id)));
     }
     if session.state != SessionState::Active {
         return Err(RpcError::new(ErrorKind::Conflict, format!("session {} is not active; start it first", session.id)));
@@ -1272,7 +1282,9 @@ pub(crate) fn deliver(inner: &Arc<Inner>, reference: &str, terminal: Option<&str
     let before = status(&inner.state());
     let session = &slot.session;
     if before == ConversationStatus::Blocked && !options.force {
-        return Err(RpcError::new(ErrorKind::Conflict, format!("the agent of session {} is waiting on an approval; nothing sent", session.id)).hint("answer it in the conversation view, or pass force"));
+        return Err(
+            RpcError::new(ErrorKind::Conflict, format!("the agent of session {} is waiting on an approval; nothing sent", session.id)).hint("answer it in the conversation view, or pass force")
+        );
     }
     if let Some(wanted) = options.only_if.as_deref() {
         let word = before.session_status().unwrap_or("idle");
@@ -1294,7 +1306,8 @@ pub(crate) fn deliver(inner: &Arc<Inner>, reference: &str, terminal: Option<&str
 pub(crate) fn deliver_keys(inner: &Arc<Inner>, reference: &str, terminal: Option<&str>, keys: &[String]) -> Result<Option<SentOut>, RpcError> {
     let Some(slot) = agent_in_view(inner, reference, terminal)? else { return Ok(None) };
     if !keys.iter().all(|k| matches!(k.as_str(), "esc" | "escape" | "ctrl+c")) {
-        return Err(RpcError::new(ErrorKind::Invalid, format!("session {} shows this agent in the conversation view, which takes text, not keys", slot.session.id)).hint("send text, or switch it back: ktrl conversation switch <session> terminal"));
+        return Err(RpcError::new(ErrorKind::Invalid, format!("session {} shows this agent in the conversation view, which takes text, not keys", slot.session.id))
+            .hint("send text, or switch it back: ktrl conversation switch <session> terminal"));
     }
     interrupt(inner, &slot.key.session, slot.key.terminal.as_deref())?;
     Ok(Some(sent_to(&inner.state(), &slot.key)))
@@ -1465,7 +1478,9 @@ fn check_choice(agent: Agent, models: &[ModelChoice], current: Option<&str>, mod
     }
     let named = |name: &str| models.iter().find(|m| m.value == name || m.resolved.as_deref() == Some(name));
     let chosen = match model {
-        Some(model) => Some(named(model).ok_or_else(|| RpcError::new(ErrorKind::Invalid, format!("{} has no model {model}", agent.as_str())).hint(format!("one of: {}", models.iter().map(|m| m.value.as_str()).collect::<Vec<_>>().join(", "))))?),
+        Some(model) => Some(named(model).ok_or_else(|| {
+            RpcError::new(ErrorKind::Invalid, format!("{} has no model {model}", agent.as_str())).hint(format!("one of: {}", models.iter().map(|m| m.value.as_str()).collect::<Vec<_>>().join(", ")))
+        })?),
         None => current.and_then(named),
     };
     match (effort, chosen) {
@@ -1824,7 +1839,8 @@ fn close(inner: &Arc<Inner>, input: ConversationCloseIn) -> Result<ConversationV
     let command = agent_command(inner, &session)?;
     let slot = slot(inner, &session, Some(&input.terminal), command)?;
     let Some(name) = slot.key.terminal.clone() else {
-        return Err(RpcError::new(ErrorKind::Invalid, format!("{} is the main agent of session {}, which ends with the session", input.terminal, session.id)).hint("stop the session, or switch its agent back with conversation.switch"));
+        return Err(RpcError::new(ErrorKind::Invalid, format!("{} is the main agent of session {}, which ends with the session", input.terminal, session.id))
+            .hint("stop the session, or switch its agent back with conversation.switch"));
     };
     let agent = inner.state().conversations.by_key.remove(&slot.key).map(|conversation| {
         stop_process(conversation.process);
@@ -1888,9 +1904,25 @@ mod tests {
         let key = ConvKey::main("s-1");
         entry(&mut state, &key, Agent::Claude);
         let session = Session {
-            id: "s-1".into(), machine: sessions::LOCAL_MACHINE.into(), name: "n".into(), slug: "n".into(), remote: String::new(), repo: String::new(), path: String::new(), owned: false,
-            state: SessionState::Active, launch: sessions::Launch::default(), props: Default::default(), tags: Vec::new(),
-            created_at: ktrlr_kernel::Timestamp(1), updated_at: ktrlr_kernel::Timestamp(1), kind: Kind::Code, workspace: None, agent_session_id: None, source_item: None, token_hash: None,
+            id: "s-1".into(),
+            machine: sessions::LOCAL_MACHINE.into(),
+            name: "n".into(),
+            slug: "n".into(),
+            remote: String::new(),
+            repo: String::new(),
+            path: String::new(),
+            owned: false,
+            state: SessionState::Active,
+            launch: sessions::Launch::default(),
+            props: Default::default(),
+            tags: Vec::new(),
+            created_at: ktrlr_kernel::Timestamp(1),
+            updated_at: ktrlr_kernel::Timestamp(1),
+            kind: Kind::Code,
+            workspace: None,
+            agent_session_id: None,
+            source_item: None,
+            token_hash: None,
         };
         let view = view_of(&state, &key, &session, "claude", false);
         assert!(!view.modes.is_empty());
@@ -1950,7 +1982,8 @@ mod tests {
         let (waiting, taken) = (claude_store.folder(&from).unwrap().join("c-2.jsonl"), claude_store.folder(&to).unwrap().join("c-2.jsonl"));
         std::fs::write(&waiting, "mine").unwrap();
         std::fs::write(&taken, "theirs").unwrap();
-        let clash = carry_files(&[(Agent::Claude, "c-2".to_owned())], |agent| (agent == Agent::Claude).then(|| Box::new(claude::Store(claude_dir.clone())) as Box<dyn TranscriptStore>), &from, &to).unwrap_err();
+        let clash = carry_files(&[(Agent::Claude, "c-2".to_owned())], |agent| (agent == Agent::Claude).then(|| Box::new(claude::Store(claude_dir.clone())) as Box<dyn TranscriptStore>), &from, &to)
+            .unwrap_err();
         assert!(clash.message.contains("c-2.jsonl"), "{clash:?}");
         assert_eq!((std::fs::read_to_string(&waiting).unwrap(), std::fs::read_to_string(&taken).unwrap()), ("mine".to_owned(), "theirs".to_owned()));
     }
@@ -1970,9 +2003,25 @@ mod tests {
             std::fs::File::options().write(true).open(folder.join(older)).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(30)).unwrap();
             std::fs::write(folder.join(newer), "{}\n").unwrap();
             let mut session = Session {
-                id: format!("s-{command}"), machine: sessions::LOCAL_MACHINE.into(), name: "n".into(), slug: "n".into(), remote: String::new(), repo: String::new(), path: work.to_string_lossy().into_owned(), owned: false,
-                state: SessionState::Active, launch: sessions::Launch::default(), props: Default::default(), tags: Vec::new(),
-                created_at: ktrlr_kernel::Timestamp(1), updated_at: ktrlr_kernel::Timestamp(1), kind: Kind::Code, workspace: None, agent_session_id: None, source_item: None, token_hash: None,
+                id: format!("s-{command}"),
+                machine: sessions::LOCAL_MACHINE.into(),
+                name: "n".into(),
+                slug: "n".into(),
+                remote: String::new(),
+                repo: String::new(),
+                path: work.to_string_lossy().into_owned(),
+                owned: false,
+                state: SessionState::Active,
+                launch: sessions::Launch::default(),
+                props: Default::default(),
+                tags: Vec::new(),
+                created_at: ktrlr_kernel::Timestamp(1),
+                updated_at: ktrlr_kernel::Timestamp(1),
+                kind: Kind::Code,
+                workspace: None,
+                agent_session_id: None,
+                source_item: None,
+                token_hash: None,
             };
             session.props.insert(CONVERSATIONS_PROP.into(), json!({"extra": {"agent_session_id": "c-extra"}}));
             inner.state().sessions.save(&session).unwrap();
@@ -1992,9 +2041,25 @@ mod tests {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, "{}\n").unwrap();
         let session = |id: Option<&str>| Session {
-            id: "s-1".into(), machine: sessions::LOCAL_MACHINE.into(), name: "n".into(), slug: "n".into(), remote: String::new(), repo: String::new(), path: from.to_string_lossy().into_owned(), owned: false,
-            state: SessionState::Active, launch: sessions::Launch { agent: Some("claude".into()), ..Default::default() }, props: Default::default(), tags: Vec::new(),
-            created_at: ktrlr_kernel::Timestamp(1), updated_at: ktrlr_kernel::Timestamp(1), kind: Kind::Code, workspace: None, agent_session_id: id.map(str::to_owned), source_item: None, token_hash: None,
+            id: "s-1".into(),
+            machine: sessions::LOCAL_MACHINE.into(),
+            name: "n".into(),
+            slug: "n".into(),
+            remote: String::new(),
+            repo: String::new(),
+            path: from.to_string_lossy().into_owned(),
+            owned: false,
+            state: SessionState::Active,
+            launch: sessions::Launch { agent: Some("claude".into()), ..Default::default() },
+            props: Default::default(),
+            tags: Vec::new(),
+            created_at: ktrlr_kernel::Timestamp(1),
+            updated_at: ktrlr_kernel::Timestamp(1),
+            kind: Kind::Code,
+            workspace: None,
+            agent_session_id: id.map(str::to_owned),
+            source_item: None,
+            token_hash: None,
         };
         carry_transcripts(inner, &[session(None), session(Some("c-9"))], &from, &to).unwrap();
         assert!(claude_store.folder(&to).unwrap().join("c-9.jsonl").is_file() && !file.exists());
@@ -2003,9 +2068,25 @@ mod tests {
     #[test]
     fn an_extra_agent_sees_its_own_entry_in_place_of_the_main_agents_fields() {
         let mut session = Session {
-            id: "s-1".into(), machine: sessions::LOCAL_MACHINE.into(), name: "n".into(), slug: "n".into(), remote: String::new(), repo: String::new(), path: "/w".into(), owned: false,
-            state: SessionState::Active, launch: sessions::Launch::default(), props: Default::default(), tags: Vec::new(),
-            created_at: ktrlr_kernel::Timestamp(1), updated_at: ktrlr_kernel::Timestamp(1), kind: Kind::Code, workspace: None, agent_session_id: Some("main-id".into()), source_item: None, token_hash: None,
+            id: "s-1".into(),
+            machine: sessions::LOCAL_MACHINE.into(),
+            name: "n".into(),
+            slug: "n".into(),
+            remote: String::new(),
+            repo: String::new(),
+            path: "/w".into(),
+            owned: false,
+            state: SessionState::Active,
+            launch: sessions::Launch::default(),
+            props: Default::default(),
+            tags: Vec::new(),
+            created_at: ktrlr_kernel::Timestamp(1),
+            updated_at: ktrlr_kernel::Timestamp(1),
+            kind: Kind::Code,
+            workspace: None,
+            agent_session_id: Some("main-id".into()),
+            source_item: None,
+            token_hash: None,
         };
         session.props.insert(VIEW_PROP.into(), json!("conversation"));
         session.props.insert(MODEL_PROP.into(), json!("opus"));

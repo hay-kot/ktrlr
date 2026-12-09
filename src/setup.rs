@@ -7,11 +7,11 @@
 //! - a newer generation than this app speaks: update the app.
 //! Then the main window opens.
 
+use crate::mods::Request;
+use crate::settings::{self, color as c};
+use crate::ui::tokens;
 use core_client::compat::Mismatch;
 use core_client::{ConnectError, Core};
-use crate::mods::Request;
-use crate::ui::tokens;
-use crate::settings::{self, color as c};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use std::path::PathBuf;
@@ -80,8 +80,7 @@ pub fn open(need: Need, requests: async_channel::Receiver<Request>, cx: &mut App
         ..Default::default()
     };
     let icon = Arc::new(Image::from_bytes(ImageFormat::Png, ICON.to_vec()));
-    cx.open_window(options, |_, cx| cx.new(|_| Setup { need, state: State::Ready, requests: Some(requests), icon }))
-        .expect("cannot open the Ktrlr window");
+    cx.open_window(options, |_, cx| cx.new(|_| Setup { need, state: State::Ready, requests: Some(requests), icon })).expect("cannot open the Ktrlr window");
     cx.activate(true);
 }
 
@@ -93,17 +92,19 @@ impl Setup {
 
     /// Runs `work` and reconnects off the UI thread, then applies the result once.
     fn run(&mut self, label: &'static str, work: impl FnOnce() -> Result<(Option<PathBuf>, Option<String>), String> + Send + 'static, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.state, State::Busy(_)) { return; }
+        if matches!(self.state, State::Busy(_)) {
+            return;
+        }
         self.state = State::Busy(label);
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let result = cx.background_executor().spawn(async move {
-                work().map(|(bin, warning)| (connect(bin), warning))
-            }).await;
+            let result = cx.background_executor().spawn(async move { work().map(|(bin, warning)| (connect(bin), warning)) }).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 match result {
                     Ok((Ok(core), warning)) => {
-                        let Some(requests) = this.requests.take() else { return; };
+                        let Some(requests) = this.requests.take() else {
+                            return;
+                        };
                         window.remove_window();
                         crate::open_main(core, requests, cx);
                         if let Some(error) = warning {
@@ -142,7 +143,9 @@ impl Setup {
     }
 
     fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.state, State::Busy(_)) { return; }
+        if matches!(self.state, State::Busy(_)) {
+            return;
+        }
         self.state = State::Busy("Choosing herdr-core…");
         cx.notify();
         let paths = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Use this herdr-core".into()) });
@@ -151,8 +154,12 @@ impl Setup {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.state = State::Ready;
                 cx.notify();
-                let Ok(Ok(Some(paths))) = paths else { return; };
-                let Some(bin) = paths.into_iter().next() else { return; };
+                let Ok(Ok(Some(paths))) = paths else {
+                    return;
+                };
+                let Some(bin) = paths.into_iter().next() else {
+                    return;
+                };
                 this.run("Checking herdr-core…", move || choose_core(bin).map(|(bin, warning)| (Some(bin), warning)), window, cx);
             });
         })
@@ -221,8 +228,7 @@ fn connect(bin: Option<PathBuf>) -> Result<Arc<Core>, Need> {
         crate::core_bin::use_core(bin);
     } else if crate::wsl::active().is_some() {
         let configured = settings::load_connection_choices().ok().and_then(|p| p.core);
-        let bin = crate::core_bin::find(configured.as_deref())
-            .map_err(Need::Connect)?.ok_or(Need::Install)?;
+        let bin = crate::core_bin::find(configured.as_deref()).map_err(Need::Connect)?.ok_or(Need::Install)?;
         crate::core_bin::use_core(bin);
     }
     let core = crate::core_bin::connect().map_err(Need::connection)?;
@@ -232,11 +238,7 @@ fn connect(bin: Option<PathBuf>) -> Result<Arc<Core>, Need> {
 
 fn choose_core(bin: PathBuf) -> Result<(PathBuf, Option<String>), String> {
     let bin = PathBuf::from(crate::wsl::linux_path_if_active(&bin)?);
-    let version = if crate::wsl::active().is_some() {
-        crate::wsl::version(&bin)?
-    } else {
-        crate::core_bin::version(&bin)
-    };
+    let version = if crate::wsl::active().is_some() { crate::wsl::version(&bin)? } else { crate::core_bin::version(&bin) };
     if version.is_none() {
         return Err(format!("{} isn't herdr-core (it should answer `--version` with `hc …`)", bin.display()));
     }
@@ -288,38 +290,30 @@ impl Render for Setup {
                 .child(button("update", "Update herdr-core", true).when(!busy, |d| d.on_click(cx.listener(|this, _, w, cx| this.update(w, cx)))))
                 .when(wsl, |d| d.child(button("use-windows", "Continue without WSL", false).when(!busy, |d| d.on_click(cx.listener(|this, _, _, cx| this.use_windows(cx)))))),
         };
-        div()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(c("background"))
-            .text_color(c("foreground"))
-            .font_family(settings::get().ui_font_family.clone())
-            .child(
-                div()
-                    .w(px(520.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(18.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(14.0))
-                            .child(img(self.icon.clone()).w(px(48.0)).h(px(48.0)).flex_shrink_0())
-                            // Constrain the title to the space beside the icon so long
-                            // WSL distro names wrap instead of widening the whole row.
-                            .child(div().flex_1().min_w_0().text_size(px(22.0)).font_weight(FontWeight::SEMIBOLD).child(title)),
-                    )
-                    .child(div().text_size(px(tokens::text::TITLE)).line_height(px(21.0)).text_color(c("muted")).child(body))
-                    .child(actions)
-                    .child(div().text_size(px(tokens::text::BODY)).line_height(px(19.0)).text_color(c("dim")).child(foot))
-                    .child(match &self.state {
-                        State::Ready => div(),
-                        State::Busy(what) => div().text_size(px(tokens::text::FIELD)).text_color(c("accent")).child(*what),
-                        State::Failed(e) => div().text_size(px(tokens::text::FIELD)).text_color(c("danger")).child(e.clone()),
-                    }),
-            )
+        div().size_full().flex().items_center().justify_center().bg(c("background")).text_color(c("foreground")).font_family(settings::get().ui_font_family.clone()).child(
+            div()
+                .w(px(520.0))
+                .flex()
+                .flex_col()
+                .gap(px(18.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(14.0))
+                        .child(img(self.icon.clone()).w(px(48.0)).h(px(48.0)).flex_shrink_0())
+                        // Constrain the title to the space beside the icon so long
+                        // WSL distro names wrap instead of widening the whole row.
+                        .child(div().flex_1().min_w_0().text_size(px(22.0)).font_weight(FontWeight::SEMIBOLD).child(title)),
+                )
+                .child(div().text_size(px(tokens::text::TITLE)).line_height(px(21.0)).text_color(c("muted")).child(body))
+                .child(actions)
+                .child(div().text_size(px(tokens::text::BODY)).line_height(px(19.0)).text_color(c("dim")).child(foot))
+                .child(match &self.state {
+                    State::Ready => div(),
+                    State::Busy(what) => div().text_size(px(tokens::text::FIELD)).text_color(c("accent")).child(*what),
+                    State::Failed(e) => div().text_size(px(tokens::text::FIELD)).text_color(c("danger")).child(e.clone()),
+                }),
+        )
     }
 }

@@ -595,12 +595,23 @@ fn skill_text(markdown: &str) -> &str {
 
 /// A skill's Markdown, read as a document in a quiet frame: what the agent got when it loaded the skill.
 fn skill_markdown(id: &str, markdown: &str) -> AnyElement {
-    let body = crate::markdown::Body::new(format!("conversation-skill-{id}"), skill_text(markdown).to_owned()).long_form(crate::markdown::reader::settings_for(crate::markdown::reader::Surface::Conversation));
+    let body = crate::markdown::Body::new(format!("conversation-skill-{id}"), skill_text(markdown).to_owned())
+        .long_form(crate::markdown::reader::settings_for(crate::markdown::reader::Surface::Conversation));
     div().pt(z(space::TIGHT)).pb(z(space::STACK)).child(div().px(z(space::BLOCK)).py(z(space::ROW)).rounded(z(tokens::radius::MD)).border_1().border_color(c("border")).child(body)).into_any_element()
 }
 
 fn tool_frame() -> Div {
-    div().flex().flex_col().overflow_hidden().rounded(z(tokens::radius::MD)).border_1().border_color(c("border")).bg(c("code")).text_color(c("code_foreground")).font_family(mono()).text_size(z(tokens::text::DETAIL))
+    div()
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .rounded(z(tokens::radius::MD))
+        .border_1()
+        .border_color(c("border"))
+        .bg(c("code"))
+        .text_color(c("code_foreground"))
+        .font_family(mono())
+        .text_size(z(tokens::text::DETAIL))
 }
 
 /// A section of a tool frame with a copy button in its corner.
@@ -723,7 +734,42 @@ impl ConversationView {
                 }
             }
         });
-        let mut view = ConversationView { session, terminal, composer, pending_send: false, composer_empty: true, completion: None, completion_closed: None, files_asked: 0, changes: None, changes_seen: 0, changes_reading: false, open: HashSet::new(), picked: std::collections::HashMap::new(), others: std::collections::HashMap::new(), list, seen_revision: 0, seen_items: Vec::new(), seen_name: None, unseen: 0, jump_shown, load: ui::Load::Loading, error: None, images: std::collections::HashMap::new(), pane_width: std::rc::Rc::new(std::cell::Cell::new(px(0.0))), seen_padding: px(0.0), files: Chips::default(), file_thumbs: std::collections::HashMap::new(), attach_focus: cx.focus_handle(), chip_menu: None, menu_list: ui::MenuList::default(), anchors: ui::Anchors::default(), _watch: watch, _composer: subscription, _keys: keys };
+        let mut view = ConversationView {
+            session,
+            terminal,
+            composer,
+            pending_send: false,
+            composer_empty: true,
+            completion: None,
+            completion_closed: None,
+            files_asked: 0,
+            changes: None,
+            changes_seen: 0,
+            changes_reading: false,
+            open: HashSet::new(),
+            picked: std::collections::HashMap::new(),
+            others: std::collections::HashMap::new(),
+            list,
+            seen_revision: 0,
+            seen_items: Vec::new(),
+            seen_name: None,
+            unseen: 0,
+            jump_shown,
+            load: ui::Load::Loading,
+            error: None,
+            images: std::collections::HashMap::new(),
+            pane_width: std::rc::Rc::new(std::cell::Cell::new(px(0.0))),
+            seen_padding: px(0.0),
+            files: Chips::default(),
+            file_thumbs: std::collections::HashMap::new(),
+            attach_focus: cx.focus_handle(),
+            chip_menu: None,
+            menu_list: ui::MenuList::default(),
+            anchors: ui::Anchors::default(),
+            _watch: watch,
+            _composer: subscription,
+            _keys: keys,
+        };
         view.load(cx);
         view.read_changes(cx);
         view
@@ -1018,7 +1064,13 @@ impl ConversationView {
     fn load_thumbnail(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {
         self.file_thumbs.insert(path.clone(), crate::conversation_image::Loaded::Loading);
         cx.spawn(async move |this, cx| {
-            let decoded = cx.background_executor().spawn({ let path = path.clone(); async move { attach::thumbnail(&path) } }).await;
+            let decoded = cx
+                .background_executor()
+                .spawn({
+                    let path = path.clone();
+                    async move { attach::thumbnail(&path) }
+                })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 if this.files.holds(&path) {
                     this.file_thumbs.insert(path, decoded.map_or(crate::conversation_image::Loaded::Failed, crate::conversation_image::Loaded::Ready));
@@ -1136,7 +1188,9 @@ impl ConversationView {
             .tooltip(ui::tip("Copy as plain text"))
             .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(plain.clone())))
             .child("Plain text");
-        let buttons = ui::hover_only(div().absolute().top_0().right_0().flex().items_center().gap(z(space::HAIR)).rounded(z(tokens::radius::MD)).bg(c("surface")), REPLY_GROUP).child(ui::copy_button::copy_button(format!("reply-{id}"), markdown.into(), window, cx)).child(plain_button);
+        let buttons = ui::hover_only(div().absolute().top_0().right_0().flex().items_center().gap(z(space::HAIR)).rounded(z(tokens::radius::MD)).bg(c("surface")), REPLY_GROUP)
+            .child(ui::copy_button::copy_button(format!("reply-{id}"), markdown.into(), window, cx))
+            .child(plain_button);
         div().relative().w_full().group(REPLY_GROUP).child(body).child(buttons).into_any_element()
     }
 
@@ -1210,7 +1264,19 @@ impl ConversationView {
                 }
             })
             .collect();
-        div().flex().flex_col().gap(z(space::STACK)).max_w(relative(0.8)).when_some(width, |d, width| d.w(width + z(2.0 * BUBBLE_PAD_X))).px(z(BUBBLE_PAD_X)).py(z(space::ROW)).rounded(z(tokens::radius::XL)).bg(c("row_step")).text_size(z(reader.text_size)).line_height(relative(reader.line_spacing)).children(parts)
+        div()
+            .flex()
+            .flex_col()
+            .gap(z(space::STACK))
+            .max_w(relative(0.8))
+            .when_some(width, |d, width| d.w(width + z(2.0 * BUBBLE_PAD_X)))
+            .px(z(BUBBLE_PAD_X))
+            .py(z(space::ROW))
+            .rounded(z(tokens::radius::XL))
+            .bg(c("row_step"))
+            .text_size(z(reader.text_size))
+            .line_height(relative(reader.line_spacing))
+            .children(parts)
     }
 
     /// A message the agent's harness wrote (a background task's end, hook feedback, a compaction): one dim line
@@ -1219,7 +1285,9 @@ impl ConversationView {
     fn skill_description(&self, name: &str) -> Option<String> {
         let insert = format!("/{name}");
         daemon::with_conversation(&self.session, self.terminal.as_deref(), |c| {
-            c.and_then(|c| c.view["commands"].as_array()?.iter().find(|cmd| cmd["kind"] == "skill" && (cmd["name"] == name || cmd["insert"] == insert.as_str()))?["description"].as_str().map(str::to_owned))
+            c.and_then(|c| {
+                c.view["commands"].as_array()?.iter().find(|cmd| cmd["kind"] == "skill" && (cmd["name"] == name || cmd["insert"] == insert.as_str()))?["description"].as_str().map(str::to_owned)
+            })
         })
         .filter(|d| !d.trim().is_empty())
     }
@@ -1235,7 +1303,11 @@ impl ConversationView {
         let opens = !markdown.trim().is_empty();
         let open = opens && self.open.contains(id);
         let toggle_id = id.to_owned();
-        let chevron = if opens { ui::icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, sidebar_icons::CHEVRON, c("dim")).into_any_element() } else { div().flex_none().w(z(sidebar_icons::CHEVRON)).into_any_element() };
+        let chevron = if opens {
+            ui::icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, sidebar_icons::CHEVRON, c("dim")).into_any_element()
+        } else {
+            div().flex_none().w(z(sidebar_icons::CHEVRON)).into_any_element()
+        };
         div()
             .flex()
             .flex_col()
@@ -1266,7 +1338,17 @@ impl ConversationView {
         }
         if event["kind"] == "interrupted" {
             let rule = || div().flex_1().h(px(1.0)).bg(c("border"));
-            return div().flex().items_center().gap(z(space::BLOCK)).min_h(z(DIM_ROW)).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(rule()).child("Interrupted").child(rule()).into_any_element();
+            return div()
+                .flex()
+                .items_center()
+                .gap(z(space::BLOCK))
+                .min_h(z(DIM_ROW))
+                .text_size(z(tokens::text::DETAIL))
+                .text_color(c("dim"))
+                .child(rule())
+                .child("Interrupted")
+                .child(rule())
+                .into_any_element();
         }
         let failed = event["failed"] == true;
         let open = self.open.contains(id);
@@ -1314,7 +1396,13 @@ impl ConversationView {
         self.images.insert(id.to_owned(), crate::conversation_image::Loaded::Loading);
         let ((session, terminal), image) = (self.key(), id.to_owned());
         cx.spawn(async move |this, cx| {
-            let result = cx.background_executor().spawn({ let image = image.clone(); async move { crate::conversation_image::load(&session, terminal.as_deref(), &image) } }).await;
+            let result = cx
+                .background_executor()
+                .spawn({
+                    let image = image.clone();
+                    async move { crate::conversation_image::load(&session, terminal.as_deref(), &image) }
+                })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 this.images.insert(image, result.map_or(crate::conversation_image::Loaded::Failed, crate::conversation_image::Loaded::Ready));
                 cx.notify();
@@ -1337,11 +1425,7 @@ impl ConversationView {
         let tip: SharedString = path.clone().unwrap_or_else(|| name.clone()).into();
         let element_id = SharedString::from(format!("conversation-image-{owner}-{n}"));
         if image["available"] == false {
-            return div()
-                .id(element_id)
-                .tooltip(move |_, cx| cx.new(|_| ui::Tip(tip.clone())).into())
-                .child(ui::chip("Image not available", Some(Icon::Image), ui::Tone::Neutral))
-                .into_any_element();
+            return div().id(element_id).tooltip(move |_, cx| cx.new(|_| ui::Tip(tip.clone())).into()).child(ui::chip("Image not available", Some(Icon::Image), ui::Tone::Neutral)).into_any_element();
         }
         let props = crate::conversation_image::props(&self.session, self.terminal.as_deref(), image);
         let loaded = self.image(&text(image, "id"), cx);
@@ -1484,13 +1568,21 @@ impl ConversationView {
             if question.other {
                 let field = self.other_field(&request, &question.id, id, window, cx);
                 block = block.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(z(space::ROW))
-                        .px(z(8.0))
-                        .child(div().flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child("Other"))
-                        .child(div().flex_1().min_w_0().h(z(tokens::size::LIST_ROW)).flex().items_center().px(z(8.0)).rounded(z(tokens::radius::MD)).border_1().border_color(c("border")).bg(c("canvas")).text_size(z(tokens::text::BODY)).child(Input::new(&field))),
+                    div().flex().items_center().gap(z(space::ROW)).px(z(8.0)).child(div().flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child("Other")).child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h(z(tokens::size::LIST_ROW))
+                            .flex()
+                            .items_center()
+                            .px(z(8.0))
+                            .rounded(z(tokens::radius::MD))
+                            .border_1()
+                            .border_color(c("border"))
+                            .bg(c("canvas"))
+                            .text_size(z(tokens::text::BODY))
+                            .child(Input::new(&field)),
+                    ),
                 );
             }
             card = card.child(block);
@@ -1504,7 +1596,11 @@ impl ConversationView {
                 .child(Button::new(SharedString::from(format!("conversation-skip-{id}")), "Skip", ButtonKind::Secondary).compact().on_click(cx.listener(move |this, _, _, cx| {
                     this.call("conversation.answer", json!({ "request": skip_request, "allow": false, "message": "The person did not answer." }), cx);
                 })))
-                .child(Button::new(SharedString::from(format!("conversation-answer-{id}")), "Answer", ButtonKind::Primary).compact().on_click(cx.listener(move |this, _, _, cx| this.submit_answers(&answer_request, cx)))),
+                .child(
+                    Button::new(SharedString::from(format!("conversation-answer-{id}")), "Answer", ButtonKind::Primary)
+                        .compact()
+                        .on_click(cx.listener(move |this, _, _, cx| this.submit_answers(&answer_request, cx))),
+                ),
         )
         .into_any_element()
     }
@@ -1544,7 +1640,8 @@ impl ConversationView {
     /// Sends the picks and typed answers of `request`'s questions; typed text counts as one more answer.
     fn submit_answers(&mut self, request: &str, cx: &mut Context<Self>) {
         let mut answers: std::collections::BTreeMap<String, Vec<String>> = self.picked.remove(request).unwrap_or_default().into_iter().collect();
-        let typed: Vec<(String, String)> = self.others.iter().filter(|((r, _), _)| r == request).map(|((_, q), field)| (q.clone(), field.read(cx).value().trim().to_owned())).filter(|(_, t)| !t.is_empty()).collect();
+        let typed: Vec<(String, String)> =
+            self.others.iter().filter(|((r, _), _)| r == request).map(|((_, q), field)| (q.clone(), field.read(cx).value().trim().to_owned())).filter(|(_, t)| !t.is_empty()).collect();
         for (question, text) in typed {
             answers.entry(question).or_default().push(text);
         }
@@ -1778,7 +1875,11 @@ impl ConversationView {
             )
             .child(div().flex_1())
             .child(
-                div().flex().flex_none().items_center().gap(z(space::HAIR))
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(z(space::HAIR))
                     .child(
                         sidebar_icons::header_button("conversation-interrupt", Icon::Stop)
                             .tooltip(ui::tip(interrupt_tip))
@@ -1947,9 +2048,7 @@ impl ConversationView {
             .children(self.file_chips(cx))
             .child(div().min_w_0().px(z(4.0)).text_size(z(tokens::text::FIELD)).child(Textarea::new(&self.composer)))
             .child(control_row(
-                std::iter::once(self.attach_button(can_write, cx))
-                    .chain((!agent.is_empty()).then(|| self.model_chip(view, can_write, cx)))
-                    .chain(self.mode_chip(view, can_write, cx)),
+                std::iter::once(self.attach_button(can_write, cx)).chain((!agent.is_empty()).then(|| self.model_chip(view, can_write, cx))).chain(self.mode_chip(view, can_write, cx)),
                 self.send_button(can_write, cx).into_any_element(),
             ))
     }
@@ -2127,7 +2226,17 @@ impl ConversationView {
     /// height when no turn runs, so the transcript never jumps when one starts or ends.
     fn live_line(&self, view: &Value, cx: &mut Context<Self>) -> impl IntoElement {
         // Always one row tall, with or without a turn running, so nothing moves when a turn starts or ends.
-        let line = div().id("conversation-live").flex_none().h(z(DIM_ROW)).mb(z(space::ROW)).px(self.lane_padding() + z(8.0)).flex().items_center().gap(z(space::ROW)).text_size(z(tokens::text::DETAIL)).text_color(c("muted"));
+        let line = div()
+            .id("conversation-live")
+            .flex_none()
+            .h(z(DIM_ROW))
+            .mb(z(space::ROW))
+            .px(self.lane_padding() + z(8.0))
+            .flex()
+            .items_center()
+            .gap(z(space::ROW))
+            .text_size(z(tokens::text::DETAIL))
+            .text_color(c("muted"));
         let Some(words) = view["activity"].as_str().map(str::to_owned) else { return line };
         let mark = if view["status"] == "blocked" { AgentStatus::Blocked } else { AgentStatus::Working };
         line.child(ui::status_mark(mark, sidebar_icons::ROW_ICON))
@@ -2397,10 +2506,7 @@ fn questions_of(tool: &Value) -> Vec<Question> {
 /// its thumb. It always shows, as a terminal pane's does (Hayden, t-v5687fjn), not only while the
 /// feed scrolls.
 fn feed_scrollbar(list: &ListState) -> Div {
-    div()
-        .absolute()
-        .inset_0()
-        .child(gpui_base::Scrollbar::vertical(list).id("conversation-scrollbar").mode(gpui_base::ScrollbarMode::Always).viewport_from_layout())
+    div().absolute().inset_0().child(gpui_base::Scrollbar::vertical(list).id("conversation-scrollbar").mode(gpui_base::ScrollbarMode::Always).viewport_from_layout())
 }
 
 fn jumps_on(keystroke: &Keystroke) -> bool {
@@ -2699,7 +2805,11 @@ impl Render for ConversationView {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::{feed_scrollbar, ChipMenu, is_backspace, is_paste, writable, Question, QuestionOption, gap_before, is_shift_tab, menu_entries, model_entries, model_label, mode_entries, known_mode_info, mode_info, next_mode, questions_of, RunLine, Segment, ToolKind, bubble_segments, words_width, edit_counts, edit_files, interrupts_on, jumps_on, markdown_to_plain, run_bounds, run_overview, shorten_cd, skill_loaded, skill_text, summarize_run, tool_header, tool_summary};
+    use super::{
+        ChipMenu, Question, QuestionOption, RunLine, Segment, ToolKind, bubble_segments, edit_counts, edit_files, feed_scrollbar, gap_before, interrupts_on, is_backspace, is_paste, is_shift_tab,
+        jumps_on, known_mode_info, markdown_to_plain, menu_entries, mode_entries, mode_info, model_entries, model_label, next_mode, questions_of, run_bounds, run_overview, shorten_cd, skill_loaded,
+        skill_text, summarize_run, tool_header, tool_summary, words_width, writable,
+    };
     use gpui::Keystroke;
     use serde_json::json;
 
@@ -2834,7 +2944,10 @@ mod tests {
         assert_eq!(summarize_run(&items[1..4]).text, "Waiting on 2 subagents");
         let done = [task("t1", "ok"), child];
         assert_eq!(run_overview(&done), "1 subagent");
-        assert_eq!(tool_header(&json!({"name": "Task", "input": {"description": "Find the limiter", "subagent_type": "Explore"}})), (ToolKind::Agent, "Subagent  Find the limiter".into(), "Explore".into()));
+        assert_eq!(
+            tool_header(&json!({"name": "Task", "input": {"description": "Find the limiter", "subagent_type": "Explore"}})),
+            (ToolKind::Agent, "Subagent  Find the limiter".into(), "Explore".into())
+        );
     }
 
     #[test]
@@ -2849,7 +2962,17 @@ mod tests {
     #[test]
     fn question_tools_of_claude_and_codex_read_alike() {
         let claude = json!({"name": "AskUserQuestion", "input": {"questions": [{"question": "Which database?", "header": "DB", "options": [{"label": "Postgres", "description": "server"}], "multiSelect": true}]}});
-        assert_eq!(questions_of(&claude), [Question { id: "Which database?".into(), header: "DB".into(), question: "Which database?".into(), options: vec![QuestionOption { label: "Postgres".into(), description: "server".into() }], multi: true, other: true }]);
+        assert_eq!(
+            questions_of(&claude),
+            [Question {
+                id: "Which database?".into(),
+                header: "DB".into(),
+                question: "Which database?".into(),
+                options: vec![QuestionOption { label: "Postgres".into(), description: "server".into() }],
+                multi: true,
+                other: true
+            }]
+        );
         let codex = json!({"name": "request_user_input", "input": {"questions": [{"id": "db", "question": "Which?", "options": [], "isOther": false}]}});
         let q = &questions_of(&codex)[0];
         assert_eq!((q.id.as_str(), q.other, q.multi), ("db", false, false));
@@ -3003,11 +3126,7 @@ mod tests {
     impl gpui::Render for Feed {
         fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
             use gpui::{IntoElement as _, ParentElement as _, Styled as _, div, list, px};
-            div()
-                .relative()
-                .size_full()
-                .child(list(self.list.clone(), |_, _, _| div().h(px(40.0)).into_any_element()).size_full())
-                .child(feed_scrollbar(&self.list))
+            div().relative().size_full().child(list(self.list.clone(), |_, _, _| div().h(px(40.0)).into_any_element()).size_full()).child(feed_scrollbar(&self.list))
         }
     }
 
@@ -3112,7 +3231,15 @@ mod tests {
             let chips = self.0.borrow().clone();
             let badges = chips.iter().enumerate().map(|(ix, chip)| {
                 let held = self.0.clone();
-                super::file_badge(ix, chip, None, cx.listener(move |_, _, _, cx| { held.borrow_mut().remove(ix); cx.notify(); }))
+                super::file_badge(
+                    ix,
+                    chip,
+                    None,
+                    cx.listener(move |_, _, _, cx| {
+                        held.borrow_mut().remove(ix);
+                        cx.notify();
+                    }),
+                )
             });
             gpui::div().w(gpui::px(480.0)).flex().flex_wrap().children(badges)
         }
@@ -3150,5 +3277,4 @@ mod tests {
         drag_down_the_right_edge(&feed, cx, gpui::px(5.0));
         assert!(scrolled(&feed, cx) > gpui::px(100.0), "the thumb at the feed's right edge takes the drag");
     }
-
 }

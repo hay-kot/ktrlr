@@ -69,12 +69,7 @@ pub enum AuthError {
 impl std::fmt::Display for AuthError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            AuthError::Unauthenticated(m)
-            | AuthError::Forbidden(m)
-            | AuthError::Invalid(m)
-            | AuthError::NotFound(m)
-            | AuthError::Conflict(m)
-            | AuthError::TooLarge(m) => f.write_str(m),
+            AuthError::Unauthenticated(m) | AuthError::Forbidden(m) | AuthError::Invalid(m) | AuthError::NotFound(m) | AuthError::Conflict(m) | AuthError::TooLarge(m) => f.write_str(m),
             AuthError::Internal(e) => write!(f, "{e:#}"),
         }
     }
@@ -153,15 +148,7 @@ pub struct Principal {
 
 impl Principal {
     pub fn require(&self, needed: Scope) -> Result<()> {
-        if self.scope.allows(needed) {
-            Ok(())
-        } else {
-            Err(AuthError::Forbidden(format!(
-                "this token's scope is {}; this needs {}",
-                self.scope.as_str(),
-                needed.as_str()
-            )))
-        }
+        if self.scope.allows(needed) { Ok(()) } else { Err(AuthError::Forbidden(format!("this token's scope is {}; this needs {}", self.scope.as_str(), needed.as_str()))) }
     }
 }
 
@@ -193,19 +180,8 @@ pub fn load_code_key(data: &std::path::Path) -> anyhow::Result<[u8; 32]> {
 
 impl Auth {
     /// `code_key` keys the sign-in code hashes: see [`load_code_key`].
-    pub fn new(
-        store: Store,
-        config: watch::Receiver<Arc<Config>>,
-        clock: Clock,
-        code_key: [u8; 32],
-    ) -> Self {
-        Auth {
-            store,
-            config,
-            clock,
-            mail_queued: Arc::new(Notify::new()),
-            code_key: Arc::new(code_key),
-        }
+    pub fn new(store: Store, config: watch::Receiver<Arc<Config>>, clock: Clock, code_key: [u8; 32]) -> Self {
+        Auth { store, config, clock, mail_queued: Arc::new(Notify::new()), code_key: Arc::new(code_key) }
     }
 
     /// Wakes when a sign-in mail joins the outbox.
@@ -238,17 +214,10 @@ impl Auth {
         let code = new_code()?;
         let now = self.now();
         let link = match &self.config.borrow().public_url {
-            Some(url) => format!(
-                " at {}/sign-in/code?email={}",
-                url.trim_end_matches('/'),
-                query_escape(&email)
-            ),
+            Some(url) => format!(" at {}/sign-in/code?email={}", url.trim_end_matches('/'), query_escape(&email)),
             None => String::new(),
         };
-        let body = format!(
-            "Your ktrlr cloud sign-in code is:\n\n    {code}\n\nIt expires in {} minutes. Enter it{link}.\n\nIf you did not ask for it, ignore this mail.\n",
-            CODE_TTL_MS / 60_000
-        );
+        let body = format!("Your ktrlr cloud sign-in code is:\n\n    {code}\n\nIt expires in {} minutes. Enter it{link}.\n\nIf you did not ask for it, ignore this mail.\n", CODE_TTL_MS / 60_000);
         let mail_id = new_id("m")?;
         self.store.with(|c| {
             let tx = c.unchecked_transaction()?;
@@ -274,33 +243,18 @@ impl Auth {
     /// cannot burn a code someone else is about to enter (audit M2).
     pub fn verify(&self, email: &str, code: &str, client: &str) -> Result<String> {
         let email = normalize_email(email);
-        let code: String = code
-            .chars()
-            .filter(|c| !c.is_whitespace() && *c != '-')
-            .collect();
+        let code: String = code.chars().filter(|c| !c.is_whitespace() && *c != '-').collect();
         let now = self.now();
         let matched = self.store.with(|c| {
             let tx = c.unchecked_transaction()?;
-            let row: Option<(String, i64, i64)> = tx
-                .query_row(
-                    "SELECT code_hash, attempts, expires_at FROM sign_in_codes WHERE email = ?1",
-                    [&email],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                )
-                .optional()?;
+            let row: Option<(String, i64, i64)> =
+                tx.query_row("SELECT code_hash, attempts, expires_at FROM sign_in_codes WHERE email = ?1", [&email], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
             let forget = |tx: &rusqlite::Transaction| -> rusqlite::Result<()> {
                 tx.execute("DELETE FROM sign_in_codes WHERE email = ?1", [&email])?;
                 tx.execute("DELETE FROM sign_in_attempts WHERE email = ?1", [&email])?;
                 Ok(())
             };
-            let mine: i64 = tx
-                .query_row(
-                    "SELECT attempts FROM sign_in_attempts WHERE email = ?1 AND client = ?2",
-                    params![email, client],
-                    |r| r.get(0),
-                )
-                .optional()?
-                .unwrap_or(0);
+            let mine: i64 = tx.query_row("SELECT attempts FROM sign_in_attempts WHERE email = ?1 AND client = ?2", params![email, client], |r| r.get(0)).optional()?.unwrap_or(0);
             let matched = match row {
                 None => false,
                 Some((_, _, expires_at)) if now >= expires_at => {
@@ -308,9 +262,7 @@ impl Auth {
                     false
                 }
                 Some(_) if mine >= CODE_MAX_ATTEMPTS => false,
-                Some((hash, _, _))
-                    if constant_time_eq(hash.as_bytes(), self.code_hash(&email, &code).as_bytes()) =>
-                {
+                Some((hash, _, _)) if constant_time_eq(hash.as_bytes(), self.code_hash(&email, &code).as_bytes()) => {
                     forget(&tx)?;
                     true
                 }
@@ -319,10 +271,7 @@ impl Auth {
                     if attempts >= CODE_MAX_TOTAL_ATTEMPTS {
                         forget(&tx)?;
                     } else {
-                        tx.execute(
-                            "UPDATE sign_in_codes SET attempts = ?2 WHERE email = ?1",
-                            params![email, attempts],
-                        )?;
+                        tx.execute("UPDATE sign_in_codes SET attempts = ?2 WHERE email = ?1", params![email, attempts])?;
                         tx.execute(
                             "INSERT INTO sign_in_attempts (email, client, attempts) VALUES (?1, ?2, 1)
                              ON CONFLICT(email, client) DO UPDATE SET attempts = attempts + 1",
@@ -351,15 +300,8 @@ impl Auth {
         if account.disabled_at.is_some() {
             return Err(wrong_code());
         }
-        let at = jiff::Timestamp::from_millisecond(now)
-            .map(|t| t.to_string())
-            .unwrap_or_default();
-        self.store.with(|c| {
-            c.execute(
-                "UPDATE accounts SET last_sign_in_at = ?2 WHERE id = ?1",
-                params![account.id, at],
-            )
-        })?;
+        let at = jiff::Timestamp::from_millisecond(now).map(|t| t.to_string()).unwrap_or_default();
+        self.store.with(|c| c.execute("UPDATE accounts SET last_sign_in_at = ?2 WHERE id = ?1", params![account.id, at]))?;
         self.mint_session(&account.id)
     }
 
@@ -367,7 +309,12 @@ impl Auth {
         let value = random_secret()?;
         let now = self.now();
         let id = new_id("ws")?;
-        self.store.with(|c| c.execute("INSERT INTO web_sessions (id, account_id, value_hash, expires_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5)", params![id, account_id, sha256_hex(&value), now + SESSION_TTL_MS, now]))?;
+        self.store.with(|c| {
+            c.execute(
+                "INSERT INTO web_sessions (id, account_id, value_hash, expires_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![id, account_id, sha256_hex(&value), now + SESSION_TTL_MS, now],
+            )
+        })?;
         Ok(value)
     }
 
@@ -377,12 +324,7 @@ impl Auth {
         let invalid = || AuthError::Unauthenticated("not signed in".into());
         let now = self.now();
         let row: Option<(String, String, i64, i64)> = self.store.with(|c| {
-            c.query_row(
-                "SELECT id, account_id, expires_at, created_at FROM web_sessions WHERE value_hash = ?1",
-                [sha256_hex(value)],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .optional()
+            c.query_row("SELECT id, account_id, expires_at, created_at FROM web_sessions WHERE value_hash = ?1", [sha256_hex(value)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).optional()
         })?;
         let Some((id, account_id, expires_at, created_at)) = row else {
             return Err(invalid());
@@ -394,41 +336,20 @@ impl Auth {
         let (account, policy) = self.admitted(&account_id)?.ok_or_else(invalid)?;
         let slid = (now + SESSION_TTL_MS).min(cap);
         if slid - expires_at >= TOUCH_MS {
-            self.store.with(|c| {
-                c.execute(
-                    "UPDATE web_sessions SET expires_at = ?2 WHERE id = ?1",
-                    params![id, slid],
-                )
-            })?;
+            self.store.with(|c| c.execute("UPDATE web_sessions SET expires_at = ?2 WHERE id = ?1", params![id, slid]))?;
         }
-        Ok(Principal {
-            account,
-            scope: Scope::Push,
-            via: Via::Session,
-            policy: policy.name,
-            credential: Credential::Session(id),
-        })
+        Ok(Principal { account, scope: Scope::Push, via: Via::Session, policy: policy.name, credential: Credential::Session(id) })
     }
 
     /// Ends every session of the account but `keep`, and answers how many ended: for a person who signed in
     /// somewhere they no longer trust (audit L5).
     pub fn sign_out_others(&self, account_id: &str, keep: &str) -> Result<usize> {
-        Ok(self.store.with(|c| {
-            c.execute(
-                "DELETE FROM web_sessions WHERE account_id = ?1 AND id != ?2",
-                params![account_id, keep],
-            )
-        })?)
+        Ok(self.store.with(|c| c.execute("DELETE FROM web_sessions WHERE account_id = ?1 AND id != ?2", params![account_id, keep]))?)
     }
 
     /// Ends a session. An unknown value is not an error.
     pub fn sign_out(&self, value: &str) -> Result<()> {
-        self.store.with(|c| {
-            c.execute(
-                "DELETE FROM web_sessions WHERE value_hash = ?1",
-                [sha256_hex(value)],
-            )
-        })?;
+        self.store.with(|c| c.execute("DELETE FROM web_sessions WHERE value_hash = ?1", [sha256_hex(value)]))?;
         Ok(())
     }
 
@@ -453,11 +374,7 @@ impl Auth {
     pub fn credential_live(&self, account_id: &str, credential: &Credential) -> Result<bool> {
         let now = self.now();
         let live = self.store.with(|c| match credential {
-            Credential::Session(id) => c.query_row(
-                "SELECT EXISTS (SELECT 1 FROM web_sessions WHERE id = ?1 AND account_id = ?2 AND expires_at > ?3)",
-                params![id, account_id, now],
-                |r| r.get(0),
-            ),
+            Credential::Session(id) => c.query_row("SELECT EXISTS (SELECT 1 FROM web_sessions WHERE id = ?1 AND account_id = ?2 AND expires_at > ?3)", params![id, account_id, now], |r| r.get(0)),
             Credential::Token(id) => c.query_row(
                 "SELECT EXISTS (SELECT 1 FROM api_tokens WHERE id = ?1 AND account_id = ?2
                                 AND (expires_at IS NULL OR expires_at > ?3))",
@@ -470,24 +387,13 @@ impl Auth {
 
     /// Makes a token for the account and returns its secret, shown once: only its SHA-256 is kept.
     /// `expires_in` is "", "1d", "7d", "30d", "90d" or "365d"; "" never expires.
-    pub fn mint_token(
-        &self,
-        account_id: &str,
-        name: &str,
-        scope: Scope,
-        expires_in: &str,
-    ) -> Result<(String, ApiToken)> {
+    pub fn mint_token(&self, account_id: &str, name: &str, scope: Scope, expires_in: &str) -> Result<(String, ApiToken)> {
         let name = name.trim();
         if name.is_empty() {
             return Err(AuthError::Invalid("a token needs a name".into()));
         }
-        if name.chars().count() > MAX_TOKEN_NAME
-            || name.chars().any(char::is_control)
-            || crate::documents::has_bidi_control(name)
-        {
-            return Err(AuthError::Invalid(format!(
-                "a token's name is one line of at most {MAX_TOKEN_NAME} characters, with no bidi control characters"
-            )));
+        if name.chars().count() > MAX_TOKEN_NAME || name.chars().any(char::is_control) || crate::documents::has_bidi_control(name) {
+            return Err(AuthError::Invalid(format!("a token's name is one line of at most {MAX_TOKEN_NAME} characters, with no bidi control characters")));
         }
         let days = match expires_in {
             "" => None,
@@ -497,24 +403,20 @@ impl Auth {
             "90d" => Some(90),
             "365d" => Some(365),
             _ => {
-                return Err(AuthError::Invalid(
-                    r#"expires_in is "", "1d", "7d", "30d", "90d" or "365d""#.into(),
-                ));
+                return Err(AuthError::Invalid(r#"expires_in is "", "1d", "7d", "30d", "90d" or "365d""#.into()));
             }
         };
         let now = self.now();
         let expires_at = days.map(|d| now + d * DAY_MS);
         let secret = format!("{TOKEN_PREFIX}{}", random_secret()?);
         let id = new_id("tk")?;
-        self.store.with(|c| c.execute("INSERT INTO api_tokens (id, account_id, name, secret_hash, scope, expires_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)", params![id, account_id, name, sha256_hex(&secret), scope.as_str(), expires_at, now]))?;
-        let token = ApiToken {
-            id,
-            name: name.into(),
-            scope: scope.as_str().into(),
-            expires_at: expires_at.map(rfc3339),
-            last_used_at: None,
-            created_at: rfc3339(now),
-        };
+        self.store.with(|c| {
+            c.execute(
+                "INSERT INTO api_tokens (id, account_id, name, secret_hash, scope, expires_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![id, account_id, name, sha256_hex(&secret), scope.as_str(), expires_at, now],
+            )
+        })?;
+        let token = ApiToken { id, name: name.into(), scope: scope.as_str().into(), expires_at: expires_at.map(rfc3339), last_used_at: None, created_at: rfc3339(now) };
         Ok((secret, token))
     }
 
@@ -526,7 +428,12 @@ impl Auth {
         }
         let now = self.now();
         type Row = (String, String, String, String, Option<i64>, Option<i64>);
-        let row: Option<Row> = self.store.with(|c| c.query_row("SELECT id, account_id, name, scope, expires_at, last_used_at FROM api_tokens WHERE secret_hash = ?1", [sha256_hex(secret)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))).optional())?;
+        let row: Option<Row> = self.store.with(|c| {
+            c.query_row("SELECT id, account_id, name, scope, expires_at, last_used_at FROM api_tokens WHERE secret_hash = ?1", [sha256_hex(secret)], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+            })
+            .optional()
+        })?;
         let Some((id, account_id, name, scope, expires_at, last_used_at)) = row else {
             return Err(invalid());
         };
@@ -536,20 +443,9 @@ impl Auth {
         let scope = Scope::parse(&scope).ok_or_else(invalid)?;
         let (account, policy) = self.admitted(&account_id)?.ok_or_else(invalid)?;
         if last_used_at.is_none_or(|at| now - at >= TOUCH_MS) {
-            self.store.with(|c| {
-                c.execute(
-                    "UPDATE api_tokens SET last_used_at = ?2 WHERE id = ?1",
-                    params![id, now],
-                )
-            })?;
+            self.store.with(|c| c.execute("UPDATE api_tokens SET last_used_at = ?2 WHERE id = ?1", params![id, now]))?;
         }
-        Ok(Principal {
-            account,
-            scope,
-            via: Via::Token(name),
-            policy: policy.name,
-            credential: Credential::Token(id),
-        })
+        Ok(Principal { account, scope, via: Via::Token(name), policy: policy.name, credential: Credential::Token(id) })
     }
 
     /// The account's own tokens, newest first.
@@ -557,7 +453,14 @@ impl Auth {
         let tokens = self.store.with(|c| {
             let mut stmt = c.prepare("SELECT id, name, scope, expires_at, last_used_at, created_at FROM api_tokens WHERE account_id = ?1 ORDER BY created_at DESC, id")?;
             let rows = stmt.query_map([account_id], |r| {
-                Ok(ApiToken { id: r.get(0)?, name: r.get(1)?, scope: r.get(2)?, expires_at: r.get::<_, Option<i64>>(3)?.map(rfc3339), last_used_at: r.get::<_, Option<i64>>(4)?.map(rfc3339), created_at: rfc3339(r.get(5)?) })
+                Ok(ApiToken {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    scope: r.get(2)?,
+                    expires_at: r.get::<_, Option<i64>>(3)?.map(rfc3339),
+                    last_used_at: r.get::<_, Option<i64>>(4)?.map(rfc3339),
+                    created_at: rfc3339(r.get(5)?),
+                })
             })?;
             rows.collect::<rusqlite::Result<Vec<_>>>()
         })?;
@@ -566,12 +469,7 @@ impl Auth {
 
     /// Deletes one of the account's tokens. Another account's token id is "not found", like an unknown one.
     pub fn revoke_token(&self, account_id: &str, token_id: &str) -> Result<()> {
-        let gone = self.store.with(|c| {
-            c.execute(
-                "DELETE FROM api_tokens WHERE id = ?1 AND account_id = ?2",
-                params![token_id, account_id],
-            )
-        })?;
+        let gone = self.store.with(|c| c.execute("DELETE FROM api_tokens WHERE id = ?1 AND account_id = ?2", params![token_id, account_id]))?;
         if gone == 0 {
             return Err(AuthError::NotFound("no such token".into()));
         }
@@ -595,10 +493,7 @@ impl Auth {
         self.store.with(|c| {
             c.execute("DELETE FROM sign_in_codes WHERE expires_at <= ?1", [now])?;
             c.execute("DELETE FROM web_sessions WHERE expires_at <= ?1", [now])?;
-            c.execute(
-                "DELETE FROM mail_outbox WHERE created_at <= ?1",
-                [now - CODE_TTL_MS],
-            )
+            c.execute("DELETE FROM mail_outbox WHERE created_at <= ?1", [now - CODE_TTL_MS])
         })?;
         Ok(())
     }
@@ -606,24 +501,16 @@ impl Auth {
     /// Bound to the email, since two people can be sent the same eight digits, and keyed, since eight digits are
     /// a moment's offline search for whoever reads an unkeyed hash out of the database (audit L11).
     fn code_hash(&self, email: &str, code: &str) -> String {
-        crate::usercontent::hmac_sha256(&*self.code_key, format!("{email}\0{code}").as_bytes())
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect()
+        crate::usercontent::hmac_sha256(&*self.code_key, format!("{email}\0{code}").as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
     }
 }
 
 pub(crate) fn rfc3339(ms: i64) -> String {
-    jiff::Timestamp::from_millisecond(ms)
-        .map(|t| t.to_string())
-        .unwrap_or_default()
+    jiff::Timestamp::from_millisecond(ms).map(|t| t.to_string()).unwrap_or_default()
 }
 
 fn sha256_hex(text: &str) -> String {
-    Sha256::digest(text.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -639,11 +526,7 @@ fn new_code() -> anyhow::Result<String> {
         getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("no randomness: {e}"))?;
         let n = u64::from_le_bytes(bytes);
         if n < zone {
-            return Ok(format!(
-                "{:0width$}",
-                n % limit,
-                width = CODE_DIGITS as usize
-            ));
+            return Ok(format!("{:0width$}", n % limit, width = CODE_DIGITS as usize));
         }
     }
 }
@@ -655,13 +538,5 @@ fn random_secret() -> anyhow::Result<String> {
 }
 
 fn query_escape(text: &str) -> String {
-    text.bytes()
-        .map(|b| {
-            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
-                (b as char).to_string()
-            } else {
-                format!("%{b:02X}")
-            }
-        })
-        .collect()
+    text.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }

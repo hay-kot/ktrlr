@@ -14,12 +14,7 @@ use crate::SessionError;
 /// the remote's default branch with nothing left over.
 pub fn recycle_commands(default_branch: &str) -> Vec<Vec<String>> {
     let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect();
-    vec![
-        args(&["fetch", "origin"]),
-        args(&["checkout", "-f", default_branch]),
-        args(&["reset", "--hard", &format!("origin/{default_branch}")]),
-        args(&["clean", "-fd"]),
-    ]
+    vec![args(&["fetch", "origin"]), args(&["checkout", "-f", default_branch]), args(&["reset", "--hard", &format!("origin/{default_branch}")]), args(&["clean", "-fd"])]
 }
 
 /// Runs `git` for the functions below. The system runner is a plain process;
@@ -149,11 +144,7 @@ pub fn status(path: &Path) -> Option<GitStatus> {
 /// the index (stage and unstage), and each changed file's size and mtime (an edit that keeps
 /// the entry and its line counts).
 pub fn status_with_fingerprint(path: &Path) -> Option<(GitStatus, String)> {
-    let out = Git::new()
-        .dir(path)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .run(&["--no-optional-locks", "status", "--porcelain=v2", "--branch", "--untracked-files=normal"])
-        .ok()?;
+    let out = Git::new().dir(path).env("GIT_OPTIONAL_LOCKS", "0").run(&["--no-optional-locks", "status", "--porcelain=v2", "--branch", "--untracked-files=normal"]).ok()?;
     let porcelain = out.success.then(|| String::from_utf8_lossy(&out.stdout).into_owned())?;
     let mut status = parse_status(&porcelain);
     let counted = counts_and_base(path);
@@ -232,9 +223,7 @@ fn counts_and_base(path: &Path) -> Option<((u32, u32), String)> {
 
 /// `git diff --shortstat`: " 3 files changed, 10 insertions(+), 5 deletions(-)".
 fn parse_shortstat(stat: &str) -> (u32, u32) {
-    let count = |word: &str| {
-        stat.split(',').find(|part| part.contains(word)).and_then(|part| part.split_whitespace().next()).and_then(|n| n.parse().ok()).unwrap_or(0)
-    };
+    let count = |word: &str| stat.split(',').find(|part| part.contains(word)).and_then(|part| part.split_whitespace().next()).and_then(|n| n.parse().ok()).unwrap_or(0);
     (count("insertion"), count("deletion"))
 }
 
@@ -293,9 +282,7 @@ pub fn risk(path: &Path) -> Risk {
     if is_valid_repo(path).is_err() {
         return Risk::default();
     }
-    let lines = |args: &[&str]| -> Vec<String> {
-        SYSTEM.run(Some(path), args).map(|out| out.lines().filter(|l| !l.trim().is_empty()).map(str::to_owned).collect()).unwrap_or_default()
-    };
+    let lines = |args: &[&str]| -> Vec<String> { SYSTEM.run(Some(path), args).map(|out| out.lines().filter(|l| !l.trim().is_empty()).map(str::to_owned).collect()).unwrap_or_default() };
     Risk { branch: branch(path), dirty: lines(&["status", "--porcelain"]), unpushed: lines(&["log", "--oneline", "HEAD", "--not", "--remotes"]) }
 }
 
@@ -307,14 +294,20 @@ mod tests {
 
     #[test]
     fn porcelain_paths_keep_spaces_and_take_a_rename_s_new_name() {
-        let porcelain = "# branch.oid abc\n1 .M N... 100644 100644 100644 aaa bbb src/a file.rs\n2 R. N... 100644 100644 100644 aaa bbb R100 new name.rs\told.rs\n? untracked dir/x.txt\n! ignored.txt\n";
+        let porcelain =
+            "# branch.oid abc\n1 .M N... 100644 100644 100644 aaa bbb src/a file.rs\n2 R. N... 100644 100644 100644 aaa bbb R100 new name.rs\told.rs\n? untracked dir/x.txt\n! ignored.txt\n";
         assert_eq!(porcelain_paths(porcelain).collect::<Vec<_>>(), ["src/a file.rs", "new name.rs", "untracked dir/x.txt"]);
     }
 
     #[test]
     fn the_fingerprint_moves_with_an_edit_that_keeps_the_status_line() {
         let dir = tempfile::tempdir().unwrap();
-        let git = |args: &[&str]| assert!(Command::new("git").arg("-C").arg(dir.path()).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main"]).args(args).output().unwrap().status.success(), "{args:?}");
+        let git = |args: &[&str]| {
+            assert!(
+                Command::new("git").arg("-C").arg(dir.path()).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main"]).args(args).output().unwrap().status.success(),
+                "{args:?}"
+            )
+        };
         git(&["init", "-q"]);
         std::fs::write(dir.path().join("a.txt"), "one\n").unwrap();
         git(&["add", "a.txt"]);
@@ -417,7 +410,8 @@ mod tests {
 
     #[test]
     fn status_counts_changed_and_untracked_entries() {
-        let out = format!("{HEADER}1 .M N... 100644 100644 100644 aaaa bbbb a.txt\n2 R. N... 100644 100644 100644 aaaa bbbb R100 new.txt\told.txt\n? scratch.txt\nu UU N... 1 2 3 4 aaaa bbbb cccc c.txt\n");
+        let out =
+            format!("{HEADER}1 .M N... 100644 100644 100644 aaaa bbbb a.txt\n2 R. N... 100644 100644 100644 aaaa bbbb R100 new.txt\told.txt\n? scratch.txt\nu UU N... 1 2 3 4 aaaa bbbb cccc c.txt\n");
         assert_eq!(parse_status(&out), GitStatus { dirty: 4, ahead: None, behind: None, ..GitStatus::default() });
     }
 

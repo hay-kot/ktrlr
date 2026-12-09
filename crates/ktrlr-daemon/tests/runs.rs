@@ -124,7 +124,19 @@ fn alive(pid: i32) -> bool {
 }
 
 fn old_run(id: &str, kind: &str, status: Status, at: i64, session: Option<&str>) -> Run {
-    Run { id: id.into(), machine: "local".into(), kind: kind.into(), title: format!("old {id}"), status, links: Links { session_id: session.map(Into::into), ..Links::default() }, error: None, created_at: Timestamp(at), started_at: Some(Timestamp(at)), ended_at: None, tags: Vec::new() }
+    Run {
+        id: id.into(),
+        machine: "local".into(),
+        kind: kind.into(),
+        title: format!("old {id}"),
+        status,
+        links: Links { session_id: session.map(Into::into), ..Links::default() },
+        error: None,
+        created_at: Timestamp(at),
+        started_at: Some(Timestamp(at)),
+        ended_at: None,
+        tags: Vec::new(),
+    }
 }
 
 #[test]
@@ -287,7 +299,10 @@ fn retry_starts_a_new_run_with_the_same_command_in_the_same_folder() {
     assert_eq!(retried["links"]["retry_of"], id.as_str());
     assert_eq!((retried["kind"].as_str(), retried["title"].as_str()), (Some("command"), Some("where")));
     let ended = conn.wait_for_end(&new_id);
-    assert_eq!((ended["run"]["status"].as_str(), ended["steps"][0]["command"].clone(), ended["steps"][0]["cwd"].as_str()), (Some("failed"), json!(["sh", "-c", "pwd; exit 1"]), folder.path().to_str()));
+    assert_eq!(
+        (ended["run"]["status"].as_str(), ended["steps"][0]["command"].clone(), ended["steps"][0]["cwd"].as_str()),
+        (Some("failed"), json!(["sh", "-c", "pwd; exit 1"]), folder.path().to_str())
+    );
     let printed = &conn.texts(&new_id)[0];
     assert_eq!(Path::new(&printed.1).canonicalize().unwrap(), physical);
 
@@ -319,7 +334,18 @@ fn runs_left_running_by_an_earlier_daemon_are_failed_and_kinds_without_a_produce
     let h = Harness::start_with(|store| {
         store.insert_run(&old_run("r-left", "session.recycle", Status::Running, 1, Some("s-1"))).unwrap();
         store
-            .save_step(&Step { run_id: "r-left".into(), idx: 0, title: "clone".into(), command: None, cwd: None, env: Default::default(), status: StepStatus::Running, exit_code: None, started_at: Some(Timestamp(1)), ended_at: None })
+            .save_step(&Step {
+                run_id: "r-left".into(),
+                idx: 0,
+                title: "clone".into(),
+                command: None,
+                cwd: None,
+                env: Default::default(),
+                status: StepStatus::Running,
+                exit_code: None,
+                started_at: Some(Timestamp(1)),
+                ended_at: None,
+            })
             .unwrap();
         let mut done = old_run("r-done", "session.create", Status::Succeeded, 2, Some("s-1"));
         done.ended_at = Some(Timestamp(3));

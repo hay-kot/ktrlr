@@ -99,20 +99,13 @@ fn cli_input<I>(matches: &clap::ArgMatches) -> Result<Value, RpcError>
 where
     I: Serialize + clap::FromArgMatches + Validate,
 {
-    let input = I::from_arg_matches(matches)
-        .map_err(|e| RpcError::new(ErrorKind::Invalid, e.to_string()))?;
+    let input = I::from_arg_matches(matches).map_err(|e| RpcError::new(ErrorKind::Invalid, e.to_string()))?;
     input.validate()?;
     serde_json::to_value(&input).map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string()))
 }
 
 pub fn info<O: Op>() -> OpInfo {
-    OpInfo {
-        spec: O::SPEC,
-        input_schema: schema_value::<O::In>,
-        output_schema: schema_value::<O::Out>,
-        cli_args: <O::In as clap::Args>::augment_args,
-        cli_input: cli_input::<O::In>,
-    }
+    OpInfo { spec: O::SPEC, input_schema: schema_value::<O::In>, output_schema: schema_value::<O::Out>, cli_args: <O::In as clap::Args>::augment_args, cli_input: cli_input::<O::In> }
 }
 
 pub struct Catalog {
@@ -352,31 +345,15 @@ impl Catalog {
         let is_layer = |name: &str| Layer::ALL.iter().any(|layer| layer.as_str() == name);
         for name in names {
             if !is_layer(name) && !self.ops.iter().any(|op| op.spec.toolset == name) {
-                return Err(RpcError::new(
-                    ErrorKind::Invalid,
-                    format!("unknown toolset {name:?}"),
-                ));
+                return Err(RpcError::new(ErrorKind::Invalid, format!("unknown toolset {name:?}")));
             }
         }
-        let wanted = |op: &&OpInfo| {
-            names
-                .iter()
-                .any(|n| n == op.spec.toolset || n == op.spec.layer.as_str())
-        };
-        Ok(Catalog {
-            ops: self.ops.iter().filter(wanted).cloned().collect(),
-        })
+        let wanted = |op: &&OpInfo| names.iter().any(|n| n == op.spec.toolset || n == op.spec.layer.as_str());
+        Ok(Catalog { ops: self.ops.iter().filter(wanted).cloned().collect() })
     }
 
     pub fn layer(&self, layer: Layer) -> Catalog {
-        Catalog {
-            ops: self
-                .ops
-                .iter()
-                .filter(|op| op.spec.layer == layer)
-                .cloned()
-                .collect(),
-        }
+        Catalog { ops: self.ops.iter().filter(|op| op.spec.layer == layer).cloned().collect() }
     }
 
     /// The whole catalog as JSON, sorted by op name. Clients and the checked-in catalog file read this,
@@ -405,9 +382,7 @@ impl Catalog {
     /// The published op catalog: the protocol generation and [`Catalog::describe`].
     /// `ktrl ops` prints it and `api/ktrl-ops.json` locks it.
     pub fn document(&self) -> Value {
-        sorted_keys(
-            serde_json::json!({"generation": ktrlr_proto::GENERATION, "ops": self.describe()}),
-        )
+        sorted_keys(serde_json::json!({"generation": ktrlr_proto::GENERATION, "ops": self.describe()}))
     }
 
     pub fn get(&self, name: &str) -> Option<&OpInfo> {
@@ -428,12 +403,7 @@ fn sorted_keys(value: Value) -> Value {
         Value::Object(map) => {
             let mut entries: Vec<(String, Value)> = map.into_iter().collect();
             entries.sort_by(|a, b| a.0.cmp(&b.0));
-            Value::Object(
-                entries
-                    .into_iter()
-                    .map(|(k, v)| (k, sorted_keys(v)))
-                    .collect(),
-            )
+            Value::Object(entries.into_iter().map(|(k, v)| (k, sorted_keys(v))).collect())
         }
         Value::Array(items) => Value::Array(items.into_iter().map(sorted_keys).collect()),
         other => other,

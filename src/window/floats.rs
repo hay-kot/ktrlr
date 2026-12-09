@@ -7,9 +7,9 @@
 //! layout, Ktrlr shows only the `peek` px next to the edge and slides the rest
 //! out on hover. Nothing inside moves; only the cut does.
 
-use crate::ui::tokens;
 use super::*;
 use crate::layout::{Align, Edge, Float, snap};
+use crate::ui::tokens;
 
 /// Space between a floating block and its node's edge, in px at zoom 1.
 const MARGIN: f32 = 12.0;
@@ -135,9 +135,7 @@ impl AppWindow {
             (Content::Terminal { .. }, _, Some(t)) => {
                 div().w(settings::z(560.0)).h(settings::z(320.0)).rounded(settings::z(tokens::radius::XL)).overflow_hidden().child(super::shown_terminal(&t.view, cx)).into_any_element()
             }
-            (_, Some(Copy { root: Some(root), inst, .. }), _) => {
-                div().key_context(super::key_context("Mod", "mod", &inst.name)).child(root.clone()).into_any_element()
-            }
+            (_, Some(Copy { root: Some(root), inst, .. }), _) => div().key_context(super::key_context("Mod", "mod", &inst.name)).child(root.clone()).into_any_element(),
             (_, Some(Copy { error: Some(e), inst, .. }), _) => div()
                 .max_w(settings::z(360.0))
                 .p_2()
@@ -151,7 +149,14 @@ impl AppWindow {
         };
         let measure = |key: String| {
             let bounds_map = self.bounds.clone();
-            canvas(move |b, _, _| { bounds_map.borrow_mut().insert(key, b); }, |_, _, _, _| {}).absolute().size_full()
+            canvas(
+                move |b, _, _| {
+                    bounds_map.borrow_mut().insert(key, b);
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full()
         };
         let drag = self.float_drag.as_ref().filter(|d| d.id == f.id && d.moving);
         let (edge, _) = drag.map_or((f.edge, f.align), |d| d.target);
@@ -196,17 +201,8 @@ impl AppWindow {
         let mut body = div()
             .id(SharedString::from(slot.clone()))
             .relative()
-            .when(!empty, |b| {
-                b.py(pad)
-                    .bg(c("popover"))
-                    .border_1()
-                    .border_color(c(if drag.is_some() { "accent" } else { "border" }))
-                    .rounded(settings::z(tokens::radius::DIALOG))
-                    .shadow_lg()
-            })
-            .when_some(cut.zip(natural), |b, (c, n)| {
-                b.w(c.width + border * 2.0).h(n.height + pad * 2.0 + border * 2.0).overflow_hidden()
-            })
+            .when(!empty, |b| b.py(pad).bg(c("popover")).border_1().border_color(c(if drag.is_some() { "accent" } else { "border" })).rounded(settings::z(tokens::radius::DIALOG)).shadow_lg())
+            .when_some(cut.zip(natural), |b, (c, n)| b.w(c.width + border * 2.0).h(n.height + pad * 2.0 + border * 2.0).overflow_hidden())
             .occlude()
             .on_hover(cx.listener(move |this, hovered: &bool, window, cx| this.float_hovered(&hover_id, *hovered, window, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _, _| this.float_press(&id, &owner_id, ev.position)))

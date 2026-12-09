@@ -40,7 +40,8 @@ fn listed(counts: BTreeMap<String, usize>, query: &Query, field: Field) -> Vec<F
 /// The machines the Filter menu lists, this computer first. Machines the query names that nobody has still show, with a count of zero.
 fn machine_values(items: &BTreeMap<String, Value>, linked: &[String], query: &Query) -> Vec<FilterValue> {
     let mut names: Vec<String> = vec![LOCAL_MACHINE.to_owned()];
-    let mut others: Vec<String> = linked.iter().cloned().chain(items.values().map(|i| machine_of(i).to_owned())).chain(query.machine.iter().cloned()).filter(|m| !m.eq_ignore_ascii_case(LOCAL_MACHINE)).collect();
+    let mut others: Vec<String> =
+        linked.iter().cloned().chain(items.values().map(|i| machine_of(i).to_owned())).chain(query.machine.iter().cloned()).filter(|m| !m.eq_ignore_ascii_case(LOCAL_MACHINE)).collect();
     others.sort_by_key(|m| m.to_lowercase());
     others.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
     names.extend(others);
@@ -59,7 +60,13 @@ fn machine_values(items: &BTreeMap<String, Value>, linked: &[String], query: &Qu
 /// `linked` names the other machines the daemon links to. The Machine field shows only when there is one: with one machine it can never narrow anything.
 pub(super) fn fields(items: &BTreeMap<String, Value>, linked: &[String], query: &Query) -> Vec<FilterField> {
     let count = |matches: &dyn Fn(&Value) -> bool| items.values().filter(|i| matches(i)).count();
-    let fixed = |field: Field, value: &str, label: &str, icon: Option<Icon>, count: usize| FilterValue { value: value.to_owned().into(), label: label.to_owned().into(), icon, count, checked: query.has(field, value) };
+    let fixed = |field: Field, value: &str, label: &str, icon: Option<Icon>, count: usize| FilterValue {
+        value: value.to_owned().into(),
+        label: label.to_owned().into(),
+        icon,
+        count,
+        checked: query.has(field, value),
+    };
     let field = |kind: Field, label: &str, icon: Icon, values: Vec<FilterValue>| FilterField { key: kind.key().into(), label: label.to_owned().into(), icon, values };
     let mut repos = BTreeMap::new();
     let mut tag_counts = BTreeMap::new();
@@ -74,7 +81,12 @@ pub(super) fn fields(items: &BTreeMap<String, Value>, linked: &[String], query: 
     let many_machines = !linked.is_empty() || items.values().any(|i| machine_of(i) != LOCAL_MACHINE);
     let mut fields = vec![
         field(Field::Status, "Status", Icon::StatusInProgress, STATUS_LABELS.iter().map(|(s, l)| fixed(Field::Status, s, l, Some(status_icon(s)), count(&|i| text(i, "status") == *s))).collect()),
-        field(Field::Type, "Type", Icon::Layers, vec![fixed(Field::Type, "epic", "Epic", None, count(&|i| text(i, "type") == "epic")), fixed(Field::Type, "task", "Task", None, count(&|i| text(i, "type") == "task"))]),
+        field(
+            Field::Type,
+            "Type",
+            Icon::Layers,
+            vec![fixed(Field::Type, "epic", "Epic", None, count(&|i| text(i, "type") == "epic")), fixed(Field::Type, "task", "Task", None, count(&|i| text(i, "type") == "task"))],
+        ),
         field(
             Field::Assignee,
             "Assignee",

@@ -39,18 +39,7 @@ pub fn header_button(id: impl Into<ElementId>, glyph: Icon) -> Stateful<Div> {
 
 /// A header action's box, for an icon that shows a state (`button_icon` otherwise).
 pub fn header_frame(id: impl Into<ElementId>) -> Stateful<Div> {
-    div()
-        .id(id)
-        .relative()
-        .flex_none()
-        .size(z(HEADER_BUTTON))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(z(tokens::radius::MD))
-        .group(BUTTON)
-        .hover(|s| s.bg(c("hover")))
-        .cursor_pointer()
+    div().id(id).relative().flex_none().size(z(HEADER_BUTTON)).flex().items_center().justify_center().rounded(z(tokens::radius::MD)).group(BUTTON).hover(|s| s.bg(c("hover"))).cursor_pointer()
 }
 
 /// A row's action button: `glyph` at `ROW_ICON`, dim, brighter with the hover fill.
@@ -60,17 +49,7 @@ pub fn row_button(id: impl Into<ElementId>, glyph: Icon) -> Stateful<Div> {
 
 /// A row action's box.
 pub fn row_frame(id: impl Into<ElementId>) -> Stateful<Div> {
-    div()
-        .id(id)
-        .relative()
-        .flex_none()
-        .size(z(ROW_BUTTON))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(z(tokens::radius::CONTROL_SM))
-        .group(BUTTON)
-        .hover(|s| s.bg(c("selected")))
+    div().id(id).relative().flex_none().size(z(ROW_BUTTON)).flex().items_center().justify_center().rounded(z(tokens::radius::CONTROL_SM)).group(BUTTON).hover(|s| s.bg(c("selected")))
 }
 
 #[cfg(test)]
@@ -95,13 +74,8 @@ mod tests {
 
     /// Icon calls that size themselves with a number instead of a spec constant.
     fn literal_icon_sizes(source: &str) -> Vec<String> {
-        let calls = regex::Regex::new(concat!(
-            r"\bicon\([^;]*?,\s*[0-9]+(\.[0-9]+)?\s*[,)]",
-            r"|\bspinner\(\s*[0-9]",
-            r"|icons::image\([^;]*?z\(\s*[0-9]",
-            r#"|svg\([^)]*\)\.size\(\s*[0-9]"#,
-        ))
-        .unwrap();
+        let calls =
+            regex::Regex::new(concat!(r"\bicon\([^;]*?,\s*[0-9]+(\.[0-9]+)?\s*[,)]", r"|\bspinner\(\s*[0-9]", r"|icons::image\([^;]*?z\(\s*[0-9]", r#"|svg\([^)]*\)\.size\(\s*[0-9]"#,)).unwrap();
         source.lines().filter(|line| calls.is_match(line)).map(|line| line.trim().to_owned()).collect()
     }
 
@@ -112,10 +86,7 @@ mod tests {
             let key = js_source(name).unwrap_or_else(|| panic!("icons.js {name} must read shell().icon, not keep its own number"));
             assert!(spec["icon"][&key].is_number(), "icons.js {name} reads shell().icon.{key}, which tokens::spec does not give");
         }
-        let found: Vec<String> = SIDEBAR_SOURCES
-            .iter()
-            .flat_map(|(file, source)| literal_icon_sizes(source).into_iter().map(move |line| format!("{file}: {line}")))
-            .collect();
+        let found: Vec<String> = SIDEBAR_SOURCES.iter().flat_map(|(file, source)| literal_icon_sizes(source).into_iter().map(move |line| format!("{file}: {line}"))).collect();
         assert!(found.is_empty(), "sidebar icons take their size from sidebar_icons.rs or sheet-side/icons.js, not a number:\n{}", found.join("\n"));
     }
 

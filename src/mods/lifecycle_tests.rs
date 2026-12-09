@@ -1,8 +1,16 @@
 use super::*;
 use gpui::{IntoElement, Render, TestAppContext, VisualTestContext};
-use std::ops::Deref;
 use ktrlr_shell::{ShellRoot, ShellRuntime, policy::Policy};
-use std::{cell::Cell, rc::Rc, sync::{Arc, atomic::{AtomicU64, Ordering}}, time::Instant};
+use std::ops::Deref;
+use std::{
+    cell::Cell,
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Instant,
+};
 
 struct Fixture(PathBuf);
 impl Fixture {
@@ -15,7 +23,9 @@ impl Fixture {
     }
 }
 impl Drop for Fixture {
-    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 struct Empty;
 impl Render for Empty {
@@ -34,7 +44,8 @@ impl Render for Mounted {
 #[gpui::test]
 fn size_change_reports_initial_and_resized_layout_without_pointer_input(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
-    let fixture = Fixture::new(r#"
+    let fixture = Fixture::new(
+        r#"
 import { View, div } from "gpui-kit";
 import { note } from "fixture";
 export default class extends View {
@@ -42,15 +53,18 @@ export default class extends View {
     return div().id("root").size_full().border(3).p(7)
       .on_size_change((size, cx) => { note(size.width, size.height); cx.notify(); });
   }
-}"#);
+}"#,
+    );
     let sizes = Rc::new(RefCell::new(Vec::new()));
     let calls = sizes.clone();
-    ktrlr_shell::policy::set_default(Policy::new().with_host_module(
-        HostModule::new("fixture").function("note", move |a| {
-            calls.borrow_mut().push((a.number(0)?, a.number(1)?));
-            Ok(HostValue::Null)
-        })
-    ).unwrap());
+    ktrlr_shell::policy::set_default(
+        Policy::new()
+            .with_host_module(HostModule::new("fixture").function("note", move |a| {
+                calls.borrow_mut().push((a.number(0)?, a.number(1)?));
+                Ok(HostValue::Null)
+            }))
+            .unwrap(),
+    );
     let runtime = ShellRuntime::new_isolated().unwrap();
     let window = cx.add_window(|window, cx| Mounted(runtime.try_load(&fixture.0, window, cx).unwrap()));
     let mut visual = VisualTestContext::from_window(*window.deref(), cx);
@@ -67,14 +81,14 @@ export default class extends View {
     assert_eq!(sizes.borrow().len(), 2);
 }
 
-
 /// Both kinds of scroll handle say where their area is: how far it has
 /// scrolled (counted up from the start), how big its content is and how much
 /// of it is on screen.
 #[gpui::test]
 fn scroll_handles_report_offset_content_and_viewport(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
-    let fixture = Fixture::new(r#"
+    let fixture = Fixture::new(
+        r#"
 import { View, div } from "gpui-kit";
 import { ScrollHandle, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
 import { note } from "fixture";
@@ -104,15 +118,18 @@ export default class extends View {
         (range) => Array.from({ length: range.end - range.start }, (_, i) => div().h(20).child(String(range.start + i))))
         .track_scroll(this.rows)));
   }
-}"#);
+}"#,
+    );
     let notes = Rc::new(RefCell::new(Vec::new()));
     let calls = notes.clone();
-    ktrlr_shell::policy::set_default(Policy::new().with_host_module(
-        HostModule::new("fixture").function("note", move |a| {
-            calls.borrow_mut().push([a.number(0)?, a.number(1)?, a.number(2)?, a.number(3)?, a.number(4)?, a.number(5)?]);
-            Ok(HostValue::Null)
-        })
-    ).unwrap());
+    ktrlr_shell::policy::set_default(
+        Policy::new()
+            .with_host_module(HostModule::new("fixture").function("note", move |a| {
+                calls.borrow_mut().push([a.number(0)?, a.number(1)?, a.number(2)?, a.number(3)?, a.number(4)?, a.number(5)?]);
+                Ok(HostValue::Null)
+            }))
+            .unwrap(),
+    );
     let runtime = ShellRuntime::new_isolated().unwrap();
     let window = cx.add_window(|window, cx| Mounted(runtime.try_load(&fixture.0, window, cx).unwrap()));
     let mut visual = VisualTestContext::from_window(*window.deref(), cx);
@@ -161,25 +178,30 @@ export default class extends View {
         .children([0, 1, 2, 3, 4].map(i => div().id("item-" + i).w(40).h(40).flex_none()
           .on_click(() => note(i)).child(String(i)))));
   }
-}"#.replace("OVERFLOW", overflow);
+}"#
+        .replace("OVERFLOW", overflow);
         let fixture = Fixture::new(&source);
         let notes = Rc::new(RefCell::new(Vec::new()));
         let calls = notes.clone();
-        ktrlr_shell::policy::set_default(Policy::new().with_host_module(
-            HostModule::new("fixture").function("note", move |a| {
-                calls.borrow_mut().push(a.number(0)? as usize);
-                Ok(HostValue::Null)
-            })
-        ).unwrap());
+        ktrlr_shell::policy::set_default(
+            Policy::new()
+                .with_host_module(HostModule::new("fixture").function("note", move |a| {
+                    calls.borrow_mut().push(a.number(0)? as usize);
+                    Ok(HostValue::Null)
+                }))
+                .unwrap(),
+        );
         let runtime = ShellRuntime::new_isolated().unwrap();
         let window = cx.add_window(|window, cx| Mounted(runtime.try_load(&fixture.0, window, cx).unwrap()));
         let mut visual = VisualTestContext::from_window(*window.deref(), cx);
-        let settle = |visual: &mut VisualTestContext| for _ in 0..3 {
-            visual.update(|window, cx| {
-                window.simulate_next_frame(cx);
-                window.draw(cx).clear(cx);
-            });
-            visual.run_until_parked();
+        let settle = |visual: &mut VisualTestContext| {
+            for _ in 0..3 {
+                visual.update(|window, cx| {
+                    window.simulate_next_frame(cx);
+                    window.draw(cx).clear(cx);
+                });
+                visual.run_until_parked();
+            }
         };
         settle(&mut visual);
         visual.simulate_keystrokes("1");
@@ -220,19 +242,22 @@ export default class extends View {
         .children([0, 1, 2, 3, 4].map(i => div().id("item-" + i).w(40).h(40).flex_none()
           .on_click(() => note(i)).child(String(i)))));
   }
-}"#.replace("OVERFLOW", overflow)
-            .replace("DIRECTION", if horizontal { "flex_row" } else { "flex_col" })
-            .replace("WIDTH", if horizontal { "120" } else { "40" })
-            .replace("HEIGHT", if horizontal { "40" } else { "120" });
+}"#
+        .replace("OVERFLOW", overflow)
+        .replace("DIRECTION", if horizontal { "flex_row" } else { "flex_col" })
+        .replace("WIDTH", if horizontal { "120" } else { "40" })
+        .replace("HEIGHT", if horizontal { "40" } else { "120" });
         let fixture = Fixture::new(&source);
         let notes = Rc::new(RefCell::new(Vec::new()));
         let calls = notes.clone();
-        ktrlr_shell::policy::set_default(Policy::new().with_host_module(
-            HostModule::new("fixture").function("note", move |a| {
-                calls.borrow_mut().push(a.number(0)? as usize);
-                Ok(HostValue::Null)
-            })
-        ).unwrap());
+        ktrlr_shell::policy::set_default(
+            Policy::new()
+                .with_host_module(HostModule::new("fixture").function("note", move |a| {
+                    calls.borrow_mut().push(a.number(0)? as usize);
+                    Ok(HostValue::Null)
+                }))
+                .unwrap(),
+        );
         let runtime = ShellRuntime::new_isolated().unwrap();
         let window = cx.add_window(|window, cx| Mounted(runtime.try_load(&fixture.0, window, cx).unwrap()));
         let mut visual = VisualTestContext::from_window(*window.deref(), cx);
@@ -268,11 +293,7 @@ export default class extends View {
         assert_eq!(*notes.borrow(), vec![4, 2, 0], "{overflow}: the first child must be visible again");
         let delta = if horizontal { gpui::point(gpui::px(-80.), gpui::px(0.)) } else { gpui::point(gpui::px(0.), gpui::px(-80.)) };
         visual.simulate_mouse_move(position(20.), None, Default::default());
-        visual.simulate_event(gpui::ScrollEvent {
-            position: position(20.),
-            delta: gpui::ScrollDelta::Pixels(delta),
-            ..Default::default()
-        });
+        visual.simulate_event(gpui::ScrollEvent { position: position(20.), delta: gpui::ScrollDelta::Pixels(delta), ..Default::default() });
         for _ in 0..3 {
             visual.update(|window, cx| {
                 window.simulate_next_frame(cx);
@@ -293,7 +314,8 @@ export default class extends View {
 #[gpui::test]
 fn a_virtual_list_scrolls_to_the_bottom_of_the_rows_it_draws_next(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
-    let fixture = Fixture::new(r#"
+    let fixture = Fixture::new(
+        r#"
 import { View, div } from "gpui-kit";
 import { VirtualListScrollHandle, v_virtual_list } from "gpui-base";
 import { note } from "fixture";
@@ -319,15 +341,18 @@ export default class extends View {
         })
         .track_scroll(this.rows)));
   }
-}"#);
+}"#,
+    );
     let drawn = Rc::new(Cell::new(0));
     let last = drawn.clone();
-    ktrlr_shell::policy::set_default(Policy::new().with_host_module(
-        HostModule::new("fixture").function("note", move |a| {
-            last.set(a.number(0)? as usize);
-            Ok(HostValue::Null)
-        })
-    ).unwrap());
+    ktrlr_shell::policy::set_default(
+        Policy::new()
+            .with_host_module(HostModule::new("fixture").function("note", move |a| {
+                last.set(a.number(0)? as usize);
+                Ok(HostValue::Null)
+            }))
+            .unwrap(),
+    );
     let runtime = ShellRuntime::new_isolated().unwrap();
     let window = cx.add_window(|window, cx| Mounted(runtime.try_load(&fixture.0, window, cx).unwrap()));
     let mut visual = VisualTestContext::from_window(*window.deref(), cx);
@@ -352,22 +377,26 @@ export default class extends View {
 fn external_file_drops_reach_mod_elements(cx: &mut TestAppContext) {
     use gpui::{ExternalPaths, FileDropEvent, InputEvent};
     cx.update(ktrlr_shell::init);
-    let fixture = Fixture::new(r#"
+    let fixture = Fixture::new(
+        r#"
 import { View, div } from "gpui-kit";
 import { note } from "fixture";
 export default class extends View {
   render() {
     return div().size_full().on_drop((event, cx) => { note(event.paths); cx.stop_propagation(); });
   }
-}"#);
+}"#,
+    );
     let paths = Rc::new(RefCell::new(Vec::new()));
     let calls = paths.clone();
-    ktrlr_shell::policy::set_default(Policy::new().with_host_module(
-        HostModule::new("fixture").function("note", move |a| {
-            calls.borrow_mut().push(from_host(a.value(0)?));
-            Ok(HostValue::Null)
-        })
-    ).unwrap());
+    ktrlr_shell::policy::set_default(
+        Policy::new()
+            .with_host_module(HostModule::new("fixture").function("note", move |a| {
+                calls.borrow_mut().push(from_host(a.value(0)?));
+                Ok(HostValue::Null)
+            }))
+            .unwrap(),
+    );
     let runtime = ShellRuntime::new_isolated().unwrap();
     let window = cx.add_window(|window, cx| Mounted(runtime.try_load(&fixture.0, window, cx).unwrap()));
     let mut visual = VisualTestContext::from_window(*window.deref(), cx);
@@ -376,15 +405,11 @@ export default class extends View {
     visual.update(|window, cx| {
         let position = gpui::point(gpui::px(20.), gpui::px(20.));
         // Typed last, as before dragging a screenshot in: no mouse move reaches the window.
-        window.dispatch_event(gpui::KeyDownEvent {
-            keystroke: gpui::Keystroke::parse("a").unwrap(),
-            is_held: false,
-            prefer_character_input: false,
-        }.to_platform_input(), cx);
-        window.dispatch_event(FileDropEvent::Entered {
-            position,
-            paths: ExternalPaths([PathBuf::from("/var/tmp/screenshot.png"), PathBuf::from("/var/tmp/a file.jpg")].into_iter().collect()),
-        }.to_platform_input(), cx);
+        window.dispatch_event(gpui::KeyDownEvent { keystroke: gpui::Keystroke::parse("a").unwrap(), is_held: false, prefer_character_input: false }.to_platform_input(), cx);
+        window.dispatch_event(
+            FileDropEvent::Entered { position, paths: ExternalPaths([PathBuf::from("/var/tmp/screenshot.png"), PathBuf::from("/var/tmp/a file.jpg")].into_iter().collect()) }.to_platform_input(),
+            cx,
+        );
         window.draw(cx).clear(cx);
         window.dispatch_event(FileDropEvent::Submit { position }.to_platform_input(), cx);
     });
@@ -400,9 +425,7 @@ impl Render for PathDropTarget {
     fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
         use gpui::{InteractiveElement, ParentElement, Styled};
         let drops = self.drops.clone();
-        gpui::div().w(gpui::px(400.)).h(gpui::px(300.))
-            .on_drop(move |paths: &ktrlr_shell::DraggedPaths, _, _| drops.borrow_mut().push(paths.clone()))
-            .child(self.root.clone())
+        gpui::div().w(gpui::px(400.)).h(gpui::px(300.)).on_drop(move |paths: &ktrlr_shell::DraggedPaths, _, _| drops.borrow_mut().push(paths.clone())).child(self.root.clone())
     }
 }
 
@@ -411,15 +434,16 @@ fn assert_path_drag_preview_at(visual: &mut VisualTestContext, cursor: gpui::Poi
         assert!(cx.has_active_drag());
         window.draw(cx).clear(cx);
         let scale = window.scale_factor();
-        let mut badges: Vec<_> = window.painted_quads().into_iter().filter(|quad|
-            quad.corner_radii.top_left == gpui::px(6.).scale(scale)
-                && quad.border_widths.top == gpui::px(1.).scale(scale)
-        ).map(|quad| quad.bounds).collect();
+        let mut badges: Vec<_> = window
+            .painted_quads()
+            .into_iter()
+            .filter(|quad| quad.corner_radii.top_left == gpui::px(6.).scale(scale) && quad.border_widths.top == gpui::px(1.).scale(scale))
+            .map(|quad| quad.bounds)
+            .collect();
         // Border sides may be separate quads with the same badge bounds.
         badges.dedup();
         assert_eq!(badges.len(), 1, "one compact file drag badge is painted");
-        assert_eq!(badges[0].origin, (cursor + gpui::point(gpui::px(12.), gpui::px(12.))).scale(scale),
-            "the compact badge follows the pointer, not the source element's grab offset");
+        assert_eq!(badges[0].origin, (cursor + gpui::point(gpui::px(12.), gpui::px(12.))).scale(scale), "the compact badge follows the pointer, not the source element's grab offset");
     });
 }
 
@@ -428,14 +452,16 @@ fn file_drag_preview_follows_the_pointer_from_either_end_of_wide_sources(cx: &mu
     use gpui::{MouseButton, point, px};
     cx.update(ktrlr_shell::init);
     for width in [180., 800.] {
-        let fixture = Fixture::new(&format!(r#"
+        let fixture = Fixture::new(&format!(
+            r#"
 import {{ View, div }} from "gpui-kit";
 export default class extends View {{
   render() {{
     return div().id("source").w({width}).h(42).text_right()
       .drag_paths(["/work/notes.txt"]).child("notes.txt");
   }}
-}}"#));
+}}"#
+        ));
         let runtime = ShellRuntime::new_isolated().unwrap();
         let window = cx.add_window(|window, cx| Mounted(runtime.try_load(&fixture.0, window, cx).unwrap()));
         let mut visual = VisualTestContext::from_window(*window.deref(), cx);
@@ -467,12 +493,14 @@ fn file_tree_native_drags_keep_origin_and_do_not_click_on_drop_or_cancel(cx: &mu
     cx.update(ktrlr_shell::init);
     let clicks = Rc::new(Cell::new(0));
     let calls = clicks.clone();
-    ktrlr_shell::policy::set_default(Policy::new().with_host_module(
-        HostModule::new("fixture").function("clicked", move |_| {
-            calls.set(calls.get() + 1);
-            Ok(HostValue::Null)
-        })
-    ).unwrap());
+    ktrlr_shell::policy::set_default(
+        Policy::new()
+            .with_host_module(HostModule::new("fixture").function("clicked", move |_| {
+                calls.set(calls.get() + 1);
+                Ok(HostValue::Null)
+            }))
+            .unwrap(),
+    );
     let script = r#"
 import { View, div } from "gpui-kit";
 import { clicked } from "fixture";
@@ -490,9 +518,7 @@ export default class extends View {
         let runtime = ShellRuntime::new_isolated().unwrap();
         let drops = Rc::new(RefCell::new(Vec::new()));
         let observed = drops.clone();
-        let window = cx.add_window(|window, cx| PathDropTarget {
-            root: runtime.try_load(&fixture.0, window, cx).unwrap(), drops: observed,
-        });
+        let window = cx.add_window(|window, cx| PathDropTarget { root: runtime.try_load(&fixture.0, window, cx).unwrap(), drops: observed });
         let mut visual = VisualTestContext::from_window(*window.deref(), cx);
         visual.update(|window, cx| window.draw(cx).clear(cx));
         visual.run_until_parked();
@@ -503,7 +529,9 @@ export default class extends View {
             visual.simulate_mouse_down(point(px(20.), px(20.)), MouseButton::Left, Default::default());
             visual.simulate_mouse_move(point(px(35.), px(35.)), MouseButton::Left, Default::default());
             assert_path_drag_preview_at(&mut visual, point(px(35.), px(35.)));
-            if attempt == 2 { visual.update(|window, cx| assert!(cx.stop_active_drag(window))); }
+            if attempt == 2 {
+                visual.update(|window, cx| assert!(cx.stop_active_drag(window)));
+            }
             let end = if attempt == 1 { point(px(500.), px(400.)) } else { point(px(250.), px(150.)) };
             visual.simulate_mouse_move(end, MouseButton::Left, Default::default());
             visual.simulate_mouse_up(end, MouseButton::Left, Default::default());
@@ -511,10 +539,11 @@ export default class extends View {
             visual.update(|_, cx| assert!(!cx.has_active_drag()));
         }
         assert_eq!(clicks.get(), before + 1, "dragging never previews or expands the row");
-        assert_eq!(*drops.borrow(), vec![ktrlr_shell::DraggedPaths {
-            paths: vec!["/work/中文 O'Brien/file name.txt".into(), "/work/a folder".into()],
-            on: source.map(str::to_owned),
-        }], "only the completed drop delivers the original snapshot");
+        assert_eq!(
+            *drops.borrow(),
+            vec![ktrlr_shell::DraggedPaths { paths: vec!["/work/中文 O'Brien/file name.txt".into(), "/work/a folder".into()], on: source.map(str::to_owned) }],
+            "only the completed drop delivers the original snapshot"
+        );
     }
 }
 
@@ -522,32 +551,36 @@ export default class extends View {
 fn file_drags_from_other_apps_report_the_held_button(cx: &mut TestAppContext) {
     use gpui::{ExternalPaths, FileDropEvent, InputEvent};
     cx.update(ktrlr_shell::init);
-    let fixture = Fixture::new(r#"
+    let fixture = Fixture::new(
+        r#"
 import { View, div } from "gpui-kit";
 import { note } from "fixture";
 export default class extends View {
   render() {
     return div().id("row").size_full().on_mouse_move((e) => note(e.pressed_button ?? "none"));
   }
-}"#);
+}"#,
+    );
     let log = Rc::new(RefCell::new(Vec::new()));
     let calls = log.clone();
-    ktrlr_shell::policy::set_default(Policy::new().with_host_module(
-        HostModule::new("fixture").function("note", move |a| {
-            calls.borrow_mut().push(from_host(a.value(0)?));
-            Ok(HostValue::Null)
-        })
-    ).unwrap());
+    ktrlr_shell::policy::set_default(
+        Policy::new()
+            .with_host_module(HostModule::new("fixture").function("note", move |a| {
+                calls.borrow_mut().push(from_host(a.value(0)?));
+                Ok(HostValue::Null)
+            }))
+            .unwrap(),
+    );
     let runtime = ShellRuntime::new_isolated().unwrap();
     let window = cx.add_window(|window, cx| Mounted(runtime.try_load(&fixture.0, window, cx).unwrap()));
     let mut visual = VisualTestContext::from_window(*window.deref(), cx);
     visual.update(|window, cx| window.draw(cx).clear(cx));
     visual.run_until_parked();
     visual.update(|window, cx| {
-        window.dispatch_event(FileDropEvent::Entered {
-            position: gpui::point(gpui::px(20.), gpui::px(20.)),
-            paths: ExternalPaths([PathBuf::from("/var/tmp/notes.md")].into_iter().collect()),
-        }.to_platform_input(), cx);
+        window.dispatch_event(
+            FileDropEvent::Entered { position: gpui::point(gpui::px(20.), gpui::px(20.)), paths: ExternalPaths([PathBuf::from("/var/tmp/notes.md")].into_iter().collect()) }.to_platform_input(),
+            cx,
+        );
         window.draw(cx).clear(cx);
         window.dispatch_event(FileDropEvent::Pending { position: gpui::point(gpui::px(30.), gpui::px(25.)) }.to_platform_input(), cx);
         window.draw(cx).clear(cx);
@@ -567,27 +600,35 @@ fn window_mouse_events_follow_a_drag_off_the_element(cx: &mut TestAppContext) {
 
     impl Render for MountedWithCapture {
         fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-            gpui::div().size_full()
+            gpui::div()
+                .size_full()
                 // Like terminal selection, these listeners can stop events in capture.
                 // Register before the mod so an ordinary capture listener there would miss them.
-                .child(gpui::canvas(|_, _, _| {}, |_, _, window, _| {
-                    window.on_mouse_event(|e: &MouseMoveEvent, phase, _, cx| {
-                        if phase == DispatchPhase::Capture && e.position.y >= px(30.) {
-                            cx.stop_propagation();
-                        }
-                    });
-                    window.on_mouse_event(|e: &MouseUpEvent, phase, _, cx| {
-                        if phase == DispatchPhase::Capture && e.position.y >= px(30.) {
-                            cx.stop_propagation();
-                        }
-                    });
-                }).absolute())
+                .child(
+                    gpui::canvas(
+                        |_, _, _| {},
+                        |_, _, window, _| {
+                            window.on_mouse_event(|e: &MouseMoveEvent, phase, _, cx| {
+                                if phase == DispatchPhase::Capture && e.position.y >= px(30.) {
+                                    cx.stop_propagation();
+                                }
+                            });
+                            window.on_mouse_event(|e: &MouseUpEvent, phase, _, cx| {
+                                if phase == DispatchPhase::Capture && e.position.y >= px(30.) {
+                                    cx.stop_propagation();
+                                }
+                            });
+                        },
+                    )
+                    .absolute(),
+                )
                 .child(self.0.clone())
         }
     }
 
     cx.update(ktrlr_shell::init);
-    let fixture = Fixture::new(r#"
+    let fixture = Fixture::new(
+        r#"
 import { View, div } from "gpui-kit";
 import { v_flex } from "gpui-base";
 import { note } from "fixture";
@@ -619,15 +660,18 @@ export default class extends View {
         .on_window_mouse_up("forward", (e) => note(`up ${e.button}`)))
       .child(div().id("pane").flex_1().on_mouse_up("left", () => note("pane-up")));
   }
-}"#);
+}"#,
+    );
     let log = Rc::new(RefCell::new(Vec::<String>::new()));
     let calls = log.clone();
-    ktrlr_shell::policy::set_default(Policy::new().with_host_module(
-        HostModule::new("fixture").function("note", move |a| {
-            calls.borrow_mut().push(a.string(0)?.to_owned());
-            Ok(HostValue::Null)
-        })
-    ).unwrap());
+    ktrlr_shell::policy::set_default(
+        Policy::new()
+            .with_host_module(HostModule::new("fixture").function("note", move |a| {
+                calls.borrow_mut().push(a.string(0)?.to_owned());
+                Ok(HostValue::Null)
+            }))
+            .unwrap(),
+    );
     let runtime = ShellRuntime::new_isolated().unwrap();
     let window = cx.add_window(|window, cx| MountedWithCapture(runtime.try_load(&fixture.0, window, cx).unwrap()));
     let mut visual = VisualTestContext::from_window(*window.deref(), cx);
@@ -658,18 +702,14 @@ export default class extends View {
     visual.simulate_mouse_up(over_pane, MouseButton::Left, none);
     draw(&mut visual);
 
-    assert_eq!(*log.borrow(), [
-        "up left 20,20 100x30", "bar-up",
-        "move 50,300 left", "move 50,300 none", "cancelled",
-        "up back", "up forward",
-        "up left 50,300 100x30",
-    ]);
+    assert_eq!(*log.borrow(), ["up left 20,20 100x30", "bar-up", "move 50,300 left", "move 50,300 none", "cancelled", "up back", "up forward", "up left 50,300 100x30",]);
 }
 
 #[gpui::test]
 fn mod_run_rejects_unknown_arguments_before_queueing_a_command(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
-    let fixture = Fixture::new(r#"
+    let fixture = Fixture::new(
+        r#"
 import { View, div } from "gpui-kit";
 import { run } from "ktrlr";
 import { note } from "fixture";
@@ -681,15 +721,20 @@ export default class extends View {
     }
   }
   render() { return div(); }
-}"#);
+}"#,
+    );
     let seen = Rc::new(RefCell::new(Vec::new()));
     let calls = seen.clone();
-    ktrlr_shell::policy::set_default(Policy::new()
-        .with_host_module(module(Instance { name: "test".into(), props: Value::Null }, 0)).unwrap()
-        .with_host_module(HostModule::new("fixture").function("note", move |a| {
-            calls.borrow_mut().push(a.string(0)?.to_owned());
-            Ok(HostValue::Null)
-        })).unwrap());
+    ktrlr_shell::policy::set_default(
+        Policy::new()
+            .with_host_module(module(Instance { name: "test".into(), props: Value::Null }, 0))
+            .unwrap()
+            .with_host_module(HostModule::new("fixture").function("note", move |a| {
+                calls.borrow_mut().push(a.string(0)?.to_owned());
+                Ok(HostValue::Null)
+            }))
+            .unwrap(),
+    );
     let runtime = ShellRuntime::new_isolated().unwrap();
     let window = cx.add_window(|_, _| Empty);
     let _root = window.update(cx, |_, window, cx| runtime.try_load(&fixture.0, window, cx).unwrap()).unwrap();
@@ -702,7 +747,8 @@ export default class extends View {
 #[gpui::test]
 fn focus_command_lets_a_mod_take_arrow_keys(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
-    let fixture = Fixture::new(r#"
+    let fixture = Fixture::new(
+        r#"
 import { View, div } from "gpui-kit";
 import { nextCommand } from "ktrlr";
 import { note } from "fixture";
@@ -721,15 +767,20 @@ export default class extends View {
     return div().size_full().track_focus(this.handle)
       .on_key_down((e, cx) => { note(e.key); cx.stop_propagation(); });
   }
-}"#);
+}"#,
+    );
     let notes = Rc::new(RefCell::new(Vec::new()));
     let calls = notes.clone();
-    ktrlr_shell::policy::set_default(Policy::new()
-        .with_host_module(module(Instance { name: "focus-test".into(), props: Value::Null }, 42)).unwrap()
-        .with_host_module(HostModule::new("fixture").function("note", move |a| {
-            calls.borrow_mut().push(a.string(0)?.to_owned());
-            Ok(HostValue::Null)
-        })).unwrap());
+    ktrlr_shell::policy::set_default(
+        Policy::new()
+            .with_host_module(module(Instance { name: "focus-test".into(), props: Value::Null }, 42))
+            .unwrap()
+            .with_host_module(HostModule::new("fixture").function("note", move |a| {
+                calls.borrow_mut().push(a.string(0)?.to_owned());
+                Ok(HostValue::Null)
+            }))
+            .unwrap(),
+    );
     let runtime = ShellRuntime::new_isolated().unwrap();
     let window = cx.add_window(|window, cx| Mounted(runtime.try_load(&fixture.0, window, cx).unwrap()));
     let mut visual = VisualTestContext::from_window(*window.deref(), cx);
@@ -747,22 +798,28 @@ export default class extends View {
 #[gpui::test]
 fn ktrlr_checking_is_false_in_a_live_load(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
-    let fixture = Fixture::new(r#"
+    let fixture = Fixture::new(
+        r#"
 import { View, div } from "gpui-kit";
 import { checking } from "ktrlr";
 import { note } from "fixture";
 export default class extends View {
   init() { note(String(checking())); }
   render() { return div(); }
-}"#);
+}"#,
+    );
     let seen = Rc::new(RefCell::new(Vec::new()));
     let calls = seen.clone();
-    ktrlr_shell::policy::set_default(Policy::new()
-        .with_host_module(module(Instance { name: "test".into(), props: Value::Null }, 0)).unwrap()
-        .with_host_module(HostModule::new("fixture").function("note", move |a| {
-            calls.borrow_mut().push(a.string(0)?.to_owned());
-            Ok(HostValue::Null)
-        })).unwrap());
+    ktrlr_shell::policy::set_default(
+        Policy::new()
+            .with_host_module(module(Instance { name: "test".into(), props: Value::Null }, 0))
+            .unwrap()
+            .with_host_module(HostModule::new("fixture").function("note", move |a| {
+                calls.borrow_mut().push(a.string(0)?.to_owned());
+                Ok(HostValue::Null)
+            }))
+            .unwrap(),
+    );
     let runtime = ShellRuntime::new_isolated().unwrap();
     let window = cx.add_window(|_, _| Empty);
     let _root = window.update(cx, |_, window, cx| runtime.try_load(&fixture.0, window, cx).unwrap()).unwrap();
@@ -772,22 +829,26 @@ export default class extends View {
 #[gpui::test]
 fn ktrlr_checking_is_true_while_a_check_loads_the_mod(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
-    let fixture = Fixture::new(r#"
+    let fixture = Fixture::new(
+        r#"
 import { View, div } from "gpui-kit";
 import { checking } from "ktrlr";
 import { note } from "fixture";
 export default class extends View {
   init() { note(String(checking())); }
   render() { return div(); }
-}"#);
+}"#,
+    );
     let seen = Rc::new(RefCell::new(Vec::new()));
     let calls = seen.clone();
-    ktrlr_shell::policy::set_default(Policy::new().with_host_module(
-        HostModule::new("fixture").function("note", move |a| {
-            calls.borrow_mut().push(a.string(0)?.to_owned());
-            Ok(HostValue::Null)
-        })
-    ).unwrap());
+    ktrlr_shell::policy::set_default(
+        Policy::new()
+            .with_host_module(HostModule::new("fixture").function("note", move |a| {
+                calls.borrow_mut().push(a.string(0)?.to_owned());
+                Ok(HostValue::Null)
+            }))
+            .unwrap(),
+    );
     install_check_policy();
     let runtime = ShellRuntime::new_isolated().unwrap();
     let window = cx.add_window(|_, _| Empty);
@@ -798,7 +859,8 @@ export default class extends View {
 #[gpui::test]
 fn close_is_once_and_awaits_its_promise(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
-    let fixture = Fixture::new(r#"
+    let fixture = Fixture::new(
+        r#"
 import { View, div } from "gpui-kit";
 import { note } from "fixture";
 export default class extends View {
@@ -807,23 +869,28 @@ export default class extends View {
     return Promise.resolve().then(() => { note("done"); cx.notify(); });
   }
   render() { return div(); }
-}"#);
+}"#,
+    );
     let seen = Rc::new(RefCell::new(Vec::new()));
     let calls = seen.clone();
-    ktrlr_shell::policy::set_default(Policy::new().with_host_module(
-        HostModule::new("fixture").function("note", move |a| {
-            calls.borrow_mut().push(a.string(0)?.to_owned());
-            Ok(HostValue::Null)
-        })
-    ).unwrap());
+    ktrlr_shell::policy::set_default(
+        Policy::new()
+            .with_host_module(HostModule::new("fixture").function("note", move |a| {
+                calls.borrow_mut().push(a.string(0)?.to_owned());
+                Ok(HostValue::Null)
+            }))
+            .unwrap(),
+    );
     let runtime = ShellRuntime::new_isolated().unwrap();
     let window = cx.add_window(|_, _| Empty);
     let root = window.update(cx, |_, window, cx| runtime.try_load(&fixture.0, window, cx).unwrap()).unwrap();
-    window.update(cx, |_, window, cx| {
-        let deadline = Instant::now() + Duration::from_millis(250);
-        runtime.close(&root, deadline, window, cx).detach();
-        runtime.close(&root, deadline, window, cx).detach();
-    }).unwrap();
+    window
+        .update(cx, |_, window, cx| {
+            let deadline = Instant::now() + Duration::from_millis(250);
+            runtime.close(&root, deadline, window, cx).detach();
+            runtime.close(&root, deadline, window, cx).detach();
+        })
+        .unwrap();
     cx.run_until_parked();
     assert_eq!(*seen.borrow(), ["start", "done"]);
     window.update(cx, |_, window, _| window.remove_window()).unwrap();
@@ -831,7 +898,10 @@ export default class extends View {
 
 #[gpui::test]
 fn mod_socket_writes_reads_and_reports_eof(cx: &mut TestAppContext) {
-    use std::{io::{Read, Write}, net::{Shutdown, TcpListener}};
+    use std::{
+        io::{Read, Write},
+        net::{Shutdown, TcpListener},
+    };
 
     cx.executor().allow_parking();
     cx.update(ktrlr_shell::init);
@@ -853,15 +923,20 @@ export default class extends View {
     });
   }
   render() { return div(); }
-}"#.replace("__PORT__", &listener.local_addr().unwrap().port().to_string());
+}"#
+    .replace("__PORT__", &listener.local_addr().unwrap().port().to_string());
     let fixture = Fixture::new(&source);
     let seen = Rc::new(RefCell::new(None));
     let calls = seen.clone();
-    ktrlr_shell::policy::set_default(Policy::new().with_capabilities(capabilities())
-        .with_host_module(HostModule::new("fixture").function("note", move |a| {
-            calls.replace(Some((a.boolean(0)?, a.number(1)?, a.number(2)?, a.boolean(3)?)));
-            Ok(HostValue::Null)
-        })).unwrap());
+    ktrlr_shell::policy::set_default(
+        Policy::new()
+            .with_capabilities(capabilities())
+            .with_host_module(HostModule::new("fixture").function("note", move |a| {
+                calls.replace(Some((a.boolean(0)?, a.number(1)?, a.number(2)?, a.boolean(3)?)));
+                Ok(HostValue::Null)
+            }))
+            .unwrap(),
+    );
     let runtime = ShellRuntime::new_isolated().unwrap();
     let window = cx.add_window(|window, cx| Mounted(runtime.try_load(&fixture.0, window, cx).unwrap()));
     cx.run_until_parked();
@@ -910,16 +985,22 @@ export default class extends View {
     });
   }
   render() { return div(); }
-}"#.replace("__PORT__", &listener.local_addr().unwrap().port().to_string());
+}"#
+    .replace("__PORT__", &listener.local_addr().unwrap().port().to_string());
     let fixture = Fixture::new(&source);
     let reading = Rc::new(Cell::new(false));
     let started = reading.clone();
-    ktrlr_shell::policy::set_default(Policy::new().with_capabilities(capabilities())
-        .with_host_module(module(Instance { name: "read-test".into(), props: Value::Null }, 44)).unwrap()
-        .with_host_module(HostModule::new("fixture").function("noteRead", move |_| {
-            started.set(true);
-            Ok(HostValue::Null)
-        })).unwrap());
+    ktrlr_shell::policy::set_default(
+        Policy::new()
+            .with_capabilities(capabilities())
+            .with_host_module(module(Instance { name: "read-test".into(), props: Value::Null }, 44))
+            .unwrap()
+            .with_host_module(HostModule::new("fixture").function("noteRead", move |_| {
+                started.set(true);
+                Ok(HostValue::Null)
+            }))
+            .unwrap(),
+    );
     let runtime = ShellRuntime::new_isolated().unwrap();
     let window = cx.add_window(|_, _| Empty);
     let root = window.update(cx, |_, window, cx| runtime.try_load(&fixture.0, window, cx).unwrap()).unwrap();
@@ -934,10 +1015,14 @@ export default class extends View {
     cx.run_until_parked();
     assert!(reading.get());
 
-    std::fs::write(fixture.0.join("main.js"), r#"
+    std::fs::write(
+        fixture.0.join("main.js"),
+        r#"
 import { View, div } from "gpui-kit";
 export default class extends View { render() { return div(); } }
-"#).unwrap();
+"#,
+    )
+    .unwrap();
     window.update(cx, |_, window, cx| runtime.reload_now(&root, window, cx).unwrap()).unwrap();
     cx.run_until_parked();
     assert_eq!(peer.join().unwrap().expect("the old socket is still open"), 0);
@@ -948,7 +1033,8 @@ export default class extends View { render() { return div(); } }
 #[gpui::test]
 fn explicit_host_cancellation_drops_work_and_settles_once(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
-    let fixture = Fixture::new(r#"
+    let fixture = Fixture::new(
+        r#"
 import { View, div } from "gpui-kit";
 import { wait, ready, note } from "fixture";
 export default class extends View {
@@ -965,27 +1051,37 @@ export default class extends View {
     });
   }
   render() { return div(); }
-}"#);
+}"#,
+    );
     struct Dropped(Arc<std::sync::atomic::AtomicUsize>);
     impl Drop for Dropped {
-        fn drop(&mut self) { self.0.fetch_add(1, Ordering::Relaxed); }
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
     }
     let dropped = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let work = dropped.clone();
     let seen = Rc::new(RefCell::new(Vec::new()));
     let calls = seen.clone();
-    ktrlr_shell::policy::set_default(Policy::new().with_host_module(
-        HostModule::new("fixture")
-            .cancellable_async_function("wait", HostValue::Array(vec![]), move |_| {
-                let guard = Dropped(work.clone());
-                Ok(async move {
-                    let _guard = guard;
-                    std::future::pending::<ktrlr_shell::HostResult>().await
-                })
-            })
-            .cancellable_async_function("ready", HostValue::Null, |_| Ok(async { Ok(HostValue::Number(7.0)) }))
-            .function("note", move |a| { calls.borrow_mut().push(a.value(0)?.clone()); Ok(HostValue::Null) })
-    ).unwrap());
+    ktrlr_shell::policy::set_default(
+        Policy::new()
+            .with_host_module(
+                HostModule::new("fixture")
+                    .cancellable_async_function("wait", HostValue::Array(vec![]), move |_| {
+                        let guard = Dropped(work.clone());
+                        Ok(async move {
+                            let _guard = guard;
+                            std::future::pending::<ktrlr_shell::HostResult>().await
+                        })
+                    })
+                    .cancellable_async_function("ready", HostValue::Null, |_| Ok(async { Ok(HostValue::Number(7.0)) }))
+                    .function("note", move |a| {
+                        calls.borrow_mut().push(a.value(0)?.clone());
+                        Ok(HostValue::Null)
+                    }),
+            )
+            .unwrap(),
+    );
     let runtime = ShellRuntime::new_isolated().unwrap();
     let window = cx.add_window(|window, cx| Mounted(runtime.try_load(&fixture.0, window, cx).unwrap()));
     cx.run_until_parked();
@@ -997,22 +1093,26 @@ export default class extends View {
 #[gpui::test]
 fn close_starts_native_work_before_releasing_the_copy(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
-    let fixture = Fixture::new(r#"
+    let fixture = Fixture::new(
+        r#"
 import { View, div } from "gpui-kit";
 import { start } from "fixture";
 export default class extends View {
   close() { start(); }
   render() { return div(); }
-}"#);
+}"#,
+    );
     let started = Rc::new(Cell::new(false));
     let call = started.clone();
-    ktrlr_shell::policy::set_default(Policy::new().with_host_module(
-        HostModule::new("fixture").async_function("start", move |_| {
-            call.set(true);
-            // Starting native work must not depend on its promise settling.
-            Ok(std::future::pending::<ktrlr_shell::HostResult>())
-        })
-    ).unwrap());
+    ktrlr_shell::policy::set_default(
+        Policy::new()
+            .with_host_module(HostModule::new("fixture").async_function("start", move |_| {
+                call.set(true);
+                // Starting native work must not depend on its promise settling.
+                Ok(std::future::pending::<ktrlr_shell::HostResult>())
+            }))
+            .unwrap(),
+    );
     let runtime = ShellRuntime::new_isolated().unwrap();
     let window = cx.add_window(|_, _| Empty);
     let root = window.update(cx, |_, window, cx| runtime.try_load(&fixture.0, window, cx).unwrap()).unwrap();
@@ -1026,68 +1126,85 @@ export default class extends View {
 #[gpui::test]
 fn final_close_pumps_native_awaits_before_the_window_goes(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
-    let fixture = Fixture::new(r#"
+    let fixture = Fixture::new(
+        r#"
 import { View, div } from "gpui-kit";
 import { wait, note } from "fixture";
 export default class extends View {
   async close(cx) { await cx.sleep(1); await wait(); note(); await wait(); note(); }
   render() { return div(); }
-}"#);
+}"#,
+    );
     let completed = Rc::new(Cell::new(0));
     let calls = completed.clone();
-    ktrlr_shell::policy::set_default(Policy::new().with_host_module(
-        HostModule::new("fixture")
-            .async_function("wait", |_| Ok(async {
-                std::thread::sleep(Duration::from_millis(10));
-                Ok(HostValue::Null)
-            }))
-            .function("note", move |_| { calls.set(calls.get() + 1); Ok(HostValue::Null) })
-    ).unwrap());
+    ktrlr_shell::policy::set_default(
+        Policy::new()
+            .with_host_module(
+                HostModule::new("fixture")
+                    .async_function("wait", |_| {
+                        Ok(async {
+                            std::thread::sleep(Duration::from_millis(10));
+                            Ok(HostValue::Null)
+                        })
+                    })
+                    .function("note", move |_| {
+                        calls.set(calls.get() + 1);
+                        Ok(HostValue::Null)
+                    }),
+            )
+            .unwrap(),
+    );
     let runtime = ShellRuntime::new_isolated().unwrap();
     let window = cx.add_window(|_, _| Empty);
     let root = window.update(cx, |_, window, cx| runtime.try_load(&fixture.0, window, cx).unwrap()).unwrap();
-    window.update(cx, |_, window, cx| {
-        // Each native await runs on its own thread; on a loaded runner that took up to 205ms for the
-        // whole close. The deadline only bounds a hang, and the pump returns as soon as both finish.
-        runtime.close_now(&root, Instant::now() + Duration::from_secs(5), window, cx);
-        assert_eq!(completed.get(), 2, "both native awaits must finish before window destruction");
-        window.remove_window();
-    }).unwrap();
+    window
+        .update(cx, |_, window, cx| {
+            // Each native await runs on its own thread; on a loaded runner that took up to 205ms for the
+            // whole close. The deadline only bounds a hang, and the pump returns as soon as both finish.
+            runtime.close_now(&root, Instant::now() + Duration::from_secs(5), window, cx);
+            assert_eq!(completed.get(), 2, "both native awaits must finish before window destruction");
+            window.remove_window();
+        })
+        .unwrap();
 }
 
 #[gpui::test]
 fn final_close_stops_waiting_at_its_deadline(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
-    let fixture = Fixture::new(r#"
+    let fixture = Fixture::new(
+        r#"
 import { View, div } from "gpui-kit";
 import { wait } from "fixture";
 export default class extends View {
   async close() { await wait(); }
   render() { return div(); }
-}"#);
-    ktrlr_shell::policy::set_default(Policy::new().with_host_module(
-        HostModule::new("fixture").async_function("wait", |_| Ok(std::future::pending::<ktrlr_shell::HostResult>()))
-    ).unwrap());
+}"#,
+    );
+    ktrlr_shell::policy::set_default(Policy::new().with_host_module(HostModule::new("fixture").async_function("wait", |_| Ok(std::future::pending::<ktrlr_shell::HostResult>()))).unwrap());
     let runtime = ShellRuntime::new_isolated().unwrap();
     let window = cx.add_window(|_, _| Empty);
     let root = window.update(cx, |_, window, cx| runtime.try_load(&fixture.0, window, cx).unwrap()).unwrap();
     let start = Instant::now();
-    window.update(cx, |_, window, cx| {
-        runtime.close_now(&root, start + Duration::from_millis(15), window, cx);
-        window.remove_window();
-    }).unwrap();
+    window
+        .update(cx, |_, window, cx| {
+            runtime.close_now(&root, start + Duration::from_millis(15), window, cx);
+            window.remove_window();
+        })
+        .unwrap();
     assert!(start.elapsed() < Duration::from_millis(200));
 }
 
 #[gpui::test]
 fn close_interrupts_a_synchronous_loop_at_the_shared_deadline(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
-    let fixture = Fixture::new(r#"
+    let fixture = Fixture::new(
+        r#"
 import { View, div } from "gpui-kit";
 export default class extends View {
   close() { while (true) {} }
   render() { return div(); }
-}"#);
+}"#,
+    );
     ktrlr_shell::policy::set_default(Policy::new());
     let runtime = ShellRuntime::new_isolated().unwrap();
     let window = cx.add_window(|_, _| Empty);

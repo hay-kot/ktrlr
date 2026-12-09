@@ -18,9 +18,7 @@ fn invalid(message: &str) -> RpcError {
 pub(crate) fn parse_props(text: &str) -> Result<Map<String, Value>, String> {
     match serde_json::from_str::<Value>(text) {
         Ok(Value::Object(map)) => Ok(map),
-        Ok(_) => {
-            Err("props must be a JSON object, for example '{\"acme.priority\": 2}'".to_string())
-        }
+        Ok(_) => Err("props must be a JSON object, for example '{\"acme.priority\": 2}'".to_string()),
         Err(e) => Err(format!("props is not valid JSON: {e}")),
     }
 }
@@ -127,9 +125,7 @@ impl Validate for TaskCreateIn {
             return Err(invalid("title is empty"));
         }
         if self.kind != Some(ItemType::Epic) && self.parent_id.is_none() {
-            return Err(invalid(
-                "a task needs a parent_id; use type epic for a root item",
-            ));
+            return Err(invalid("a task needs a parent_id; use type epic for a root item"));
         }
         validate_children(&self.children)
     }
@@ -277,13 +273,9 @@ impl Validate for TaskUpdateIn {
             && self.props.is_none();
         let assignments = [self.assign, self.assign_session.is_some(), self.unassign];
         if no_change {
-            Err(invalid(
-                "give at least one of status, title, desc, assign, assign_session, unassign, add_blocker, remove_blocker, parent_id, clear_tags, add_tag, remove_tag or props",
-            ))
+            Err(invalid("give at least one of status, title, desc, assign, assign_session, unassign, add_blocker, remove_blocker, parent_id, clear_tags, add_tag, remove_tag or props"))
         } else if assignments.into_iter().filter(|set| *set).count() > 1 {
-            Err(invalid(
-                "assign, assign_session and unassign cannot be combined",
-            ))
+            Err(invalid("assign, assign_session and unassign cannot be combined"))
         } else if self.add_blocker.is_some() && self.remove_blocker.is_some() {
             Err(invalid("add_blocker and remove_blocker cannot be combined"))
         } else if self.title.as_deref() == Some("") {

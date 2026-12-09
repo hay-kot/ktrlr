@@ -47,7 +47,10 @@ fn under(target: &str, prefix: &str) -> bool {
 
 /// A tag op's id: the hub hands this machine's items over as `drive/<project>/<path>`, and a caller may still say `local/`.
 pub(crate) fn parse(id: &str) -> Result<Item, RpcError> {
-    let invalid = || RpcError::new(ErrorKind::Invalid, format!("{id:?} is not a Drive item")).hint("a Drive item is its project id with its path: <machine>/drive/<project>/<path>, for example local/drive/hay-kot/ktrlr/plans/a.md");
+    let invalid = || {
+        RpcError::new(ErrorKind::Invalid, format!("{id:?} is not a Drive item"))
+            .hint("a Drive item is its project id with its path: <machine>/drive/<project>/<path>, for example local/drive/hay-kot/ktrlr/plans/a.md")
+    };
     let rest = id.strip_prefix(&format!("{LOCAL_MACHINE}/")).unwrap_or(id);
     let Some(full) = rest.strip_prefix("drive/") else {
         if let Some((machine, _)) = rest.split_once("/drive/") {
@@ -134,12 +137,7 @@ pub(crate) fn follow_changes(inner: &Inner, project: Option<&str>, paths: &[Stri
         Some(project) => paths.iter().any(|path| path == "*" || under(target, &join(project, path))),
     };
     let root = crate::drive::root(inner);
-    let gone: Vec<Item> = tagged
-        .keys()
-        .filter(|t| !moved.iter().any(|(old, _)| old == *t) && changed(t))
-        .filter_map(|t| Item::from_target(t))
-        .filter(|item| is_gone(&root, item))
-        .collect();
+    let gone: Vec<Item> = tagged.keys().filter(|t| !moved.iter().any(|(old, _)| old == *t) && changed(t)).filter_map(|t| Item::from_target(t)).filter(|item| is_gone(&root, item)).collect();
     if moved.is_empty() && gone.is_empty() {
         return;
     }

@@ -102,7 +102,17 @@ mod tests {
 
     #[test]
     fn a_link_without_a_machine_or_a_path_or_with_a_bad_escape_is_refused() {
-        for bad in ["ktrlr://file/", "ktrlr://file/box", "ktrlr://file/box/", "ktrlr://file//etc/hosts", "ktrlr://file/box/a%2", "ktrlr://file/box/%FF", "ktrlr://drive/box/a.md", "file:///etc/hosts", "ktrlr://file/a%2Fb/x"] {
+        for bad in [
+            "ktrlr://file/",
+            "ktrlr://file/box",
+            "ktrlr://file/box/",
+            "ktrlr://file//etc/hosts",
+            "ktrlr://file/box/a%2",
+            "ktrlr://file/box/%FF",
+            "ktrlr://drive/box/a.md",
+            "file:///etc/hosts",
+            "ktrlr://file/a%2Fb/x",
+        ] {
             assert!(FileLink::parse(bad).is_err(), "{bad} must be refused");
         }
     }

@@ -94,41 +94,16 @@ impl ScriptView {
         Self::with_policy(runtime, object, crate::scope::policy())
     }
 
-    pub(crate) fn with_policy(
-        runtime: Rc<ShellRuntime>,
-        object: ViewObject,
-        policy: Rc<Policy>,
-    ) -> Self {
+    pub(crate) fn with_policy(runtime: Rc<ShellRuntime>, object: ViewObject, policy: Rc<Policy>) -> Self {
         Self::with_ownership(runtime, object, policy, ViewOwnership::Root)
     }
 
-    pub(crate) fn nested(
-        runtime: Rc<ShellRuntime>,
-        object: ViewObject,
-        policy: Rc<Policy>,
-        entity_id: EntityId,
-    ) -> Self {
+    pub(crate) fn nested(runtime: Rc<ShellRuntime>, object: ViewObject, policy: Rc<Policy>, entity_id: EntityId) -> Self {
         Self::with_ownership(runtime, object, policy, ViewOwnership::Nested(entity_id))
     }
 
-    fn with_ownership(
-        runtime: Rc<ShellRuntime>,
-        object: ViewObject,
-        policy: Rc<Policy>,
-        ownership: ViewOwnership,
-    ) -> Self {
-        Self {
-            object,
-            current: None,
-            previous: None,
-            dirty: true,
-            retired: false,
-            policy,
-            theme: None,
-            error: None,
-            ownership,
-            runtime,
-        }
+    fn with_ownership(runtime: Rc<ShellRuntime>, object: ViewObject, policy: Rc<Policy>, ownership: ViewOwnership) -> Self {
+        Self { object, current: None, previous: None, dirty: true, retired: false, policy, theme: None, error: None, ownership, runtime }
     }
 
     /// Marks the script description as possibly out of date.
@@ -202,9 +177,7 @@ impl ScriptView {
         self.runtime.clone()
     }
 
-    pub(crate) fn application_generation(
-        &self,
-    ) -> Option<Rc<crate::runtime::ApplicationGeneration>> {
+    pub(crate) fn application_generation(&self) -> Option<Rc<crate::runtime::ApplicationGeneration>> {
         self.object.application_generation()
     }
 
@@ -250,9 +223,7 @@ impl ScriptView {
                 // rebuild (§20.7 of `docs/gpui-shell.md`). A first build has no
                 // predecessor and is not a data point either way.
                 if let Some(current) = self.current.as_ref() {
-                    runtime
-                        .metrics()
-                        .record_structure(current.structure() == snapshot.structure());
+                    runtime.metrics().record_structure(current.structure() == snapshot.structure());
                 }
 
                 // Assigning through `previous` is what retires the snapshot
@@ -270,8 +241,7 @@ impl Drop for ScriptView {
         match self.ownership {
             ViewOwnership::Root => {
                 if let Some(application) = self.object.application_generation() {
-                    self.runtime
-                        .release_application_generation_without_context(&application);
+                    self.runtime.release_application_generation_without_context(&application);
                 }
             }
             ViewOwnership::Nested(entity_id) => {
@@ -316,12 +286,7 @@ impl ScriptView {
             // interface is still there to show. Reporting over it beats
             // replacing it: the reader keeps their scroll, their focus and
             // whatever they were reading, and still learns what broke.
-            (Some(message), Some(snapshot)) => div()
-                .relative()
-                .size_full()
-                .child(materialize(&self.runtime, snapshot, window, cx))
-                .child(error_banner(message, window, cx))
-                .into_any_element(),
+            (Some(message), Some(snapshot)) => div().relative().size_full().child(materialize(&self.runtime, snapshot, window, cx)).child(error_banner(message, window, cx)).into_any_element(),
             // Nothing to keep: this view has never rendered successfully.
             (Some(message), None) => error_overlay(message, window, cx),
             // Unreachable in practice: a build either publishes a snapshot or

@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 use crate::daemon;
 use crate::run_view::{self, RunView, RunViewEvent, text};
 use crate::settings::{self, color as c, z};
-use crate::ui::side_width::{Side, SideWidth, Size, Spec};
 use crate::ui::list_nav::{self, Edge, Nav, NavKey, PAGE, nav_key, step};
+use crate::ui::side_width::{Side, SideWidth, Size, Spec};
 use crate::ui::{self, Icon, MenuAt, MenuEntry, time};
 
 const LIST: Spec = Spec { key: "runs.list", side: Side::Left, default: Size::Px(ui::shell::SIDEBAR), min: 180.0, max_share: 0.6 };
@@ -101,7 +101,20 @@ impl RunsView {
             }
             cx.notify();
         });
-        let view = RunsView { status: None, kind: None, session: None, selected: None, detail: None, menu: None, focus: cx.focus_handle(), anchors: ui::Anchors::default(), scroll: ScrollHandle::new(), list_width: SideWidth::load(LIST), listed: if cfg!(test) { ui::Load::Ready(()) } else { ui::Load::Loading }, _watch: watch };
+        let view = RunsView {
+            status: None,
+            kind: None,
+            session: None,
+            selected: None,
+            detail: None,
+            menu: None,
+            focus: cx.focus_handle(),
+            anchors: ui::Anchors::default(),
+            scroll: ScrollHandle::new(),
+            list_width: SideWidth::load(LIST),
+            listed: if cfg!(test) { ui::Load::Ready(()) } else { ui::Load::Loading },
+            _watch: watch,
+        };
         view.refresh(cx);
         view
     }
@@ -280,8 +293,10 @@ impl RunsView {
             cx.notify();
         });
         Some(
-            ui::menu("runs-filter-menu", open.at, &open.list, self.menu_entries(open.filter), cx.listener(|this, id: &SharedString, _, cx| this.pick(id, cx)), move |window, cx| dismiss(&(), window, cx))
-                .into_any_element(),
+            ui::menu("runs-filter-menu", open.at, &open.list, self.menu_entries(open.filter), cx.listener(|this, id: &SharedString, _, cx| this.pick(id, cx)), move |window, cx| {
+                dismiss(&(), window, cx)
+            })
+            .into_any_element(),
         )
     }
 
@@ -297,22 +312,22 @@ impl RunsView {
         let offline = (run["stale"] == true).then(|| format!("{} is offline: this is the run as it was last seen", text(run, "machine")));
         row.when_some(offline, |d, why| d.opacity(tokens::fade::INACTIVE).tooltip(move |_, cx| cx.new(|_| ui::Tip(why.clone().into())).into()))
             .on_click(cx.listener({
-            let id = id.clone();
-            move |this, _, _, cx| this.select(id.clone(), cx)
-        }))
-        .child(run_view::step_status_icon(status))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .gap(z(2.0))
-                .child(div().truncate().text_size(z(tokens::text::FIELD)).font_weight(FontWeight::MEDIUM).child(text(run, "title").to_owned()))
-                .child(div().truncate().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(meta)),
-        )
-        .child(div().flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(age))
-        .into_any_element()
+                let id = id.clone();
+                move |this, _, _, cx| this.select(id.clone(), cx)
+            }))
+            .child(run_view::step_status_icon(status))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(z(2.0))
+                    .child(div().truncate().text_size(z(tokens::text::FIELD)).font_weight(FontWeight::MEDIUM).child(text(run, "title").to_owned()))
+                    .child(div().truncate().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(meta)),
+            )
+            .child(div().flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(age))
+            .into_any_element()
     }
 }
 
@@ -402,11 +417,14 @@ impl Render for RunsView {
             .id("runs-view")
             .track_focus(&self.focus)
             // A click puts focus here so the list's keys reach it; a focused child keeps it.
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
-                if !this.focus.contains_focused(window, cx) {
-                    window.focus(&this.focus, cx);
-                }
-            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    if !this.focus.contains_focused(window, cx) {
+                        window.focus(&this.focus, cx);
+                    }
+                }),
+            )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 if this.menu_key(&event.keystroke, cx) || (this.menu.is_none() && this.list_key(&event.keystroke, cx)) {
                     cx.stop_propagation();

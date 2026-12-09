@@ -1,90 +1,90 @@
 // Windows: a window app, but tests inherit Cargo's console for their child processes.
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
+mod action_dialog;
+mod actions;
 mod active_app;
 mod agent_toast;
 mod badge;
 mod bench;
 mod build_info;
-mod dev_icon;
 mod commands;
+mod confirm;
 mod control;
-mod launchers;
+mod conversation_attachments;
+mod conversation_completions;
+mod conversation_image;
+mod conversation_view;
 mod core_bin;
+mod create_dialog;
 mod daemon;
 mod desktop_notify;
+mod dev_icon;
+mod diff_view;
+mod drive_view;
 mod editor;
 mod events;
+mod features;
+mod file_link;
 mod files;
+mod flow_view;
 mod folder_git;
 mod history;
+mod inbox_view;
+mod item_edit;
 mod keys;
+mod launchers;
 mod layout;
 mod layout_sync;
-mod file_link;
 mod links;
-mod markdown;
-mod model;
-mod new_session;
-mod confirm;
-mod session_risk;
-mod item_edit;
-mod action_dialog;
-mod actions;
-mod create_dialog;
-mod plugin_picker;
-mod views;
-mod session_tags;
-mod mirror;
-mod mirror_sync;
-mod place;
-mod plugin_toasts;
-mod pages;
-mod persist;
+mod machine_prompt;
 #[cfg(any(target_os = "macos", test))]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod macos;
 #[cfg(target_os = "macos")]
 mod macos_check;
-mod machine_prompt;
+mod markdown;
+mod mirror;
+mod mirror_sync;
+mod mod_files;
 #[cfg(test)]
 mod mod_schema;
+mod model;
 mod mods;
-mod mod_files;
+mod new_session;
+mod pages;
+mod persist;
+mod place;
+mod plugin_picker;
+mod plugin_toasts;
 mod process_cwd;
 mod programs;
 mod record;
 mod remote_shell;
+mod run_view;
+mod runs_view;
+mod session_risk;
+mod session_tags;
 mod sessions;
-mod sidebar_list;
 mod settings;
 mod setup;
+mod sidebar_list;
 mod sound;
 mod spawn;
 mod sprites;
 mod status;
-mod run_view;
-mod conversation_attachments;
-mod conversation_completions;
-mod conversation_image;
-mod conversation_view;
-mod diff_view;
-mod workspace_view;
-mod drive_view;
-mod runs_view;
-mod inbox_view;
-mod flow_view;
-mod tasks_view;
-mod ui;
-mod features;
-mod terminal;
 mod tab_label;
+mod tasks_view;
+mod terminal;
 mod terminal_name;
+mod ui;
 mod update;
 mod update_notes;
+mod views;
 mod vt;
 mod win32_keys;
 mod window;
+mod workspace_view;
 mod wsl;
 
 use gpui::*;
@@ -140,7 +140,9 @@ fn link_check_path(args: &[String]) -> Option<&std::path::Path> {
 }
 
 fn prepare_wsl_check() -> Result<(), String> {
-    if !cfg!(windows) || !settings::path().try_exists().map_err(|e| e.to_string())? { return Ok(()); }
+    if !cfg!(windows) || !settings::path().try_exists().map_err(|e| e.to_string())? {
+        return Ok(());
+    }
     let Ok(choices) = settings::load_connection_choices() else { return Ok(()) };
     wsl::init(choices.wsl);
     if let Some(distro) = wsl::active() {
@@ -155,8 +157,7 @@ fn prepare_wsl_check() -> Result<(), String> {
 /// mix with another herdr-core client's. A dev build first moves to its own home and core session.
 fn use_ktrlr_core_session() {
     let set = |key: &str| std::env::var_os(key).is_some_and(|v| !v.is_empty());
-    let config = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()).map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::env::home_dir().unwrap_or_else(|| "/".into()).join(".config"));
+    let config = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()).map(std::path::PathBuf::from).unwrap_or_else(|| std::env::home_dir().unwrap_or_else(|| "/".into()).join(".config"));
     for (key, value) in build_info::dev_env(build_info::dev().is_some(), set, &config) {
         // SAFETY: first thing in main, before any other thread starts.
         unsafe { std::env::set_var(key, value) };
@@ -176,12 +177,16 @@ fn main() {
     }
     // `ktrlr check <mod>` / `ktrlr types <mod>`: gpui-shell's own checker, with Ktrlr's module installed.
     if matches!(args.get(1).map(String::as_str), Some("check" | "types")) {
-        if args[1] == "check" && let Err(error) = prepare_wsl_check() {
+        if args[1] == "check"
+            && let Err(error) = prepare_wsl_check()
+        {
             eprintln!("ktrlr check: {error}");
             std::process::exit(1);
         }
         mods::install_check_policy();
-        if args[1] == "check" && let Some(path) = link_check_path(&args[2..]) {
+        if args[1] == "check"
+            && let Some(path) = link_check_path(&args[2..])
+        {
             let dir = if path.is_file() { path.parent().unwrap_or(path) } else { path };
             for warning in mods::view_icon_warnings(dir) {
                 eprintln!("ktrlr check: warning: {warning}");
@@ -286,81 +291,80 @@ fn main() {
     // Registered before run: a link that launches the app arrives during launch, before any window.
     app.on_open_urls(file_link::deliver);
     app.run(move |cx| {
-            let fonts = settings::BUNDLED_FONTS.iter().map(|f| std::borrow::Cow::Borrowed(*f)).collect();
-            if let Err(e) = cx.text_system().add_fonts(fonts) {
-                tracing::warn!("bundled fonts not loaded: {e:#}");
+        let fonts = settings::BUNDLED_FONTS.iter().map(|f| std::borrow::Cow::Borrowed(*f)).collect();
+        if let Err(e) = cx.text_system().add_fonts(fonts) {
+            tracing::warn!("bundled fonts not loaded: {e:#}");
+        }
+        settings::note_fonts(cx.text_system().all_font_names());
+        settings::load_home_fonts(cx);
+        mods::init(cx);
+        markdown::mermaid::Diagrams::install(cx);
+        // Not restarted for it: the update goes in when the app quits.
+        cx.on_app_quit(|cx| {
+            if let Some(active) = wsl::active()
+                && settings::load_connection_choices().is_ok_and(|choices| choices.wsl.as_deref() != Some(active))
+            {
+                wsl::keep_awake(false);
             }
-            settings::note_fonts(cx.text_system().all_font_names());
-            settings::load_home_fonts(cx);
-            mods::init(cx);
-            markdown::mermaid::Diagrams::install(cx);
-            // Not restarted for it: the update goes in when the app quits.
-            cx.on_app_quit(|cx| {
-                if let Some(active) = wsl::active()
-                    && settings::load_connection_choices().is_ok_and(|choices| choices.wsl.as_deref() != Some(active))
-                {
-                    wsl::keep_awake(false);
-                }
-                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
-                // Where the window was, for the next start (a quit never asks the window).
-                for w in cx.windows() {
-                    if let Some(w) = w.downcast::<window::AppWindow>() {
-                        let _ = w.update(cx, |this, window, cx| {
-                            this.drain_documents(window, cx);
-                            this.close_mods_now(deadline, window, cx);
-                            place::save(window, cx);
-                        });
-                    }
-                }
-                mods::finish_shared();
-                let _ = update::apply();
-                async {}
-            })
-            .detach();
-            #[cfg(target_os = "macos")]
-            macos::init(cx);
-            if fresh {
-                let width = cx.primary_display().map(|d| f32::from(d.bounds().size.width));
-                let zoom = settings::first_zoom(width);
-                if zoom != 1.0 {
-                    let _ = settings::write_person(&settings::Person { zoom, ..Default::default() });
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
+            // Where the window was, for the next start (a quit never asks the window).
+            for w in cx.windows() {
+                if let Some(w) = w.downcast::<window::AppWindow>() {
+                    let _ = w.update(cx, |this, window, cx| {
+                        this.drain_documents(window, cx);
+                        this.close_mods_now(deadline, window, cx);
+                        place::save(window, cx);
+                    });
                 }
             }
-            let requests = mods::install_policy();
-            if let Some(tx) = mods::request_sender() {
-                control::listen(tx);
+            mods::finish_shared();
+            let _ = update::apply();
+            async {}
+        })
+        .detach();
+        #[cfg(target_os = "macos")]
+        macos::init(cx);
+        if fresh {
+            let width = cx.primary_display().map(|d| f32::from(d.bounds().size.width));
+            let zoom = settings::first_zoom(width);
+            if zoom != 1.0 {
+                let _ = settings::write_person(&settings::Person { zoom, ..Default::default() });
             }
-            match core {
-                Ok(core) => open_main(core, requests, cx),
-                Err(need) => setup::open(need, requests, cx),
-            }
-        });
+        }
+        let requests = mods::install_policy();
+        if let Some(tx) = mods::request_sender() {
+            control::listen(tx);
+        }
+        match core {
+            Ok(core) => open_main(core, requests, cx),
+            Err(need) => setup::open(need, requests, cx),
+        }
+    });
 }
 
 /// The main window, on a connected core.
 pub fn open_main(core: std::sync::Arc<core_client::Core>, requests: async_channel::Receiver<mods::Request>, cx: &mut App) {
-            let (window_bounds, display_id) = place::initial(cx);
-            let options = WindowOptions {
-                window_bounds: Some(window_bounds),
-                display_id,
-                // macOS: always see-through, so a layout can draw its own title bar
-                // live; the app drags the window (window/titlebar.rs).
-                titlebar: Some(TitlebarOptions {
-                    title: Some(build_info::window_title(None).into()),
-                    // Windows: hidden for good (it can't change live); the app draws it.
-                    appears_transparent: cfg!(any(target_os = "macos", windows)),
-                    traffic_light_position: cfg!(target_os = "macos").then(|| point(px(12.0), px(7.0))),
-                }),
-                app_owns_titlebar_drag: cfg!(target_os = "macos"),
-                // Linux: open with the title bar the shipped layouts draw. Turning the
-                // system's off on the first render, while KWin maps the window, shrinks
-                // it to 20x20; turning it on later (a "system" layout) is fine.
-                window_decorations: Some(WindowDecorations::Client),
-                // Ktrlr Dev and other side-by-side builds get their own dock icon.
-                app_id: Some(std::env::var("KTRLR_APP_ID").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "ktrlr".into())),
-                ..Default::default()
-            };
-            cx.open_window(options, |window, cx| cx.new(|cx| window::AppWindow::new(core, requests, window, cx)))
-                .expect("cannot open the Ktrlr window");
-            cx.activate(true);
+    let (window_bounds, display_id) = place::initial(cx);
+    let options = WindowOptions {
+        window_bounds: Some(window_bounds),
+        display_id,
+        // macOS: always see-through, so a layout can draw its own title bar
+        // live; the app drags the window (window/titlebar.rs).
+        titlebar: Some(TitlebarOptions {
+            title: Some(build_info::window_title(None).into()),
+            // Windows: hidden for good (it can't change live); the app draws it.
+            appears_transparent: cfg!(any(target_os = "macos", windows)),
+            traffic_light_position: cfg!(target_os = "macos").then(|| point(px(12.0), px(7.0))),
+        }),
+        app_owns_titlebar_drag: cfg!(target_os = "macos"),
+        // Linux: open with the title bar the shipped layouts draw. Turning the
+        // system's off on the first render, while KWin maps the window, shrinks
+        // it to 20x20; turning it on later (a "system" layout) is fine.
+        window_decorations: Some(WindowDecorations::Client),
+        // Ktrlr Dev and other side-by-side builds get their own dock icon.
+        app_id: Some(std::env::var("KTRLR_APP_ID").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "ktrlr".into())),
+        ..Default::default()
+    };
+    cx.open_window(options, |window, cx| cx.new(|cx| window::AppWindow::new(core, requests, window, cx))).expect("cannot open the Ktrlr window");
+    cx.activate(true);
 }

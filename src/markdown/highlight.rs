@@ -65,4 +65,3 @@ pub fn language_of(path: &str) -> String {
         _ => name.to_owned(),
     }
 }
-

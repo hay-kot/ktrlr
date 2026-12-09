@@ -175,11 +175,7 @@ fn set_meta(conn: &Connection, key: &str, value: &str) -> Result<(), DriveError>
 fn match_expression(query: &str) -> Option<String> {
     let terms: Vec<&str> = query.split_whitespace().filter(|term| term.chars().any(char::is_alphanumeric)).collect();
     let last = terms.len().checked_sub(1)?;
-    let quoted: Vec<String> = terms
-        .iter()
-        .enumerate()
-        .map(|(index, term)| format!("\"{}\"{}", term.replace('"', "\"\""), if index == last { "*" } else { "" }))
-        .collect();
+    let quoted: Vec<String> = terms.iter().enumerate().map(|(index, term)| format!("\"{}\"{}", term.replace('"', "\"\""), if index == last { "*" } else { "" })).collect();
     Some(quoted.join(" "))
 }
 
@@ -326,10 +322,11 @@ fn strip_html(html: &str) -> String {
             continue;
         }
         let tag = &lower[at..];
-        let block_end = ["script", "style"].iter().find(|name| tag.strip_prefix('<').and_then(|t| t.strip_prefix(**name)).is_some_and(|t| t.starts_with(['>', '/', ' ', '\t', '\n', '\r']))).map(|name| {
-            let close = format!("</{name}");
-            tag.find(&close).and_then(|c| tag[c..].find('>').map(|e| c + e + 1)).unwrap_or(tag.len())
-        });
+        let block_end =
+            ["script", "style"].iter().find(|name| tag.strip_prefix('<').and_then(|t| t.strip_prefix(**name)).is_some_and(|t| t.starts_with(['>', '/', ' ', '\t', '\n', '\r']))).map(|name| {
+                let close = format!("</{name}");
+                tag.find(&close).and_then(|c| tag[c..].find('>').map(|e| c + e + 1)).unwrap_or(tag.len())
+            });
         let end = match block_end {
             Some(end) => end,
             None if tag.starts_with("<!--") => tag.find("-->").map_or(tag.len(), |e| e + 3),

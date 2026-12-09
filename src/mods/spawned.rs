@@ -45,12 +45,7 @@ pub struct Procs {
 
 impl Procs {
     pub fn start(&mut self, mut cmd: std::process::Command, command: &str) -> Result<String, String> {
-        let mut child = cmd
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("cannot run {command}: {e}"))?;
+        let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("cannot run {command}: {e}"))?;
         let queue = Arc::new(Mutex::new(Queue { readers_left: 2, ..Default::default() }));
         let (signal, ready) = async_channel::bounded(1);
         let stdout = child.stdout.take().map(|r| Box::new(r) as Box<dyn std::io::Read + Send>);

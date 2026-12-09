@@ -73,7 +73,14 @@ fn scan_root(root: &Path) -> io::Result<Vec<Repo>> {
         let Some(config) = git_config_path(&path) else { continue };
         let remote = origin_url(&config).unwrap_or_default();
         let folder = entry.file_name().to_string_lossy().into_owned();
-        repos.push(Repo { machine: crate::LOCAL_MACHINE.into(), name: display_name(&remote, &folder), remote, path: Some(path.to_string_lossy().into_owned()), source: Source::Workspace, last_used: None });
+        repos.push(Repo {
+            machine: crate::LOCAL_MACHINE.into(),
+            name: display_name(&remote, &folder),
+            remote,
+            path: Some(path.to_string_lossy().into_owned()),
+            source: Source::Workspace,
+            last_used: None,
+        });
     }
     Ok(repos)
 }
@@ -343,7 +350,12 @@ mod tests {
             session("https://github.com/acme/old", "/c/old2", State::Corrupted, 30),
             session("git@github.com:acme/new.git", "/c/new", State::Active, 20),
         ];
-        let roots = vec![root_repo("git@github.com:acme/zeta.git", "/r/zeta"), root_repo("git@github.com:acme/Alpha.git", "/r/Alpha"), root_repo("git@github.com:acme/old.git", "/r/old"), root_repo("git@github.com:acme/new.git", "/r/new")];
+        let roots = vec![
+            root_repo("git@github.com:acme/zeta.git", "/r/zeta"),
+            root_repo("git@github.com:acme/Alpha.git", "/r/Alpha"),
+            root_repo("git@github.com:acme/old.git", "/r/old"),
+            root_repo("git@github.com:acme/new.git", "/r/new"),
+        ];
         let merged = merge(vec![], roots, &sessions);
         let order: Vec<_> = merged.iter().map(|r| (r.name.as_str(), r.last_used)).collect();
         assert_eq!(order, [("acme/old", Some(Timestamp(30))), ("acme/new", Some(Timestamp(20))), ("acme/Alpha", None), ("acme/zeta", None)]);

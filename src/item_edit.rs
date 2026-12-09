@@ -334,7 +334,10 @@ mod tests {
         assert_eq!(record_writes(EditKind::Workflow, "local/wf-1", &saved), [("workflow.rename", json!({ "workflow": "local/wf-1", "title": "Docs" })), tag_edit("workflow", "local/wf-1")]);
         assert_eq!(record_writes(EditKind::Inbox, "local/in-1", &Saved { tags, ..Saved::default() }), [tag_edit("inbox", "local/in-1")], "a tag-only save sends no rename");
         assert!(record_writes(EditKind::Folder, "local/fo-1", &Saved::default()).is_empty(), "nothing changed, nothing sent");
-        assert_eq!(record_writes(EditKind::Workspace, "box/workspace/ops", &saved), [("workspace.update", json!({ "workspace": "box/workspace/ops", "name": "Docs" })), tag_edit("workspace", "box/workspace/ops")]);
+        assert_eq!(
+            record_writes(EditKind::Workspace, "box/workspace/ops", &saved),
+            [("workspace.update", json!({ "workspace": "box/workspace/ops", "name": "Docs" })), tag_edit("workspace", "box/workspace/ops")]
+        );
         assert_eq!(record_writes(EditKind::Schedule, "box/workspace/ops#daily", &saved), [tag_edit("schedule", "box/workspace/ops#daily")]);
         assert_eq!(record_writes(EditKind::Run, "box/r-1", &saved), [tag_edit("run", "box/r-1")], "a run has no name to write");
         assert_eq!(record_writes(EditKind::Drive, "box/drive/shared/a.md", &saved), [tag_edit("drive", "box/drive/shared/a.md")], "Drive's Rename names a file");

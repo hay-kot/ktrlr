@@ -6,12 +6,10 @@ mod actions;
 mod agent_alerts;
 mod agent_sessions;
 mod agent_wiring;
+mod agent_workspaces;
 mod agents;
 mod built_in;
-mod agent_workspaces;
 mod chats;
-mod conversation;
-mod diff;
 mod claude_trust;
 mod cloud;
 mod cloud_client;
@@ -20,11 +18,14 @@ mod cloud_uploads;
 pub mod config;
 mod config_file;
 mod contain;
+mod conversation;
 mod daemon_paths;
+mod default_migrate;
+mod diff;
 mod drive;
-mod errors;
 mod drive_comments;
 mod drive_tags;
+mod errors;
 mod events;
 mod file_watch;
 mod forge;
@@ -38,48 +39,47 @@ mod jobs;
 mod kv;
 mod logging;
 mod machines;
+mod memories;
+mod notifications;
 mod op_ids;
 mod paths;
-mod notifications;
+mod pieces;
 mod pins;
+mod platform;
+mod plugin_bindings;
+mod plugin_db;
+mod plugin_index;
+mod plugin_installs;
+mod plugin_migrate;
+mod plugin_mods;
+mod plugin_move;
+mod plugin_pieces;
+mod plugin_updates;
+mod plugins;
+mod powershell;
 mod private_data;
 mod repo_changes;
 mod repo_folders;
 mod repo_info;
-mod memories;
-mod pieces;
-mod plugin_bindings;
-mod plugin_db;
-mod plugin_index;
-mod default_migrate;
-mod plugin_migrate;
-mod plugin_mods;
-mod plugin_pieces;
-mod plugin_updates;
-mod plugins;
-mod plugin_installs;
-mod plugin_move;
-mod user;
-mod workflow_starts;
-mod unattended;
 mod reviews;
-mod platform;
-mod powershell;
 mod router;
 pub mod rules;
 mod rules_copy;
 mod rules_handlers;
 mod run_service;
 mod scheduler;
+mod unattended;
+mod user;
+mod workflow_starts;
 // Only the lock tests build the schemas: the built-in plugin ships the checked-in copies in api/schemas/.
 #[cfg(test)]
 mod schemas;
+mod server;
 mod session_runs;
 mod session_setup;
 mod session_token;
 mod setup_check;
 mod skills;
-mod server;
 mod tasks;
 pub mod terminals;
 
@@ -88,23 +88,23 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
-use ktrlr_proto::{Paths, Topic};
 use ktrlr_kernel::Timestamp;
+use ktrlr_proto::{Paths, Topic};
 use ktrlr_tasks::TaskStore;
 use runs::RunStore;
 use sessions::SessionStore;
 
-pub use config::Config;
-pub use events::{EventHub, Subscription, snapshot};
-pub use logging::{LogHandle, init_logging};
-pub use router::{Caller, Ctx, Router};
 pub use agent_sessions::session_handlers;
 pub use agent_workspaces::workspace_handlers;
+pub use config::Config;
 pub use drive::drive_handlers;
+pub use events::{EventHub, Subscription, snapshot};
+pub use logging::{LogHandle, init_logging};
+pub use machines::{CoreInstaller, GithubReleases, HcMachines, HcOutput, Installer, MachineCatalog, ReleaseSource, machine_handlers};
 pub use notifications::notification_handlers;
 pub use pins::pin_handlers;
+pub use router::{Caller, Ctx, Router};
 pub use rules_handlers::rules_handlers;
-pub use machines::{CoreInstaller, GithubReleases, HcMachines, HcOutput, Installer, MachineCatalog, ReleaseSource, machine_handlers};
 pub use run_service::run_handlers;
 pub use scheduler::{Clock, schedule_handlers};
 pub use tasks::task_handlers;
@@ -226,12 +226,9 @@ impl DaemonOptions {
             built_in_plugin: true,
             gh_program: PathBuf::from("gh"),
             curl_program: PathBuf::from("curl"),
-            tea_config: std::env::home_dir()
-                .unwrap_or_default()
-                .join(".config/tea/config.yml"),
+            tea_config: std::env::home_dir().unwrap_or_default().join(".config/tea/config.yml"),
             pr_poll: Duration::from_secs(60),
-            migrate_workflows: std::env::var("KTRLR_WORKFLOW_MIGRATE")
-                .map_or(true, |mode| mode != "manual"),
+            migrate_workflows: std::env::var("KTRLR_WORKFLOW_MIGRATE").map_or(true, |mode| mode != "manual"),
             before_job: None,
         }
     }
@@ -268,7 +265,24 @@ pub struct State {
 
 impl State {
     pub fn new(tasks: TaskStore, sessions: SessionStore, runs: RunStore) -> Self {
-        State { tasks, hub: EventHub::default(), sessions, runs, reviews: ::reviews::Store::open_in_memory().expect("an in-memory database opens"), memories: ::memories::MemoryStore::open_in_memory().expect("an in-memory database opens"), user: config::login_name(), live: Default::default(), conversations: Default::default(), links: Default::default(), config_error: None, workspace_rows: Vec::new(), pins_changed: Default::default(), kv: kv::KvStore::open_in_memory().expect("an in-memory database opens"), inbox: inbox::InboxState::in_memory(), active_apps: Default::default() }
+        State {
+            tasks,
+            hub: EventHub::default(),
+            sessions,
+            runs,
+            reviews: ::reviews::Store::open_in_memory().expect("an in-memory database opens"),
+            memories: ::memories::MemoryStore::open_in_memory().expect("an in-memory database opens"),
+            user: config::login_name(),
+            live: Default::default(),
+            conversations: Default::default(),
+            links: Default::default(),
+            config_error: None,
+            workspace_rows: Vec::new(),
+            pins_changed: Default::default(),
+            kv: kv::KvStore::open_in_memory().expect("an in-memory database opens"),
+            inbox: inbox::InboxState::in_memory(),
+            active_apps: Default::default(),
+        }
     }
 }
 

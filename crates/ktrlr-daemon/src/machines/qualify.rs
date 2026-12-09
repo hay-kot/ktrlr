@@ -44,12 +44,7 @@ pub(crate) fn qualify_node(machine: &str, address: &str) -> String {
 }
 
 fn qualify_node_ids(machine: &str, object: &mut Value, key: &str) {
-    for address in object
-        .get_mut(key)
-        .and_then(Value::as_array_mut)
-        .into_iter()
-        .flatten()
-    {
+    for address in object.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten() {
         if let Value::String(text) = address {
             *text = qualify_node(machine, text);
         }
@@ -457,7 +452,8 @@ pub(crate) fn event_data(machine: &str, kind: &str, data: &mut Value) {
 }
 
 /// Fields of a machine's answers that hold a record id, or lists of them.
-const REMOTE_ID_FIELDS: &[&str] = &["id", "session", "run", "run_id", "session_id", "task_id", "parent_id", "epic_id", "item_id", "retry_of", "batch_id", "blocker_ids", "deleted", "review", "parent", "item"];
+const REMOTE_ID_FIELDS: &[&str] =
+    &["id", "session", "run", "run_id", "session_id", "task_id", "parent_id", "epic_id", "item_id", "retry_of", "batch_id", "blocker_ids", "deleted", "review", "parent", "item"];
 
 /// What a linked machine sends, in the form the hub keeps: that machine's own ids bare, as an older ktrl sends them. Its daemon
 /// names them `local/<id>`; the hub's caches, pins and filters compare the bare id, and `qualify` adds the machine's name on
@@ -491,7 +487,10 @@ fn strip_own(field: &mut Value) {
 
 /// A linked machine's snapshot in the form the hub keeps, as `from_remote`.
 pub(crate) fn snapshot_from_remote(snapshot: &mut ktrlr_proto::Snapshot) {
-    for rows in [&mut snapshot.sessions, &mut snapshot.tasks, &mut snapshot.runs, &mut snapshot.workspaces, &mut snapshot.tags, &mut snapshot.reviews, &mut snapshot.inbox, &mut snapshot.memories].into_iter().flatten() {
+    for rows in [&mut snapshot.sessions, &mut snapshot.tasks, &mut snapshot.runs, &mut snapshot.workspaces, &mut snapshot.tags, &mut snapshot.reviews, &mut snapshot.inbox, &mut snapshot.memories]
+        .into_iter()
+        .flatten()
+    {
         rows.iter_mut().for_each(from_remote);
     }
 }
@@ -662,9 +661,40 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
         task_reply(machine, method, reply);
     } else if method.starts_with("workspace.") {
         workspace_reply(machine, method, reply);
-    } else if method.starts_with("plugin.") || method.starts_with("plugin_collection.") || method.starts_with("plugin_job.") || method.starts_with("plugin_binding.") || method.starts_with("plugin_input.") || method.starts_with("plugin_source.") {
+    } else if method.starts_with("plugin.")
+        || method.starts_with("plugin_collection.")
+        || method.starts_with("plugin_job.")
+        || method.starts_with("plugin_binding.")
+        || method.starts_with("plugin_input.")
+        || method.starts_with("plugin_source.")
+    {
         plugin_reply(machine, reply);
-    } else if matches!(method, "rules.resolve" | "machine.which" | "daemon.paths" | "agent.detect" | "agent.set" | "agent.wire" | "setup.check" | "repo_folder.suggest" | "repo_folder.set" | "user.show" | "user.set" | "repo.info" | "repo.status" | "repo.diff" | "repo.commit" | "kv.get" | "kv.set" | "kv.delete" | "file.read" | "file.bytes" | "file.list" | "file.watch" | "piece.rename") {
+    } else if matches!(
+        method,
+        "rules.resolve"
+            | "machine.which"
+            | "daemon.paths"
+            | "agent.detect"
+            | "agent.set"
+            | "agent.wire"
+            | "setup.check"
+            | "repo_folder.suggest"
+            | "repo_folder.set"
+            | "user.show"
+            | "user.set"
+            | "repo.info"
+            | "repo.status"
+            | "repo.diff"
+            | "repo.commit"
+            | "kv.get"
+            | "kv.set"
+            | "kv.delete"
+            | "file.read"
+            | "file.bytes"
+            | "file.list"
+            | "file.watch"
+            | "piece.rename"
+    ) {
         if let Some(slot) = reply.get_mut("machine") {
             set_machine(slot, machine);
         }
@@ -683,11 +713,7 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
         memory_reply(machine, method, reply);
     } else if method.starts_with("review.") {
         review_reply(machine, method, reply);
-    } else if method.starts_with("inbox.")
-        || method.starts_with("inbox_item.")
-        || method.starts_with("inbox_folder.")
-        || method.starts_with("workflow.")
-    {
+    } else if method.starts_with("inbox.") || method.starts_with("inbox_item.") || method.starts_with("inbox_folder.") || method.starts_with("workflow.") {
         inbox_reply(machine, method, reply);
     } else if method == "action.list" {
         if let Some(slot) = reply.get_mut("machine") {
@@ -815,12 +841,7 @@ pub(crate) fn inbox_reply(machine: &str, method: &str, reply: &mut Value) {
     match method {
         "inbox.list" => {
             for key in ["inboxes", "folders"] {
-                for row in reply
-                    .get_mut(key)
-                    .and_then(Value::as_array_mut)
-                    .into_iter()
-                    .flatten()
-                {
+                for row in reply.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten() {
                     set_machine(&mut row["machine"], machine);
                     qualify_field(machine, row, "id");
                     qualify_id_field(machine, row, "folder");
@@ -836,14 +857,7 @@ pub(crate) fn inbox_reply(machine: &str, method: &str, reply: &mut Value) {
             qualify_field(machine, reply, "id");
             qualify_id_field(machine, reply, "parent");
         }
-        "inbox.delete"
-        | "workflow.create"
-        | "workflow.delete"
-        | "workflow.get"
-        | "workflow.put"
-        | "workflow.rename"
-        | "inbox_item.archive"
-        | "inbox_item.pr" => qualify_field(machine, reply, "id"),
+        "inbox.delete" | "workflow.create" | "workflow.delete" | "workflow.get" | "workflow.put" | "workflow.rename" | "inbox_item.archive" | "inbox_item.pr" => qualify_field(machine, reply, "id"),
         "inbox_folder.delete" => {
             qualify_field(machine, reply, "id");
             qualify_ids(machine, reply, "moved");
@@ -851,12 +865,7 @@ pub(crate) fn inbox_reply(machine: &str, method: &str, reply: &mut Value) {
         }
         "workflow.list" => {
             for key in ["workflows", "sources"] {
-                for row in reply
-                    .get_mut(key)
-                    .and_then(Value::as_array_mut)
-                    .into_iter()
-                    .flatten()
-                {
+                for row in reply.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten() {
                     set_machine(&mut row["machine"], machine);
                     if key == "workflows" {
                         qualify_field(machine, row, "id");
@@ -877,12 +886,7 @@ pub(crate) fn inbox_reply(machine: &str, method: &str, reply: &mut Value) {
         }
         "inbox_item.list" => {
             qualify_field(machine, reply, "inbox");
-            for row in reply
-                .get_mut("items")
-                .and_then(Value::as_array_mut)
-                .into_iter()
-                .flatten()
-            {
+            for row in reply.get_mut("items").and_then(Value::as_array_mut).into_iter().flatten() {
                 set_machine(&mut row["machine"], machine);
                 qualify_field(machine, row, "id");
             }
@@ -994,7 +998,9 @@ pub(crate) fn review_summary(machine: &str, row: &mut Value) {
 
 fn drive_reply(machine: &str, method: &str, reply: &mut Value) {
     match method {
-        "drive.list" | "drive.read" | "drive.file" | "drive.upload" | "drive.mkdir" | "drive.move" | "drive.delete" | "drive.path" | "drive.init" | "drive.cloud_threads" => drive_project_id(machine, reply, "project"),
+        "drive.list" | "drive.read" | "drive.file" | "drive.upload" | "drive.mkdir" | "drive.move" | "drive.delete" | "drive.path" | "drive.init" | "drive.cloud_threads" => {
+            drive_project_id(machine, reply, "project")
+        }
         "drive.show" | "drive.send_comments" => {
             qualify_field(machine, reply, "session");
             drive_project_id(machine, reply, "project");
@@ -1145,7 +1151,8 @@ mod tests {
             }
         }
         let properties = object.get("properties").and_then(Value::as_object).into_iter().flatten();
-        let nested = ["items", "additionalProperties"].iter().filter_map(|k| object.get(*k)).chain(["anyOf", "oneOf", "allOf"].iter().filter_map(|k| object.get(*k)).filter_map(Value::as_array).flatten());
+        let nested =
+            ["items", "additionalProperties"].iter().filter_map(|k| object.get(*k)).chain(["anyOf", "oneOf", "allOf"].iter().filter_map(|k| object.get(*k)).filter_map(Value::as_array).flatten());
         let mut found = false;
         for (key, value) in properties {
             found |= ID_FIELDS.contains(&key.as_str()) || has_id_field(value, defs, seen);
@@ -1178,10 +1185,13 @@ mod tests {
             {"id": "box/s-1", "machine": "box", "run_id": "box/r-1", "terminals": [{"address": "box/t7", "machine": "box"}]},
         ]});
         reply(LOCAL, "session.list", &mut listed);
-        assert_eq!(listed, json!({"sessions": [
-            {"id": "local/s-1", "machine": "local", "run_id": "local/r-1", "workspace": "local/workspace/w", "terminals": [{"address": "t7", "machine": "local"}]},
-            {"id": "box/s-1", "machine": "box", "run_id": "box/r-1", "terminals": [{"address": "box/t7", "machine": "box"}]},
-        ]}));
+        assert_eq!(
+            listed,
+            json!({"sessions": [
+                {"id": "local/s-1", "machine": "local", "run_id": "local/r-1", "workspace": "local/workspace/w", "terminals": [{"address": "t7", "machine": "local"}]},
+                {"id": "box/s-1", "machine": "box", "run_id": "box/r-1", "terminals": [{"address": "box/t7", "machine": "box"}]},
+            ]})
+        );
         let mut task = json!({"id": "t-1", "epic_id": "", "session_id": "s-1", "blocker_ids": ["t-2"], "machine": "local"});
         task_item(LOCAL, &mut task);
         assert_eq!(task, json!({"id": "local/t-1", "epic_id": "", "session_id": "local/s-1", "blocker_ids": ["local/t-2"], "machine": "local"}));
@@ -1276,10 +1286,13 @@ mod tests {
             "paths": [{"link": "./z.md", "project": "local/drive/hay-kot/ktrlr", "path": "z.md"}],
         });
         reply("box", "drive.resolve", &mut answer);
-        assert_eq!(answer, json!({
-            "names": [{"link": "x", "project": "box/drive/shared", "path": "x.md"}, {"link": "y", "project": null, "path": null}],
-            "paths": [{"link": "./z.md", "project": "box/drive/hay-kot/ktrlr", "path": "z.md"}],
-        }));
+        assert_eq!(
+            answer,
+            json!({
+                "names": [{"link": "x", "project": "box/drive/shared", "path": "x.md"}, {"link": "y", "project": null, "path": null}],
+                "paths": [{"link": "./z.md", "project": "box/drive/hay-kot/ktrlr", "path": "z.md"}],
+            })
+        );
     }
 
     #[test]
@@ -1347,7 +1360,10 @@ mod tests {
     fn a_run_names_its_machine_in_its_links_and_steps() {
         let mut detail = json!({"run": {"id": "r-1", "machine": "local", "links": {"session_id": "s-1", "batch_id": "r-0", "task_id": "t-1"}}, "steps": [{"run_id": "r-1", "idx": 0}]});
         run_detail("box", &mut detail);
-        assert_eq!(detail, json!({"run": {"id": "box/r-1", "machine": "box", "links": {"session_id": "box/s-1", "batch_id": "box/r-0", "task_id": "t-1"}}, "steps": [{"run_id": "box/r-1", "idx": 0}]}));
+        assert_eq!(
+            detail,
+            json!({"run": {"id": "box/r-1", "machine": "box", "links": {"session_id": "box/s-1", "batch_id": "box/r-0", "task_id": "t-1"}}, "steps": [{"run_id": "box/r-1", "idx": 0}]})
+        );
     }
 
     #[test]

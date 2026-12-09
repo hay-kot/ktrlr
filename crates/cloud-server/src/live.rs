@@ -40,20 +40,13 @@ impl Default for Hub {
     fn default() -> Self {
         // A reader that falls this far behind gets every signal at once instead (see `Feed::next`).
         let (signals, _) = broadcast::channel(16);
-        Hub {
-            signals,
-            open: Arc::default(),
-            stop: watch::channel(false).0,
-        }
+        Hub { signals, open: Arc::default(), stop: watch::channel(false).0 }
     }
 }
 
 impl Hub {
     pub fn send(&self, document_id: &str, change: Change) {
-        let _ = self.signals.send(Signal {
-            document_id: document_id.to_owned(),
-            change,
-        });
+        let _ = self.signals.send(Signal { document_id: document_id.to_owned(), change });
     }
 
     /// Ends every stream, so a stopping server does not wait on readers that never hang up.
@@ -70,15 +63,7 @@ impl Hub {
             return None;
         }
         open.insert(key.to_owned(), mine + 1);
-        Some(Feed {
-            signals: self.signals.subscribe(),
-            stop: self.stop.subscribe(),
-            document_id: document_id.to_owned(),
-            _slot: Slot {
-                open: self.open.clone(),
-                key: key.to_owned(),
-            },
-        })
+        Some(Feed { signals: self.signals.subscribe(), stop: self.stop.subscribe(), document_id: document_id.to_owned(), _slot: Slot { open: self.open.clone(), key: key.to_owned() } })
     }
 }
 
@@ -144,10 +129,7 @@ mod tests {
         for _ in 0..40 {
             hub.send("d2", Change::Threads);
         }
-        assert_eq!(
-            feed.next().await,
-            Some(vec![Change::Threads, Change::Document])
-        );
+        assert_eq!(feed.next().await, Some(vec![Change::Threads, Change::Document]));
         hub.close();
         assert_eq!(feed.next().await, None);
     }
@@ -155,15 +137,10 @@ mod tests {
     #[tokio::test]
     async fn a_key_holds_a_bounded_number_of_streams() {
         let hub = Hub::default();
-        let feeds: Vec<Feed> = (0..STREAMS_PER_KEY)
-            .map(|_| hub.subscribe("ada", "d").unwrap())
-            .collect();
+        let feeds: Vec<Feed> = (0..STREAMS_PER_KEY).map(|_| hub.subscribe("ada", "d").unwrap()).collect();
         assert!(hub.subscribe("ada", "d").is_none());
         assert!(hub.subscribe("bo", "d").is_some());
         drop(feeds);
-        assert!(
-            hub.subscribe("ada", "d").is_some(),
-            "a closed stream gives its place back"
-        );
+        assert!(hub.subscribe("ada", "d").is_some(), "a closed stream gives its place back");
     }
 }

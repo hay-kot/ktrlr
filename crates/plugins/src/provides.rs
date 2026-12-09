@@ -1,7 +1,6 @@
 //! What a plugin's `plugin.yaml` declares for each machine to bind: its inputs, its inboxes and its Drive folders (plugin design doc,
 //! "Bindings and inputs"). Each entry is read on its own: a bad one is a problem on the plugin and leaves the others in force.
 
-
 use serde::Serialize;
 use serde_json::Value;
 
@@ -342,7 +341,17 @@ mod tests {
         assert_eq!(provides.inputs.iter().map(|input| input.key.as_str()).collect::<Vec<_>>(), ["repo"]);
         assert_eq!(provides.inboxes.iter().map(|inbox| inbox.key.as_str()).collect::<Vec<_>>(), ["a"]);
         assert_eq!(provides.drive.iter().map(|drive| drive.key.as_str()).collect::<Vec<_>>(), ["f"]);
-        for reason in ["inputs.Bad-Key", "inputs.when: type", "inputs.token: type", "inputs.days: the default is not a number", "inboxes.a: the key is listed twice", "inboxes.b: give the inbox a title", "inboxes: an entry must be a mapping", "drive.d: project", "drive.e: path"] {
+        for reason in [
+            "inputs.Bad-Key",
+            "inputs.when: type",
+            "inputs.token: type",
+            "inputs.days: the default is not a number",
+            "inboxes.a: the key is listed twice",
+            "inboxes.b: give the inbox a title",
+            "inboxes: an entry must be a mapping",
+            "drive.d: project",
+            "drive.e: path",
+        ] {
             assert!(problems.iter().any(|problem| problem.contains(reason)), "{reason}: {problems:?}");
         }
         assert!(problems.iter().all(|problem| problem.starts_with("plugin.yaml: ")));

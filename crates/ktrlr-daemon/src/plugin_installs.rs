@@ -13,8 +13,9 @@ use ::plugins::index::{BUILT_IN, valid_name, valid_version};
 use ::plugins::{Parsed, Registry};
 use ktrlr_kernel::Timestamp;
 use ktrlr_ops::agent::plugin_installs::{
-    AddedWorkflow, AddedWorkspace, CatalogOut, CatalogRow, FailedInstall, InstallIn, InstallOut, PinIn, PluginAdds, PluginCatalog, PluginInstall, PluginPin, PluginRemove, PluginSourceList, PluginSourceTrust,
-    PluginSourceUntrust, PluginUpdate, PluginVersions, RemoveIn, RemoveOut, SourceListIn, SourceListOut, SourceRef, SourceRow, TrustOut, TrustRequest, UpdateIn, UpdateOut, VersionsIn, VersionsOut, WaitingInstall,
+    AddedWorkflow, AddedWorkspace, CatalogOut, CatalogRow, FailedInstall, InstallIn, InstallOut, PinIn, PluginAdds, PluginCatalog, PluginInstall, PluginPin, PluginRemove, PluginSourceList,
+    PluginSourceTrust, PluginSourceUntrust, PluginUpdate, PluginVersions, RemoveIn, RemoveOut, SourceListIn, SourceListOut, SourceRef, SourceRow, TrustOut, TrustRequest, UpdateIn, UpdateOut,
+    VersionsIn, VersionsOut, WaitingInstall,
 };
 use ktrlr_ops::agent::plugins::PluginRow;
 use ktrlr_ops::core::machines::LOCAL;
@@ -138,7 +139,8 @@ fn resolve(inner: &Inner, text: &str) -> Result<Resolved, RpcError> {
         fetch::locate(&found.source, &home)
     });
     let location = located.map_err(|reason| {
-        RpcError::new(ErrorKind::Invalid, format!("{text:?} is not a source this machine knows ({reason})")).hint("give a git URL, github.com/<owner>/<repo> or a folder; ktrl plugin source list shows the sources it knows")
+        RpcError::new(ErrorKind::Invalid, format!("{text:?} is not a source this machine knows ({reason})"))
+            .hint("give a git URL, github.com/<owner>/<repo> or a folder; ktrl plugin source list shows the sources it knows")
     })?;
     if let Location::Folder(dir) = &location
         && !dir.is_dir()
@@ -155,7 +157,17 @@ fn source_rows(inner: &Inner) -> Result<Vec<SourceRow>, RpcError> {
         if let Some(at) = rows.iter().position(|row| row.key == key) {
             return at;
         }
-        rows.push(SourceRow { machine: LOCAL.to_owned(), source: source.to_owned(), key: key.to_owned(), name: None, trusted: false, pending: Vec::new(), waiting: Vec::new(), installed: Vec::new(), removed: Vec::new() });
+        rows.push(SourceRow {
+            machine: LOCAL.to_owned(),
+            source: source.to_owned(),
+            key: key.to_owned(),
+            name: None,
+            trusted: false,
+            pending: Vec::new(),
+            waiting: Vec::new(),
+            installed: Vec::new(),
+            removed: Vec::new(),
+        });
         rows.len() - 1
     }
     for t in &trusted {
@@ -190,7 +202,17 @@ fn source_rows(inner: &Inner) -> Result<Vec<SourceRow>, RpcError> {
 
 fn source_row(inner: &Inner, resolved: &Resolved) -> Result<SourceRow, RpcError> {
     let found = source_rows(inner)?.into_iter().find(|row| row.key == resolved.key);
-    Ok(found.unwrap_or_else(|| SourceRow { machine: LOCAL.to_owned(), source: resolved.source.clone(), key: resolved.key.clone(), name: None, trusted: false, pending: Vec::new(), waiting: Vec::new(), installed: Vec::new(), removed: Vec::new() }))
+    Ok(found.unwrap_or_else(|| SourceRow {
+        machine: LOCAL.to_owned(),
+        source: resolved.source.clone(),
+        key: resolved.key.clone(),
+        name: None,
+        trusted: false,
+        pending: Vec::new(),
+        waiting: Vec::new(),
+        installed: Vec::new(),
+        removed: Vec::new(),
+    }))
 }
 
 fn source_list(inner: &Arc<Inner>, input: &SourceListIn) -> Result<SourceListOut, RpcError> {
@@ -259,7 +281,14 @@ fn catalog(inner: &Arc<Inner>, input: &SourceRef) -> Result<CatalogOut, RpcError
                 installed: installed_as(&entry.name),
                 problem: matches!(entry.location, ::plugins::Location::Path(_)).then(|| "an outside path: only a folder of the collection can be installed".to_owned()),
             },
-            Parsed::Bad(bad) => CatalogRow { name: bad.label.clone(), title: bad.title.clone(), description: bad.description.clone().unwrap_or_default(), version: None, installed: None, problem: Some(bad.problem.message.clone()) },
+            Parsed::Bad(bad) => CatalogRow {
+                name: bad.label.clone(),
+                title: bad.title.clone(),
+                description: bad.description.clone().unwrap_or_default(),
+                version: None,
+                installed: None,
+                problem: Some(bad.problem.message.clone()),
+            },
         })
         .collect();
     Ok(CatalogOut { machine: LOCAL.to_owned(), source: resolved.source, name: read.index.name, commit: read.commit, trusted, plugins })
@@ -450,7 +479,12 @@ fn adds_of(folder: &Path) -> PluginAdds {
         files.sort();
         for file in files {
             let name = file.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
-            let mut nodes: Vec<String> = read_yaml(&file).and_then(|doc| doc.get("nodes").and_then(Value::as_array).cloned()).unwrap_or_default().iter().filter_map(|node| node.get("type").and_then(Value::as_str).map(str::to_owned)).collect();
+            let mut nodes: Vec<String> = read_yaml(&file)
+                .and_then(|doc| doc.get("nodes").and_then(Value::as_array).cloned())
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|node| node.get("type").and_then(Value::as_str).map(str::to_owned))
+                .collect();
             nodes.sort();
             nodes.dedup();
             adds.workflows.push(AddedWorkflow { name, nodes });
@@ -467,7 +501,9 @@ fn adds_of(folder: &Path) -> PluginAdds {
 }
 
 fn dir_names(dir: &Path) -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(dir).map(|entries| entries.flatten().filter(|e| e.file_type().is_ok_and(|kind| kind.is_dir())).filter_map(|e| e.file_name().into_string().ok()).collect()).unwrap_or_default();
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .map(|entries| entries.flatten().filter(|e| e.file_type().is_ok_and(|kind| kind.is_dir())).filter_map(|e| e.file_name().into_string().ok()).collect())
+        .unwrap_or_default();
     names.sort();
     names
 }
@@ -507,11 +543,14 @@ fn handle_live_chats(inner: &Arc<Inner>, id: &str, what: &str, stop: bool) -> Re
     }
     if !stop {
         let names: Vec<String> = live.iter().map(|s| format!("{} ({LOCAL}/{})", s.name, s.id)).collect();
-        return Err(RpcError::new(ErrorKind::Invalid, format!("plugin {id} has live chats: {}; nothing changed", names.join(", "))).hint(format!("let them finish, or {what} with --stop to end them first")));
+        return Err(
+            RpcError::new(ErrorKind::Invalid, format!("plugin {id} has live chats: {}; nothing changed", names.join(", "))).hint(format!("let them finish, or {what} with --stop to end them first"))
+        );
     }
     let mut stopped = Vec::new();
     for session in live {
-        crate::call(inner, None, "session.stop", json!({ "session": session.id })).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot stop chat {}: {}; the plugin did not change", session.id, e.message)))?;
+        crate::call(inner, None, "session.stop", json!({ "session": session.id }))
+            .map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot stop chat {}: {}; the plugin did not change", session.id, e.message)))?;
         stopped.push(session.id);
     }
     Ok(stopped)
@@ -556,7 +595,9 @@ fn update(inner: &Arc<Inner>, input: &UpdateIn) -> Result<UpdateOut, RpcError> {
     if !input.force && copy.is_dir() {
         let edited = hand_edits(inner, &install, &copy)?;
         if !edited.is_empty() {
-            return Err(invalid(format!("the copy of {id} was edited by hand: {}", edited.join(", "))).hint("copy what you need into one of your plugins, then update with --force to replace the copy"));
+            return Err(
+                invalid(format!("the copy of {id} was edited by hand: {}", edited.join(", "))).hint("copy what you need into one of your plugins, then update with --force to replace the copy")
+            );
         }
     }
     let live = live_chats(inner, &id);
@@ -662,12 +703,19 @@ mod tests {
         for folder in ["workspaces/ops", "workflows", "mods/board", "skills/sweep"] {
             std::fs::create_dir_all(plugin.join(folder)).unwrap();
         }
-        std::fs::write(plugin.join("workspaces/ops/agent-workspace.yaml"), "version: 6\nname: Ops\ncommand: codex\nschedules:\n  - { id: daily, cron: \"0 9 * * *\", prompt: hi }\nmcp_servers:\n  grafana: { command: uvx }\n").unwrap();
+        std::fs::write(
+            plugin.join("workspaces/ops/agent-workspace.yaml"),
+            "version: 6\nname: Ops\ncommand: codex\nschedules:\n  - { id: daily, cron: \"0 9 * * *\", prompt: hi }\nmcp_servers:\n  grafana: { command: uvx }\n",
+        )
+        .unwrap();
         std::fs::write(plugin.join("workflows/sweep.yaml"), "nodes:\n  - { id: a, type: exec }\n  - { id: b, type: chat }\n  - { id: c, type: exec }\n").unwrap();
         std::fs::write(plugin.join("plugin.yaml"), "schema: 1\nbin: [bin/lab-ctl]\nmcps:\n  loki: { command: uvx }\n").unwrap();
         let adds = adds_of(plugin);
         assert_eq!(adds.workspaces, [AddedWorkspace { name: "ops".into(), command: "codex".into() }]);
         assert_eq!(adds.workflows, [AddedWorkflow { name: "sweep".into(), nodes: vec!["chat".into(), "exec".into()] }]);
-        assert_eq!((adds.schedules, adds.mcps, adds.mods, adds.skills, adds.bin), (vec!["ops#daily".to_owned()], vec!["ops/grafana".to_owned(), "loki".to_owned()], vec!["board".to_owned()], vec!["sweep".to_owned()], vec!["bin/lab-ctl".to_owned()]));
+        assert_eq!(
+            (adds.schedules, adds.mcps, adds.mods, adds.skills, adds.bin),
+            (vec!["ops#daily".to_owned()], vec!["ops/grafana".to_owned(), "loki".to_owned()], vec!["board".to_owned()], vec!["sweep".to_owned()], vec!["bin/lab-ctl".to_owned()])
+        );
     }
 }

@@ -337,11 +337,7 @@ pub fn with_machine(text: &str, machine: Option<&str>) -> String {
 
 /// The values of every un-negated `key:` token in `text`.
 fn typed_values(text: &str, key: &str) -> Vec<String> {
-    text.split_whitespace()
-        .filter_map(shape)
-        .filter(|(neg, k, _)| !neg && k == key)
-        .flat_map(|(_, _, v)| v.split(',').filter(|v| !v.is_empty()).map(str::to_owned).collect::<Vec<_>>())
-        .collect()
+    text.split_whitespace().filter_map(shape).filter(|(neg, k, _)| !neg && k == key).flat_map(|(_, _, v)| v.split(',').filter(|v| !v.is_empty()).map(str::to_owned).collect::<Vec<_>>()).collect()
 }
 
 #[cfg(test)]
@@ -436,7 +432,10 @@ mod tests {
         assert!(inbox("kind:inbox", "local", &[]) && !inbox("kind:session", "local", &[]) && !inbox("-kind:inbox", "local", &[]));
         let session = session("api", None, "hay-kot/hive", &["work"]);
         assert!(!Filter::parse("kind:inbox").matches(&session), "kind:inbox leaves sessions out");
-        assert!(!Filter::parse("kind:inbox").matches_workflow("local", &[], "Review me") && !Filter::parse("kind:workflow").matches_inbox("local", &[], "Review me"), "each kind: leaves the other panel out");
+        assert!(
+            !Filter::parse("kind:inbox").matches_workflow("local", &[], "Review me") && !Filter::parse("kind:workflow").matches_inbox("local", &[], "Review me"),
+            "each kind: leaves the other panel out"
+        );
     }
 
     #[test]
@@ -471,16 +470,28 @@ mod tests {
         chat.chat = true;
         let inboxes = [InboxFacts { machine: "box".into(), tags: vec!["Watched".into(), "mail".into()] }];
         let workflows = [InboxFacts { machine: "local".into(), tags: vec!["WATCHED".into(), "flow".into()] }];
-        let built = fields(&[a, b, chat], &[&["watched".to_owned()], &[], &["docker".to_owned()]], &[("inbox", &inboxes), ("workflow", &workflows), ("task", &[]), ("", &[InboxFacts { machine: "local".into(), tags: vec!["watched".into()] }])], "machine:box,ghost tag:watched");
+        let built = fields(
+            &[a, b, chat],
+            &[&["watched".to_owned()], &[], &["docker".to_owned()]],
+            &[("inbox", &inboxes), ("workflow", &workflows), ("task", &[]), ("", &[InboxFacts { machine: "local".into(), tags: vec!["watched".into()] }])],
+            "machine:box,ghost tag:watched",
+        );
         let by = |key: &str| built.iter().find(|f| f.key == key).unwrap();
         let machine = |v: &str| by("machine").values.iter().find(|x| x.value == v).map(|x| (x.count, x.checked));
         assert_eq!(machine("local"), Some((4, false)), "a workflow and a workspace count for their machine");
         assert_eq!(machine("box"), Some((2, true)), "an inbox counts for its machine");
         assert_eq!(machine("ghost"), Some((0, true)), "a typed machine nobody has still shows");
         assert_eq!(by("status").values.len(), 4);
-        assert_eq!(by("kind").values.iter().map(|v| (v.value.to_string(), v.count)).collect::<Vec<_>>(), [("chat".into(), 1), ("inbox".into(), 1), ("session".into(), 2), ("task".into(), 0), ("terminal".into(), 3), ("workflow".into(), 1)]);
+        assert_eq!(
+            by("kind").values.iter().map(|v| (v.value.to_string(), v.count)).collect::<Vec<_>>(),
+            [("chat".into(), 1), ("inbox".into(), 1), ("session".into(), 2), ("task".into(), 0), ("terminal".into(), 3), ("workflow".into(), 1)]
+        );
         let tags: Vec<_> = by("tag").values.iter().map(|v| (v.value.to_string(), v.count, v.checked)).collect();
-        assert_eq!(tags, [("docker".into(), 1, false), ("flow".into(), 1, false), ("mail".into(), 1, false), ("watched".into(), 6, true)], "one tag spelled two ways, from sessions, chats, terminals, inboxes, workflows and workspaces");
+        assert_eq!(
+            tags,
+            [("docker".into(), 1, false), ("flow".into(), 1, false), ("mail".into(), 1, false), ("watched".into(), 6, true)],
+            "one tag spelled two ways, from sessions, chats, terminals, inboxes, workflows and workspaces"
+        );
         assert_eq!(GRAMMAR.parts("machine:box nope:x").len(), 3);
         assert_eq!((GRAMMAR.count)("machine:box api"), 1);
         assert_eq!(new_session_defaults("-machine:local repo:Hay-Kot/Hive,x api"), (None, Some("Hay-Kot/Hive".into())));

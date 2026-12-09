@@ -1,6 +1,8 @@
 //! `agent.detect` and `agent.set`: the agents this machine can run, and their profiles in its daemon.json.
 
-use ktrlr_ops::agent::agents::{AgentDetect, AgentDetectIn, AgentDetectOut, AgentLevel, AgentSet, AgentWiringInfo, WiringFlags, DetectedProfile, AgentSetIn, AgentSetOut, AgentWire, AgentWireIn, AgentWireOut, DetectedAgent};
+use ktrlr_ops::agent::agents::{
+    AgentDetect, AgentDetectIn, AgentDetectOut, AgentLevel, AgentSet, AgentSetIn, AgentSetOut, AgentWire, AgentWireIn, AgentWireOut, AgentWiringInfo, DetectedAgent, DetectedProfile, WiringFlags,
+};
 use ktrlr_ops::agent::rules::{AgentProfile, AgentsConfig};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
@@ -59,7 +61,12 @@ fn detect(inner: &Inner, input: AgentDetectIn) -> Result<AgentDetectOut, RpcErro
         let config = lock(&inner.config);
         (config.agents.clone(), config.agent_wiring.clone())
     };
-    let agents = input.commands.into_iter().zip(found).map(|(command, found)| DetectedAgent { levels: levels_of(&command), profile: profile_for(&agents, &command), wiring: wiring_of(&wiring, &command), command, found }).collect();
+    let agents = input
+        .commands
+        .into_iter()
+        .zip(found)
+        .map(|(command, found)| DetectedAgent { levels: levels_of(&command), profile: profile_for(&agents, &command), wiring: wiring_of(&wiring, &command), command, found })
+        .collect();
     Ok(AgentDetectOut { machine: LOCAL.to_owned(), agents })
 }
 
@@ -97,7 +104,8 @@ fn set(inner: &Inner, input: AgentSetIn) -> Result<AgentSetOut, RpcError> {
     if value["default"].is_null() {
         value.as_object_mut().expect("agents is an object").remove("default");
     }
-    let written = config::write_key(&inner.options.paths.config_home, "agents", &value, |c| *lock(&inner.config) = c.clone()).map_err(|e| RpcError::new(ErrorKind::Invalid, format!("{e}; nothing changed")))?;
+    let written =
+        config::write_key(&inner.options.paths.config_home, "agents", &value, |c| *lock(&inner.config) = c.clone()).map_err(|e| RpcError::new(ErrorKind::Invalid, format!("{e}; nothing changed")))?;
     let default = written.agents.default;
     Ok(AgentSetOut { machine: LOCAL.to_owned(), name, profile, default })
 }
@@ -112,7 +120,8 @@ fn wire(inner: &Inner, input: AgentWireIn) -> Result<AgentWireOut, RpcError> {
     config::check_wiring(&agent, wiring).map_err(|e| RpcError::new(ErrorKind::Invalid, e))?;
     all.insert(agent.clone(), wiring);
     let value = serde_json::to_value(&all).map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string()))?;
-    config::write_key(&inner.options.paths.config_home, "agent_wiring", &value, |c| *lock(&inner.config) = c.clone()).map_err(|e| RpcError::new(ErrorKind::Invalid, format!("{e}; nothing changed")))?;
+    config::write_key(&inner.options.paths.config_home, "agent_wiring", &value, |c| *lock(&inner.config) = c.clone())
+        .map_err(|e| RpcError::new(ErrorKind::Invalid, format!("{e}; nothing changed")))?;
     Ok(AgentWireOut { machine: LOCAL.to_owned(), agent, mcp: wiring.mcp, skills: wiring.skills })
 }
 
@@ -133,7 +142,10 @@ mod tests {
     #[test]
     fn a_level_replaces_permission_flags_and_keeps_the_rest() {
         let mut agents = AgentsConfig::default();
-        agents.profiles.insert("claude".into(), AgentProfile { command: "claude".into(), flags: vec!["--permission-mode".into(), "acceptEdits".into(), "--verbose".into()], env: [("A".into(), "1".into())].into() });
+        agents.profiles.insert(
+            "claude".into(),
+            AgentProfile { command: "claude".into(), flags: vec!["--permission-mode".into(), "acceptEdits".into(), "--verbose".into()], env: [("A".into(), "1".into())].into() },
+        );
         let full = updated_profile(&agents, &input("claude", Some("full"))).unwrap();
         assert_eq!(full.flags, ["--dangerously-skip-permissions", "--verbose"]);
         assert_eq!(full.env.get("A").map(String::as_str), Some("1"));

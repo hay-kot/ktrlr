@@ -77,7 +77,15 @@ pub(crate) fn check(inner: &Inner) -> CheckUpdatesOut {
     let installs = crate::plugins::installs(inner);
     let home = std::env::home_dir().unwrap_or_default();
     let answers: Vec<(Install, Result<Option<AvailableUpdate>, String>)> = std::thread::scope(|scope| {
-        let running: Vec<_> = installs.into_iter().map(|install| scope.spawn(|| { let found = newer(&install, &home); (install, found) })).collect();
+        let running: Vec<_> = installs
+            .into_iter()
+            .map(|install| {
+                scope.spawn(|| {
+                    let found = newer(&install, &home);
+                    (install, found)
+                })
+            })
+            .collect();
         running.into_iter().filter_map(|handle| handle.join().ok()).collect()
     });
     let mut out = CheckUpdatesOut { machine: LOCAL.to_owned(), checked: Vec::new(), available: Vec::new(), failed: Vec::new() };

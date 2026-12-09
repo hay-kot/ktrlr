@@ -237,7 +237,9 @@ mod tests {
     #[test]
     fn siblings_follow_their_blockers_then_age_then_id_and_a_cycle_still_ends() {
         let same = "2026-12-08T09:00:00.000000000Z";
-        let task = |id: &str, parent: &str, at: &str, blockers: &[&str]| (id.to_owned(), json!({"id": id, "title": id, "parent_id": parent, "status": "open", "created_at": at, "updated_at": at, "blocker_ids": blockers}));
+        let task = |id: &str, parent: &str, at: &str, blockers: &[&str]| {
+            (id.to_owned(), json!({"id": id, "title": id, "parent_id": parent, "status": "open", "created_at": at, "updated_at": at, "blocker_ids": blockers}))
+        };
         // Phases made in one tree: ids sort backwards, the blockers say 1, 2, 3.
         let mut items: BTreeMap<String, Value> = [
             task("t-epic", "", same, &[]),
@@ -253,7 +255,10 @@ mod tests {
         assert_eq!(order(&items), ["t-epic", "t-z1", "t-z1-c", "t-z1-b", "t-m2", "t-a3"], "a blocker outside the siblings does not hold a task back");
 
         // No blockers: oldest first, then by id.
-        let plain: BTreeMap<String, Value> = [task("t-p", "", same, &[]), task("t-b", "t-p", "2026-12-08T09:00:02Z", &[]), task("t-c", "t-p", "2026-12-08T09:00:01Z", &[]), task("t-a", "t-p", "2026-12-08T09:00:02Z", &[])].into_iter().collect();
+        let plain: BTreeMap<String, Value> =
+            [task("t-p", "", same, &[]), task("t-b", "t-p", "2026-12-08T09:00:02Z", &[]), task("t-c", "t-p", "2026-12-08T09:00:01Z", &[]), task("t-a", "t-p", "2026-12-08T09:00:02Z", &[])]
+                .into_iter()
+                .collect();
         assert_eq!(order(&plain), ["t-p", "t-c", "t-a", "t-b"]);
 
         // A cycle among siblings ends, every task once, the oldest of the waiting ones first.

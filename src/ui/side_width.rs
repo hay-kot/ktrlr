@@ -183,36 +183,39 @@ impl SideWidth {
     /// anywhere in the window still drives it. Draw it over the view only while `resizing`.
     pub fn drag_listener<V: 'static>(get: fn(&mut V) -> &mut SideWidth, cx: &mut Context<V>) -> AnyElement {
         let view = cx.entity().downgrade();
-        canvas(|_, _, _| {}, move |_, _, window, _| {
-            let v = view.clone();
-            window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
-                if phase != DispatchPhase::Capture {
-                    return;
-                }
-                let _ = v.update(cx, |this, cx| {
-                    let side = get(this);
-                    let Some(r) = &side.resizing else { return };
-                    if ev.pressed_button != Some(MouseButton::Left) {
-                        if side.finish() {
-                            cx.notify();
-                        }
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                let v = view.clone();
+                window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                    if phase != DispatchPhase::Capture {
                         return;
                     }
-                    side.width = Some(dragged(side.spec.side, r.from_width, r.from_x, ev.position.x, settings::zoom(), side.spec.min));
-                    cx.notify();
-                });
-            });
-            let v = view.clone();
-            window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
-                if phase == DispatchPhase::Capture && ev.button == MouseButton::Left {
                     let _ = v.update(cx, |this, cx| {
-                        if get(this).finish() {
-                            cx.notify();
+                        let side = get(this);
+                        let Some(r) = &side.resizing else { return };
+                        if ev.pressed_button != Some(MouseButton::Left) {
+                            if side.finish() {
+                                cx.notify();
+                            }
+                            return;
                         }
+                        side.width = Some(dragged(side.spec.side, r.from_width, r.from_x, ev.position.x, settings::zoom(), side.spec.min));
+                        cx.notify();
                     });
-                }
-            });
-        })
+                });
+                let v = view.clone();
+                window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture && ev.button == MouseButton::Left {
+                        let _ = v.update(cx, |this, cx| {
+                            if get(this).finish() {
+                                cx.notify();
+                            }
+                        });
+                    }
+                });
+            },
+        )
         .absolute()
         .size_full()
         .into_any_element()

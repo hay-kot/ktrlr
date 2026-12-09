@@ -38,36 +38,27 @@ impl TasksView {
             .children(rows.iter().filter_map(|row| Some(self.row(row, items.get(&row.id)?, many, cx))));
         let target = selected.map_or_else(|| "New epic".to_owned(), |s| format!("New task under {}", text(s, "title")));
         let offline_parent = selected.and_then(offline_reason);
-        let left = div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .child(list)
-            .child(
-                div()
-                    .id("tasks-new")
-                    .flex()
-                    .flex_col()
-                    .gap(z(4.0))
-                    .p(z(10.0))
-                    .border_t_1()
-                    .border_color(c("border"))
-                    .when_some(offline_parent, |d, why| d.opacity(tokens::fade::INACTIVE).tooltip(tip(why)))
-                    .child(div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(target))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(z(6.0))
-                            .when(self.machine_shown.is_some(), |d| d.child(div().w(z(150.0)).flex_none().child(self.machine.clone())))
-                            .child(div().flex_1().min_w_0().child(ui::field(&self.new_title, Some(Icon::Plus)))),
-                    ),
-            );
-        div().flex().flex_1().min_w_0().h_full().child(left).when_some(selected, |d, item| {
-            d.child(self.detail_panel(cx).child(self.detail(item, items, progress, cx)))
-        })
+        let left = div().flex().flex_col().flex_1().min_w_0().h_full().child(list).child(
+            div()
+                .id("tasks-new")
+                .flex()
+                .flex_col()
+                .gap(z(4.0))
+                .p(z(10.0))
+                .border_t_1()
+                .border_color(c("border"))
+                .when_some(offline_parent, |d, why| d.opacity(tokens::fade::INACTIVE).tooltip(tip(why)))
+                .child(div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(target))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(z(6.0))
+                        .when(self.machine_shown.is_some(), |d| d.child(div().w(z(150.0)).flex_none().child(self.machine.clone())))
+                        .child(div().flex_1().min_w_0().child(ui::field(&self.new_title, Some(Icon::Plus)))),
+                ),
+        );
+        div().flex().flex_1().min_w_0().h_full().child(left).when_some(selected, |d, item| d.child(self.detail_panel(cx).child(self.detail(item, items, progress, cx))))
     }
 
     fn row(&self, row: &Row, item: &Value, many: bool, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -79,20 +70,12 @@ impl TasksView {
         let epic = text(item, "type") == "epic";
         let fold = {
             let id = id.clone();
-            div()
-                .id(SharedString::from(format!("tasks-fold-{id}")))
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .w(z(ui::sidebar_icons::CHEVRON))
-                .h_full()
-                .when(row.children > 0, |d| {
-                    d.cursor_pointer().child(ui::icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, ui::sidebar_icons::CHEVRON, c("dim"))).on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.toggle_fold(&id, cx);
-                    }))
-                })
+            div().id(SharedString::from(format!("tasks-fold-{id}"))).flex().flex_none().items_center().justify_center().w(z(ui::sidebar_icons::CHEVRON)).h_full().when(row.children > 0, |d| {
+                d.cursor_pointer().child(ui::icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, ui::sidebar_icons::CHEVRON, c("dim"))).on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_fold(&id, cx);
+                }))
+            })
         };
         let status_button = {
             let id = id.clone();
@@ -120,10 +103,12 @@ impl TasksView {
         let more_button = {
             let id = id.clone();
             let anchor = format!("more-{id}");
-            ui::hover_only(ui::icon_button(SharedString::from(format!("tasks-more-{id}")), Icon::More, false).relative().child(self.anchors.track(anchor.clone())), ROW).on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                cx.stop_propagation();
-                this.open_menu(MenuFor::Actions(id.clone()), &anchor, event.position(), window, cx);
-            }))
+            ui::hover_only(ui::icon_button(SharedString::from(format!("tasks-more-{id}")), Icon::More, false).relative().child(self.anchors.track(anchor.clone())), ROW).on_click(cx.listener(
+                move |this, event: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.open_menu(MenuFor::Actions(id.clone()), &anchor, event.position(), window, cx);
+                },
+            ))
         };
         let finished = tree::finished(&status);
         let row_box = ui::list_row(SharedString::from(format!("tasks-row-{id}")), ROW, tokens::size::LIST_ROW, selected);
@@ -166,7 +151,18 @@ impl TasksView {
                     .flex_none()
                     .w(z(52.0))
                     .h_full()
-                    .child(div().absolute().inset_0().flex().items_center().justify_end().text_size(z(tokens::text::BODY)).text_color(c("dim")).group_hover(ROW, |s| s.opacity(0.0)).child(ui::ago(text(item, "updated_at"))))
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .text_size(z(tokens::text::BODY))
+                            .text_color(c("dim"))
+                            .group_hover(ROW, |s| s.opacity(0.0))
+                            .child(ui::ago(text(item, "updated_at"))),
+                    )
                     .child(div().absolute().inset_0().flex().items_center().justify_end().gap(z(2.0)).child(done_button).child(more_button)),
             )
             .when_some(offline, |d, why| d.opacity(tokens::fade::INACTIVE).tooltip(tip(why)))

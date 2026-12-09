@@ -1,8 +1,8 @@
 //! New Ktrlr Cloud comments reach the person: the hub pulls every `cloud.pull_minutes`, and comments by other people that a
 //! pull brings post one inbox item per document to `cloud.inbox`.
 
-use std::sync::{Arc, Weak};
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use ktrlr_ops::agent::cloud::CloudPullCommentsIn;

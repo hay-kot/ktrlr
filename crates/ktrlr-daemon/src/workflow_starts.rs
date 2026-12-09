@@ -15,8 +15,8 @@ use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
 use serde_json::{Map, Value, json};
 
-use crate::unattended::{self, StartRun};
 use crate::Inner;
+use crate::unattended::{self, StartRun};
 
 /// The session prop that names the start node a session came from, as `<workflow>/<node>`. The live count reads it.
 pub(crate) const NODE_PROP: &str = "ktrlr.workflow";
@@ -103,11 +103,7 @@ fn start_within_cap(inner: &Arc<Inner>, job: &Pending, address: &str) -> Result<
 fn live_sessions(inner: &Arc<Inner>, machine: &str, address: &str) -> Result<usize, String> {
     let listed = crate::call(inner, None, "session.list", json!({ "machine": machine })).map_err(|e| format!("cannot count the node's live sessions on {machine}: {}", e.message))?;
     let sessions = listed["sessions"].as_array().map_or(&[][..], Vec::as_slice);
-    Ok(sessions
-        .iter()
-        .filter(|session| matches!(session["state"].as_str(), Some("active" | "creating")))
-        .filter(|session| session["props"][NODE_PROP].as_str() == Some(address))
-        .count())
+    Ok(sessions.iter().filter(|session| matches!(session["state"].as_str(), Some("active" | "creating"))).filter(|session| session["props"][NODE_PROP].as_str() == Some(address)).count())
 }
 
 /// Run now: starts the job's one message whatever the node's live count, and answers the session and its run. The message id is

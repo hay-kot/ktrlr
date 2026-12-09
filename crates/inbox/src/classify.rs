@@ -227,7 +227,17 @@ mod tests {
     use super::*;
 
     fn observation(state: &str, updated_at: i64, labels: &[&str]) -> Observation {
-        Observation { key_kind: "github".into(), key_scope: "github.com".into(), key_id: "a/b#1".into(), title: "T".into(), url: "u".into(), kind: "pr".into(), state: state.into(), updated_at, payload: json!({"state": state, "labels": labels}) }
+        Observation {
+            key_kind: "github".into(),
+            key_scope: "github.com".into(),
+            key_id: "a/b#1".into(),
+            title: "T".into(),
+            url: "u".into(),
+            kind: "pr".into(),
+            state: state.into(),
+            updated_at,
+            payload: json!({"state": state, "labels": labels}),
+        }
     }
 
     #[test]

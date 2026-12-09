@@ -28,10 +28,12 @@ pub fn has_levels(agent: &str) -> bool {
 /// The level whose flags `given` holds, the highest that matches. A profile with
 /// other flags beside them still reads as that level.
 pub fn level_of(agent: &str, given: &[String]) -> Option<&'static str> {
-    LEVELS.iter().rev().copied().find(|level| {
-        flags(agent, level).is_some_and(|want| !want.is_empty() && want.iter().all(|w| given.iter().any(|g| g == w)))
-    })
-    .or_else(|| has_levels(agent).then_some("ask"))
+    LEVELS
+        .iter()
+        .rev()
+        .copied()
+        .find(|level| flags(agent, level).is_some_and(|want| !want.is_empty() && want.iter().all(|w| given.iter().any(|g| g == w))))
+        .or_else(|| has_levels(agent).then_some("ask"))
 }
 
 #[cfg(test)]

@@ -57,13 +57,7 @@ type RenderFn = Arc<dyn Fn(&str, &Value) -> Result<RenderedSvg, RenderError> + S
 
 fn mix(a: Hsla, b: Hsla, t: f32) -> Hsla {
     let (a, b) = (Rgba::from(a), Rgba::from(b));
-    Rgba {
-        r: a.r + (b.r - a.r) * t,
-        g: a.g + (b.g - a.g) * t,
-        b: a.b + (b.b - a.b) * t,
-        a: 1.0,
-    }
-    .into()
+    Rgba { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t, a: 1.0 }.into()
 }
 
 /// khroma, which Mermaid uses to derive colors, parses hex but not `hsla()` reliably.
@@ -77,14 +71,7 @@ fn hex(color: Hsla) -> String {
 /// `muted`, `accent`, `danger`). Every color is `#rrggbb`. The font family stays merman's
 /// default because its text measurer models that stack, so boxes fit their labels.
 pub fn theme_variables(token: &impl Fn(&str) -> Hsla, dark: bool) -> Value {
-    let (chrome, foreground, border, muted, accent, danger) = (
-        token("chrome"),
-        token("foreground"),
-        token("border"),
-        token("muted"),
-        token("accent"),
-        token("danger"),
-    );
+    let (chrome, foreground, border, muted, accent, danger) = (token("chrome"), token("foreground"), token("border"), token("muted"), token("accent"), token("danger"));
     let node_fill = hex(mix(chrome, foreground, 0.06));
     let node_border = hex(mix(border, foreground, 0.25));
     let text = hex(foreground);
@@ -137,19 +124,14 @@ pub fn config(theme_variables: &Value) -> Value {
 }
 
 pub fn renderer(config: &Value) -> merman::Renderer {
-    merman::Renderer::new().with_presentation_engine(
-        merman::MermaidEngine::new()
-            .with_site_config(merman::SourcePresentationConfig::from_value(config.clone())),
-    )
+    merman::Renderer::new().with_presentation_engine(merman::MermaidEngine::new().with_site_config(merman::SourcePresentationConfig::from_value(config.clone())))
 }
 
 // ---- render ----
 
 pub fn render(renderer: &merman::Renderer, source: &str) -> Result<RenderedSvg, RenderError> {
     let control = merman::OperationControl::new().with_deadline(RENDER_DEADLINE);
-    let output = renderer
-        .render_svg_with(source, renderer.default_svg_request(), control)
-        .map_err(|error| render_error(&error, source))?;
+    let output = renderer.render_svg_with(source, renderer.default_svg_request(), control).map_err(|error| render_error(&error, source))?;
     let svg = output.svg().to_string();
     check_svg(&svg).map_err(RenderError::Failed)?;
     let size = svg_size(&svg).ok_or_else(|| RenderError::Failed("the diagram has no size".into()))?;
@@ -158,10 +140,7 @@ pub fn render(renderer: &merman::Renderer, source: &str) -> Result<RenderedSvg, 
 
 fn render_error(error: &merman::RenderError, source: &str) -> RenderError {
     match error {
-        merman::RenderError::Parse(_) | merman::RenderError::NoDiagram => RenderError::Syntax {
-            message: error.to_string(),
-            line: error_line(error, source),
-        },
+        merman::RenderError::Parse(_) | merman::RenderError::NoDiagram => RenderError::Syntax { message: error.to_string(), line: error_line(error, source) },
         merman::RenderError::Cancelled(_) => RenderError::Failed("Mermaid took too long".into()),
         other => RenderError::Failed(other.to_string()),
     }
@@ -173,14 +152,10 @@ pub fn error_line(error: &merman::RenderError, source: &str) -> Option<usize> {
     let merman::RenderError::Parse(diagnostic) = error else {
         return None;
     };
-    let from_span = diagnostic
-        .terminal_diagnostic_details()
-        .span
-        .filter(|span| span.start <= source.len())
-        .map(|span| {
-            let start = (0..=span.start).rev().find(|&i| source.is_char_boundary(i)).unwrap_or(0);
-            source[..start].matches('\n').count() + 1
-        });
+    let from_span = diagnostic.terminal_diagnostic_details().span.filter(|span| span.start <= source.len()).map(|span| {
+        let start = (0..=span.start).rev().find(|&i| source.is_char_boundary(i)).unwrap_or(0);
+        source[..start].matches('\n').count() + 1
+    });
     from_span.or_else(|| line_in_message(&diagnostic.to_string()))
 }
 
@@ -201,20 +176,14 @@ fn svg_size(svg: &str) -> Option<Size<f32>> {
         Some(&root[start..start + root[start..].find('"')?])
     };
     let from_view_box = || {
-        let numbers: Vec<f32> = attribute("viewBox")?
-            .split(|c: char| c.is_whitespace() || c == ',')
-            .filter(|part| !part.is_empty())
-            .filter_map(|part| part.parse().ok())
-            .collect();
+        let numbers: Vec<f32> = attribute("viewBox")?.split(|c: char| c.is_whitespace() || c == ',').filter(|part| !part.is_empty()).filter_map(|part| part.parse().ok()).collect();
         (numbers.len() == 4).then(|| size(numbers[2], numbers[3]))
     };
     let from_dimensions = || {
         let px = |name| attribute(name)?.trim_end_matches("px").parse::<f32>().ok();
         Some(size(px("width")?, px("height")?))
     };
-    from_view_box()
-        .or_else(from_dimensions)
-        .filter(|s| s.width > 0.0 && s.height > 0.0)
+    from_view_box().or_else(from_dimensions).filter(|s| s.width > 0.0 && s.height > 0.0)
 }
 
 /// Refuses an SVG GPUI could not draw safely: a `foreignObject` or `script`, or an `href` that
@@ -314,10 +283,7 @@ impl Diagrams {
                 if renderers.len() > 4 {
                     renderers.clear();
                 }
-                renderers
-                    .entry(hash_of(&theme_vars.to_string()))
-                    .or_insert_with(|| Arc::new(renderer(&config(theme_vars))))
-                    .clone()
+                renderers.entry(hash_of(&theme_vars.to_string())).or_insert_with(|| Arc::new(renderer(&config(theme_vars)))).clone()
             };
             render(&renderer, source)
         });
@@ -343,10 +309,7 @@ impl Diagrams {
             }
             return (key, slot.entry.clone());
         }
-        this.slots.insert(
-            key,
-            Slot { entry: Entry::Pending, last_used: clock, waiting: vec![notify], rasters_pending: HashSet::new() },
-        );
+        this.slots.insert(key, Slot { entry: Entry::Pending, last_used: clock, waiting: vec![notify], rasters_pending: HashSet::new() });
         this.queue.push_back(Job { key, source: source.to_string(), theme });
         this.trim(key);
         Self::pump(cx);
@@ -393,10 +356,7 @@ impl Diagrams {
             let (svg, renderer) = (svg.clone(), cx.svg_renderer());
             let scale = bucket as f32 / SCALE_STEPS_PER_UNIT;
             cx.spawn(async move |cx| {
-                let image = cx
-                    .background_executor()
-                    .spawn(async move { renderer.render_parsed(&svg, SvgSize::ScaleFactor(scale)).ok() })
-                    .await;
+                let image = cx.background_executor().spawn(async move { renderer.render_parsed(&svg, SvgSize::ScaleFactor(scale)).ok() }).await;
                 cx.update(|cx| Self::raster_settled(cx, key, bucket, image));
             })
             .detach();
@@ -433,9 +393,7 @@ impl Diagrams {
                     .background_executor()
                     .spawn(async move {
                         let rendered = render(&job.source, &job.theme)?;
-                        let parsed = renderer
-                            .parse_svg(rendered.svg.as_bytes())
-                            .map_err(|error| RenderError::Failed(error.to_string()))?;
+                        let parsed = renderer.parse_svg(rendered.svg.as_bytes()).map_err(|error| RenderError::Failed(error.to_string()))?;
                         Ok::<_, RenderError>((rendered, parsed))
                     })
                     .await;
@@ -451,12 +409,7 @@ impl Diagrams {
         let mut waiting = Vec::new();
         if let Some(slot) = this.slots.get_mut(&key) {
             slot.entry = match result {
-                Ok((rendered, parsed)) => Entry::Ready {
-                    svg: Arc::new(parsed),
-                    size: rendered.size,
-                    text: rendered.svg.into(),
-                    rasters: SmallVec::new(),
-                },
+                Ok((rendered, parsed)) => Entry::Ready { svg: Arc::new(parsed), size: rendered.size, text: rendered.svg.into(), rasters: SmallVec::new() },
                 Err(error) => Entry::Failed(error),
             };
             waiting = std::mem::take(&mut slot.waiting);
@@ -472,12 +425,7 @@ impl Diagrams {
     /// rasters past `MAX_RASTER_BYTES`. `keep` and in-flight renders stay.
     fn trim(&mut self, keep: Key) {
         while self.slots.len() > MAX_ENTRIES {
-            let oldest = self
-                .slots
-                .iter()
-                .filter(|(key, slot)| **key != keep && !matches!(slot.entry, Entry::Pending))
-                .min_by_key(|(_, slot)| slot.last_used)
-                .map(|(key, _)| *key);
+            let oldest = self.slots.iter().filter(|(key, slot)| **key != keep && !matches!(slot.entry, Entry::Pending)).min_by_key(|(_, slot)| slot.last_used).map(|(key, _)| *key);
             let Some(oldest) = oldest else { break };
             self.slots.remove(&oldest);
         }
@@ -494,9 +442,7 @@ impl Diagrams {
             let oldest = self
                 .slots
                 .iter()
-                .filter(|(key, slot)| {
-                    **key != keep && matches!(&slot.entry, Entry::Ready { rasters, .. } if !rasters.is_empty())
-                })
+                .filter(|(key, slot)| **key != keep && matches!(&slot.entry, Entry::Ready { rasters, .. } if !rasters.is_empty()))
                 .min_by_key(|(_, slot)| slot.last_used)
                 .map(|(key, _)| *key);
             let Some(oldest) = oldest else { break };
@@ -523,25 +469,16 @@ pub(crate) mod testing {
     pub const TINY_SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"100\" viewBox=\"0 0 200 100\"><rect width=\"200\" height=\"100\" fill=\"red\"/></svg>";
 
     /// Installs the cache. The returned counter is the theme: a new value is a theme change.
-    pub fn install(
-        cx: &mut App,
-        render: impl Fn(&str) -> Result<RenderedSvg, RenderError> + Send + Sync + 'static,
-    ) -> Arc<std::sync::atomic::AtomicUsize> {
+    pub fn install(cx: &mut App, render: impl Fn(&str) -> Result<RenderedSvg, RenderError> + Send + Sync + 'static) -> Arc<std::sync::atomic::AtomicUsize> {
         let render: RenderFn = Arc::new(move |source, _| render(source));
         let theme = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let current = theme.clone();
-        cx.set_global(Diagrams::new(
-            render,
-            Box::new(move || json!({ "t": current.load(std::sync::atomic::Ordering::SeqCst) })),
-        ));
+        cx.set_global(Diagrams::new(render, Box::new(move || json!({ "t": current.load(std::sync::atomic::Ordering::SeqCst) }))));
         theme
     }
 
     pub fn tiny() -> Result<RenderedSvg, RenderError> {
-        Ok(RenderedSvg {
-            svg: TINY_SVG.into(),
-            size: size(200.0, 100.0),
-        })
+        Ok(RenderedSvg { svg: TINY_SVG.into(), size: size(200.0, 100.0) })
     }
 }
 
@@ -626,11 +563,7 @@ mod tests {
         ] {
             assert!(check_svg(svg).is_err(), "{svg}");
         }
-        for svg in [
-            "<svg><style>.a{fill:red}</style><rect class=\"a\"/></svg>",
-            "<svg><image href=\"data:image/png;base64,AAAA\"/></svg>",
-            "<svg><use xlink:href=\"#shape\"/></svg>",
-        ] {
+        for svg in ["<svg><style>.a{fill:red}</style><rect class=\"a\"/></svg>", "<svg><image href=\"data:image/png;base64,AAAA\"/></svg>", "<svg><use xlink:href=\"#shape\"/></svg>"] {
             assert!(check_svg(svg).is_ok(), "{svg}");
         }
     }
@@ -645,10 +578,7 @@ mod tests {
                 if name == "fontSize" {
                     continue;
                 }
-                assert!(
-                    text.len() == 7 && text.starts_with('#') && text[1..].chars().all(|c| c.is_ascii_hexdigit()),
-                    "{name}: {text}"
-                );
+                assert!(text.len() == 7 && text.starts_with('#') && text[1..].chars().all(|c| c.is_ascii_hexdigit()), "{name}: {text}");
             }
             assert!(vars.get("fontFamily").is_none());
         }
@@ -696,16 +626,10 @@ mod tests {
         let log = requests.clone();
         let render: RenderFn = Arc::new(move |source, _| {
             log.lock().unwrap().push(source.to_string());
-            if source.starts_with("bad") {
-                Err(RenderError::Syntax { message: "bad".into(), line: Some(1) })
-            } else {
-                Ok(RenderedSvg { svg: TINY_SVG.into(), size: size(10.0, 10.0) })
-            }
+            if source.starts_with("bad") { Err(RenderError::Syntax { message: "bad".into(), line: Some(1) }) } else { Ok(RenderedSvg { svg: TINY_SVG.into(), size: size(10.0, 10.0) }) }
         });
         let current = theme.clone();
-        cx.update(|cx| {
-            cx.set_global(Diagrams::new(render, Box::new(move || json!({ "t": current.load(Ordering::SeqCst) }))))
-        });
+        cx.update(|cx| cx.set_global(Diagrams::new(render, Box::new(move || json!({ "t": current.load(Ordering::SeqCst) })))));
         Fake { requests, theme }
     }
 

@@ -1,14 +1,16 @@
 use std::path::Path;
 use std::time::Duration;
 
-use ktrlr_proto::glob::glob_match;
 use ktrlr_kernel::Timestamp;
+use ktrlr_proto::glob::glob_match;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde_json::{Map, Value, json};
 
-use crate::model::{parse_scope, repo_scope, scope_kind, Author, AuthorKind, Change, Cite, Feedback, Link, LinkKind, ListFilter, Memory, MemoryError, MemoryUpdate, NewFeedback, NewLink, NewMemory, Retired, Revision, Visibility, limits, Approval, MemoryUse, NewUse, UseOp, Usage, ApproverKind};
+use crate::model::{
+    Approval, ApproverKind, Author, AuthorKind, Change, Cite, Feedback, Link, LinkKind, ListFilter, Memory, MemoryError, MemoryUpdate, MemoryUse, NewFeedback, NewLink, NewMemory, NewUse, Retired,
+    Revision, Usage, UseOp, Visibility, limits, parse_scope, repo_scope, scope_kind,
+};
 use crate::secrets;
-
 
 pub const MEMORY_PREFIX: &str = "mem-";
 const LINK_PREFIX: &str = "ml-";
@@ -156,7 +158,21 @@ impl MemoryStore {
         tx.execute(
             "INSERT INTO memories (id, scope, title, body, kind, status, author_kind, author_agent, author_session, author_user, props, created_at, updated_at, visibility)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, ?13)",
-            params![id, new.scope.trim(), new.title.trim(), new.body, new.kind.trim(), status_or_active(&new.status), new.author.kind.as_str(), new.author.agent, new.author.session, new.author.user, Value::Object(new.props).to_string(), now.0, new.visibility.as_str()],
+            params![
+                id,
+                new.scope.trim(),
+                new.title.trim(),
+                new.body,
+                new.kind.trim(),
+                status_or_active(&new.status),
+                new.author.kind.as_str(),
+                new.author.agent,
+                new.author.session,
+                new.author.user,
+                Value::Object(new.props).to_string(),
+                now.0,
+                new.visibility.as_str()
+            ],
         )?;
         write_paths(&tx, &id, &new.paths)?;
         write_tags(&tx, &id, &ktrlr_kernel::tags::normalize(&new.tags))?;
@@ -307,7 +323,15 @@ impl MemoryStore {
         let mut stmt = self.conn.prepare("SELECT id, verdict, note, by_kind, by, created_at, use_id FROM memory_feedback WHERE memory_id = ?1 ORDER BY created_at, id")?;
         let rows = stmt.query_map([id], |row| {
             let by_kind: String = row.get(3)?;
-            Ok(Feedback { id: row.get(0)?, verdict: row.get(1)?, note: row.get(2)?, by_kind: AuthorKind::parse(&by_kind).unwrap_or(AuthorKind::Human), by: row.get(4)?, created_at: Timestamp(row.get(5)?), use_id: row.get(6)? })
+            Ok(Feedback {
+                id: row.get(0)?,
+                verdict: row.get(1)?,
+                note: row.get(2)?,
+                by_kind: AuthorKind::parse(&by_kind).unwrap_or(AuthorKind::Human),
+                by: row.get(4)?,
+                created_at: Timestamp(row.get(5)?),
+                use_id: row.get(6)?,
+            })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -764,7 +788,9 @@ fn row_memory(row: &Row) -> rusqlite::Result<Memory> {
         cites: Vec::new(),
         author: Author { kind: AuthorKind::parse(&author_kind).unwrap_or(AuthorKind::Human), agent: row.get(8)?, session: row.get(9)?, user: row.get(10)? },
         visibility: Visibility::parse(&row.get::<_, String>(17)?).unwrap_or_default(),
-        approved: (approved_at != 0).then(|| -> rusqlite::Result<Approval> { Ok(Approval { at: Timestamp(approved_at), by: row.get(19)?, kind: ApproverKind::parse(&row.get::<_, String>(20)?) }) }).transpose()?,
+        approved: (approved_at != 0)
+            .then(|| -> rusqlite::Result<Approval> { Ok(Approval { at: Timestamp(approved_at), by: row.get(19)?, kind: ApproverKind::parse(&row.get::<_, String>(20)?) }) })
+            .transpose()?,
         props,
         retired,
         score: row.get(21)?,
@@ -798,7 +824,15 @@ fn links(conn: &Connection, id: &str) -> Result<Vec<Link>, MemoryError> {
     let mut stmt = conn.prepare_cached("SELECT id, rel, kind, target, path, by, created_at FROM memory_links WHERE memory_id = ?1 ORDER BY created_at, id")?;
     let rows = stmt.query_map([id], |row| {
         let kind: String = row.get(2)?;
-        Ok(Link { id: row.get(0)?, rel: row.get(1)?, kind: LinkKind::parse(&kind).unwrap_or(LinkKind::Url), target: row.get(3)?, path: row.get(4)?, by: row.get(5)?, created_at: Timestamp(row.get(6)?) })
+        Ok(Link {
+            id: row.get(0)?,
+            rel: row.get(1)?,
+            kind: LinkKind::parse(&kind).unwrap_or(LinkKind::Url),
+            target: row.get(3)?,
+            path: row.get(4)?,
+            by: row.get(5)?,
+            created_at: Timestamp(row.get(6)?),
+        })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
@@ -862,7 +896,13 @@ fn insert_link(tx: &Transaction, ids: &mut Box<dyn FnMut(&str) -> String + Send>
 /// Writes the fields `update` sets and puts each one's old value into `old`.
 fn apply(tx: &Transaction, ids: &mut Box<dyn FnMut(&str) -> String + Send>, before: &Memory, by: &str, update: &MemoryUpdate, now: Timestamp, old: &mut Map<String, Value>) -> Result<(), MemoryError> {
     let id = before.id.as_str();
-    let text_fields: [(&str, &Option<String>, &str); 5] = [("scope", &update.scope, &before.scope), ("title", &update.title, &before.title), ("body", &update.body, &before.body), ("kind", &update.kind, &before.kind), ("status", &update.status, &before.status)];
+    let text_fields: [(&str, &Option<String>, &str); 5] = [
+        ("scope", &update.scope, &before.scope),
+        ("title", &update.title, &before.title),
+        ("body", &update.body, &before.body),
+        ("kind", &update.kind, &before.kind),
+        ("status", &update.status, &before.status),
+    ];
     for (field, value, was) in text_fields {
         let Some(value) = value else { continue };
         let value = if field == "body" { value.clone() } else { value.trim().to_owned() };

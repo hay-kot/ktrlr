@@ -37,17 +37,13 @@ impl Server {
     /// Opens the data folder, migrates the database, binds `listen` and starts serving. A bad `cloud.json`
     /// fails the start: there is no last good config to keep yet.
     pub async fn start(data: &Path, on_log: Option<OnLog>) -> anyhow::Result<Server> {
-        std::fs::create_dir_all(data)
-            .with_context(|| format!("cannot create {}", data.display()))?;
+        std::fs::create_dir_all(data).with_context(|| format!("cannot create {}", data.display()))?;
         let config = Arc::new(config::load(data).map_err(anyhow::Error::msg)?);
         for warning in config.warnings() {
             tracing::warn!("{warning}");
         }
         let store = Store::open(data)?;
-        let listener = config
-            .listen_addr()
-            .and_then(config::bind)
-            .map_err(anyhow::Error::msg)?;
+        let listener = config.listen_addr().and_then(config::bind).map_err(anyhow::Error::msg)?;
 
         let (config_tx, config_rx) = watch::channel(config.clone());
         let (applied_tx, applied_rx) = mpsc::unbounded_channel();
@@ -56,51 +52,15 @@ impl Server {
         let (addr_tx, addr_rx) = watch::channel(listener.local_addr()?);
         let (stop_tx, stop_rx) = oneshot::channel();
         let clock = system_clock();
-        let auth = Auth::new(
-            store.clone(),
-            config_rx.clone(),
-            clock.clone(),
-            crate::auth::load_code_key(data)?,
-        );
+        let auth = Auth::new(store.clone(), config_rx.clone(), clock.clone(), crate::auth::load_code_key(data)?);
         let live = Hub::default();
         let frames = FrameKey::load_or_create(data)?;
-        let app = router(AppState {
-            store: store.clone(),
-            config: config_rx.clone(),
-            auth: auth.clone(),
-            limits: Arc::new(Limits::default()),
-            clock: clock.clone(),
-            live: live.clone(),
-            frames,
-        });
-        let workers = vec![
-            tokio::spawn(
-                Outbox {
-                    auth: auth.clone(),
-                    store: store.clone(),
-                    config: config_rx.clone(),
-                    data: data.to_path_buf(),
-                    clock: clock.clone(),
-                }
-                .run(),
-            ),
-            tokio::spawn(sweep(auth.clone())),
-        ];
-        let task = tokio::spawn(supervise(
-            app, listener, addr_tx, applied_rx, stop_rx, on_log,
-        ));
+        let app = router(AppState { store: store.clone(), config: config_rx.clone(), auth: auth.clone(), limits: Arc::new(Limits::default()), clock: clock.clone(), live: live.clone(), frames });
+        let workers =
+            vec![tokio::spawn(Outbox { auth: auth.clone(), store: store.clone(), config: config_rx.clone(), data: data.to_path_buf(), clock: clock.clone() }.run()), tokio::spawn(sweep(auth.clone()))];
+        let task = tokio::spawn(supervise(app, listener, addr_tx, applied_rx, stop_rx, on_log));
         tracing::info!(addr = %*addr_rx.borrow(), data = %data.display(), "ktrlr-cloud serving");
-        Ok(Server {
-            addr: addr_rx,
-            config: config_rx,
-            store,
-            auth,
-            stop: Some(stop_tx),
-            live,
-            task,
-            workers,
-            _watcher: watcher,
-        })
+        Ok(Server { addr: addr_rx, config: config_rx, store, auth, stop: Some(stop_tx), live, task, workers, _watcher: watcher })
     }
 
     /// Where the server listens now. It changes when an edit moves `listen`.
@@ -177,15 +137,11 @@ async fn supervise(
         }
         let (drain_tx, drain_rx) = oneshot::channel::<()>();
         let serving = tokio::spawn(
-            axum::serve(
-                listener,
-                app.clone()
-                    .into_make_service_with_connect_info::<SocketAddr>(),
-            )
-            .with_graceful_shutdown(async move {
-                let _ = drain_rx.await;
-            })
-            .into_future(),
+            axum::serve(listener, app.clone().into_make_service_with_connect_info::<SocketAddr>())
+                .with_graceful_shutdown(async move {
+                    let _ = drain_rx.await;
+                })
+                .into_future(),
         );
         loop {
             tokio::select! {

@@ -120,11 +120,7 @@ fn move_registered_folders(inner: &Arc<Inner>, run: &mut Run) -> Result<(), Stri
     }
     let taken: BTreeSet<String> = registry.plugins.iter().map(|plugin| plugin.name.clone()).collect();
     let names = names_for(&fresh, &taken);
-    let entries: Vec<NewEntry> = fresh
-        .iter()
-        .zip(&names)
-        .map(|(path, name)| NewEntry { name: name.clone(), place: Place::Path(written_path(path)), description: description_of(path) })
-        .collect();
+    let entries: Vec<NewEntry> = fresh.iter().zip(&names).map(|(path, name)| NewEntry { name: name.clone(), place: Place::Path(written_path(path)), description: description_of(path) }).collect();
     run.back_up(Some(&own))?;
     if !entries.is_empty() {
         edit_index(&own, |text| entries.iter().try_fold(text.to_owned(), |text, entry| edit::append_entry(&text, entry))).map_err(|e| e.message)?;
@@ -339,7 +335,8 @@ fn move_command_overrides(inner: &Arc<Inner>, run: &mut Run) -> Result<(), Strin
         run.note("command_overrides", json!({ "from": old, "to": key }));
     }
     let path = config_home.join(config::FILE);
-    let mut section = std::fs::read_to_string(&path).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()).and_then(|file| file.get("agent_workspaces").cloned()).unwrap_or_else(|| json!({}));
+    let mut section =
+        std::fs::read_to_string(&path).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()).and_then(|file| file.get("agent_workspaces").cloned()).unwrap_or_else(|| json!({}));
     if let Some(external) = section.get_mut("external").and_then(Value::as_object_mut) {
         for (_, old, _) in &mapped {
             if let Some(entry) = external.get_mut(old).and_then(Value::as_object_mut) {
@@ -364,7 +361,11 @@ mod tests {
 
     #[test]
     fn folders_are_named_by_their_folder_and_a_shared_name_gets_its_owner_in_front() {
-        let paths: Vec<PathBuf> = ["/Users/me/code/repos/ktrlr/workspaces/gtm", "/Users/me/Library/Mobile Documents/com~apple~CloudDocs/Hive/Shared/ktrlr-orchestrator", "/Users/me/code/repos/recipinned/workspaces/gtm"].iter().map(PathBuf::from).collect();
+        let paths: Vec<PathBuf> =
+            ["/Users/me/code/repos/ktrlr/workspaces/gtm", "/Users/me/Library/Mobile Documents/com~apple~CloudDocs/Hive/Shared/ktrlr-orchestrator", "/Users/me/code/repos/recipinned/workspaces/gtm"]
+                .iter()
+                .map(PathBuf::from)
+                .collect();
         assert_eq!(names_for(&paths, &BTreeSet::from(["scratch".to_owned()])), ["ktrlr-gtm", "ktrlr-orchestrator", "recipinned-gtm"]);
     }
 

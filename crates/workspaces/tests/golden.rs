@@ -89,20 +89,14 @@ fn merge(from: &Path, to: &Path) {
 
 fn run_case(case: &str) {
     let fixture = read_tree(&testdata().join("fixtures").join(format!("{case}.tree")));
-    let (step2, base): (Tree, Tree) = fixture
-        .into_iter()
-        .partition(|(path, _)| path == STEP2_DIR || path.starts_with("step2/"));
+    let (step2, base): (Tree, Tree) = fixture.into_iter().partition(|(path, _)| path == STEP2_DIR || path.starts_with("step2/"));
 
     let mut plugin = Plugin::new();
     plugin.add(&base);
     plugin.open();
 
     if !step2.is_empty() {
-        let overlay: Tree = step2
-            .into_iter()
-            .filter(|(path, _)| path != STEP2_DIR)
-            .map(|(path, entry)| (path[STEP2_DIR.len() + 1..].to_owned(), entry))
-            .collect();
+        let overlay: Tree = step2.into_iter().filter(|(path, _)| path != STEP2_DIR).map(|(path, entry)| (path[STEP2_DIR.len() + 1..].to_owned(), entry)).collect();
         plugin.add(&overlay);
         plugin.open();
     }
@@ -110,10 +104,7 @@ fn run_case(case: &str) {
     let got: Tree = plugin.generated();
     let want = read_tree(&testdata().join("golden").join(format!("{case}.tree")));
     let report = tree::diff(&want, &got);
-    assert!(
-        report.is_empty(),
-        "{case}: the port's output differs from Hive's\n{report}"
-    );
+    assert!(report.is_empty(), "{case}: the port's output differs from Hive's\n{report}");
     // The encoding holds modes, which only Unix has; off Unix the diff above checked the rest.
     if cfg!(unix) {
         assert_eq!(tree::encode(&want), tree::encode(&got), "{case}");

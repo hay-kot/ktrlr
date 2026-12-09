@@ -13,7 +13,8 @@ pub(crate) const REVIEW_PREFIX: &str = "rv-";
 pub(crate) const COMMENT_PREFIX: &str = "rc-";
 
 /// Each entry upgrades the schema by one `user_version`.
-const MIGRATIONS: &[&str] = &["
+const MIGRATIONS: &[&str] = &[
+    "
 CREATE TABLE reviews (
   id TEXT PRIMARY KEY, machine TEXT NOT NULL, session_id TEXT NOT NULL, repo TEXT NOT NULL,
   author_kind TEXT NOT NULL, author TEXT NOT NULL, agent TEXT NOT NULL, author_session TEXT,
@@ -37,9 +38,11 @@ CREATE TABLE review_viewed (
 CREATE TABLE review_seen (
   machine TEXT NOT NULL, session_id TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (machine, session_id)
 );
-", "
+",
+    "
 ALTER TABLE review_comments ADD COLUMN target TEXT;
-", "
+",
+    "
 ALTER TABLE reviews ADD COLUMN subject TEXT NOT NULL DEFAULT 'diff';
 ALTER TABLE reviews ADD COLUMN project TEXT;
 ALTER TABLE reviews ADD COLUMN doc_path TEXT;
@@ -47,27 +50,34 @@ DROP INDEX reviews_one_draft;
 CREATE UNIQUE INDEX reviews_one_draft ON reviews(machine, session_id) WHERE status = 'draft' AND subject = 'diff';
 CREATE UNIQUE INDEX reviews_one_doc_draft ON reviews(machine, project, doc_path) WHERE status = 'draft' AND subject = 'doc';
 CREATE INDEX reviews_doc ON reviews(machine, project, doc_path, status, created_at);
-", "
+",
+    "
 ALTER TABLE review_comments ADD COLUMN created_at INTEGER;
-", "
+",
+    "
 ALTER TABLE review_comments ADD COLUMN region TEXT;
-", "
+",
+    "
 ALTER TABLE review_comments ADD COLUMN anchor TEXT;
-", "
+",
+    "
 ALTER TABLE reviews ADD COLUMN cloud TEXT;
 ALTER TABLE reviews ADD COLUMN remote_id TEXT;
 ALTER TABLE review_comments ADD COLUMN cloud TEXT;
 ALTER TABLE review_comments ADD COLUMN remote_id TEXT;
 CREATE INDEX reviews_remote ON reviews(machine, project, doc_path, remote_id) WHERE remote_id IS NOT NULL;
-"];
+",
+];
 
 pub(crate) const REVIEW_COLUMNS: &str = "id, machine, session_id, repo, author_kind, author, agent, author_session, head, target, summary, status, created_at, sent_at, subject, project, doc_path";
 /// What `row_to_review` reads: the inserted columns and `cloud`, which only a pulled Ktrlr Cloud thread writes.
-pub(crate) const REVIEW_SELECT: &str = "id, machine, session_id, repo, author_kind, author, agent, author_session, head, target, summary, status, created_at, sent_at, subject, project, doc_path, cloud";
+pub(crate) const REVIEW_SELECT: &str =
+    "id, machine, session_id, repo, author_kind, author, agent, author_session, head, target, summary, status, created_at, sent_at, subject, project, doc_path, cloud";
 pub(crate) const COMMENT_COLUMNS: &str = "id, review_id, parent_id, kind, path, start_side, start_line, end_side, end_line, quote, version, text, severity, status, target, created_at";
 /// What `row_to_comment` reads: the inserted columns, `region`, which only a Drive image's comment writes, `anchor`,
 /// which only a Drive HTML document's comment writes, and `cloud`, which only a pulled Ktrlr Cloud comment writes.
-pub(crate) const COMMENT_SELECT: &str = "id, review_id, parent_id, kind, path, start_side, start_line, end_side, end_line, quote, version, text, severity, status, target, created_at, region, anchor, cloud";
+pub(crate) const COMMENT_SELECT: &str =
+    "id, review_id, parent_id, kind, path, start_side, start_line, end_side, end_line, quote, version, text, severity, status, target, created_at, region, anchor, cloud";
 /// The label of the person's draft. Their replies read "My reply" in the text the agent gets.
 pub(crate) const PERSON: &str = "me";
 
@@ -122,7 +132,21 @@ impl Store {
         let target = serde_json::to_string(&new.target).expect("a target serializes");
         tx.execute(
             &format!("INSERT INTO reviews ({REVIEW_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'diff', NULL, NULL)"),
-            params![id, LOCAL_MACHINE, new.session, new.repo, AuthorKind::Agent.as_str(), new.author, new.agent, new.author_session, new.head, target, new.summary, ReviewStatus::Open.as_str(), created_at.0],
+            params![
+                id,
+                LOCAL_MACHINE,
+                new.session,
+                new.repo,
+                AuthorKind::Agent.as_str(),
+                new.author,
+                new.agent,
+                new.author_session,
+                new.head,
+                target,
+                new.summary,
+                ReviewStatus::Open.as_str(),
+                created_at.0
+            ],
         )?;
         for (seq, (comment, comment_id)) in new.comments.iter().zip(&comment_ids).enumerate() {
             let (start_side, start_line) = comment.start.map_or((None, 0), |(side, line)| (Some(side_text(side)), line));
@@ -462,7 +486,9 @@ impl Store {
     pub fn dismiss_review(&mut self, session: &str, id: &str) -> Result<(), ReviewError> {
         let tx = self.conn.transaction()?;
         let found: Option<String> = tx
-            .query_row("SELECT status FROM reviews WHERE id = ? AND machine = ? AND session_id = ? AND subject = 'diff' AND author_kind = 'agent'", params![id, LOCAL_MACHINE, session], |row| row.get(0))
+            .query_row("SELECT status FROM reviews WHERE id = ? AND machine = ? AND session_id = ? AND subject = 'diff' AND author_kind = 'agent'", params![id, LOCAL_MACHINE, session], |row| {
+                row.get(0)
+            })
             .optional()?;
         match found.as_deref() {
             None => return Err(ReviewError::NotFound(format!("no agent review {id} in session {session}"))),
@@ -506,10 +532,8 @@ impl Store {
     /// Records that the person looked at the session's reviews now.
     pub fn mark_seen(&mut self, session: &str) -> Result<(), ReviewError> {
         let now = (self.clock)();
-        self.conn.execute(
-            "INSERT INTO review_seen (machine, session_id, at) VALUES (?, ?, ?) ON CONFLICT (machine, session_id) DO UPDATE SET at = excluded.at",
-            params![LOCAL_MACHINE, session, now.0],
-        )?;
+        self.conn
+            .execute("INSERT INTO review_seen (machine, session_id, at) VALUES (?, ?, ?) ON CONFLICT (machine, session_id) DO UPDATE SET at = excluded.at", params![LOCAL_MACHINE, session, now.0])?;
         Ok(())
     }
 
@@ -574,11 +598,10 @@ fn dismiss_open(tx: &rusqlite::Transaction<'_>, review: &str) -> Result<(), Revi
 
 /// A review with comments ends when none is open: `sent` when a comment went to the agent or was accepted, else `dismissed`.
 fn end_review_without_open_comments(tx: &rusqlite::Transaction<'_>, review: &str, now: Timestamp) -> Result<(), ReviewError> {
-    let (total, open, handled): (u32, u32, u32) = tx.query_row(
-        "SELECT COUNT(*), COALESCE(SUM(status = 'open'), 0), COALESCE(SUM(status IN ('sent', 'accepted')), 0) FROM review_comments WHERE review_id = ?",
-        params![review],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-    )?;
+    let (total, open, handled): (u32, u32, u32) =
+        tx.query_row("SELECT COUNT(*), COALESCE(SUM(status = 'open'), 0), COALESCE(SUM(status IN ('sent', 'accepted')), 0) FROM review_comments WHERE review_id = ?", params![review], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?;
     if total == 0 || open > 0 {
         return Ok(());
     }
@@ -964,7 +987,10 @@ mod tests {
         let draft_review = store.state("s-1").unwrap().draft.unwrap();
         let stored = &draft_review.comments[0];
         assert_eq!(stored.id, id);
-        assert_eq!((stored.parent.as_deref(), stored.kind, stored.path.as_deref(), stored.start_line, stored.end_side), (Some(answered.id.as_str()), CommentKind::Lines, Some("a.rs"), 7, Some(Side::Additions)));
+        assert_eq!(
+            (stored.parent.as_deref(), stored.kind, stored.path.as_deref(), stored.start_line, stored.end_side),
+            (Some(answered.id.as_str()), CommentKind::Lines, Some("a.rs"), 7, Some(Side::Additions))
+        );
         assert_eq!(stored.target, Some(Target::default()), "the agent review's target");
 
         assert!(matches!(store.add_draft_comment(reply("s-2", &answered.id, "x")), Err(ReviewError::NotFound(_))), "another session's comment");
@@ -1031,11 +1057,7 @@ mod tests {
                 [],
             )
             .unwrap();
-            conn.execute(
-                "INSERT INTO review_comments (id, review_id, kind, quote, version, text, status, seq) VALUES ('rc-old', 'rv-old', 'review', '', '', 'old', 'open', 0)",
-                [],
-            )
-            .unwrap();
+            conn.execute("INSERT INTO review_comments (id, review_id, kind, quote, version, text, status, seq) VALUES ('rc-old', 'rv-old', 'review', '', '', 'old', 'open', 0)", []).unwrap();
         }
         let mut store = Store::open(&path).unwrap();
         assert_eq!(store.get("rv-old").unwrap().comments[0].created_at, None);
@@ -1082,7 +1104,10 @@ mod tests {
         assert_eq!(by_id(&root).status, CommentStatus::Open);
         assert_eq!(by_id(&put.comments[1].id).status, CommentStatus::Sent, "a sibling stays as it was");
         let answered = by_id(&answer);
-        assert_eq!((answered.parent.as_deref(), answered.path.as_deref(), answered.start_line, answered.status, answered.created_at), (Some(root.as_str()), Some("a.rs"), 1, CommentStatus::Open, Some(Timestamp(4_000))));
+        assert_eq!(
+            (answered.parent.as_deref(), answered.path.as_deref(), answered.start_line, answered.status, answered.created_at),
+            (Some(root.as_str()), Some("a.rs"), 1, CommentStatus::Open, Some(Timestamp(4_000)))
+        );
         assert_eq!(answered.severity, None);
 
         let state = store.state("s-1").unwrap();

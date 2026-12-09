@@ -232,7 +232,10 @@ fn run_env(args: &[String]) {
     let mut removed = Vec::new();
     let mut set = Vec::new();
     let program = loop {
-        let Some(arg) = rest.next() else { eprintln!("run-env: no program"); exit(125) };
+        let Some(arg) = rest.next() else {
+            eprintln!("run-env: no program");
+            exit(125)
+        };
         if arg == "-u" {
             removed.push(rest.next().expect("a name after -u"));
         } else if let Some((key, value)) = arg.split_once('=') {
@@ -288,12 +291,7 @@ fn hostile_relay(args: &[String]) {
         out.write_all(banner.as_bytes()).unwrap();
         out.flush().unwrap();
     }
-    let mut child = Command::new(&args[1])
-        .args(&args[2..])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .expect("start the relayed command");
+    let mut child = Command::new(&args[1]).args(&args[2..]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().expect("start the relayed command");
     let child_in = child.stdin.take().unwrap();
     let child_out = child.stdout.take().unwrap();
     let frozen = Arc::new(AtomicBool::new(false));

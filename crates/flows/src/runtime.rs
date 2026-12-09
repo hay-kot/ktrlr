@@ -133,20 +133,19 @@ impl ScriptRuntime {
             })));
         }
         let context = Context::full(&runtime).map_err(|e| e.to_string())?;
-        context
-            .with(|ctx| -> Result<(), String> {
-                let nodes = Object::new(ctx.clone()).map_err(|e| e.to_string())?;
-                for spec in &specs {
-                    let source = format!("(function (msg, node, state, kv) {{\n{}\n}})", spec.code);
-                    let function: Function = ctx.eval(source).catch(&ctx).map_err(|e| format!("node {:?}: {}", spec.node, describe(&e.to_string())))?;
-                    let entry = Object::new(ctx.clone()).map_err(|e| e.to_string())?;
-                    entry.set("fn", function).map_err(|e| e.to_string())?;
-                    entry.set("state", Object::new(ctx.clone()).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-                    nodes.set(spec.node.as_str(), entry).map_err(|e| e.to_string())?;
-                }
-                ctx.globals().set("__nodes", nodes).map_err(|e| e.to_string())?;
-                Ok(())
-            })?;
+        context.with(|ctx| -> Result<(), String> {
+            let nodes = Object::new(ctx.clone()).map_err(|e| e.to_string())?;
+            for spec in &specs {
+                let source = format!("(function (msg, node, state, kv) {{\n{}\n}})", spec.code);
+                let function: Function = ctx.eval(source).catch(&ctx).map_err(|e| format!("node {:?}: {}", spec.node, describe(&e.to_string())))?;
+                let entry = Object::new(ctx.clone()).map_err(|e| e.to_string())?;
+                entry.set("fn", function).map_err(|e| e.to_string())?;
+                entry.set("state", Object::new(ctx.clone()).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+                nodes.set(spec.node.as_str(), entry).map_err(|e| e.to_string())?;
+            }
+            ctx.globals().set("__nodes", nodes).map_err(|e| e.to_string())?;
+            Ok(())
+        })?;
         Ok(Self { _runtime: runtime, context, specs: specs.into_iter().map(|spec| (spec.node.clone(), spec)).collect(), workflow: workflow.to_owned(), clock, deadline_nanos, timed_out })
     }
 

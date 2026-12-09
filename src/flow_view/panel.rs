@@ -9,9 +9,9 @@ use serde_json::{Value, json};
 
 use crate::daemon;
 use crate::inbox_view::panel::{MachineEntry, tag_slot};
-use crate::sessions::filter::{Filter, InboxFacts, Kind};
 use crate::new_session::machine_label;
 use crate::run_view::text;
+use crate::sessions::filter::{Filter, InboxFacts, Kind};
 use crate::settings::{color as c, z};
 use crate::ui::{self, time};
 
@@ -132,7 +132,10 @@ impl Listing {
 #[derive(Clone, Debug, PartialEq)]
 pub enum PanelRow {
     /// `unreachable` dims the label; the reason is in the connection strip.
-    Machine { name: String, unreachable: bool },
+    Machine {
+        name: String,
+        unreachable: bool,
+    },
     Workflow(WorkflowEntry),
 }
 
@@ -164,9 +167,14 @@ pub fn rows(listing: &Listing, filter: &Filter) -> Vec<PanelRow> {
 }
 
 pub enum PanelEvent {
-    Open { workflow: String },
+    Open {
+        workflow: String,
+    },
     /// The row's menu. `anchor` is its menu button, which the menu hangs from; None for a right-click, which opens at the pointer.
-    Menu { workflow: String, anchor: Option<Bounds<Pixels>> },
+    Menu {
+        workflow: String,
+        anchor: Option<Bounds<Pixels>>,
+    },
 }
 
 impl EventEmitter<PanelEvent> for WorkflowsPanel {}
@@ -318,10 +326,13 @@ impl WorkflowsPanel {
                     cx.emit(PanelEvent::Open { workflow: open.clone() });
                     cx.notify();
                 }))
-                .on_mouse_down(MouseButton::Right, cx.listener(move |_, _, _, cx| {
-                    cx.stop_propagation();
-                    cx.emit(PanelEvent::Menu { workflow: menu.clone(), anchor: None });
-                }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |_, _, _, cx| {
+                        cx.stop_propagation();
+                        cx.emit(PanelEvent::Menu { workflow: menu.clone(), anchor: None });
+                    }),
+                )
                 // The marks keep their places whether or not there are tags or an error, and give them to the menu button while the row is hovered.
                 .child(ui::hidden_on_hover(
                     div().flex_none().flex().items_center().gap(z(6.0)).child(tag_slot(&workflow.tags)).child(
@@ -374,8 +385,8 @@ impl Render for WorkflowsPanel {
 mod tests {
     // Not `super::*`: it re-exports gpui's own `test` attribute, which makes `#[test]` expand into itself.
     use super::{Listing, PanelRow, WorkflowEntry, WorkflowsPanel, rows};
-    use crate::sessions::filter::Filter;
     use crate::inbox_view::panel::MachineEntry;
+    use crate::sessions::filter::Filter;
     use serde_json::Value;
 
     pub(crate) fn reply() -> Value {
@@ -478,7 +489,17 @@ mod tests {
         assert_eq!(entry(&listing, "local/wf-triage").note(now).as_deref(), Some("Last polled 3m ago"));
         assert_eq!(entry(&listing, "local/wf-triage").note(5000 + 10_000).as_deref(), Some("Last polled just now"));
         assert_eq!(entry(&listing, "local/wf-alpha").note(now).as_deref(), Some("bad wire"));
-        let fresh = WorkflowEntry { id: "local/wf-new".into(), machine: "local".into(), title: "New".into(), error: None, node_errors: vec![], last_poll_at: None, next_due: None, run_nodes: vec![], tags: vec![] };
+        let fresh = WorkflowEntry {
+            id: "local/wf-new".into(),
+            machine: "local".into(),
+            title: "New".into(),
+            error: None,
+            node_errors: vec![],
+            last_poll_at: None,
+            next_due: None,
+            run_nodes: vec![],
+            tags: vec![],
+        };
         assert_eq!(fresh.note(now), None, "a workflow that never polled has no tooltip");
     }
 

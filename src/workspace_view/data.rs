@@ -432,11 +432,15 @@ mod schedule_tests {
             { "id": "daily", "name": "daily", "cron": "0 9 * * *", "prompt": "Go\n", "disabled": true, "on_missed": "skip" },
             { "id": "weekly", "name": "Weekly", "cron": "0 9 * * 1", "prompt": "Again", "disabled": false, "on_missed": "run" },
             { "name": "no id" }
-        ] })).unwrap();
-        assert_eq!(d.schedules, [
-            ScheduleSpec { id: "daily".into(), name: String::new(), cron: "0 9 * * *".into(), prompt: "Go".into(), disabled: true, skip_missed: true },
-            ScheduleSpec { id: "weekly".into(), name: "Weekly".into(), cron: "0 9 * * 1".into(), prompt: "Again".into(), disabled: false, skip_missed: false },
-        ]);
+        ] }))
+        .unwrap();
+        assert_eq!(
+            d.schedules,
+            [
+                ScheduleSpec { id: "daily".into(), name: String::new(), cron: "0 9 * * *".into(), prompt: "Go".into(), disabled: true, skip_missed: true },
+                ScheduleSpec { id: "weekly".into(), name: "Weekly".into(), cron: "0 9 * * 1".into(), prompt: "Again".into(), disabled: false, skip_missed: false },
+            ]
+        );
     }
 
     #[test]
@@ -448,10 +452,13 @@ mod schedule_tests {
         assert_eq!(update_input(&d, &f), Some(json!({ "workspace": "local/workspace/a", "name": "B", "command": "codex" })));
         f.schedules.push(ScheduleSpec { name: " Nightly ".into(), skip_missed: true, disabled: true, ..spec("b") });
         let sent = update_input(&d, &f).unwrap();
-        assert_eq!(sent["schedules"], json!([
-            { "id": "a", "cron": "0 9 * * 1-5", "prompt": "Review", "disabled": false, "on_missed": "run" },
-            { "id": "b", "name": "Nightly", "cron": "0 9 * * 1-5", "prompt": "Review", "disabled": true, "on_missed": "skip" },
-        ]));
+        assert_eq!(
+            sent["schedules"],
+            json!([
+                { "id": "a", "cron": "0 9 * * 1-5", "prompt": "Review", "disabled": false, "on_missed": "run" },
+                { "id": "b", "name": "Nightly", "cron": "0 9 * * 1-5", "prompt": "Review", "disabled": true, "on_missed": "skip" },
+            ])
+        );
         assert!(sent["schedules"][0].get("name").is_none(), "an empty name is left out");
     }
 

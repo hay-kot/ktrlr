@@ -412,11 +412,24 @@ pub trait DiffSource: Send + Sync + 'static {
 /// What `review.comment` writes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CommentWrite {
-    New { kind: CommentKind, path: Option<String>, start: Option<(Side, u32)>, end: Option<(Side, u32)>, version: Option<String>, text: String },
+    New {
+        kind: CommentKind,
+        path: Option<String>,
+        start: Option<(Side, u32)>,
+        end: Option<(Side, u32)>,
+        version: Option<String>,
+        text: String,
+    },
     /// A reply to an open agent comment.
-    Reply { parent: String, text: String },
+    Reply {
+        parent: String,
+        text: String,
+    },
     /// New text for a draft comment.
-    Edit { id: String, text: String },
+    Edit {
+        id: String,
+        text: String,
+    },
 }
 
 impl CommentWrite {
@@ -733,7 +746,10 @@ mod tests {
             ]
         }))
         .unwrap();
-        assert_eq!(state.replies.iter().map(|r| (r.comment.id.as_str(), r.comment.parent.as_deref(), r.by_agent())).collect::<Vec<_>>(), [("local/rc-2", Some("local/rc-1"), false), ("local/rc-3", Some("local/rc-1"), true)]);
+        assert_eq!(
+            state.replies.iter().map(|r| (r.comment.id.as_str(), r.comment.parent.as_deref(), r.by_agent())).collect::<Vec<_>>(),
+            [("local/rc-2", Some("local/rc-1"), false), ("local/rc-3", Some("local/rc-1"), true)]
+        );
     }
 
     #[test]
@@ -752,11 +768,19 @@ mod tests {
         assert_eq!((comments[1].parent.as_deref(), comments[1].lines_label(), comments[1].target.clone()), (Some("rc-9"), "changes".to_owned(), None));
 
         let target = Target { base: Base::Staged, ..Target::default() };
-        let lines = CommentWrite::New { kind: CommentKind::Lines, path: Some("a.rs".into()), start: Some((Side::Deletions, 2)), end: Some((Side::Additions, 4)), version: Some("v9".into()), text: "t".into() };
-        assert_eq!(lines.params("s-1", &target), json!({ "session": "s-1", "base": "staged", "kind": "lines", "path": "a.rs", "start_side": "deletions", "start_line": 2, "end_side": "additions", "end_line": 4, "version": "v9", "text": "t" }));
+        let lines =
+            CommentWrite::New { kind: CommentKind::Lines, path: Some("a.rs".into()), start: Some((Side::Deletions, 2)), end: Some((Side::Additions, 4)), version: Some("v9".into()), text: "t".into() };
+        assert_eq!(
+            lines.params("s-1", &target),
+            json!({ "session": "s-1", "base": "staged", "kind": "lines", "path": "a.rs", "start_side": "deletions", "start_line": 2, "end_side": "additions", "end_line": 4, "version": "v9", "text": "t" })
+        );
         let review = CommentWrite::New { kind: CommentKind::Review, path: None, start: None, end: None, version: None, text: "t".into() };
         assert_eq!(review.params("s-1", &Target::default()), json!({ "session": "s-1", "base": "branch", "kind": "review", "text": "t" }));
-        assert_eq!(CommentWrite::Reply { parent: "rc-9".into(), text: "t".into() }.params("s-1", &target), json!({ "session": "s-1", "parent": "rc-9", "text": "t" }), "a reply takes its place from the comment, not a target");
+        assert_eq!(
+            CommentWrite::Reply { parent: "rc-9".into(), text: "t".into() }.params("s-1", &target),
+            json!({ "session": "s-1", "parent": "rc-9", "text": "t" }),
+            "a reply takes its place from the comment, not a target"
+        );
         assert_eq!(CommentWrite::Edit { id: "rc-1".into(), text: "t".into() }.params("s-1", &target), json!({ "session": "s-1", "id": "rc-1", "text": "t" }));
         let send = SendRequest { note: Some("n".into()), to: Some(" ".into()), terminal: Some("codex".into()) };
         assert_eq!(send.params("s-1"), json!({ "session": "s-1", "note": "n", "terminal": "codex" }), "an empty place is left out");
@@ -765,8 +789,11 @@ mod tests {
     #[test]
     fn the_places_a_review_can_go_come_from_the_session_rows() {
         let rows: std::collections::BTreeMap<String, Value> = [
-            ("s-1", json!({ "kind": "code", "machine": "local", "state": "active", "terminals": [
-                { "name": "claude", "role": "agent", "status": "blocked" }, { "name": "codex", "role": "agent", "status": "idle" }, { "name": "shell", "role": "shell", "status": null } ] })),
+            (
+                "s-1",
+                json!({ "kind": "code", "machine": "local", "state": "active", "terminals": [
+                { "name": "claude", "role": "agent", "status": "blocked" }, { "name": "codex", "role": "agent", "status": "idle" }, { "name": "shell", "role": "shell", "status": null } ] }),
+            ),
             ("s-2", json!({ "kind": "chat", "machine": "local", "state": "active", "name": "notes" })),
             ("s-3", json!({ "kind": "chat", "machine": "local", "state": "stopped", "name": "asleep" })),
             ("s-4", json!({ "kind": "code", "machine": "local", "state": "active", "name": "other code" })),
@@ -793,7 +820,10 @@ mod tests {
         }))
         .unwrap();
         assert_eq!((changes.resolved.base, changes.files[0].letter(), changes.files[0].deletions), (Base::Uncommitted, "M", 2));
-        let file: FileDiff = serde_json::from_value(json!({ "path": "a.rs", "state": "text", "version": "v", "hunks": [{ "header": "@@ -1 +1 @@", "rows": [{ "kind": "addition", "old_line": 0, "new_line": 1, "text": "x" }] }] })).unwrap();
+        let file: FileDiff = serde_json::from_value(
+            json!({ "path": "a.rs", "state": "text", "version": "v", "hunks": [{ "header": "@@ -1 +1 @@", "rows": [{ "kind": "addition", "old_line": 0, "new_line": 1, "text": "x" }] }] }),
+        )
+        .unwrap();
         assert_eq!(file.hunks[0].rows[0].kind, RowKind::Addition);
     }
 }

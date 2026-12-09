@@ -26,9 +26,7 @@ static PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     let any_spaces = r"(?:(?<!:) (?!\w+:\/\/)(?!\.{0,2}\/)(?!~\/)[\w\-.~:\/?#@!$&*+;=%]+)*";
     let rooted = r"(?:\.\.\/|\.\/|(?<!\w)~\/|(?:[\w][\w\-.]*\/)*(?<!\w)\$[A-Za-z_]\w*\/|\.[\w][\w\-.]*\/|(?<![\w~\/])\/(?!\/))";
     let scheme_url = format!("(?:{schemes})(?:{ipv6}|{scheme_chars}+{bracketed})+{no_trailing_punctuation}");
-    let rooted_path = format!(
-        "{rooted}(?:{dotted}{path_chars}+{dotted_spaces}{no_trailing_colon}|{undotted}{path_chars}+{any_spaces}{no_trailing_colon})"
-    );
+    let rooted_path = format!("{rooted}(?:{dotted}{path_chars}+{dotted_spaces}{no_trailing_colon}|{undotted}{path_chars}+{any_spaces}{no_trailing_colon})");
     let bare_path = format!(r"{dotted}(?<!\$\d*)(?<!\w)[\w][\w\-.]*\/{path_chars}+{no_trailing_colon}");
     Regex::new(&format!("{scheme_url}|{rooted_path}|{bare_path}")).expect("link pattern")
 });
@@ -63,11 +61,7 @@ pub fn word(text: &str, at: usize) -> Option<Range<usize>> {
 
 /// Bare addresses refer to the hovered terminal's machine, never its names.
 pub fn terminal_address<'a>(word: &str, source: &str, live: impl IntoIterator<Item = &'a str>) -> Option<String> {
-    let address = if word.contains('/') {
-        word.to_owned()
-    } else {
-        crate::mirror::qualify(word, source.split_once('/').map(|(machine, _)| machine))
-    };
+    let address = if word.contains('/') { word.to_owned() } else { crate::mirror::qualify(word, source.split_once('/').map(|(machine, _)| machine)) };
     live.into_iter().any(|a| a == address).then_some(address)
 }
 
@@ -78,9 +72,7 @@ pub enum Target {
 }
 
 fn has_scheme(link: &str) -> bool {
-    link.split_once(':').is_some_and(|(s, _)| {
-        s.len() > 1 && s.starts_with(|c: char| c.is_ascii_alphabetic()) && s.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
-    })
+    link.split_once(':').is_some_and(|(s, _)| s.len() > 1 && s.starts_with(|c: char| c.is_ascii_alphabetic()) && s.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c)))
 }
 
 /// A spelling selected by the native detector or supplied by OSC 8. Owned so
@@ -103,8 +95,7 @@ pub fn resolve(link: &str, cwd: Option<&Path>, remote: bool) -> Resolved {
         return resolve_guest_url(link, crate::wsl::file_link_paths);
     }
     let (native, spelling, guest_file) = if has_scheme(link) {
-        let native = existing_file_url(link, remote)
-            .map_or_else(|| Target::Url(link.to_owned()), Target::File);
+        let native = existing_file_url(link, remote).map_or_else(|| Target::Url(link.to_owned()), Target::File);
         (Some(native), link, None)
     } else if let Some((host, path, spelling)) = local_file(link, cwd, guest, remote) {
         (Some(Target::File(host)), spelling, guest.then_some(path))
@@ -121,14 +112,17 @@ fn local_file<'a>(link: &'a str, cwd: Option<&Path>, guest: bool, remote: bool) 
     };
     // Windows ignores a trailing period when checking whether a path exists.
     if let Ok((host, path)) = paths(&full)
-        && !(cfg!(windows) && host.extension().is_some_and(|ext| ext.is_empty())) && host.exists()
+        && !(cfg!(windows) && host.extension().is_some_and(|ext| ext.is_empty()))
+        && host.exists()
     {
         return Some((host, path, link));
     }
     let full = full.to_str()?;
     // Strip punctuation in the original namespace, before converting to Windows.
     let bare = without_suffix(full, !remote);
-    if bare == full { return None; }
+    if bare == full {
+        return None;
+    }
     let (host, path) = paths(Path::new(bare)).ok()?;
     host.exists().then(|| (host, path, without_suffix(link, !remote)))
 }
@@ -145,7 +139,13 @@ fn expand_file(link: &str, cwd: Option<&Path>, guest: bool) -> Option<PathBuf> {
         PathBuf::from(link)
     };
     let abs = expanded.is_absolute() || (guest && expanded.to_string_lossy().starts_with('/'));
-    Some(if abs { expanded } else if guest { join_file_path(cwd?, expanded.to_str()?, true) } else { cwd?.join(expanded) })
+    Some(if abs {
+        expanded
+    } else if guest {
+        join_file_path(cwd?, expanded.to_str()?, true)
+    } else {
+        cwd?.join(expanded)
+    })
 }
 
 // Plain paths may end in a period, diagnostic coordinates or a line range.
@@ -209,9 +209,7 @@ fn place(raw: &str, bare: &str) -> Option<(u32, Option<u32>)> {
 }
 
 fn resolve_guest_url(link: &str, paths: impl FnOnce(&Path) -> Result<(PathBuf, PathBuf), String>) -> Resolved {
-    let mut resolved = Resolved {
-        raw: link.to_owned(), spelling_end: link.len(), remote: false, native: None, guest: true, guest_file: None,
-    };
+    let mut resolved = Resolved { raw: link.to_owned(), spelling_end: link.len(), remote: false, native: None, guest: true, guest_file: None };
     if let Some((_, spelling)) = handler_file_uri(link).filter(|(host, _)| host.is_empty() || host.eq_ignore_ascii_case("localhost")) {
         // Decode before converting. Keep the guest path for mods and use the
         // translated path for Windows. Never let Windows reinterpret a missing guest file.
@@ -238,11 +236,7 @@ fn link_variable(name: &str, cwd: Option<&Path>, home: Option<&Path>, guest: boo
 }
 
 fn join_file_path(base: &Path, rest: &str, guest: bool) -> PathBuf {
-    if guest && base.to_string_lossy().starts_with('/') {
-        PathBuf::from(format!("{}/{}", base.to_string_lossy().trim_end_matches('/'), rest))
-    } else {
-        base.join(rest)
-    }
+    if guest && base.to_string_lossy().starts_with('/') { PathBuf::from(format!("{}/{}", base.to_string_lossy().trim_end_matches('/'), rest)) } else { base.join(rest) }
 }
 
 fn is_number(text: &str) -> bool {
@@ -281,11 +275,7 @@ fn handler_file_uri(link: &str) -> Option<(&str, &str)> {
         return None;
     }
     let rest = rest.split(['?', '#']).next()?;
-    Some(if let Some(rest) = rest.strip_prefix("//").or_else(|| rest.strip_prefix(r"\\")) {
-        rest.split_at(rest.find(['/', '\\']).unwrap_or(rest.len()))
-    } else {
-        ("", rest)
-    })
+    Some(if let Some(rest) = rest.strip_prefix("//").or_else(|| rest.strip_prefix(r"\\")) { rest.split_at(rest.find(['/', '\\']).unwrap_or(rest.len())) } else { ("", rest) })
 }
 
 fn decode_file_url_path(path: &str) -> Option<String> {
@@ -317,7 +307,8 @@ fn can_verify_handler_path(path: &Path) -> bool {
         use std::path::{Component, Prefix};
 
         let bytes = path.as_os_str().as_encoded_bytes();
-        if bytes.starts_with(br"\\") || bytes.starts_with(b"//")
+        if bytes.starts_with(br"\\")
+            || bytes.starts_with(b"//")
             || matches!(path.components().next(), Some(Component::Prefix(prefix))
                 if matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..) | Prefix::DeviceNS(..)))
         {
@@ -398,7 +389,9 @@ impl Resolved {
             let Some(rule) = rules.iter().find(|rule| match rule.kind {
                 Kind::Url => is_url && rule.pattern.is_match(raw),
                 Kind::File => file_spelling.is_some_and(|path| rule.pattern.is_match(path)),
-            }) else { continue };
+            }) else {
+                continue;
+            };
             let link = match rule.kind {
                 Kind::Url => url_link.get_or_insert_with(|| json!({"kind": "url", "raw": raw, "url": raw})),
                 Kind::File => file_link.get_or_insert_with(|| {
@@ -412,8 +405,7 @@ impl Resolved {
                         match &native {
                             Some(Target::File(path)) => Some(path.as_path()),
                             _ if uri.is_some_and(|(host, _)| host.is_empty() || host.eq_ignore_ascii_case("localhost")) => {
-                                url_file = decoded.as_deref().map(file_url_path)
-                                    .filter(|path| can_verify_handler_path(path) && path.exists());
+                                url_file = decoded.as_deref().map(file_url_path).filter(|path| can_verify_handler_path(path) && path.exists());
                                 url_file.as_deref()
                             }
                             _ => None,
@@ -447,10 +439,7 @@ fn native_click(native: Target) -> Click {
 }
 
 /// Returns true when a mod handles the click and false when native opening can proceed.
-pub async fn dispatch<T, F>(
-    handlers: impl IntoIterator<Item = (String, T)>,
-    mut call: impl FnMut(&str, T) -> F,
-) -> Result<bool, (String, String)>
+pub async fn dispatch<T, F>(handlers: impl IntoIterator<Item = (String, T)>, mut call: impl FnMut(&str, T) -> F) -> Result<bool, (String, String)>
 where
     F: std::future::Future<Output = Result<String, String>>,
 {
@@ -531,7 +520,11 @@ pub fn open_path(path: &Path) -> Result<(), String> {
         return Err(format!("{} is not an absolute path", path.display()));
     }
     let meta = std::fs::metadata(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
-    if launches(path, &meta) { reveal(path) } else { open_system(path.as_os_str()) }
+    if launches(path, &meta) {
+        reveal(path)
+    } else {
+        open_system(path.as_os_str())
+    }
     Ok(())
 }
 
@@ -547,9 +540,45 @@ pub fn reveal_path(path: &Path) -> Result<(), String> {
 }
 
 const LAUNCHING_EXTENSIONS: &[&str] = &[
-    "app", "command", "tool", "terminal", "workflow", "pkg", "mpkg", "scpt", "applescript", "jar", "desktop", "appimage",
-    "sh", "bash", "zsh", "fish", "py", "rb", "pl", "exe", "bat", "cmd", "com", "msi", "ps1", "vbs", "vbe", "js", "jse",
-    "wsf", "scr", "lnk", "url", "webloc", "inetloc", "fileloc", "reg", "hta", "cpl",
+    "app",
+    "command",
+    "tool",
+    "terminal",
+    "workflow",
+    "pkg",
+    "mpkg",
+    "scpt",
+    "applescript",
+    "jar",
+    "desktop",
+    "appimage",
+    "sh",
+    "bash",
+    "zsh",
+    "fish",
+    "py",
+    "rb",
+    "pl",
+    "exe",
+    "bat",
+    "cmd",
+    "com",
+    "msi",
+    "ps1",
+    "vbs",
+    "vbe",
+    "js",
+    "jse",
+    "wsf",
+    "scr",
+    "lnk",
+    "url",
+    "webloc",
+    "inetloc",
+    "fileloc",
+    "reg",
+    "hta",
+    "cpl",
 ];
 
 fn launches(path: &Path, meta: &std::fs::Metadata) -> bool {
@@ -560,7 +589,10 @@ fn launches(path: &Path, meta: &std::fs::Metadata) -> bool {
         meta.is_file() && meta.permissions().mode() & 0o111 != 0
     };
     #[cfg(not(unix))]
-    let executable = { let _ = meta; false };
+    let executable = {
+        let _ = meta;
+        false
+    };
     by_name || executable
 }
 
@@ -593,9 +625,7 @@ fn open_system(arg: &std::ffi::OsStr) {
     std::thread::spawn(move || {
         let initialized = unsafe { CoInitializeEx(std::ptr::null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32) };
         // Explorer interprets '=' as its own arguments; the handler gets a literal target.
-        let result = unsafe {
-            ShellExecuteW(std::ptr::null_mut(), std::ptr::null(), wide.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL)
-        } as isize;
+        let result = unsafe { ShellExecuteW(std::ptr::null_mut(), std::ptr::null(), wide.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) } as isize;
         if result <= 32 {
             tracing::warn!("cannot open link: ShellExecuteW returned {result}");
         }
@@ -613,11 +643,7 @@ fn open_system(arg: &std::ffi::OsStr) {
 
 #[cfg(not(windows))]
 fn run_opener(command: &mut std::process::Command) {
-    let spawned = command
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
+    let spawned = command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
     match spawned {
         // Reaped off the UI thread so it never lingers as a zombie.
         Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
@@ -678,10 +704,12 @@ mod tests {
         std::fs::write(&file, "").unwrap();
         let active = vec![("viewer".into(), rules(json!([{"kind":"file", "pattern":r"\.txt$"}])))];
         let raw = "FiLe://LOCALHOST/home/test/sub/../a%20b%23.txt";
-        let resolve = |raw| resolve_guest_url(raw, |path| {
-            assert_eq!(path, Path::new("/home/test/sub/../a b#.txt"));
-            Ok((file.clone(), PathBuf::from("/home/test/a b#.txt")))
-        });
+        let resolve = |raw| {
+            resolve_guest_url(raw, |path| {
+                assert_eq!(path, Path::new("/home/test/sub/../a b#.txt"));
+                Ok((file.clone(), PathBuf::from("/home/test/a b#.txt")))
+            })
+        };
         let hit = resolve(raw).click(&active).unwrap();
         assert_eq!(hit.native, Some(Target::File(file.clone())));
         assert_eq!(hit.handlers[0].1, json!({"kind":"file", "raw":raw, "path":"/home/test/a b#.txt"}));
@@ -732,7 +760,8 @@ mod tests {
             ("viewer".into(), rules(json!([{"kind": "file", "pattern": "\\.png$"}]))),
             ("browser".into(), rules(json!([{"kind": "url", "pattern": "^https?:"}]))),
             ("specialist".into(), localhost),
-        ].to_vec();
+        ]
+        .to_vec();
         let url = "http://localhost:8123/view.png?a=1#anchor";
         let hit = resolve(url, None, true).click(&active).unwrap();
         let payload = json!({"kind":"url", "raw":url, "url":url});
@@ -761,10 +790,13 @@ mod tests {
         #[cfg(unix)]
         std::fs::write(cwd.join("src/main.rs:7"), "").unwrap();
         let literal = if cfg!(unix) { "./src/main.rs:7" } else { "./src/main.rs" };
-        let active = vec![("editor".into(), rules(json!([
-            {"kind": "url", "pattern": r"^(?:https?://localhost:|tel:|file://nas/)"},
-            {"kind": "file", "pattern": r"\.(png|rs|txt|ini)$|^(\./src/main\.rs:7|src/\.\.)$"}
-        ])))];
+        let active = vec![(
+            "editor".into(),
+            rules(json!([
+                {"kind": "url", "pattern": r"^(?:https?://localhost:|tel:|file://nas/)"},
+                {"kind": "file", "pattern": r"\.(png|rs|txt|ini)$|^(\./src/main\.rs:7|src/\.\.)$"}
+            ])),
+        )];
         let unmatched = vec![("unused".into(), rules(json!([{"kind":"file","pattern":"^$"},{"kind":"url","pattern":"^$"}])))];
         let f = |path: &str| Some(Target::File(cwd.join(path)));
         let u = |url: &str| Some(Target::Url(url.into()));
@@ -772,9 +804,7 @@ mod tests {
         let full_url = "http://localhost:8123/view.png?a=1#anchor";
         let nas = "file://nas/tmp/plot.png";
         let slashed = cwd.join("plot.png").to_string_lossy().replace('\\', "/");
-        let encoded: String = slashed.bytes().map(|b| {
-            if b.is_ascii_alphanumeric() || b"/-._~:".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }
-        }).collect();
+        let encoded: String = slashed.bytes().map(|b| if b.is_ascii_alphanumeric() || b"/-._~:".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
         let root = if cfg!(windows) { "/" } else { "" };
         let file_uri = format!("file://localhost{root}{encoded}");
         let upper_uri = format!("FiLe://LOCALHOST{root}{encoded}");
@@ -823,7 +853,10 @@ mod tests {
                 match kind {
                     Url => json!({"kind":"url", "raw":expected_raw, "url":expected_raw}),
                     File => {
-                        let path = match &expected_pass { Some(Target::File(path)) => Some(path.as_path()), _ => None };
+                        let path = match &expected_pass {
+                            Some(Target::File(path)) => Some(path.as_path()),
+                            _ => None,
+                        };
                         let mut link = json!({"kind":"file", "raw":expected_raw, "path":path.map(Path::to_string_lossy)});
                         let place = match expected_raw {
                             "src/main.rs:12:5" => Some((12, Some(5))),
@@ -910,13 +943,8 @@ mod tests {
         std::fs::write(dir.join("plot.png"), "").unwrap();
         let slashed = dir.to_string_lossy().replace('\\', "/");
         let root = if cfg!(windows) { "/" } else { "" };
-        let encoded: String = slashed.bytes().map(|b| {
-            if b.is_ascii_alphanumeric() || b"/-._~:".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }
-        }).collect();
-        let active = vec![
-            ("files".into(), rules(json!([{"kind":"file", "pattern":r"\.png$"}]))),
-            ("urls".into(), rules(json!([{"kind":"url", "pattern":"(?i)^file:"}]))),
-        ];
+        let encoded: String = slashed.bytes().map(|b| if b.is_ascii_alphanumeric() || b"/-._~:".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+        let active = vec![("files".into(), rules(json!([{"kind":"file", "pattern":r"\.png$"}]))), ("urls".into(), rules(json!([{"kind":"url", "pattern":"(?i)^file:"}])))];
         let urls_only = vec![active[1].clone()];
         let drive_uri = "file:C:/Windows/win.ini";
         assert_eq!(resolve(drive_uri, None, true).click(&urls_only).unwrap().native, None);
@@ -960,11 +988,7 @@ mod tests {
                     let hit = resolve(&raw, None, remote).click(&urls_only).unwrap();
                     assert_eq!(hit.handlers, [("urls".to_owned(), url)], "{raw}");
                     assert_eq!(hit.native, native, "{raw}");
-                    assert_eq!(
-                        resolve(&raw, None, remote).click(&unmatched),
-                        original.clone().map(native_click),
-                        "{raw}"
-                    );
+                    assert_eq!(resolve(&raw, None, remote).click(&unmatched), original.clone().map(native_click), "{raw}");
                 }
             }
         }
@@ -995,7 +1019,11 @@ mod tests {
 
     #[test]
     fn dispatch_keeps_passing_in_order_and_stops_on_handled_or_error() {
-        use std::{future::{Future, ready}, pin::pin, task::{Context, Poll, Waker}};
+        use std::{
+            future::{Future, ready},
+            pin::pin,
+            task::{Context, Poll, Waker},
+        };
 
         for (second, expected, calls) in [
             (Ok("pass"), Ok(false), 3),
@@ -1041,10 +1069,7 @@ mod tests {
             ("also match http://example.com non-secure links", "http://example.com"),
             ("match tel://+12123456789 phone numbers", "tel://+12123456789"),
             ("match with query url https://example.com?query=1&other=2 and more text.", "https://example.com?query=1&other=2"),
-            (
-                "url with dashes [mode 2027](https://github.com/contour-terminal/terminal-unicode-core) for better unicode support",
-                "https://github.com/contour-terminal/terminal-unicode-core",
-            ),
+            ("url with dashes [mode 2027](https://github.com/contour-terminal/terminal-unicode-core) for better unicode support", "https://github.com/contour-terminal/terminal-unicode-core"),
             ("dot.http://example.com", "http://example.com"),
             ("weird characters https://example.com/~user/?query=1&other=2#hash and more", "https://example.com/~user/?query=1&other=2#hash"),
             ("square brackets https://example.com/[foo] and more", "https://example.com/[foo]"),
@@ -1140,10 +1165,7 @@ mod tests {
 
     #[test]
     fn editor_remote_links_keep_their_whole_uri() {
-        for url in [
-            "cursor://vscode-remote/ssh-remote+dev_host/data/1/user/my_project",
-            "vscode://vscode-remote/ssh-remote+dev_host/data/1/user/my_project",
-        ] {
+        for url in ["cursor://vscode-remote/ssh-remote+dev_host/data/1/user/my_project", "vscode://vscode-remote/ssh-remote+dev_host/data/1/user/my_project"] {
             let text = format!("Open {url} to continue.");
             let at = text.find(url).unwrap();
             let range = find(&text, at).unwrap();
@@ -1256,10 +1278,7 @@ mod tests {
         std::fs::write(&path, "").unwrap();
         // As programs write them: every byte outside the unreserved set encoded.
         let slashed = path.to_str().unwrap().replace('\\', "/");
-        let encoded: String = slashed
-            .bytes()
-            .map(|b| if b.is_ascii_alphanumeric() || b"/-._~:".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
-            .collect();
+        let encoded: String = slashed.bytes().map(|b| if b.is_ascii_alphanumeric() || b"/-._~:".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
         let root = if cfg!(windows) { "/" } else { "" };
         let file = Some(Target::File(path.clone()));
         assert_eq!(native_target(&format!("file://{root}{encoded}"), None), file);

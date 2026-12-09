@@ -117,9 +117,7 @@ pub fn known_tags() -> Vec<String> {
     known.extend(crate::daemon::with_tasks(|t| t.items.values().flat_map(of).collect::<Vec<_>>()));
     known.extend(crate::daemon::with_inbox_tags(<[String]>::to_vec));
     known.extend(crate::daemon::with_workflow_tags(<[String]>::to_vec));
-    known.extend(crate::daemon::with_workspaces(|w| {
-        w.items.values().flat_map(|row| of(row).into_iter().chain(row["schedules"].as_array().into_iter().flatten().flat_map(of))).collect::<Vec<_>>()
-    }));
+    known.extend(crate::daemon::with_workspaces(|w| w.items.values().flat_map(|row| of(row).into_iter().chain(row["schedules"].as_array().into_iter().flatten().flat_map(of))).collect::<Vec<_>>()));
     known
 }
 
@@ -330,60 +328,45 @@ impl Render for TagInput {
         let suggestions = if focused { self.suggestions() } else { Vec::new() };
         let chips = self.tags.list.iter().enumerate().map(|(i, tag)| {
             let picked = self.picked == Some(i);
-            chip(tag.clone(), None, Tone::Neutral)
-                .id(("tag-chip", i))
-                .pr(z(3.0))
-                .when(picked, |d| d.border_1().border_color(c("focus")))
-                .child(
-                    div()
-                        .id(("tag-chip-x", i))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(z(14.0))
-                        .rounded(z(tokens::radius::SM))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(c("hover")))
-                        .on_click(cx.listener(move |this, _, _, cx| this.remove(i, cx)))
-                        .child(icon(Icon::Close, 9.0, c("muted"))),
-                )
+            chip(tag.clone(), None, Tone::Neutral).id(("tag-chip", i)).pr(z(3.0)).when(picked, |d| d.border_1().border_color(c("focus"))).child(
+                div()
+                    .id(("tag-chip-x", i))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(z(14.0))
+                    .rounded(z(tokens::radius::SM))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(c("hover")))
+                    .on_click(cx.listener(move |this, _, _, cx| this.remove(i, cx)))
+                    .child(icon(Icon::Close, 9.0, c("muted"))),
+            )
         });
         let list = (!suggestions.is_empty()).then(|| {
-            deferred(
-                anchored().snap_to_window_with_margin(px(8.0)).child(
-                    div()
-                        .id("tag-suggestions")
-                        .mt(z(4.0))
-                        .min_w(z(180.0))
-                        .p(z(4.0))
-                        .rounded(z(tokens::radius::LG))
-                        .border_1()
-                        .border_color(c("border"))
-                        .bg(c("popover"))
-                        .shadow_lg()
-                        .occlude()
-                        .children(suggestions.iter().enumerate().map(|(i, tag)| {
-                            let tag = tag.clone();
-                            div()
-                                .id(("tag-suggestion", i))
-                                .px(z(8.0))
-                                .py(z(4.0))
-                                .rounded(z(tokens::radius::CONTROL_SM))
-                                .text_size(z(tokens::text::BODY))
-                                .cursor_pointer()
-                                .when(self.highlighted == Some(i), |d| d.bg(c("selected")))
-                                .hover(|s| s.bg(c("hover")))
-                                .on_click(cx.listener({
-                                    let tag = tag.clone();
-                                    move |this, _, window, cx| {
-                                        this.commit(&tag, window, cx);
-                                        this.focus(window, cx);
-                                    }
-                                }))
-                                .child(tag)
-                        })),
+            deferred(anchored().snap_to_window_with_margin(px(8.0)).child(
+                div().id("tag-suggestions").mt(z(4.0)).min_w(z(180.0)).p(z(4.0)).rounded(z(tokens::radius::LG)).border_1().border_color(c("border")).bg(c("popover")).shadow_lg().occlude().children(
+                    suggestions.iter().enumerate().map(|(i, tag)| {
+                        let tag = tag.clone();
+                        div()
+                            .id(("tag-suggestion", i))
+                            .px(z(8.0))
+                            .py(z(4.0))
+                            .rounded(z(tokens::radius::CONTROL_SM))
+                            .text_size(z(tokens::text::BODY))
+                            .cursor_pointer()
+                            .when(self.highlighted == Some(i), |d| d.bg(c("selected")))
+                            .hover(|s| s.bg(c("hover")))
+                            .on_click(cx.listener({
+                                let tag = tag.clone();
+                                move |this, _, window, cx| {
+                                    this.commit(&tag, window, cx);
+                                    this.focus(window, cx);
+                                }
+                            }))
+                            .child(tag)
+                    }),
                 ),
-            )
+            ))
             // Above a dialog, which the field often sits in.
             .with_priority(super::select::POPOVER_PRIORITY)
         });

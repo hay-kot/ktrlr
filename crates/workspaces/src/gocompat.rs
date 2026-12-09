@@ -74,14 +74,7 @@ fn is_print(c: char) -> bool {
     if c == ' ' {
         return true;
     }
-    matches!(
-        c.general_category_group(),
-        GeneralCategoryGroup::Letter
-            | GeneralCategoryGroup::Mark
-            | GeneralCategoryGroup::Number
-            | GeneralCategoryGroup::Punctuation
-            | GeneralCategoryGroup::Symbol
-    )
+    matches!(c.general_category_group(), GeneralCategoryGroup::Letter | GeneralCategoryGroup::Mark | GeneralCategoryGroup::Number | GeneralCategoryGroup::Punctuation | GeneralCategoryGroup::Symbol)
 }
 
 /// `utf8.DecodeRune`: `None` with width 1 for an invalid byte.
@@ -331,10 +324,7 @@ mod tests {
         // serde_json and Go agree on control characters: short escapes for
         // \b \f \n \r \t and lowercase \u00xx for the rest, and neither
         // escapes 0x7f.
-        assert_eq!(
-            go_json_escape(&raw),
-            "{\"A\":\"\\u003c\\u003e\\u0026\\u2028\\u2029\\b\\f\\u001f\x7f\\t\\n\\r\\\"\\\\/\u{e9}\"}"
-        );
+        assert_eq!(go_json_escape(&raw), "{\"A\":\"\\u003c\\u003e\\u0026\\u2028\\u2029\\b\\f\\u001f\x7f\\t\\n\\r\\\"\\\\/\u{e9}\"}");
     }
 
     #[test]

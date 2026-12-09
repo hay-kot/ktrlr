@@ -177,8 +177,8 @@ pub(crate) fn remove_outside(inner: &Arc<Inner>, plugin: &str) -> Result<(), Rpc
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
     use crate::Caller;
+    use serde_json::json;
 
     use super::*;
 

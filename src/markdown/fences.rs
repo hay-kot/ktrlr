@@ -162,7 +162,11 @@ pub enum Fence {
         index: usize,
     },
     /// The body did not fit the fence: the reason and the raw YAML.
-    Invalid { lang: String, error: String, source: String },
+    Invalid {
+        lang: String,
+        error: String,
+        source: String,
+    },
     /// The reader's own header, which it puts first in the document (`reader::with_header`).
     Header(super::reader::Header),
 }
@@ -178,10 +182,7 @@ pub fn parse(lang: &str, body: &str) -> Option<Fence> {
         }
         // Mermaid's own parse runs in the renderer, so no body is invalid here.
         Kind::Mermaid => {
-            return Some(Fence::Mermaid {
-                source: mermaid_source(body),
-                index: 0,
-            });
+            return Some(Fence::Mermaid { source: mermaid_source(body), index: 0 });
         }
     };
     Some(parsed.unwrap_or_else(|e| Fence::Invalid { lang: lang.to_owned(), error: e.to_string(), source: body.to_owned() }))
@@ -217,11 +218,7 @@ pub fn mermaid_fences(markdown: &str) -> Vec<MermaidFence> {
     let mut open: Option<Open> = None;
     let finish = |open: Open, fences: &mut Vec<MermaidFence>| {
         if open.mermaid {
-            fences.push(MermaidFence {
-                index: fences.len(),
-                line: open.line,
-                source: mermaid_source(&open.body.join("\n")),
-            });
+            fences.push(MermaidFence { index: fences.len(), line: open.line, source: mermaid_source(&open.body.join("\n")) });
         }
     };
     for (n, line) in markdown.lines().enumerate() {
@@ -235,22 +232,14 @@ pub fn mermaid_fences(markdown: &str) -> Vec<MermaidFence> {
         let length = line.chars().take_while(|c| *c == mark).count();
         let rest = &line[length..];
         match &mut open {
-            Some(current)
-                if mark == current.mark && length >= current.length && rest.trim().is_empty() =>
-            {
+            Some(current) if mark == current.mark && length >= current.length && rest.trim().is_empty() => {
                 let closed = open.take().expect("matched Some");
                 finish(closed, &mut fences);
             }
             Some(current) => current.body.push(line.to_owned()),
             None if length >= 3 && !(mark == '`' && rest.contains('`')) => {
                 let language = rest.split_whitespace().next().unwrap_or("");
-                open = Some(Open {
-                    mark,
-                    length,
-                    line: line_number,
-                    mermaid: language == "mermaid",
-                    body: Vec::new(),
-                });
+                open = Some(Open { mark, length, line: line_number, mermaid: language == "mermaid", body: Vec::new() });
             }
             None => {}
         }
@@ -431,7 +420,14 @@ fn render_tree(tree: &Tree, key: usize, density: Density, window: &mut Window, c
                 .pl(z(10.0 + 14.0 * row.depth as f32))
                 .pr(z(10.0))
                 .child(div().flex_none().child(leading))
-                .child(div().flex_none().font_family(mono()).text_size(z(tokens::text::BODY)).when(row.file.as_ref().is_some_and(|f| f.status == Some(Status::Deleted)), |d| d.line_through().text_color(c("dim"))).child(row.name.clone()));
+                .child(
+                    div()
+                        .flex_none()
+                        .font_family(mono())
+                        .text_size(z(tokens::text::BODY))
+                        .when(row.file.as_ref().is_some_and(|f| f.status == Some(Status::Deleted)), |d| d.line_through().text_color(c("dim")))
+                        .child(row.name.clone()),
+                );
             if is_dir {
                 line = line.cursor_pointer().hover(|s| s.bg(c("hover"))).on_click(move |_, _, cx| {
                     state.update(cx, |set, cx| {
@@ -515,10 +511,12 @@ fn render_calls(root: &Call, key: usize, window: &mut Window, cx: &mut App) -> A
             .pr(z(10.0))
             .cursor_pointer()
             .when(!is_selected, |d| d.hover(|s| s.bg(c("hover"))))
-            .on_click(move |_, _, cx| state.update(cx, |s, cx| {
-                *s = pick.clone();
-                cx.notify();
-            }))
+            .on_click(move |_, _, cx| {
+                state.update(cx, |s, cx| {
+                    *s = pick.clone();
+                    cx.notify();
+                })
+            })
             .child(div().flex_none().font_family(mono()).text_size(z(tokens::text::BODY)).text_color(if kind == CallKind::External { c("muted") } else { c("foreground") }).child(call.name.clone()))
             .when_some(call.at.clone(), |d, at| d.child(div().flex_none().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(at)))
             .child(div().flex_1().min_w_0().truncate().text_size(z(tokens::text::DETAIL)).text_color(c("muted")).child(call.note.clone().unwrap_or_default()));
@@ -530,7 +528,22 @@ fn render_calls(root: &Call, key: usize, window: &mut Window, cx: &mut App) -> A
     while let Some((_, d, more)) = open_mores.pop() {
         list = list.child(more_row(d, more));
     }
-    list.when_some(explain, |d, text| d.child(div().mt(z(6.0)).mx(z(8.0)).px(z(10.0)).py(z(8.0)).rounded(z(tokens::radius::MD)).border_t_1().border_color(c("border")).text_size(z(tokens::text::BODY)).text_color(c("foreground")).child(text))).into_any_element()
+    list.when_some(explain, |d, text| {
+        d.child(
+            div()
+                .mt(z(6.0))
+                .mx(z(8.0))
+                .px(z(10.0))
+                .py(z(8.0))
+                .rounded(z(tokens::radius::MD))
+                .border_t_1()
+                .border_color(c("border"))
+                .text_size(z(tokens::text::BODY))
+                .text_color(c("foreground"))
+                .child(text),
+        )
+    })
+    .into_any_element()
 }
 
 fn more_row(depth: usize, more: u32) -> Div {
@@ -588,7 +601,11 @@ fn render_forge(forge: &Forge, key: usize) -> AnyElement {
                     .gap(z(8.0))
                     .child(div().flex_none().text_size(z(tokens::text::CAPTION)).font_weight(FontWeight::SEMIBOLD).text_color(color).child(state))
                     .child(div().flex_none().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(format!("{} {}", if item.kind == ForgeKind::Pr { "PR" } else { "Issue" }, item.reference)))
-                    .children(item.labels.iter().map(|l| div().flex_none().px(z(6.0)).rounded(z(tokens::radius::SM)).bg(c("chip")).text_color(c("chip_foreground")).text_size(z(tokens::text::CAPTION)).child(l.clone()))),
+                    .children(
+                        item.labels
+                            .iter()
+                            .map(|l| div().flex_none().px(z(6.0)).rounded(z(tokens::radius::SM)).bg(c("chip")).text_color(c("chip_foreground")).text_size(z(tokens::text::CAPTION)).child(l.clone())),
+                    ),
             )
             .child(div().text_size(z(tokens::text::FIELD)).font_weight(FontWeight::MEDIUM).text_color(c("foreground")).child(item.title.clone()))
             .when(!meta.is_empty(), |d| d.child(div().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(meta.join(" · "))))
@@ -718,45 +735,22 @@ mod tests {
     #[test]
     fn a_mermaid_fence_keeps_its_text_and_is_not_yaml() {
         assert_eq!(Kind::of("mermaid"), Some(Kind::Mermaid));
-        assert_eq!(
-            parse("mermaid", "flowchart LR\n  A --> B: [not yaml\n\n"),
-            Some(Fence::Mermaid {
-                source: "flowchart LR\n  A --> B: [not yaml".into(),
-                index: 0
-            })
-        );
+        assert_eq!(parse("mermaid", "flowchart LR\n  A --> B: [not yaml\n\n"), Some(Fence::Mermaid { source: "flowchart LR\n  A --> B: [not yaml".into(), index: 0 }));
     }
 
     #[test]
     fn mermaid_fences_come_in_order_and_only_from_column_one() {
         let doc = "# T\n\n```mermaid\nflowchart LR\n  A-->B\n```\n\n- item\n\n  ```mermaid\n  graph TD\n  ```\n\n````md\n```mermaid\nnested\n```\n````\n\n~~~mermaid\nsequenceDiagram\n  A->>B: hi\n~~~\n\n> ```mermaid\n> graph LR\n> ```\n";
-        let found: Vec<(usize, usize, String)> = mermaid_fences(doc)
-            .into_iter()
-            .map(|f| (f.index, f.line, f.source))
-            .collect();
-        assert_eq!(
-            found,
-            [
-                (0, 3, "flowchart LR\n  A-->B".to_owned()),
-                (1, 20, "sequenceDiagram\n  A->>B: hi".to_owned())
-            ],
-            "one in a list, one inside a longer fence and one in a quote are code"
-        );
+        let found: Vec<(usize, usize, String)> = mermaid_fences(doc).into_iter().map(|f| (f.index, f.line, f.source)).collect();
+        assert_eq!(found, [(0, 3, "flowchart LR\n  A-->B".to_owned()), (1, 20, "sequenceDiagram\n  A->>B: hi".to_owned())], "one in a list, one inside a longer fence and one in a quote are code");
     }
 
     #[test]
     fn the_header_block_does_not_count_and_an_unclosed_fence_runs_to_the_end() {
-        let header = super::super::reader::Header {
-            title: Some("T".into()),
-            ..Default::default()
-        };
-        let doc =
-            super::super::reader::with_header(&header, "text\n\n```mermaid\ngraph TD\n  A-->B\n");
+        let header = super::super::reader::Header { title: Some("T".into()), ..Default::default() };
+        let doc = super::super::reader::with_header(&header, "text\n\n```mermaid\ngraph TD\n  A-->B\n");
         let found = mermaid_fences(&doc);
         assert_eq!(found.len(), 1);
-        assert_eq!(
-            (found[0].index, found[0].line, found[0].source.as_str()),
-            (0, 7, "graph TD\n  A-->B")
-        );
+        assert_eq!((found[0].index, found[0].line, found[0].source.as_str()), (0, 7, "graph TD\n  A-->B"));
     }
 }

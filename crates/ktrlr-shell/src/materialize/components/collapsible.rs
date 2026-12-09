@@ -11,26 +11,15 @@
 //! one `children` list cannot say "this one is different": the content has to
 //! be renderable somewhere else, or not at all.
 
-use gpui::{
-    AnyElement, IntoElement as _, ParentElement as _, Refineable as _, StyleRefinement,
-    Styled as _, prelude::FluentBuilder as _,
-};
+use gpui::{AnyElement, IntoElement as _, ParentElement as _, Refineable as _, StyleRefinement, Styled as _, prelude::FluentBuilder as _};
 use gpui_base::Collapsible;
 
-use crate::materialize::{
-    Behavior, Children, Slots, StateStyles, take_slot, warn_unhonoured_a11y, warn_unread_slots,
-};
+use crate::materialize::{Behavior, Children, Slots, StateStyles, take_slot, warn_unhonoured_a11y, warn_unread_slots};
 
 /// The collapsible root. It has no `new(id)`, so `id()` is not ignored here:
 /// it names the element for motion, which is the one thing an identity buys on
 /// something neither interactive nor stateful.
-pub(in crate::materialize) fn collapsible(
-    refinement: StyleRefinement,
-    behavior: Behavior,
-    states: StateStyles,
-    mut slots: Slots,
-    children: Children,
-) -> AnyElement {
+pub(in crate::materialize) fn collapsible(refinement: StyleRefinement, behavior: Behavior, states: StateStyles, mut slots: Slots, children: Children) -> AnyElement {
     let content = take_slot(&mut slots, "content");
     warn_unread_slots(&slots, "Collapsible");
     warn_unhonoured_a11y(&behavior, "Collapsible", &[]);
@@ -40,9 +29,7 @@ pub(in crate::materialize) fn collapsible(
     // hover, active and focus have nowhere to land. As with `Switch`, saying so
     // beats dropping them without a word.
     if states.hover.is_some() || states.active.is_some() || states.focus.is_some() {
-        tracing::warn!(
-            "state styles on a Collapsible are ignored; put them on the element around it"
-        );
+        tracing::warn!("state styles on a Collapsible are ignored; put them on the element around it");
     }
 
     // Ordinary children first, then the content — base renders both in the
@@ -55,7 +42,5 @@ pub(in crate::materialize) fn collapsible(
     let mut element = Collapsible::new().open(behavior.open.unwrap_or(false));
     element.style().refine(&refinement);
     element.extend(children);
-    element
-        .when_some(content, |collapsible, content| collapsible.content(content))
-        .into_any_element()
+    element.when_some(content, |collapsible, content| collapsible.content(content)).into_any_element()
 }

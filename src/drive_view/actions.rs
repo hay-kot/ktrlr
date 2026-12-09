@@ -81,7 +81,19 @@ impl Action {
     }
 }
 
-const ALL: [Action; 11] = [Action::NewFolder, Action::Rename, Action::Move, Action::Reveal, Action::CopyPath, Action::CopyMarkdown, Action::SaveMarkdown, Action::CopyShareLink, Action::Send, Action::EditTags, Action::Delete];
+const ALL: [Action; 11] = [
+    Action::NewFolder,
+    Action::Rename,
+    Action::Move,
+    Action::Reveal,
+    Action::CopyPath,
+    Action::CopyMarkdown,
+    Action::SaveMarkdown,
+    Action::CopyShareLink,
+    Action::Send,
+    Action::EditTags,
+    Action::Delete,
+];
 
 pub fn parse(id: &str) -> Option<Action> {
     ALL.into_iter().find(|a| a.id() == id)
@@ -254,13 +266,7 @@ pub fn session_machine(items: &BTreeMap<String, Value>, id: &str) -> String {
 /// The agent terminal's status that matters most to a sender: a prompt it waits on, then work, then rest.
 fn agent_status(item: &Value) -> Option<&'static str> {
     let rank = |s: &str| ["blocked", "working", "idle", "done"].iter().position(|w| *w == s);
-    item["terminals"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|t| t["role"] == "agent")
-        .filter_map(|t| crate::sessions::static_status(t["status"].as_str()))
-        .min_by_key(|s| rank(s))
+    item["terminals"].as_array().into_iter().flatten().filter(|t| t["role"] == "agent").filter_map(|t| crate::sessions::static_status(t["status"].as_str())).min_by_key(|s| rank(s))
 }
 
 /// The rows of Send to agent: the active sessions and chats of every machine, sessions first. A path means
@@ -394,7 +400,10 @@ mod tests {
     fn only_a_markdown_document_in_the_top_bar_offers_copy_and_save_as_markdown_after_copy_path() {
         let md = Facts { markdown: true, ..facts() };
         let document = Target::Document("plans/a.md".into());
-        assert_eq!(labels(&entries(&document, &md, true)), ["Rename", "Move to\u{2026}", "Edit tags\u{2026}", "-", &reveal(), "Copy path", "Copy as Markdown", "Save as Markdown\u{2026}", "Send to agent\u{2026}", "-", "Delete"]);
+        assert_eq!(
+            labels(&entries(&document, &md, true)),
+            ["Rename", "Move to\u{2026}", "Edit tags\u{2026}", "-", &reveal(), "Copy path", "Copy as Markdown", "Save as Markdown\u{2026}", "Send to agent\u{2026}", "-", "Delete"]
+        );
         assert!(!labels(&entries(&document, &md, false)).iter().any(|l| l.contains("as Markdown")), "the tree menu has neither");
         assert!(!labels(&entries(&document, &facts(), true)).iter().any(|l| l.contains("as Markdown")), "an HTML or other file has neither");
         for target in [Target::Root, Target::Folder("plans".into())] {
@@ -407,7 +416,14 @@ mod tests {
         let menu = entries(&Target::Document("a.md".into()), &Facts { markdown: true, ..facts() }, true);
         for (action, label, done) in [(Action::CopyMarkdown, "Copy as Markdown", "Copied"), (Action::SaveMarkdown, "Save as Markdown\u{2026}", "Saved")] {
             let after = flashed(menu.clone(), action);
-            let text = |m: &[MenuEntry], id: &str| m.iter().find_map(|e| match e { MenuEntry::Item { id: i, label, .. } if i == id => Some(label.to_string()), _ => None }).unwrap();
+            let text = |m: &[MenuEntry], id: &str| {
+                m.iter()
+                    .find_map(|e| match e {
+                        MenuEntry::Item { id: i, label, .. } if i == id => Some(label.to_string()),
+                        _ => None,
+                    })
+                    .unwrap()
+            };
             let (before, now) = (text(&menu, action.id()), text(&after, action.id()));
             assert_eq!(before, label);
             assert!(now.starts_with(done) && now.trim_end_matches('\u{a0}') == done, "{now:?}");
@@ -510,9 +526,7 @@ mod tests {
                 at(session("b-1", "remote", "box", "active", "", "idle"), "acme/recipes", "2026-12-08T09:59:00Z"),
             ]
         };
-        let order = |suggest: &Suggest| {
-            agent_choices(&list().into_iter().collect(), false, None, suggest).iter().map(|r| (r.name.clone(), r.reason)).collect::<Vec<_>>()
-        };
+        let order = |suggest: &Suggest| agent_choices(&list().into_iter().collect(), false, None, suggest).iter().map(|r| (r.name.clone(), r.reason)).collect::<Vec<_>>();
         let repo = Some(("local".to_owned(), SuggestProject::Repo("acme/recipes".into())));
         let (beside, same) = (Some(Suggest::OPEN_BESIDE), Some(Suggest::SAME_PROJECT));
         let owned = |rows: &[(&str, Option<&'static str>)]| rows.iter().map(|(n, r)| ((*n).to_owned(), *r)).collect::<Vec<_>>();
@@ -613,10 +627,14 @@ mod tests {
     }
 
     fn dirs(paths: &[&str]) -> Vec<Entry> {
-        paths.iter().map(|p| Entry { path: (*p).into(), kind: if p.ends_with('/') { Kind::Dir } else { Kind::Markdown }, title: None, modified: String::new(), tags: Vec::new() }).map(|mut e| {
-            e.path = e.path.trim_end_matches('/').to_owned();
-            e
-        }).collect()
+        paths
+            .iter()
+            .map(|p| Entry { path: (*p).into(), kind: if p.ends_with('/') { Kind::Dir } else { Kind::Markdown }, title: None, modified: String::new(), tags: Vec::new() })
+            .map(|mut e| {
+                e.path = e.path.trim_end_matches('/').to_owned();
+                e
+            })
+            .collect()
     }
 
     fn shown(choices: &[FolderChoice]) -> Vec<String> {

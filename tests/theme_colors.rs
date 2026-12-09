@@ -12,10 +12,7 @@ use regex::Regex;
 use source::{files, test_lines};
 
 /// Whole files whose colours are definitions or a deliberate fixed look.
-const ALLOWED_FILES: &[(&str, &str)] = &[
-    ("src/settings.rs", "the theme presets and the tokens derived from them"),
-    ("defaults/mods/win98", "the Windows 98 look is its own palette on purpose"),
-];
+const ALLOWED_FILES: &[(&str, &str)] = &[("src/settings.rs", "the theme presets and the tokens derived from them"), ("defaults/mods/win98", "the Windows 98 look is its own palette on purpose")];
 
 /// `(file, text on the line, why)`.
 const ALLOWED_LINES: &[(&str, &str, &str)] = &[
@@ -31,13 +28,7 @@ const ALLOWED_LINES: &[(&str, &str, &str)] = &[
 ];
 
 fn literal_colour() -> Regex {
-    Regex::new(concat!(
-        r#"["'`]#[0-9a-fA-F]{3,8}["'`]"#,
-        r"|\brgba?\(\s*0x",
-        r"|\bhsla\(\s*[0-9]",
-        r"|Hsla::(black|white)\(\)",
-    ))
-    .unwrap()
+    Regex::new(concat!(r#"["'`]#[0-9a-fA-F]{3,8}["'`]"#, r"|\brgba?\(\s*0x", r"|\bhsla\(\s*[0-9]", r"|Hsla::(black|white)\(\)",)).unwrap()
 }
 
 /// `"#00000000"` is no colour at all (a border kept for its width).
@@ -315,12 +306,7 @@ fn amber_errors(file: &str, source: &str) -> Vec<String> {
         return Vec::new();
     }
     let error = Regex::new(r"(?i)error|\bfail").unwrap();
-    source
-        .lines()
-        .enumerate()
-        .filter(|(_, line)| line.contains("t.blocked") && error.is_match(line))
-        .map(|(n, line)| format!("{file}:{}: {}", n + 1, line.trim()))
-        .collect()
+    source.lines().enumerate().filter(|(_, line)| line.contains("t.blocked") && error.is_match(line)).map(|(n, line)| format!("{file}:{}: {}", n + 1, line.trim())).collect()
 }
 
 #[test]

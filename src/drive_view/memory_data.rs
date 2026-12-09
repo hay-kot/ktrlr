@@ -310,7 +310,12 @@ impl MemoryDetail {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .map(|f| FeedbackRow { verdict: text(f, "verdict"), note: text(f, "note"), by: author(f["by_kind"].as_str().unwrap_or_default(), "", f["by"].as_str().unwrap_or_default()), at: text(f, "created_at") })
+                .map(|f| FeedbackRow {
+                    verdict: text(f, "verdict"),
+                    note: text(f, "note"),
+                    by: author(f["by_kind"].as_str().unwrap_or_default(), "", f["by"].as_str().unwrap_or_default()),
+                    at: text(f, "created_at"),
+                })
                 .collect(),
             revisions: reply["revisions"].as_u64().unwrap_or_default() as usize,
             cites: m["cites"].as_array().into_iter().flatten().map(|c| format!("{}:{}", text(c, "path"), text(c, "quote"))).collect(),
@@ -426,7 +431,16 @@ pub struct MemoryDraft {
 
 impl MemoryDraft {
     pub fn of(memory: &MemoryDetail) -> MemoryDraft {
-        MemoryDraft { title: memory.title.clone(), kind: memory.kind.clone(), tags: memory.tags.clone(), paths: memory.paths.join(" "), cites: memory.cites.join("\n"), body: memory.body.clone(), place: None, private: false }
+        MemoryDraft {
+            title: memory.title.clone(),
+            kind: memory.kind.clone(),
+            tags: memory.tags.clone(),
+            paths: memory.paths.join(" "),
+            cites: memory.cites.join("\n"),
+            body: memory.body.clone(),
+            place: None,
+            private: false,
+        }
     }
 
     /// An empty form for a new memory in `place`.
@@ -613,7 +627,10 @@ mod tests {
     fn a_shown_memory_names_its_agent_and_keeps_its_body() {
         let reply = json!({ "memory": { "id": "local/mem-a", "machine": "local", "scope": "repo/o/r", "title": "T", "body": "**Use** `just`", "kind": "lesson", "status": "active", "tags": ["build"], "paths": ["src/**"], "author": { "kind": "agent", "agent": "claude", "user": "sam" }, "score": 1, "updated_at": "2026-12-06T10:00:00Z" }, "links": [], "feedback": [], "revisions": 1 });
         let detail = MemoryDetail::from_json(&reply).unwrap();
-        assert_eq!((detail.author.as_str(), detail.body.as_str(), detail.tags.as_slice(), detail.paths.as_slice()), ("claude for sam", "**Use** `just`", &["build".to_owned()][..], &["src/**".to_owned()][..]));
+        assert_eq!(
+            (detail.author.as_str(), detail.body.as_str(), detail.tags.as_slice(), detail.paths.as_slice()),
+            ("claude for sam", "**Use** `just`", &["build".to_owned()][..], &["src/**".to_owned()][..])
+        );
     }
 
     fn detail(scope: &str) -> MemoryDetail {
@@ -647,7 +664,12 @@ mod tests {
 
     #[test]
     fn every_drive_project_is_a_place_for_a_new_memory_on_its_machine() {
-        let projects = [project("box", ProjectKind::Repo, "acme/app"), project("local", ProjectKind::Workspace, "workspaces/homelab"), project("box", ProjectKind::Shared, "shared"), project("local", ProjectKind::Personal, "personal")];
+        let projects = [
+            project("box", ProjectKind::Repo, "acme/app"),
+            project("local", ProjectKind::Workspace, "workspaces/homelab"),
+            project("box", ProjectKind::Shared, "shared"),
+            project("local", ProjectKind::Personal, "personal"),
+        ];
         let choices = scope_choices(&projects);
         let places: Vec<(&str, &str)> = choices.iter().map(|c| (c.scope.as_str(), c.machine.as_str())).collect();
         for want in [("repo/acme/app", "box"), ("workspace/homelab", "local"), ("global", "box"), ("user", "local")] {
@@ -691,22 +713,31 @@ mod tests {
             { "rev": 2, "by": "sam", "before": { "status": "active", "retired": null, "links_added": ["l1"], "links_removed": [] }, "created_at": "2026-12-07T10:00:00Z" },
         ] });
         let rows = RevisionRow::list_from_json(&reply);
-        assert_eq!(rows.iter().map(|r| (r.rev, r.by.as_str(), r.changed.clone(), r.old_title.clone())).collect::<Vec<_>>(), [
-            (2, "sam", vec!["links".to_owned(), "status".to_owned()], None),
-            (1, "claude", vec!["body".to_owned(), "title".to_owned()], Some("Old".to_owned())),
-        ]);
+        assert_eq!(
+            rows.iter().map(|r| (r.rev, r.by.as_str(), r.changed.clone(), r.old_title.clone())).collect::<Vec<_>>(),
+            [(2, "sam", vec!["links".to_owned(), "status".to_owned()], None), (1, "claude", vec!["body".to_owned(), "title".to_owned()], Some("Old".to_owned())),]
+        );
     }
 
     #[test]
     fn a_memory_moves_to_another_scope_on_its_machine_and_copies_to_other_machines() {
-        let projects = [project("local", ProjectKind::Repo, "acme/app"), project("local", ProjectKind::Repo, "acme/web"), project("local", ProjectKind::Personal, "personal"), project("box", ProjectKind::Repo, "acme/app"), project("box", ProjectKind::Shared, "shared")];
+        let projects = [
+            project("local", ProjectKind::Repo, "acme/app"),
+            project("local", ProjectKind::Repo, "acme/web"),
+            project("local", ProjectKind::Personal, "personal"),
+            project("box", ProjectKind::Repo, "acme/app"),
+            project("box", ProjectKind::Shared, "shared"),
+        ];
         let places = scope_choices(&projects);
         let memory = MemoryDetail { machine: "local".into(), ..detail("repo/acme/app") };
         let options = relocations(&memory, &places);
-        let keys: Vec<String> = options.iter().map(|o| match o {
-            Relocation::Move(p) => format!("move {}", p.scope),
-            Relocation::Copy(m) => format!("copy {m}"),
-        }).collect();
+        let keys: Vec<String> = options
+            .iter()
+            .map(|o| match o {
+                Relocation::Move(p) => format!("move {}", p.scope),
+                Relocation::Copy(m) => format!("copy {m}"),
+            })
+            .collect();
         assert_eq!(keys, ["move repo/acme/web", "move user", "copy box"], "no move to where it is, and no move to another machine");
 
         let to_user = options.iter().find(|o| matches!(o, Relocation::Move(p) if p.scope == "user")).unwrap();

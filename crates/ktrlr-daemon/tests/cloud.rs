@@ -6,9 +6,9 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use ktrlr_cloud_server::Server;
+use ktrlr_cloud_server::auth::Scope;
 use ktrlr_cloud_server::store::PageAt;
 use ktrlr_cloud_server::threads::Readers;
-use ktrlr_cloud_server::auth::Scope;
 use ktrlr_daemon::{Daemon, DaemonOptions, Listener, Stream};
 use ktrlr_proto::{GENERATION, Paths};
 use serde_json::{Value, json};
@@ -216,7 +216,11 @@ fn login_status_push_and_logout_against_the_real_server() {
     let source = &on_server[0];
     assert_eq!((source.project.as_str(), source.path.as_str(), source.title.as_deref()), ("shared", "plan.md", Some("The plan")));
     assert!(source.machine != "local" && !source.machine.is_empty(), "the hub's own documents go up under its host name, not `local`: {}", source.machine);
-    assert_eq!(cloud.server().store().document_content(&cloud.server().store().account_by_email("ada@example.com").unwrap().unwrap().id, &document).unwrap().as_deref(), Some("---\ntitle: The plan\n---\n# Plan\n"), "the file goes up byte for byte, front matter included");
+    assert_eq!(
+        cloud.server().store().document_content(&cloud.server().store().account_by_email("ada@example.com").unwrap().unwrap().id, &document).unwrap().as_deref(),
+        Some("---\ntitle: The plan\n---\n# Plan\n"),
+        "the file goes up byte for byte, front matter included"
+    );
 
     let again = conn.call("cloud.push", json!({"project": "local/drive/shared", "path": "plan.md"})).unwrap();
     assert_eq!((again["skipped"].as_bool(), again["changed"].as_bool(), again["document"].as_str()), (Some(true), Some(false), Some(document.as_str())), "unchanged content is skipped: {again}");
@@ -265,7 +269,11 @@ fn login_status_push_and_logout_against_the_real_server() {
     let links = listed["shares"].as_array().unwrap();
     assert_eq!(links.len(), 2, "{listed}");
     let plan = links.iter().find(|l| l["path"] == "plan.md").unwrap();
-    assert_eq!((plan["url"].as_str(), plan["project"].as_str(), plan["machine"].as_str(), plan["from_this_hub"].as_bool()), (Some(link.as_str()), Some("local/drive/shared"), Some("local"), Some(true)), "{listed}");
+    assert_eq!(
+        (plan["url"].as_str(), plan["project"].as_str(), plan["machine"].as_str(), plan["from_this_hub"].as_bool()),
+        (Some(link.as_str()), Some("local/drive/shared"), Some("local"), Some(true)),
+        "{listed}"
+    );
     assert_eq!(conn.call("cloud.shares", json!({"machine": "box"})).unwrap()["shares"], json!([]));
 
     // DELETE /api/v1/documents/{id}/share
@@ -396,7 +404,11 @@ fn cloud_settings_in_daemon_json_apply_live_and_a_bad_edit_keeps_the_last_good_o
     std::fs::write(h.daemon_json(), json!({"cloud": {"url": "https://cloud.example.com/", "token_file": other_token}}).to_string()).unwrap();
     sub.event_until("config.changed");
     let status = conn.call("cloud.status", json!({})).unwrap();
-    assert_eq!((status["url"].as_str(), status["token_file"].as_str(), status["has_token"].as_bool()), (Some("https://cloud.example.com"), other_token.to_str(), Some(true)), "applied without a restart: {status}");
+    assert_eq!(
+        (status["url"].as_str(), status["token_file"].as_str(), status["has_token"].as_bool()),
+        (Some("https://cloud.example.com"), other_token.to_str(), Some(true)),
+        "applied without a restart: {status}"
+    );
 
     std::fs::write(h.daemon_json(), json!({"cloud": {"url": "http://cloud.example.com"}}).to_string()).unwrap();
     let invalid = sub.event_until("config.invalid");

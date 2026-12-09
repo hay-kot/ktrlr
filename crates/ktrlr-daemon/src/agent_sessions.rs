@@ -14,27 +14,33 @@ use std::time::Duration;
 
 use core_client::types::{Labels, RunSpec, Terminal};
 use core_client::watch::{Change, StatusBoard};
+use ktrlr_kernel::Timestamp;
 use ktrlr_ops::agent::conversation::{AgentView, CONVERSATIONS_PROP};
 use ktrlr_ops::agent::repos::{RepoCommit, RepoDiff, RepoInfo, RepoList, RepoListOut, RepoStatus};
+use ktrlr_ops::agent::sessions::{
+    OpenRole, PruneSkip, PruneState, SessionCreate, SessionDelete, SessionDeleteOut, SessionEnd, SessionEndOut, SessionList, SessionListOut, SessionOpen, SessionOpenIn, SessionOpenOut, SessionPrune,
+    SessionPruneOut, SessionRead, SessionReadOut, SessionRecycle, SessionRisk, SessionRiskOut, SessionSend, SessionShow, SessionStart, SessionStop, SessionUpdate, SessionWait, StateFilter,
+};
 use ktrlr_ops::agent::workspaces::WorkspaceId;
 use ktrlr_ops::core::machines::LOCAL;
-use ktrlr_ops::agent::sessions::{SessionCreate, SessionDelete, SessionDeleteOut, SessionEnd, SessionEndOut, SessionList, SessionListOut, SessionOpen, SessionOpenIn, SessionOpenOut, OpenRole, SessionRead, SessionReadOut, SessionRecycle, SessionRisk, SessionRiskOut, SessionSend, SessionShow, SessionStart, SessionStop, SessionUpdate, SessionWait, StateFilter, SessionPrune, SessionPruneOut, PruneSkip, PruneState};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
-use ktrlr_kernel::Timestamp;
 use serde_json::Value;
-use sessions::view::{AGENT_SESSION_LABEL, AGENT_SLOT_LABEL, EXTRA_AGENT_SLOT, MAIN_AGENT_SLOT, ROLE_LABEL, Role, SEEN_LABEL, SESSION_LABEL, SPACE_LABEL, SessionTerminal, SessionView, TAB_LABEL, TERMINAL_LABEL, shown_status};
 use sessions::git::{GitRunner, SYSTEM};
-use sessions::{Kind, LOCAL_MACHINE, Risk, remote, Session, TagChanges, State as SessionState, discover, git, worktree};
+use sessions::view::{
+    AGENT_SESSION_LABEL, AGENT_SLOT_LABEL, EXTRA_AGENT_SLOT, MAIN_AGENT_SLOT, ROLE_LABEL, Role, SEEN_LABEL, SESSION_LABEL, SPACE_LABEL, SessionTerminal, SessionView, TAB_LABEL, TERMINAL_LABEL,
+    shown_status,
+};
+use sessions::{Kind, LOCAL_MACHINE, Risk, Session, State as SessionState, TagChanges, discover, git, remote, worktree};
 
 use ::inbox::github_client::BranchRef;
 
 use crate::errors::session_error;
 use crate::forge::Forge;
 use crate::paths::expand_home;
-use crate::{chats, pins};
-use crate::terminals::{DEFAULT_LINES, send_text, sent};
 use crate::session_runs::{self, SESSION_RUN_KINDS};
+use crate::terminals::{DEFAULT_LINES, send_text, sent};
 use crate::{Caller, Inner, Router, State, lock, session_token};
+use crate::{chats, pins};
 
 pub(crate) const DEFAULT_AGENT: &str = "claude";
 pub(crate) const DEFAULT_SHELL: &str = "shell";
@@ -71,10 +77,7 @@ fn session_of<'a>(t: &'a Terminal, stored: &BTreeSet<String>) -> Option<&'a Stri
 /// A terminal started without `ktrlr.terminal` is named by its tab, then its program.
 fn fallback_name(t: &Terminal) -> String {
     let label = |key: &str| t.labels.get(key).filter(|v| !v.is_empty());
-    let from_tab = label(SPACE_LABEL)
-        .zip(label(TAB_LABEL))
-        .and_then(|(space, tab)| tab.strip_prefix(space.as_str())?.strip_prefix(':'))
-        .filter(|rest| !rest.is_empty());
+    let from_tab = label(SPACE_LABEL).zip(label(TAB_LABEL)).and_then(|(space, tab)| tab.strip_prefix(space.as_str())?.strip_prefix(':')).filter(|rest| !rest.is_empty());
     let from_argv = t.argv.first().and_then(|program| Path::new(program).file_name()).and_then(|n| n.to_str()).filter(|n| !n.is_empty());
     from_tab.or(from_argv).map_or_else(|| t.address.clone(), str::to_owned)
 }
@@ -146,9 +149,7 @@ fn is_live(t: &Terminal) -> bool {
 /// has closed.
 pub(crate) fn main_agent(terminals: &[Terminal]) -> Option<&Terminal> {
     let agents = || terminals.iter().filter(|t| is_live(t) && t.labels.get(ROLE_LABEL).is_some_and(|r| r == Role::Agent.as_str()));
-    agents()
-        .find(|t| t.labels.get(AGENT_SLOT_LABEL).is_some_and(|s| s == MAIN_AGENT_SLOT))
-        .or_else(|| agents().find(|t| !t.labels.contains_key(AGENT_SLOT_LABEL)))
+    agents().find(|t| t.labels.get(AGENT_SLOT_LABEL).is_some_and(|s| s == MAIN_AGENT_SLOT)).or_else(|| agents().find(|t| !t.labels.contains_key(AGENT_SLOT_LABEL)))
 }
 
 /// The live agent terminal named `name` among `terminals`.
@@ -215,10 +216,7 @@ fn stop_ended(inner: &Arc<Inner>, ids: Vec<String>) {
 /// The active and stopped sessions as the `sessions` snapshot has them.
 pub(crate) fn snapshot(state: &State) -> Result<Vec<Value>, RpcError> {
     let all = state.sessions.list().map_err(session_error)?;
-    all.iter()
-        .filter(|s| s.state.holds_name())
-        .map(|s| serde_json::to_value(view(state, s)).map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string())))
-        .collect()
+    all.iter().filter(|s| s.state.holds_name()).map(|s| serde_json::to_value(view(state, s)).map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string()))).collect()
 }
 
 pub(crate) fn has_active(state: &State) -> bool {
@@ -262,15 +260,15 @@ fn watch_git_status(inner: &Arc<Inner>) {
 
 fn refresh_git_status(inner: &Arc<Inner>) {
     let listed = inner.state().sessions.list().unwrap_or_default();
-    let tracked: Vec<Session> = listed
-        .into_iter()
-        .filter(|s| matches!(s.state, SessionState::Active | SessionState::Stopped) && s.kind != Kind::Chat && Path::new(&s.path).is_dir())
-        .collect();
+    let tracked: Vec<Session> = listed.into_iter().filter(|s| matches!(s.state, SessionState::Active | SessionState::Stopped) && s.kind != Kind::Chat && Path::new(&s.path).is_dir()).collect();
     // Git runs with the state lock released: a slow repository must not stall the daemon's ops.
-    let read: Vec<(Session, Option<(git::GitStatus, String)>)> = tracked.into_iter().map(|s| {
-        let status = git::status_with_fingerprint(Path::new(&s.path));
-        (s, status)
-    }).collect();
+    let read: Vec<(Session, Option<(git::GitStatus, String)>)> = tracked
+        .into_iter()
+        .map(|s| {
+            let status = git::status_with_fingerprint(Path::new(&s.path));
+            (s, status)
+        })
+        .collect();
     let mut state = inner.state();
     state.live.git.retain(|id, _| read.iter().any(|(s, _)| &s.id == id));
     state.live.diff.retain(|id, _| read.iter().any(|(s, _)| &s.id == id));
@@ -730,7 +728,8 @@ fn start_terminals(inner: &Arc<Inner>, session: &Session, prompt: Option<&str>) 
         publish(&mut state, session, "session.updated")
     };
     if !failed.is_empty() {
-        return Err(RpcError::new(ErrorKind::Unavailable, format!("session {} started without some terminals: {}", session.id, failed.join("; "))).hint(format!("stop it with `ktrl session stop {}`, fix the cause, then start it again", session.id)));
+        return Err(RpcError::new(ErrorKind::Unavailable, format!("session {} started without some terminals: {}", session.id, failed.join("; ")))
+            .hint(format!("stop it with `ktrl session stop {}`, fix the cause, then start it again", session.id)));
     }
     Ok(view)
 }
@@ -797,7 +796,8 @@ fn change_failed_remote(inner: &Arc<Inner>, id: &str, remote: &str) -> Result<()
         return Err(RpcError::new(ErrorKind::Invalid, format!("session {} does not clone a remote, so it has none to change", session.id)));
     }
     if session.state != SessionState::Failed {
-        return Err(RpcError::new(ErrorKind::Conflict, format!("session {} is {}: only a failed create can change its remote", session.id, session.state.as_str())).hint("create another session for another remote"));
+        return Err(RpcError::new(ErrorKind::Conflict, format!("session {} is {}: only a failed create can change its remote", session.id, session.state.as_str()))
+            .hint("create another session for another remote"));
     }
     refuse_at_risk(&session, false)?;
     let old = PathBuf::from(&session.path);
@@ -882,7 +882,8 @@ fn end(inner: &Arc<Inner>, caller: Option<&Caller>, delay_s: u32) -> Result<Sess
         return Err(RpcError::new(ErrorKind::Invalid, "session.end needs the calling session").hint("run it from a session's terminal, where KTRLR_SESSION and KTRLR_TOKEN are set"));
     };
     if !caller.verified {
-        return Err(RpcError::new(ErrorKind::Invalid, format!("session {} is not proved by a valid KTRLR_TOKEN", caller.id)).hint("run it from the session's own terminal; a session that was stopped and started again has a new token, so restart the ktrl process"));
+        return Err(RpcError::new(ErrorKind::Invalid, format!("session {} is not proved by a valid KTRLR_TOKEN", caller.id))
+            .hint("run it from the session's own terminal; a session that was stopped and started again has a new token, so restart the ktrl process"));
     }
     let session = inner.state().sessions.get(&caller.id).map_err(|_| RpcError::new(ErrorKind::Invalid, format!("session {} does not exist", caller.id)))?;
     if session.state != SessionState::Active {
@@ -913,7 +914,8 @@ fn start(inner: &Arc<Inner>, reference: &str) -> Result<SessionView, RpcError> {
         return chats::start(inner, &session);
     }
     if !Path::new(&session.path).is_dir() {
-        return Err(RpcError::new(ErrorKind::Conflict, format!("the checkout of session {} is gone: {}", session.id, session.path)).hint(format!("delete the session with `ktrl session delete {}`", session.id)));
+        return Err(RpcError::new(ErrorKind::Conflict, format!("the checkout of session {} is gone: {}", session.id, session.path))
+            .hint(format!("delete the session with `ktrl session delete {}`", session.id)));
     }
     mark(inner, &session, SessionState::Active);
     let active = Session { state: SessionState::Active, ..session };
@@ -944,7 +946,8 @@ fn open(inner: &Arc<Inner>, input: &SessionOpenIn) -> Result<SessionOpenOut, Rpc
         return Err(wrong_state(&session));
     }
     if !Path::new(&session.path).is_dir() {
-        return Err(RpcError::new(ErrorKind::Conflict, format!("the checkout of session {} is gone: {}", session.id, session.path)).hint(format!("delete the session with `ktrl session delete {}`", session.id)));
+        return Err(RpcError::new(ErrorKind::Conflict, format!("the checkout of session {} is gone: {}", session.id, session.path))
+            .hint(format!("delete the session with `ktrl session delete {}`", session.id)));
     }
     let taken = live_terminals(inner, &session);
     let terminal = input.terminal.as_str();
@@ -956,7 +959,9 @@ fn open(inner: &Arc<Inner>, input: &SessionOpenIn) -> Result<SessionOpenOut, Rpc
         (unique_name(&session, &taken, terminal), role, input.argv.clone())
     } else {
         let (name, implied, argv) = match terminal {
-            "agent" if !session.kind.allows("session.open:agent") => return Err(RpcError::new(ErrorKind::Invalid, format!("chat {} runs its workspace's command; session.start starts it", session.id))),
+            "agent" if !session.kind.allows("session.open:agent") => {
+                return Err(RpcError::new(ErrorKind::Invalid, format!("chat {} runs its workspace's command; session.start starts it", session.id)));
+            }
             "agent" => {
                 let agent = session.launch.agent.as_deref().unwrap_or(DEFAULT_AGENT);
                 let line = match extra_agent.then(|| crate::conversation::launch_line(agent)).flatten() {
@@ -970,7 +975,10 @@ fn open(inner: &Arc<Inner>, input: &SessionOpenIn) -> Result<SessionOpenOut, Rpc
             }
             "shell" => (DEFAULT_SHELL.to_owned(), Role::Shell, Vec::new()),
             launch if session.launch.terminals.iter().any(|t| t == launch) => (launch.to_owned(), Role::Shell, Vec::new()),
-            other => return Err(RpcError::new(ErrorKind::NotFound, format!("session {} has no launch terminal {other:?}", session.id)).hint("use agent, shell, or the name of a terminal the session was created with")),
+            other => {
+                return Err(RpcError::new(ErrorKind::NotFound, format!("session {} has no launch terminal {other:?}", session.id))
+                    .hint("use agent, shell, or the name of a terminal the session was created with"));
+            }
         };
         let role = input.role.map_or(implied, |r| if r == OpenRole::Agent { Role::Agent } else { Role::Shell });
         (unique_name(&session, &taken, &name), role, argv)
@@ -1086,7 +1094,8 @@ fn shown_session(state: &State, caller: Option<&Caller>, input: &ktrlr_ops::agen
     let Some(cwd) = &input.cwd else {
         return Err(RpcError::new(ErrorKind::Invalid, "name a session: this caller runs in no session").hint("ktrl session show <session>"));
     };
-    session_at(&state.sessions.list().map_err(session_error)?, Path::new(cwd)).ok_or_else(|| RpcError::new(ErrorKind::Invalid, format!("no session's checkout holds {cwd}")).hint("ktrl session show <session>"))
+    session_at(&state.sessions.list().map_err(session_error)?, Path::new(cwd))
+        .ok_or_else(|| RpcError::new(ErrorKind::Invalid, format!("no session's checkout holds {cwd}")).hint("ktrl session show <session>"))
 }
 
 /// The session whose checkout holds `folder`, the deepest one when checkouts nest (a worktree under its clone).
@@ -1122,7 +1131,9 @@ fn prune(inner: &Arc<Inner>, input: ktrlr_ops::agent::sessions::SessionPruneIn) 
     let age = parse_age(input.older_than.as_deref().unwrap_or(DEFAULT_PRUNE_AGE))?;
     let cutoff = Timestamp::now().0.saturating_sub(i64::try_from(age).unwrap_or(i64::MAX).saturating_mul(1_000_000_000));
     let states = if input.state.is_empty() { vec![PruneState::Recycled] } else { input.state };
-    let wanted = |state: SessionState| states.iter().any(|s| matches!((s, state), (PruneState::Recycled, SessionState::Recycled) | (PruneState::Failed, SessionState::Failed) | (PruneState::Corrupted, SessionState::Corrupted)));
+    let wanted = |state: SessionState| {
+        states.iter().any(|s| matches!((s, state), (PruneState::Recycled, SessionState::Recycled) | (PruneState::Failed, SessionState::Failed) | (PruneState::Corrupted, SessionState::Corrupted)))
+    };
     let all = inner.state().sessions.list().map_err(session_error)?;
     let ids: Vec<String> = all.into_iter().filter(|s| wanted(s.state) && s.updated_at.0 < cutoff).map(|s| s.id).collect();
     if input.dry_run {
@@ -1198,7 +1209,15 @@ pub fn session_handlers(router: &mut Router) {
         refresh_if_cold(inner);
         let state = inner.state();
         let all = state.sessions.list().map_err(session_error)?;
-        let sessions = all.iter().filter(|s| input.state.map_or(s.state.holds_name(), |filter| wants(filter, s.state)) && input.repo.as_ref().is_none_or(|r| s.repo.eq_ignore_ascii_case(r)) && sessions::tags::has_all(&s.tags, &input.tags)).map(|s| view(&state, s)).collect();
+        let sessions = all
+            .iter()
+            .filter(|s| {
+                input.state.map_or(s.state.holds_name(), |filter| wants(filter, s.state))
+                    && input.repo.as_ref().is_none_or(|r| s.repo.eq_ignore_ascii_case(r))
+                    && sessions::tags::has_all(&s.tags, &input.tags)
+            })
+            .map(|s| view(&state, s))
+            .collect();
         Ok(SessionListOut { sessions, machines: Vec::new() })
     });
 
@@ -1214,7 +1233,10 @@ pub fn session_handlers(router: &mut Router) {
             change_failed_remote(inner, &input.id, remote.trim())?;
         }
         let mut state = inner.state();
-        let updated = state.sessions.update(&input.id, input.name.as_deref(), &input.props.unwrap_or_default(), &TagChanges { add: input.add_tags, remove: input.remove_tags }, Timestamp::now()).map_err(session_error)?;
+        let updated = state
+            .sessions
+            .update(&input.id, input.name.as_deref(), &input.props.unwrap_or_default(), &TagChanges { add: input.add_tags, remove: input.remove_tags }, Timestamp::now())
+            .map_err(session_error)?;
         Ok(publish(&mut state, &updated, "session.updated"))
     });
 

@@ -20,8 +20,8 @@ use sha2::{Digest, Sha256};
 
 pub use model::*;
 pub use patch::{parse_patch, span_quote};
-pub use run::{Git, GitOutput, GIT_ENV};
-use run::{nul_fields, run_git, strs, DIFF_FLAGS};
+use run::{DIFF_FLAGS, nul_fields, run_git, strs};
+pub use run::{GIT_ENV, Git, GitOutput};
 
 /// Changed lines (additions plus deletions) one file may have. Rendering is virtualized, so lines cost little.
 const MAX_CHANGED_LINES: u32 = 20_000;
@@ -201,10 +201,7 @@ impl<'a> Repo<'a> {
             Base::Unstaged => (Target { base: Base::Unstaged, ..Target::default() }, DiffRange { options: vec![], revs: vec![], untracked: true }),
             Base::LastCommit | Base::Commit => {
                 let wanted = if target.base == Base::Commit { target.commit.as_deref() } else { None };
-                let id = wanted
-                    .and_then(|rev| self.resolve_commit(rev))
-                    .or_else(|| self.resolve_commit("HEAD"))
-                    .ok_or_else(|| GitError::Git("the checkout has no commits".into()))?;
+                let id = wanted.and_then(|rev| self.resolve_commit(rev)).or_else(|| self.resolve_commit("HEAD")).ok_or_else(|| GitError::Git("the checkout has no commits".into()))?;
                 let parent = format!("{id}^");
                 let from = if self.resolve_commit(&parent).is_some() { parent } else { self.empty_tree()? };
                 (Target { base: target.base, against: None, commit: Some(id.clone()) }, DiffRange { options: vec![], revs: vec![from, id], untracked: false })
@@ -221,16 +218,7 @@ impl<'a> Repo<'a> {
 
         let commits = self.commits(merge_base.as_ref().ok().map(String::as_str));
         let files = self.changed_files(&range)?;
-        let changes = Changes {
-            resolved,
-            fallback,
-            branch,
-            default_branch: default_branch.unwrap_or_default(),
-            branch_available: merge_base.is_ok(),
-            head,
-            commits,
-            files,
-        };
+        let changes = Changes { resolved, fallback, branch, default_branch: default_branch.unwrap_or_default(), branch_available: merge_base.is_ok(), head, commits, files };
         Ok((changes, range))
     }
 
@@ -344,9 +332,7 @@ impl<'a> Repo<'a> {
             flags.insert(0, WHOLE_FILE_CONTEXT);
         }
         let args = self.diff_args(&flags, range, &paths);
-        let out = with_scratch_index(self.dir, |index| self.diff_read(index, &args, self.timeout, MAX_PATCH_BYTES))
-            .and_then(|r| r)
-            .map_err(NoPatch::Git)?;
+        let out = with_scratch_index(self.dir, |index| self.diff_read(index, &args, self.timeout, MAX_PATCH_BYTES)).and_then(|r| r).map_err(NoPatch::Git)?;
         if out.overflowed {
             return Err(NoPatch::TooLarge);
         }

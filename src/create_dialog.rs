@@ -42,9 +42,16 @@ pub enum CreateDialogEvent {
     Cancel,
     /// `machine` is Some only when the dialog showed the picker. `plugin` is the plugin the Plugin picker chose, and None for a
     /// dialog without that picker.
-    Submit { name: String, machine: Option<String>, plugin: Option<String> },
+    Submit {
+        name: String,
+        machine: Option<String>,
+        plugin: Option<String>,
+    },
     /// The "New plugin..." row asks for `plugin.new` on `machine`. The window answers with `plugin_made` or `plugin_failed`.
-    NewPlugin { machine: String, name: String },
+    NewPlugin {
+        machine: String,
+        name: String,
+    },
 }
 
 pub struct CreateDialog {
@@ -367,7 +374,8 @@ mod tests {
     #[test]
     fn the_picker_exists_only_with_more_than_this_computer() {
         assert!(machine_choices(&[]).is_empty(), "this computer alone needs no picker");
-        let linked = [json!({ "name": "box", "link": "connected" }), json!({ "name": "vps", "link": "offline", "error": "ssh timed out" }), json!({ "name": "tmp", "link": "connected", "temporary": true })];
+        let linked =
+            [json!({ "name": "box", "link": "connected" }), json!({ "name": "vps", "link": "offline", "error": "ssh timed out" }), json!({ "name": "tmp", "link": "connected", "temporary": true })];
         let items = machine_choices(&linked);
         let shown: Vec<(&str, bool)> = items.iter().map(|i| (i.value.as_ref(), i.disabled)).collect();
         assert_eq!(shown, [("local", false), ("box", false), ("vps", true)], "this computer first, a machine that is not connected is listed faded, a temporary one is not listed");

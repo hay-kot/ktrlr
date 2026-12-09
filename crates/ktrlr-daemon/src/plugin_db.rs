@@ -9,7 +9,8 @@ use ktrlr_kernel::Timestamp;
 use ktrlr_ops::core::machines::LOCAL;
 use rusqlite::{Connection, params};
 
-const MIGRATIONS: &[&str] = &["
+const MIGRATIONS: &[&str] = &[
+    "
 CREATE TABLE collections (
   machine TEXT NOT NULL, path TEXT NOT NULL, name TEXT NOT NULL, first_seen INTEGER NOT NULL,
   PRIMARY KEY (machine, path));
@@ -17,16 +18,19 @@ CREATE TABLE plugins (
   machine TEXT NOT NULL, collection_path TEXT NOT NULL, name TEXT NOT NULL, first_seen INTEGER NOT NULL,
   default_enabled INTEGER NOT NULL,
   PRIMARY KEY (machine, collection_path, name));
-", "
+",
+    "
 CREATE TABLE plugin_meta (
   machine TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL,
   PRIMARY KEY (machine, key));
-", "
+",
+    "
 CREATE TABLE bindings (
   machine TEXT NOT NULL, plugin TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, target TEXT NOT NULL,
   adopted INTEGER NOT NULL, created_at INTEGER NOT NULL,
   PRIMARY KEY (machine, plugin, kind, key));
-", "
+",
+    "
 CREATE TABLE installs (
   machine TEXT NOT NULL, id TEXT NOT NULL, source TEXT NOT NULL, source_key TEXT NOT NULL, collection TEXT NOT NULL,
   plugin TEXT NOT NULL, folder TEXT NOT NULL, want TEXT NOT NULL, version TEXT, git_ref TEXT, commit_sha TEXT, pinned INTEGER NOT NULL,
@@ -41,10 +45,12 @@ CREATE TABLE pending_installs (
 CREATE TABLE tombstones (
   machine TEXT NOT NULL, source_key TEXT NOT NULL, id TEXT NOT NULL, removed_at INTEGER NOT NULL,
   PRIMARY KEY (machine, source_key, id));
-", "
+",
+    "
 ALTER TABLE pending_installs ADD COLUMN collection TEXT NOT NULL DEFAULT '';
 ALTER TABLE pending_installs ADD COLUMN adds TEXT NOT NULL DEFAULT '{}';
-"];
+",
+];
 
 /// One plugin this machine installed from a source.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -191,7 +197,8 @@ impl PluginDb {
                 tx.execute("INSERT INTO collections (machine, path, name, first_seen) VALUES (?, ?, ?, ?)", params![LOCAL, collection.path, collection.name, now])?;
             }
             for name in &collection.plugins {
-                let recorded = tx.query_row("SELECT default_enabled FROM plugins WHERE machine = ? AND collection_path = ? AND name = ?", params![LOCAL, collection.path, name], |row| row.get::<_, i64>(0));
+                let recorded =
+                    tx.query_row("SELECT default_enabled FROM plugins WHERE machine = ? AND collection_path = ? AND name = ?", params![LOCAL, collection.path, name], |row| row.get::<_, i64>(0));
                 let enabled = match recorded {
                     Ok(value) => value != 0,
                     Err(rusqlite::Error::QueryReturnedNoRows) => {
@@ -269,8 +276,24 @@ impl PluginDb {
                  entry = excluded.entry, updated_at = excluded.updated_at"
             ),
             params![
-                LOCAL, install.id, install.source, install.source_key, install.collection, install.plugin, install.folder, install.want, install.version, install.git_ref, install.commit, install.pinned, install.digest,
-                install.path, install.description, install.entry, install.installed_at, install.updated_at
+                LOCAL,
+                install.id,
+                install.source,
+                install.source_key,
+                install.collection,
+                install.plugin,
+                install.folder,
+                install.want,
+                install.version,
+                install.git_ref,
+                install.commit,
+                install.pinned,
+                install.digest,
+                install.path,
+                install.description,
+                install.entry,
+                install.installed_at,
+                install.updated_at
             ],
         )?;
         tx.execute("DELETE FROM tombstones WHERE machine = ? AND source_key = ? AND id = ?", params![LOCAL, install.source_key, install.id])?;
@@ -350,7 +373,9 @@ impl PluginDb {
     /// Sets a meta value, or with `None` removes it.
     pub fn set_meta(&self, key: &str, value: Option<&str>) -> rusqlite::Result<()> {
         match value {
-            Some(value) => self.conn.execute("INSERT INTO plugin_meta (machine, key, value) VALUES (?, ?, ?) ON CONFLICT (machine, key) DO UPDATE SET value = excluded.value", params![LOCAL, key, value]),
+            Some(value) => {
+                self.conn.execute("INSERT INTO plugin_meta (machine, key, value) VALUES (?, ?, ?) ON CONFLICT (machine, key) DO UPDATE SET value = excluded.value", params![LOCAL, key, value])
+            }
             None => self.conn.execute("DELETE FROM plugin_meta WHERE machine = ? AND key = ?", params![LOCAL, key]),
         }
         .map(drop)
@@ -434,7 +459,16 @@ mod tests {
     #[test]
     fn an_install_is_replaced_by_its_update_and_a_removal_leaves_a_tombstone_until_it_comes_back() {
         let mut db = PluginDb::open_in_memory().unwrap();
-        db.put_pending(&Pending { id: "graveyard".into(), spec: "graveyard@o".into(), source: "https://github.com/o/r".into(), source_key: "github.com/o/r".into(), collection: "o".into(), adds: "{}".into(), requested_at: 1 }).unwrap();
+        db.put_pending(&Pending {
+            id: "graveyard".into(),
+            spec: "graveyard@o".into(),
+            source: "https://github.com/o/r".into(),
+            source_key: "github.com/o/r".into(),
+            collection: "o".into(),
+            adds: "{}".into(),
+            requested_at: 1,
+        })
+        .unwrap();
         db.put_install(&install("graveyard")).unwrap();
         assert!(db.pending().unwrap().is_empty(), "the install released its pending row");
         db.put_install(&Install { version: Some("0.2.0".into()), updated_at: 5, installed_at: 5, ..install("graveyard") }).unwrap();

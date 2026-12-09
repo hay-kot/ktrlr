@@ -10,8 +10,8 @@ use std::sync::Arc;
 use gpui::*;
 
 use super::DriveView;
-use super::data::Backend;
 use super::child_path;
+use super::data::Backend;
 use crate::settings::{self, color as c};
 
 /// `drive.upload`'s limit for one file.

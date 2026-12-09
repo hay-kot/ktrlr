@@ -11,62 +11,19 @@ impl Render for Scene {
         div()
             .size_full()
             .bg(rgb(0x123456))
-            .child(
-                div()
-                    .absolute()
-                    .left(px(4.))
-                    .top(px(4.))
-                    .size(px(16.))
-                    .bg(rgb(0xff0000)),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left(px(24.))
-                    .top(px(4.))
-                    .size(px(16.))
-                    .bg(rgb(0x00ff00)),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left(px(44.))
-                    .top(px(4.))
-                    .size(px(16.))
-                    .bg(rgb(0x0000ff)),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left(px(64.))
-                    .top(px(4.))
-                    .size(px(16.))
-                    .bg(rgb(0x808080)),
-            )
+            .child(div().absolute().left(px(4.)).top(px(4.)).size(px(16.)).bg(rgb(0xff0000)))
+            .child(div().absolute().left(px(24.)).top(px(4.)).size(px(16.)).bg(rgb(0x00ff00)))
+            .child(div().absolute().left(px(44.)).top(px(4.)).size(px(16.)).bg(rgb(0x0000ff)))
+            .child(div().absolute().left(px(64.)).top(px(4.)).size(px(16.)).bg(rgb(0x808080)))
             // Later paint must win over the red square.
-            .child(
-                div()
-                    .absolute()
-                    .left(px(8.))
-                    .top(px(8.))
-                    .size(px(4.))
-                    .bg(rgb(0xf08020)),
-            )
+            .child(div().absolute().left(px(8.)).top(px(8.)).size(px(4.)).bg(rgb(0xf08020)))
             .child(
                 canvas(
                     |_, _, _| {},
                     |_, _, window, _| {
                         for (x, width) in [(110., 9.), (119., 9.5)] {
                             for row in 0..2 {
-                                sprites::paint(
-                                    "⡇",
-                                    Bounds::new(
-                                        point(px(x), px(4. + row as f32 * 24.)),
-                                        size(px(width), px(24.)),
-                                    ),
-                                    rgb(0xffffff).into(),
-                                    window,
-                                );
+                                sprites::paint("⡇", Bounds::new(point(px(x), px(4. + row as f32 * 24.)), size(px(width), px(24.))), rgb(0xffffff).into(), window);
                             }
                         }
                     },
@@ -82,13 +39,7 @@ fn check(window: &mut Window, cx: &mut App) {
     let image = window.render_to_image().expect("real GPU screenshot");
     let scale = window.scale_factor();
     let viewport = window.viewport_size();
-    assert_eq!(
-        image.dimensions(),
-        (
-            (f32::from(viewport.width) * scale).round() as u32,
-            (f32::from(viewport.height) * scale).round() as u32,
-        )
-    );
+    assert_eq!(image.dimensions(), ((f32::from(viewport.width) * scale).round() as u32, (f32::from(viewport.height) * scale).round() as u32,));
     for (x, y, expected) in [
         (2., 2., [0x12, 0x34, 0x56, 255]),
         (6., 6., [255, 0, 0, 255]),
@@ -98,11 +49,7 @@ fn check(window: &mut Window, cx: &mut App) {
         (10., 10., [240, 128, 32, 255]),
         (100., 40., [0x12, 0x34, 0x56, 255]),
     ] {
-        assert_eq!(
-            image.get_pixel((x * scale) as u32, (y * scale) as u32).0,
-            expected,
-            "pixel ({x}, {y}) at scale {scale}"
-        );
+        assert_eq!(image.get_pixel((x * scale) as u32, (y * scale) as u32).0, expected, "pixel ({x}, {y}) at scale {scale}");
     }
     // The four dots in each Braille row should keep the same spacing across rows.
     for x in [112., 121.5] {
@@ -112,21 +59,13 @@ fn check(window: &mut Window, cx: &mut App) {
             assert_eq!(image.get_pixel(x, y).0, [255, 255, 255, 255], "dot {dot}");
             if dot < 7 {
                 let gap = ((10. + dot as f32 * 6.) * scale) as u32;
-                assert_eq!(
-                    image.get_pixel(x, gap).0,
-                    [0x12, 0x34, 0x56, 255],
-                    "gap after dot {dot}"
-                );
+                assert_eq!(image.get_pixel(x, gap).0, [0x12, 0x34, 0x56, 255], "gap after dot {dot}");
             }
         }
     }
     // Capture must not consume the frame or change the next result.
     assert_eq!(image, window.render_to_image().unwrap());
-    println!(
-        "shot pixel test passed: {}x{}, scale {scale}",
-        image.width(),
-        image.height()
-    );
+    println!("shot pixel test passed: {}x{}, scale {scale}", image.width(), image.height());
 }
 
 struct CaptureScene {
@@ -142,11 +81,7 @@ impl CaptureScene {
             cx.notify();
         })
         .detach();
-        Self {
-            color: 0xff0000,
-            cascade_on_next_frame: false,
-            cascade_on_defer: false,
-        }
+        Self { color: 0xff0000, cascade_on_next_frame: false, cascade_on_defer: false }
     }
 }
 
@@ -176,28 +111,13 @@ impl Render for CaptureScene {
     }
 }
 
-fn assert_solid_color<C: AppContext>(
-    window: WindowHandle<CaptureScene>,
-    cx: &mut C,
-    expected: [u8; 4],
-    label: &str,
-) {
-    let image = window
-        .render_current_to_image(cx)
-        .unwrap_or_else(|err| panic!("{label}: capture failed: {err:#}"));
+fn assert_solid_color<C: AppContext>(window: WindowHandle<CaptureScene>, cx: &mut C, expected: [u8; 4], label: &str) {
+    let image = window.render_current_to_image(cx).unwrap_or_else(|err| panic!("{label}: capture failed: {err:#}"));
     assert_eq!(image.get_pixel(4, 4).0, expected, "{label}");
-    assert_eq!(
-        image,
-        window.render_current_to_image(cx).unwrap(),
-        "{label}: repeat capture must be idempotent"
-    );
+    assert_eq!(image, window.render_current_to_image(cx).unwrap(), "{label}: repeat capture must be idempotent");
 }
 
-fn check_capture_settles_pending_updates<C: AppContext>(
-    window: WindowHandle<CaptureScene>,
-    model: Entity<u32>,
-    cx: &mut C,
-) {
+fn check_capture_settles_pending_updates<C: AppContext>(window: WindowHandle<CaptureScene>, model: Entity<u32>, cx: &mut C) {
     assert_solid_color(window, cx, [255, 0, 0, 255], "initial frame");
 
     window
@@ -246,11 +166,7 @@ fn check_capture_settles_pending_updates<C: AppContext>(
 
 #[cfg(not(windows))]
 fn headless() {
-    let mut cx = HeadlessAppContext::with_platform(
-        gpui_platform::current_platform(true).text_system(),
-        std::sync::Arc::new(()),
-        gpui_platform::current_headless_renderer,
-    );
+    let mut cx = HeadlessAppContext::with_platform(gpui_platform::current_platform(true).text_system(), std::sync::Arc::new(()), gpui_platform::current_headless_renderer);
     markdown_selection_pixels(&mut cx);
     let mut model_slot = None;
     let capture_window = cx
@@ -275,11 +191,8 @@ fn headless() {
     assert_eq!(resized.get_pixel(170, 70).0, [0x11, 0x22, 0x33, 255]);
     // TestPlatform uses 2x HiDPI; these physical widths force row padding.
     for width in [129., 131.] {
-        let window = cx
-            .open_window(size(px(width), px(54.)), |_, cx| cx.new(|_| Scene))
-            .unwrap();
-        cx.update_window(window.into(), |_, window, cx| check(window, cx))
-            .unwrap();
+        let window = cx.open_window(size(px(width), px(54.)), |_, cx| cx.new(|_| Scene)).unwrap();
+        cx.update_window(window.into(), |_, window, cx| check(window, cx)).unwrap();
     }
 }
 
@@ -297,16 +210,7 @@ fn markdown_selection_pixels(cx: &mut HeadlessAppContext) {
                 .bg(rgb(0x000000))
                 .text_size(px(24.))
                 .child(TextSelectionLayer)
-                .child(
-                    TextView::new(&self.text)
-                        .scrollable(false)
-                        .selectable(true)
-                        .style(
-                            TextViewStyle::default()
-                                .with_foreground(rgb(0xffffff).into())
-                                .with_selection(rgb(0xff0000).into()),
-                        ),
-                )
+                .child(TextView::new(&self.text).scrollable(false).selectable(true).style(TextViewStyle::default().with_foreground(rgb(0xffffff).into()).with_selection(rgb(0xff0000).into())))
         }
     }
 
@@ -325,18 +229,15 @@ fn markdown_selection_pixels(cx: &mut HeadlessAppContext) {
         });
         let _ = window.draw(cx);
         let after = window.render_to_image().unwrap();
-        let white = |image: &image::RgbaImage| {
-            image.pixels().filter(|p| p[0] > 240 && p[1] > 240 && p[2] > 240).count()
-        };
+        let white = |image: &image::RgbaImage| image.pixels().filter(|p| p[0] > 240 && p[1] > 240 && p[2] > 240).count();
         let unselected_glyphs = white(&before);
         let selected_glyphs = white(&after);
         println!("markdown white glyph pixels: unselected={unselected_glyphs}, selected={selected_glyphs}");
         assert!(unselected_glyphs > 100, "fixture must render visible glyphs");
-        assert!(after.pixels().any(|p| p[0] == 255 && p[1] == 0 && p[2] == 0),
-            "fixture must paint a selection");
-        assert!(selected_glyphs >= unselected_glyphs * 9 / 10,
-            "selection must be behind glyphs");
-    }).unwrap();
+        assert!(after.pixels().any(|p| p[0] == 255 && p[1] == 0 && p[2] == 0), "fixture must paint a selection");
+        assert!(selected_glyphs >= unselected_glyphs * 9 / 10, "selection must be behind glyphs");
+    })
+    .unwrap();
 }
 
 fn native() {
@@ -344,10 +245,7 @@ fn native() {
         let window = cx
             .open_window(
                 WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                        point(px(0.), px(0.)),
-                        size(px(259.), px(107.)),
-                    ))),
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(0.), px(0.)), size(px(259.), px(107.))))),
                     show: false,
                     focus: false,
                     titlebar: None,
@@ -360,10 +258,7 @@ fn native() {
         let capture_window = cx
             .open_window(
                 WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                        point(px(0.), px(0.)),
-                        size(px(80.), px(60.)),
-                    ))),
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(0.), px(0.)), size(px(80.), px(60.))))),
                     show: false,
                     focus: false,
                     titlebar: None,
@@ -380,8 +275,7 @@ fn native() {
             .unwrap();
         let model = model_slot.unwrap();
         cx.spawn(async move |cx| {
-            cx.update_window(window.into(), |_, window, cx| check(window, cx))
-                .unwrap();
+            cx.update_window(window.into(), |_, window, cx| check(window, cx)).unwrap();
             check_capture_settles_pending_updates(capture_window, model, cx);
             cx.update(|cx| cx.quit());
         })

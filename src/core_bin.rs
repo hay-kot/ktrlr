@@ -38,11 +38,7 @@ pub fn path() -> PathBuf {
 /// A command that runs the active `herdr-core` (on the host or inside WSL).
 pub fn command() -> Command {
     let bin = path();
-    if crate::wsl::active().is_some() {
-        crate::wsl::command(bin, None)
-    } else {
-        crate::spawn::command(bin)
-    }
+    if crate::wsl::active().is_some() { crate::wsl::command(bin, None) } else { crate::spawn::command(bin) }
 }
 
 /// How long `hc connect` may take to answer hello through WSL, which can hang
@@ -59,10 +55,9 @@ pub fn connect() -> anyhow::Result<std::sync::Arc<core_client::Core>> {
             Ok(core)
         }
         Err(error) => match (error.downcast_ref::<core_client::HelloTimeout>(), distro) {
-            (Some(timeout), Some(distro)) => Err(core_client::ConnectError(format!(
-                "herdr-core in WSL ({distro}) did not respond within {} seconds. Try again once the distribution is ready.",
-                timeout.0.as_secs(),
-            )).into()),
+            (Some(timeout), Some(distro)) => {
+                Err(core_client::ConnectError(format!("herdr-core in WSL ({distro}) did not respond within {} seconds. Try again once the distribution is ready.", timeout.0.as_secs(),)).into())
+            }
             _ => Err(error),
         },
     }
@@ -225,13 +220,8 @@ fn login_shell_path() -> Option<std::ffi::OsString> {
         return None;
     }
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
-    let mut child = crate::spawn::detached_command(shell)
-        .args(["-lc", "printf 'ktrlr-path[%s]ktrlr-path' \"$PATH\""])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+    let mut child =
+        crate::spawn::detached_command(shell).args(["-lc", "printf 'ktrlr-path[%s]ktrlr-path' \"$PATH\""]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     // A slow or interactive shell profile must not hold up the app.
     let deadline = std::time::Instant::now() + Duration::from_secs(3);
     loop {
@@ -315,7 +305,9 @@ fn capture_env(shell: &Path, login: bool, limit: Duration) -> Result<Env, String
         if std::time::Instant::now() > deadline {
             // The shell leads its own session (detached_command): end what its rc files started too.
             #[cfg(unix)]
-            unsafe { libc::killpg(child.id() as i32, libc::SIGKILL) };
+            unsafe {
+                libc::killpg(child.id() as i32, libc::SIGKILL)
+            };
             let _ = child.kill();
             let _ = child.wait();
             return Err(format!("{} took longer than {} s to start", shell.display(), limit.as_secs()));
@@ -332,7 +324,8 @@ fn env_answer(out: &[u8]) -> Option<Env> {
     const CLOSE: &[u8] = b"]ktrlr-env";
     let start = out.windows(OPEN.len()).position(|w| w == OPEN)? + OPEN.len();
     let end = out.windows(CLOSE.len()).rposition(|w| w == CLOSE)?;
-    let vars: Env = out.get(start..end)?
+    let vars: Env = out
+        .get(start..end)?
         .split(|b| *b == 0)
         .filter_map(|entry| {
             let eq = entry.iter().position(|b| *b == b'=').filter(|i| *i > 0)?;
@@ -632,8 +625,11 @@ mod tests {
             fake_hc(&on_path);
             let output = Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "core_bin::tests::only_the_pinned_folder_counts_not_path", "--nocapture"])
-                .env(CHILD, "1").env("PATH", format!("{}:/usr/bin:/bin", on_path.display()))
-                .env_remove("KTRLR_CORE_DIRS").output().unwrap();
+                .env(CHILD, "1")
+                .env("PATH", format!("{}:/usr/bin:/bin", on_path.display()))
+                .env_remove("KTRLR_CORE_DIRS")
+                .output()
+                .unwrap();
             std::fs::remove_dir_all(&root).unwrap();
             assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
             return;
@@ -650,7 +646,9 @@ mod tests {
         if std::env::var_os(CHILD).is_none() {
             let output = Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "core_bin::tests::setup_can_replace_an_unusable_core_before_reconnecting", "--nocapture"])
-                .env(CHILD, "1").output().unwrap();
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
             assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
             return;
         }

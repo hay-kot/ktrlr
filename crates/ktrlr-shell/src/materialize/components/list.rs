@@ -17,9 +17,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ElementId, Empty, IntoElement, ListAlignment, ListState, Refineable as _,
-    SharedString, StyleRefinement, Styled as _, UniformListScrollHandle, Window, list as gpui_list,
-    px, uniform_list,
+    AnyElement, App, ElementId, Empty, IntoElement, ListAlignment, ListState, Refineable as _, SharedString, StyleRefinement, Styled as _, UniformListScrollHandle, Window, list as gpui_list, px,
+    uniform_list,
 };
 
 use crate::{
@@ -84,33 +83,21 @@ pub(in crate::materialize) fn list(
     let weak = Rc::downgrade(runtime);
     let get_key = spec.get_key();
     let render_items = spec.render_items();
-    let handlers = ItemHandlers {
-        click: behavior.on_item_click,
-        secondary_click: behavior.on_item_secondary_click,
-    };
+    let handlers = ItemHandlers { click: behavior.on_item_click, secondary_click: behavior.on_item_secondary_click };
     let item_count = spec.item_count();
 
     match spec.kind() {
         ListKind::Uniform => {
-            let scroll = window
-                .use_keyed_state((identity.clone(), "uniform-list-scroll"), cx, |_, _| {
-                    UniformListScrollHandle::new()
-                })
-                .read(cx)
-                .clone();
-            shared_scroll_position(&identity.clone(), window, cx).update(cx, |shared, _| {
-                *shared = SharedScroll::Uniform(scroll.clone())
-            });
+            let scroll = window.use_keyed_state((identity.clone(), "uniform-list-scroll"), cx, |_, _| UniformListScrollHandle::new()).read(cx).clone();
+            shared_scroll_position(&identity.clone(), window, cx).update(cx, |shared, _| *shared = SharedScroll::Uniform(scroll.clone()));
 
-            let mut list = uniform_list(identity.clone(), item_count, move |range, window, cx| {
-                render_range(&weak, get_key, render_items, handlers, range, window, cx)
-            })
-            .track_scroll(&scroll)
-            // Base's virtual list fills its box unless told otherwise; the
-            // same default here, so a list dropped into a sized column shows
-            // rows rather than a zero-height strip. The refinement may say
-            // otherwise.
-            .size_full();
+            let mut list = uniform_list(identity.clone(), item_count, move |range, window, cx| render_range(&weak, get_key, render_items, handlers, range, window, cx))
+                .track_scroll(&scroll)
+                // Base's virtual list fills its box unless told otherwise; the
+                // same default here, so a list dropped into a sized column shows
+                // rows rather than a zero-height strip. The refinement may say
+                // otherwise.
+                .size_full();
             if let Some(index) = behavior.item_to_measure_index {
                 list = list.with_width_from_item(Some(index));
             }
@@ -125,12 +112,7 @@ pub(in crate::materialize) fn list(
                      uniform_list that takes one"
                 );
             }
-            let retained = window.use_keyed_state((identity.clone(), "list-state"), cx, |_, _| {
-                MeasuredItems {
-                    state: ListState::new(item_count, ListAlignment::Top, LIST_OVERDRAW),
-                    item_count,
-                }
-            });
+            let retained = window.use_keyed_state((identity.clone(), "list-state"), cx, |_, _| MeasuredItems { state: ListState::new(item_count, ListAlignment::Top, LIST_OVERDRAW), item_count });
             let state = retained.update(cx, |retained, _| {
                 if retained.item_count != item_count {
                     // Every item is a new one as far as the measurements go;
@@ -141,22 +123,10 @@ pub(in crate::materialize) fn list(
                 }
                 retained.state.clone()
             });
-            shared_scroll_position(&identity.clone(), window, cx)
-                .update(cx, |shared, _| *shared = SharedScroll::List(state.clone()));
+            shared_scroll_position(&identity.clone(), window, cx).update(cx, |shared, _| *shared = SharedScroll::List(state.clone()));
 
             let mut list = gpui_list(state, move |index, window, cx| {
-                render_range(
-                    &weak,
-                    get_key,
-                    render_items,
-                    handlers,
-                    index..index + 1,
-                    window,
-                    cx,
-                )
-                .into_iter()
-                .next()
-                .unwrap_or_else(|| Empty.into_any_element())
+                render_range(&weak, get_key, render_items, handlers, index..index + 1, window, cx).into_iter().next().unwrap_or_else(|| Empty.into_any_element())
             })
             .size_full();
             list.style().refine(&refinement);

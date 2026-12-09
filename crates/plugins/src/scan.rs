@@ -7,8 +7,8 @@ use serde_json::Value;
 
 use crate::index::{Entry, Index, Location, Parsed};
 use crate::manifest;
-use crate::provides::{self, Provides};
 use crate::problem::{Problem, kind};
+use crate::provides::{self, Provides};
 
 /// One collection the machine lists, as its caller read it. `index` is the newest one that read, which can be older than the file when
 /// the file does not read now: then `problems` says so. A collection that never read has none, and no plugins.
@@ -200,7 +200,8 @@ fn installed_plugin(copy: &Installed, holders: &mut BTreeMap<String, String>) ->
         plugin.problems.push(Problem::new(kind::DUPLICATE, format!("id taken by {holder}")));
     } else {
         holders.insert(copy.name.clone(), format!("{}/{} (installed)", copy.collection, copy.name));
-        let resolved = if copy.folder.is_dir() { Ok(copy.folder.clone()) } else { Err(Problem::new(kind::FOLDER_MISSING, format!("the installed copy is missing: {}; install it again", copy.folder.display()))) };
+        let resolved =
+            if copy.folder.is_dir() { Ok(copy.folder.clone()) } else { Err(Problem::new(kind::FOLDER_MISSING, format!("the installed copy is missing: {}; install it again", copy.folder.display()))) };
         read_folder(&mut plugin, resolved);
     }
     plugin.loadable = !plugin.problems.iter().any(Problem::blocks);
@@ -288,7 +289,11 @@ mod tests {
     }
 
     fn plugin<'a>(registry: &'a Registry, collection: &str, name: &str) -> &'a Plugin {
-        registry.plugins.iter().find(|p| p.collection == collection && p.name == name).unwrap_or_else(|| panic!("no {collection}/{name} in {:?}", registry.plugins.iter().map(|p| &p.name).collect::<Vec<_>>()))
+        registry
+            .plugins
+            .iter()
+            .find(|p| p.collection == collection && p.name == name)
+            .unwrap_or_else(|| panic!("no {collection}/{name} in {:?}", registry.plugins.iter().map(|p| &p.name).collect::<Vec<_>>()))
     }
 
     fn kinds(plugin: &Plugin) -> Vec<&str> {
@@ -312,7 +317,8 @@ mod tests {
     fn an_outside_path_is_checked_in_the_first_collection_and_refused_in_another() {
         let (mine, theirs, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let (present, absent) = (outside.path().to_str().unwrap(), outside.path().join("nothing"));
-        let text = |c: &str| format!("schema: 1\nname: {c}\nplugins:\n  - {{name: {c}-ok, path: \"{present}\", description: d}}\n  - {{name: {c}-gone, path: \"{}\", description: d}}\n", absent.display());
+        let text =
+            |c: &str| format!("schema: 1\nname: {c}\nplugins:\n  - {{name: {c}-ok, path: \"{present}\", description: d}}\n  - {{name: {c}-gone, path: \"{}\", description: d}}\n", absent.display());
         let registry = scan(&[source(mine.path(), &text("mine")), source(theirs.path(), &text("theirs"))]);
         assert_eq!((plugin(&registry, "mine", "mine-ok").loadable, plugin(&registry, "mine", "mine-ok").origin), (true, Origin::Mine));
         let gone = plugin(&registry, "mine", "mine-gone");
@@ -417,7 +423,14 @@ mod tests {
             std::fs::create_dir_all(installed.path().join("hay-kot").join(name)).unwrap();
         }
         std::fs::write(installed.path().join("hay-kot/graveyard/plugin.yaml"), "schema: 1\ninboxes:\n  - { key: log, title: Graveyard }\n").unwrap();
-        let copy = |name: &str| Installed { name: name.into(), collection: "hay-kot".into(), folder: installed.path().join("hay-kot").join(name), description: "d".into(), version: Some("0.1.0".into()), entry: serde_json::json!({"name": name}) };
+        let copy = |name: &str| Installed {
+            name: name.into(),
+            collection: "hay-kot".into(),
+            folder: installed.path().join("hay-kot").join(name),
+            description: "d".into(),
+            version: Some("0.1.0".into()),
+            entry: serde_json::json!({"name": name}),
+        };
         let gone = Installed { folder: installed.path().join("nowhere"), ..copy("gone") };
         let registry = scan_all(&[source(mine.path(), "schema: 1\nname: mine\nplugins:\n  - {name: lab, folder: lab, description: d}\n")], &[copy("graveyard"), copy("lab"), gone]);
         let graveyard = plugin(&registry, "hay-kot", "graveyard");

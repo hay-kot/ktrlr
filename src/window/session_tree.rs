@@ -6,19 +6,19 @@
 //! Rows and rules come from `crate::sessions`; this draws them and turns
 //! clicks and keys into the window's own commands.
 
-use crate::ui::tokens;
-use crate::ui::tree;
 use super::row_window;
 use super::section_size;
 use super::{AppWindow, Kind, Span, c};
 use crate::daemon::{PinEntry, PinKind};
 use crate::sessions::tree::{Action, GroupSlot, LooseTerminal, NodeId, Row, dropped_order, group_slots, spaced_groups};
-use crate::workspace_view::strings;
 use crate::sessions::{DaemonSessions, Offline, Session, SessionSource, SessionTerminal, TerminalFacts, Workspace};
 use crate::settings::{self, z};
 use crate::status::AgentStatus;
 use crate::ui::list_nav::{NavKey, nav_key};
+use crate::ui::tokens;
+use crate::ui::tree;
 use crate::ui::{self, Icon, Tip, hover_only, icon, sidebar_icons};
+use crate::workspace_view::strings;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_base::input::{InputEvent, InputState};
@@ -209,7 +209,9 @@ impl AppWindow {
         let panes = self.model.spaces.iter().flat_map(|s| &s.tabs).flat_map(|t| t.root.panes());
         panes
             .filter_map(|n| match n.content() {
-                Some(crate::layout::Content::View { view, props }) if view == crate::conversation_view::VIEW => Some((n.id.clone(), props["session"].as_str()?.to_owned(), props["terminal"].as_str().map(str::to_owned))),
+                Some(crate::layout::Content::View { view, props }) if view == crate::conversation_view::VIEW => {
+                    Some((n.id.clone(), props["session"].as_str()?.to_owned(), props["terminal"].as_str().map(str::to_owned)))
+                }
                 _ => None,
             })
             .filter_map(|(pane, session, terminal)| {
@@ -351,7 +353,8 @@ impl AppWindow {
         let (workspaces, schedules) = if crate::features::enabled("chats") { crate::daemon::with_workspaces(|w| crate::sidebar_list::workspace_facts(w.items.values())) } else { Default::default() };
         let runs = if crate::features::enabled("runs") { crate::daemon::with_sessions_and_runs(|s, r| crate::sidebar_list::run_facts(r.newest_first(), &session_tags(s))) } else { Vec::new() };
         let drive = if crate::features::enabled("drive") { crate::daemon::with_drive_tags(|d| crate::sidebar_list::drive_facts(d.items.values())) } else { Vec::new() };
-        let others: [(&str, &[crate::sessions::filter::InboxFacts]); 7] = [("inbox", &inboxes), ("workflow", &workflows), ("task", &tasks), ("schedule", &schedules), ("run", &runs), ("drive", &drive), ("", &workspaces)];
+        let others: [(&str, &[crate::sessions::filter::InboxFacts]); 7] =
+            [("inbox", &inboxes), ("workflow", &workflows), ("task", &tasks), ("schedule", &schedules), ("run", &runs), ("drive", &drive), ("", &workspaces)];
         let fields = crate::sessions::filter::fields(&self.sessions(), &terminals, &others, &self.code_filter.read(cx).text(cx));
         self.code_filter.update(cx, |q, cx| q.set_fields(fields, Default::default(), cx));
     }
@@ -366,11 +369,8 @@ impl AppWindow {
             let rows = self.session_tree.rows(&sessions);
             (sessions, rows, &self.session_tree)
         };
-        let (place, focus, keys, scroll) = if chats {
-            (Place::Chats, &self.chats_focus, self.chats_keys, &self.chats_scroll)
-        } else {
-            (Place::Tree, &self.session_tree_focus, self.session_tree_keys, &self.sessions_scroll)
-        };
+        let (place, focus, keys, scroll) =
+            if chats { (Place::Chats, &self.chats_focus, self.chats_keys, &self.chats_scroll) } else { (Place::Tree, &self.session_tree_focus, self.session_tree_keys, &self.sessions_scroll) };
         let cursor = (keys && self.session_tree_by_keyboard.shows()).then(|| tree.cursor_at(&rows)).flatten();
         let narrow = self.block_width(block).is_some_and(|w| w < RAIL);
         let body = if narrow {
@@ -397,14 +397,17 @@ impl AppWindow {
             .min_h_0()
             .text_size(z(tokens::text::FIELD))
             .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| if chats { this.chats_key(ev, window, cx) } else { this.session_tree_key(ev, window, cx) }))
-            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
-                this.session_tree_by_keyboard.pointer();
-                focus_on_click.focus(window, cx);
-                cx.notify();
-            }))
-            .child(self.measured(format!("{block}#head"), div().flex().flex_col()
-                .when(!narrow, |d| d.child(self.tree_heading(block, sessions.len(), if chats { Section::Chats } else { Section::Sessions }, cx)))
-                .when(!narrow, |d| {
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    this.session_tree_by_keyboard.pointer();
+                    focus_on_click.focus(window, cx);
+                    cx.notify();
+                }),
+            )
+            .child(self.measured(
+                format!("{block}#head"),
+                div().flex().flex_col().when(!narrow, |d| d.child(self.tree_heading(block, sessions.len(), if chats { Section::Chats } else { Section::Sessions }, cx))).when(!narrow, |d| {
                     let empty = match (chats, self.code_filter().is_empty()) {
                         (true, true) => crate::sessions::CHATS_EMPTY,
                         (true, false) => "No chat matches the filter.",
@@ -413,8 +416,19 @@ impl AppWindow {
                     };
                     let load = if rows.is_empty() && !crate::daemon::with_sessions(|d| d.loaded) { ui::Load::Loading } else { ui::Load::Ready(rows.len()) };
                     d.children(ui::load_note("sessions-tree-note", &load, |n| *n == 0, empty, ui::Place::List))
-                }), cx))
-            .child(div().id(if chats { "chats-tree-rows" } else { "sessions-tree-rows" }).flex_1().min_h_0().overflow_y_scroll().track_scroll(scroll).pb(z(section_size::rows_end(!rows.is_empty()))).child(self.measured(format!("{block}#rows"), body, cx)))
+                }),
+                cx,
+            ))
+            .child(
+                div()
+                    .id(if chats { "chats-tree-rows" } else { "sessions-tree-rows" })
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(scroll)
+                    .pb(z(section_size::rows_end(!rows.is_empty())))
+                    .child(self.measured(format!("{block}#rows"), body, cx)),
+            )
             .into_any_element()
     }
 
@@ -471,7 +485,8 @@ impl AppWindow {
                 let renamed = tab.root.find(&pane)?.title.clone().or_else(|| (tab.root.terminals().len() == 1).then(|| tab.name.clone()));
                 let program_name = program.as_ref().filter(|p| !p.get("shell").and_then(Value::as_bool).unwrap_or(false)).and_then(|p| p.get("name")).and_then(Value::as_str);
                 let home = crate::mods::home().to_string_lossy().into_owned();
-                let label = crate::terminal_name::display_name(&crate::terminal_name::Facts { renamed: renamed.as_deref(), program: program_name, cwd: self.cwds.get(&address).map(String::as_str) }, &home);
+                let label =
+                    crate::terminal_name::display_name(&crate::terminal_name::Facts { renamed: renamed.as_deref(), program: program_name, cwd: self.cwds.get(&address).map(String::as_str) }, &home);
                 let agent = program.as_ref().and_then(|p| p.get("agent")).and_then(Value::as_bool).unwrap_or(false);
                 let tint = program.as_ref().and_then(|p| p.get("tint")).and_then(Value::as_bool).unwrap_or(true);
                 let icon = program.as_ref().and_then(|p| p.get("icon")).and_then(Value::as_str).filter(|_| agent).map(|i| (i.to_owned(), tint));
@@ -517,14 +532,25 @@ impl AppWindow {
             .min_h_0()
             .text_size(z(tokens::text::FIELD))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| this.pinned_key(ev, window, cx)))
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
-                this.session_tree_by_keyboard.pointer();
-                this.pinned_focus.focus(window, cx);
-                cx.notify();
-            }))
-            .child(self.measured(format!("{block}#head"), div().flex().flex_col()
-                .when(!narrow, |d| d.child(self.tree_heading(block, pins.len(), Section::Pinned, cx)))
-                .when(!narrow, |d| d.children(ui::load_note("pinned-note", &load, |n| *n == 0, PINNED_EMPTY, ui::Place::List))), cx))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.session_tree_by_keyboard.pointer();
+                    this.pinned_focus.focus(window, cx);
+                    cx.notify();
+                }),
+            )
+            .child(
+                self.measured(
+                    format!("{block}#head"),
+                    div()
+                        .flex()
+                        .flex_col()
+                        .when(!narrow, |d| d.child(self.tree_heading(block, pins.len(), Section::Pinned, cx)))
+                        .when(!narrow, |d| d.children(ui::load_note("pinned-note", &load, |n| *n == 0, PINNED_EMPTY, ui::Place::List))),
+                    cx,
+                ),
+            )
             .child(div().id("pinned-tree-rows").flex_1().min_h_0().overflow_y_scroll().pb(z(section_size::rows_end(!pins.is_empty()))).child(self.measured(format!("{block}#rows"), body, cx)))
             .into_any_element()
     }
@@ -537,14 +563,7 @@ impl AppWindow {
         let filter = self.code_filter();
         panel.update(cx, |p, cx| p.set_filter(filter, cx));
         let unread = panel.read(cx).total_unread() as usize;
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .min_h_0()
-            .child(self.tree_heading(block, unread, Section::Inbox, cx))
-            .child(div().flex_1().min_h_0().child(panel.clone()))
-            .into_any_element()
+        div().size_full().flex().flex_col().min_h_0().child(self.tree_heading(block, unread, Section::Inbox, cx)).child(div().flex_1().min_h_0().child(panel.clone())).into_any_element()
     }
 
     /// The Workflows section: the heading every section has, then the panel's rows.
@@ -554,14 +573,7 @@ impl AppWindow {
         let filter = self.code_filter();
         panel.update(cx, |p, cx| p.set_filter(filter, cx));
         let count = panel.read(cx).count();
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .min_h_0()
-            .child(self.tree_heading(block, count, Section::Workflows, cx))
-            .child(div().flex_1().min_h_0().child(panel.clone()))
-            .into_any_element()
+        div().size_full().flex().flex_col().min_h_0().child(self.tree_heading(block, count, Section::Workflows, cx)).child(div().flex_1().min_h_0().child(panel.clone())).into_any_element()
     }
 
     /// The Tasks section: the tasks still to do that the tab's filter lets through, under their machines.
@@ -579,7 +591,8 @@ impl AppWindow {
     fn render_schedules_section(&self, block: &str, cx: &mut Context<Self>) -> AnyElement {
         self.sync_code_filter_fields(cx);
         let filter = self.code_filter();
-        let (any, entries) = crate::daemon::with_workspaces(|w| (w.items.values().any(|r| r["schedules"].as_array().is_some_and(|s| !s.is_empty())), crate::sidebar_list::schedules(w.items.values(), &filter)));
+        let (any, entries) =
+            crate::daemon::with_workspaces(|w| (w.items.values().any(|r| r["schedules"].as_array().is_some_and(|s| !s.is_empty())), crate::sidebar_list::schedules(w.items.values(), &filter)));
         let empty = entries.is_empty().then_some(if any && !filter.is_empty() { "No schedule matches the filter." } else { "No schedules yet. Add one in a workspace's settings." });
         self.render_listed_section(block, Section::Schedules, entries, empty, cx)
     }
@@ -616,7 +629,12 @@ impl AppWindow {
             seen.sort_unstable();
             seen.dedup();
             seen.into_iter()
-                .filter_map(|name| m.items.get(name).filter(|r| r["link"] != "connected").map(|r| ui::connection_strip::line(crate::new_session::machine_label(name), r["error"].as_str().or(r["link"].as_str()).unwrap_or("offline"))))
+                .filter_map(|name| {
+                    m.items
+                        .get(name)
+                        .filter(|r| r["link"] != "connected")
+                        .map(|r| ui::connection_strip::line(crate::new_session::machine_label(name), r["error"].as_str().or(r["link"].as_str()).unwrap_or("offline")))
+                })
                 .collect::<Vec<_>>()
         });
         let rows: Vec<AnyElement> = lines(entries)
@@ -633,7 +651,16 @@ impl AppWindow {
             .flex_col()
             .min_h_0()
             .child(self.tree_heading(block, count, kind, cx))
-            .child(div().id(SharedString::from(format!("{prefix}-rows"))).flex_1().min_h_0().overflow_y_scroll().pb(z(section_size::rows_end(empty.is_none()))).children(rows).when_some(empty, move |d, t| d.child(ui::empty_hint(t).debug_selector(move || format!("{prefix}-empty")))))
+            .child(
+                div()
+                    .id(SharedString::from(format!("{prefix}-rows")))
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .pb(z(section_size::rows_end(empty.is_none())))
+                    .children(rows)
+                    .when_some(empty, move |d, t| d.child(ui::empty_hint(t).debug_selector(move || format!("{prefix}-empty")))),
+            )
             .children(ui::connection_strip::strip(kind.listed_strip(), strip))
             .into_any_element()
     }
@@ -660,10 +687,13 @@ impl AppWindow {
                 Section::Drive => this.run("drive.open", drive_open_args(&open), window, cx),
                 _ => this.run("tasks.open", json!({ "id": open }), window, cx),
             }))
-            .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.open_listed_menu(kind, &menu, None, window, cx);
-            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.open_listed_menu(kind, &menu, None, window, cx);
+                }),
+            )
             .child(hidden_on_hover_slot(crate::inbox_view::panel::tag_slot(&entry.tags), GROUP))
             .child(hover_only(
                 div().absolute().right(z(8.0)).top_0().bottom_0().flex().items_center().child(
@@ -689,18 +719,11 @@ impl AppWindow {
                 ("Edit...".to_owned(), "square-pen", "schedule.edit", json!({ "id": id }), false),
                 ("Open workspace".to_owned(), "file-text", "workspace.open", json!({ "id": workspace }), false),
             ]),
-            (Section::Drive, _) => items_menu(&[
-                ("Open".to_owned(), "file-text", "drive.open", drive_open_args(id), false),
-                ("Edit tags...".to_owned(), "tag", "drive.edit", json!({ "id": id }), false),
-            ]),
-            (Section::Runs, _) => items_menu(&[
-                ("Open".to_owned(), "file-text", "runs.open", json!({ "id": id }), false),
-                ("Edit tags...".to_owned(), "tag", "run.edit", json!({ "id": id }), false),
-            ]),
-            _ => items_menu(&[
-                ("Open".to_owned(), "file-text", "tasks.open", json!({ "id": id }), false),
-                ("Edit...".to_owned(), "square-pen", "task.edit", json!({ "id": id }), false),
-            ]),
+            (Section::Drive, _) => {
+                items_menu(&[("Open".to_owned(), "file-text", "drive.open", drive_open_args(id), false), ("Edit tags...".to_owned(), "tag", "drive.edit", json!({ "id": id }), false)])
+            }
+            (Section::Runs, _) => items_menu(&[("Open".to_owned(), "file-text", "runs.open", json!({ "id": id }), false), ("Edit tags...".to_owned(), "tag", "run.edit", json!({ "id": id }), false)]),
+            _ => items_menu(&[("Open".to_owned(), "file-text", "tasks.open", json!({ "id": id }), false), ("Edit...".to_owned(), "square-pen", "task.edit", json!({ "id": id }), false)]),
         };
         self.open_overlay(crate::mods::new_overlay_id(), spec, window, cx);
     }
@@ -806,9 +829,7 @@ impl AppWindow {
             .border_color(c("border"))
             .text_size(z(tokens::text::BODY))
             .when(!narrow, |d| {
-                d.child(div().id("scope-filter").flex_1().min_w_0().child(self.code_filter.clone()))
-                    .when_some(page, |d, page| d.child(self.views_button(page, cx)))
-                    .child(self.sections_button(cx))
+                d.child(div().id("scope-filter").flex_1().min_w_0().child(self.code_filter.clone())).when_some(page, |d, page| d.child(self.views_button(page, cx))).child(self.sections_button(cx))
             })
             .into_any_element()
     }
@@ -887,10 +908,13 @@ impl AppWindow {
             );
         }
         ui::section_header(heading_id, label, actions, Some(count), folded)
-            .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.open_sections_menu(Some(&menu_section), window, cx);
-            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.open_sections_menu(Some(&menu_section), window, cx);
+                }),
+            )
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, window, cx| this.run("layout.collapse", json!({ "id": section }), window, cx)))
     }
@@ -944,16 +968,19 @@ impl AppWindow {
             .flex()
             .items_center()
             .cursor_pointer()
-            .on_mouse_down(MouseButton::Left, cx.listener({
-                let id = row.id.clone();
-                // Another row keeps the keyboard where it is, so the field never blurs: save it here.
-                move |this, _, window, cx| {
-                    if let Some(rename) = this.tree_rename.take_if(|r| r.node != id || r.place != place) {
-                        this.save_tree_rename(&rename, window, cx);
-                        cx.notify();
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener({
+                    let id = row.id.clone();
+                    // Another row keeps the keyboard where it is, so the field never blurs: save it here.
+                    move |this, _, window, cx| {
+                        if let Some(rename) = this.tree_rename.take_if(|r| r.node != id || r.place != place) {
+                            this.save_tree_rename(&rename, window, cx);
+                            cx.notify();
+                        }
                     }
-                }
-            }))
+                }),
+            )
             .on_click(cx.listener(move |this, _, window, cx| {
                 // The second click of a rename's double-click would open the row and take the keyboard.
                 if this.tree_rename.is_some() {
@@ -1007,9 +1034,7 @@ impl AppWindow {
         let failed_create_run = row.note.as_ref().filter(|_| state.as_deref() == Some("failed")).and_then(|n| n.run_id.clone());
         let button = |name: &str, glyph: Icon| {
             let id = format!("sessions-{name}-{key}");
-            sidebar_icons::row_button(SharedString::from(id.clone()), glyph)
-                .debug_selector(move || id.clone())
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            sidebar_icons::row_button(SharedString::from(id.clone()), glyph).debug_selector(move || id.clone()).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         };
         let actions = div()
             .absolute()
@@ -1064,17 +1089,23 @@ impl AppWindow {
             });
         el.group(ROW)
             .relative()
-            .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                if ev.click_count == 2 && this.tree_rename.is_none() {
-                    // Before the tree's own mouse-down, which would take the keyboard from the field.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    if ev.click_count == 2 && this.tree_rename.is_none() {
+                        // Before the tree's own mouse-down, which would take the keyboard from the field.
+                        cx.stop_propagation();
+                        this.start_tree_rename(&renamed, place, window, cx);
+                    }
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
-                    this.start_tree_rename(&renamed, place, window, cx);
-                }
-            }))
-            .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.open_row_menu(&menu, window, cx);
-            }))
+                    this.open_row_menu(&menu, window, cx);
+                }),
+            )
             .when(!renaming, |el| el.child(hover_only(actions, ROW)))
     }
 
@@ -1105,17 +1136,17 @@ impl AppWindow {
                     )
                 });
                 let setup_failed = item.is_some_and(|item| crate::daemon::with_runs(|runs| crate::sessions::unseen_setup_failure(&item, runs)).is_some());
-                Some(json!({ "mod": "sheet-side", "kind": "popup", "width": 216, "props": { "menu": "space", "space": id, "state": state, "run": run, "offline": offline, "chat": chat, "pinned": pinned, "notify": notify, "refuses": refuses, "setupFailed": setup_failed } }))
+                Some(
+                    json!({ "mod": "sheet-side", "kind": "popup", "width": 216, "props": { "menu": "space", "space": id, "state": state, "run": run, "offline": offline, "chat": chat, "pinned": pinned, "notify": notify, "refuses": refuses, "setupFailed": setup_failed } }),
+                )
             }
             NodeId::Terminal { pane, .. } => Some(json!({ "mod": "menu", "kind": "popup", "width": 200, "props": self.terminal_menu(pane)? })),
             NodeId::Workspace(id) => {
                 // An external workspace or one of an installed plugin is not in a folder of the person's collection, so it has
                 // nothing to move or copy.
                 let movable = crate::daemon::with_workspaces(|w| w.items.get(id).is_some_and(|r| r["external"] != true && r["run_path"].is_null()));
-                let mut items = vec![
-                    ("Edit...".to_owned(), "square-pen", "workspace.edit", json!({ "id": id }), false),
-                    ("Open settings".to_owned(), "settings", "workspace.open", json!({ "id": id }), false),
-                ];
+                let mut items =
+                    vec![("Edit...".to_owned(), "square-pen", "workspace.edit", json!({ "id": id }), false), ("Open settings".to_owned(), "settings", "workspace.open", json!({ "id": id }), false)];
                 if movable {
                     items.push(("Move to plugin...".to_owned(), "folder", "workspace.to_plugin", json!({ "id": id }), true));
                     items.push(("Copy to plugin...".to_owned(), "files", "workspace.to_plugin", json!({ "id": id, "copy": true }), false));
@@ -1167,7 +1198,6 @@ impl AppWindow {
             (label, "play", "workflow.run", json!({ "workflow": workflow, "node": node }), false)
         }));
         rows.extend([
-
             ("Move to plugin...".to_owned(), "folder", "workflow.to_plugin", json!({ "workflow": workflow }), true),
             ("Copy to plugin...".to_owned(), "files", "workflow.to_plugin", json!({ "workflow": workflow, "copy": true }), false),
             ("Delete workflow".to_owned(), "x", "workflow.delete", json!({ "workflow": workflow }), true),
@@ -1265,11 +1295,7 @@ impl AppWindow {
             NodeId::Session(id) => Some(("space.rename", json!({ "id": id, "name": name }))),
             NodeId::Terminal { pane, .. } => {
                 let tab = self.model.tab_of(pane)?;
-                Some(if tab.root.panes().len() == 1 {
-                    ("tab.rename", json!({ "id": tab.id, "name": name }))
-                } else {
-                    ("pane.rename", json!({ "pane": pane, "name": name }))
-                })
+                Some(if tab.root.panes().len() == 1 { ("tab.rename", json!({ "id": tab.id, "name": name })) } else { ("pane.rename", json!({ "pane": pane, "name": name })) })
             }
             _ => None,
         }
@@ -1461,10 +1487,13 @@ impl AppWindow {
             .hover(|s| s.bg(c("row_step")))
             .when_some(offline.clone(), |d, why| d.opacity(tokens::fade::INACTIVE).tooltip(move |_, cx| cx.new(|_| Tip(why.clone().into())).into()))
             .when_some(menu, |d, node| {
-                d.on_mouse_down(MouseButton::Right, cx.listener(move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.open_row_menu(&node, window, cx);
-                }))
+                d.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.open_row_menu(&node, window, cx);
+                    }),
+                )
             })
             .child(self.group_label(row, cx))
             .when(!marked && !open && !fold, |d| d.child(div().flex_none().child(row.count.to_string())))
@@ -1554,7 +1583,13 @@ impl AppWindow {
             .when_some(row.machine.clone(), |d, machine| d.child(machine_label(machine)))
             .child(tag_slot(row))
             .child(review_dot(row))
-            .when(row.scheduled, |d| d.child(div().id(SharedString::from(format!("sessions-schedule-{}", row.id.key()))).flex_none().tooltip(|_, cx| cx.new(|_| Tip("Started by a schedule".into())).into()).child(icon(Icon::Clock, sidebar_icons::ROW_ICON, c("dim")))))
+            .when(row.scheduled, |d| {
+                d.child(div().id(SharedString::from(format!("sessions-schedule-{}", row.id.key()))).flex_none().tooltip(|_, cx| cx.new(|_| Tip("Started by a schedule".into())).into()).child(icon(
+                    Icon::Clock,
+                    sidebar_icons::ROW_ICON,
+                    c("dim"),
+                )))
+            })
             .child(div().flex_1())
             .when_some(row.note.clone(), |d, note| {
                 let tone = if note.failed { ui::danger() } else { c("dim") };
@@ -1603,7 +1638,8 @@ impl AppWindow {
             .when(row.stopped, |d| d.child(asleep_mark(row)))
             .when_some(row.color.clone(), |d, color| {
                 let key = row.id.key();
-                let square = div().debug_selector(move || format!("sessions-color-{key}")).flex_none().size(z(SESSION_SQUARE)).rounded(z(2.0)).bg(c(&color)).when(dim, |d| d.opacity(tokens::fade::INACTIVE));
+                let square =
+                    div().debug_selector(move || format!("sessions-color-{key}")).flex_none().size(z(SESSION_SQUARE)).rounded(z(2.0)).bg(c(&color)).when(dim, |d| d.opacity(tokens::fade::INACTIVE));
                 d.child(if closes { ui::hidden_on_hover(square, ROW) } else { square })
             })
     }
@@ -1878,12 +1914,7 @@ fn terminal_row_body<E: ParentElement + Styled>(el: E, row: &Row, label: AnyElem
 /// tree's gap above it, indented `depth` levels. It is built here rather than with `Tree::row` because the
 /// callers' rows are already a `Stateful` with their own parts.
 fn tree_shape<E: ParentElement + Styled>(el: E, depth: usize) -> E {
-    el.relative()
-        .mt(z(tree::SESSIONS.gap_above()))
-        .h(z(tree::ROW_HEIGHT))
-        .pl(z(tree::SESSIONS.indent(depth)))
-        .pr(z(tree::SESSIONS.right()))
-        .gap(z(tree::SESSIONS.part_gap()))
+    el.relative().mt(z(tree::SESSIONS.gap_above())).h(z(tree::ROW_HEIGHT)).pl(z(tree::SESSIONS.indent(depth))).pr(z(tree::SESSIONS.right())).gap(z(tree::SESSIONS.part_gap()))
 }
 
 /// A stopped session's or chat's zzz in the status column, dim like its row, with "Stopped" on hover.

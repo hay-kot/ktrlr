@@ -124,7 +124,8 @@ fn find_target(inner: &Inner, name: &str) -> Result<Bindable, RpcError> {
     let found = plugins::bindable(inner).into_iter().find(|plugin| plugin.name == name);
     match found {
         Some(plugin) if writable => Ok(plugin),
-        Some(_) => Err(RpcError::new(ErrorKind::Invalid, format!("plugin {name:?} is not in this machine's own collection, so ktrlr does not write into it; nothing changed")).hint("move it into a plugin of your own: ktrl plugin new <name> makes one")),
+        Some(_) => Err(RpcError::new(ErrorKind::Invalid, format!("plugin {name:?} is not in this machine's own collection, so ktrlr does not write into it; nothing changed"))
+            .hint("move it into a plugin of your own: ktrl plugin new <name> makes one")),
         None => Err(RpcError::new(ErrorKind::NotFound, format!("no plugin {name:?} that loads on this machine; nothing changed")).hint("ktrl plugin list shows the plugins and their problems")),
     }
 }
@@ -163,8 +164,11 @@ fn rewrite(inner: &Inner, target: &Bindable, workflow: &Workflow, text: &str) ->
                 let (key, added) = match holder {
                     Some(binding) if binding.plugin == target.name => (binding.key.clone(), target.provides.inbox(&binding.key).is_none()),
                     Some(binding) => {
-                        return Err(RpcError::new(ErrorKind::Conflict, format!("inbox {id} is bound to inbox.{} of plugin {}, so plugin {} cannot take it; nothing changed", binding.key, binding.plugin, target.name))
-                            .hint("an inbox takes one key: move the workflow into that plugin, or bind the key elsewhere first"));
+                        return Err(RpcError::new(
+                            ErrorKind::Conflict,
+                            format!("inbox {id} is bound to inbox.{} of plugin {}, so plugin {} cannot take it; nothing changed", binding.key, binding.plugin, target.name),
+                        )
+                        .hint("an inbox takes one key: move the workflow into that plugin, or bind the key elsewhere first"));
                     }
                     None => (unique_key(&record.title, target, &keyed), true),
                 };
@@ -242,7 +246,8 @@ fn declare_inboxes(inner: &Arc<Inner>, target: &Bindable, inboxes: &[KeyedInbox]
             for orphan in orphans.iter().filter(|orphan| orphan.kind == INBOX && orphan.target == keyed.inbox) {
                 plugins::with_db(inner, |db| db.remove_binding(&orphan.plugin, &orphan.kind, &orphan.key)).map_err(|e| RpcError::new(ErrorKind::Internal, format!("cannot write plugins.db: {e}")))?;
             }
-            plugins::with_db(inner, |db| db.set_binding(&target.name, INBOX, &keyed.key, &keyed.inbox, true)).map_err(|e| RpcError::new(ErrorKind::Internal, format!("cannot write plugins.db: {e}; nothing changed")))?;
+            plugins::with_db(inner, |db| db.set_binding(&target.name, INBOX, &keyed.key, &keyed.inbox, true))
+                .map_err(|e| RpcError::new(ErrorKind::Internal, format!("cannot write plugins.db: {e}; nothing changed")))?;
         }
     }
     if !added.is_empty() {

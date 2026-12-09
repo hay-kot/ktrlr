@@ -64,11 +64,9 @@ fn changes(base: &Path, event: notify::Result<notify::Event>) -> (Changed, bool)
     if !event.need_rescan() && matches!(event.kind, notify::EventKind::Access(_)) {
         return (Vec::new(), false);
     }
-    let rescan = event.need_rescan() || event.paths.iter().any(|path| {
-        base.starts_with(path) || path.strip_prefix(base).is_ok_and(|relative| relative.starts_with("mods") && mod_of(relative).is_none())
-    });
-    let changed = event.paths.iter().filter_map(|path| path.strip_prefix(base).ok())
-        .filter(|path| watched(path)).map(Path::to_path_buf).collect();
+    let rescan =
+        event.need_rescan() || event.paths.iter().any(|path| base.starts_with(path) || path.strip_prefix(base).is_ok_and(|relative| relative.starts_with("mods") && mod_of(relative).is_none()));
+    let changed = event.paths.iter().filter_map(|path| path.strip_prefix(base).ok()).filter(|path| watched(path)).map(Path::to_path_buf).collect();
     (changed, rescan)
 }
 
@@ -107,14 +105,18 @@ pub fn watch(home: &Path, #[cfg(test)] executor: gpui::BackgroundExecutor) -> Op
 fn test_notifications(tx: async_channel::Sender<Changed>, executor: gpui::BackgroundExecutor) -> std::sync::mpsc::Sender<Changed> {
     let (pending, events) = std::sync::mpsc::channel();
     let clock = executor.clone();
-    executor.spawn(async move {
-        while !tx.is_closed() {
-            clock.timer(std::time::Duration::from_millis(10)).await;
-            while let Ok(changed) = events.try_recv() {
-                if tx.try_send(changed).is_err() { return; }
+    executor
+        .spawn(async move {
+            while !tx.is_closed() {
+                clock.timer(std::time::Duration::from_millis(10)).await;
+                while let Ok(changed) = events.try_recv() {
+                    if tx.try_send(changed).is_err() {
+                        return;
+                    }
+                }
             }
-        }
-    }).detach();
+        })
+        .detach();
     pending
 }
 
@@ -137,8 +139,7 @@ fn watched(rel: &Path) -> bool {
 fn mod_file_counts(rest: std::path::Components) -> bool {
     let mut rest = rest;
     let Some(name) = rest.next() else { return true };
-    ktrlr_shell::application_file_counts(Path::new(name.as_os_str()))
-        && ktrlr_shell::application_file_counts(rest.as_path())
+    ktrlr_shell::application_file_counts(Path::new(name.as_os_str())) && ktrlr_shell::application_file_counts(rest.as_path())
 }
 
 /// Folders mods watch (`watchFolder`): one OS watcher each, shared by every
@@ -505,13 +506,19 @@ pub fn mod_stamp(root: &Path) -> ModStamp {
         for entry in std::fs::read_dir(dir).ok()? {
             let entry = entry.ok()?;
             count += 1;
-            if count > 4096 { return None; }
+            if count > 4096 {
+                return None;
+            }
             let path = entry.path();
             let Ok(relative) = path.strip_prefix(root) else { continue };
-            if !ktrlr_shell::application_file_counts(relative) { continue; }
+            if !ktrlr_shell::application_file_counts(relative) {
+                continue;
+            }
             let meta = std::fs::metadata(&path).ok()?;
             if meta.is_dir() {
-                if depth >= 8 { return None; }
+                if depth >= 8 {
+                    return None;
+                }
                 pending.push((path, depth + 1));
             } else if meta.is_file() {
                 stamp.insert(relative.to_path_buf(), (meta.len(), meta.modified().ok()));
@@ -535,11 +542,7 @@ mod tests {
     #[test]
     fn source_revisions_survive_closed_copies_and_rescan_invalidates_all() {
         let (_, changes) = async_channel::unbounded();
-        let events = FileEvents {
-            changes,
-            root: PathBuf::from("/home/probe"),
-            revisions: Default::default(),
-        };
+        let events = FileEvents { changes, root: PathBuf::from("/home/probe"), revisions: Default::default() };
         let revision = events.revision_provider();
         let first = Path::new("/home/probe/mods/one");
         let other = Path::new("/home/probe/mods/other");
@@ -568,8 +571,7 @@ mod tests {
             use std::os::unix::ffi::OsStringExt;
             paths.push(base.join("mods").join(std::ffi::OsString::from_vec(vec![0xff])));
         }
-        let mut events: Vec<notify::Result<notify::Event>> = paths.into_iter()
-            .map(|path| Ok(notify::Event::new(notify::EventKind::Any).add_path(path))).collect();
+        let mut events: Vec<notify::Result<notify::Event>> = paths.into_iter().map(|path| Ok(notify::Event::new(notify::EventKind::Any).add_path(path))).collect();
         events.push(Err(notify::Error::generic("missed events")));
         events.push(Ok(notify::Event::new(notify::EventKind::Any).set_flag(notify::event::Flag::Rescan)));
         for event in events {
@@ -590,9 +592,7 @@ mod tests {
         let mut revisions = Revisions::default();
         revisions.roots.insert("mods/one".into(), 0);
         revisions.roots.insert("mods/two".into(), 0);
-        let event = notify::Event::new(notify::EventKind::Any)
-            .set_flag(notify::event::Flag::Rescan)
-            .add_path(base.join("mods/one/main.js"));
+        let event = notify::Event::new(notify::EventKind::Any).set_flag(notify::event::Flag::Rescan).add_path(base.join("mods/one/main.js"));
         let (changed, rescan) = changes(base, Ok(event));
         revisions.changed(&changed, rescan);
         assert_eq!(changed, vec![PathBuf::from("mods/one/main.js")]);
@@ -604,19 +604,18 @@ mod tests {
     #[test]
     fn revision_provider_does_not_keep_receiver_alive_and_recovers_poison() {
         let (tx, changes) = async_channel::unbounded();
-        let events = FileEvents {
-            changes,
-            root: PathBuf::from("/home/probe"),
-            revisions: Default::default(),
-        };
+        let events = FileEvents { changes, root: PathBuf::from("/home/probe"), revisions: Default::default() };
         let revision = events.revision_provider();
         let state = events.revisions.clone();
         drop(events);
         assert!(tx.is_closed());
-        assert!(std::panic::catch_unwind(|| {
-            let _lock = state.lock().unwrap();
-            panic!("poison revision state");
-        }).is_err());
+        assert!(
+            std::panic::catch_unwind(|| {
+                let _lock = state.lock().unwrap();
+                panic!("poison revision state");
+            })
+            .is_err()
+        );
         assert_eq!(revision(Path::new("/home/probe/mods/one")), Some(0));
     }
 
@@ -627,9 +626,11 @@ mod tests {
         let result = std::sync::Arc::new(std::sync::Mutex::new(None));
         let received = result.clone();
         let path = dir.to_string_lossy().into_owned();
-        cx.background_executor.spawn(async move {
-            *received.lock().unwrap() = Some(next_change(path).await);
-        }).detach();
+        cx.background_executor
+            .spawn(async move {
+                *received.lock().unwrap() = Some(next_change(path).await);
+            })
+            .detach();
         cx.run_until_parked();
         let (root, generation) = {
             let all = folders();
@@ -650,9 +651,11 @@ mod tests {
         let pending = test_notifications(tx, cx.background_executor.clone());
         let result = std::sync::Arc::new(std::sync::Mutex::new(None));
         let received = result.clone();
-        cx.background_executor.spawn(async move {
-            *received.lock().unwrap() = rx.recv().await.ok();
-        }).detach();
+        cx.background_executor
+            .spawn(async move {
+                *received.lock().unwrap() = rx.recv().await.ok();
+            })
+            .detach();
         cx.run_until_parked();
         let paths = vec![PathBuf::from("settings.json")];
         let sent = paths.clone();
@@ -837,26 +840,17 @@ mod tests {
             } else {
                 tx.try_send(vec!["changed".into()]).unwrap();
                 drop(tx); // The batch was delivered; nothing awaits more changes.
-                all.insert(PathBuf::from(i.to_string()), Folder {
-                    _watcher: stop, generation: Arc::new(()), waiters: Vec::new(),
-                    pending: HashSet::from(["another change".into()]),
-                });
+                all.insert(PathBuf::from(i.to_string()), Folder { _watcher: stop, generation: Arc::new(()), waiters: Vec::new(), pending: HashSet::from(["another change".into()]) });
                 workers.push(stopped);
                 continue;
             }
-            all.insert(PathBuf::from(i.to_string()), Folder {
-                _watcher: stop, generation: Arc::new(()), waiters: vec![tx], pending: HashSet::new(),
-            });
+            all.insert(PathBuf::from(i.to_string()), Folder { _watcher: stop, generation: Arc::new(()), waiters: vec![tx], pending: HashSet::new() });
             workers.push(stopped);
         }
         reclaim_idle(&mut all);
         assert_eq!(all.len(), live.len());
         for (i, stopped) in workers.iter().enumerate() {
-            assert_eq!(stopped.try_recv().unwrap_err(), if i % 3 == 1 {
-                std::sync::mpsc::TryRecvError::Empty
-            } else {
-                std::sync::mpsc::TryRecvError::Disconnected
-            });
+            assert_eq!(stopped.try_recv().unwrap_err(), if i % 3 == 1 { std::sync::mpsc::TryRecvError::Empty } else { std::sync::mpsc::TryRecvError::Disconnected });
         }
         // Genuine demand remains bounded; reclamation must not interrupt it.
         reclaim_idle(&mut all);
@@ -873,9 +867,7 @@ mod tests {
         let generation = Arc::new(());
         let (stop, _stopped) = std::sync::mpsc::channel();
         let (tx, rx) = async_channel::bounded(1);
-        folders().insert(root.clone(), Folder {
-            _watcher: stop, generation: generation.clone(), waiters: vec![tx], pending: HashSet::new(),
-        });
+        folders().insert(root.clone(), Folder { _watcher: stop, generation: generation.clone(), waiters: vec![tx], pending: HashSet::new() });
         remove_folder(&root, &retired);
         assert!(!deliver_pending(&root, &retired, HashSet::from(["stale".into()])));
         assert!(rx.try_recv().is_err());

@@ -128,10 +128,7 @@ pub struct QuietHours {
 
 impl QuietHours {
     pub fn problem(&self) -> Option<String> {
-        [("from", &self.from), ("to", &self.to)]
-            .into_iter()
-            .find(|(_, time)| minutes_of(time).is_none())
-            .map(|(key, time)| format!("notifications.quiet_hours.{key} {time:?} is not HH:MM"))
+        [("from", &self.from), ("to", &self.to)].into_iter().find(|(_, time)| minutes_of(time).is_none()).map(|(key, time)| format!("notifications.quiet_hours.{key} {time:?} is not HH:MM"))
     }
 
     fn contains(&self, now: u32) -> bool {

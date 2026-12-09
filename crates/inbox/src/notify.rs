@@ -143,11 +143,7 @@ pub fn compose(node: &Notify, workflow_name: &str, fired: &[&Value]) -> Vec<Rais
     }
     fired
         .iter()
-        .map(|message| Raise {
-            title: title_of(message),
-            body: node.body.as_ref().map(|body| render(body, message)).filter(|body| !body.trim().is_empty()),
-            url: message_url(message),
-        })
+        .map(|message| Raise { title: title_of(message), body: node.body.as_ref().map(|body| render(body, message)).filter(|body| !body.trim().is_empty()), url: message_url(message) })
         .collect()
 }
 
@@ -274,7 +270,17 @@ mod tests {
         let url = |value: Value| message_url(&json!({"id": "a", "url": value}));
         assert_eq!(url(json!("http://example.com/a?b=1")).as_deref(), Some("http://example.com/a?b=1"));
         assert_eq!(url(json!(" HTTPS://example.com ")).as_deref(), Some("HTTPS://example.com"));
-        for refused in [json!("javascript:alert(1)"), json!("file:///etc/passwd"), json!("ftp://example.com"), json!("example.com"), json!("https://"), json!("https:///x"), json!("https://a b"), json!(7), json!(null)] {
+        for refused in [
+            json!("javascript:alert(1)"),
+            json!("file:///etc/passwd"),
+            json!("ftp://example.com"),
+            json!("example.com"),
+            json!("https://"),
+            json!("https:///x"),
+            json!("https://a b"),
+            json!(7),
+            json!(null),
+        ] {
             assert_eq!(url(refused.clone()), None, "{refused}");
         }
         assert_eq!(message_url(&json!({"id": "a"})), None);

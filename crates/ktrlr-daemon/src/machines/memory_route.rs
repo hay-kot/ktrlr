@@ -10,10 +10,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use ktrlr_kernel::Timestamp;
+use ktrlr_ops::agent::memory::MemoryRecallIn;
 use ktrlr_ops::core::machines::{LOCAL, LinkState, MachineStatus};
 use ktrlr_ops::core::memory::{ALL_MACHINES, MAX_LIST_LIMIT, MemoryCopyIn, MemoryFilterIn, MemoryGraphIn, MemoryGraphOut, MemoryRow};
-use ktrlr_ops::agent::memory::MemoryRecallIn;
-use ktrlr_kernel::Timestamp;
 use ktrlr_proto::{ErrorKind, RpcError};
 use serde_json::{Value, json};
 
@@ -210,13 +210,19 @@ fn by_id(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, mut params: 
     if let Some(replacement) = params["replaced_by"].as_str().filter(|r| !r.is_empty()).map(str::to_owned) {
         match split(inner, &replacement) {
             (found, rest) if found == target => params["replaced_by"] = json!(rest),
-            _ => return Routed::Done(Err(RpcError::new(ErrorKind::Invalid, format!("replaced_by {replacement:?} is on another machine than {reference:?}")).hint("a replacement is a memory of the same machine; memory.copy brings one over"))),
+            _ => {
+                return Routed::Done(Err(RpcError::new(ErrorKind::Invalid, format!("replaced_by {replacement:?} is on another machine than {reference:?}"))
+                    .hint("a replacement is a memory of the same machine; memory.copy brings one over")));
+            }
         }
     }
     if let Some(use_ref) = params["use"].as_str().filter(|r| !r.is_empty()).map(str::to_owned) {
         match split(inner, &use_ref) {
             (found, rest) if found == target => params["use"] = json!(rest),
-            _ => return Routed::Done(Err(RpcError::new(ErrorKind::Invalid, format!("use {use_ref:?} is on another machine than {reference:?}")).hint("give the use id that a recall, search or show of this memory answered"))),
+            _ => {
+                return Routed::Done(Err(RpcError::new(ErrorKind::Invalid, format!("use {use_ref:?} is on another machine than {reference:?}"))
+                    .hint("give the use id that a recall, search or show of this memory answered")));
+            }
         }
     }
     if WRITES.contains(&method) {
@@ -257,10 +263,14 @@ fn fan_out(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, params: Va
             own["used_by"] = by.clone();
         }
         if !filter.ids.is_empty() {
-            let ids: Vec<String> = filter.ids.iter().filter_map(|id| match split(inner, id) {
-                (found, rest) if found == *machine => Some(rest.to_owned()),
-                _ => None,
-            }).collect();
+            let ids: Vec<String> = filter
+                .ids
+                .iter()
+                .filter_map(|id| match split(inner, id) {
+                    (found, rest) if found == *machine => Some(rest.to_owned()),
+                    _ => None,
+                })
+                .collect();
             if ids.is_empty() {
                 return None;
             }
@@ -270,10 +280,13 @@ fn fan_out(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, params: Va
     };
     let deadline = crate::lock(&inner.config).link.list();
     let (own, answers) = std::thread::scope(|scope| {
-        let jobs: Vec<_> = names.iter().map(|name| {
-            let own = params_for(&Target::There(name.clone()));
-            scope.spawn(move || (name.clone(), own.map(|own| ask(inner, name, method, own, deadline))))
-        }).collect();
+        let jobs: Vec<_> = names
+            .iter()
+            .map(|name| {
+                let own = params_for(&Target::There(name.clone()));
+                scope.spawn(move || (name.clone(), own.map(|own| ask(inner, name, method, own, deadline))))
+            })
+            .collect();
         let own = if with_local { params_for(&Target::Here).map(|own| crate::call_here(inner, caller, method, own)) } else { None };
         (own, jobs.into_iter().filter_map(|job| job.join().ok()).collect::<Vec<_>>())
     });
@@ -333,7 +346,19 @@ fn cached_list(inner: &Inner, name: &str, params: Value) -> Option<(Timestamp, V
         .into_iter()
         .filter_map(|row| serde_json::from_value::<MemoryRow>(row).ok())
         .filter(|m| {
-            filter.admits(&::memories::Listed { id: &m.id, scope: &m.scope, kind: &m.kind, status: &m.status, author_kind: m.author_kind, author_user: &m.user, visibility: m.visibility, tags: &m.tags, paths: &m.paths, score: m.score, approved: m.approved })
+            filter.admits(&::memories::Listed {
+                id: &m.id,
+                scope: &m.scope,
+                kind: &m.kind,
+                status: &m.status,
+                author_kind: m.author_kind,
+                author_user: &m.user,
+                visibility: m.visibility,
+                tags: &m.tags,
+                paths: &m.paths,
+                score: m.score,
+                approved: m.approved,
+            })
         })
         .collect();
     found.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| a.id.cmp(&b.id)));
@@ -422,14 +447,19 @@ fn recall(inner: &Arc<Inner>, caller: Option<&Caller>, mut params: Value) -> Rou
     let others: Vec<String> = inner.state().links.entries.keys().filter(|name| **name != first_name).cloned().collect();
     let deadline = crate::lock(&inner.config).link.list();
     let (own, answers) = std::thread::scope(|scope| {
-        let jobs: Vec<_> = others.iter().map(|name| {
-            let again = again.clone();
-            scope.spawn(move || (name.clone(), ask(inner, name, "memory.recall", again, deadline)))
-        }).collect();
-        let own = (first != Target::Here).then(|| crate::call_here(inner, None, "memory.recall", again_here).map(|mut own| {
-            super::qualify::reply(LOCAL, "memory.recall", &mut own);
-            own
-        }));
+        let jobs: Vec<_> = others
+            .iter()
+            .map(|name| {
+                let again = again.clone();
+                scope.spawn(move || (name.clone(), ask(inner, name, "memory.recall", again, deadline)))
+            })
+            .collect();
+        let own = (first != Target::Here).then(|| {
+            crate::call_here(inner, None, "memory.recall", again_here).map(|mut own| {
+                super::qualify::reply(LOCAL, "memory.recall", &mut own);
+                own
+            })
+        });
         (own, jobs.into_iter().filter_map(|job| job.join().ok()).collect::<Vec<_>>())
     });
     let connected = |name: &str| MachineStatus { name: name.to_owned(), state: LinkState::Connected, as_of: None, error: None, stale: false };
@@ -509,10 +539,14 @@ fn graph(inner: &Arc<Inner>, caller: Option<&Caller>, params: Value) -> Routed {
         super::qualify::reply(LOCAL, "memory.list", &mut listed);
         take_rows(&mut listed).iter().filter_map(|row| row["id"].as_str().map(str::to_owned)).collect()
     } else {
-        input.from.iter().map(|id| match split(inner, id) {
-            (Target::Here, own) => format!("{LOCAL}/{own}"),
-            (Target::There(machine), own) => format!("{machine}/{own}"),
-        }).collect()
+        input
+            .from
+            .iter()
+            .map(|id| match split(inner, id) {
+                (Target::Here, own) => format!("{LOCAL}/{own}"),
+                (Target::There(machine), own) => format!("{machine}/{own}"),
+            })
+            .collect()
     };
     let mut asked: Vec<String> = Vec::new();
     let walked = crate::memories::walk(
@@ -527,13 +561,16 @@ fn graph(inner: &Arc<Inner>, caller: Option<&Caller>, params: Value) -> Routed {
         },
         |id| place(inner, id),
     );
-    let machines = asked.into_iter().map(|name| match walked.errors.get(&name) {
-        Some(error) => {
-            let state = inner.state().links.entries.get(&name).map_or(LinkState::Offline, |entry| super::view(&name, entry).link);
-            MachineStatus { name, state, as_of: None, error: Some(error.clone()), stale: false }
-        }
-        None => MachineStatus { name, state: LinkState::Connected, as_of: None, error: None, stale: false },
-    }).collect();
+    let machines = asked
+        .into_iter()
+        .map(|name| match walked.errors.get(&name) {
+            Some(error) => {
+                let state = inner.state().links.entries.get(&name).map_or(LinkState::Offline, |entry| super::view(&name, entry).link);
+                MachineStatus { name, state, as_of: None, error: Some(error.clone()), stale: false }
+            }
+            None => MachineStatus { name, state: LinkState::Connected, as_of: None, error: None, stale: false },
+        })
+        .collect();
     let out = MemoryGraphOut { nodes: walked.nodes, edges: walked.edges, machines, truncated: walked.truncated };
     Routed::Done(Ok(serde_json::to_value(out).expect("a graph is JSON")))
 }

@@ -154,11 +154,43 @@ mod tests {
     use crate::{State, Timestamp};
 
     fn term(name: &str, role: Role, status: Option<&str>) -> SessionTerminal {
-        SessionTerminal { name: name.into(), role, address: format!("t-{name}"), machine: crate::LOCAL_MACHINE.into(), status: status.map(str::to_owned), report: None, turn: 0, context: None, input: None, slot: None, conversation: false }
+        SessionTerminal {
+            name: name.into(),
+            role,
+            address: format!("t-{name}"),
+            machine: crate::LOCAL_MACHINE.into(),
+            status: status.map(str::to_owned),
+            report: None,
+            turn: 0,
+            context: None,
+            input: None,
+            slot: None,
+            conversation: false,
+        }
     }
 
     fn session() -> Session {
-        Session { id: "s-1".into(), machine: crate::LOCAL_MACHINE.into(), name: "n".into(), slug: "n".into(), remote: String::new(), repo: String::new(), path: "/w".into(), owned: false, state: State::Active, launch: Default::default(), props: Default::default(), tags: Vec::new(), created_at: Timestamp(1), updated_at: Timestamp(1), kind: Default::default(), workspace: None, agent_session_id: None, source_item: None, token_hash: None }
+        Session {
+            id: "s-1".into(),
+            machine: crate::LOCAL_MACHINE.into(),
+            name: "n".into(),
+            slug: "n".into(),
+            remote: String::new(),
+            repo: String::new(),
+            path: "/w".into(),
+            owned: false,
+            state: State::Active,
+            launch: Default::default(),
+            props: Default::default(),
+            tags: Vec::new(),
+            created_at: Timestamp(1),
+            updated_at: Timestamp(1),
+            kind: Default::default(),
+            workspace: None,
+            agent_session_id: None,
+            source_item: None,
+            token_hash: None,
+        }
     }
 
     #[test]

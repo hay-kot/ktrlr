@@ -19,21 +19,11 @@ use gpui_base::{Tab, Tabs};
 
 use crate::{
     engine::ShellRuntime,
-    materialize::{
-        Behavior, Children, StateStyles, dispatch_click, finish, warn_ignored_key,
-        warn_unhonoured_a11y, with_active_and_focus, with_hover, with_input_handlers,
-    },
+    materialize::{Behavior, Children, StateStyles, dispatch_click, finish, warn_ignored_key, warn_unhonoured_a11y, with_active_and_focus, with_hover, with_input_handlers},
 };
 
 /// The tab list. Its identity comes from `new(id)`, so `id()` is ignored.
-pub(in crate::materialize) fn tab_list(
-    runtime: &Rc<ShellRuntime>,
-    id: String,
-    refinement: StyleRefinement,
-    behavior: Behavior,
-    states: StateStyles,
-    children: Children,
-) -> AnyElement {
+pub(in crate::materialize) fn tab_list(runtime: &Rc<ShellRuntime>, id: String, refinement: StyleRefinement, behavior: Behavior, states: StateStyles, children: Children) -> AnyElement {
     warn_ignored_key(&behavior, "Tabs");
     warn_unhonoured_a11y(&behavior, "Tabs", &[]);
     let tabs = Tabs::new(SharedString::from(id)).tab_stop(false);
@@ -44,19 +34,10 @@ pub(in crate::materialize) fn tab_list(
 }
 
 /// One tab. Controlled: `selected(...)` in, `on_click(...)` out.
-pub(in crate::materialize) fn tab(
-    runtime: &Rc<ShellRuntime>,
-    id: String,
-    refinement: StyleRefinement,
-    behavior: Behavior,
-    states: StateStyles,
-    children: Children,
-) -> AnyElement {
+pub(in crate::materialize) fn tab(runtime: &Rc<ShellRuntime>, id: String, refinement: StyleRefinement, behavior: Behavior, states: StateStyles, children: Children) -> AnyElement {
     warn_ignored_key(&behavior, "Tab");
     warn_unhonoured_a11y(&behavior, "Tab", &[]);
-    let mut tab = Tab::new(SharedString::from(id))
-        .selected(behavior.selected)
-        .disabled(behavior.disabled);
+    let mut tab = Tab::new(SharedString::from(id)).selected(behavior.selected).disabled(behavior.disabled);
 
     if let Some(label) = behavior.accessibility_label.clone() {
         tab = tab.accessibility_label(label);

@@ -60,10 +60,7 @@ pub struct Quota {
 
 impl Default for Quota {
     fn default() -> Self {
-        Quota {
-            documents: 2_000,
-            bytes: 512 * 1024 * 1024,
-        }
+        Quota { documents: 2_000, bytes: 512 * 1024 * 1024 }
     }
 }
 
@@ -101,9 +98,7 @@ fn yes() -> bool {
 impl Policy {
     pub fn admits(&self, email: &str) -> bool {
         let email = normalize_email(email);
-        self.matches
-            .iter()
-            .any(|glob| glob_match(glob.trim().to_lowercase().as_bytes(), email.as_bytes()))
+        self.matches.iter().any(|glob| glob_match(glob.trim().to_lowercase().as_bytes(), email.as_bytes()))
     }
 }
 
@@ -127,10 +122,7 @@ pub fn checked_email(email: &str) -> Option<String> {
         return None;
     }
     let email = normalize_email(email);
-    let one_address = email.len() <= MAX_EMAIL_BYTES
-        && email.split_once('@').is_some_and(|(local, domain)| {
-            !local.is_empty() && !domain.is_empty() && !domain.contains('@')
-        });
+    let one_address = email.len() <= MAX_EMAIL_BYTES && email.split_once('@').is_some_and(|(local, domain)| !local.is_empty() && !domain.is_empty() && !domain.contains('@'));
     one_address.then_some(email)
 }
 
@@ -181,32 +173,17 @@ impl Default for Config {
 
 impl Config {
     pub fn listen_addr(&self) -> Result<SocketAddr, String> {
-        self.listen.parse().map_err(|_| {
-            format!(
-                "listen {:?} is not an address and port such as 127.0.0.1:8080",
-                self.listen
-            )
-        })
+        self.listen.parse().map_err(|_| format!("listen {:?} is not an address and port such as 127.0.0.1:8080", self.listen))
     }
 
     pub fn proxies(&self) -> Result<Vec<crate::guard::Prefix>, String> {
-        self.trusted_proxies
-            .iter()
-            .map(|p| {
-                crate::guard::Prefix::parse(p).ok_or_else(|| {
-                    format!("trusted_proxies: {p:?} is not an address or a CIDR such as 10.0.0.0/8")
-                })
-            })
-            .collect()
+        self.trusted_proxies.iter().map(|p| crate::guard::Prefix::parse(p).ok_or_else(|| format!("trusted_proxies: {p:?} is not an address or a CIDR such as 10.0.0.0/8"))).collect()
     }
 
     /// Settings that load but look wrong for a server people reach over https, for the log at start and on each
     /// applied edit.
     pub fn warnings(&self) -> Vec<String> {
-        let https = self
-            .public_url
-            .as_deref()
-            .is_some_and(|url| url.starts_with("https://"));
+        let https = self.public_url.as_deref().is_some_and(|url| url.starts_with("https://"));
         let mut warnings = Vec::new();
         if https && self.trusted_proxies.is_empty() {
             warnings.push(
@@ -231,31 +208,20 @@ impl Config {
         if let Some(url) = &self.public_url
             && !(url.starts_with("https://") || url.starts_with("http://"))
         {
-            return Err(format!(
-                "public_url {url:?} starts with https:// or http://"
-            ));
+            return Err(format!("public_url {url:?} starts with https:// or http://"));
         }
         if let Some(url) = &self.usercontent_url {
             let Some(host) = origin_host(url) else {
-                return Err(format!(
-                    "usercontent_url {url:?} is an origin such as https://example-usercontent.com, with no path"
-                ));
+                return Err(format!("usercontent_url {url:?} is an origin such as https://example-usercontent.com, with no path"));
             };
             let Some(app) = self.public_url.as_deref() else {
-                return Err(
-                    "usercontent_url needs public_url: only the app may frame shared HTML".into(),
-                );
+                return Err("usercontent_url needs public_url: only the app may frame shared HTML".into());
             };
             if origin_host(app).is_none() {
-                return Err(format!(
-                    "public_url {app:?} is an origin such as https://cloud.example.com, with no path, when usercontent_url is set"
-                ));
+                return Err(format!("public_url {app:?} is an origin such as https://cloud.example.com, with no path, when usercontent_url is set"));
             }
             if origin_host(app).is_some_and(|app| app.eq_ignore_ascii_case(host)) {
-                return Err(
-                    "usercontent_url must be another host than public_url: shared HTML must not run on the app's origin"
-                        .into(),
-                );
+                return Err("usercontent_url must be another host than public_url: shared HTML must not run on the app's origin".into());
             }
         }
         self.proxies()?;
@@ -270,21 +236,11 @@ impl Config {
                 return Err(format!("policies[{at}] needs a name"));
             }
             if policy.matches.iter().all(|m| m.trim().is_empty()) {
-                return Err(format!(
-                    "policies[{at}] ({}) needs at least one email glob in matches",
-                    policy.name
-                ));
+                return Err(format!("policies[{at}] ({}) needs at least one email glob in matches", policy.name));
             }
             // Without an `@`, `*example.com` would admit `evil-example.com` too.
-            if let Some(glob) = policy
-                .matches
-                .iter()
-                .find(|m| !m.trim().is_empty() && !m.contains('@'))
-            {
-                return Err(format!(
-                    "policies[{at}] ({}): {glob:?} needs an @, such as *@example.com, or *@* for every address",
-                    policy.name
-                ));
+            if let Some(glob) = policy.matches.iter().find(|m| !m.trim().is_empty() && !m.contains('@')) {
+                return Err(format!("policies[{at}] ({}): {glob:?} needs an @, such as *@example.com, or *@* for every address", policy.name));
             }
         }
         Ok(())
@@ -293,13 +249,10 @@ impl Config {
 
 /// The `host[:port]` of an `http://` or `https://` origin with no path, query or user part.
 pub fn origin_host(url: &str) -> Option<&str> {
-    let rest = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))?;
+    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
     let host = rest.strip_suffix('/').unwrap_or(rest);
     // Origins also go into header values and an HTML attribute (`usercontent.rs`), so no quote or bracket either.
-    let ok =
-        !host.is_empty() && !host.contains(['/', '?', '#', '@', ' ', '"', '\'', '<', '>', '\\']);
+    let ok = !host.is_empty() && !host.contains(['/', '?', '#', '@', ' ', '"', '\'', '<', '>', '\\']);
     ok.then_some(host)
 }
 
@@ -327,9 +280,7 @@ pub struct Applied {
 
 pub fn bind(addr: SocketAddr) -> Result<TcpListener, String> {
     let listener = TcpListener::bind(addr).map_err(|e| format!("cannot listen on {addr}: {e}"))?;
-    listener
-        .set_nonblocking(true)
-        .map_err(|e| format!("cannot listen on {addr}: {e}"))?;
+    listener.set_nonblocking(true).map_err(|e| format!("cannot listen on {addr}: {e}"))?;
     Ok(listener)
 }
 
@@ -342,45 +293,28 @@ pub struct Reloader {
 }
 
 impl Reloader {
-    pub fn new(
-        dir: &Path,
-        current: Arc<Config>,
-        applied: mpsc::UnboundedSender<Applied>,
-        shared: watch::Sender<Arc<Config>>,
-    ) -> Self {
-        Reloader {
-            dir: dir.to_path_buf(),
-            current,
-            applied,
-            shared,
-        }
+    pub fn new(dir: &Path, current: Arc<Config>, applied: mpsc::UnboundedSender<Applied>, shared: watch::Sender<Arc<Config>>) -> Self {
+        Reloader { dir: dir.to_path_buf(), current, applied, shared }
     }
 
     /// Starts the watch and a task that reloads once per burst of edits. The watch covers the folder, because an
     /// editor that saves by renaming a new file over `cloud.json` ends a watch of the old file.
     pub fn start(mut self) -> anyhow::Result<notify::RecommendedWatcher> {
         let (tx, mut rx) = mpsc::unbounded_channel::<()>();
-        let mut watcher =
-            notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-                // Only cloud.json counts: a reload writes cloud.error into the same folder, and reacting to it would loop.
-                if let Ok(event) = event
-                    && event
-                        .paths
-                        .iter()
-                        .any(|p| p.file_name().is_some_and(|n| n == FILE))
-                {
-                    let _ = tx.send(());
-                }
-            })?;
+        let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+            // Only cloud.json counts: a reload writes cloud.error into the same folder, and reacting to it would loop.
+            if let Ok(event) = event
+                && event.paths.iter().any(|p| p.file_name().is_some_and(|n| n == FILE))
+            {
+                let _ = tx.send(());
+            }
+        })?;
         watcher.watch(&self.dir, RecursiveMode::NonRecursive)?;
         tokio::spawn(async move {
             // An edit between the first load and the live watch produced no event, so read once now.
             self.reload();
             while rx.recv().await.is_some() {
-                while tokio::time::timeout(DEBOUNCE, rx.recv())
-                    .await
-                    .is_ok_and(|e| e.is_some())
-                {}
+                while tokio::time::timeout(DEBOUNCE, rx.recv()).await.is_ok_and(|e| e.is_some()) {}
                 if !self.reload() {
                     return;
                 }
@@ -422,12 +356,7 @@ impl Reloader {
         }
         self.current = Arc::new(next);
         self.shared.send_replace(self.current.clone());
-        self.applied
-            .send(Applied {
-                config: self.current.clone(),
-                listener,
-            })
-            .is_ok()
+        self.applied.send(Applied { config: self.current.clone(), listener }).is_ok()
     }
 }
 
@@ -451,32 +380,15 @@ mod tests {
 
     #[test]
     fn an_https_server_warns_about_a_missing_proxy_list_and_logged_mail() {
-        let https = Config {
-            public_url: Some("https://cloud.example.com".into()),
-            ..Config::default()
-        };
+        let https = Config { public_url: Some("https://cloud.example.com".into()), ..Config::default() };
         let warnings = https.warnings();
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("trusted_proxies"));
-        let logged = Config {
-            dev_log_mail: true,
-            trusted_proxies: vec!["10.0.0.0/8".into()],
-            ..https.clone()
-        };
+        let logged = Config { dev_log_mail: true, trusted_proxies: vec!["10.0.0.0/8".into()], ..https.clone() };
         assert!(logged.warnings()[0].contains("dev_log_mail"));
-        let local = Config {
-            public_url: Some("http://cloud.localhost:8088".into()),
-            dev_log_mail: true,
-            ..Config::default()
-        };
-        assert!(
-            local.warnings().is_empty(),
-            "plain http is for trying it out"
-        );
-        let ready = Config {
-            trusted_proxies: vec!["10.0.0.0/8".into()],
-            ..https
-        };
+        let local = Config { public_url: Some("http://cloud.localhost:8088".into()), dev_log_mail: true, ..Config::default() };
+        assert!(local.warnings().is_empty(), "plain http is for trying it out");
+        let ready = Config { trusted_proxies: vec!["10.0.0.0/8".into()], ..https };
         assert!(ready.warnings().is_empty());
     }
 
@@ -494,54 +406,21 @@ mod tests {
             (r#"{"listen": "localhost"}"#, "not an address"),
             (r#"{"log": "info,=["}"#, "log"),
             (r#"{"public_url": "cloud.example.com"}"#, "public_url"),
-            (
-                r#"{"usercontent_url": "https://uc.example"}"#,
-                "needs public_url",
-            ),
-            (
-                r#"{"public_url": "https://cloud.example", "usercontent_url": "uc.example"}"#,
-                "usercontent_url",
-            ),
-            (
-                r#"{"public_url": "https://cloud.example", "usercontent_url": "https://uc.example/raw"}"#,
-                "no path",
-            ),
-            (
-                r#"{"public_url": "https://cloud.example/app", "usercontent_url": "https://uc.example"}"#,
-                "public_url",
-            ),
-            (
-                r#"{"public_url": "https://cloud.example", "usercontent_url": "https://CLOUD.example/"}"#,
-                "another host",
-            ),
+            (r#"{"usercontent_url": "https://uc.example"}"#, "needs public_url"),
+            (r#"{"public_url": "https://cloud.example", "usercontent_url": "uc.example"}"#, "usercontent_url"),
+            (r#"{"public_url": "https://cloud.example", "usercontent_url": "https://uc.example/raw"}"#, "no path"),
+            (r#"{"public_url": "https://cloud.example/app", "usercontent_url": "https://uc.example"}"#, "public_url"),
+            (r#"{"public_url": "https://cloud.example", "usercontent_url": "https://CLOUD.example/"}"#, "another host"),
             ("{", "EOF"),
             (r#"{"trusted_proxies": ["10.0.0.0/33"]}"#, "trusted_proxies"),
             (r#"{"trusted_proxies": ["proxy.local"]}"#, "trusted_proxies"),
-            (
-                r#"{"smtp": {"url": "http://mail", "from": "a@b.c"}}"#,
-                "smtp",
-            ),
-            (
-                r#"{"smtp": {"url": "smtps://u:secret@mail", "from": "a@b.c"}}"#,
-                "password_file",
-            ),
-            (
-                r#"{"smtp": {"url": "smtps://mail", "from": "not an address"}}"#,
-                "from",
-            ),
+            (r#"{"smtp": {"url": "http://mail", "from": "a@b.c"}}"#, "smtp"),
+            (r#"{"smtp": {"url": "smtps://u:secret@mail", "from": "a@b.c"}}"#, "password_file"),
+            (r#"{"smtp": {"url": "smtps://mail", "from": "not an address"}}"#, "from"),
             (r#"{"smtp": {"url": "smtps://mail"}}"#, "from"),
-            (
-                r#"{"policies": [{"name": "", "matches": ["*@*"]}]}"#,
-                "needs a name",
-            ),
-            (
-                r#"{"policies": [{"name": "team", "matches": ["*example.com"]}]}"#,
-                "needs an @",
-            ),
-            (
-                r#"{"policies": [{"name": "team", "matches": []}]}"#,
-                "needs at least one",
-            ),
+            (r#"{"policies": [{"name": "", "matches": ["*@*"]}]}"#, "needs a name"),
+            (r#"{"policies": [{"name": "team", "matches": ["*example.com"]}]}"#, "needs an @"),
+            (r#"{"policies": [{"name": "team", "matches": []}]}"#, "needs at least one"),
         ] {
             std::fs::write(dir.path().join(FILE), text).unwrap();
             let error = load(dir.path()).unwrap_err();
@@ -552,32 +431,14 @@ mod tests {
     #[test]
     fn origins_name_a_host_and_nothing_more() {
         assert_eq!(origin_host("https://uc.example"), Some("uc.example"));
-        assert_eq!(
-            origin_host("http://localhost:8080/"),
-            Some("localhost:8080")
-        );
+        assert_eq!(origin_host("http://localhost:8080/"), Some("localhost:8080"));
         assert_eq!(origin_host("http://[::1]:8080"), Some("[::1]:8080"));
-        for bad in [
-            "uc.example",
-            "https://",
-            "https://uc.example/x",
-            "https://u@uc.example",
-            "https://uc.example?x",
-            "https://uc.example\"><script>",
-            "ftp://uc.example",
-        ] {
+        for bad in ["uc.example", "https://", "https://uc.example/x", "https://u@uc.example", "https://uc.example?x", "https://uc.example\"><script>", "ftp://uc.example"] {
             assert_eq!(origin_host(bad), None, "{bad}");
         }
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join(FILE),
-            r#"{"public_url": "http://127.0.0.1:8080", "usercontent_url": "http://localhost:8080"}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            load(dir.path()).unwrap().usercontent_url.as_deref(),
-            Some("http://localhost:8080")
-        );
+        std::fs::write(dir.path().join(FILE), r#"{"public_url": "http://127.0.0.1:8080", "usercontent_url": "http://localhost:8080"}"#).unwrap();
+        assert_eq!(load(dir.path()).unwrap().usercontent_url.as_deref(), Some("http://localhost:8080"));
     }
 
     #[test]
@@ -587,22 +448,13 @@ mod tests {
                 {"name": "all", "matches": ["*@*"]}]"#,
         )
         .unwrap();
-        assert_eq!(
-            policy_for(&policies, " Ada@EXAMPLE.com ").unwrap().name,
-            "team"
-        );
-        assert!(
-            !policies[0].sign_up && policies[1].sign_up,
-            "sign_up defaults to true"
-        );
+        assert_eq!(policy_for(&policies, " Ada@EXAMPLE.com ").unwrap().name, "team");
+        assert!(!policies[0].sign_up && policies[1].sign_up, "sign_up defaults to true");
         assert!(policies[0].admits("guest-01@other.org"));
         assert!(!policies[0].admits("guest-001@other.org"));
         assert!(!policies[0].admits("ada@example.com.evil.org"));
         assert_eq!(policy_for(&policies, "x@y.z").unwrap().name, "all");
-        assert!(
-            policy_for(&[], "ada@example.com").is_none(),
-            "no policies admits nobody"
-        );
+        assert!(policy_for(&[], "ada@example.com").is_none(), "no policies admits nobody");
     }
 
     #[test]
@@ -621,11 +473,7 @@ mod tests {
             ("", "a", false),
             ("ab", "a", false),
         ] {
-            assert_eq!(
-                glob_match(glob.as_bytes(), text.as_bytes()),
-                matches,
-                "{glob} {text}"
-            );
+            assert_eq!(glob_match(glob.as_bytes(), text.as_bytes()), matches, "{glob} {text}");
         }
     }
 
@@ -637,30 +485,15 @@ mod tests {
         let started = std::time::Instant::now();
         assert!(!glob_match(b"*@*.example.com", long.as_bytes()));
         assert!(glob_match(b"*@*", long.as_bytes()));
-        assert!(
-            started.elapsed() < std::time::Duration::from_millis(10),
-            "{:?}",
-            started.elapsed()
-        );
+        assert!(started.elapsed() < std::time::Duration::from_millis(10), "{:?}", started.elapsed());
     }
 
     #[test]
     fn an_email_is_one_address_of_at_most_254_bytes() {
-        assert_eq!(
-            checked_email(" Ada@Example.COM ").as_deref(),
-            Some("ada@example.com")
-        );
+        assert_eq!(checked_email(" Ada@Example.COM ").as_deref(), Some("ada@example.com"));
         let longest = format!("{}@x.io", "a".repeat(MAX_EMAIL_BYTES - 5));
         assert!(checked_email(&longest).is_some());
-        for bad in [
-            format!("{}@x.io", "a".repeat(MAX_EMAIL_BYTES - 4)),
-            "a".repeat(20_000),
-            "ada".into(),
-            "@example.com".into(),
-            "ada@".into(),
-            "a@b@c".into(),
-            "".into(),
-        ] {
+        for bad in [format!("{}@x.io", "a".repeat(MAX_EMAIL_BYTES - 4)), "a".repeat(20_000), "ada".into(), "@example.com".into(), "ada@".into(), "a@b@c".into(), "".into()] {
             assert_eq!(checked_email(&bad), None, "{}", &bad[..bad.len().min(40)]);
         }
     }

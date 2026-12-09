@@ -132,7 +132,19 @@ mod tests {
     use crate::inbox_view::Item;
 
     fn item(title: &str, kind: &str, state: &str, repo: &str, num: u64, author: &str) -> Item {
-        Item { id: format!("local/{title}"), title: title.into(), url: String::new(), kind: kind.into(), state: state.into(), last_event_at: 0, unread: false, archived_at: None, archived_reason: None, tags: Vec::new(), payload: json!({"repo": repo, "num": num, "author": author}) }
+        Item {
+            id: format!("local/{title}"),
+            title: title.into(),
+            url: String::new(),
+            kind: kind.into(),
+            state: state.into(),
+            last_event_at: 0,
+            unread: false,
+            archived_at: None,
+            archived_reason: None,
+            tags: Vec::new(),
+            payload: json!({"repo": repo, "num": num, "author": author}),
+        }
     }
 
     fn passes(q: &str, i: &Item, unread: bool) -> bool {

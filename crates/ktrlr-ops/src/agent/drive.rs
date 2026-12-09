@@ -1,7 +1,7 @@
 use clap::Args;
 use ktrlr_proto::{ErrorKind, RpcError};
-use schemars::JsonSchema;
 use reviews::{CloudNews, CloudThreads, DocState, Region, Review};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::reviews::StatusFilter;

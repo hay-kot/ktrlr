@@ -153,7 +153,13 @@ fn parse_entry(at: usize, value: &Yaml, home: &Path) -> Parsed {
     let label = named.map_or_else(|| format!("plugins[{at}]"), str::to_owned);
     match check_entry(value, named, home, raw.clone()) {
         Ok(entry) => Parsed::Good(entry),
-        Err(problem) => Parsed::Bad(BadEntry { label, title: value.get("title").and_then(Yaml::as_str).map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned), description: value.get("description").and_then(Yaml::as_str).map(str::to_owned), problem, raw }),
+        Err(problem) => Parsed::Bad(BadEntry {
+            label,
+            title: value.get("title").and_then(Yaml::as_str).map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned),
+            description: value.get("description").and_then(Yaml::as_str).map(str::to_owned),
+            problem,
+            raw,
+        }),
     }
 }
 
@@ -307,14 +313,35 @@ mod tests {
         let index = parse_ok(
             "schema: 1\nname: c\nplugins:\n  - name: good\n    folder: good\n    description: Fine.\n  - name: Bad_Name\n    folder: x\n    description: d\n  - name: nodesc\n    folder: nodesc\n  - folder: noname\n    description: d\n  - just a string\n  - name: both\n    folder: a\n    path: /b\n    description: d\n  - name: neither\n    description: d\n  - name: dots\n    folder: ../out\n    description: d\n  - name: rooted\n    folder: /abs\n    description: d\n  - name: relpath\n    path: rel/dir\n    description: d\n  - name: extra\n    folder: e\n    description: d\n    colour: red\n  - name: badver\n    folder: v\n    description: d\n    version: 1.0\n  - name: badrename\n    folder: r\n    description: d\n    renamed_from: [Not Ok]\n  - name: badtitle\n    title: [x]\n    folder: t\n    description: d\n  - name: blanktitle\n    title: \"  \"\n    folder: t\n    description: d\n  - name: last\n    folder: last\n    description: Fine too.\n",
         );
-        let outcome: Vec<(String, bool)> = index.entries.iter().map(|e| match e {
-            Parsed::Good(entry) => (entry.name.clone(), true),
-            Parsed::Bad(bad) => (bad.label.clone(), false),
-        }).collect();
+        let outcome: Vec<(String, bool)> = index
+            .entries
+            .iter()
+            .map(|e| match e {
+                Parsed::Good(entry) => (entry.name.clone(), true),
+                Parsed::Bad(bad) => (bad.label.clone(), false),
+            })
+            .collect();
         let names: Vec<(&str, bool)> = outcome.iter().map(|(n, ok)| (n.as_str(), *ok)).collect();
         assert_eq!(
             names,
-            [("good", true), ("Bad_Name", false), ("nodesc", false), ("plugins[3]", false), ("plugins[4]", false), ("both", false), ("neither", false), ("dots", false), ("rooted", false), ("relpath", false), ("extra", false), ("badver", false), ("badrename", false), ("badtitle", false), ("blanktitle", false), ("last", true)]
+            [
+                ("good", true),
+                ("Bad_Name", false),
+                ("nodesc", false),
+                ("plugins[3]", false),
+                ("plugins[4]", false),
+                ("both", false),
+                ("neither", false),
+                ("dots", false),
+                ("rooted", false),
+                ("relpath", false),
+                ("extra", false),
+                ("badver", false),
+                ("badrename", false),
+                ("badtitle", false),
+                ("blanktitle", false),
+                ("last", true)
+            ]
         );
         assert!(bad(&index, 1).problem.message.contains("not a plugin name"));
         assert!(bad(&index, 2).problem.message.contains("description is missing"));
@@ -329,7 +356,10 @@ mod tests {
         assert!(bad(&index, 12).problem.message.contains("renamed_from"));
         assert!(bad(&index, 13).problem.message.contains("title must be"));
         assert!(bad(&index, 14).problem.message.contains("title must be"));
-        assert!(index.entries.iter().all(|e| match e { Parsed::Bad(bad) => bad.problem.kind == "entry", _ => true }));
+        assert!(index.entries.iter().all(|e| match e {
+            Parsed::Bad(bad) => bad.problem.kind == "entry",
+            _ => true,
+        }));
     }
 
     #[test]

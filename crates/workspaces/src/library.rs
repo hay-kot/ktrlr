@@ -70,9 +70,7 @@ impl McpLibrary {
             if id.is_empty() {
                 return Err(Error::invalid("mcps.yaml: server id must not be empty"));
             }
-            server.validate().map_err(|message| {
-                Error::invalid(format!("mcps.yaml: server {}: {message}", go_quote(id)))
-            })?;
+            server.validate().map_err(|message| Error::invalid(format!("mcps.yaml: server {}: {message}", go_quote(id))))?;
         }
         Ok(())
     }
@@ -83,12 +81,7 @@ impl McpServer {
     /// stdio requires `command` and rejects `url` and `headers`, http and sse
     /// require `url` and reject `command`, `args` and `env`.
     pub fn validate(&self) -> Result<(), String> {
-        let transport = if self.r#type.is_empty() {
-            Transport::Stdio
-        } else {
-            Transport::parse(&self.r#type)
-                .ok_or_else(|| format!("invalid type {}", go_quote(&self.r#type)))?
-        };
+        let transport = if self.r#type.is_empty() { Transport::Stdio } else { Transport::parse(&self.r#type).ok_or_else(|| format!("invalid type {}", go_quote(&self.r#type)))? };
         match transport {
             Transport::Stdio => {
                 if self.command.is_empty() {
@@ -114,13 +107,9 @@ impl McpServer {
 /// Strictly decodes an `mcps.yaml` document already in hand, checks its
 /// version and validates it.
 pub(crate) fn parse_library(data: &[u8]) -> Result<McpLibrary, Error> {
-    let library: McpLibrary =
-        decode(data).map_err(|e| Error::invalid(format!("mcps.yaml: {e}")))?;
+    let library: McpLibrary = decode(data).map_err(|e| Error::invalid(format!("mcps.yaml: {e}")))?;
     if library.version != LIBRARY_VERSION {
-        return Err(Error::invalid(format!(
-            "mcps.yaml: version must be {LIBRARY_VERSION}, got {}",
-            library.version
-        )));
+        return Err(Error::invalid(format!("mcps.yaml: version must be {LIBRARY_VERSION}, got {}", library.version)));
     }
     library.validate()?;
     Ok(library)
@@ -129,8 +118,7 @@ pub(crate) fn parse_library(data: &[u8]) -> Result<McpLibrary, Error> {
 /// Reads and validates `mcps.yaml` at `path`. A missing file returns an
 /// error for which [`Error::is_not_found`] is true.
 pub fn load_library(path: &Path) -> Result<McpLibrary, Error> {
-    let raw =
-        fs::read(path).map_err(|e| Error::io(format!("read mcps.yaml {}", path.display()), e))?;
+    let raw = fs::read(path).map_err(|e| Error::io(format!("read mcps.yaml {}", path.display()), e))?;
     parse_library(&raw).map_err(|e| Error::invalid(format!("mcps.yaml {}: {e}", path.display())))
 }
 
@@ -145,10 +133,7 @@ mod tests {
     }
 
     fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-        pairs
-            .iter()
-            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-            .collect()
+        pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect()
     }
 
     #[test]
@@ -232,25 +217,12 @@ mod tests {
 
     #[test]
     fn library_validate() {
-        assert!(
-            McpLibrary {
-                version: 1,
-                servers: BTreeMap::new()
-            }
-            .validate()
-            .is_ok()
-        );
+        assert!(McpLibrary { version: 1, servers: BTreeMap::new() }.validate().is_ok());
 
-        let empty_id = McpLibrary {
-            version: 1,
-            servers: BTreeMap::from([(String::new(), server(|s| s.command = "npx".into()))]),
-        };
+        let empty_id = McpLibrary { version: 1, servers: BTreeMap::from([(String::new(), server(|s| s.command = "npx".into()))]) };
         assert!(empty_id.validate().is_err());
 
-        let broken = McpLibrary {
-            version: 1,
-            servers: BTreeMap::from([("broken".to_owned(), server(|s| s.r#type = "http".into()))]),
-        };
+        let broken = McpLibrary { version: 1, servers: BTreeMap::from([("broken".to_owned(), server(|s| s.r#type = "http".into()))]) };
         let err = broken.validate().unwrap_err().to_string();
         assert_eq!(err, "mcps.yaml: server \"broken\": http requires url");
     }
@@ -286,9 +258,7 @@ servers:
     #[test]
     fn strict_decode_rejects_unknown_keys() {
         assert!(parse_library(b"version: 1\nservers: {}\nfoo: bar\n").is_err());
-        assert!(
-            parse_library(b"version: 1\nservers:\n  a:\n    command: x\n    nope: 1\n").is_err()
-        );
+        assert!(parse_library(b"version: 1\nservers:\n  a:\n    command: x\n    nope: 1\n").is_err());
     }
 
     #[test]

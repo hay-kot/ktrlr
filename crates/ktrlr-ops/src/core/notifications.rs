@@ -3,10 +3,10 @@
 //! client of that daemon shows the same history and the same unread count.
 
 use clap::{Args, ValueEnum};
+use ktrlr_kernel::notifications::{Notification, NotificationTarget};
 use ktrlr_proto::{ErrorKind, RpcError};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use ktrlr_kernel::notifications::{Notification, NotificationTarget};
 
 use crate::{Effect, Layer, Op, Spec, Validate};
 

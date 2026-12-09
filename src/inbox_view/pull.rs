@@ -78,11 +78,9 @@ pub fn fetch(item: &str) -> Result<PullDetail, String> {
 /// The Reviewers and Checks sections. Both headings stay while the answer loads, so the pane below them moves only once.
 pub fn sections(load: &Load<PullDetail>, open_url: impl Fn(String, &mut App) + Clone + 'static) -> Div {
     let (reviewers, checks, summary): (Vec<AnyElement>, Vec<AnyElement>, String) = match load {
-        Load::Ready(detail) => (
-            detail.reviewers.iter().map(reviewer_row).collect(),
-            detail.checks.iter().enumerate().map(|(i, row)| check_row(i, row, open_url.clone())).collect(),
-            detail.check_summary(),
-        ),
+        Load::Ready(detail) => {
+            (detail.reviewers.iter().map(reviewer_row).collect(), detail.checks.iter().enumerate().map(|(i, row)| check_row(i, row, open_url.clone())).collect(), detail.check_summary())
+        }
         _ => (Vec::new(), Vec::new(), String::new()),
     };
     div()

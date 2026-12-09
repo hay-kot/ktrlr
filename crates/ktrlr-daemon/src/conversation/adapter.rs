@@ -11,8 +11,8 @@ use serde_json::Value;
 use super::attachments::Attachments;
 use super::store::TranscriptStore;
 use super::{ModelNews, Settings, Signal, Slot, Transcript};
-use ktrlr_ops::agent::conversation::{Item, ModeInfo, ItemKind, ToolKind, ToolStatus};
 use crate::Inner;
+use ktrlr_ops::agent::conversation::{Item, ItemKind, ModeInfo, ToolKind, ToolStatus};
 
 /// An agent CLI's side of the conversation view that needs no running process. An agent that lacks a feature keeps
 /// the default, which says so (pi has no modes).
@@ -208,7 +208,14 @@ pub(super) fn held_id(inner: &Arc<Inner>, slot: &Slot) -> Result<(String, bool),
 /// own command for a coding session, the workspace's agent line for a chat. `build` makes the line from the
 /// command with the settings applied, the id and whether the conversation exists already.
 pub(super) fn structured_line(
-    adapter: &dyn AgentAdapter, inner: &Arc<Inner>, slot: &Slot, settings: &Settings, id: &str, resume: bool, flags: &str, build: fn(&str, &str, bool) -> String,
+    adapter: &dyn AgentAdapter,
+    inner: &Arc<Inner>,
+    slot: &Slot,
+    settings: &Settings,
+    id: &str,
+    resume: bool,
+    flags: &str,
+    build: fn(&str, &str, bool) -> String,
 ) -> Result<String, RpcError> {
     let (session, command) = (&slot.session, slot.command.as_str());
     Ok(match session.kind {
@@ -263,7 +270,10 @@ mod tests {
     #[test]
     fn settings_set_model_effort_and_mode_in_each_agents_flags() {
         assert_eq!(Agent::Claude.adapter().with_settings("claude", &settings(), false), "claude --model m-1 --effort high --permission-mode plan");
-        assert_eq!(Agent::Codex.adapter().with_settings("codex", &Settings { mode: Some("auto"), ..settings() }, false), "codex --model m-1 -c model_reasoning_effort=high --ask-for-approval on-request --sandbox workspace-write");
+        assert_eq!(
+            Agent::Codex.adapter().with_settings("codex", &Settings { mode: Some("auto"), ..settings() }, false),
+            "codex --model m-1 -c model_reasoning_effort=high --ask-for-approval on-request --sandbox workspace-write"
+        );
         // pi has no permission system, so its mode is left out.
         assert_eq!(Agent::Pi.adapter().with_settings("pi", &settings(), false), "pi --model m-1 --thinking high");
     }
@@ -296,7 +306,24 @@ mod tests {
     fn each_agent_groups_its_tool_names_as_the_app_displays_them() {
         use ktrlr_ops::agent::conversation::ToolKind::{Edit, Glob, Grep, Read, Shell, Skill, Todo, Web, Write};
         let table = [
-            (Agent::Claude, vec![("Bash", Shell), ("Read", Read), ("Write", Write), ("Edit", Edit), ("MultiEdit", Edit), ("Grep", Grep), ("Glob", Glob), ("WebFetch", Web), ("WebSearch", Web), ("TodoWrite", Todo), ("Task", ToolKind::Agent), ("Agent", ToolKind::Agent), ("Skill", Skill)]),
+            (
+                Agent::Claude,
+                vec![
+                    ("Bash", Shell),
+                    ("Read", Read),
+                    ("Write", Write),
+                    ("Edit", Edit),
+                    ("MultiEdit", Edit),
+                    ("Grep", Grep),
+                    ("Glob", Glob),
+                    ("WebFetch", Web),
+                    ("WebSearch", Web),
+                    ("TodoWrite", Todo),
+                    ("Task", ToolKind::Agent),
+                    ("Agent", ToolKind::Agent),
+                    ("Skill", Skill),
+                ],
+            ),
             (Agent::Codex, vec![("Shell", Shell), ("commandExecution", Shell), ("exec_command", Shell), ("local_shell", Shell), ("read_file", Read), ("Edit", Edit), ("WebSearch", Web)]),
             (Agent::Pi, vec![("bash", Shell), ("read", Read), ("write", Write), ("edit", Edit), ("grep", Grep), ("glob", Glob)]),
         ];
@@ -313,7 +340,8 @@ mod tests {
     #[test]
     fn a_folded_tool_call_gets_its_kind_from_the_agents_adapter() {
         let mut claude = Transcript::default();
-        crate::conversation::claude::Fold::default().apply(&mut claude, &serde_json::json!({"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}));
+        crate::conversation::claude::Fold::default()
+            .apply(&mut claude, &serde_json::json!({"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}));
         let mut pi = Transcript::default();
         crate::conversation::pi::Fold::default().apply(&mut pi, &serde_json::json!({"type":"tool_execution_start","toolCallId":"t1","toolName":"bash","args":{}}));
         for (agent, transcript) in [(Agent::Claude, &mut claude), (Agent::Pi, &mut pi)] {

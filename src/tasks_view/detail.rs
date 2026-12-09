@@ -83,7 +83,9 @@ impl TasksView {
             .border_b_1()
             .border_color(c("border"))
             .child(breadcrumb)
-            .when_some(machine, |d, machine| d.child(div().id("tasks-detail-machine").flex_none().text_size(z(tokens::text::BODY)).text_color(c("dim")).child(machine).when_some(offline.clone(), |d, why| d.tooltip(tip(why)))))
+            .when_some(machine, |d, machine| {
+                d.child(div().id("tasks-detail-machine").flex_none().text_size(z(tokens::text::BODY)).text_color(c("dim")).child(machine).when_some(offline.clone(), |d, why| d.tooltip(tip(why))))
+            })
             .child(div().text_size(z(tokens::text::BODY)).font_family(mono()).text_color(c("dim")).child(id.clone()))
             .child({
                 let id = id.clone();
@@ -172,7 +174,17 @@ impl TasksView {
                         .cursor_pointer()
                         .hover(|s| s.bg(c("hover")))
                         .child(status_icon(text(kid, "status"), 13.0))
-                        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(z(tokens::text::FIELD)).text_color(if tree::finished(text(kid, "status")) { c("muted") } else { c("foreground") }).child(text(kid, "title").to_owned()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_size(z(tokens::text::FIELD))
+                                .text_color(if tree::finished(text(kid, "status")) { c("muted") } else { c("foreground") })
+                                .child(text(kid, "title").to_owned()),
+                        )
                         .child(div().text_size(z(tokens::text::DETAIL)).font_family(mono()).text_color(c("dim")).child(kid_id.clone()))
                         .on_click(cx.listener(move |this, _, _, cx| this.select(kid_id.clone(), cx)))
                 })))
@@ -227,37 +239,39 @@ impl TasksView {
                     .child(ui::text_area(&self.new_comment, if cfg!(target_os = "macos") { "Cmd+Enter to post" } else { "Ctrl+Enter to post" })),
             );
 
-        div()
-            .id("tasks-detail")
-            .flex()
-            .flex_col()
-            .size_full()
-            .child(header)
-            .child(
-                div()
-                    .id("tasks-detail-body")
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .gap(z(20.0))
-                    .px(z(20.0))
-                    .py(z(20.0))
-                    .overflow_y_scroll()
-                    .child(div().flex().flex_col().gap(z(12.0)).child(div().text_size(z(tokens::text::HEADING)).line_height(z(26.0)).font_weight(FontWeight::SEMIBOLD).child(text(item, "title").to_owned())).child(facts).child(stamps))
-                    .child(description)
-                    .children(subtasks)
-                    .when_some(props, |d, props| {
-                        d.child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(z(8.0))
-                                .child(section("Props"))
-                                .child(div().p(z(10.0)).rounded(z(tokens::radius::LG)).bg(c("raised")).text_size(z(tokens::text::BODY)).font_family(mono()).text_color(c("muted")).child(props)),
-                        )
-                    })
-                    .child(activity),
-            )
+        div().id("tasks-detail").flex().flex_col().size_full().child(header).child(
+            div()
+                .id("tasks-detail-body")
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .gap(z(20.0))
+                .px(z(20.0))
+                .py(z(20.0))
+                .overflow_y_scroll()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(z(12.0))
+                        .child(div().text_size(z(tokens::text::HEADING)).line_height(z(26.0)).font_weight(FontWeight::SEMIBOLD).child(text(item, "title").to_owned()))
+                        .child(facts)
+                        .child(stamps),
+                )
+                .child(description)
+                .children(subtasks)
+                .when_some(props, |d, props| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(z(8.0))
+                            .child(section("Props"))
+                            .child(div().p(z(10.0)).rounded(z(tokens::radius::LG)).bg(c("raised")).text_size(z(tokens::text::BODY)).font_family(mono()).text_color(c("muted")).child(props)),
+                    )
+                })
+                .child(activity),
+        )
     }
 }

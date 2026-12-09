@@ -21,9 +21,9 @@ use unix as os;
 #[cfg(windows)]
 use windows as os;
 
+pub(crate) use os::READ_POLL;
 /// The daemon's socket and its connections.
 pub use os::{Listener, Stream};
-pub(crate) use os::READ_POLL;
 
 /// Runs the daemon until `daemon.stop`: takes `daemon.lock`, refuses when
 /// another daemon answers on the socket, replaces a stale socket file, binds
@@ -96,11 +96,9 @@ fn exit_when_gone(pid: u32, poll: Duration, grace: Duration, stop: impl FnOnce()
 fn check_socket_path(socket: &Path) -> Result<(), RpcError> {
     let len = os::socket_path_len(socket);
     if len > os::SOCKET_PATH_MAX {
-        return Err(RpcError::new(
-            ErrorKind::Invalid,
-            format!("socket path {} is {len} bytes; this system allows {}", socket.display(), os::SOCKET_PATH_MAX),
-        )
-        .hint("set KTRLR_SOCKET to a shorter path"));
+        return Err(
+            RpcError::new(ErrorKind::Invalid, format!("socket path {} is {len} bytes; this system allows {}", socket.display(), os::SOCKET_PATH_MAX)).hint("set KTRLR_SOCKET to a shorter path")
+        );
     }
     Ok(())
 }
@@ -159,9 +157,17 @@ mod tests {
         let (exited, exit_seen) = std::sync::mpsc::channel();
         let (never, blocked) = std::sync::mpsc::channel::<()>();
         let poll = Duration::from_millis(20);
-        std::thread::spawn(move || exit_when_gone(pid, poll, Duration::from_millis(200), move || {
-            let _ = blocked.recv();
-        }, move || exited.send(()).unwrap()));
+        std::thread::spawn(move || {
+            exit_when_gone(
+                pid,
+                poll,
+                Duration::from_millis(200),
+                move || {
+                    let _ = blocked.recv();
+                },
+                move || exited.send(()).unwrap(),
+            )
+        });
 
         assert!(exit_seen.recv_timeout(Duration::from_millis(500)).is_err(), "the watch fired while its process lived");
         parent.kill().unwrap();

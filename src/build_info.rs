@@ -36,10 +36,7 @@ pub fn dev_env(dev: bool, set: impl Fn(&str) -> bool, config_home: &std::path::P
     if !dev {
         return Vec::new();
     }
-    [("KTRLR_APP_HOME", config_home.join("ktrlr-dev").into_os_string()), ("KTRLR_HC_SESSION", "ktrlr-dev".into())]
-        .into_iter()
-        .filter(|(key, _)| !set(key))
-        .collect()
+    [("KTRLR_APP_HOME", config_home.join("ktrlr-dev").into_os_string()), ("KTRLR_HC_SESSION", "ktrlr-dev".into())].into_iter().filter(|(key, _)| !set(key)).collect()
 }
 
 #[cfg(test)]

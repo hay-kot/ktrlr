@@ -26,22 +26,31 @@ fn describe(schema: &mut Map<String, Value>, file: &str, title: &str, descriptio
 /// The keys every node has, which `parse_node` takes by hand before the rest goes to the node's type.
 fn node_keys() -> (Map<String, Value>, Vec<Value>) {
     let mut properties = Map::new();
-    properties.insert("id".into(), json!({
-        "type": "string",
-        "pattern": "^[A-Za-z0-9._-]{1,64}$",
-        "description": "Unique in the workflow. Letters, digits, '-', '_' and '.', at most 64 characters. A wire names a node by it."
-    }));
-    properties.insert("description".into(), json!({
-        "type": "string",
-        "description": "Markdown about the node, for people. The daemon never reads it as anything but text."
-    }));
-    properties.insert("pos".into(), json!({
-        "type": "array",
-        "items": {"type": "number"},
-        "minItems": 2,
-        "maxItems": 2,
-        "description": "Where the node sits in the workflow editor, as [x, y]."
-    }));
+    properties.insert(
+        "id".into(),
+        json!({
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._-]{1,64}$",
+            "description": "Unique in the workflow. Letters, digits, '-', '_' and '.', at most 64 characters. A wire names a node by it."
+        }),
+    );
+    properties.insert(
+        "description".into(),
+        json!({
+            "type": "string",
+            "description": "Markdown about the node, for people. The daemon never reads it as anything but text."
+        }),
+    );
+    properties.insert(
+        "pos".into(),
+        json!({
+            "type": "array",
+            "items": {"type": "number"},
+            "minItems": 2,
+            "maxItems": 2,
+            "description": "Where the node sits in the workflow editor, as [x, y]."
+        }),
+    );
     (properties, vec![json!("id"), json!("type")])
 }
 
@@ -97,16 +106,22 @@ pub fn actions_schema() -> Value {
     describe(&mut schema, "actions.schema.json", "ktrlr actions", "An actions.yml: the commands and session launches a person runs on an inbox item, on a session or from the status bar.");
     if let Some(action) = schema.get_mut("$defs").and_then(|defs| defs.get_mut("RawAction")).and_then(Value::as_object_mut) {
         action.insert("required".into(), json!(["id", "label", "type"]));
-        action.insert("allOf".into(), json!([
-            {"if": {"properties": {"type": {"const": "shell"}}, "required": ["type"]}, "then": {"required": ["command"]}},
-            {"if": {"properties": {"type": {"const": "launch-session"}}, "required": ["type"]}, "then": {"oneOf": [{"required": ["remote"]}, {"required": ["workspace"]}]}},
-        ]));
+        action.insert(
+            "allOf".into(),
+            json!([
+                {"if": {"properties": {"type": {"const": "shell"}}, "required": ["type"]}, "then": {"required": ["command"]}},
+                {"if": {"properties": {"type": {"const": "launch-session"}}, "required": ["type"]}, "then": {"oneOf": [{"required": ["remote"]}, {"required": ["workspace"]}]}},
+            ]),
+        );
     }
     if let Some(input) = schema.get_mut("$defs").and_then(|defs| defs.get_mut("RawInput")).and_then(Value::as_object_mut) {
         input.insert("required".into(), json!(["name", "label", "type"]));
-        input.insert("allOf".into(), json!([
-            {"if": {"properties": {"type": {"const": "select"}}, "required": ["type"]}, "then": {"required": ["options"]}},
-        ]));
+        input.insert(
+            "allOf".into(),
+            json!([
+                {"if": {"properties": {"type": {"const": "select"}}, "required": ["type"]}, "then": {"required": ["options"]}},
+            ]),
+        );
     }
     Value::Object(schema)
 }

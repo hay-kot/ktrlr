@@ -3,9 +3,9 @@
 //! closed in this window), and no space at all. Both give a way to start a
 //! terminal, so closing the last tab never leaves a person stuck.
 
-use crate::ui::tokens;
 use super::{AppWindow, c};
 use crate::settings::{self, z};
+use crate::ui::tokens;
 use crate::ui::{Button, ButtonKind};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
@@ -67,18 +67,16 @@ impl AppWindow {
         let button = |key: &str, label: &str, kind: ButtonKind| Button::new(SharedString::from(format!("empty-session-{key}")), label.to_owned(), kind);
         // A chat's agent is its workspace's command, which only session.start starts.
         let offers = |command: &str| Self::kind_refusal(id, command).is_none();
-        let (primary, label, args) = if offers("session.open:agent") {
-            ("session.open", "Start agent", json!({ "id": session, "terminal": "agent" }))
-        } else {
-            ("session.start", "Start", json!({ "id": session }))
-        };
+        let (primary, label, args) =
+            if offers("session.open:agent") { ("session.open", "Start agent", json!({ "id": session, "terminal": "agent" })) } else { ("session.start", "Start", json!({ "id": session })) };
         let start = {
             let args = args.clone();
             button("agent", label, ButtonKind::Primary).kbd("\u{21b5}").on_click(cx.listener(move |this, _, window, cx| this.run(primary, args.clone(), window, cx)))
         };
         let terminal = {
             let session = session.clone();
-            button("terminal", "New terminal", ButtonKind::Secondary).on_click(cx.listener(move |this, _, window, cx| this.run("session.open", json!({ "id": session, "terminal": "shell" }), window, cx)))
+            button("terminal", "New terminal", ButtonKind::Secondary)
+                .on_click(cx.listener(move |this, _, window, cx| this.run("session.open", json!({ "id": session, "terminal": "shell" }), window, cx)))
         };
         let tasks = {
             let session = session.clone();
@@ -108,7 +106,19 @@ impl AppWindow {
             .child(div().text_size(z(tokens::text::HEADING)).font_weight(FontWeight::SEMIBOLD).text_color(c("foreground")).child(name))
             .child(div().w_full().text_size(z(tokens::text::FIELD)).text_color(c("muted")).child(facts.join("  \u{b7}  ")))
             .child(div().w_full().text_size(z(tokens::text::FIELD)).text_color(c("dim")).child(if stopped { "Stopped: no terminals are running." } else { "No tabs are open." }))
-            .child(div().mt(z(8.0)).debug_selector(|| "empty-session-buttons".into()).flex().items_center().gap(z(8.0)).child(start).child(terminal).children(tasks).when(recycle.is_some(), |row| row.child(div().w(z(8.0)))).children(recycle));
+            .child(
+                div()
+                    .mt(z(8.0))
+                    .debug_selector(|| "empty-session-buttons".into())
+                    .flex()
+                    .items_center()
+                    .gap(z(8.0))
+                    .child(start)
+                    .child(terminal)
+                    .children(tasks)
+                    .when(recycle.is_some(), |row| row.child(div().w(z(8.0))))
+                    .children(recycle),
+            );
         empty_surface(radius).child(body).into_any_element()
     }
 
@@ -116,26 +126,26 @@ impl AppWindow {
     pub(super) fn render_no_space(&self, hint: String, radius: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let surface = c("surface");
         let opacity = settings::get().terminal_opacity;
-        let new_terminal = Button::new("empty-new-terminal", "New terminal", ButtonKind::Primary)
-            .on_click(cx.listener(|this, _, window, cx| this.run("tab.new", json!({}), window, cx)));
-        empty_surface(radius).child(
-            div()
-                .w_full()
-                .max_w(z(420.0))
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(z(8.0))
-                .p(z(12.0))
-                .text_center()
-                .whitespace_normal()
-                .when(opacity < 1.0, |d| d.bg(surface).rounded(radius))
-                .child(div().text_size(z(tokens::text::HEADING)).font_weight(FontWeight::SEMIBOLD).text_color(c("foreground")).child("No terminals open"))
-                .child(div().w_full().text_size(z(tokens::text::FIELD)).text_color(c("muted")).child(hint))
-                .child(div().mt(z(8.0)).debug_selector(|| "empty-new-terminal".into()).child(new_terminal)),
-        )
-        .into_any_element()
+        let new_terminal = Button::new("empty-new-terminal", "New terminal", ButtonKind::Primary).on_click(cx.listener(|this, _, window, cx| this.run("tab.new", json!({}), window, cx)));
+        empty_surface(radius)
+            .child(
+                div()
+                    .w_full()
+                    .max_w(z(420.0))
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(z(8.0))
+                    .p(z(12.0))
+                    .text_center()
+                    .whitespace_normal()
+                    .when(opacity < 1.0, |d| d.bg(surface).rounded(radius))
+                    .child(div().text_size(z(tokens::text::HEADING)).font_weight(FontWeight::SEMIBOLD).text_color(c("foreground")).child("No terminals open"))
+                    .child(div().w_full().text_size(z(tokens::text::FIELD)).text_color(c("muted")).child(hint))
+                    .child(div().mt(z(8.0)).debug_selector(|| "empty-new-terminal".into()).child(new_terminal)),
+            )
+            .into_any_element()
     }
 }
 

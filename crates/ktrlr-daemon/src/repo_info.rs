@@ -7,7 +7,6 @@ use ktrlr_ops::agent::repos::{FolderStatus, RepoInfoIn, RepoInfoOut};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::RpcError;
 
-
 pub(crate) const GIT_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(crate) fn read(input: RepoInfoIn) -> Result<RepoInfoOut, RpcError> {

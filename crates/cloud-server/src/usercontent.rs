@@ -33,11 +33,7 @@ pub const RAW_PREFIX: &str = "/raw/";
 /// The comment bridge every shared page loads. The only other path the usercontent host serves.
 pub const BRIDGE_PATH: &str = "/bridge.js";
 /// `cloud-bridge.js` first, so comments.js finds its transport when it starts.
-const BRIDGE: &str = concat!(
-    include_str!("../../../web/page-comments/cloud-bridge.js"),
-    "\n",
-    include_str!("../../../web/page-comments/comments.js"),
-);
+const BRIDGE: &str = concat!(include_str!("../../../web/page-comments/cloud-bridge.js"), "\n", include_str!("../../../web/page-comments/comments.js"),);
 
 /// The bridge's URL names its content, so a browser may keep it until a server with another bridge sends a new one.
 fn bridge_version() -> &'static str {
@@ -95,11 +91,7 @@ pub struct Frame {
 pub enum FrameFor {
     /// The owner's own document, by its id. It works while the session or token that asked for it does, so a
     /// copied URL stops when its owner signs out or revokes the token.
-    Owner {
-        account_id: String,
-        document_id: String,
-        credential: Credential,
-    },
+    Owner { account_id: String, document_id: String, credential: Credential },
     /// A share link's document, by its slug: checked again on every load, so a revoked link stops at once.
     Link { slug: String },
 }
@@ -107,23 +99,11 @@ pub enum FrameFor {
 impl Frame {
     fn encode(&self) -> Vec<u8> {
         let (kind, a, b, c) = match &self.via {
-            FrameFor::Owner {
-                account_id,
-                document_id,
-                credential: Credential::Session(id),
-            } => ("os", account_id.as_str(), document_id.as_str(), id.as_str()),
-            FrameFor::Owner {
-                account_id,
-                document_id,
-                credential: Credential::Token(id),
-            } => ("ot", account_id.as_str(), document_id.as_str(), id.as_str()),
+            FrameFor::Owner { account_id, document_id, credential: Credential::Session(id) } => ("os", account_id.as_str(), document_id.as_str(), id.as_str()),
+            FrameFor::Owner { account_id, document_id, credential: Credential::Token(id) } => ("ot", account_id.as_str(), document_id.as_str(), id.as_str()),
             FrameFor::Link { slug } => ("l", slug.as_str(), "", ""),
         };
-        format!(
-            "{kind}\n{a}\n{b}\n{c}\n{}\n{}",
-            self.sha256, self.expires_at
-        )
-        .into_bytes()
+        format!("{kind}\n{a}\n{b}\n{c}\n{}\n{}", self.sha256, self.expires_at).into_bytes()
     }
 
     fn decode(bytes: &[u8]) -> Option<Frame> {
@@ -132,48 +112,27 @@ impl Frame {
         let [kind, a, b, c, sha256, expires_at] = fields[..] else {
             return None;
         };
-        let owner = |credential| FrameFor::Owner {
-            account_id: a.into(),
-            document_id: b.into(),
-            credential,
-        };
+        let owner = |credential| FrameFor::Owner { account_id: a.into(), document_id: b.into(), credential };
         let via = match kind {
             "os" => owner(Credential::Session(c.into())),
             "ot" => owner(Credential::Token(c.into())),
             "l" if b.is_empty() && c.is_empty() => FrameFor::Link { slug: a.into() },
             _ => return None,
         };
-        Some(Frame {
-            via,
-            sha256: sha256.into(),
-            expires_at: expires_at.parse().ok()?,
-        })
+        Some(Frame { via, sha256: sha256.into(), expires_at: expires_at.parse().ok()? })
     }
 }
 
 /// The URL the app's reader frames for an HTML document, or None when the server has no usercontent origin.
-pub fn frame_url(
-    config: &Config,
-    key: &FrameKey,
-    via: FrameFor,
-    sha256: &str,
-    now: i64,
-) -> Option<String> {
+pub fn frame_url(config: &Config, key: &FrameKey, via: FrameFor, sha256: &str, now: i64) -> Option<String> {
     let origin = config.usercontent_url.as_deref()?.trim_end_matches('/');
-    let token = key.sign(&Frame {
-        via,
-        sha256: sha256.into(),
-        expires_at: now + FRAME_TTL_MS,
-    });
+    let token = key.sign(&Frame { via, sha256: sha256.into(), expires_at: now + FRAME_TTL_MS });
     Some(format!("{origin}{RAW_PREFIX}{token}"))
 }
 
 /// Whether a request's `Host` is the usercontent origin's: then only [`serve`] answers it.
 pub fn is_usercontent_host(config: &Config, host: Option<&str>) -> bool {
-    match (
-        config.usercontent_url.as_deref().and_then(origin_host),
-        host,
-    ) {
+    match (config.usercontent_url.as_deref().and_then(origin_host), host) {
         (Some(want), Some(host)) => want.eq_ignore_ascii_case(host),
         _ => false,
     }
@@ -202,11 +161,7 @@ pub(crate) const PERMISSIONS_POLICY: &str = "accelerometer=(), autoplay=(), came
 /// Answers every request to the usercontent host.
 pub async fn serve(state: AppState, request: Request) -> Response {
     let config = state.config.borrow().clone();
-    let Some(app_origin) = config
-        .public_url
-        .as_deref()
-        .map(|u| u.trim_end_matches('/').to_owned())
-    else {
+    let Some(app_origin) = config.public_url.as_deref().map(|u| u.trim_end_matches('/').to_owned()) else {
         // validate() refuses usercontent_url without public_url, so a running server never gets here.
         return refuse(StatusCode::NOT_FOUND, "not found");
     };
@@ -221,23 +176,13 @@ pub async fn serve(state: AppState, request: Request) -> Response {
         return refuse(StatusCode::NOT_FOUND, "not found");
     };
     // validate() made usercontent_url a plain origin.
-    let origin = config
-        .usercontent_url
-        .as_deref()
-        .unwrap_or_default()
-        .trim_end_matches('/');
+    let origin = config.usercontent_url.as_deref().unwrap_or_default().trim_end_matches('/');
     let bridge_url = format!("{origin}{BRIDGE_PATH}");
     // Only a frame may load the page. Opened in a tab it would still be sandboxed by its CSP, but it would look like
     // the app's own page to whoever followed the link.
-    let dest = request
-        .headers()
-        .get("sec-fetch-dest")
-        .and_then(|v| v.to_str().ok());
+    let dest = request.headers().get("sec-fetch-dest").and_then(|v| v.to_str().ok());
     if !matches!(dest, Some("iframe" | "frame")) {
-        return refuse(
-            StatusCode::FORBIDDEN,
-            "this page opens only inside ktrlr cloud",
-        );
+        return refuse(StatusCode::FORBIDDEN, "this page opens only inside ktrlr cloud");
     }
     let now = (state.clock)();
     let Some(frame) = state.frames.verify(&token, now) else {
@@ -247,46 +192,26 @@ pub async fn serve(state: AppState, request: Request) -> Response {
     let auth = state.auth.clone();
     let read = tokio::task::spawn_blocking(move || -> anyhow::Result<Option<String>> {
         let (owner, kind, sha256, content) = match &frame.via {
-            FrameFor::Owner {
-                account_id,
-                document_id,
-                credential,
-            } => {
-                if !auth
-                    .credential_live(account_id, credential)
-                    .map_err(|e| anyhow::anyhow!("{e}"))?
-                {
+            FrameFor::Owner { account_id, document_id, credential } => {
+                if !auth.credential_live(account_id, credential).map_err(|e| anyhow::anyhow!("{e}"))? {
                     return Ok(None);
                 }
                 let Some(body) = store.document(account_id, document_id)? else {
                     return Ok(None);
                 };
-                (
-                    account_id.clone(),
-                    body.document.kind,
-                    body.document.sha256,
-                    body.content,
-                )
+                (account_id.clone(), body.document.kind, body.document.sha256, body.content)
             }
             FrameFor::Link { slug } => {
                 let Some(read) = store.shared_document(slug, now)? else {
                     return Ok(None);
                 };
-                (
-                    read.account_id,
-                    read.document.kind,
-                    read.document.sha256,
-                    read.document.content,
-                )
+                (read.account_id, read.document.kind, read.document.sha256, read.document.content)
             }
         };
         if kind != DocumentKind::Html || sha256 != frame.sha256 {
             return Ok(None);
         }
-        Ok(auth
-            .admits_owner(&owner)
-            .map_err(|e| anyhow::anyhow!("{e}"))?
-            .map(|_| content))
+        Ok(auth.admits_owner(&owner).map_err(|e| anyhow::anyhow!("{e}"))?.map(|_| content))
     })
     .await;
     match read {
@@ -304,16 +229,10 @@ pub async fn serve(state: AppState, request: Request) -> Response {
 }
 
 fn page(app_origin: &str, bridge_url: &str, content: &str) -> Response {
-    let tag = format!(
-        "<script src=\"{bridge_url}?v={}\" data-app-origin=\"{app_origin}\" defer></script>",
-        bridge_version()
-    );
+    let tag = format!("<script src=\"{bridge_url}?v={}\" data-app-origin=\"{app_origin}\" defer></script>", bridge_version());
     let mut response = Response::new(Body::from(with_bridge(content, &tag)));
     let h = response.headers_mut();
-    h.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("text/html; charset=utf-8"),
-    );
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
     match HeaderValue::from_str(&content_csp(app_origin, bridge_url)) {
         Ok(csp) => h.insert(header::CONTENT_SECURITY_POLICY, csp),
         // public_url passed validation, so this cannot happen; a page without its CSP must never go out.
@@ -338,10 +257,7 @@ fn with_bridge(content: &str, tag: &str) -> String {
         }
         None
     };
-    let at = after_open("<head")
-        .or_else(|| after_open("<html"))
-        .or_else(|| after_open("<!doctype"))
-        .unwrap_or(0);
+    let at = after_open("<head").or_else(|| after_open("<html")).or_else(|| after_open("<!doctype")).unwrap_or(0);
     format!("{}{tag}{}", &content[..at], &content[at..])
 }
 
@@ -350,52 +266,28 @@ fn with_bridge(content: &str, tag: &str) -> String {
 fn bridge() -> Response {
     let mut response = Response::new(Body::from(BRIDGE));
     let h = response.headers_mut();
-    h.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("text/javascript; charset=utf-8"),
-    );
-    h.insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'"),
-    );
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/javascript; charset=utf-8"));
+    h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'"));
     common_headers(h);
     // Its URL carries the content's hash, so a page always names the bridge its server has.
-    h.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("public, max-age=31536000, immutable"),
-    );
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=31536000, immutable"));
     response
 }
 
 fn refuse(status: StatusCode, text: &'static str) -> Response {
     let mut response = (status, text).into_response();
     let h = response.headers_mut();
-    h.insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static("sandbox; default-src 'none'; frame-ancestors 'none'"),
-    );
+    h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox; default-src 'none'; frame-ancestors 'none'"));
     common_headers(h);
     response
 }
 
 fn common_headers(h: &mut axum::http::HeaderMap) {
-    h.insert(
-        "permissions-policy",
-        HeaderValue::from_static(PERMISSIONS_POLICY),
-    );
-    h.insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    );
-    h.insert(
-        header::REFERRER_POLICY,
-        HeaderValue::from_static("no-referrer"),
-    );
+    h.insert("permissions-policy", HeaderValue::from_static(PERMISSIONS_POLICY));
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    h.insert(
-        "x-robots-tag",
-        HeaderValue::from_static("noindex, nofollow"),
-    );
+    h.insert("x-robots-tag", HeaderValue::from_static("noindex, nofollow"));
 }
 
 /// HMAC-SHA256 (RFC 2104), written out to keep the server's dependencies to what it already links.
@@ -408,15 +300,8 @@ pub(crate) fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
         block[..key.len()].copy_from_slice(key);
     }
     let pad = |byte: u8| block.map(|b| b ^ byte);
-    let inner = Sha256::new()
-        .chain_update(pad(0x36))
-        .chain_update(message)
-        .finalize();
-    Sha256::new()
-        .chain_update(pad(0x5c))
-        .chain_update(inner)
-        .finalize()
-        .into()
+    let inner = Sha256::new().chain_update(pad(0x36)).chain_update(message).finalize();
+    Sha256::new().chain_update(pad(0x5c)).chain_update(inner).finalize().into()
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -442,13 +327,11 @@ fn decode_hex(text: &str) -> Option<[u8; 32]> {
 pub(crate) fn load_or_create_key(data: &Path, file: &str) -> anyhow::Result<[u8; 32]> {
     let path = data.join(file);
     match std::fs::read_to_string(&path) {
-        Ok(text) => decode_hex(text.trim())
-            .with_context(|| format!("{} is not 64 hex digits", path.display())),
+        Ok(text) => decode_hex(text.trim()).with_context(|| format!("{} is not 64 hex digits", path.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let mut bytes = [0u8; 32];
             getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("no randomness: {e}"))?;
-            write_private(&path, &format!("{}\n", encode_hex(&bytes)))
-                .with_context(|| format!("cannot write {}", path.display()))?;
+            write_private(&path, &format!("{}\n", encode_hex(&bytes))).with_context(|| format!("cannot write {}", path.display()))?;
             Ok(bytes)
         }
         Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
@@ -472,46 +355,23 @@ mod tests {
     fn hmac_matches_rfc_4231() {
         // Test case 2.
         let mac = hmac_sha256(b"Jefe", b"what do ya want for nothing?");
-        assert_eq!(
-            encode_hex(&mac),
-            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
-        );
+        assert_eq!(encode_hex(&mac), "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
         // Test case 6: a key longer than the block.
-        let mac = hmac_sha256(
-            &[0xaa; 131],
-            b"Test Using Larger Than Block-Size Key - Hash Key First",
-        );
-        assert_eq!(
-            encode_hex(&mac),
-            "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
-        );
+        let mac = hmac_sha256(&[0xaa; 131], b"Test Using Larger Than Block-Size Key - Hash Key First");
+        assert_eq!(encode_hex(&mac), "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54");
     }
 
     fn frame(via: FrameFor) -> Frame {
-        Frame {
-            via,
-            sha256: "ab".repeat(32),
-            expires_at: 1_000,
-        }
+        Frame { via, sha256: "ab".repeat(32), expires_at: 1_000 }
     }
 
     #[test]
     fn a_token_opens_only_its_own_frame_until_it_expires() {
         let key = FrameKey::fixed(1);
         for via in [
-            FrameFor::Owner {
-                account_id: "a-1".into(),
-                document_id: "d-1".into(),
-                credential: Credential::Session("ws-1".into()),
-            },
-            FrameFor::Owner {
-                account_id: "a-1".into(),
-                document_id: "d-1".into(),
-                credential: Credential::Token("tk-1".into()),
-            },
-            FrameFor::Link {
-                slug: "s1ug".into(),
-            },
+            FrameFor::Owner { account_id: "a-1".into(), document_id: "d-1".into(), credential: Credential::Session("ws-1".into()) },
+            FrameFor::Owner { account_id: "a-1".into(), document_id: "d-1".into(), credential: Credential::Token("tk-1".into()) },
+            FrameFor::Link { slug: "s1ug".into() },
         ] {
             let frame = frame(via);
             let token = key.sign(&frame);
@@ -538,10 +398,7 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(dir.path().join(KEY_FILE))
-                .unwrap()
-                .permissions()
-                .mode();
+            let mode = std::fs::metadata(dir.path().join(KEY_FILE)).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
         }
         std::fs::write(dir.path().join(KEY_FILE), "nope").unwrap();
@@ -571,23 +428,11 @@ mod tests {
     fn the_bridge_goes_at_the_start_of_the_head_and_never_before_the_doctype() {
         let tag = "<script x></script>";
         for (page, want) in [
-            (
-                "<!DOCTYPE html><html lang=en><HEAD><title>t</title></head>",
-                "<!DOCTYPE html><html lang=en><HEAD><script x></script><title>t</title></head>",
-            ),
-            (
-                "<!doctype html>\n<html><body>hi</body></html>",
-                "<!doctype html>\n<html><script x></script><body>hi</body></html>",
-            ),
-            (
-                "<!doctype html><p>no html or head</p>",
-                "<!doctype html><script x></script><p>no html or head</p>",
-            ),
+            ("<!DOCTYPE html><html lang=en><HEAD><title>t</title></head>", "<!DOCTYPE html><html lang=en><HEAD><script x></script><title>t</title></head>"),
+            ("<!doctype html>\n<html><body>hi</body></html>", "<!doctype html>\n<html><script x></script><body>hi</body></html>"),
+            ("<!doctype html><p>no html or head</p>", "<!doctype html><script x></script><p>no html or head</p>"),
             ("<p>bare</p>", "<script x></script><p>bare</p>"),
-            (
-                "<!doctype html><header>not a head</header>",
-                "<!doctype html><script x></script><header>not a head</header>",
-            ),
+            ("<!doctype html><header>not a head</header>", "<!doctype html><script x></script><header>not a head</header>"),
         ] {
             assert_eq!(with_bridge(page, tag), want, "{page}");
         }

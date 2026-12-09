@@ -14,9 +14,7 @@ fn ktrlr_bundle(exe: &Path) -> bool {
 }
 
 fn installed_bundle(exe: &Path) -> bool {
-    ktrlr_bundle(exe)
-        && !exe.starts_with("/Volumes")
-        && !exe.components().any(|c| c.as_os_str() == "AppTranslocation" || c.as_os_str() == "target")
+    ktrlr_bundle(exe) && !exe.starts_with("/Volumes") && !exe.components().any(|c| c.as_os_str() == "AppTranslocation" || c.as_os_str() == "target")
 }
 
 pub(super) fn ensure(home: &Path, exe: &Path) -> io::Result<()> {

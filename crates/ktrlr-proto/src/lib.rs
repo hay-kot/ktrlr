@@ -263,7 +263,23 @@ pub enum Topic {
 }
 
 impl Topic {
-    pub const ALL: &'static [Topic] = &[Topic::Tasks, Topic::Sessions, Topic::Config, Topic::Runs, Topic::Machines, Topic::Pins, Topic::Workspaces, Topic::Drive, Topic::Tags, Topic::Notifications, Topic::Reviews, Topic::Inbox, Topic::Memories, Topic::Kv, Topic::Plugins];
+    pub const ALL: &'static [Topic] = &[
+        Topic::Tasks,
+        Topic::Sessions,
+        Topic::Config,
+        Topic::Runs,
+        Topic::Machines,
+        Topic::Pins,
+        Topic::Workspaces,
+        Topic::Drive,
+        Topic::Tags,
+        Topic::Notifications,
+        Topic::Reviews,
+        Topic::Inbox,
+        Topic::Memories,
+        Topic::Kv,
+        Topic::Plugins,
+    ];
 
     /// The topic's name on the wire, as serde writes it.
     pub fn as_str(self) -> &'static str {

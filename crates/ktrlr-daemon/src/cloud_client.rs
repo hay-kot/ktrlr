@@ -58,9 +58,12 @@ pub enum CallError {
 impl CallError {
     pub fn into_rpc(self, after: &str) -> RpcError {
         match self {
-            CallError::Refused(status, message) => RpcError::new(ErrorKind::Invalid, format!("Ktrlr Cloud refused the token ({status}: {message}){after}")).hint("make a token with scope push on the cloud's account page, then run `ktrl cloud login`"),
+            CallError::Refused(status, message) => RpcError::new(ErrorKind::Invalid, format!("Ktrlr Cloud refused the token ({status}: {message}){after}"))
+                .hint("make a token with scope push on the cloud's account page, then run `ktrl cloud login`"),
             CallError::Server(status, message) => RpcError::new(if status == 404 { ErrorKind::NotFound } else { ErrorKind::Invalid }, format!("Ktrlr Cloud answered {status}: {message}{after}")),
-            CallError::Unreachable(reason) => RpcError::new(ErrorKind::Unavailable, format!("Ktrlr Cloud did not answer: {reason}{after}")).hint("check cloud.url in daemon.json and that the server runs"),
+            CallError::Unreachable(reason) => {
+                RpcError::new(ErrorKind::Unavailable, format!("Ktrlr Cloud did not answer: {reason}{after}")).hint("check cloud.url in daemon.json and that the server runs")
+            }
         }
     }
 }
@@ -79,11 +82,7 @@ impl std::fmt::Display for CallError {
 // build machine. The workspace builds on ring (lettre, reqwest), so this does too.
 #[allow(deprecated)]
 fn agent(deadline: Duration) -> ureq::Agent {
-    let tls = TlsConfig::builder()
-        .provider(TlsProvider::Rustls)
-        .root_certs(RootCerts::WebPki)
-        .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
-        .build();
+    let tls = TlsConfig::builder().provider(TlsProvider::Rustls).root_certs(RootCerts::WebPki).unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider())).build();
     ureq::Agent::config_builder()
         .timeout_global(Some(deadline))
         .timeout_connect(Some(CONNECT_DEADLINE))
@@ -269,7 +268,9 @@ fn answer<T: serde::de::DeserializeOwned>(response: Result<ureq::http::Response<
     if (200..300).contains(&status) {
         return serde_json::from_str(&text).map_err(|e| CallError::Server(status, format!("an answer this ktrl cannot read ({e}); is cloud.url a Ktrlr Cloud server?")));
     }
-    let message = serde_json::from_str::<ApiError>(&text).map(|e| e.error).unwrap_or_else(|_| if (300..400).contains(&status) { "a redirect, which ktrl does not follow: check cloud.url".to_owned() } else { "no error text".to_owned() });
+    let message = serde_json::from_str::<ApiError>(&text)
+        .map(|e| e.error)
+        .unwrap_or_else(|_| if (300..400).contains(&status) { "a redirect, which ktrl does not follow: check cloud.url".to_owned() } else { "no error text".to_owned() });
     Err(match status {
         401 | 403 => CallError::Refused(status, message),
         _ => CallError::Server(status, message),

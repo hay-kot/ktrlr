@@ -211,27 +211,29 @@ fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
         (numbers, pre)
     };
     let ((core_a, pre_a), (core_b, pre_b)) = (split(a), split(b));
-    core_a.cmp(&core_b).then_with(|| match (pre_a, pre_b) {
-        (None, None) => Ordering::Equal,
-        (None, Some(_)) => Ordering::Greater,
-        (Some(_), None) => Ordering::Less,
-        (Some(pre_a), Some(pre_b)) => {
-            let (ids_a, ids_b): (Vec<&str>, Vec<&str>) = (pre_a.split('.').collect(), pre_b.split('.').collect());
-            for (x, y) in ids_a.iter().zip(&ids_b) {
-                let order = match (x.parse::<u64>(), y.parse::<u64>()) {
-                    (Ok(x), Ok(y)) => x.cmp(&y),
-                    (Ok(_), Err(_)) => Ordering::Less,
-                    (Err(_), Ok(_)) => Ordering::Greater,
-                    (Err(_), Err(_)) => x.cmp(y),
-                };
-                if order != Ordering::Equal {
-                    return order;
+    core_a
+        .cmp(&core_b)
+        .then_with(|| match (pre_a, pre_b) {
+            (None, None) => Ordering::Equal,
+            (None, Some(_)) => Ordering::Greater,
+            (Some(_), None) => Ordering::Less,
+            (Some(pre_a), Some(pre_b)) => {
+                let (ids_a, ids_b): (Vec<&str>, Vec<&str>) = (pre_a.split('.').collect(), pre_b.split('.').collect());
+                for (x, y) in ids_a.iter().zip(&ids_b) {
+                    let order = match (x.parse::<u64>(), y.parse::<u64>()) {
+                        (Ok(x), Ok(y)) => x.cmp(&y),
+                        (Ok(_), Err(_)) => Ordering::Less,
+                        (Err(_), Ok(_)) => Ordering::Greater,
+                        (Err(_), Err(_)) => x.cmp(y),
+                    };
+                    if order != Ordering::Equal {
+                        return order;
+                    }
                 }
+                ids_a.len().cmp(&ids_b.len())
             }
-            ids_a.len().cmp(&ids_b.len())
-        }
-    })
-    .then_with(|| a.cmp(b))
+        })
+        .then_with(|| a.cmp(b))
 }
 
 /// A source's index as of a `Want`, with the commit it came from.
@@ -345,10 +347,14 @@ fn pick(index: &Index, plugin: &str, source: &str, want: &Want, tag: Option<&str
         Some(Ok(entry)) => entry,
         Some(Err(bad)) => return Err(format!("{plugin} in {source} is broken: {}", bad.problem.message)),
         None => {
-            let names: Vec<&str> = index.entries.iter().map(|parsed| match parsed {
-                Parsed::Good(entry) => entry.name.as_str(),
-                Parsed::Bad(bad) => bad.label.as_str(),
-            }).collect();
+            let names: Vec<&str> = index
+                .entries
+                .iter()
+                .map(|parsed| match parsed {
+                    Parsed::Good(entry) => entry.name.as_str(),
+                    Parsed::Bad(bad) => bad.label.as_str(),
+                })
+                .collect();
             return Err(format!("{source} has no plugin {plugin}; it lists: {}", if names.is_empty() { "nothing".to_owned() } else { names.join(", ") }));
         }
     };
@@ -567,7 +573,10 @@ mod tests {
     fn parse_spec_forms() {
         let spec = |text: &str| parse_spec(text).unwrap();
         assert_eq!(spec("graveyard@hay-kot"), Spec { plugin: "graveyard".into(), source: "hay-kot".into(), want: Want::Default });
-        assert_eq!(spec("graveyard@github.com/hay-kot/ktrlr-plugins:0.2.0"), Spec { plugin: "graveyard".into(), source: "github.com/hay-kot/ktrlr-plugins".into(), want: Want::Version("0.2.0".into()) });
+        assert_eq!(
+            spec("graveyard@github.com/hay-kot/ktrlr-plugins:0.2.0"),
+            Spec { plugin: "graveyard".into(), source: "github.com/hay-kot/ktrlr-plugins".into(), want: Want::Version("0.2.0".into()) }
+        );
         assert_eq!(spec("graveyard@https://host/x.git#main"), Spec { plugin: "graveyard".into(), source: "https://host/x.git".into(), want: Want::Ref("main".into()) });
         assert_eq!(spec("graveyard@~/code/plugins").source, "~/code/plugins");
         let scp = spec("graveyard@git@github.com:o/r.git:1.0.0");
@@ -607,7 +616,9 @@ mod tests {
     }
 
     fn index_text(version: &str, extra: &str) -> String {
-        format!("schema: 1\nname: fixture\nplugins:\n  - name: graveyard\n    folder: graveyard\n    description: Buries things\n    version: \"{version}\"\n  - name: other\n    folder: other\n    description: Another\n{extra}")
+        format!(
+            "schema: 1\nname: fixture\nplugins:\n  - name: graveyard\n    folder: graveyard\n    description: Buries things\n    version: \"{version}\"\n  - name: other\n    folder: other\n    description: Another\n{extra}"
+        )
     }
 
     struct Fixture {
@@ -694,7 +705,6 @@ mod tests {
         assert!(e.contains("outside path"), "{e}");
         assert!(!f.dest.exists());
         assert_eq!(leftovers(&f.scratch), 0);
-
     }
 
     #[test]

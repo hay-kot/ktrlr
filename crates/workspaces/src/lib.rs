@@ -45,15 +45,9 @@ mod examples {
         let workspace = parse_workspace(WORKSPACE.as_bytes()).unwrap();
         let library = parse_library(MCPS.as_bytes()).unwrap();
 
-        let ids: Vec<String> = catalogue(&library, None)
-            .into_iter()
-            .map(|entry| entry.id)
-            .collect();
+        let ids: Vec<String> = catalogue(&library, None).into_iter().map(|entry| entry.id).collect();
         for id in &workspace.mcps {
-            assert!(
-                ids.contains(id),
-                "the example workspace names mcp {id:?}, which the example mcps.yaml and catalogue do not resolve"
-            );
+            assert!(ids.contains(id), "the example workspace names mcp {id:?}, which the example mcps.yaml and catalogue do not resolve");
         }
     }
 
@@ -61,21 +55,11 @@ mod examples {
     fn example_workspace_enables_a_package_skills_yml_defines() {
         let workspace = parse_workspace(WORKSPACE.as_bytes()).unwrap();
         let library = parse_skill_library(SKILLS.as_bytes()).unwrap();
-        let shared = [SharedSkill {
-            slug: "terraform-plan".into(),
-            description: String::new(),
-            body: Vec::new(),
-        }];
+        let shared = [SharedSkill { slug: "terraform-plan".into(), description: String::new(), body: Vec::new() }];
         let names: Vec<SkillName> = skill_names(&[], &shared);
 
         let (selected, missing) = select_skills(&library, &workspace.skills, &names);
-        assert!(
-            missing.is_empty(),
-            "the example workspace enables a package skills.yml does not define"
-        );
-        assert!(
-            !selected.is_empty(),
-            "the example's enabled package selects nothing"
-        );
+        assert!(missing.is_empty(), "the example workspace enables a package skills.yml does not define");
+        assert!(!selected.is_empty(), "the example's enabled package selects nothing");
     }
 }

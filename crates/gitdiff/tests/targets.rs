@@ -180,10 +180,7 @@ fn uncommitted_lists_tracked_changes_and_untracked_files() {
     write(&f.dir, "ignored.log", "x\n");
     write(&f.dir, ".gitignore", "*.log\n");
     let changes = read(&f.dir, &target(Base::Uncommitted));
-    assert_eq!(
-        paths(&changes),
-        vec![(".gitignore", FileStatus::Untracked), ("fresh/new.txt", FileStatus::Untracked), ("gone.txt", FileStatus::Deleted), ("keep.txt", FileStatus::Modified)]
-    );
+    assert_eq!(paths(&changes), vec![(".gitignore", FileStatus::Untracked), ("fresh/new.txt", FileStatus::Untracked), ("gone.txt", FileStatus::Deleted), ("keep.txt", FileStatus::Modified)]);
     let keep = file(&changes, "keep.txt");
     assert_eq!((keep.additions, keep.deletions), (2, 0));
     assert_eq!(file(&changes, "gone.txt").deletions, 1);

@@ -8,9 +8,9 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
+use ktrlr_kernel::Timestamp;
 use ktrlr_ops::core::machines::LinkState;
 use ktrlr_proto::{Snapshot, SubscribeResult, request};
-use ktrlr_kernel::Timestamp;
 use serde_json::json;
 
 use super::conn::Conn;
@@ -184,7 +184,10 @@ fn attempt(weak: &Weak<Inner>, name: &str, settings: &Settings, accept: bool, wa
     let Some(inner) = weak.upgrade() else { return Err(offline("the daemon is stopping")) };
     let known = inner.machines.peers.get(name);
     if let Some(known) = known.filter(|known| *known != machine_id && !accept) {
-        return Err(Failed { state: LinkState::IdentityChanged, error: format!("{name} now answers as machine {machine_id}, not {known}; run machine.connect with accept if the machine was rebuilt") });
+        return Err(Failed {
+            state: LinkState::IdentityChanged,
+            error: format!("{name} now answers as machine {machine_id}, not {known}; run machine.connect with accept if the machine was rebuilt"),
+        });
     }
     drop(inner);
 
@@ -202,7 +205,15 @@ fn attempt(weak: &Weak<Inner>, name: &str, settings: &Settings, accept: bool, wa
         }
         // An older ktrl rejects a topic it does not know; its whole link would stay offline, so offer the update instead.
         Ok((Err(e), _)) if e.message.contains("unknown variant") => {
-            return Err(Failed { state: LinkState::Incompatible, error: format!("ktrl {} on the machine does not know every events topic: it is older than this daemon ({}). Update the machine to run ktrl {} there", greeting.result.version, e.message, env!("CARGO_PKG_VERSION")) });
+            return Err(Failed {
+                state: LinkState::Incompatible,
+                error: format!(
+                    "ktrl {} on the machine does not know every events topic: it is older than this daemon ({}). Update the machine to run ktrl {} there",
+                    greeting.result.version,
+                    e.message,
+                    env!("CARGO_PKG_VERSION")
+                ),
+            });
         }
         Ok((Err(e), _)) => return Err(offline(format!("events.subscribe refused: {}", e.message))),
         Err(what) => return Err(transport_failure(&what, &events)),

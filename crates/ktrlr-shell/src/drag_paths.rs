@@ -23,8 +23,19 @@ impl Render for DraggedPathsPreview {
         let label = if self.paths.paths.len() <= 1 { name.to_owned() } else { format!("{name} (+{})", self.paths.paths.len() - 1) };
         // GPUI subtracts the source-relative grab offset. Undo it for this compact
         // badge, which is not a copy of the (potentially much wider) source row.
-        div().child(div().relative().left(self.cursor_offset.x + px(12.)).top(self.cursor_offset.y + px(12.))
-            .px(px(8.)).py(px(4.)).rounded(px(6.)).border_1().border_color(colors.border)
-            .bg(colors.surface).text_color(colors.surface_foreground).child(label))
+        div().child(
+            div()
+                .relative()
+                .left(self.cursor_offset.x + px(12.))
+                .top(self.cursor_offset.y + px(12.))
+                .px(px(8.))
+                .py(px(4.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(colors.border)
+                .bg(colors.surface)
+                .text_color(colors.surface_foreground)
+                .child(label),
+        )
     }
 }

@@ -7,9 +7,9 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use ktrlr_proto::{ErrorKind, RpcError};
-use spawn::Drain;
 use serde::Deserialize;
 use serde_json::Value;
+use spawn::Drain;
 
 /// What `hc` printed and how it ended.
 pub struct HcOutput {
@@ -215,7 +215,8 @@ pub(crate) fn ssh_base(target: &str) -> Vec<String> {
         Some((host, port)) if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) => (host, Some(port)),
         _ => (target, None),
     };
-    let mut argv: Vec<String> = ["ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"].map(str::to_owned).to_vec();
+    let mut argv: Vec<String> =
+        ["ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"].map(str::to_owned).to_vec();
     if let Some(port) = port {
         argv.extend(["-p".to_owned(), port.to_owned()]);
     }

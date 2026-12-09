@@ -15,7 +15,6 @@ use crate::yamlx::{decode, null_default};
 
 pub const EXTERNAL_FILE: &str = "external-workspaces.yml";
 
-
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ExternalFile {
@@ -68,8 +67,7 @@ pub fn load_external(root: &Path) -> Result<External, Error> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(External::default()),
         Err(e) => return Err(Error::io(format!("read {}", path.display()), e)),
     };
-    let file: ExternalFile = decode(&raw)
-        .map_err(|e| Error::invalid(format!("{EXTERNAL_FILE}: {e}")))?;
+    let file: ExternalFile = decode(&raw).map_err(|e| Error::invalid(format!("{EXTERNAL_FILE}: {e}")))?;
     let mut external = External::default();
     for entry in file.workspaces {
         let path = PathBuf::from(&entry);
@@ -108,25 +106,14 @@ mod tests {
     #[test]
     fn haydens_file_loads() {
         let root = tempfile::tempdir().unwrap();
-        fs::write(
-            root.path().join(EXTERNAL_FILE),
-            format!("{HEADER}workspaces:\n    - {ROOT}/Users/hayden/code/repos/recipinned/workspaces/gtm\n"),
-        )
-        .unwrap();
-        assert_eq!(
-            paths(root.path()),
-            [PathBuf::from(format!("{ROOT}/Users/hayden/code/repos/recipinned/workspaces/gtm"))]
-        );
+        fs::write(root.path().join(EXTERNAL_FILE), format!("{HEADER}workspaces:\n    - {ROOT}/Users/hayden/code/repos/recipinned/workspaces/gtm\n")).unwrap();
+        assert_eq!(paths(root.path()), [PathBuf::from(format!("{ROOT}/Users/hayden/code/repos/recipinned/workspaces/gtm"))]);
     }
 
     #[test]
     fn spellings_of_one_directory_collapse_and_a_relative_path_is_rejected_alone() {
         let root = tempfile::tempdir().unwrap();
-        fs::write(
-            root.path().join(EXTERNAL_FILE),
-            format!("workspaces:\n  - {ROOT}/a/b/\n  - {ROOT}/a/./b\n  - {ROOT}/a/c/../b\n"),
-        )
-        .unwrap();
+        fs::write(root.path().join(EXTERNAL_FILE), format!("workspaces:\n  - {ROOT}/a/b/\n  - {ROOT}/a/./b\n  - {ROOT}/a/c/../b\n")).unwrap();
         assert_eq!(paths(root.path()), [PathBuf::from(format!("{ROOT}/a/b"))]);
         fs::write(root.path().join(EXTERNAL_FILE), format!("workspaces:\n  - rel/path\n  - {ROOT}/a/b\n")).unwrap();
         let external = load_external(root.path()).unwrap();

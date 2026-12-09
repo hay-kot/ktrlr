@@ -91,43 +91,23 @@ fn with_error_frame(build: impl FnOnce() -> AnyElement) -> anyhow::Result<AnyEle
     }
     let mut frame = Frame(false);
     let element = build();
-    let error = FACTORY_MATERIALIZE_ERRORS
-        .with(|errors| errors.borrow_mut().pop().expect("this frame was pushed"));
+    let error = FACTORY_MATERIALIZE_ERRORS.with(|errors| errors.borrow_mut().pop().expect("this frame was pushed"));
     frame.0 = true;
     error.map_or(Ok(element), Err)
 }
 
-fn materialize_factory_subtree(
-    runtime: &Rc<ShellRuntime>,
-    snapshot: &RenderSnapshot,
-    root: SpecId,
-    inherited: gpui::Hsla,
-    window: &mut Window,
-    cx: &mut App,
-) -> anyhow::Result<AnyElement> {
-    with_error_frame(|| {
-        materialize_node(
-            runtime,
-            Some(snapshot),
-            snapshot.arena(),
-            root,
-            inherited,
-            window,
-            cx,
-        )
-    })
+fn materialize_factory_subtree(runtime: &Rc<ShellRuntime>, snapshot: &RenderSnapshot, root: SpecId, inherited: gpui::Hsla, window: &mut Window, cx: &mut App) -> anyhow::Result<AnyElement> {
+    with_error_frame(|| materialize_node(runtime, Some(snapshot), snapshot.arena(), root, inherited, window, cx))
 }
 
 use smallvec::SmallVec;
 
 use gpui::{
-    AbsoluteLength, AnyElement, App, AppContext, Bounds, DefiniteLength, InteractiveElement, IntoElement,
-    Length, MouseButton, NavigationDirection, ParentElement, Pixels, Refineable as _, SharedString,
-    StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
+    AbsoluteLength, AnyElement, App, AppContext, Bounds, DefiniteLength, InteractiveElement, IntoElement, Length, MouseButton, NavigationDirection, ParentElement, Pixels, Refineable as _,
+    SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
 };
 use gpui_base::{
-    Button, Checkbox, CheckboxState, ElementExt as _, Link, ScrollbarAxis, Switch, TextView,
-    TextViewSelection, TextViewStyle, Theme,
+    Button, Checkbox, CheckboxState, ElementExt as _, Link, ScrollbarAxis, Switch, TextView, TextViewSelection, TextViewStyle, Theme,
     animation::{ease_in_cubic, ease_in_out_cubic, ease_out_cubic},
     h_flex,
     input::{Input, InputBase},
@@ -212,15 +192,7 @@ impl<'a> ChildSpecs<'a> {
 
     /// The ordinary path, for every child the parent does not own.
     fn element(&self, id: SpecId, window: &mut Window, cx: &mut App) -> AnyElement {
-        materialize_node(
-            self.runtime,
-            self.snapshot,
-            self.arena,
-            id,
-            self.inherited,
-            window,
-            cx,
-        )
+        materialize_node(self.runtime, self.snapshot, self.arena, id, self.inherited, window, cx)
     }
 
     /// Everything [`materialize_node`] resolves before it decides what to
@@ -236,43 +208,15 @@ impl<'a> ChildSpecs<'a> {
         let node = self.arena.node(id)?;
         let component = node.component()?;
         let (mut refinement, behavior, states, motions, slots) = resolve_ops(self.arena, node);
-        apply_motion(
-            motion_element_id(id, behavior.key.clone(), component),
-            &motions,
-            &mut refinement,
-            window,
-            cx,
-        );
+        apply_motion(motion_element_id(id, behavior.key.clone(), component), &motions, &mut refinement, window, cx);
         for (name, _) in slots.iter() {
-            tracing::warn!(
-                "{} has no `{name}` slot, so the element given to it is not rendered at all",
-                component.name()
-            );
+            tracing::warn!("{} has no `{name}` slot, so the element given to it is not rendered at all", component.name());
         }
         let inherited = refinement.text.color.unwrap_or(self.inherited);
         // HERDR: for hosted spinners (see `Spin`).
         let _fade = Fade::enter(&refinement, &states);
-        let children: Children = node
-            .children()
-            .iter()
-            .map(|child| {
-                materialize_node(
-                    self.runtime,
-                    self.snapshot,
-                    self.arena,
-                    *child,
-                    inherited,
-                    window,
-                    cx,
-                )
-            })
-            .collect();
-        Some(NodeParts {
-            refinement,
-            behavior,
-            states,
-            children,
-        })
+        let children: Children = node.children().iter().map(|child| materialize_node(self.runtime, self.snapshot, self.arena, *child, inherited, window, cx)).collect();
+        Some(NodeParts { refinement, behavior, states, children })
     }
 }
 
@@ -587,12 +531,7 @@ impl Behavior {
     /// Whether anything asked for a pointer listener, and so for the box every
     /// pointer position is reported against.
     fn wants_pointer_geometry(&self) -> bool {
-        !self.on_mouse_down.is_empty()
-            || !self.on_mouse_up.is_empty()
-            || self.on_mouse_down_out.is_some()
-            || self.on_scroll_wheel.is_some()
-            || self.on_pinch.is_some()
-            || self.on_hover.is_some()
+        !self.on_mouse_down.is_empty() || !self.on_mouse_up.is_empty() || self.on_mouse_down_out.is_some() || self.on_scroll_wheel.is_some() || self.on_pinch.is_some() || self.on_hover.is_some()
     }
 
     /// Whether focus or accessibility gave this element a reason to be
@@ -666,16 +605,8 @@ struct Motion {
 
 #[derive(Clone)]
 enum MotionPolicy {
-    Transition {
-        duration: Duration,
-        delay: Duration,
-        easing: String,
-    },
-    Spring {
-        response: Duration,
-        damping: f32,
-        epsilon: f32,
-    },
+    Transition { duration: Duration, delay: Duration, easing: String },
+    Spring { response: Duration, damping: f32, epsilon: f32 },
 }
 
 /// Materializes a snapshot's root and every descendant.
@@ -689,39 +620,19 @@ enum MotionPolicy {
 /// them today: entity-backed components (Input, Tree, Table) and tooltips need
 /// both at construction time, and they are part of this function's contract
 /// rather than an oversight.
-pub fn materialize(
-    runtime: &Rc<ShellRuntime>,
-    snapshot: &RenderSnapshot,
-    window: &mut Window,
-    cx: &mut App,
-) -> AnyElement {
+pub fn materialize(runtime: &Rc<ShellRuntime>, snapshot: &RenderSnapshot, window: &mut Window, cx: &mut App) -> AnyElement {
     let ambient = window.text_style().color;
     // Counted and timed because this is the native half of rebuilding a dirty
     // script view. Clean window frames reuse ShellRoot's cached subtree and do
     // not enter here at all.
     let metrics = runtime.metrics();
-    metrics.time_materialize(|| {
-        materialize_node(
-            runtime,
-            Some(snapshot),
-            snapshot.arena(),
-            snapshot.root(),
-            ambient,
-            window,
-            cx,
-        )
-    })
+    metrics.time_materialize(|| materialize_node(runtime, Some(snapshot), snapshot.arena(), snapshot.root(), ambient, window, cx))
 }
 
 /// Builds the same eager element tree as a view render, preserving registered
 /// component failures for a source check instead of only showing a fallback.
 /// Deferred slots, nested views, and layout callbacks are not driven here.
-pub(crate) fn try_materialize(
-    runtime: &Rc<ShellRuntime>,
-    snapshot: &RenderSnapshot,
-    window: &mut Window,
-    cx: &mut App,
-) -> anyhow::Result<AnyElement> {
+pub(crate) fn try_materialize(runtime: &Rc<ShellRuntime>, snapshot: &RenderSnapshot, window: &mut Window, cx: &mut App) -> anyhow::Result<AnyElement> {
     // HERDR: a check constructs elements once; it must not schedule animation frames.
     CHECKING.with(|c| c.set(true));
     let built = with_error_frame(|| materialize(runtime, snapshot, window, cx));
@@ -747,24 +658,12 @@ pub(crate) fn checking() -> bool {
 ///
 /// Not timed. The caller times the script call and this walk together, because
 /// from a frame's point of view they are one cost.
-pub(crate) fn materialize_subtree(
-    runtime: &Rc<ShellRuntime>,
-    arena: &SpecArena,
-    root: SpecId,
-    window: &mut Window,
-    cx: &mut App,
-) -> AnyElement {
+pub(crate) fn materialize_subtree(runtime: &Rc<ShellRuntime>, arena: &SpecArena, root: SpecId, window: &mut Window, cx: &mut App) -> AnyElement {
     let ambient = window.text_style().color;
     materialize_node(runtime, None, arena, root, ambient, window, cx)
 }
 
-pub(crate) fn try_materialize_subtree(
-    runtime: &Rc<ShellRuntime>,
-    arena: &SpecArena,
-    root: SpecId,
-    window: &mut Window,
-    cx: &mut App,
-) -> anyhow::Result<AnyElement> {
+pub(crate) fn try_materialize_subtree(runtime: &Rc<ShellRuntime>, arena: &SpecArena, root: SpecId, window: &mut Window, cx: &mut App) -> anyhow::Result<AnyElement> {
     with_error_frame(|| materialize_subtree(runtime, arena, root, window, cx))
 }
 
@@ -776,15 +675,7 @@ pub(crate) fn try_materialize_subtree(
 /// script built: each node passes down its own `text_color` if it set one, and
 /// the ambient color otherwise. That is what makes an icon inside a dark button
 /// come out light without the script saying so twice.
-fn materialize_node(
-    runtime: &Rc<ShellRuntime>,
-    snapshot: Option<&RenderSnapshot>,
-    arena: &SpecArena,
-    id: SpecId,
-    inherited: gpui::Hsla,
-    window: &mut Window,
-    cx: &mut App,
-) -> AnyElement {
+fn materialize_node(runtime: &Rc<ShellRuntime>, snapshot: Option<&RenderSnapshot>, arena: &SpecArena, id: SpecId, inherited: gpui::Hsla, window: &mut Window, cx: &mut App) -> AnyElement {
     let Some(node) = arena.node(id) else {
         return div().into_any_element();
     };
@@ -798,15 +689,7 @@ fn materialize_node(
     let frame_text = apply_loops(&behavior, &mut refinement, window, cx);
     // HERDR: for hosted spinners (see `Spin`).
     let _fade = Fade::enter(&refinement, &states);
-    if matches!(
-        component,
-        Component::Popover(_)
-            | Component::HoverCard(_)
-            | Component::Popup(_)
-            | Component::Select(_)
-            | Component::Combobox(_)
-            | Component::DatePicker(..)
-    ) {
+    if matches!(component, Component::Popover(_) | Component::HoverCard(_) | Component::Popup(_) | Component::Select(_) | Component::Combobox(_) | Component::DatePicker(..)) {
         KEEP_INLINE.with(|o| o.set(true));
     }
     let inherited = refinement.text.color.unwrap_or(inherited);
@@ -821,15 +704,10 @@ fn materialize_node(
     // [`ChildSpecs`].
     let children: Children = if let Some((current, list)) = frame_text {
         smallvec::smallvec![SharedString::from(list[current].clone()).into_any_element()]
-    } else if takes_typed_children(&component)
-        || matches!(component, Component::Registered(_))
-    {
+    } else if takes_typed_children(&component) || matches!(component, Component::Registered(_)) {
         Children::new()
     } else {
-        node.children()
-            .iter()
-            .map(|child| materialize_node(runtime, snapshot, arena, *child, inherited, window, cx))
-            .collect()
+        node.children().iter().map(|child| materialize_node(runtime, snapshot, arena, *child, inherited, window, cx)).collect()
     };
 
     // A slot's element is built here, beside the children, so it inherits the
@@ -840,31 +718,15 @@ fn materialize_node(
     } else if materializes_slots(&component, &behavior) {
         slot_specs
             .iter()
-            .filter(|(name, _)| {
-                !matches!(component, Component::Popover(_))
-                    || *name != "content"
-                    || behavior.open != Some(false)
-            })
-            .map(|(name, slot)| {
-                (
-                    *name,
-                    materialize_node(runtime, snapshot, arena, *slot, inherited, window, cx),
-                )
-            })
+            .filter(|(name, _)| !matches!(component, Component::Popover(_)) || *name != "content" || behavior.open != Some(false))
+            .map(|(name, slot)| (*name, materialize_node(runtime, snapshot, arena, *slot, inherited, window, cx)))
             .collect()
     } else {
         SmallVec::new()
     };
     // Every component that reads a slot reports its own leftovers, because only
     // it knows which names it read.
-    if !matches!(
-        component,
-        Component::Registered(_)
-            | Component::Collapsible
-            | Component::Popover(_)
-            | Component::HoverCard(_)
-            | Component::Popup(_)
-    ) {
+    if !matches!(component, Component::Registered(_) | Component::Collapsible | Component::Popover(_) | Component::HoverCard(_) | Component::Popup(_)) {
         warn_unread_slots(&slots, component.name());
     }
 
@@ -888,35 +750,13 @@ fn materialize_node(
             element_id(id, behavior.key.clone()),
             component,
             inherited,
-            Box::new(RegisteredMaterializeParts {
-                refinement,
-                behavior,
-                children,
-                slots,
-                slot_specs,
-            }),
+            Box::new(RegisteredMaterializeParts { refinement, behavior, children, slots, slot_specs }),
             window,
             cx,
         ),
-        component => materialize_component(
-            runtime,
-            snapshot,
-            arena,
-            node,
-            id,
-            component,
-            inherited,
-            Box::new(MaterializeParts {
-                refinement,
-                behavior,
-                states,
-                children,
-                slots,
-                slot_specs,
-            }),
-            window,
-            cx,
-        ),
+        component => {
+            materialize_component(runtime, snapshot, arena, node, id, component, inherited, Box::new(MaterializeParts { refinement, behavior, states, children, slots, slot_specs }), window, cx)
+        }
     }
 }
 
@@ -949,42 +789,24 @@ fn materialize_registered_component(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let RegisteredMaterializeParts {
-        refinement,
-        behavior,
-        children,
-        slots,
-        slot_specs,
-    } = *parts;
+    let RegisteredMaterializeParts { refinement, behavior, children, slots, slot_specs } = *parts;
     let Some(descriptor) = runtime.component_registry().descriptor(component.id()) else {
-        tracing::error!(
-            "registered component `{}` has an unknown registry id {}",
-            component.name(),
-            component.id().as_u32()
-        );
-        return div()
-            .child(format!("Unknown component: {}", component.name()))
-            .into_any_element();
+        tracing::error!("registered component `{}` has an unknown registry id {}", component.name(), component.id().as_u32());
+        return div().child(format!("Unknown component: {}", component.name())).into_any_element();
     };
     let mut resolve_element = |element, window: Option<&mut Window>, cx: Option<&mut App>| {
-        let window =
-            window.ok_or_else(|| anyhow::anyhow!("render Window authority is unavailable"))?;
+        let window = window.ok_or_else(|| anyhow::anyhow!("render Window authority is unavailable"))?;
         let cx = cx.ok_or_else(|| anyhow::anyhow!("render App authority is unavailable"))?;
-        Ok(materialize_node(
-            runtime, snapshot, arena, element, inherited, window, cx,
-        ))
+        Ok(materialize_node(runtime, snapshot, arena, element, inherited, window, cx))
     };
     let child_specs = node
         .children()
         .iter()
         .map(|child| {
-            let name = arena
-                .node(*child)
-                .and_then(SpecNode::component)
-                .and_then(|component| match component {
-                    Component::Registered(component) => Some(component.name()),
-                    _ => None,
-                });
+            let name = arena.node(*child).and_then(SpecNode::component).and_then(|component| match component {
+                Component::Registered(component) => Some(component.name()),
+                _ => None,
+            });
             (*child, name)
         })
         .collect();
@@ -1000,38 +822,30 @@ fn materialize_registered_component(
         let snapshot = snapshot.cloned();
         let runtime = Rc::downgrade(runtime);
         crate::ComponentElementFactory::new(move |window, cx| {
-            let runtime = runtime.upgrade().ok_or_else(|| {
-                anyhow::anyhow!("component element factory runtime has been released")
-            })?;
-            let snapshot = snapshot
-                .as_ref()
-                .ok_or_else(|| anyhow::anyhow!("component element factory has no snapshot"))?;
-            anyhow::ensure!(
-                snapshot.belongs_to(&runtime),
-                "component element factory belongs to a different runtime"
-            );
+            let runtime = runtime.upgrade().ok_or_else(|| anyhow::anyhow!("component element factory runtime has been released"))?;
+            let snapshot = snapshot.as_ref().ok_or_else(|| anyhow::anyhow!("component element factory has no snapshot"))?;
+            anyhow::ensure!(snapshot.belongs_to(&runtime), "component element factory belongs to a different runtime");
             materialize_factory_subtree(&runtime, snapshot, slot, inherited, window, cx)
         })
     };
-    let mut request =
-        crate::MaterializeRequest::new(crate::component_registry::MaterializeRequestInit {
-            component_name: component.name(),
-            element_id: identity,
-            payload: component.payload(),
-            operations: node.ops(),
-            runtime,
-            resolve_element: &mut resolve_element,
-            style: refinement,
-            children,
-            child_specs,
-            slots,
-            slot_factory_specs,
-            make_slot_factory: &make_slot_factory,
-            disabled: behavior.disabled,
-            selected: behavior.selected,
-            on_click: behavior.on_click,
-            application_owner: snapshot.and_then(RenderSnapshot::application_owner),
-        });
+    let mut request = crate::MaterializeRequest::new(crate::component_registry::MaterializeRequestInit {
+        component_name: component.name(),
+        element_id: identity,
+        payload: component.payload(),
+        operations: node.ops(),
+        runtime,
+        resolve_element: &mut resolve_element,
+        style: refinement,
+        children,
+        child_specs,
+        slots,
+        slot_factory_specs,
+        make_slot_factory: &make_slot_factory,
+        disabled: behavior.disabled,
+        selected: behavior.selected,
+        on_click: behavior.on_click,
+        application_owner: snapshot.and_then(RenderSnapshot::application_owner),
+    });
     request.attach_render_authority(window, cx);
     match descriptor.materializer().materialize(request) {
         Ok(element) => element,
@@ -1041,14 +855,10 @@ fn materialize_registered_component(
                 if let Some(held) = frames.borrow_mut().last_mut()
                     && held.is_none()
                 {
-                    *held = Some(
-                        error.context(format!("failed to materialize `{}`", component.name())),
-                    );
+                    *held = Some(error.context(format!("failed to materialize `{}`", component.name())));
                 }
             });
-            div()
-                .child(format!("Failed to render {}", component.name()))
-                .into_any_element()
+            div().child(format!("Failed to render {}", component.name())).into_any_element()
         }
     }
 }
@@ -1089,9 +899,7 @@ fn materialize_component(
             unreachable!("registered components dispatch before the built-in component match")
         }
         Component::ChildView(child) => child.view().clone().into_any_element(),
-        Component::Div | Component::HFlex | Component::VFlex => {
-            materialize_flex_component(runtime, id, component, parts, window, cx)
-        }
+        Component::Div | Component::HFlex | Component::VFlex => materialize_flex_component(runtime, id, component, parts, window, cx),
         Component::Module(spec) => materialize_module_component(spec, parts, window, cx),
         Component::TextView(spec) => materialize_text_view(runtime, spec, parts, cx),
         Component::Text(value) => materialize_text_run(value, parts),
@@ -1110,33 +918,16 @@ fn materialize_component(
         | Component::RadioGroup(_)
         | Component::ToggleGroup(_)
         | Component::Pagination(_)
-        | Component::Scrollbar(_) => {
-            materialize_control_component(runtime, component, parts, window, cx)
+        | Component::Scrollbar(_) => materialize_control_component(runtime, component, parts, window, cx),
+        Component::Table(_) | Component::TableHeader(_) | Component::TableBody(_) | Component::TableRow(..) | Component::TableHead(..) | Component::TableCell(..) | Component::TableCaption(_) => {
+            materialize_table_component(runtime, component, parts)
         }
-        Component::Table(_)
-        | Component::TableHeader(_)
-        | Component::TableBody(_)
-        | Component::TableRow(..)
-        | Component::TableHead(..)
-        | Component::TableCell(..)
-        | Component::TableCaption(_) => materialize_table_component(runtime, component, parts),
-        Component::Resizable(..) | Component::ResizablePanel => {
-            materialize_resizable_component(runtime, snapshot, arena, node, component, inherited, parts, window, cx)
+        Component::Resizable(..) | Component::ResizablePanel => materialize_resizable_component(runtime, snapshot, arena, node, component, inherited, parts, window, cx),
+        Component::Slider(_) | Component::SliderTrack(_) | Component::SliderIndicator(_) | Component::SliderThumb(_) => materialize_slider_component(runtime, component, parts, cx),
+        Component::Collapsible | Component::Popover(_) | Component::HoverCard(_) | Component::Popup(_) | Component::Select(_) | Component::Combobox(_) | Component::DatePicker(..) => {
+            materialize_overlay_component(runtime, component, parts)
         }
-        Component::Slider(_)
-        | Component::SliderTrack(_)
-        | Component::SliderIndicator(_)
-        | Component::SliderThumb(_) => materialize_slider_component(runtime, component, parts, cx),
-        Component::Collapsible
-        | Component::Popover(_)
-        | Component::HoverCard(_)
-        | Component::Popup(_)
-        | Component::Select(_)
-        | Component::Combobox(_)
-        | Component::DatePicker(..) => materialize_overlay_component(runtime, component, parts),
-        Component::Svg(_) | Component::Image(_) | Component::Path { .. } => {
-            materialize_media_component(node, id, component, inherited, parts, window, cx)
-        }
+        Component::Svg(_) | Component::Image(_) | Component::Path { .. } => materialize_media_component(node, id, component, inherited, parts, window, cx),
         Component::Accordion(_)
         | Component::AccordionItem
         | Component::AccordionHeader
@@ -1144,39 +935,18 @@ fn materialize_component(
         | Component::AccordionTrigger(_)
         | Component::Avatar
         | Component::AvatarImage(_)
-        | Component::AvatarFallback => materialize_accordion_or_avatar(
-            runtime, snapshot, arena, component, inherited, parts, window, cx,
-        ),
-        Component::DockArea(_)
-        | Component::DockContent
-        | Component::VirtualList(_)
-        | Component::List(_) => materialize_dock_or_list(runtime, component, parts, window, cx),
+        | Component::AvatarFallback => materialize_accordion_or_avatar(runtime, snapshot, arena, component, inherited, parts, window, cx),
+        Component::DockArea(_) | Component::DockContent | Component::VirtualList(_) | Component::List(_) => materialize_dock_or_list(runtime, component, parts, window, cx),
         Component::Input(handle) => materialize_input(runtime, handle, parts),
-        Component::OtpInput(_)
-        | Component::Textarea(_)
-        | Component::Editor(_)
-        | Component::NumberInput(_) => materialize_editor_component(
-            runtime, snapshot, arena, component, inherited, parts, window, cx,
-        ),
+        Component::OtpInput(_) | Component::Textarea(_) | Component::Editor(_) | Component::NumberInput(_) => {
+            materialize_editor_component(runtime, snapshot, arena, component, inherited, parts, window, cx)
+        }
     }
 }
 
 #[inline(never)]
-fn materialize_flex_component(
-    runtime: &Rc<ShellRuntime>,
-    id: SpecId,
-    component: Component,
-    parts: Box<MaterializeParts>,
-    window: &mut Window,
-    cx: &mut App,
-) -> AnyElement {
-    let MaterializeParts {
-        refinement,
-        behavior,
-        states,
-        children,
-        ..
-    } = *parts;
+fn materialize_flex_component(runtime: &Rc<ShellRuntime>, id: SpecId, component: Component, parts: Box<MaterializeParts>, window: &mut Window, cx: &mut App) -> AnyElement {
+    let MaterializeParts { refinement, behavior, states, children, .. } = *parts;
     let base = match component {
         Component::Div => div(),
         Component::HFlex => h_flex(),
@@ -1187,48 +957,20 @@ fn materialize_flex_component(
 }
 
 #[inline(never)]
-fn materialize_module_component(
-    spec: crate::spec::ModuleComponentSpec,
-    parts: Box<MaterializeParts>,
-    window: &mut Window,
-    cx: &mut App,
-) -> AnyElement {
+fn materialize_module_component(spec: crate::spec::ModuleComponentSpec, parts: Box<MaterializeParts>, window: &mut Window, cx: &mut App) -> AnyElement {
     let MaterializeParts { children, .. } = *parts;
     let registry = spec.policy.modules();
-    let component = registry
-        .get(&spec.module)
-        .and_then(|module| module.resolve_component(&spec.component));
+    let component = registry.get(&spec.module).and_then(|module| module.resolve_component(&spec.component));
     let Ok(component) = component else {
-        tracing::warn!(
-            "component `{}.{}` was revoked before materialization",
-            spec.module,
-            spec.component
-        );
+        tracing::warn!("component `{}.{}` was revoked before materialization", spec.module, spec.component);
         return div().into_any_element();
     };
-    component.build(
-        crate::ComponentArgs {
-            id: &spec.id,
-            props: &spec.props,
-            children: children.into_vec(),
-        },
-        window,
-        cx,
-    )
+    component.build(crate::ComponentArgs { id: &spec.id, props: &spec.props, children: children.into_vec() }, window, cx)
 }
 
 #[inline(never)]
-fn materialize_text_view(
-    runtime: &Rc<ShellRuntime>,
-    spec: crate::spec::TextViewSpec,
-    parts: Box<MaterializeParts>,
-    cx: &mut App,
-) -> AnyElement {
-    let MaterializeParts {
-        refinement,
-        behavior,
-        ..
-    } = *parts;
+fn materialize_text_view(runtime: &Rc<ShellRuntime>, spec: crate::spec::TextViewSpec, parts: Box<MaterializeParts>, cx: &mut App) -> AnyElement {
+    let MaterializeParts { refinement, behavior, .. } = *parts;
     // HERDR: a cheap clone, for the offsets below.
     let source_text = spec.text.clone();
     let mut view = match spec.format {
@@ -1259,22 +1001,14 @@ fn materialize_text_view(
         }
     }
     if let Some(callback) = behavior.on_selection_change {
-        let route = crate::script_callback::ScriptCallbackRoute::new(
-            Rc::downgrade(runtime),
-            callback,
-        );
+        let route = crate::script_callback::ScriptCallbackRoute::new(Rc::downgrade(runtime), callback);
         view = view.on_selection_change(move |selection, window, cx| {
-            let value = selection.map_or(crate::HostValue::Null, |selection| {
-                selection_value(&source_text, selection)
-            });
+            let value = selection.map_or(crate::HostValue::Null, |selection| selection_value(&source_text, selection));
             route.emit(value, window, cx);
         });
     }
     if let Some(callback) = behavior.on_link_click {
-        let route = crate::script_callback::ScriptCallbackRoute::new(
-            Rc::downgrade(runtime),
-            callback,
-        );
+        let route = crate::script_callback::ScriptCallbackRoute::new(Rc::downgrade(runtime), callback);
         view = view.on_link_click(move |url, _event, window, cx| {
             route.emit(crate::HostValue::from(url.to_string()), window, cx);
         });
@@ -1299,13 +1033,7 @@ fn materialize_text_view(
 
 #[inline(never)]
 fn materialize_text_run(value: String, parts: Box<MaterializeParts>) -> AnyElement {
-    let MaterializeParts {
-        refinement,
-        behavior,
-        states,
-        children,
-        ..
-    } = *parts;
+    let MaterializeParts { refinement, behavior, states, children, .. } = *parts;
     // A text run, not a `div` holding one. GPUI implements
     // `IntoElement` for a string, so `div().child("x")` is one element
     // with text in it — and a string only ever reaches here as a child,
@@ -1322,28 +1050,11 @@ fn materialize_text_run(value: String, parts: Box<MaterializeParts>) -> AnyEleme
 }
 
 #[inline(never)]
-fn materialize_button(
-    runtime: &Rc<ShellRuntime>,
-    id: String,
-    parts: Box<MaterializeParts>,
-    window: &mut Window,
-) -> AnyElement {
-    let MaterializeParts {
-        refinement,
-        behavior,
-        states,
-        children,
-        ..
-    } = *parts;
+fn materialize_button(runtime: &Rc<ShellRuntime>, id: String, parts: Box<MaterializeParts>, window: &mut Window) -> AnyElement {
+    let MaterializeParts { refinement, behavior, states, children, .. } = *parts;
     warn_ignored_key(&behavior, "Button");
-    warn_unhonoured_a11y(
-        &behavior,
-        "Button",
-        &["track_focus", "tab_index", "tab_stop", "role"],
-    );
-    let mut button = Button::new(SharedString::from(id))
-        .disabled(behavior.disabled)
-        .selected(behavior.selected);
+    warn_unhonoured_a11y(&behavior, "Button", &["track_focus", "tab_index", "tab_stop", "role"]);
+    let mut button = Button::new(SharedString::from(id)).disabled(behavior.disabled).selected(behavior.selected);
 
     if let Some(label) = behavior.accessibility_label.clone() {
         button = button.accessibility_label(label);
@@ -1388,18 +1099,8 @@ fn materialize_button(
 }
 
 #[inline(never)]
-fn materialize_link(
-    runtime: &Rc<ShellRuntime>,
-    id: String,
-    parts: Box<MaterializeParts>,
-) -> AnyElement {
-    let MaterializeParts {
-        refinement,
-        behavior,
-        states,
-        children,
-        ..
-    } = *parts;
+fn materialize_link(runtime: &Rc<ShellRuntime>, id: String, parts: Box<MaterializeParts>) -> AnyElement {
+    let MaterializeParts { refinement, behavior, states, children, .. } = *parts;
     warn_ignored_key(&behavior, "Link");
     // No `track_focus`: base's `Link` builds its own keyed handle and
     // has no builder to replace it, so a script's handle would name a
@@ -1416,9 +1117,7 @@ fn materialize_link(
         link = link.tab_stop(stop);
     }
     if let Some(href) = behavior.href.clone() {
-        link = link
-            .href(href)
-            .open_with(|href, _, _, cx| cx.open_url(href));
+        link = link.href(href).open_with(|href, _, _, cx| cx.open_url(href));
     }
     if let Some(callback) = behavior.on_click {
         let runtime = Rc::downgrade(runtime);
@@ -1433,27 +1132,11 @@ fn materialize_link(
 }
 
 #[inline(never)]
-fn materialize_checkbox(
-    runtime: &Rc<ShellRuntime>,
-    id: String,
-    parts: Box<MaterializeParts>,
-) -> AnyElement {
-    let MaterializeParts {
-        refinement,
-        behavior,
-        states,
-        children,
-        ..
-    } = *parts;
+fn materialize_checkbox(runtime: &Rc<ShellRuntime>, id: String, parts: Box<MaterializeParts>) -> AnyElement {
+    let MaterializeParts { refinement, behavior, states, children, .. } = *parts;
     warn_ignored_key(&behavior, "Checkbox");
-    warn_unhonoured_a11y(
-        &behavior,
-        "Checkbox",
-        &["track_focus", "tab_index", "tab_stop", "role"],
-    );
-    let mut checkbox = Checkbox::new(SharedString::from(id))
-        .disabled(behavior.disabled)
-        .checked(behavior.checked);
+    warn_unhonoured_a11y(&behavior, "Checkbox", &["track_focus", "tab_index", "tab_stop", "role"]);
+    let mut checkbox = Checkbox::new(SharedString::from(id)).disabled(behavior.disabled).checked(behavior.checked);
 
     if let Some(label) = behavior.accessibility_label.clone() {
         checkbox = checkbox.accessibility_label(label);
@@ -1477,13 +1160,7 @@ fn materialize_checkbox(
     if let Some(callback) = behavior.on_change {
         let runtime = Rc::downgrade(runtime);
         checkbox = checkbox.on_change(move |state, _, window, cx| {
-            dispatch_change(
-                &runtime,
-                callback,
-                matches!(state, CheckboxState::Checked),
-                window,
-                cx,
-            );
+            dispatch_change(&runtime, callback, matches!(state, CheckboxState::Checked), window, cx);
         });
     }
 
@@ -1494,25 +1171,13 @@ fn materialize_checkbox(
 }
 
 #[inline(never)]
-fn materialize_switch(
-    runtime: &Rc<ShellRuntime>,
-    id: String,
-    parts: Box<MaterializeParts>,
-) -> AnyElement {
-    let MaterializeParts {
-        refinement,
-        behavior,
-        states,
-        children,
-        ..
-    } = *parts;
+fn materialize_switch(runtime: &Rc<ShellRuntime>, id: String, parts: Box<MaterializeParts>) -> AnyElement {
+    let MaterializeParts { refinement, behavior, states, children, .. } = *parts;
     warn_ignored_key(&behavior, "Switch");
     // Like `Link`, `Switch` builds its own keyed focus handle and
     // announces `Role::Switch` itself.
     warn_unhonoured_a11y(&behavior, "Switch", &["tab_index", "tab_stop"]);
-    let mut switch = Switch::new(SharedString::from(id))
-        .disabled(behavior.disabled)
-        .checked(behavior.checked);
+    let mut switch = Switch::new(SharedString::from(id)).disabled(behavior.disabled).checked(behavior.checked);
 
     if let Some(index) = behavior.tab_index {
         switch = switch.tab_index(index);
@@ -1532,117 +1197,43 @@ fn materialize_switch(
     // state style on the switch root has nowhere to land. Saying so is
     // better than dropping it without a word.
     if states.hover.is_some() || states.active.is_some() || states.focus.is_some() {
-        tracing::warn!(
-            "state styles on a Switch are ignored; style the row around it instead"
-        );
+        tracing::warn!("state styles on a Switch are ignored; style the row around it instead");
     }
     let switch = with_input_handlers(switch, &behavior, runtime);
     finish(switch, refinement, children)
 }
 
 #[inline(never)]
-fn materialize_control_component(
-    runtime: &Rc<ShellRuntime>,
-    component: Component,
-    parts: Box<MaterializeParts>,
-    window: &mut Window,
-    cx: &mut App,
-) -> AnyElement {
-    let MaterializeParts {
-        refinement,
-        behavior,
-        states,
-        children,
-        ..
-    } = *parts;
+fn materialize_control_component(runtime: &Rc<ShellRuntime>, component: Component, parts: Box<MaterializeParts>, window: &mut Window, cx: &mut App) -> AnyElement {
+    let MaterializeParts { refinement, behavior, states, children, .. } = *parts;
     match component {
-        Component::Tabs(id) => {
-            components::tabs::tab_list(runtime, id, refinement, behavior, states, children)
-        }
-        Component::Tab(id) => {
-            components::tabs::tab(runtime, id, refinement, behavior, states, children)
-        }
-        Component::Progress(id) => {
-            components::progress::progress(id, refinement, behavior, states, children)
-        }
-        Component::ProgressTrack => {
-            components::progress::progress_track(refinement, behavior, states, children)
-        }
-        Component::ProgressIndicator => {
-            components::progress::progress_indicator(refinement, behavior, states, children)
-        }
-        Component::FpsMonitor => {
-            components::fps::fps_monitor(refinement, behavior, states, children, window, cx)
-        }
-        Component::Radio(id) => {
-            components::radio::radio(runtime, id, refinement, behavior, states, children)
-        }
-        Component::Toggle(id) => {
-            components::toggle::toggle(runtime, id, refinement, behavior, states, children)
-        }
-        Component::RadioGroup(id) => {
-            components::group::radio_group(id, refinement, behavior, states, children)
-        }
-        Component::ToggleGroup(id) => {
-            components::group::toggle_group(id, refinement, behavior, states, children)
-        }
-        Component::Pagination(id) => {
-            components::pagination::pagination(&id, refinement, behavior, states, children)
-        }
-        Component::Scrollbar(id) => {
-            components::scrollbar::scrollbar(id, refinement, behavior, states, children, window, cx)
-        }
+        Component::Tabs(id) => components::tabs::tab_list(runtime, id, refinement, behavior, states, children),
+        Component::Tab(id) => components::tabs::tab(runtime, id, refinement, behavior, states, children),
+        Component::Progress(id) => components::progress::progress(id, refinement, behavior, states, children),
+        Component::ProgressTrack => components::progress::progress_track(refinement, behavior, states, children),
+        Component::ProgressIndicator => components::progress::progress_indicator(refinement, behavior, states, children),
+        Component::FpsMonitor => components::fps::fps_monitor(refinement, behavior, states, children, window, cx),
+        Component::Radio(id) => components::radio::radio(runtime, id, refinement, behavior, states, children),
+        Component::Toggle(id) => components::toggle::toggle(runtime, id, refinement, behavior, states, children),
+        Component::RadioGroup(id) => components::group::radio_group(id, refinement, behavior, states, children),
+        Component::ToggleGroup(id) => components::group::toggle_group(id, refinement, behavior, states, children),
+        Component::Pagination(id) => components::pagination::pagination(&id, refinement, behavior, states, children),
+        Component::Scrollbar(id) => components::scrollbar::scrollbar(id, refinement, behavior, states, children, window, cx),
         _ => unreachable!(),
     }
 }
 
 #[inline(never)]
-fn materialize_table_component(
-    runtime: &Rc<ShellRuntime>,
-    component: Component,
-    parts: Box<MaterializeParts>,
-) -> AnyElement {
-    let MaterializeParts {
-        refinement,
-        behavior,
-        states,
-        children,
-        ..
-    } = *parts;
+fn materialize_table_component(runtime: &Rc<ShellRuntime>, component: Component, parts: Box<MaterializeParts>) -> AnyElement {
+    let MaterializeParts { refinement, behavior, states, children, .. } = *parts;
     match component {
-        Component::Table(id) => {
-            components::table::table(runtime, id, refinement, behavior, states, children)
-        }
-        Component::TableHeader(id) => {
-            components::table::table_header(runtime, id, refinement, behavior, states, children)
-        }
-        Component::TableBody(id) => {
-            components::table::table_body(runtime, id, refinement, behavior, states, children)
-        }
-        Component::TableRow(id, row_index) => components::table::table_row(
-            runtime, id, row_index, refinement, behavior, states, children,
-        ),
-        Component::TableHead(id, column_index) => components::table::table_head(
-            runtime,
-            id,
-            column_index,
-            refinement,
-            behavior,
-            states,
-            children,
-        ),
-        Component::TableCell(id, column_index) => components::table::table_cell(
-            runtime,
-            id,
-            column_index,
-            refinement,
-            behavior,
-            states,
-            children,
-        ),
-        Component::TableCaption(id) => {
-            components::table::table_caption(runtime, id, refinement, behavior, states, children)
-        }
+        Component::Table(id) => components::table::table(runtime, id, refinement, behavior, states, children),
+        Component::TableHeader(id) => components::table::table_header(runtime, id, refinement, behavior, states, children),
+        Component::TableBody(id) => components::table::table_body(runtime, id, refinement, behavior, states, children),
+        Component::TableRow(id, row_index) => components::table::table_row(runtime, id, row_index, refinement, behavior, states, children),
+        Component::TableHead(id, column_index) => components::table::table_head(runtime, id, column_index, refinement, behavior, states, children),
+        Component::TableCell(id, column_index) => components::table::table_cell(runtime, id, column_index, refinement, behavior, states, children),
+        Component::TableCaption(id) => components::table::table_caption(runtime, id, refinement, behavior, states, children),
         _ => unreachable!(),
     }
 }
@@ -1660,125 +1251,48 @@ fn materialize_resizable_component(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let MaterializeParts {
-        refinement,
-        behavior,
-        states,
-        children,
-        ..
-    } = *parts;
+    let MaterializeParts { refinement, behavior, states, children, .. } = *parts;
     match component {
-        Component::Resizable(id, axis) => components::resizable::panel_group(
-            ChildSpecs {
-                runtime,
-                snapshot,
-                arena,
-                ids: node.children(),
-                inherited,
-            },
-            id,
-            axis,
-            refinement,
-            behavior,
-            states,
-            window,
-            cx,
-        ),
+        Component::Resizable(id, axis) => {
+            components::resizable::panel_group(ChildSpecs { runtime, snapshot, arena, ids: node.children(), inherited }, id, axis, refinement, behavior, states, window, cx)
+        }
         // Only reachable when the panel never made it into a group, which base
         // cannot render at all.
-        Component::ResizablePanel => {
-            components::resizable::orphan_panel(refinement, behavior, states, children)
-        }
+        Component::ResizablePanel => components::resizable::orphan_panel(refinement, behavior, states, children),
         _ => unreachable!(),
     }
 }
 
 #[inline(never)]
-fn materialize_slider_component(
-    runtime: &Rc<ShellRuntime>,
-    component: Component,
-    parts: Box<MaterializeParts>,
-    cx: &mut App,
-) -> AnyElement {
-    let MaterializeParts {
-        refinement,
-        behavior,
-        states,
-        children,
-        ..
-    } = *parts;
+fn materialize_slider_component(runtime: &Rc<ShellRuntime>, component: Component, parts: Box<MaterializeParts>, cx: &mut App) -> AnyElement {
+    let MaterializeParts { refinement, behavior, states, children, .. } = *parts;
     match component {
-        Component::Slider(handle) => {
-            components::slider::slider(runtime, handle, refinement, behavior, states, children)
-        }
-        Component::SliderTrack(handle) => components::slider::slider_track(
-            runtime, handle, refinement, behavior, states, children,
-        ),
-        Component::SliderIndicator(handle) => components::slider::slider_indicator(
-            runtime, handle, refinement, behavior, states, children, cx,
-        ),
-        Component::SliderThumb(handle) => components::slider::slider_thumb(
-            runtime, handle, refinement, behavior, states, children, cx,
-        ),
+        Component::Slider(handle) => components::slider::slider(runtime, handle, refinement, behavior, states, children),
+        Component::SliderTrack(handle) => components::slider::slider_track(runtime, handle, refinement, behavior, states, children),
+        Component::SliderIndicator(handle) => components::slider::slider_indicator(runtime, handle, refinement, behavior, states, children, cx),
+        Component::SliderThumb(handle) => components::slider::slider_thumb(runtime, handle, refinement, behavior, states, children, cx),
         _ => unreachable!(),
     }
 }
 
 #[inline(never)]
-fn materialize_overlay_component(
-    runtime: &Rc<ShellRuntime>,
-    component: Component,
-    parts: Box<MaterializeParts>,
-) -> AnyElement {
-    let MaterializeParts {
-        refinement,
-        behavior,
-        states,
-        children,
-        slots,
-        ..
-    } = *parts;
+fn materialize_overlay_component(runtime: &Rc<ShellRuntime>, component: Component, parts: Box<MaterializeParts>) -> AnyElement {
+    let MaterializeParts { refinement, behavior, states, children, slots, .. } = *parts;
     match component {
-        Component::Collapsible => {
-            components::collapsible::collapsible(refinement, behavior, states, slots, children)
-        }
-        Component::Popover(id) => {
-            components::popover::popover(runtime, id, refinement, behavior, states, slots, children)
-        }
-        Component::HoverCard(id) => components::popover::hover_card(
-            runtime, id, refinement, behavior, states, slots, children,
-        ),
-        Component::Popup(id) => {
-            components::popover::popup(runtime, id, refinement, behavior, states, slots, children)
-        }
-        Component::Select(id) => {
-            components::select::select(runtime, id, refinement, behavior, states, children)
-        }
-        Component::Combobox(id) => {
-            components::select::combobox(runtime, id, refinement, behavior, states, children)
-        }
-        Component::DatePicker(id, focus) => components::select::date_picker(
-            runtime, id, focus, refinement, behavior, states, children,
-        ),
+        Component::Collapsible => components::collapsible::collapsible(refinement, behavior, states, slots, children),
+        Component::Popover(id) => components::popover::popover(runtime, id, refinement, behavior, states, slots, children),
+        Component::HoverCard(id) => components::popover::hover_card(runtime, id, refinement, behavior, states, slots, children),
+        Component::Popup(id) => components::popover::popup(runtime, id, refinement, behavior, states, slots, children),
+        Component::Select(id) => components::select::select(runtime, id, refinement, behavior, states, children),
+        Component::Combobox(id) => components::select::combobox(runtime, id, refinement, behavior, states, children),
+        Component::DatePicker(id, focus) => components::select::date_picker(runtime, id, focus, refinement, behavior, states, children),
         _ => unreachable!(),
     }
 }
 
 #[inline(never)]
-fn materialize_media_component(
-    node: &SpecNode,
-    id: SpecId,
-    component: Component,
-    inherited: gpui::Hsla,
-    parts: Box<MaterializeParts>,
-    window: &mut Window,
-    cx: &mut App,
-) -> AnyElement {
-    let MaterializeParts {
-        refinement,
-        behavior,
-        ..
-    } = *parts;
+fn materialize_media_component(node: &SpecNode, id: SpecId, component: Component, inherited: gpui::Hsla, parts: Box<MaterializeParts>, window: &mut Window, cx: &mut App) -> AnyElement {
+    let MaterializeParts { refinement, behavior, .. } = *parts;
     match component {
         Component::Svg(path) => {
             // GPUI paints an svg only when the element's own style carries a
@@ -1818,20 +1332,9 @@ fn materialize_media_component(
             image.style().refine(&refinement);
             image.into_any_element()
         }
-        Component::Path {
-            fill,
-            background,
-            stroke_width,
-        } => {
+        Component::Path { fill, background, stroke_width } => {
             warn_unhonoured_a11y(&behavior, "path", &[]);
-            crate::path::NativePath::new(
-                fill,
-                background,
-                stroke_width,
-                node.ops().to_vec(),
-                refinement,
-            )
-            .into_any_element()
+            crate::path::NativePath::new(fill, background, stroke_width, node.ops().to_vec(), refinement).into_any_element()
         }
         _ => unreachable!(),
     }
@@ -1849,36 +1352,14 @@ fn materialize_accordion_or_avatar(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let MaterializeParts {
-        refinement,
-        behavior,
-        states,
-        children,
-        slot_specs,
-        ..
-    } = *parts;
+    let MaterializeParts { refinement, behavior, states, children, slot_specs, .. } = *parts;
     match component {
-        Component::Accordion(id) => {
-            components::accordion::accordion(&id, refinement, behavior, children)
-        }
-        Component::AccordionItem => components::accordion::accordion_item(
-            runtime, snapshot, arena, inherited, refinement, behavior, states, slot_specs,
-            children, window, cx,
-        ),
-        Component::AccordionHeader => {
-            components::accordion::orphan("AccordionHeader", "an AccordionItem's `header` slot")
-        }
-        Component::AccordionPanel => {
-            components::accordion::orphan("AccordionPanel", "an AccordionItem's `panel` slot")
-        }
-        Component::AccordionTrigger(_) => components::accordion::orphan(
-            "AccordionTrigger",
-            "an AccordionHeader.new(trigger) call",
-        ),
-        Component::Avatar => components::avatar::avatar(
-            runtime, snapshot, arena, inherited, refinement, behavior, states, slot_specs,
-            children, window, cx,
-        ),
+        Component::Accordion(id) => components::accordion::accordion(&id, refinement, behavior, children),
+        Component::AccordionItem => components::accordion::accordion_item(runtime, snapshot, arena, inherited, refinement, behavior, states, slot_specs, children, window, cx),
+        Component::AccordionHeader => components::accordion::orphan("AccordionHeader", "an AccordionItem's `header` slot"),
+        Component::AccordionPanel => components::accordion::orphan("AccordionPanel", "an AccordionItem's `panel` slot"),
+        Component::AccordionTrigger(_) => components::accordion::orphan("AccordionTrigger", "an AccordionHeader.new(trigger) call"),
+        Component::Avatar => components::avatar::avatar(runtime, snapshot, arena, inherited, refinement, behavior, states, slot_specs, children, window, cx),
         Component::AvatarImage(_) => components::avatar::orphan("AvatarImage"),
         Component::AvatarFallback => components::avatar::orphan("AvatarFallback"),
         _ => unreachable!(),
@@ -1886,51 +1367,23 @@ fn materialize_accordion_or_avatar(
 }
 
 #[inline(never)]
-fn materialize_dock_or_list(
-    runtime: &Rc<ShellRuntime>,
-    component: Component,
-    parts: Box<MaterializeParts>,
-    window: &mut Window,
-    cx: &mut App,
-) -> AnyElement {
-    let MaterializeParts {
-        refinement,
-        behavior,
-        states,
-        children,
-        ..
-    } = *parts;
+fn materialize_dock_or_list(runtime: &Rc<ShellRuntime>, component: Component, parts: Box<MaterializeParts>, window: &mut Window, cx: &mut App) -> AnyElement {
+    let MaterializeParts { refinement, behavior, states, children, .. } = *parts;
     match component {
         Component::DockArea(handle) => {
             let hooks = behavior.dock_chrome;
-            components::dock::dock_area(
-                runtime, handle, hooks, refinement, behavior, states, children, window, cx,
-            )
+            components::dock::dock_area(runtime, handle, hooks, refinement, behavior, states, children, window, cx)
         }
         Component::DockContent => components::dock::dock_content(refinement, behavior, children),
-        Component::VirtualList(spec) => components::virtual_list::virtual_list(
-            runtime, &spec, refinement, behavior, states, children, window, cx,
-        ),
-        Component::List(spec) => components::list::list(
-            runtime, &spec, refinement, behavior, states, children, window, cx,
-        ),
+        Component::VirtualList(spec) => components::virtual_list::virtual_list(runtime, &spec, refinement, behavior, states, children, window, cx),
+        Component::List(spec) => components::list::list(runtime, &spec, refinement, behavior, states, children, window, cx),
         _ => unreachable!(),
     }
 }
 
 #[inline(never)]
-fn materialize_input(
-    runtime: &Rc<ShellRuntime>,
-    handle: u64,
-    parts: Box<MaterializeParts>,
-) -> AnyElement {
-    let MaterializeParts {
-        refinement,
-        behavior,
-        states,
-        children,
-        ..
-    } = *parts;
+fn materialize_input(runtime: &Rc<ShellRuntime>, handle: u64, parts: Box<MaterializeParts>) -> AnyElement {
+    let MaterializeParts { refinement, behavior, states, children, .. } = *parts;
     // An input's focus belongs to its `InputState`, which is what
     // `on_mouse_down` below hands it. A second handle on the frame
     // would be a focus target the caret never follows.
@@ -1957,13 +1410,9 @@ fn materialize_input(
     // * a click anywhere in the frame focuses the input, because the
     //   padding is part of the control as far as a user is concerned.
     let focus_target = state.clone();
-    let mut frame = InputBase::new(("gpui-shell-input", handle))
-        .flex()
-        .items_center()
-        .w_full()
-        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-            focus_target.update(cx, |state, cx| state.focus(window, cx));
-        });
+    let mut frame = InputBase::new(("gpui-shell-input", handle)).flex().items_center().w_full().on_mouse_down(MouseButton::Left, move |_, window, cx| {
+        focus_target.update(cx, |state, cx| state.focus(window, cx));
+    });
 
     frame.style().refine(&refinement);
     frame.extend(children);
@@ -1971,30 +1420,17 @@ fn materialize_input(
     let frame = with_active_and_focus(frame, &states);
     let callbacks = crate::InlineTokenCallbacks::new(
         &state,
-        behavior
-            .token
-            .map(|id| crate::ComponentElementCallback::from_runtime(runtime, id)),
-        behavior
-            .on_token_click
-            .map(|id| crate::ComponentCallback::from_runtime(runtime, id)),
+        behavior.token.map(|id| crate::ComponentElementCallback::from_runtime(runtime, id)),
+        behavior.on_token_click.map(|id| crate::ComponentCallback::from_runtime(runtime, id)),
     )
-    .with_hover(
-        &state,
-        behavior
-            .on_token_hover
-            .map(|id| crate::ComponentCallback::from_runtime(runtime, id)),
-    );
+    .with_hover(&state, behavior.on_token_hover.map(|id| crate::ComponentCallback::from_runtime(runtime, id)));
     let input = callbacks.apply_hover(
         callbacks.apply(
             Input::new(&state),
             |input, render| input.token(move |token, window, cx| render(token, window, cx)),
-            |input, listen| {
-                input.on_token_click(move |event, window, cx| listen(event, window, cx))
-            },
+            |input, listen| input.on_token_click(move |event, window, cx| listen(event, window, cx)),
         ),
-        |input, listen| {
-            input.on_token_hover(move |event, window, cx| listen(event, window, cx))
-        },
+        |input, listen| input.on_token_hover(move |event, window, cx| listen(event, window, cx)),
     );
     frame.child(input).into_any_element()
 }
@@ -2011,29 +1447,13 @@ fn materialize_editor_component(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let MaterializeParts {
-        refinement,
-        behavior,
-        states,
-        children,
-        slot_specs,
-        ..
-    } = *parts;
+    let MaterializeParts { refinement, behavior, states, children, slot_specs, .. } = *parts;
     match component {
-        Component::OtpInput(handle) => components::otp_input::otp_input(
-            runtime, handle, refinement, behavior, states, children, window, cx,
-        ),
-        Component::Textarea(handle) => {
-            components::textarea::textarea(runtime, handle, refinement, behavior, states, children)
-        }
+        Component::OtpInput(handle) => components::otp_input::otp_input(runtime, handle, refinement, behavior, states, children, window, cx),
+        Component::Textarea(handle) => components::textarea::textarea(runtime, handle, refinement, behavior, states, children),
         // HERDR: retained source-code editor materialization.
-        Component::Editor(handle) => {
-            components::editor::editor(runtime, handle, refinement, behavior, states, children, cx)
-        }
-        Component::NumberInput(handle) => components::number_input::number_input(
-            runtime, snapshot, arena, handle, inherited, refinement, behavior, states, slot_specs,
-            children, window, cx,
-        ),
+        Component::Editor(handle) => components::editor::editor(runtime, handle, refinement, behavior, states, children, cx),
+        Component::NumberInput(handle) => components::number_input::number_input(runtime, snapshot, arena, handle, inherited, refinement, behavior, states, slot_specs, children, window, cx),
         _ => unreachable!(),
     }
 }
@@ -2049,10 +1469,7 @@ fn materializes_slots(component: &Component, behavior: &Behavior) -> bool {
     // An `AccordionItem` is here for the strongest version of the reason: its
     // header and panel are concrete types, and the header's own trigger is a
     // third one under that. The whole subtree is read back rather than built.
-    if matches!(
-        component,
-        Component::NumberInput(_) | Component::Avatar | Component::AccordionItem
-    ) {
+    if matches!(component, Component::NumberInput(_) | Component::Avatar | Component::AccordionItem) {
         return false;
     }
     // A `Popover` or a `HoverCard` is not here, and not by oversight: its
@@ -2111,34 +1528,16 @@ fn with_active_and_focus<E: StatefulInteractiveElement>(element: E, states: &Sta
 /// quietly fell back to base's own keyed focus would still be focusable, so
 /// nothing on screen would say that `handle.is_focused()` is now asking about
 /// somebody else.
-fn tracked_focus(
-    runtime: &Rc<ShellRuntime>,
-    behavior: &Behavior,
-    component: &str,
-) -> Option<gpui::FocusHandle> {
+fn tracked_focus(runtime: &Rc<ShellRuntime>, behavior: &Behavior, component: &str) -> Option<gpui::FocusHandle> {
     resolve_focus(runtime, behavior.focus_handle, component, "track_focus")
 }
 
 /// The handle a `Select` or `Combobox` moves the keyboard to when it opens.
-fn content_focus(
-    runtime: &Rc<ShellRuntime>,
-    behavior: &Behavior,
-    component: &str,
-) -> Option<gpui::FocusHandle> {
-    resolve_focus(
-        runtime,
-        behavior.content_focus_handle,
-        component,
-        "content_focus_handle",
-    )
+fn content_focus(runtime: &Rc<ShellRuntime>, behavior: &Behavior, component: &str) -> Option<gpui::FocusHandle> {
+    resolve_focus(runtime, behavior.content_focus_handle, component, "content_focus_handle")
 }
 
-fn resolve_focus(
-    runtime: &Rc<ShellRuntime>,
-    handle: Option<crate::entities::EntityHandle>,
-    component: &str,
-    method: &str,
-) -> Option<gpui::FocusHandle> {
+fn resolve_focus(runtime: &Rc<ShellRuntime>, handle: Option<crate::entities::EntityHandle>, component: &str, method: &str) -> Option<gpui::FocusHandle> {
     let handle = handle?;
     let resolved = runtime.entities().focus(handle);
     if resolved.is_none() {
@@ -2157,11 +1556,7 @@ fn resolve_focus(
 /// `Link` each have an inherent `tab_index` and `tab_stop` feeding the handle
 /// they build in their own `render` — so those call theirs instead. Using this
 /// on one of them would set a field that `render` overwrites a moment later.
-fn with_gpui_focus<E: InteractiveElement>(
-    element: E,
-    behavior: &Behavior,
-    focus: Option<&gpui::FocusHandle>,
-) -> E {
+fn with_gpui_focus<E: InteractiveElement>(element: E, behavior: &Behavior, focus: Option<&gpui::FocusHandle>) -> E {
     let mut element = element;
     match focus {
         // Once an element tracks a handle, `Interactivity`'s own `tab_index`
@@ -2319,14 +1714,7 @@ where
                 // arrive as pixels, and `delta_lines` keeps the original when
                 // there was one.
                 let line_height = window.line_height();
-                runtime.dispatch_scroll_wheel(
-                    callback,
-                    event,
-                    line_height,
-                    bounds.get(),
-                    window,
-                    cx,
-                );
+                runtime.dispatch_scroll_wheel(callback, event, line_height, bounds.get(), window, cx);
             });
         }
     }
@@ -2368,10 +1756,7 @@ where
         let runtime = Rc::downgrade(runtime);
         let handlers: SmallVec<[(SharedString, CallbackId); 1]> = behavior.on_action.clone();
         element = element.on_action::<crate::action::ShellAction>(move |action, window, cx| {
-            let Some((_, callback)) = handlers
-                .iter()
-                .find(|(wanted, _)| wanted.as_ref() == action.id())
-            else {
+            let Some((_, callback)) = handlers.iter().find(|(wanted, _)| wanted.as_ref() == action.id()) else {
                 cx.propagate();
                 return;
             };
@@ -2396,14 +1781,7 @@ fn with_window_mouse(element: gpui::Div, behavior: &Behavior, runtime: &Rc<Shell
             let runtime = runtime.clone();
             window.observe_mouse_event(move |event: &gpui::MouseMoveEvent, window, cx| {
                 if let Some(runtime) = runtime.upgrade() {
-                    runtime.dispatch_mouse_move(
-                        callback,
-                        event,
-                        event.position - bounds.origin,
-                        bounds,
-                        window,
-                        cx,
-                    );
+                    runtime.dispatch_mouse_move(callback, event, event.position - bounds.origin, bounds, window, cx);
                 }
             });
         }
@@ -2423,27 +1801,11 @@ fn with_window_mouse(element: gpui::Div, behavior: &Behavior, runtime: &Rc<Shell
 /// `MouseDownEvent` and `MouseUpEvent` are different types carrying the same
 /// four fields, and `on_mouse_down_out` produces the first — so one small
 /// trait over both beats writing the same six lines three times.
-fn dispatch_mouse_button<E: MouseButtonEventFields>(
-    runtime: &std::rc::Weak<ShellRuntime>,
-    callback: CallbackId,
-    event: &E,
-    bounds: Option<Bounds<Pixels>>,
-    window: &mut Window,
-    cx: &mut App,
-) {
+fn dispatch_mouse_button<E: MouseButtonEventFields>(runtime: &std::rc::Weak<ShellRuntime>, callback: CallbackId, event: &E, bounds: Option<Bounds<Pixels>>, window: &mut Window, cx: &mut App) {
     let Some(runtime) = runtime.upgrade() else {
         return;
     };
-    runtime.dispatch_mouse_button(
-        callback,
-        event.button(),
-        event.position(),
-        event.click_count(),
-        event.modifiers(),
-        bounds,
-        window,
-        cx,
-    );
+    runtime.dispatch_mouse_button(callback, event.button(), event.position(), event.click_count(), event.modifiers(), bounds, window, cx);
 }
 
 /// The four fields a press and a release both carry.
@@ -2502,10 +1864,7 @@ fn warn_unhonoured_input(component: &Component, behavior: &Behavior) {
         ("on_key_up", behavior.on_key_up.is_some()),
         ("on_drop", behavior.on_drop.is_some()),
         ("drag_paths", behavior.drag_paths.is_some()),
-        (
-            "on_modifiers_changed",
-            behavior.on_modifiers_changed.is_some(),
-        ),
+        ("on_modifiers_changed", behavior.on_modifiers_changed.is_some()),
         ("on_mouse_down", !behavior.on_mouse_down.is_empty()),
         ("on_mouse_up", !behavior.on_mouse_up.is_empty()),
         ("on_mouse_down_out", behavior.on_mouse_down_out.is_some()),
@@ -2578,10 +1937,7 @@ fn with_aria<E: StatefulInteractiveElement>(element: E, behavior: &Behavior) -> 
 fn warn_unhonoured_a11y(behavior: &Behavior, component: &str, honoured: &[&str]) {
     let asked = [
         ("track_focus", behavior.focus_handle.is_some()),
-        (
-            "content_focus_handle",
-            behavior.content_focus_handle.is_some(),
-        ),
+        ("content_focus_handle", behavior.content_focus_handle.is_some()),
         ("tab_index", behavior.tab_index.is_some()),
         ("tab_stop", behavior.tab_stop.is_some()),
         ("role", behavior.role.is_some()),
@@ -2646,11 +2002,7 @@ fn flex_element(
 
     // Keep script child indices ahead of the invisible geometry observers
     // installed by pointer handlers.
-    let (element, children) = if behavior.virtual_scroll.is_some() {
-        (element.children(children), Children::new())
-    } else {
-        (element, children)
-    };
+    let (element, children) = if behavior.virtual_scroll.is_some() { (element.children(children), Children::new()) } else { (element, children) };
     let scroll_x = behavior.scroll_x;
     let scroll_y = behavior.scroll_y;
     // A plain element has no focus or role of its own, so GPUI's builders are
@@ -2706,21 +2058,9 @@ fn flex_element(
         stateful.style().refine(&refinement);
         stateful.extend(children);
         let element = match (scroll_x, scroll_y) {
-            (true, true) => Scrollable::new(stateful, ScrollbarAxis::Both)
-                .id(identity.clone())
-                .mode(behavior.scrollbar_mode)
-                .track_scroll(scroll_handle.clone())
-                .into_any_element(),
-            (true, false) => Scrollable::new(stateful, ScrollbarAxis::Horizontal)
-                .id(identity.clone())
-                .mode(behavior.scrollbar_mode)
-                .track_scroll(scroll_handle.clone())
-                .into_any_element(),
-            (false, true) => Scrollable::new(stateful, ScrollbarAxis::Vertical)
-                .id(identity.clone())
-                .mode(behavior.scrollbar_mode)
-                .track_scroll(scroll_handle.clone())
-                .into_any_element(),
+            (true, true) => Scrollable::new(stateful, ScrollbarAxis::Both).id(identity.clone()).mode(behavior.scrollbar_mode).track_scroll(scroll_handle.clone()).into_any_element(),
+            (true, false) => Scrollable::new(stateful, ScrollbarAxis::Horizontal).id(identity.clone()).mode(behavior.scrollbar_mode).track_scroll(scroll_handle.clone()).into_any_element(),
+            (false, true) => Scrollable::new(stateful, ScrollbarAxis::Vertical).id(identity.clone()).mode(behavior.scrollbar_mode).track_scroll(scroll_handle.clone()).into_any_element(),
             (false, false) => stateful.into_any_element(),
         };
         return observe_size(element, identity, behavior.on_size_change, runtime, window, cx);
@@ -2731,36 +2071,18 @@ fn flex_element(
     // `overflow_*_scrollbar` path above is deliberately left out of this: its
     // `Scrollable` owns a position of its own, on the inner area it builds.
     let stateful = match (scroll_x, scroll_y) {
-        (true, true) => {
-            components::scrollbar::track_scroll_position(stateful, &identity, scroll_handle.clone(), window, cx)
-                .overflow_scroll()
-        }
-        (true, false) => {
-            components::scrollbar::track_scroll_position(stateful, &identity, scroll_handle.clone(), window, cx)
-                .overflow_x_scroll()
-        }
-        (false, true) => {
-            components::scrollbar::track_scroll_position(stateful, &identity, scroll_handle.clone(), window, cx)
-                .overflow_y_scroll()
-        }
+        (true, true) => components::scrollbar::track_scroll_position(stateful, &identity, scroll_handle.clone(), window, cx).overflow_scroll(),
+        (true, false) => components::scrollbar::track_scroll_position(stateful, &identity, scroll_handle.clone(), window, cx).overflow_x_scroll(),
+        (false, true) => components::scrollbar::track_scroll_position(stateful, &identity, scroll_handle.clone(), window, cx).overflow_y_scroll(),
         (false, false) => stateful,
     };
     observe_size(finish(stateful, refinement, children), identity, behavior.on_size_change, runtime, window, cx)
 }
 
-fn observe_size(
-    element: AnyElement, identity: gpui::ElementId, callback: Option<CallbackId>,
-    runtime: &Rc<ShellRuntime>, window: &mut Window, cx: &mut App,
-) -> AnyElement {
+fn observe_size(element: AnyElement, identity: gpui::ElementId, callback: Option<CallbackId>, runtime: &Rc<ShellRuntime>, window: &mut Window, cx: &mut App) -> AnyElement {
     let Some(callback) = callback.filter(|_| !checking()) else { return element };
-    let last = window.use_keyed_state((identity, "size-change"), cx, |_, _| {
-        Rc::new(Cell::new(None::<(Option<u64>, gpui::Size<Pixels>)>))
-    }).read(cx).clone();
-    SizeObserver {
-        element, last, callback,
-        application: runtime.callback_application_id(callback),
-        runtime: Rc::downgrade(runtime),
-    }.into_any_element()
+    let last = window.use_keyed_state((identity, "size-change"), cx, |_, _| Rc::new(Cell::new(None::<(Option<u64>, gpui::Size<Pixels>)>))).read(cx).clone();
+    SizeObserver { element, last, callback, application: runtime.callback_application_id(callback), runtime: Rc::downgrade(runtime) }.into_any_element()
 }
 
 // Reuse the element's layout node: a full-size canvas child excludes its borders.
@@ -2776,20 +2098,18 @@ impl gpui::Element for SizeObserver {
     type RequestLayoutState = ();
     type PrepaintState = ();
 
-    fn id(&self) -> Option<gpui::ElementId> { None }
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> { None }
+    fn id(&self) -> Option<gpui::ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
 
-    fn request_layout(
-        &mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>,
-        window: &mut Window, cx: &mut App,
-    ) -> (gpui::LayoutId, ()) {
+    fn request_layout(&mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>, window: &mut Window, cx: &mut App) -> (gpui::LayoutId, ()) {
         (self.element.request_layout(window, cx), ())
     }
 
-    fn prepaint(
-        &mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>,
-        bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App,
-    ) {
+    fn prepaint(&mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
         self.element.prepaint(window, cx);
         let current = (self.application, bounds.size);
         if self.last.replace(Some(current)) != Some(current) {
@@ -2809,10 +2129,7 @@ impl gpui::Element for SizeObserver {
         }
     }
 
-    fn paint(
-        &mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>,
-        _: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App,
-    ) {
+    fn paint(&mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>, _: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
         self.element.paint(window, cx);
     }
 }
@@ -2823,11 +2140,7 @@ impl gpui::Element for SizeObserver {
 /// the element under a stationary pointer. The outgoing bounds still describe
 /// that pointer, so only that exit is stale; entries and exits outside the box
 /// remain real transitions.
-fn should_dispatch_hover(
-    hovered: bool,
-    bounds: Option<Bounds<Pixels>>,
-    mouse_position: gpui::Point<Pixels>,
-) -> bool {
+fn should_dispatch_hover(hovered: bool, bounds: Option<Bounds<Pixels>>, mouse_position: gpui::Point<Pixels>) -> bool {
     hovered || !bounds.is_some_and(|bounds| bounds.contains(&mouse_position))
 }
 
@@ -2848,10 +2161,7 @@ pub(in crate::materialize) fn materialize_children(
     let Some(node) = arena.node(id) else {
         return Children::new();
     };
-    node.children()
-        .iter()
-        .map(|child| materialize_node(runtime, snapshot, arena, *child, inherited, window, cx))
-        .collect()
+    node.children().iter().map(|child| materialize_node(runtime, snapshot, arena, *child, inherited, window, cx)).collect()
 }
 
 /// A slot node's own styles, with its motion sampled and its leftovers named.
@@ -2882,28 +2192,12 @@ pub(in crate::materialize) fn materialize_children(
 /// rebuild is a `RenderOnce` the shell hands finished values to, so there is no
 /// `Interactivity` on this side to attach a hover to — the same position
 /// `Collapsible` and `Switch` are already in, and the same answer: say so.
-pub(in crate::materialize) fn resolve_slot(
-    arena: &SpecArena,
-    slot: SpecId,
-    part: &str,
-    window: &mut Window,
-    cx: &mut App,
-) -> (StyleRefinement, Behavior, SlotSpecs) {
+pub(in crate::materialize) fn resolve_slot(arena: &SpecArena, slot: SpecId, part: &str, window: &mut Window, cx: &mut App) -> (StyleRefinement, Behavior, SlotSpecs) {
     let Some(node) = arena.node(slot) else {
-        return (
-            StyleRefinement::default(),
-            Behavior::default(),
-            SlotSpecs::new(),
-        );
+        return (StyleRefinement::default(), Behavior::default(), SlotSpecs::new());
     };
     let (mut refinement, behavior, states, motions, inner) = resolve_ops(arena, node);
-    apply_motion(
-        element_id(slot, behavior.key.clone()),
-        &motions,
-        &mut refinement,
-        window,
-        cx,
-    );
+    apply_motion(element_id(slot, behavior.key.clone()), &motions, &mut refinement, window, cx);
     if states.hover.is_some() || states.active.is_some() || states.focus.is_some() {
         tracing::warn!(
             "state styles on a {part} are ignored: it is rebuilt from its description as a \
@@ -2917,18 +2211,12 @@ pub(in crate::materialize) fn resolve_slot(
 /// Takes the `SpecId` filling `name`, for a component that resolves its own
 /// slots rather than receiving them materialized.
 pub(in crate::materialize) fn take_slot_spec(slots: &mut SlotSpecs, name: &str) -> Option<SpecId> {
-    slots
-        .iter()
-        .position(|(slot, _)| *slot == name)
-        .map(|index| slots.remove(index).1)
+    slots.iter().position(|(slot, _)| *slot == name).map(|index| slots.remove(index).1)
 }
 
 /// Takes the element filling `name`, leaving any other slot for its own reader.
 fn take_slot(slots: &mut Slots, name: &str) -> Option<AnyElement> {
-    slots
-        .iter()
-        .position(|(slot, _)| *slot == name)
-        .map(|index| slots.remove(index).1)
+    slots.iter().position(|(slot, _)| *slot == name).map(|index| slots.remove(index).1)
 }
 
 /// Slots nothing rendered.
@@ -2970,11 +2258,7 @@ fn element_id(id: SpecId, key: Option<SharedString>) -> gpui::ElementId {
 /// reordering. Falling back to the snapshot position for them would make the
 /// visual track jump to another control whenever a conditional sibling shifts
 /// its `SpecId`.
-fn motion_element_id(
-    id: SpecId,
-    key: Option<SharedString>,
-    component: &Component,
-) -> gpui::ElementId {
+fn motion_element_id(id: SpecId, key: Option<SharedString>, component: &Component) -> gpui::ElementId {
     match component {
         Component::Button(id)
         | Component::Link(id)
@@ -3048,16 +2332,7 @@ fn motion_element_id(
     }
 }
 
-pub(in crate::materialize) fn resolve_ops(
-    arena: &SpecArena,
-    node: &SpecNode,
-) -> (
-    StyleRefinement,
-    Behavior,
-    StateStyles,
-    SmallVec<[Motion; 2]>,
-    SlotSpecs,
-) {
+pub(in crate::materialize) fn resolve_ops(arena: &SpecArena, node: &SpecNode) -> (StyleRefinement, Behavior, StateStyles, SmallVec<[Motion; 2]>, SlotSpecs) {
     let mut refinement = StyleRefinement::default();
     let mut behavior = Behavior::default();
     let mut states = StateStyles::default();
@@ -3081,12 +2356,7 @@ pub(in crate::materialize) fn resolve_ops(
                 }
             }
             SpecOp::Method("transition", args) => {
-                if let [
-                    Bridged::Str(property),
-                    Bridged::Number(duration),
-                    Bridged::Number(delay),
-                    Bridged::Str(easing),
-                ] = args.as_slice()
+                if let [Bridged::Str(property), Bridged::Number(duration), Bridged::Number(delay), Bridged::Str(easing)] = args.as_slice()
                     && let Some(property) = MotionProperty::parse(property)
                 {
                     set_motion(
@@ -3094,10 +2364,8 @@ pub(in crate::materialize) fn resolve_ops(
                         Motion {
                             property,
                             policy: MotionPolicy::Transition {
-                                duration: checked_milliseconds(f64::from(*duration))
-                                    .unwrap_or(Duration::ZERO),
-                                delay: checked_milliseconds(f64::from(*delay))
-                                    .unwrap_or(Duration::ZERO),
+                                duration: checked_milliseconds(f64::from(*duration)).unwrap_or(Duration::ZERO),
+                                delay: checked_milliseconds(f64::from(*delay)).unwrap_or(Duration::ZERO),
                                 easing: easing.clone(),
                             },
                         },
@@ -3105,24 +2373,14 @@ pub(in crate::materialize) fn resolve_ops(
                 }
             }
             SpecOp::Method("spring", args) => {
-                if let [
-                    Bridged::Str(property),
-                    Bridged::Number(response),
-                    Bridged::Number(damping),
-                    Bridged::Number(epsilon),
-                ] = args.as_slice()
+                if let [Bridged::Str(property), Bridged::Number(response), Bridged::Number(damping), Bridged::Number(epsilon)] = args.as_slice()
                     && let Some(property) = MotionProperty::parse(property)
                 {
                     set_motion(
                         &mut motions,
                         Motion {
                             property,
-                            policy: MotionPolicy::Spring {
-                                response: checked_milliseconds(f64::from(*response))
-                                    .unwrap_or(Duration::ZERO),
-                                damping: *damping as f32,
-                                epsilon: *epsilon as f32,
-                            },
+                            policy: MotionPolicy::Spring { response: checked_milliseconds(f64::from(*response)).unwrap_or(Duration::ZERO), damping: *damping as f32, epsilon: *epsilon as f32 },
                         },
                     );
                 }
@@ -3147,36 +2405,15 @@ pub(in crate::materialize) fn resolve_ops(
                 }
             }
             SpecOp::Method("loop", args) => {
-                if let [
-                    Bridged::Str(property),
-                    Bridged::Number(from),
-                    Bridged::Number(to),
-                    Bridged::Number(period),
-                    Bridged::Str(easing),
-                ] = args.as_slice()
+                if let [Bridged::Str(property), Bridged::Number(from), Bridged::Number(to), Bridged::Number(period), Bridged::Str(easing)] = args.as_slice()
                     && let Some(property) = MotionProperty::parse(property)
                 {
                     behavior.loops.retain(|l| l.property != property);
-                    behavior.loops.push(Loop {
-                        property,
-                        from: *from as f32,
-                        to: *to as f32,
-                        period: period.max(100.0),
-                        easing: easing.clone(),
-                    });
+                    behavior.loops.push(Loop { property, from: *from as f32, to: *to as f32, period: period.max(100.0), easing: easing.clone() });
                 }
             }
             SpecOp::Method(name, args) => {
-                if !matches!(
-                    *name,
-                    "move_to"
-                        | "line_to"
-                        | "curve_to"
-                        | "cubic_bezier_to"
-                        | "arc_to"
-                        | "close"
-                        | "dash_array"
-                ) {
+                if !matches!(*name, "move_to" | "line_to" | "curve_to" | "cubic_bezier_to" | "arc_to" | "close" | "dash_array") {
                     apply_behavior(&mut behavior, name, args)
                 }
             }
@@ -3206,21 +2443,11 @@ pub(in crate::materialize) fn resolve_ops(
                 "on_selection_change" => behavior.on_selection_change = Some(*id),
                 "on_mouse_move" => behavior.on_mouse_move = Some(*id),
                 "on_window_mouse_move" => behavior.on_window_mouse_move = Some(*id),
-                "on_window_mouse_up_left" => {
-                    behavior.on_window_mouse_up.push((MouseButton::Left, *id))
-                }
-                "on_window_mouse_up_right" => {
-                    behavior.on_window_mouse_up.push((MouseButton::Right, *id))
-                }
-                "on_window_mouse_up_middle" => {
-                    behavior.on_window_mouse_up.push((MouseButton::Middle, *id))
-                }
-                "on_window_mouse_up_back" => behavior
-                    .on_window_mouse_up
-                    .push((MouseButton::Navigate(NavigationDirection::Back), *id)),
-                "on_window_mouse_up_forward" => behavior
-                    .on_window_mouse_up
-                    .push((MouseButton::Navigate(NavigationDirection::Forward), *id)),
+                "on_window_mouse_up_left" => behavior.on_window_mouse_up.push((MouseButton::Left, *id)),
+                "on_window_mouse_up_right" => behavior.on_window_mouse_up.push((MouseButton::Right, *id)),
+                "on_window_mouse_up_middle" => behavior.on_window_mouse_up.push((MouseButton::Middle, *id)),
+                "on_window_mouse_up_back" => behavior.on_window_mouse_up.push((MouseButton::Navigate(NavigationDirection::Back), *id)),
+                "on_window_mouse_up_forward" => behavior.on_window_mouse_up.push((MouseButton::Navigate(NavigationDirection::Forward), *id)),
                 "on_hover" => behavior.on_hover = Some(*id),
                 "on_key_down" => behavior.on_key_down = Some(*id),
                 "on_key_up" => behavior.on_key_up = Some(*id),
@@ -3262,9 +2489,7 @@ pub(in crate::materialize) fn resolve_ops(
                 "dock" => behavior.dock_chrome.dock = Some(*id),
                 other => tracing::error!("unhandled callback `{other}` reached materialize"),
             },
-            SpecOp::ActionCallback(id, callback) => {
-                behavior.on_action.push((id.clone(), *callback))
-            }
+            SpecOp::ActionCallback(id, callback) => behavior.on_action.push((id.clone(), *callback)),
             SpecOp::RegisteredMethod(_) => {}
             // Filling the same slot twice replaces it, the way a second
             // `open(...)` replaces the first: the last call in the chain is
@@ -3352,9 +2577,7 @@ pub(crate) fn forget_spins(view: gpui::EntityId) {
 /// [`spin_layer`]. True when it must be built again at once: something that
 /// may cover a spinner appeared, so they go back inline.
 pub(crate) fn build_view<T>(view: gpui::EntityId, may_host: bool, build: impl FnOnce() -> T) -> (T, bool) {
-    let hosted = may_host
-        && SHOWN.with(|s| s.borrow().contains(&view))
-        && !INLINE.with(|s| s.borrow().contains(&view));
+    let hosted = may_host && SHOWN.with(|s| s.borrow().contains(&view)) && !INLINE.with(|s| s.borrow().contains(&view));
     SPINS.with(|s| s.borrow_mut().remove(&view));
     HOSTED.with(|h| h.set(hosted));
     KEEP_INLINE.with(|o| o.set(false));
@@ -3391,13 +2614,7 @@ impl Drop for Fade {
     }
 }
 
-fn spin_slot(
-    view: gpui::EntityId,
-    path: SharedString,
-    color: gpui::Hsla,
-    ms: f64,
-    refinement: &StyleRefinement,
-) -> AnyElement {
+fn spin_slot(view: gpui::EntityId, path: SharedString, color: gpui::Hsla, ms: f64, refinement: &StyleRefinement) -> AnyElement {
     let color = color.opacity(FADE.with(|f| f.get()));
     let mut slot = gpui::canvas(
         move |bounds, window, _| {
@@ -3424,10 +2641,7 @@ pub(crate) fn spin_layer(view: gpui::EntityId) -> AnyElement {
             for s in spins {
                 let turn = (loop_clock_ms() % s.ms) / s.ms;
                 let center = s.bounds.center();
-                let matrix = gpui::TransformationMatrix::unit()
-                    .translate(center.scale(scale))
-                    .rotate(gpui::radians((turn * std::f64::consts::TAU) as f32))
-                    .translate(center.scale(-scale));
+                let matrix = gpui::TransformationMatrix::unit().translate(center.scale(scale)).rotate(gpui::radians((turn * std::f64::consts::TAU) as f32)).translate(center.scale(-scale));
                 window.with_content_mask(Some(s.mask), |window| {
                     let _ = window.paint_svg(s.bounds, s.path, None, matrix, s.color, cx);
                 });
@@ -3512,84 +2726,32 @@ fn apply_loops<'a>(behavior: &'a Behavior, refinement: &mut StyleRefinement, win
 }
 
 fn set_motion(motions: &mut SmallVec<[Motion; 2]>, motion: Motion) {
-    if let Some(existing) = motions
-        .iter_mut()
-        .find(|existing| existing.property == motion.property)
-    {
+    if let Some(existing) = motions.iter_mut().find(|existing| existing.property == motion.property) {
         *existing = motion;
     } else {
         motions.push(motion);
     }
 }
 
-fn apply_motion(
-    identity: gpui::ElementId,
-    motions: &[Motion],
-    refinement: &mut StyleRefinement,
-    window: &mut Window,
-    cx: &mut App,
-) {
+fn apply_motion(identity: gpui::ElementId, motions: &[Motion], refinement: &mut StyleRefinement, window: &mut Window, cx: &mut App) {
     for motion in motions {
         let channel = motion.property.channel();
         match motion.property {
             MotionProperty::Opacity => {
                 if let Some(target) = refinement.opacity {
-                    refinement.opacity = Some(sample_f32(
-                        identity.clone(),
-                        channel,
-                        target,
-                        &motion.policy,
-                        window,
-                        cx,
-                    ));
+                    refinement.opacity = Some(sample_f32(identity.clone(), channel, target, &motion.policy, window, cx));
                 }
             }
-            MotionProperty::Width => animate_length(
-                &mut refinement.size.width,
-                identity.clone(),
-                channel,
-                &motion.policy,
-                window,
-                cx,
-            ),
-            MotionProperty::Height => animate_length(
-                &mut refinement.size.height,
-                identity.clone(),
-                channel,
-                &motion.policy,
-                window,
-                cx,
-            ),
-            MotionProperty::Left => animate_length(
-                &mut refinement.inset.left,
-                identity.clone(),
-                channel,
-                &motion.policy,
-                window,
-                cx,
-            ),
-            MotionProperty::Top => animate_length(
-                &mut refinement.inset.top,
-                identity.clone(),
-                channel,
-                &motion.policy,
-                window,
-                cx,
-            ),
+            MotionProperty::Width => animate_length(&mut refinement.size.width, identity.clone(), channel, &motion.policy, window, cx),
+            MotionProperty::Height => animate_length(&mut refinement.size.height, identity.clone(), channel, &motion.policy, window, cx),
+            MotionProperty::Left => animate_length(&mut refinement.inset.left, identity.clone(), channel, &motion.policy, window, cx),
+            MotionProperty::Top => animate_length(&mut refinement.inset.top, identity.clone(), channel, &motion.policy, window, cx),
         }
     }
 }
 
-fn animate_length(
-    target: &mut Option<Length>,
-    identity: gpui::ElementId,
-    channel: &'static str,
-    policy: &MotionPolicy,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let Some(Length::Definite(DefiniteLength::Absolute(AbsoluteLength::Pixels(pixels)))) = *target
-    else {
+fn animate_length(target: &mut Option<Length>, identity: gpui::ElementId, channel: &'static str, policy: &MotionPolicy, window: &mut Window, cx: &mut App) {
+    let Some(Length::Definite(DefiniteLength::Absolute(AbsoluteLength::Pixels(pixels)))) = *target else {
         return;
     };
     let sampled = sample_pixels(identity, channel, pixels, policy, window, cx);
@@ -3606,75 +2768,17 @@ fn transition_policy(duration: Duration, delay: Duration, easing: &str) -> Trans
     }
 }
 
-fn sample_f32(
-    identity: gpui::ElementId,
-    channel: &'static str,
-    target: f32,
-    policy: &MotionPolicy,
-    window: &mut Window,
-    cx: &mut App,
-) -> f32 {
+fn sample_f32(identity: gpui::ElementId, channel: &'static str, target: f32, policy: &MotionPolicy, window: &mut Window, cx: &mut App) -> f32 {
     match policy {
-        MotionPolicy::Transition {
-            duration,
-            delay,
-            easing,
-        } => transition(
-            (identity, channel),
-            target,
-            transition_policy(*duration, *delay, easing),
-            window,
-            cx,
-        ),
-        MotionPolicy::Spring {
-            response,
-            damping,
-            epsilon,
-        } => spring(
-            (identity, channel),
-            target,
-            Spring::new(*response)
-                .with_damping(*damping)
-                .with_epsilon(*epsilon),
-            window,
-            cx,
-        ),
+        MotionPolicy::Transition { duration, delay, easing } => transition((identity, channel), target, transition_policy(*duration, *delay, easing), window, cx),
+        MotionPolicy::Spring { response, damping, epsilon } => spring((identity, channel), target, Spring::new(*response).with_damping(*damping).with_epsilon(*epsilon), window, cx),
     }
 }
 
-fn sample_pixels(
-    identity: gpui::ElementId,
-    channel: &'static str,
-    target: Pixels,
-    policy: &MotionPolicy,
-    window: &mut Window,
-    cx: &mut App,
-) -> Pixels {
+fn sample_pixels(identity: gpui::ElementId, channel: &'static str, target: Pixels, policy: &MotionPolicy, window: &mut Window, cx: &mut App) -> Pixels {
     match policy {
-        MotionPolicy::Transition {
-            duration,
-            delay,
-            easing,
-        } => transition(
-            (identity, channel),
-            target,
-            transition_policy(*duration, *delay, easing),
-            window,
-            cx,
-        ),
-        MotionPolicy::Spring {
-            response,
-            damping,
-            epsilon,
-        } => spring(
-            (identity, channel),
-            target,
-            Spring::new(*response)
-                .with_damping(*damping)
-                .with_epsilon(*epsilon),
-            window,
-            cx,
-        ),
+        MotionPolicy::Transition { duration, delay, easing } => transition((identity, channel), target, transition_policy(*duration, *delay, easing), window, cx),
+        MotionPolicy::Spring { response, damping, epsilon } => spring((identity, channel), target, Spring::new(*response).with_damping(*damping).with_epsilon(*epsilon), window, cx),
     }
 }
 
@@ -3707,9 +2811,7 @@ fn resolve_state(arena: &SpecArena, node: SpecId) -> StyleRefinement {
 /// number the script computed wrongly, and announcing "row 3 of 0" is the
 /// least confusing thing to do with it.
 fn whole_count(args: &[Bridged]) -> Option<usize> {
-    args.first()
-        .and_then(|value| value.as_f32().ok())
-        .map(|count| count.max(0.0) as usize)
+    args.first().and_then(|value| value.as_f32().ok()).map(|count| count.max(0.0) as usize)
 }
 
 /// A duration a script gave in milliseconds, clamped at zero.
@@ -3718,15 +2820,11 @@ fn whole_count(args: &[Bridged]) -> Option<usize> {
 /// already take, and a script that has to remember which host call wants
 /// seconds has been given two grammars for one idea.
 fn milliseconds(args: &[Bridged]) -> Option<Duration> {
-    args.first()
-        .and_then(|value| value.as_f32().ok())
-        .and_then(|ms| checked_milliseconds(f64::from(ms)))
+    args.first().and_then(|value| value.as_f32().ok()).and_then(|ms| checked_milliseconds(f64::from(ms)))
 }
 
 fn checked_milliseconds(ms: f64) -> Option<Duration> {
-    ms.is_finite()
-        .then(|| Duration::try_from_secs_f64(ms.max(0.0) / 1000.0).ok())
-        .flatten()
+    ms.is_finite().then(|| Duration::try_from_secs_f64(ms.max(0.0) / 1000.0).ok()).flatten()
 }
 
 /// Every anchor name a script may pass to `anchor(...)`, in the order
@@ -3736,16 +2834,7 @@ fn checked_milliseconds(ms: f64) -> Option<Duration> {
 /// the script API is the snake_case spelling of the variant. One list serves
 /// the parser below, the check the prelude makes at the call site, and the
 /// union `gpui-kit.d.ts` declares — so the three cannot drift.
-pub(crate) const ANCHOR_NAMES: [&str; 8] = [
-    "top_left",
-    "top_right",
-    "bottom_left",
-    "bottom_right",
-    "top_center",
-    "bottom_center",
-    "left_center",
-    "right_center",
-];
+pub(crate) const ANCHOR_NAMES: [&str; 8] = ["top_left", "top_right", "bottom_left", "bottom_right", "top_center", "bottom_center", "left_center", "right_center"];
 
 /// The anchor a script named, or `None` if no variant spells it.
 pub(crate) fn anchor_from_name(name: &str) -> Option<gpui::Anchor> {
@@ -3769,12 +2858,7 @@ pub(crate) fn anchor_from_name(name: &str) -> Option<gpui::Anchor> {
 /// `Styled` or `ParentElement`, because what is on screen is the trigger and
 /// the content and the script owns both. A style call here is not a style in
 /// the wrong place — it is a style that disappears.
-fn warn_without_surface(
-    component: &str,
-    refinement: &StyleRefinement,
-    states: &StateStyles,
-    children: &Children,
-) {
+fn warn_without_surface(component: &str, refinement: &StyleRefinement, states: &StateStyles, children: &Children) {
     if *refinement != StyleRefinement::default() {
         tracing::warn!(
             "styles on a {component} are ignored: it has no box of its own. Style the element \
@@ -3820,16 +2904,7 @@ fn warn_unsupported(component: &str, methods: &[(&str, bool)]) {
 /// it was handed, and the prelude unpacks the handle out of it. What follows
 /// names the container inside the area: a group's node or a dock's placement.
 fn is_dock_command(name: &str) -> bool {
-    matches!(
-        name,
-        "select_tab"
-            | "close_panel"
-            | "toggle_zoom"
-            | "drag_tab"
-            | "drop_tab"
-            | "toggle_dock"
-            | "resize_dock"
-    )
+    matches!(name, "select_tab" | "close_panel" | "toggle_zoom" | "drag_tab" | "drop_tab" | "toggle_dock" | "resize_dock")
 }
 
 fn dock_action(name: &str, args: &[Bridged]) -> Option<crate::dock::DockAction> {
@@ -3842,42 +2917,22 @@ fn dock_action(name: &str, args: &[Bridged]) -> Option<crate::dock::DockAction> 
             _ => None,
         })
     };
-    let whole = |index: usize| {
-        number(index)
-            .filter(|value| *value >= 0.0)
-            .map(|value| value as usize)
-    };
+    let whole = |index: usize| number(index).filter(|value| *value >= 0.0).map(|value| value as usize);
     let text = |index: usize| args.get(index).and_then(|value| value.as_str().ok());
 
     let dock = handle(0)?;
     let node = || handle(1);
 
     let command = match name {
-        "select_tab" => DockCommand::SelectTab {
-            node: node()?,
-            index: whole(2)?,
-        },
-        "close_panel" => DockCommand::ClosePanel {
-            node: node()?,
-            panel: handle(2)?,
-        },
+        "select_tab" => DockCommand::SelectTab { node: node()?, index: whole(2)? },
+        "close_panel" => DockCommand::ClosePanel { node: node()?, panel: handle(2)? },
         "toggle_zoom" => DockCommand::ToggleGroupZoom { node: node()? },
-        "drag_tab" => DockCommand::DragTab {
-            node: node()?,
-            index: whole(2)?,
-        },
+        "drag_tab" => DockCommand::DragTab { node: node()?, index: whole(2)? },
         // The one optional argument in the set: a tab bar that names no slot
         // means "append", which is what a drop past the last tab is.
-        "drop_tab" => DockCommand::DropTab {
-            node: node()?,
-            index: whole(2),
-        },
-        "toggle_dock" => DockCommand::ToggleDock {
-            placement: dock_placement(text(1)?)?,
-        },
-        "resize_dock" => DockCommand::ResizeDock {
-            placement: dock_placement(text(1)?)?,
-        },
+        "drop_tab" => DockCommand::DropTab { node: node()?, index: whole(2) },
+        "toggle_dock" => DockCommand::ToggleDock { placement: dock_placement(text(1)?)? },
+        "resize_dock" => DockCommand::ResizeDock { placement: dock_placement(text(1)?)? },
         _ => return None,
     };
 
@@ -3893,9 +2948,7 @@ pub(crate) fn dock_placement(name: &str) -> Option<gpui_base::dock::DockPlacemen
         "right" => Some(DockPlacement::Right),
         "bottom" => Some(DockPlacement::Bottom),
         _ => {
-            tracing::error!(
-                "`{name}` is not a dock placement; expected \"center\", \"left\", \"right\" or \"bottom\""
-            );
+            tracing::error!("`{name}` is not a dock placement; expected \"center\", \"left\", \"right\" or \"bottom\"");
             None
         }
     }
@@ -3909,61 +2962,37 @@ fn apply_behavior(behavior: &mut Behavior, name: &str, args: &[Bridged]) {
     if is_dock_command(name) {
         match dock_action(name, args) {
             Some(action) => behavior.dock_commands.push(action),
-            None => tracing::error!(
-                "`{name}` did not name a container in a dock area; the command is dropped"
-            ),
+            None => tracing::error!("`{name}` did not name a container in a dock area; the command is dropped"),
         }
         return;
     }
     match name {
         "accessibility_label" => {
-            behavior.accessibility_label = args
-                .first()
-                .and_then(|value| value.as_str().ok())
-                .map(SharedString::from);
+            behavior.accessibility_label = args.first().and_then(|value| value.as_str().ok()).map(SharedString::from);
         }
         "aria_level" => {
-            behavior.aria_level = args
-                .first()
-                .and_then(|value| value.as_f32().ok())
-                .map(|level| level.max(1.0) as usize);
+            behavior.aria_level = args.first().and_then(|value| value.as_f32().ok()).map(|level| level.max(1.0) as usize);
         }
         "keep_mounted" => behavior.keep_mounted = flag.unwrap_or(true),
         "key_context" => {
-            behavior.key_context = args
-                .first()
-                .and_then(|value| value.as_str().ok())
-                .map(SharedString::from);
+            behavior.key_context = args.first().and_then(|value| value.as_str().ok()).map(SharedString::from);
         }
         "id" => {
-            behavior.key = args
-                .first()
-                .and_then(|value| value.as_str().ok())
-                .map(SharedString::from);
+            behavior.key = args.first().and_then(|value| value.as_str().ok()).map(SharedString::from);
         }
         "drag_paths" => {
-            behavior.drag_paths = args.first().and_then(|v| v.as_str().ok())
-                .and_then(|v| serde_json::from_str(v).ok());
+            behavior.drag_paths = args.first().and_then(|v| v.as_str().ok()).and_then(|v| serde_json::from_str(v).ok());
         }
         "href" => {
-            behavior.href = args
-                .first()
-                .and_then(|value| value.as_str().ok())
-                .map(SharedString::from);
+            behavior.href = args.first().and_then(|value| value.as_str().ok()).map(SharedString::from);
         }
         "disabled" => behavior.disabled = flag.unwrap_or(true),
         "selectable" => behavior.selectable = Some(flag.unwrap_or(true)),
         "highlight_range" => match (args.first(), args.get(1), args.get(2)) {
-            (Some(Bridged::Number(start)), Some(Bridged::Number(end)), Some(color))
-                if *start >= 0.0 && start <= end =>
-            {
-                match color.as_color() {
-                    Ok(color) => behavior
-                        .text_highlights
-                        .push((*start as usize, *end as usize, color)),
-                    Err(error) => tracing::warn!("highlight_range ignored: {error}"),
-                }
-            }
+            (Some(Bridged::Number(start)), Some(Bridged::Number(end)), Some(color)) if *start >= 0.0 && start <= end => match color.as_color() {
+                Ok(color) => behavior.text_highlights.push((*start as usize, *end as usize, color)),
+                Err(error) => tracing::warn!("highlight_range ignored: {error}"),
+            },
             _ => tracing::warn!("highlight_range(start, end, color) ignored: bad offsets"),
         },
         "scrollable" => behavior.text_scrollable = Some(flag.unwrap_or(true)),
@@ -3996,15 +3025,12 @@ fn apply_behavior(behavior: &mut Behavior, name: &str, args: &[Bridged]) {
         "mode" => {
             // Only an explicit mode is recorded: unset means the theme's own
             // projection, which is what the rest of the application follows.
-            behavior.scrollbar_mode =
-                args.first()
-                    .and_then(|value| value.as_str().ok())
-                    .and_then(|value| match value {
-                        "scrolling" => Some(gpui_base::ScrollbarMode::Scrolling),
-                        "hover" => Some(gpui_base::ScrollbarMode::Hover),
-                        "always" => Some(gpui_base::ScrollbarMode::Always),
-                        _ => None,
-                    });
+            behavior.scrollbar_mode = args.first().and_then(|value| value.as_str().ok()).and_then(|value| match value {
+                "scrolling" => Some(gpui_base::ScrollbarMode::Scrolling),
+                "hover" => Some(gpui_base::ScrollbarMode::Hover),
+                "always" => Some(gpui_base::ScrollbarMode::Always),
+                _ => None,
+            });
         }
         "scroll_size" => {
             // Both halves or neither: one axis sized by the script and the
@@ -4019,10 +3045,7 @@ fn apply_behavior(behavior: &mut Behavior, name: &str, args: &[Bridged]) {
         "controls_right" => behavior.controls_right = true,
         "panel_visible" => behavior.visible = Some(flag.unwrap_or(true)),
         "panel_size" => {
-            behavior.panel_size = args
-                .first()
-                .and_then(|value| value.as_f32().ok())
-                .map(gpui::px);
+            behavior.panel_size = args.first().and_then(|value| value.as_f32().ok()).map(gpui::px);
         }
         "size_range" => {
             // The floor is required and the ceiling optional, because that is
@@ -4046,14 +3069,11 @@ fn apply_behavior(behavior: &mut Behavior, name: &str, args: &[Bridged]) {
             // Only an explicit value is recorded: each grouping container has
             // its own default orientation, and substituting one of ours would
             // be a choice base did not make.
-            behavior.axis = args
-                .first()
-                .and_then(|value| value.as_str().ok())
-                .and_then(|value| match value {
-                    "horizontal" => Some(gpui::Axis::Horizontal),
-                    "vertical" => Some(gpui::Axis::Vertical),
-                    _ => None,
-                });
+            behavior.axis = args.first().and_then(|value| value.as_str().ok()).and_then(|value| match value {
+                "horizontal" => Some(gpui::Axis::Horizontal),
+                "vertical" => Some(gpui::Axis::Vertical),
+                _ => None,
+            });
         }
         // A handle crosses the bridge as a JavaScript number, which is exact
         // to 53 bits — the layout `EntityHandle` was chosen for. Anything else
@@ -4067,47 +3087,31 @@ fn apply_behavior(behavior: &mut Behavior, name: &str, args: &[Bridged]) {
         // script.
         "track_scroll" => {
             behavior.virtual_scroll = match args.first() {
-                Some(Bridged::Number(handle)) if *handle >= 0.0 && handle.fract() == 0.0 => {
-                    Some(*handle as crate::entities::EntityHandle)
-                }
+                Some(Bridged::Number(handle)) if *handle >= 0.0 && handle.fract() == 0.0 => Some(*handle as crate::entities::EntityHandle),
                 _ => None,
             };
         }
         "with_item_to_measure_index" => {
-            behavior.item_to_measure_index = args
-                .first()
-                .and_then(|value| value.as_f32().ok())
-                .filter(|index| *index >= 0.0 && index.fract() == 0.0)
-                .map(|index| index as usize);
+            behavior.item_to_measure_index = args.first().and_then(|value| value.as_f32().ok()).filter(|index| *index >= 0.0 && index.fract() == 0.0).map(|index| index as usize);
         }
         "track_focus" => {
             behavior.focus_handle = match args.first() {
-                Some(Bridged::Number(handle)) if *handle >= 0.0 && handle.fract() == 0.0 => {
-                    Some(*handle as crate::entities::EntityHandle)
-                }
+                Some(Bridged::Number(handle)) if *handle >= 0.0 && handle.fract() == 0.0 => Some(*handle as crate::entities::EntityHandle),
                 _ => None,
             };
         }
         "content_focus_handle" => {
             behavior.content_focus_handle = match args.first() {
-                Some(Bridged::Number(handle)) if *handle >= 0.0 && handle.fract() == 0.0 => {
-                    Some(*handle as crate::entities::EntityHandle)
-                }
+                Some(Bridged::Number(handle)) if *handle >= 0.0 && handle.fract() == 0.0 => Some(*handle as crate::entities::EntityHandle),
                 _ => None,
             };
         }
         "tab_index" => {
-            behavior.tab_index = args
-                .first()
-                .and_then(|value| value.as_f32().ok())
-                .map(|index| index as isize);
+            behavior.tab_index = args.first().and_then(|value| value.as_f32().ok()).map(|index| index as isize);
         }
         "tab_stop" => behavior.tab_stop = Some(flag.unwrap_or(true)),
         "role" => {
-            behavior.role = args
-                .first()
-                .and_then(|value| value.as_str().ok())
-                .and_then(crate::a11y::role_from_name);
+            behavior.role = args.first().and_then(|value| value.as_str().ok()).and_then(crate::a11y::role_from_name);
         }
         "aria_selected" => behavior.aria_selected = Some(flag.unwrap_or(true)),
         "aria_active_descendant" => behavior.aria_active_descendant = true,
@@ -4120,30 +3124,21 @@ fn apply_behavior(behavior: &mut Behavior, name: &str, args: &[Bridged]) {
         // top-left and a hover card top-center, and substituting one of ours
         // would be a choice base did not make.
         "anchor" => {
-            behavior.anchor = args
-                .first()
-                .and_then(|value| value.as_str().ok())
-                .and_then(|value| anchor_from_name(value));
+            behavior.anchor = args.first().and_then(|value| value.as_str().ok()).and_then(|value| anchor_from_name(value));
         }
         "frame_budget" => behavior.frame_budget = milliseconds(args),
         "mouse_button" => {
-            behavior.mouse_button =
-                args.first()
-                    .and_then(|value| value.as_str().ok())
-                    .and_then(|value| match value {
-                        "left" => Some(MouseButton::Left),
-                        "right" => Some(MouseButton::Right),
-                        "middle" => Some(MouseButton::Middle),
-                        "back" => Some(MouseButton::Navigate(NavigationDirection::Back)),
-                        "forward" => Some(MouseButton::Navigate(NavigationDirection::Forward)),
-                        _ => None,
-                    });
+            behavior.mouse_button = args.first().and_then(|value| value.as_str().ok()).and_then(|value| match value {
+                "left" => Some(MouseButton::Left),
+                "right" => Some(MouseButton::Right),
+                "middle" => Some(MouseButton::Middle),
+                "back" => Some(MouseButton::Navigate(NavigationDirection::Back)),
+                "forward" => Some(MouseButton::Navigate(NavigationDirection::Forward)),
+                _ => None,
+            });
         }
         "tooltip" => {
-            behavior.tooltip = args
-                .first()
-                .and_then(|value| value.as_str().ok())
-                .map(SharedString::from);
+            behavior.tooltip = args.first().and_then(|value| value.as_str().ok()).map(SharedString::from);
         }
         "open_delay" => behavior.open_delay = milliseconds(args),
         "close_delay" => behavior.close_delay = milliseconds(args),
@@ -4161,18 +3156,9 @@ mod motion_identity_tests {
 
         let bounds = Bounds::from_corners(point(px(10.), px(20.)), point(px(110.), px(100.)));
 
-        assert!(
-            !should_dispatch_hover(false, Some(bounds), point(px(50.), px(60.))),
-            "an outgoing snapshot must not clear hover while the pointer remains in its box"
-        );
-        assert!(
-            should_dispatch_hover(false, Some(bounds), point(px(120.), px(60.))),
-            "moving outside the box is a real hover exit"
-        );
-        assert!(
-            should_dispatch_hover(true, Some(bounds), point(px(50.), px(60.))),
-            "hover entries remain dispatchable"
-        );
+        assert!(!should_dispatch_hover(false, Some(bounds), point(px(50.), px(60.))), "an outgoing snapshot must not clear hover while the pointer remains in its box");
+        assert!(should_dispatch_hover(false, Some(bounds), point(px(120.), px(60.))), "moving outside the box is a real hover exit");
+        assert!(should_dispatch_hover(true, Some(bounds), point(px(50.), px(60.))), "hover entries remain dispatchable");
     }
 
     #[test]
@@ -4187,26 +3173,14 @@ mod motion_identity_tests {
 
     #[test]
     fn control_motion_uses_the_constructor_identity_instead_of_spec_position() {
-        assert_eq!(
-            motion_element_id(41, None, &Component::Button("save".into())),
-            gpui::ElementId::Name("save".into())
-        );
-        assert_eq!(
-            motion_element_id(7, None, &Component::Link("authorize".into())),
-            gpui::ElementId::Name("authorize".into())
-        );
-        assert_eq!(
-            motion_element_id(99, None, &Component::Checkbox("remember".into())),
-            gpui::ElementId::Name("remember".into())
-        );
+        assert_eq!(motion_element_id(41, None, &Component::Button("save".into())), gpui::ElementId::Name("save".into()));
+        assert_eq!(motion_element_id(7, None, &Component::Link("authorize".into())), gpui::ElementId::Name("authorize".into()));
+        assert_eq!(motion_element_id(99, None, &Component::Checkbox("remember".into())), gpui::ElementId::Name("remember".into()));
     }
 
     #[test]
     fn retained_input_motion_uses_its_entity_handle() {
-        assert_eq!(
-            motion_element_id(41, None, &Component::Input(23)),
-            gpui::ElementId::NamedInteger("gpui-shell-input".into(), 23)
-        );
+        assert_eq!(motion_element_id(41, None, &Component::Input(23)), gpui::ElementId::NamedInteger("gpui-shell-input".into(), 23));
     }
 
     #[test]
@@ -4214,26 +3188,9 @@ mod motion_identity_tests {
         let mut motions = SmallVec::new();
         set_motion(
             &mut motions,
-            Motion {
-                property: MotionProperty::Left,
-                policy: MotionPolicy::Transition {
-                    duration: Duration::from_millis(100),
-                    delay: Duration::ZERO,
-                    easing: "linear".to_owned(),
-                },
-            },
+            Motion { property: MotionProperty::Left, policy: MotionPolicy::Transition { duration: Duration::from_millis(100), delay: Duration::ZERO, easing: "linear".to_owned() } },
         );
-        set_motion(
-            &mut motions,
-            Motion {
-                property: MotionProperty::Left,
-                policy: MotionPolicy::Spring {
-                    response: Duration::from_millis(300),
-                    damping: 0.8,
-                    epsilon: 0.001,
-                },
-            },
-        );
+        set_motion(&mut motions, Motion { property: MotionProperty::Left, policy: MotionPolicy::Spring { response: Duration::from_millis(300), damping: 0.8, epsilon: 0.001 } });
 
         assert_eq!(motions.len(), 1);
         assert!(matches!(motions[0].policy, MotionPolicy::Spring { .. }));
@@ -4251,11 +3208,7 @@ mod motion_identity_tests {
         use gpui::Element as _;
 
         let mut behavior = Behavior::default();
-        apply_behavior(
-            &mut behavior,
-            "role",
-            &[Bridged::Str("list_box_option".to_owned())],
-        );
+        apply_behavior(&mut behavior, "role", &[Bridged::Str("list_box_option".to_owned())]);
         apply_behavior(&mut behavior, "aria_selected", &[Bridged::Bool(true)]);
         apply_behavior(&mut behavior, "aria_active_descendant", &[]);
 
@@ -4270,9 +3223,7 @@ mod motion_identity_tests {
     /// A tracked handle carries the tab order, because the element stops
     /// carrying it the moment there is a handle to carry it instead.
     #[gpui::test]
-    fn a_tracked_handle_carries_the_tab_order_the_element_would_have(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn a_tracked_handle_carries_the_tab_order_the_element_would_have(cx: &mut gpui::TestAppContext) {
         let handle = cx.update(|cx| cx.focus_handle());
 
         let mut behavior = Behavior::default();
@@ -4281,10 +3232,7 @@ mod motion_identity_tests {
         // Cloning re-reads the window's focus map, which is where the builders
         // write and where the tab order is read from.
         assert_eq!(handle.clone().tab_index, 3);
-        assert!(
-            handle.clone().tab_stop,
-            "a tab index implies a tab stop, as GPUI's own does"
-        );
+        assert!(handle.clone().tab_stop, "a tab index implies a tab stop, as GPUI's own does");
 
         // And an explicit refusal still wins over that implication.
         let mut behavior = Behavior::default();
@@ -4301,16 +3249,10 @@ mod motion_identity_tests {
     #[test]
     fn every_declared_anchor_name_parses_back_to_a_variant() {
         for name in ANCHOR_NAMES {
-            assert!(
-                anchor_from_name(name).is_some(),
-                "`{name}` is declared but does not parse"
-            );
+            assert!(anchor_from_name(name).is_some(), "`{name}` is declared but does not parse");
         }
         assert_eq!(anchor_from_name("top_left"), Some(gpui::Anchor::TopLeft));
-        assert_eq!(
-            anchor_from_name("right_center"),
-            Some(gpui::Anchor::RightCenter)
-        );
+        assert_eq!(anchor_from_name("right_center"), Some(gpui::Anchor::RightCenter));
         assert_eq!(anchor_from_name("topLeft"), None);
         assert_eq!(anchor_from_name(""), None);
     }
@@ -4341,23 +3283,13 @@ mod motion_identity_tests {
 
     #[test]
     fn boolean_behaviors_use_javascript_truthiness() {
-        for falsy in [
-            Bridged::Nil,
-            Bridged::Bool(false),
-            Bridged::Number(0.0),
-            Bridged::Number(f64::NAN),
-            Bridged::Str(String::new()),
-        ] {
+        for falsy in [Bridged::Nil, Bridged::Bool(false), Bridged::Number(0.0), Bridged::Number(f64::NAN), Bridged::Str(String::new())] {
             let mut behavior = Behavior::default();
             apply_behavior(&mut behavior, "disabled", &[falsy]);
             assert!(!behavior.disabled);
         }
 
-        for truthy in [
-            Bridged::Bool(true),
-            Bridged::Number(1.0),
-            Bridged::Str("false".to_owned()),
-        ] {
+        for truthy in [Bridged::Bool(true), Bridged::Number(1.0), Bridged::Str("false".to_owned())] {
             let mut behavior = Behavior::default();
             apply_behavior(&mut behavior, "disabled", &[truthy]);
             assert!(behavior.disabled);
@@ -4370,26 +3302,14 @@ mod motion_identity_tests {
 /// Base's own callback is given the `ResizableState` entity; a script has no
 /// handle for one, and the sizes are the whole of what that entity is read for
 /// here.
-fn dispatch_resize(
-    runtime: &Weak<ShellRuntime>,
-    callback: CallbackId,
-    sizes: Vec<f32>,
-    window: &mut Window,
-    cx: &mut App,
-) {
+fn dispatch_resize(runtime: &Weak<ShellRuntime>, callback: CallbackId, sizes: Vec<f32>, window: &mut Window, cx: &mut App) {
     let Some(runtime) = runtime.upgrade() else {
         return;
     };
     runtime.dispatch_resize(callback, sizes, window, cx);
 }
 
-fn dispatch_change(
-    runtime: &Weak<ShellRuntime>,
-    callback: CallbackId,
-    checked: bool,
-    window: &mut Window,
-    cx: &mut App,
-) {
+fn dispatch_change(runtime: &Weak<ShellRuntime>, callback: CallbackId, checked: bool, window: &mut Window, cx: &mut App) {
     let Some(runtime) = runtime.upgrade() else {
         return;
     };
@@ -4402,25 +3322,14 @@ fn dispatch_change(
 /// value, so the only news is the action itself. The script still receives the
 /// `(payload, cx)` pair every other handler takes, with an empty payload, so
 /// that a handler written as `(_, cx) => …` reads the same everywhere.
-fn dispatch_signal(
-    runtime: &Weak<ShellRuntime>,
-    callback: CallbackId,
-    window: &mut Window,
-    cx: &mut App,
-) {
+fn dispatch_signal(runtime: &Weak<ShellRuntime>, callback: CallbackId, window: &mut Window, cx: &mut App) {
     let Some(runtime) = runtime.upgrade() else {
         return;
     };
     runtime.dispatch_signal(callback, window, cx);
 }
 
-fn dispatch_click(
-    runtime: &Weak<ShellRuntime>,
-    callback: CallbackId,
-    event: &gpui::ClickEvent,
-    window: &mut Window,
-    cx: &mut App,
-) {
+fn dispatch_click(runtime: &Weak<ShellRuntime>, callback: CallbackId, event: &gpui::ClickEvent, window: &mut Window, cx: &mut App) {
     let Some(runtime) = runtime.upgrade() else {
         return;
     };
@@ -4451,22 +3360,10 @@ fn selection_value(source: &str, selection: &TextViewSelection) -> crate::HostVa
     let utf16 = |byte: usize| Number(source.get(..byte).map_or(0, |s| s.encode_utf16().count()) as f64);
     let mut fields = vec![("text".to_string(), Str(selection.text.clone()))];
     if let Some(range) = &selection.source_range {
-        fields.push((
-            "range".into(),
-            Object(vec![
-                ("start".into(), utf16(range.start)),
-                ("end".into(), utf16(range.end)),
-            ]),
-        ));
+        fields.push(("range".into(), Object(vec![("start".into(), utf16(range.start)), ("end".into(), utf16(range.end))])));
     }
     if let Some(position) = selection.position {
-        fields.push((
-            "position".into(),
-            Object(vec![
-                ("x".into(), Number(f32::from(position.x) as f64)),
-                ("y".into(), Number(f32::from(position.y) as f64)),
-            ]),
-        ));
+        fields.push(("position".into(), Object(vec![("x".into(), Number(f32::from(position.x) as f64)), ("y".into(), Number(f32::from(position.y) as f64))])));
     }
     Object(fields)
 }

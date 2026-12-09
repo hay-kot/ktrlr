@@ -22,9 +22,13 @@ pub struct Slot {
 
 impl Slot {
     pub fn layout(&self) -> &'static str {
-        if self.available { "ready" }
-        else if self.connected && !self.read_attempted { "loading" }
-        else { "unavailable" }
+        if self.available {
+            "ready"
+        } else if self.connected && !self.read_attempted {
+            "loading"
+        } else {
+            "unavailable"
+        }
     }
 
     pub fn ready(&self) -> bool {

@@ -29,10 +29,7 @@ pub struct RenderedSkill {
 
 impl RenderedSkill {
     pub fn new(slug: impl Into<String>, body: impl Into<Vec<u8>>) -> Self {
-        RenderedSkill {
-            slug: slug.into(),
-            body: body.into(),
-        }
+        RenderedSkill { slug: slug.into(), body: body.into() }
     }
 }
 
@@ -105,14 +102,9 @@ impl SkillLibrary {
                 return Err(Error::invalid("skills.yml: package name must not be empty"));
             }
             if !valid_slug(id) {
-                return Err(Error::invalid(format!(
-                    "skills.yml: package name {} must be a single path-safe segment",
-                    go_quote(id)
-                )));
+                return Err(Error::invalid(format!("skills.yml: package name {} must be a single path-safe segment", go_quote(id))));
             }
-            package.validate().map_err(|message| {
-                Error::invalid(format!("skills.yml: package {}: {message}", go_quote(id)))
-            })?;
+            package.validate().map_err(|message| Error::invalid(format!("skills.yml: package {}: {message}", go_quote(id))))?;
         }
         Ok(())
     }
@@ -140,13 +132,7 @@ impl SkillPackage {
 
     /// The names this package selects, sorted by slug.
     pub fn members(&self, names: &[SkillName]) -> Vec<SkillName> {
-        let mut out: Vec<SkillName> = names
-            .iter()
-            .filter(|name| {
-                matches_any(&self.include, &name.slug) && !matches_any(&self.exclude, &name.slug)
-            })
-            .cloned()
-            .collect();
+        let mut out: Vec<SkillName> = names.iter().filter(|name| matches_any(&self.include, &name.slug) && !matches_any(&self.exclude, &name.slug)).cloned().collect();
         out.sort_by(|a, b| a.slug.cmp(&b.slug));
         out
     }
@@ -155,9 +141,7 @@ impl SkillPackage {
 /// A pattern that does not compile cannot match: `validate` is what reports
 /// it, so matching stays total and callers need no error path.
 fn matches_any(patterns: &[String], slug: &str) -> bool {
-    patterns
-        .iter()
-        .any(|pattern| path_match(pattern, slug) == Ok(true))
+    patterns.iter().any(|pattern| path_match(pattern, slug) == Ok(true))
 }
 
 /// The name-space packages glob over: every shipped skill plus every skill
@@ -172,13 +156,7 @@ pub fn skill_names(shipped: &[RenderedSkill], shared: &[SharedSkill]) -> Vec<Ski
     for skill in shared {
         names.insert(&skill.slug, false);
     }
-    names
-        .into_iter()
-        .map(|(slug, shipped)| SkillName {
-            slug: slug.to_owned(),
-            shipped,
-        })
-        .collect()
+    names.into_iter().map(|(slug, shipped)| SkillName { slug: slug.to_owned(), shipped }).collect()
 }
 
 /// The union of the enabled packages' members sorted by slug, and the
@@ -186,11 +164,7 @@ pub fn skill_names(shipped: &[RenderedSkill], shared: &[SharedSkill]) -> Vec<Ski
 /// two packages appears once: the identity is the skill, and the same skill
 /// from two packages is the same file either way, which is why packages need
 /// no collision rule of their own.
-pub fn select_skills(
-    library: &SkillLibrary,
-    enabled: &[String],
-    names: &[SkillName],
-) -> (Vec<SkillName>, Vec<String>) {
+pub fn select_skills(library: &SkillLibrary, enabled: &[String], names: &[SkillName]) -> (Vec<SkillName>, Vec<String>) {
     let mut seen = BTreeSet::new();
     let mut selected = Vec::new();
     let mut missing = Vec::new();
@@ -221,13 +195,9 @@ pub fn skill_library_path(root: &Path) -> PathBuf {
 /// Strictly decodes a `skills.yml` document already in hand, checks its
 /// version and validates it.
 pub(crate) fn parse_skill_library(data: &[u8]) -> Result<SkillLibrary, Error> {
-    let library: SkillLibrary =
-        decode(data).map_err(|e| Error::invalid(format!("skills.yml: {e}")))?;
+    let library: SkillLibrary = decode(data).map_err(|e| Error::invalid(format!("skills.yml: {e}")))?;
     if library.version != LIBRARY_VERSION {
-        return Err(Error::invalid(format!(
-            "skills.yml: version must be {LIBRARY_VERSION}, got {}",
-            library.version
-        )));
+        return Err(Error::invalid(format!("skills.yml: version must be {LIBRARY_VERSION}, got {}", library.version)));
     }
     library.validate()?;
     Ok(library)
@@ -236,10 +206,8 @@ pub(crate) fn parse_skill_library(data: &[u8]) -> Result<SkillLibrary, Error> {
 /// Reads and validates `skills.yml` at `path`. A missing file returns an
 /// error for which [`Error::is_not_found`] is true.
 pub fn load_skill_library(path: &Path) -> Result<SkillLibrary, Error> {
-    let raw =
-        fs::read(path).map_err(|e| Error::io(format!("read skills.yml {}", path.display()), e))?;
-    parse_skill_library(&raw)
-        .map_err(|e| Error::invalid(format!("skills.yml {}: {e}", path.display())))
+    let raw = fs::read(path).map_err(|e| Error::io(format!("read skills.yml {}", path.display()), e))?;
+    parse_skill_library(&raw).map_err(|e| Error::invalid(format!("skills.yml {}: {e}", path.display())))
 }
 
 /// Reads every `<slug>/SKILL.md` under `dir`, sorted by slug. A missing
@@ -251,9 +219,7 @@ pub fn load_shared_skills(dir: &Path) -> Result<Vec<SharedSkill>, Error> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         // Windows reports a path through a file as not found, where Unix says ENOTDIR.
-        Err(e) if e.kind() == io::ErrorKind::NotFound && !dir.parent().is_some_and(Path::is_file) => {
-            return Ok(Vec::new())
-        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound && !dir.parent().is_some_and(Path::is_file) => return Ok(Vec::new()),
         Err(e) => return Err(Error::io("read shared skills", e)),
     };
     let mut out = Vec::new();
@@ -262,10 +228,7 @@ pub fn load_shared_skills(dir: &Path) -> Result<Vec<SharedSkill>, Error> {
         let Ok(slug) = entry.file_name().into_string() else {
             continue;
         };
-        let is_dir = entry
-            .file_type()
-            .map_err(|e| Error::io("read shared skills", e))?
-            .is_dir();
+        let is_dir = entry.file_type().map_err(|e| Error::io("read shared skills", e))?.is_dir();
         if !is_dir || !valid_slug(&slug) {
             continue;
         }
@@ -273,17 +236,10 @@ pub fn load_shared_skills(dir: &Path) -> Result<Vec<SharedSkill>, Error> {
             Ok(body) => body,
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             Err(e) => {
-                return Err(Error::io(
-                    format!("read shared skill {}", go_quote(&slug)),
-                    e,
-                ));
+                return Err(Error::io(format!("read shared skill {}", go_quote(&slug)), e));
             }
         };
-        out.push(SharedSkill {
-            description: skill_description(&body),
-            slug,
-            body,
-        });
+        out.push(SharedSkill { description: skill_description(&body), slug, body });
     }
     out.sort_by(|a, b| a.slug.cmp(&b.slug));
     Ok(out)
@@ -307,9 +263,7 @@ fn skill_description(body: &[u8]) -> String {
     let Some(end) = rest.windows(4).position(|window| window == b"\n---") else {
         return String::new();
     };
-    decode::<Frontmatter>(&rest[..end])
-        .map(|meta| meta.description)
-        .unwrap_or_default()
+    decode::<Frontmatter>(&rest[..end]).map(|meta| meta.description).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -322,46 +276,23 @@ mod tests {
     }
 
     fn shipped(slugs: &[&str]) -> Vec<RenderedSkill> {
-        slugs
-            .iter()
-            .map(|slug| RenderedSkill::new(*slug, ""))
-            .collect()
+        slugs.iter().map(|slug| RenderedSkill::new(*slug, "")).collect()
     }
 
     fn shared(slugs: &[&str]) -> Vec<SharedSkill> {
-        slugs
-            .iter()
-            .map(|slug| SharedSkill {
-                slug: (*slug).to_owned(),
-                description: String::new(),
-                body: Vec::new(),
-            })
-            .collect()
+        slugs.iter().map(|slug| SharedSkill { slug: (*slug).to_owned(), description: String::new(), body: Vec::new() }).collect()
     }
 
     fn test_names() -> Vec<SkillName> {
-        skill_names(
-            &shipped(&["ship-mcp", "ship-flows", "ship-settings"]),
-            &shared(&["terraform-plan", "terraform-apply", "runbook"]),
-        )
+        skill_names(&shipped(&["ship-mcp", "ship-flows", "ship-settings"]), &shared(&["terraform-plan", "terraform-apply", "runbook"]))
     }
 
     fn package(include: &[&str], exclude: &[&str]) -> SkillPackage {
-        SkillPackage {
-            include: include.iter().map(|s| (*s).to_owned()).collect(),
-            exclude: exclude.iter().map(|s| (*s).to_owned()).collect(),
-            ..SkillPackage::default()
-        }
+        SkillPackage { include: include.iter().map(|s| (*s).to_owned()).collect(), exclude: exclude.iter().map(|s| (*s).to_owned()).collect(), ..SkillPackage::default() }
     }
 
     fn library(packages: &[(&str, SkillPackage)]) -> SkillLibrary {
-        SkillLibrary {
-            version: 1,
-            packages: packages
-                .iter()
-                .map(|(id, pkg)| ((*id).to_owned(), pkg.clone()))
-                .collect(),
-        }
+        SkillLibrary { version: 1, packages: packages.iter().map(|(id, pkg)| ((*id).to_owned(), pkg.clone())).collect() }
     }
 
     fn strings(values: &[&str]) -> Vec<String> {
@@ -381,25 +312,15 @@ mod tests {
             // still one skill.
             ("terraform", package(&["terraform-*"], &[])),
         ]);
-        let (selected, missing) = select_skills(
-            &lib,
-            &strings(&["infra", "terraform", "ghost"]),
-            &test_names(),
-        );
-        assert_eq!(
-            slugs(&selected),
-            ["runbook", "terraform-apply", "terraform-plan"]
-        );
+        let (selected, missing) = select_skills(&lib, &strings(&["infra", "terraform", "ghost"]), &test_names());
+        assert_eq!(slugs(&selected), ["runbook", "terraform-apply", "terraform-plan"]);
         assert_eq!(missing, ["ghost"]);
     }
 
     #[test]
     fn package_members_respect_exclude() {
         let pkg = package(&["ship-*"], &["ship-settings"]);
-        assert_eq!(
-            slugs(&pkg.members(&test_names())),
-            ["ship-flows", "ship-mcp"]
-        );
+        assert_eq!(slugs(&pkg.members(&test_names())), ["ship-flows", "ship-mcp"]);
     }
 
     #[test]
@@ -408,10 +329,7 @@ mod tests {
         let (selected, missing) = select_skills(&lib, &strings(&["everything"]), &test_names());
         assert_eq!(selected.len(), 6);
         assert!(missing.is_empty());
-        let by_slug: BTreeMap<&str, bool> = selected
-            .iter()
-            .map(|n| (n.slug.as_str(), n.shipped))
-            .collect();
+        let by_slug: BTreeMap<&str, bool> = selected.iter().map(|n| (n.slug.as_str(), n.shipped)).collect();
         assert!(by_slug["ship-mcp"]);
         assert!(!by_slug["runbook"]);
     }
@@ -425,17 +343,7 @@ mod tests {
 
     #[test]
     fn skill_names_are_sorted() {
-        assert_eq!(
-            slugs(&test_names()),
-            [
-                "runbook",
-                "ship-flows",
-                "ship-mcp",
-                "ship-settings",
-                "terraform-apply",
-                "terraform-plan"
-            ]
-        );
+        assert_eq!(slugs(&test_names()), ["runbook", "ship-flows", "ship-mcp", "ship-settings", "terraform-apply", "terraform-plan"]);
     }
 
     #[test]
@@ -469,10 +377,7 @@ mod tests {
     fn load_skill_library_reads_packages() {
         let root = tempfile::tempdir().unwrap();
         let path = skill_library_path(root.path());
-        write(
-            &path,
-            "version: 1\npackages:\n  infra:\n    title: Infra\n    include: [\"terraform-*\"]\n    exclude: [\"terraform-apply\"]\n",
-        );
+        write(&path, "version: 1\npackages:\n  infra:\n    title: Infra\n    include: [\"terraform-*\"]\n    exclude: [\"terraform-apply\"]\n");
         let lib = load_skill_library(&path).unwrap();
         let infra = &lib.packages["infra"];
         assert_eq!(infra.title, "Infra");
@@ -483,38 +388,22 @@ mod tests {
     fn load_skill_library_rejects_an_unknown_key() {
         let root = tempfile::tempdir().unwrap();
         let path = skill_library_path(root.path());
-        write(
-            &path,
-            "version: 1\npackages:\n  infra:\n    includes: [\"terraform-*\"]\n",
-        );
-        assert!(
-            load_skill_library(&path).is_err(),
-            "a typo'd key must fail the load"
-        );
+        write(&path, "version: 1\npackages:\n  infra:\n    includes: [\"terraform-*\"]\n");
+        assert!(load_skill_library(&path).is_err(), "a typo'd key must fail the load");
     }
 
     #[test]
     fn missing_skill_library_is_not_found() {
         let root = tempfile::tempdir().unwrap();
-        assert!(
-            load_skill_library(&skill_library_path(root.path()))
-                .unwrap_err()
-                .is_not_found()
-        );
+        assert!(load_skill_library(&skill_library_path(root.path())).unwrap_err().is_not_found());
     }
 
     #[test]
     fn load_shared_skills_reads_slugs_and_descriptions() {
         let root = tempfile::tempdir().unwrap();
         let dir = shared_skills_dir(root.path());
-        write(
-            &dir.join("release-notes").join(SKILL_FILE),
-            "---\nname: release-notes\ndescription: \"Draft release notes: from the merged PRs.\"\n---\n# Release notes\n",
-        );
-        write(
-            &dir.join("bare").join(SKILL_FILE),
-            "# Bare\n\nNo frontmatter here.\n",
-        );
+        write(&dir.join("release-notes").join(SKILL_FILE), "---\nname: release-notes\ndescription: \"Draft release notes: from the merged PRs.\"\n---\n# Release notes\n");
+        write(&dir.join("bare").join(SKILL_FILE), "# Bare\n\nNo frontmatter here.\n");
 
         let skills = load_shared_skills(&dir).unwrap();
         assert_eq!(skills.len(), 2);
@@ -522,24 +411,14 @@ mod tests {
         assert!(skills[0].description.is_empty());
         assert_eq!(skills[0].body, b"# Bare\n\nNo frontmatter here.\n");
         assert_eq!(skills[1].slug, "release-notes");
-        assert_eq!(
-            skills[1].description,
-            "Draft release notes: from the merged PRs."
-        );
-        assert!(
-            String::from_utf8_lossy(&skills[1].body).contains("---\nname: release-notes"),
-            "the body installs verbatim, frontmatter included"
-        );
+        assert_eq!(skills[1].description, "Draft release notes: from the merged PRs.");
+        assert!(String::from_utf8_lossy(&skills[1].body).contains("---\nname: release-notes"), "the body installs verbatim, frontmatter included");
     }
 
     #[test]
     fn missing_shared_directory_is_empty() {
         let root = tempfile::tempdir().unwrap();
-        assert!(
-            load_shared_skills(&shared_skills_dir(root.path()))
-                .unwrap()
-                .is_empty()
-        );
+        assert!(load_shared_skills(&shared_skills_dir(root.path())).unwrap().is_empty());
     }
 
     #[test]

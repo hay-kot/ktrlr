@@ -144,10 +144,15 @@ mod tests {
     const HAND_WRITTEN: &str = "# my plugins\nschema: 1\nname: personal\ndefault: scratch\nplugins:\n  # loose pieces\n  - { name: scratch, folder: scratch, description: Loose. }\n  - name: lab\n    folder: lab   # the lab\n    description: Lab things.\n\n# the end\n";
 
     fn names(text: &str) -> Vec<String> {
-        parse(text, Path::new("/home/me")).unwrap().entries.iter().map(|entry| match entry {
-            Parsed::Good(entry) => entry.name.clone(),
-            Parsed::Bad(bad) => format!("bad:{}", bad.label),
-        }).collect()
+        parse(text, Path::new("/home/me"))
+            .unwrap()
+            .entries
+            .iter()
+            .map(|entry| match entry {
+                Parsed::Good(entry) => entry.name.clone(),
+                Parsed::Bad(bad) => format!("bad:{}", bad.label),
+            })
+            .collect()
     }
 
     fn gtm() -> NewEntry {
@@ -158,7 +163,10 @@ mod tests {
     fn an_added_entry_keeps_the_comments_and_layout_of_a_hand_written_index() {
         let written = append_entry(HAND_WRITTEN, &gtm()).unwrap();
         assert_eq!(names(&written), ["scratch", "lab", "recipinned-gtm"]);
-        assert!(written.starts_with("# my plugins\nschema: 1\n") && written.contains("  # loose pieces\n") && written.contains("folder: lab   # the lab\n") && written.ends_with("\n# the end\n"), "{written}");
+        assert!(
+            written.starts_with("# my plugins\nschema: 1\n") && written.contains("  # loose pieces\n") && written.contains("folder: lab   # the lab\n") && written.ends_with("\n# the end\n"),
+            "{written}"
+        );
         let index = parse(&written, Path::new("/home/me")).unwrap();
         let Parsed::Good(entry) = &index.entries[2] else { panic!() };
         assert_eq!((entry.location.clone(), entry.description.as_str()), (Location::Path("/home/me/code/repos/recipinned/workspaces/gtm".into()), "Recipinned GTM: \"go\""));

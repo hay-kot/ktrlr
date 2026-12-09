@@ -18,22 +18,13 @@
 //! arithmetic; binding them would move a script's own state into a Rust value
 //! that has to be rebuilt every frame to stay in step with it.
 
-use gpui::{
-    AnyElement, IntoElement as _, ParentElement as _, Refineable as _, SharedString,
-    StyleRefinement, Styled as _,
-};
+use gpui::{AnyElement, IntoElement as _, ParentElement as _, Refineable as _, SharedString, StyleRefinement, Styled as _};
 use gpui_base::{Pagination, PaginationState};
 
 use crate::materialize::{Behavior, Children, StateStyles, warn_unhonoured_a11y};
 
 /// The pagination root.
-pub(in crate::materialize) fn pagination(
-    id: &str,
-    refinement: StyleRefinement,
-    behavior: Behavior,
-    states: StateStyles,
-    children: Children,
-) -> AnyElement {
+pub(in crate::materialize) fn pagination(id: &str, refinement: StyleRefinement, behavior: Behavior, states: StateStyles, children: Children) -> AnyElement {
     warn_unhonoured_a11y(&behavior, "Pagination", &["accessibility_label"]);
     if states.hover.is_some() || states.active.is_some() || states.focus.is_some() {
         tracing::warn!(
@@ -52,10 +43,7 @@ pub(in crate::materialize) fn pagination(
     // the obvious thing to add — this stops being adequate and the shell has
     // to carry the two numbers across. There is no announcement to regress
     // today, so there is nothing to carry yet.
-    let mut element = Pagination::new(
-        SharedString::from(id.to_owned()),
-        PaginationState::new(1, 1),
-    );
+    let mut element = Pagination::new(SharedString::from(id.to_owned()), PaginationState::new(1, 1));
     if let Some(label) = behavior.accessibility_label.clone() {
         element = element.accessibility_label(label);
     }

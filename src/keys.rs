@@ -18,9 +18,9 @@
 //! applies).
 
 use gpui::{App, KeyBinding, KeyBindingContextPredicate, NoAction};
-use std::rc::Rc;
 use ktrlr_shell::action::ShellAction;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 /// The reserved shortcut that restores the default layout and keys.
 pub const ESCAPE_HATCH: &str = "ctrl-alt-shift-escape";
@@ -103,8 +103,7 @@ impl CommandBinding {
         if let Some(key) = self.value.keys().find(|k| !matches!(k.as_str(), "command" | "args")) {
             return Err(format!("unknown key binding field {key:?}; use command and args"));
         }
-        let name = self.value.get("command").and_then(Value::as_str)
-            .ok_or("key binding command must be a string")?;
+        let name = self.value.get("command").and_then(Value::as_str).ok_or("key binding command must be a string")?;
         let name = current(name);
         let command = crate::commands::find(&name).ok_or_else(|| format!("unknown key binding command {name:?}"))?;
         let args = self.value.get("args").cloned().unwrap_or_else(|| json!({}));
@@ -153,38 +152,42 @@ pub fn shortcut_label(binding: &str) -> String {
         gpui::OperatingSystem::Linux
     };
     let separator = if mac { "" } else { " " };
-    let [ctrl, alt, shift, platform, function] = if mac {
-        ["⌃", "⌥", "⇧", "⌘", "Fn"]
-    } else {
-        ["Ctrl", "Alt", "⇧", "Super", "Fn"]
-    };
-    binding.split_whitespace().map(|stroke| {
-        let Ok(gpui::Keystroke { modifiers, key, .. }) = gpui::Keystroke::parse_with_os(stroke, os) else {
-            return stroke.to_owned();
-        };
-        let label: String = match key.as_str() {
-            "control" => ctrl.into(),
-            "alt" => alt.into(),
-            "shift" => shift.into(),
-            "platform" => platform.into(),
-            "function" => function.into(),
-            "escape" => "Esc".into(),
-            "pageup" => "Page Up".into(),
-            "pagedown" => "Page Down".into(),
-            _ => {
-                let mut chars = key.chars();
-                chars.next().into_iter().flat_map(char::to_uppercase).chain(chars).collect()
-            }
-        };
-        [
-            modifiers.control.then_some(ctrl),
-            modifiers.alt.then_some(alt),
-            modifiers.shift.then_some(shift),
-            modifiers.platform.then_some(platform),
-            modifiers.function.then_some(function),
-            Some(label.as_str()),
-        ].into_iter().flatten().collect::<Vec<_>>().join(separator)
-    }).collect::<Vec<_>>().join(", ")
+    let [ctrl, alt, shift, platform, function] = if mac { ["⌃", "⌥", "⇧", "⌘", "Fn"] } else { ["Ctrl", "Alt", "⇧", "Super", "Fn"] };
+    binding
+        .split_whitespace()
+        .map(|stroke| {
+            let Ok(gpui::Keystroke { modifiers, key, .. }) = gpui::Keystroke::parse_with_os(stroke, os) else {
+                return stroke.to_owned();
+            };
+            let label: String = match key.as_str() {
+                "control" => ctrl.into(),
+                "alt" => alt.into(),
+                "shift" => shift.into(),
+                "platform" => platform.into(),
+                "function" => function.into(),
+                "escape" => "Esc".into(),
+                "pageup" => "Page Up".into(),
+                "pagedown" => "Page Down".into(),
+                _ => {
+                    let mut chars = key.chars();
+                    chars.next().into_iter().flat_map(char::to_uppercase).chain(chars).collect()
+                }
+            };
+            [
+                modifiers.control.then_some(ctrl),
+                modifiers.alt.then_some(alt),
+                modifiers.shift.then_some(shift),
+                modifiers.platform.then_some(platform),
+                modifiers.function.then_some(function),
+                Some(label.as_str()),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(separator)
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 pub fn path() -> std::path::PathBuf {
@@ -358,10 +361,7 @@ pub fn install(bindings: Vec<KeyBinding>, cx: &mut App) {
     cx.clear_key_bindings();
     cx.bind_keys(kit);
     cx.bind_keys(bindings);
-    cx.bind_keys([
-        KeyBinding::new(ESCAPE_HATCH, ShellAction::new("app.reset"), None),
-        KeyBinding::new("escape", ShellAction::new("overlay.close"), Some("Overlay")),
-    ]);
+    cx.bind_keys([KeyBinding::new(ESCAPE_HATCH, ShellAction::new("app.reset"), None), KeyBinding::new("escape", ShellAction::new("overlay.close"), Some("Overlay"))]);
     // The menu bar shows the keys it finds when it's built.
     #[cfg(target_os = "macos")]
     crate::macos::refresh_menus(cx);
@@ -400,10 +400,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ktrlr-keys-migration-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("keys.json");
-        for (defaults, originals) in [
-            (include_str!("../defaults/keys.json"), super::SHIPPED_KEYS),
-            (include_str!("../defaults/keys.macos.json"), super::SHIPPED_MACOS_KEYS),
-        ] {
+        for (defaults, originals) in [(include_str!("../defaults/keys.json"), super::SHIPPED_KEYS), (include_str!("../defaults/keys.macos.json"), super::SHIPPED_MACOS_KEYS)] {
             for original in originals {
                 std::fs::write(&path, original).unwrap();
                 assert_eq!(super::load_text(&path, defaults, originals).unwrap(), defaults);
@@ -441,18 +438,12 @@ mod tests {
         use gpui::{KeybindingKeystroke, Keystroke, OperatingSystem};
         let bindings = cx.read(|cx| super::parse(include_str!("../defaults/keys.macos.json"), cx)).unwrap();
         for (base, shifted) in [("]", "}"), ("[", "{")] {
-            let event = Keystroke {
-                unshifted_key: Some(base.into()),
-                ..Keystroke::parse_with_os(&format!("cmd-{shifted}"), OperatingSystem::Mac).unwrap()
-            };
+            let event = Keystroke { unshifted_key: Some(base.into()), ..Keystroke::parse_with_os(&format!("cmd-{shifted}"), OperatingSystem::Mac).unwrap() };
             assert!(bindings.iter().any(|binding| binding.match_keystrokes(&[event.clone()]) == Some(false)));
         }
         // Layout-derived aliases, not a US punctuation lookup table.
         for (base, shifted) in [("=", "+"), ("-", "_"), ("ö", "Ö"), ("č", "Č"), ("7", "/")] {
-            let event = Keystroke {
-                unshifted_key: Some(base.into()),
-                ..Keystroke::parse_with_os(&format!("cmd-{shifted}"), OperatingSystem::Mac).unwrap()
-            };
+            let event = Keystroke { unshifted_key: Some(base.into()), ..Keystroke::parse_with_os(&format!("cmd-{shifted}"), OperatingSystem::Mac).unwrap() };
             for keys in [format!("cmd-shift-{base}"), format!("cmd-{shifted}")] {
                 let target = KeybindingKeystroke::from_keystroke(Keystroke::parse_with_os(&keys, OperatingSystem::Mac).unwrap());
                 assert!(event.should_match(&target), "{keys}");
@@ -468,7 +459,10 @@ mod tests {
         // Linux reports Ctrl+Shift+/ as Ctrl+? without the Shift modifier.
         let event = gpui::Keystroke::parse("ctrl-?").unwrap();
         let defaults: serde_json::Value = serde_json::from_str(super::DEFAULTS).unwrap();
-        let help = defaults["global"].as_object().unwrap().iter()
+        let help = defaults["global"]
+            .as_object()
+            .unwrap()
+            .iter()
             .filter(|(_, action)| action.as_str() == Some("app.help"))
             .map(|(keys, action)| (keys.clone(), action.clone()))
             .collect::<serde_json::Map<_, _>>();
@@ -479,11 +473,7 @@ mod tests {
     #[gpui::test]
     fn object_bindings_pass_named_typed_arguments(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        for (name, args) in [
-            ("layout.resize", json!({"id":"sidebar", "px":240})),
-            ("tab.new", json!({"mod":"editor", "props":{"enabled":true, "items":[1,null,"a:b"]}})),
-            ("app.help", json!({})),
-        ] {
+        for (name, args) in [("layout.resize", json!({"id":"sidebar", "px":240})), ("tab.new", json!({"mod":"editor", "props":{"enabled":true, "items":[1,null,"a:b"]}})), ("app.help", json!({}))] {
             let bindings = cx.read(|cx| super::parse(&json!({"global":{"f6":{"command":name,"args":args}}}).to_string(), cx)).unwrap();
             assert_eq!(bindings.len(), 1);
             let action = bindings[0].action().as_any().downcast_ref::<super::CommandBinding>().unwrap();
@@ -515,7 +505,9 @@ mod tests {
     fn bad_object_bindings_stay_bound_for_error_toasts(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
         for value in [
-            json!({}), json!({"command":3}), json!({"command":"unknown"}),
+            json!({}),
+            json!({"command":3}),
+            json!({"command":"unknown"}),
             json!({"command":"space.new:{work}"}),
             json!({"command":"app.help","extra":true}),
             json!({"command":"app.help","args":null}),
@@ -535,9 +527,9 @@ mod tests {
     #[gpui::test]
     fn colon_payloads_stay_literal_including_valid_and_invalid_json(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        for value in ["{work}", "{}", "{", "  {bad}", r#"{"name":"work"}"#,
-            r#"{"name":"work",}"#, r#"{"name":"work"} trailing"#,
-            "hello:world", "", "3", "-1", "true", "null", "[]", "[broken", r#""name""#] {
+        for value in
+            ["{work}", "{}", "{", "  {bad}", r#"{"name":"work"}"#, r#"{"name":"work",}"#, r#"{"name":"work"} trailing"#, "hello:world", "", "3", "-1", "true", "null", "[]", "[broken", r#""name""#]
+        {
             let action = format!("space.new:{value}");
             let bindings = cx.read(|cx| super::parse(&json!({"global":{"f6":action}}).to_string(), cx)).unwrap();
             let bound = bindings[0].action().as_any().downcast_ref::<ktrlr_shell::action::ShellAction>().unwrap();
@@ -559,9 +551,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn keys_parse_uses_dummy_mapper_even_when_platform_mapper_rewrites_shifted_keys(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn keys_parse_uses_dummy_mapper_even_when_platform_mapper_rewrites_shifted_keys(cx: &mut gpui::TestAppContext) {
         // Simulates WindowsKeyboardMapper rewriting `ctrl-shift-/` -> `ctrl-?`.
         let bindings = cx.update(|cx| {
             cx.set_key_equivalent_mapper(|mut keystroke, _use_key_equivalents| {
@@ -572,15 +562,7 @@ mod tests {
                 gpui::KeybindingKeystroke::from_keystroke(keystroke)
             });
             // Sanity check: KeyBinding::load WOULD rewrite ctrl-shift-/ under this mapper.
-            let mapped = gpui::KeyBinding::load(
-                "ctrl-shift-/",
-                Box::new(gpui::NoAction),
-                None,
-                false,
-                None,
-                cx,
-            )
-            .unwrap();
+            let mapped = gpui::KeyBinding::load("ctrl-shift-/", Box::new(gpui::NoAction), None, false, None, cx).unwrap();
             assert_eq!(mapped.keystrokes()[0].inner().key, "?");
             assert!(!mapped.keystrokes()[0].inner().modifiers.shift);
 

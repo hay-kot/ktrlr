@@ -66,8 +66,10 @@ pub(crate) fn contrast(a: Rgb, b: Rgb) -> f32 {
 /// Ghostty's graphics ranges retain intentional low contrast, as do our sprites.
 fn preserves_graphics_color(text: &str) -> bool {
     crate::sprites::is_sprite(text)
-        || text.chars().next().is_some_and(|c| matches!(c as u32,
-            0x2500..=0x259f | 0xe0b0..=0xe0d7 | 0x1fb00..=0x1fbff | 0x1cc00..=0x1cebf))
+        || text.chars().next().is_some_and(|c| {
+            matches!(c as u32,
+            0x2500..=0x259f | 0xe0b0..=0xe0d7 | 0x1fb00..=0x1fbff | 0x1cc00..=0x1cebf)
+        })
 }
 
 /// `fg`, or near-white / near-black when it would vanish into `bg`.
@@ -231,12 +233,7 @@ impl Placement {
     pub fn pixel_geometry(&self, cell_width: f32, cell_height: f32, scale: f32) -> [f32; 4] {
         // Direct placements use device pixels, while placeholders scale with the cell.
         let [sx, sy] = self.cell_pixels.map_or([1.0 / scale; 2], |[w, h]| [cell_width / w as f32, cell_height / h as f32]);
-        [
-            self.col as f32 * cell_width + self.offset[0] as f32 * sx,
-            self.row as f32 * cell_height + self.offset[1] as f32 * sy,
-            self.width as f32 * sx,
-            self.height as f32 * sy,
-        ]
+        [self.col as f32 * cell_width + self.offset[0] as f32 * sx, self.row as f32 * cell_height + self.offset[1] as f32 * sy, self.width as f32 * sx, self.height as f32 * sy]
     }
 }
 
@@ -375,8 +372,7 @@ fn kitty_placeholder_diacritic_index(codepoint: u32) -> Option<u32> {
     let map = KITTY_PLACEHOLDER_DIACRITICS.get_or_init(|| {
         // Reuse Ghostty's vendored table so Ktrlr decodes the same placeholder
         // row/column diacritics that libghostty accepts.
-        let source =
-            include_str!("../vendor/ghostty/src/terminal/kitty/graphics_unicode.zig");
+        let source = include_str!("../vendor/ghostty/src/terminal/kitty/graphics_unicode.zig");
         let mut map = HashMap::new();
         let mut in_table = false;
         for line in source.lines() {
@@ -391,10 +387,7 @@ fn kitty_placeholder_diacritic_index(codepoint: u32) -> Option<u32> {
             if line == "};" {
                 break;
             }
-            let Some(hex) = line
-                .strip_prefix("0x")
-                .and_then(|value| value.strip_suffix(','))
-            else {
+            let Some(hex) = line.strip_prefix("0x").and_then(|value| value.strip_suffix(',')) else {
                 continue;
             };
             if let Ok(value) = u32::from_str_radix(hex, 16) {
@@ -405,7 +398,6 @@ fn kitty_placeholder_diacritic_index(codepoint: u32) -> Option<u32> {
     });
     map.get(&codepoint).copied()
 }
-
 
 impl KittyVirtualRun {
     fn from_cell(cell: KittyVirtualCell) -> Self {
@@ -426,9 +418,7 @@ impl KittyVirtualRun {
             || self.placement_id != cell.placement_id
             || cell.row.is_some_and(|row| row != self.row)
             || cell.col.is_some_and(|col| col != self.col + self.width)
-            || cell
-                .image_id_high
-                .is_some_and(|high| Some(high) != self.image_id_high)
+            || cell.image_id_high.is_some_and(|high| Some(high) != self.image_id_high)
         {
             return false;
         }
@@ -439,7 +429,6 @@ impl KittyVirtualRun {
     fn image_id(self) -> u32 {
         self.image_id_low | (self.image_id_high.unwrap_or(0) << 24)
     }
-
 }
 
 unsafe extern "C" fn on_write_pty(_t: GhosttyTerminal, userdata: *mut c_void, data: *const u8, len: usize) {
@@ -492,11 +481,7 @@ unsafe extern "C" fn on_clipboard_write(_t: GhosttyTerminal, userdata: *mut c_vo
     // Keep only the last write per destination, bounding a whole output batch.
     shared.clipboard[slot] = Some(text.to_owned());
     if let Some(reply) = request.reply {
-        let result = GhosttyClipboardWriteReply {
-            size: std::mem::size_of::<GhosttyClipboardWriteReply>(),
-            result: GHOSTTY_CLIPBOARD_WRITE_RESULT_SUCCESS,
-            remember: false,
-        };
+        let result = GhosttyClipboardWriteReply { size: std::mem::size_of::<GhosttyClipboardWriteReply>(), result: GHOSTTY_CLIPBOARD_WRITE_RESULT_SUCCESS, remember: false };
         unsafe { reply(request, &result) };
     }
 }
@@ -669,10 +654,7 @@ fn hyperlink_uri(r: &GhosttyGridRef) -> Option<String> {
 fn is_wide(r: &GhosttyGridRef) -> bool {
     let mut cell: GhosttyCell = Default::default();
     let mut wide: GhosttyCellWide = GHOSTTY_CELL_WIDE_NARROW;
-    let read = unsafe {
-        ghostty_grid_ref_cell(r, &mut cell) == GHOSTTY_SUCCESS
-            && ghostty_cell_get(cell, GHOSTTY_CELL_DATA_WIDE, &mut wide as *mut _ as *mut c_void) == GHOSTTY_SUCCESS
-    };
+    let read = unsafe { ghostty_grid_ref_cell(r, &mut cell) == GHOSTTY_SUCCESS && ghostty_cell_get(cell, GHOSTTY_CELL_DATA_WIDE, &mut wide as *mut _ as *mut c_void) == GHOSTTY_SUCCESS };
     read && wide == GHOSTTY_CELL_WIDE_WIDE
 }
 
@@ -752,7 +734,17 @@ impl Vt {
             ok(ghostty_mouse_event_new(std::ptr::null(), &mut mouse_event), "mouse_event_new");
 
             install_png_decoder();
-            let mut shared = Box::new(Shared { state, captured_alt: false, size: GhosttySizeReportSize { rows: rows.max(1), columns: cols.max(1), cell_width: 0, cell_height: 0 }, held_since: None, title_changed: false, replies: Vec::new(), core_size_reports: false, clipboard_write: true, clipboard: [None, None] });
+            let mut shared = Box::new(Shared {
+                state,
+                captured_alt: false,
+                size: GhosttySizeReportSize { rows: rows.max(1), columns: cols.max(1), cell_width: 0, cell_height: 0 },
+                held_since: None,
+                title_changed: false,
+                replies: Vec::new(),
+                core_size_reports: false,
+                clipboard_write: true,
+                clipboard: [None, None],
+            });
             let ud = &mut *shared as *mut Shared as *const c_void;
             ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_USERDATA, ud);
             let hold: GhosttyTerminalRenderHoldFn = Some(on_render_hold);
@@ -785,11 +777,7 @@ impl Vt {
                 ok(ghostty_selection_gesture_event_new(std::ptr::null(), &mut e, t), "gesture_event_new");
                 e
             };
-            let (press, drag, release) = (
-                ev(GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_PRESS),
-                ev(GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_DRAG),
-                ev(GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_RELEASE),
-            );
+            let (press, drag, release) = (ev(GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_PRESS), ev(GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_DRAG), ev(GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_RELEASE));
             let mut vt = Vt {
                 term,
                 search: None,
@@ -849,7 +837,6 @@ impl Vt {
             ghostty_terminal_set(self.term, GHOSTTY_TERMINAL_OPT_COLOR_PALETTE, &palette as *const _ as *const c_void);
         }
     }
-
 
     pub fn set_core_size_reports(&mut self, on: bool) {
         self.shared.core_size_reports = on;
@@ -953,8 +940,7 @@ impl Vt {
             }
             let mut current: Option<KittyVirtualRun> = None;
             for x in 0..self.cols {
-                let cell = self.grid_ref(GHOSTTY_POINT_TAG_VIEWPORT, x, u32::from(y))
-                    .and_then(|grid_ref| kitty_virtual_cell(x, y, &grid_ref));
+                let cell = self.grid_ref(GHOSTTY_POINT_TAG_VIEWPORT, x, u32::from(y)).and_then(|grid_ref| kitty_virtual_cell(x, y, &grid_ref));
                 match cell {
                     Some(cell) => {
                         if let Some(run) = current.as_mut() {
@@ -979,8 +965,7 @@ impl Vt {
         let mut placements = Vec::new();
         for run in runs {
             let id = run.image_id();
-            let Some(spec) = specs.iter().find(|spec| spec.image_id == id
-                && (run.placement_id == 0 || spec.placement_id == run.placement_id)) else { continue };
+            let Some(spec) = specs.iter().find(|spec| spec.image_id == id && (run.placement_id == 0 || spec.placement_id == run.placement_id)) else { continue };
             let image = unsafe { ghostty_kitty_graphics_image(graphics, id) };
             if image.is_null() {
                 continue;
@@ -997,10 +982,12 @@ impl Vt {
             // sprite per image, as sprites meeting at a row edge show seams.
             let bottom = |p: &Placement| i64::from(p.row) * i64::from(cell_height) + i64::from(p.offset[1]) + i64::from(p.height);
             let top = i64::from(placement.row) * i64::from(cell_height) + i64::from(placement.offset[1]);
-            let above = placements.iter_mut().find(|p: &&mut Placement| (p.image, p.generation, p.col, p.width, p.offset[0], p.cell_pixels)
+            let above = placements.iter_mut().find(|p: &&mut Placement| {
+                (p.image, p.generation, p.col, p.width, p.offset[0], p.cell_pixels)
                     == (placement.image, placement.generation, placement.col, placement.width, placement.offset[0], placement.cell_pixels)
-                && (p.source[0], p.source[2], p.source[1] + p.source[3]) == (placement.source[0], placement.source[2], placement.source[1])
-                && bottom(p) == top);
+                    && (p.source[0], p.source[2], p.source[1] + p.source[3]) == (placement.source[0], placement.source[2], placement.source[1])
+                    && bottom(p) == top
+            });
             match above {
                 Some(p) => {
                     p.height += placement.height;
@@ -1125,14 +1112,12 @@ impl Vt {
 
     fn cell_position(&self, reference: &GhosttyGridRef) -> Option<CellPosition> {
         let mut point = GhosttyPointCoordinate::default();
-        (unsafe { ghostty_terminal_point_from_grid_ref(self.term, reference, GHOSTTY_POINT_TAG_SCREEN, &mut point) } == GHOSTTY_SUCCESS)
-            .then_some(CellPosition { row: point.y, col: point.x })
+        (unsafe { ghostty_terminal_point_from_grid_ref(self.term, reference, GHOSTTY_POINT_TAG_SCREEN, &mut point) } == GHOSTTY_SUCCESS).then_some(CellPosition { row: point.y, col: point.x })
     }
 
     fn selection(&self) -> Option<GhosttySelection> {
         let mut selection = GhosttySelection { size: std::mem::size_of::<GhosttySelection>(), ..Default::default() };
-        (unsafe { ghostty_terminal_get(self.term, GHOSTTY_TERMINAL_DATA_SELECTION, &mut selection as *mut _ as *mut c_void) } == GHOSTTY_SUCCESS)
-            .then_some(selection)
+        (unsafe { ghostty_terminal_get(self.term, GHOSTTY_TERMINAL_DATA_SELECTION, &mut selection as *mut _ as *mut c_void) } == GHOSTTY_SUCCESS).then_some(selection)
     }
 
     pub fn selection_positions(&self) -> Option<SelectionPositions> {
@@ -1146,12 +1131,9 @@ impl Vt {
         }
         let at = at.unwrap_or_else(|| self.cursor_position());
         let reference = self.grid_ref(GHOSTTY_POINT_TAG_SCREEN, at.col, at.row).ok_or("terminal.select at is outside the screen and history")?;
-        let mut selection = GhosttySelection {
-            size: std::mem::size_of::<GhosttySelection>(), start: reference, end: reference, ..Default::default()
-        };
+        let mut selection = GhosttySelection { size: std::mem::size_of::<GhosttySelection>(), start: reference, end: reference, ..Default::default() };
         let result = if let Some(to) = to {
-            selection.end = self.grid_ref(GHOSTTY_POINT_TAG_SCREEN, to.col, to.row)
-                .ok_or("terminal.select to is outside the screen and history")?;
+            selection.end = self.grid_ref(GHOSTTY_POINT_TAG_SCREEN, to.col, to.row).ok_or("terminal.select to is outside the screen and history")?;
             if mode == "line" {
                 let last_col = self.cols.saturating_sub(1);
                 (selection.start.x, selection.end.x) = if at.row <= to.row { (0, last_col) } else { (last_col, 0) };
@@ -1164,7 +1146,8 @@ impl Vt {
                     unsafe { ghostty_terminal_select_word(self.term, &options, &mut selection) }
                 }
                 "line" => {
-                    let options = GhosttyTerminalSelectLineOptions { size: std::mem::size_of::<GhosttyTerminalSelectLineOptions>(), ref_: reference, semantic_prompt_boundary: true, ..Default::default() };
+                    let options =
+                        GhosttyTerminalSelectLineOptions { size: std::mem::size_of::<GhosttyTerminalSelectLineOptions>(), ref_: reference, semantic_prompt_boundary: true, ..Default::default() };
                     unsafe { ghostty_terminal_select_line(self.term, &options, &mut selection) }
                 }
                 _ => GHOSTTY_SUCCESS,
@@ -1177,7 +1160,9 @@ impl Vt {
         if result != GHOSTTY_SUCCESS {
             return Err("terminal.select could not select that cell".into());
         }
-        unsafe { ghostty_terminal_set(self.term, GHOSTTY_TERMINAL_OPT_SELECTION, &selection as *const _ as *const c_void); }
+        unsafe {
+            ghostty_terminal_set(self.term, GHOSTTY_TERMINAL_OPT_SELECTION, &selection as *const _ as *const c_void);
+        }
         if let Some(to) = to {
             self.follow_selection_row(to.row);
         }
@@ -1223,7 +1208,9 @@ impl Vt {
         }
         // Convert before installing the snapshot: any mutating call invalidates its refs.
         let end = self.cell_position(&selection.end).ok_or("selection end is outside the screen")?;
-        unsafe { ghostty_terminal_set(self.term, GHOSTTY_TERMINAL_OPT_SELECTION, &selection as *const _ as *const c_void); }
+        unsafe {
+            ghostty_terminal_set(self.term, GHOSTTY_TERMINAL_OPT_SELECTION, &selection as *const _ as *const c_void);
+        }
         self.follow_selection_row(end.row);
         Ok(())
     }
@@ -1410,7 +1397,8 @@ impl Vt {
             Some((_, text, spots, at)) => self.link_in(&text, &spots, top, at, &mut find, LinkScan::Joined),
             None if fresh => hit,
             None => self.link_in(&text, &spots, top, at, &mut find, LinkScan::Plain),
-        }.or_else(|| self.link_in(&text, &spots, top, at, &mut find, LinkScan::Unresolved))
+        }
+        .or_else(|| self.link_in(&text, &spots, top, at, &mut find, LinkScan::Unresolved))
     }
 
     /// Whether the terminal wrapped screen row `y` onto the next.
@@ -1440,10 +1428,7 @@ impl Vt {
             if matches!(width, GHOSTTY_CELL_WIDE_SPACER_HEAD | GHOSTTY_CELL_WIDE_SPACER_TAIL) {
                 continue;
             }
-            cells.push(TextCell {
-                text: cell_grapheme(&reference),
-                wide: width == GHOSTTY_CELL_WIDE_WIDE,
-            });
+            cells.push(TextCell { text: cell_grapheme(&reference), wide: width == GHOSTTY_CELL_WIDE_WIDE });
         }
         Some(TextRow { cells, wrapped })
     }
@@ -1665,7 +1650,9 @@ impl Vt {
         let Some(search) = self.search.filter(|_| self.search_active) else { return false };
         let before = (self.search_progress, self.search_spans.clone());
         let mut status = GHOSTTY_SEARCH_STATUS_COMPLETE;
-        unsafe { ghostty_search_get(search, GHOSTTY_SEARCH_DATA_STATUS, &mut status as *mut _ as *mut c_void); }
+        unsafe {
+            ghostty_search_get(search, GHOSTTY_SEARCH_DATA_STATUS, &mut status as *mut _ as *mut c_void);
+        }
         if status == GHOSTTY_SEARCH_STATUS_FEED_REQUIRED {
             self.feed_search();
         }
@@ -1694,7 +1681,9 @@ impl Vt {
             return;
         }
         let mut status = GHOSTTY_SEARCH_STATUS_COMPLETE;
-        unsafe { ghostty_search_get(search, GHOSTTY_SEARCH_DATA_STATUS, &mut status as *mut _ as *mut c_void); }
+        unsafe {
+            ghostty_search_get(search, GHOSTTY_SEARCH_DATA_STATUS, &mut status as *mut _ as *mut c_void);
+        }
         self.read_search_data(search, status);
     }
 
@@ -1702,9 +1691,7 @@ impl Vt {
         let mut total = 0usize;
         let _ = unsafe { ghostty_search_get(search, GHOSTTY_SEARCH_DATA_TOTAL_MATCHES, &mut total as *mut _ as *mut c_void) };
         let mut selected_index = 0usize;
-        let selected = unsafe {
-            ghostty_search_get(search, GHOSTTY_SEARCH_DATA_SELECTED_INDEX, &mut selected_index as *mut _ as *mut c_void) == GHOSTTY_SUCCESS
-        }.then_some(selected_index);
+        let selected = unsafe { ghostty_search_get(search, GHOSTTY_SEARCH_DATA_SELECTED_INDEX, &mut selected_index as *mut _ as *mut c_void) == GHOSTTY_SUCCESS }.then_some(selected_index);
         self.search_progress = SearchProgress { total, selected, complete: status == GHOSTTY_SEARCH_STATUS_COMPLETE };
 
         // Ghostty returns viewport-only snapshots, not pointers into terminal
@@ -1714,9 +1701,7 @@ impl Vt {
         let result = unsafe { ghostty_search_get(search, GHOSTTY_SEARCH_DATA_VIEWPORT_MATCHES, &mut buffer as *mut _ as *mut c_void) };
         let mut matches = Vec::new();
         if result == GHOSTTY_OUT_OF_SPACE && buffer.len > 0 {
-            matches = std::iter::repeat_with(|| GhosttySelection { size: std::mem::size_of::<GhosttySelection>(), ..Default::default() })
-                .take(buffer.len)
-                .collect();
+            matches = std::iter::repeat_with(|| GhosttySelection { size: std::mem::size_of::<GhosttySelection>(), ..Default::default() }).take(buffer.len).collect();
             buffer.ptr = matches.as_mut_ptr();
             buffer.cap = matches.len();
             buffer.len = 0;
@@ -1730,14 +1715,14 @@ impl Vt {
         }
 
         let mut selected_match = GhosttySelection { size: std::mem::size_of::<GhosttySelection>(), ..Default::default() };
-        let has_selected_match = unsafe {
-            ghostty_search_get(search, GHOSTTY_SEARCH_DATA_SELECTED_MATCH, &mut selected_match as *mut _ as *mut c_void) == GHOSTTY_SUCCESS
-        };
+        let has_selected_match = unsafe { ghostty_search_get(search, GHOSTTY_SEARCH_DATA_SELECTED_MATCH, &mut selected_match as *mut _ as *mut c_void) == GHOSTTY_SUCCESS };
         let mut spans = Vec::new();
         for matched in matches.iter().take(buffer.len) {
             let selected = if has_selected_match {
                 let mut equal = false;
-                unsafe { ghostty_terminal_selection_equal(self.term, matched, &selected_match, &mut equal); }
+                unsafe {
+                    ghostty_terminal_selection_equal(self.term, matched, &selected_match, &mut equal);
+                }
                 equal
             } else {
                 false
@@ -1868,8 +1853,7 @@ impl Vt {
             ghostty_render_state_get(state, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &mut self.rows_it as *mut _ as *mut c_void);
             while ghostty_render_state_row_iterator_next(self.rows_it) {
                 let mut sel = GhosttyRenderStateRowSelection { size: std::mem::size_of::<GhosttyRenderStateRowSelection>(), ..Default::default() };
-                let selected = ghostty_render_state_row_get(self.rows_it, GHOSTTY_RENDER_STATE_ROW_DATA_SELECTION, &mut sel as *mut _ as *mut c_void)
-                    == GHOSTTY_SUCCESS;
+                let selected = ghostty_render_state_row_get(self.rows_it, GHOSTTY_RENDER_STATE_ROW_DATA_SELECTION, &mut sel as *mut _ as *mut c_void) == GHOSTTY_SUCCESS;
                 let selection = selected.then_some((sel.start_x, sel.end_x));
                 let mut id = GhosttyRenderStateRowId::default();
                 let known = ghostty_render_state_row_get(self.rows_it, GHOSTTY_RENDER_STATE_ROW_DATA_ID, &mut id as *mut _ as *mut c_void) == GHOSTTY_SUCCESS;
@@ -1933,17 +1917,9 @@ impl Vt {
             ghostty_render_state_row_cells_get(c, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE, &mut style as *mut _ as *mut c_void);
 
             let mut fg = GhosttyColorRgb::default();
-            let fg = if ghostty_render_state_row_cells_get(c, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_FG_COLOR, &mut fg as *mut _ as *mut c_void)
-                == GHOSTTY_SUCCESS
-            {
-                Rgb::from(fg)
-            } else {
-                fg_default
-            };
+            let fg = if ghostty_render_state_row_cells_get(c, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_FG_COLOR, &mut fg as *mut _ as *mut c_void) == GHOSTTY_SUCCESS { Rgb::from(fg) } else { fg_default };
             let mut bg = GhosttyColorRgb::default();
-            let bg = (ghostty_render_state_row_cells_get(c, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_BG_COLOR, &mut bg as *mut _ as *mut c_void)
-                == GHOSTTY_SUCCESS)
-                .then(|| Rgb::from(bg));
+            let bg = (ghostty_render_state_row_cells_get(c, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_BG_COLOR, &mut bg as *mut _ as *mut c_void) == GHOSTTY_SUCCESS).then(|| Rgb::from(bg));
 
             let (mut fg, mut bg) = (fg, bg);
             if style.inverse {
@@ -2035,9 +2011,7 @@ impl Vt {
             let printable = text.is_some_and(|t| !t.is_empty() && !t.chars().any(|c| c.is_control()));
             ghostty_key_event_set_consumed_mods(e, if printable { consumed } else { 0 });
             match text {
-                Some(t) if printable => {
-                    ghostty_key_event_set_utf8(e, t.as_ptr() as *const _, t.len())
-                }
+                Some(t) if printable => ghostty_key_event_set_utf8(e, t.as_ptr() as *const _, t.len()),
                 _ => ghostty_key_event_set_utf8(e, std::ptr::null(), 0),
             }
             ghostty_key_event_set_unshifted_codepoint(e, unshifted.map_or(0, |c| c as u32));
@@ -2148,11 +2122,7 @@ impl Drop for Vt {
 fn row_wraps(reference: &GhosttyGridRef) -> bool {
     let mut row: GhosttyRow = Default::default();
     let mut wrapped = false;
-    unsafe {
-        ghostty_grid_ref_row(reference, &mut row) == GHOSTTY_SUCCESS
-            && ghostty_row_get(row, GHOSTTY_ROW_DATA_WRAP, &mut wrapped as *mut _ as *mut c_void) == GHOSTTY_SUCCESS
-            && wrapped
-    }
+    unsafe { ghostty_grid_ref_row(reference, &mut row) == GHOSTTY_SUCCESS && ghostty_row_get(row, GHOSTTY_ROW_DATA_WRAP, &mut wrapped as *mut _ as *mut c_void) == GHOSTTY_SUCCESS && wrapped }
 }
 
 fn cell_grapheme(reference: &GhosttyGridRef) -> String {
@@ -2232,9 +2202,7 @@ mod tests {
         assert_eq!(vt.cursor_position(), CellPosition { row: 12, col: 0 });
         vt.select_at(None, None, "cell").unwrap();
         vt.adjust_selection("left").unwrap();
-        assert_eq!(vt.selection_positions().unwrap(), SelectionPositions {
-            start: CellPosition { row: 12, col: 0 }, end: CellPosition { row: 11, col: 6 },
-        });
+        assert_eq!(vt.selection_positions().unwrap(), SelectionPositions { start: CellPosition { row: 12, col: 0 }, end: CellPosition { row: 11, col: 6 } });
         vt.adjust_selection("up").unwrap();
         vt.write(b"more output\r\n");
         vt.adjust_selection("page_up").unwrap();
@@ -2283,17 +2251,11 @@ mod tests {
         vt.select_at(Some(wrapped), None, "line").unwrap();
         assert_eq!(vt.selection_text().as_deref(), Some("abcdef"));
         vt.select_at(Some(wrapped), Some(blank), "line").unwrap();
-        assert_eq!(vt.selection_positions(), Some(SelectionPositions {
-            start: wrapped, end: CellPosition { row: 2, col: 4 },
-        }));
+        assert_eq!(vt.selection_positions(), Some(SelectionPositions { start: wrapped, end: CellPosition { row: 2, col: 4 } }));
         vt.select_at(Some(blank), Some(wrapped), "line").unwrap();
-        assert_eq!(vt.selection_positions(), Some(SelectionPositions {
-            start: CellPosition { row: 2, col: 4 }, end: wrapped,
-        }));
+        assert_eq!(vt.selection_positions(), Some(SelectionPositions { start: CellPosition { row: 2, col: 4 }, end: wrapped }));
         vt.select_at(Some(blank), Some(blank), "line").unwrap();
-        assert_eq!(vt.selection_positions(), Some(SelectionPositions {
-            start: CellPosition { row: 2, col: 0 }, end: CellPosition { row: 2, col: 4 },
-        }));
+        assert_eq!(vt.selection_positions(), Some(SelectionPositions { start: CellPosition { row: 2, col: 0 }, end: CellPosition { row: 2, col: 4 } }));
     }
 
     #[test]
@@ -2303,9 +2265,7 @@ mod tests {
         assert!(!vt.extend_selection(3, 1), "nothing to extend without a selection");
         vt.select_at(Some(CellPosition { row: 0, col: 6 }), None, "cell").unwrap();
         assert!(vt.extend_selection(5, 1));
-        assert_eq!(vt.selection_positions().unwrap(), SelectionPositions {
-            start: CellPosition { row: 0, col: 6 }, end: CellPosition { row: 1, col: 5 },
-        });
+        assert_eq!(vt.selection_positions().unwrap(), SelectionPositions { start: CellPosition { row: 0, col: 6 }, end: CellPosition { row: 1, col: 5 } });
         assert_eq!(vt.selection_text().as_deref(), Some("line\nsecond"));
         // Clicking before the start reverses it; the start stays put.
         assert!(vt.extend_selection(0, 0));
@@ -2800,10 +2760,7 @@ mod tests {
         for _ in 0..200_000 {
             vt.write(line.as_bytes());
         }
-        let memory = || {
-            std::fs::read_to_string("/proc/self/status").unwrap().lines()
-                .find(|line| line.starts_with("VmRSS:")).unwrap().to_owned()
-        };
+        let memory = || std::fs::read_to_string("/proc/self/status").unwrap().lines().find(|line| line.starts_with("VmRSS:")).unwrap().to_owned();
         let before = memory();
         let started = Instant::now();
         for _ in 0..1000 {
@@ -3195,7 +3152,13 @@ mod tests {
         let mut vt = Vt::new(13, 4);
         vt.write(b"one two three\r\nfour five six\r\nseven");
         let mut calls = Vec::new();
-        assert_eq!(vt.link_at(6, 1, |_: &str, _, scan| { calls.push(scan); None }), None);
+        assert_eq!(
+            vt.link_at(6, 1, |_: &str, _, scan| {
+                calls.push(scan);
+                None
+            }),
+            None
+        );
         assert_eq!(calls, [LinkScan::Plain, LinkScan::Unresolved]);
     }
 
@@ -3294,9 +3257,7 @@ mod tests {
         for line in 1..=50 {
             vt.write(format!("{line:04}\r\n").as_bytes());
         }
-        let visible = |vt: &mut Vt| -> Vec<String> {
-            vt.frame().rows.iter().map(|row| row.iter().map(|c| c.text.as_str()).collect::<String>()).collect()
-        };
+        let visible = |vt: &mut Vt| -> Vec<String> { vt.frame().rows.iter().map(|row| row.iter().map(|c| c.text.as_str()).collect::<String>()).collect() };
         vt.scroll_to_top();
         let top = visible(&mut vt);
         assert!(top[0].starts_with("0001"), "{top:?}");

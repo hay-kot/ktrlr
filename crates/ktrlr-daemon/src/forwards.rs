@@ -11,9 +11,9 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use ktrlr_kernel::Timestamp;
 use ktrlr_ops::core::ports::{PortClose, PortCloseOut, PortForward, PortForwardIn, PortForwardView, PortList, PortListOut};
 use ktrlr_proto::{ErrorKind, RpcError};
-use ktrlr_kernel::Timestamp;
 
 use crate::{Inner, Router, lock};
 
@@ -113,7 +113,10 @@ fn forward(inner: &Arc<Inner>, input: PortForwardIn) -> Result<PortForwardView, 
         inner.forwards.reap(&mut live);
         if let Some(existing) = live.get(&key) {
             return match input.local_port {
-                Some(wanted) if wanted != existing.local_port => Err(RpcError::new(ErrorKind::Conflict, format!("{}:{} is already forwarded to 127.0.0.1:{}", input.machine, input.port, existing.local_port)).hint(format!("ktrl port close {} {} first", input.machine, input.port))),
+                Some(wanted) if wanted != existing.local_port => {
+                    Err(RpcError::new(ErrorKind::Conflict, format!("{}:{} is already forwarded to 127.0.0.1:{}", input.machine, input.port, existing.local_port))
+                        .hint(format!("ktrl port close {} {} first", input.machine, input.port)))
+                }
                 _ => Ok(existing.view(&input.machine, input.port)),
             };
         }

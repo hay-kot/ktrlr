@@ -10,9 +10,11 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 
 use super::data::User;
-use super::memory_data::{FeedbackRow, MemoryDetail, Relocation, RevisionRow, UseRow, relocations, MemoryDraft, MemoryList, MemoryQuery, MemoryRow, ScopeChoice, add_params, edit_params, scope_choices, verdict_weight};
-use super::memory_query::{self, Query};
+use super::memory_data::{
+    FeedbackRow, MemoryDetail, MemoryDraft, MemoryList, MemoryQuery, MemoryRow, Relocation, RevisionRow, ScopeChoice, UseRow, add_params, edit_params, relocations, scope_choices, verdict_weight,
+};
 use super::memory_form::{FeedbackEvent, FeedbackForm, MemoryForm, MemoryFormEvent, RelocateEvent, RelocateForm, RetireEvent, RetireForm};
+use super::memory_query::{self, Query};
 use super::{DriveView, Load, ROW, ROW_HEIGHT, TOP_BAR_HEIGHT, retry_button};
 use crate::markdown;
 use crate::settings::{color as c, z};
@@ -60,7 +62,26 @@ pub(super) struct Memories {
 
 impl Memories {
     pub(super) fn new() -> Self {
-        Memories { open: false, list: None, selected: None, detail: None, width: SideWidth::load(LIST), scroll: ScrollHandle::new(), user: None, seen: (0, 0, 0), edit: None, retire: None, relocate: None, feedback: None, history: None, search: None, query: Query::default(), writing: false, uses: None, retire_after: None }
+        Memories {
+            open: false,
+            list: None,
+            selected: None,
+            detail: None,
+            width: SideWidth::load(LIST),
+            scroll: ScrollHandle::new(),
+            user: None,
+            seen: (0, 0, 0),
+            edit: None,
+            retire: None,
+            relocate: None,
+            feedback: None,
+            history: None,
+            search: None,
+            query: Query::default(),
+            writing: false,
+            uses: None,
+            retire_after: None,
+        }
     }
 
     /// No list read yet: the project's record was not known when it opened.
@@ -95,10 +116,15 @@ impl DriveView {
         };
         self.memories.seen = seen();
         if query.mine {
-            self.load(window, cx, |b| b.user(), |this, user, _, cx| {
-                this.memories.user = user.ok();
-                cx.notify();
-            });
+            self.load(
+                window,
+                cx,
+                |b| b.user(),
+                |this, user, _, cx| {
+                    this.memories.user = user.ok();
+                    cx.notify();
+                },
+            );
         } else {
             self.memories.user = None;
         }
@@ -118,26 +144,31 @@ impl DriveView {
             None => self.memories.list = Some((query.clone(), Load::Loading)),
         }
         let asked = query.clone();
-        self.load(window, cx, move |b| b.memories(&query), move |this, result, window, cx| {
-            let Some((query, load)) = &mut this.memories.list else { return };
-            if *query != asked {
-                return;
-            }
-            *load = Load::from_result(result.map_err(SharedString::from));
-            let ready = matches!(load, Load::Ready(_));
-            this.refresh_memory_filter(cx);
-            // A memory that left the list (deleted, retired, moved to another scope) is not shown on.
-            let selected = this.memories.selected.clone();
-            match selected {
-                Some(id) if ready && !this.memories.rows().iter().any(|r| r.id == id) => {
-                    this.memories.selected = None;
-                    this.memories.detail = None;
+        self.load(
+            window,
+            cx,
+            move |b| b.memories(&query),
+            move |this, result, window, cx| {
+                let Some((query, load)) = &mut this.memories.list else { return };
+                if *query != asked {
+                    return;
                 }
-                Some(id) => this.read_memory(id, window, cx),
-                None => {}
-            }
-            cx.notify();
-        });
+                *load = Load::from_result(result.map_err(SharedString::from));
+                let ready = matches!(load, Load::Ready(_));
+                this.refresh_memory_filter(cx);
+                // A memory that left the list (deleted, retired, moved to another scope) is not shown on.
+                let selected = this.memories.selected.clone();
+                match selected {
+                    Some(id) if ready && !this.memories.rows().iter().any(|r| r.id == id) => {
+                        this.memories.selected = None;
+                        this.memories.detail = None;
+                    }
+                    Some(id) => this.read_memory(id, window, cx),
+                    None => {}
+                }
+                cx.notify();
+            },
+        );
     }
 
     /// A memory event, a reconnect, a failed read or a machine back since the list was read: read the list again.
@@ -256,44 +287,61 @@ impl DriveView {
     /// Reads the selected memory's newest uses. A read again that fails keeps the uses that were shown.
     fn load_memory_uses(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         let asked = id.clone();
-        self.load(window, cx, move |b| b.memory_uses(&id), move |this, result, _, cx| {
-            if this.memories.selected.as_deref() != Some(asked.as_str()) {
-                return;
-            }
-            if result.is_ok() || !matches!(this.memories.uses, Some(Load::Ready(_))) {
-                this.memories.uses = Some(Load::from_result(result.map_err(SharedString::from)));
-            }
-            cx.notify();
-        });
+        self.load(
+            window,
+            cx,
+            move |b| b.memory_uses(&id),
+            move |this, result, _, cx| {
+                if this.memories.selected.as_deref() != Some(asked.as_str()) {
+                    return;
+                }
+                if result.is_ok() || !matches!(this.memories.uses, Some(Load::Ready(_))) {
+                    this.memories.uses = Some(Load::from_result(result.map_err(SharedString::from)));
+                }
+                cx.notify();
+            },
+        );
     }
 
     fn read_memory(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         let asked = id.clone();
         self.load_memory_uses(id.clone(), window, cx);
-        self.load(window, cx, move |b| b.memory(&id), move |this, result, window, cx| {
-            if this.memories.selected.as_deref() != Some(asked.as_str()) {
-                return;
-            }
-            let loaded = result.is_ok();
-            // A read again that fails keeps the memory that was shown: the list marks its machine as unreachable.
-            if loaded || !matches!(this.memories.detail, Some(Load::Ready(_))) {
-                this.memories.detail = Some(Load::from_result(result.map_err(SharedString::from)));
-            }
-            if this.memories.retire_after.as_deref() == Some(asked.as_str()) {
-                this.memories.retire_after = None;
-                if loaded {
-                    this.ask_retire_memory(window, cx);
+        self.load(
+            window,
+            cx,
+            move |b| b.memory(&id),
+            move |this, result, window, cx| {
+                if this.memories.selected.as_deref() != Some(asked.as_str()) {
+                    return;
                 }
-            }
-            cx.notify();
-        });
+                let loaded = result.is_ok();
+                // A read again that fails keeps the memory that was shown: the list marks its machine as unreachable.
+                if loaded || !matches!(this.memories.detail, Some(Load::Ready(_))) {
+                    this.memories.detail = Some(Load::from_result(result.map_err(SharedString::from)));
+                }
+                if this.memories.retire_after.as_deref() == Some(asked.as_str()) {
+                    this.memories.retire_after = None;
+                    if loaded {
+                        this.ask_retire_memory(window, cx);
+                    }
+                }
+                cx.notify();
+            },
+        );
     }
 
     /// Up, Down, Home, End and the Page keys move the selection itself while the page has the keyboard: the
     /// list has a detail pane, so the row that is selected is the row that is open (as in Runs and the Inbox).
     pub(super) fn memories_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let typing = self.memories.search.as_ref().is_some_and(|(f, _)| f.read(cx).typing(window, cx));
-        if !self.memories.open || typing || keystroke.modifiers.modified() || self.tree_focus.contains_focused(window, cx) || self.memories.edit.is_some() || self.memories.retire.is_some() || self.memories.relocate.is_some() {
+        if !self.memories.open
+            || typing
+            || keystroke.modifiers.modified()
+            || self.tree_focus.contains_focused(window, cx)
+            || self.memories.edit.is_some()
+            || self.memories.retire.is_some()
+            || self.memories.relocate.is_some()
+        {
             return false;
         }
         let key = match nav_key(&keystroke.key) {
@@ -409,28 +457,33 @@ impl DriveView {
         let note = match &self.memories.list {
             None if let Some(id) = self.missing_project() => Some(ui::empty_hint(super::missing_project_text(id)).into_any_element()),
             None => Some(ui::empty_hint(ui::load::LOADING).into_any_element()),
-            Some((_, load @ Load::Failed(e))) if self.shown_failure(load).is_some() => Some(ui::failed_note("drive-memories-failed", e.clone(), ui::Place::List, Some(retry_button("drive-memories-retry", cx)))),
+            Some((_, load @ Load::Failed(e))) if self.shown_failure(load).is_some() => {
+                Some(ui::failed_note("drive-memories-failed", e.clone(), ui::Place::List, Some(retry_button("drive-memories-retry", cx))))
+            }
             Some((_, Load::Failed(_))) => Some(ui::empty_hint(ui::load::LOADING).into_any_element()),
             Some((_, Load::Ready(list))) if !list.rows.is_empty() && self.memories.shown_rows().next().is_none() => Some(ui::empty_hint("No memory matches the filter.").into_any_element()),
             Some((_, load)) => ui::load_note("drive-memories-note", load, |list| list.rows.is_empty(), &empty_text, ui::Place::List),
         };
         let rows: Vec<AnyElement> = self.memories.shown_rows().map(|row| self.memory_row(row, cx)).collect();
         let search = self.memories.search.as_ref().map(|(field, _)| {
-            div().debug_selector(|| "drive-memories-search-row".into()).flex().flex_none().items_center().h(z(ui::shell::BAR)).pl(z(16.0)).pr(z(8.0)).border_b_1().border_color(c("border")).child(div().flex_1().min_w_0().child(field.clone()))
+            div()
+                .debug_selector(|| "drive-memories-search-row".into())
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(z(ui::shell::BAR))
+                .pl(z(16.0))
+                .pr(z(8.0))
+                .border_b_1()
+                .border_color(c("border"))
+                .child(div().flex_1().min_w_0().child(field.clone()))
         });
         let strip_lines = match &self.memories.list {
             Some((_, Load::Ready(list))) => list.unreachable.iter().map(|(m, e)| ui::connection_strip::line(m, e)).collect(),
             _ => Vec::new(),
         };
-        let list = div()
-            .id("drive-memories-list")
-            .debug_selector(|| "drive-memories-list".into())
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.memories.scroll)
-            .children(rows)
-            .children(note);
+        let list =
+            div().id("drive-memories-list").debug_selector(|| "drive-memories-list".into()).flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.memories.scroll).children(rows).children(note);
         let left = self
             .memories
             .width
@@ -462,20 +515,23 @@ impl DriveView {
         let selected = self.memories.selected.as_deref() == Some(row.id.as_str());
         let selector = format!("drive-memory-{}", row.id);
         let status = (row.status != "active" && !row.status.is_empty()).then(|| row.status.clone()).unwrap_or_default();
-        let meta = [status, row.cites_stale.then(|| "stale".to_owned()).unwrap_or_default(), row.scope.clone(), row.author.clone(), score(row.score)].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
+        let meta = [status, row.cites_stale.then(|| "stale".to_owned()).unwrap_or_default(), row.scope.clone(), row.author.clone(), score(row.score)]
+            .into_iter()
+            .filter(|p| !p.is_empty())
+            .collect::<Vec<_>>()
+            .join(" \u{b7} ");
         let offline = row.stale.then(|| format!("{} is offline: this is the memory as it was last seen", row.machine));
         let retired = row.status == "retired";
         let id = row.id.clone();
         // Candidates for retiring (`is:unused`) each carry Retire, which asks why as the memory's own Retire does.
         let retire = (self.memories.query.wants_unused() && row.status == "active" && !row.stale).then(|| {
             let id = row.id.clone();
-            Button::new(SharedString::from(format!("drive-memory-retire-row-{}", row.id)), "Retire", ButtonKind::Secondary)
-                .compact()
-                .disabled(self.memories.writing)
-                .on_click(cx.listener(move |this, _, window, cx| {
+            Button::new(SharedString::from(format!("drive-memory-retire-row-{}", row.id)), "Retire", ButtonKind::Secondary).compact().disabled(self.memories.writing).on_click(cx.listener(
+                move |this, _, window, cx| {
                     cx.stop_propagation();
                     this.retire_from_row(id.clone(), window, cx);
-                }))
+                },
+            ))
         });
         ui::list_row(SharedString::from(selector.clone()), LIST_ROW_GROUP, tokens::size::LIST_ROW_TALL, selected)
             .debug_selector(move || selector.clone())
@@ -554,20 +610,32 @@ impl DriveView {
 
     /// Runs a memory write on the daemon, then reads the list and the memory again: the event that follows would too,
     /// but a write answers sooner. `done` hears the result first, so a form can keep what was typed when it fails.
-    fn write_memory(&mut self, method: &'static str, params: Value, window: &mut Window, cx: &mut Context<Self>, done: impl FnOnce(&mut Self, Result<Value, String>, &mut Window, &mut Context<Self>) + 'static) {
+    fn write_memory(
+        &mut self,
+        method: &'static str,
+        params: Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, Result<Value, String>, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         self.memories.writing = true;
         cx.notify();
-        self.load(window, cx, move |b| b.memory_write(method, params), move |this, result, window, cx| {
-            this.memories.writing = false;
-            let result = result.map_err(|e| e.message);
-            done(this, result, window, cx);
-            this.load_memories(window, cx);
-            // Every write is a revision, so an open history reads again.
-            if this.memories.history.is_some() {
-                this.load_memory_history(window, cx);
-            }
-            cx.notify();
-        });
+        self.load(
+            window,
+            cx,
+            move |b| b.memory_write(method, params),
+            move |this, result, window, cx| {
+                this.memories.writing = false;
+                let result = result.map_err(|e| e.message);
+                done(this, result, window, cx);
+                this.load_memories(window, cx);
+                // Every write is a revision, so an open history reads again.
+                if this.memories.history.is_some() {
+                    this.load_memory_history(window, cx);
+                }
+                cx.notify();
+            },
+        );
     }
 
     /// Where a new memory can go: one place per Drive project.
@@ -646,15 +714,20 @@ impl DriveView {
     fn load_memory_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.memories.selected.clone() else { return };
         let asked = id.clone();
-        self.load(window, cx, move |b| b.memory_revisions(&id), move |this, result, _, cx| {
-            if this.memories.selected.as_deref() != Some(asked.as_str()) || this.memories.history.is_none() {
-                return;
-            }
-            if result.is_ok() || !matches!(this.memories.history, Some(Load::Ready(_))) {
-                this.memories.history = Some(Load::from_result(result.map_err(SharedString::from)));
-            }
-            cx.notify();
-        });
+        self.load(
+            window,
+            cx,
+            move |b| b.memory_revisions(&id),
+            move |this, result, _, cx| {
+                if this.memories.selected.as_deref() != Some(asked.as_str()) || this.memories.history.is_none() {
+                    return;
+                }
+                if result.is_ok() || !matches!(this.memories.history, Some(Load::Ready(_))) {
+                    this.memories.history = Some(Load::from_result(result.map_err(SharedString::from)));
+                }
+                cx.notify();
+            },
+        );
     }
 
     /// Undoes `rev` and every change after it, as one new change: so a restore can itself be undone, and needs no confirm.
@@ -829,19 +902,30 @@ impl DriveView {
     fn memory_actions(&self, memory: &MemoryDetail, cx: &mut Context<Self>) -> Div {
         let busy = self.memories.writing;
         let approve = if memory.approved() {
-            Button::new("drive-memory-unapprove", "Remove approval", ButtonKind::Secondary).compact().disabled(busy).on_click(cx.listener(|this, _, window, cx| this.set_memory_approval(false, window, cx)))
+            Button::new("drive-memory-unapprove", "Remove approval", ButtonKind::Secondary)
+                .compact()
+                .disabled(busy)
+                .on_click(cx.listener(|this, _, window, cx| this.set_memory_approval(false, window, cx)))
         } else {
             Button::new("drive-memory-approve", "Approve", ButtonKind::Primary).compact().disabled(busy).on_click(cx.listener(|this, _, window, cx| this.set_memory_approval(true, window, cx)))
         };
         let retire = if memory.status == "retired" {
             Button::new("drive-memory-restore", "Restore", ButtonKind::Secondary).compact().disabled(busy).on_click(cx.listener(|this, _, window, cx| this.restore_memory(window, cx)))
         } else {
-            Button::new("drive-memory-retire-open", "Retire", ButtonKind::Secondary).compact().disabled(busy || self.memories.retire.is_some()).on_click(cx.listener(|this, _, window, cx| this.ask_retire_memory(window, cx)))
+            Button::new("drive-memory-retire-open", "Retire", ButtonKind::Secondary)
+                .compact()
+                .disabled(busy || self.memories.retire.is_some())
+                .on_click(cx.listener(|this, _, window, cx| this.ask_retire_memory(window, cx)))
         };
         let can_relocate = !self.memory_relocations().is_empty();
         let relocate = div()
             .id("drive-memory-relocate-open-tip")
-            .child(Button::new("drive-memory-relocate-open", "Move or copy", ButtonKind::Secondary).compact().disabled(busy || !can_relocate || self.memories.relocate.is_some()).on_click(cx.listener(|this, _, window, cx| this.ask_relocate_memory(window, cx))))
+            .child(
+                Button::new("drive-memory-relocate-open", "Move or copy", ButtonKind::Secondary)
+                    .compact()
+                    .disabled(busy || !can_relocate || self.memories.relocate.is_some())
+                    .on_click(cx.listener(|this, _, window, cx| this.ask_relocate_memory(window, cx))),
+            )
             .when(!can_relocate, |d| d.tooltip(|_, cx| cx.new(|_| ui::Tip("No other scope on its machine and no other machine to copy it to".into())).into()));
         let id = memory.id.clone();
         let delete = Button::new("drive-memory-delete", "Delete", ButtonKind::Secondary).compact().disabled(busy).on_click(cx.listener(move |_, _, _, cx| {
@@ -883,7 +967,8 @@ impl DriveView {
                 .text_color(c("foreground"))
                 .child("A quote it cites is gone from its repository's main folder on its machine. Check it, then Edit its cites, or Retire it.")
         });
-        let cites = (!memory.cites.is_empty()).then(|| div().font_family(mono.clone()).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).children(memory.cites.iter().map(|cite| div().truncate().child(cite.clone()))));
+        let cites = (!memory.cites.is_empty())
+            .then(|| div().font_family(mono.clone()).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).children(memory.cites.iter().map(|cite| div().truncate().child(cite.clone()))));
         let verified = memory.approved().then(|| verified_mark("drive-memory-verified".into()));
         div()
             .id("drive-memory-scroll")
@@ -896,7 +981,16 @@ impl DriveView {
                     .gap(z(10.0))
                     .px(z(32.0))
                     .py(z(24.0))
-                    .child(div().flex().items_center().gap(z(8.0)).child(div().min_w_0().text_size(z(tokens::text::HEADING)).font_weight(FontWeight::SEMIBOLD).child(memory.title.clone())).children(verified).children(stale_mark).children(retired))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(z(8.0))
+                            .child(div().min_w_0().text_size(z(tokens::text::HEADING)).font_weight(FontWeight::SEMIBOLD).child(memory.title.clone()))
+                            .children(verified)
+                            .children(stale_mark)
+                            .children(retired),
+                    )
                     .child(div().font_family(mono).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(memory.scope.clone()))
                     .child(quiet(facts))
                     .children(reason)
@@ -908,7 +1002,14 @@ impl DriveView {
                     .children(paths)
                     .children(cites)
                     // An empty body draws nothing: its rule would sit right over Feedback's.
-                    .when(!memory.body.trim().is_empty(), |d| d.child(div().pt(z(6.0)).border_t_1().border_color(c("border")).child(markdown::Body::new(SharedString::from(format!("drive-memory-body-{}", memory.id)), memory.body.clone()).long_form(markdown::reader::settings_for(markdown::reader::Surface::Memories)))))
+                    .when(!memory.body.trim().is_empty(), |d| {
+                        d.child(
+                            div().pt(z(6.0)).border_t_1().border_color(c("border")).child(
+                                markdown::Body::new(SharedString::from(format!("drive-memory-body-{}", memory.id)), memory.body.clone())
+                                    .long_form(markdown::reader::settings_for(markdown::reader::Surface::Memories)),
+                            ),
+                        )
+                    })
                     .child(self.memory_feedback(memory))
                     .child(self.memory_uses(memory, cx))
                     .child(self.memory_history(memory, cx)),
@@ -969,7 +1070,14 @@ impl DriveView {
             .pt(z(12.0))
             .border_t_1()
             .border_color(c("border"))
-            .child(div().flex().items_center().gap(z(8.0)).child(ui::section_label("Uses")).child(div().debug_selector(|| "drive-memory-use-count".into()).flex_1().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(count)))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(z(8.0))
+                    .child(ui::section_label("Uses"))
+                    .child(div().debug_selector(|| "drive-memory-use-count".into()).flex_1().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(count)),
+            )
             .children(body)
     }
 
@@ -1028,7 +1136,12 @@ impl DriveView {
             .child(
                 div()
                     .id(SharedString::from(format!("drive-memory-revert-{rev}-tip")))
-                    .child(Button::new(SharedString::from(format!("drive-memory-revert-{rev}")), "Restore before this", ButtonKind::Secondary).compact().disabled(self.memories.writing).on_click(cx.listener(move |this, _, window, cx| this.restore_revision(rev, window, cx))))
+                    .child(
+                        Button::new(SharedString::from(format!("drive-memory-revert-{rev}")), "Restore before this", ButtonKind::Secondary)
+                            .compact()
+                            .disabled(self.memories.writing)
+                            .on_click(cx.listener(move |this, _, window, cx| this.restore_revision(rev, window, cx))),
+                    )
                     .tooltip(|_, cx| cx.new(|_| ui::Tip("Undo this change and every later one, as a new change you can undo too".into())).into()),
             )
     }
@@ -1126,7 +1239,10 @@ mod tests {
     impl Backend for Store {
         fn projects(&self) -> Result<Projects, String> {
             let project = |machine: &str, kind, name: &str| Project { id: format!("{machine}/drive/{name}"), machine: machine.into(), kind, name: name.into(), documents: 0, root: None };
-            Ok(Projects { projects: vec![project("local", ProjectKind::Repo, "acme/app"), project("local", ProjectKind::Personal, "personal"), project("box", ProjectKind::Repo, "acme/app")], unreachable: vec![] })
+            Ok(Projects {
+                projects: vec![project("local", ProjectKind::Repo, "acme/app"), project("local", ProjectKind::Personal, "personal"), project("box", ProjectKind::Repo, "acme/app")],
+                unreachable: vec![],
+            })
         }
         fn list(&self, _: &str) -> Result<Vec<Entry>, String> {
             Ok(vec![])
@@ -1176,7 +1292,8 @@ mod tests {
             if *self.uses_unreachable.lock().unwrap() {
                 memory["machine"] = json!("box");
             }
-            Ok(MemoryDetail::from_json(&json!({ "memory": memory, "feedback": feedback, "revisions": revisions, "stale": stale, "recalled_count": 2, "last_recalled_at": "2026-12-07T12:00:00Z" })).unwrap())
+            Ok(MemoryDetail::from_json(&json!({ "memory": memory, "feedback": feedback, "revisions": revisions, "stale": stale, "recalled_count": 2, "last_recalled_at": "2026-12-07T12:00:00Z" }))
+                .unwrap())
         }
         fn memory_revisions(&self, _: &str) -> Result<Vec<super::RevisionRow>, String> {
             Ok(super::RevisionRow::list_from_json(&json!({ "revisions": *self.revisions.lock().unwrap() })))
@@ -1201,7 +1318,11 @@ mod tests {
                 "memory.approve" => *self.approved.lock().unwrap() = params.get("remove").is_none(),
                 "memory.retire" => *self.retired.lock().unwrap() = params["reason"].as_str().map(str::to_owned),
                 "memory.restore" => *self.retired.lock().unwrap() = None,
-                "memory.feedback" => self.feedback.lock().unwrap().push(json!({ "verdict": params["verdict"], "note": params.get("note").cloned().unwrap_or(json!("")), "by_kind": "human", "by": "sam", "created_at": "2026-12-07T12:00:00Z" })),
+                "memory.feedback" => self
+                    .feedback
+                    .lock()
+                    .unwrap()
+                    .push(json!({ "verdict": params["verdict"], "note": params.get("note").cloned().unwrap_or(json!("")), "by_kind": "human", "by": "sam", "created_at": "2026-12-07T12:00:00Z" })),
                 "memory.add" => {
                     if params["scope"] == "repo/acme/app" {
                         self.added.lock().unwrap().push("mem-new".into());
@@ -1267,10 +1388,14 @@ mod tests {
     }
 
     fn runs(events: &Events) -> Vec<(String, Value)> {
-        events.borrow().iter().filter_map(|e| match e {
-            DriveEvent::Run { name, args } => Some((name.to_string(), args.clone())),
-            _ => None,
-        }).collect()
+        events
+            .borrow()
+            .iter()
+            .filter_map(|e| match e {
+                DriveEvent::Run { name, args } => Some((name.to_string(), args.clone())),
+                _ => None,
+            })
+            .collect()
     }
 
     #[gpui::test]
@@ -1281,18 +1406,25 @@ mod tests {
             Some(super::Load::Ready(rows)) => rows.iter().map(|r| (r.op.clone(), r.session.clone(), r.place.clone(), r.acted.clone())).collect::<Vec<_>>(),
             other => panic!("the uses read: {other:?}"),
         });
-        assert_eq!(rows, [
-            ("recall".to_owned(), "box/s-1a2b".to_owned(), "acme/app".to_owned(), vec!["used".to_owned()]),
-            ("show".to_owned(), "local/s-9".to_owned(), "home".to_owned(), vec![]),
-            ("search".to_owned(), String::new(), String::new(), vec![]),
-        ]);
+        assert_eq!(
+            rows,
+            [
+                ("recall".to_owned(), "box/s-1a2b".to_owned(), "acme/app".to_owned(), vec!["used".to_owned()]),
+                ("show".to_owned(), "local/s-9".to_owned(), "home".to_owned(), vec![]),
+                ("search".to_owned(), String::new(), String::new(), vec![]),
+            ]
+        );
         for drawn in ["drive-memory-uses", "drive-memory-use-count", "drive-memory-use-0", "drive-memory-use-2"] {
             assert!(cx.debug_bounds(drawn).is_some(), "{drawn}");
         }
         assert!(cx.debug_bounds("drive-memory-use-session-2").is_none(), "a call with no session has no link");
         click(cx, "drive-memory-use-session-0");
         click(cx, "drive-memory-use-session-1");
-        assert_eq!(runs(&events), [("space.select".to_owned(), json!({ "id": "box/s-1a2b" })), ("space.select".to_owned(), json!({ "id": "s-9" }))], "this machine's session is named bare, as its space is");
+        assert_eq!(
+            runs(&events),
+            [("space.select".to_owned(), json!({ "id": "box/s-1a2b" })), ("space.select".to_owned(), json!({ "id": "s-9" }))],
+            "this machine's session is named bare, as its space is"
+        );
     }
 
     #[gpui::test]
@@ -1423,7 +1555,10 @@ mod tests {
         let form = new_form(cx, &view);
         form.update_in(cx, |f, window, cx| f.set_for_test("Run the gate after a push", "Use `just test`.", window, cx));
         click(cx, "drive-memory-form-save");
-        assert_eq!(writes(&store), [("memory.add".to_owned(), json!({ "title": "Run the gate after a push", "kind": "lesson", "scope": "repo/acme/app", "machine": "local", "body": "Use `just test`." }))]);
+        assert_eq!(
+            writes(&store),
+            [("memory.add".to_owned(), json!({ "title": "Run the gate after a push", "kind": "lesson", "scope": "repo/acme/app", "machine": "local", "body": "Use `just test`." }))]
+        );
         view.read_with(cx, |v, _| {
             assert!(v.memories.edit.is_none(), "an add closes the form");
             assert_eq!(v.selected_memory(), Some("mem-new"), "and shows the new memory");

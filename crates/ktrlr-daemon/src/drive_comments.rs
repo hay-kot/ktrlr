@@ -11,12 +11,14 @@ use std::sync::Arc;
 
 use ktrlr_drive::EntryKind;
 use ktrlr_drive::picture::{self, Rect};
-use sha2::{Digest, Sha256};
-use ktrlr_ops::agent::drive::{DriveCloudThreads, DriveCloudThreadsOut, DriveComment, DriveCommentIn, DriveComments, DriveCommentsIn, DriveCommentsOut, DriveCommentsSent, DriveDiscardComments, DriveSendComments, DriveUncomment};
+use ktrlr_ops::agent::drive::{
+    DriveCloudThreads, DriveCloudThreadsOut, DriveComment, DriveCommentIn, DriveComments, DriveCommentsIn, DriveCommentsOut, DriveCommentsSent, DriveDiscardComments, DriveSendComments, DriveUncomment,
+};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use reviews::{Anchor, CommentKind, DocComment, DocRef, DocState, Region, Review, ReviewStatus};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
 use crate::drive::{error, local_project, project_id, root};
 use crate::reviews::review_error;
@@ -97,10 +99,22 @@ fn comments(state: &mut State, input: &DriveCommentsIn) -> Result<DriveCommentsO
 fn comment(inner: &Arc<Inner>, input: &DriveCommentIn) -> Result<DocState, RpcError> {
     let doc = doc_ref(&input.project, &input.path)?;
     let read = root(inner).read(&doc.project, &doc.path).map_err(error)?;
-    let whole = DocComment { id: None, parent: None, kind: CommentKind::Review, lines: None, quote: String::new(), version: read.modified.clone(), text: input.text.trim().to_owned(), region: None, anchor: None };
+    let whole = DocComment {
+        id: None,
+        parent: None,
+        kind: CommentKind::Review,
+        lines: None,
+        quote: String::new(),
+        version: read.modified.clone(),
+        text: input.text.trim().to_owned(),
+        region: None,
+        anchor: None,
+    };
     let new = match (&input.id, read.kind) {
         (Some(id), _) => DocComment { id: Some(id.clone()), ..whole },
-        (None, EntryKind::Markdown) if input.region.is_some() => return Err(RpcError::new(ErrorKind::Invalid, format!("{} is a Markdown document: comment on its text with quote, not a region", doc.path))),
+        (None, EntryKind::Markdown) if input.region.is_some() => {
+            return Err(RpcError::new(ErrorKind::Invalid, format!("{} is a Markdown document: comment on its text with quote, not a region", doc.path)));
+        }
         (None, EntryKind::Markdown) if input.quote.is_empty() => whole,
         (None, EntryKind::Markdown) => {
             let (start, end) = quote_lines(&read.body, &input.quote, input.start_line, input.end_line)?;
@@ -121,7 +135,9 @@ fn comment(inner: &Arc<Inner>, input: &DriveCommentIn) -> Result<DocState, RpcEr
             }
             None => whole,
         },
-        (None, EntryKind::Html) if input.region.is_some() => return Err(RpcError::new(ErrorKind::Invalid, format!("{} is an HTML document: comment on its text with quote, or on an element with selector, not a region", doc.path))),
+        (None, EntryKind::Html) if input.region.is_some() => {
+            return Err(RpcError::new(ErrorKind::Invalid, format!("{} is an HTML document: comment on its text with quote, or on an element with selector, not a region", doc.path)));
+        }
         (None, EntryKind::Html) if input.quote.is_empty() && input.selector.trim().is_empty() => whole,
         (None, EntryKind::Html) => html_comment(&read.body, read.body_offset, input, whole)?,
         (None, _) => return Err(RpcError::new(ErrorKind::Invalid, format!("{} is not a Markdown or HTML document or an image; only those take comments", doc.path))),

@@ -30,107 +30,48 @@ impl RetainedStateStore {
     pub fn len(&self) -> usize {
         self.values.len()
     }
-    pub fn insert(
-        &mut self,
-        kind: &'static str,
-        owner: Option<Rc<crate::runtime::ApplicationGeneration>>,
-        value: RetainedState,
-    ) -> Result<u64, String> {
+    pub fn insert(&mut self, kind: &'static str, owner: Option<Rc<crate::runtime::ApplicationGeneration>>, value: RetainedState) -> Result<u64, String> {
         if owner.as_ref().is_some_and(|owner| !owner.is_active()) {
             return Err("retained component state owner has already been released".into());
         }
         if self.values.len() >= MAX_RETAINED_COMPONENT_STATES {
-            return Err(format!(
-                "retained component state limit ({MAX_RETAINED_COMPONENT_STATES}) reached"
-            ));
+            return Err(format!("retained component state limit ({MAX_RETAINED_COMPONENT_STATES}) reached"));
         }
         let handle = self.next_handle;
-        self.next_handle = self
-            .next_handle
-            .checked_add(1)
-            .ok_or_else(|| "retained component state handle space exhausted".to_owned())?;
-        self.values
-            .insert(handle, RetainedStateEntry { kind, owner, value });
+        self.next_handle = self.next_handle.checked_add(1).ok_or_else(|| "retained component state handle space exhausted".to_owned())?;
+        self.values.insert(handle, RetainedStateEntry { kind, owner, value });
         Ok(handle)
     }
 
     pub fn kind(&self, handle: u64) -> Option<&'static str> {
-        self.values.get(&handle).and_then(|entry| {
-            entry
-                .owner
-                .as_ref()
-                .is_none_or(|owner| owner.is_active())
-                .then_some(entry.kind)
-        })
+        self.values.get(&handle).and_then(|entry| entry.owner.as_ref().is_none_or(|owner| owner.is_active()).then_some(entry.kind))
     }
 
-    pub fn with<T: Any, R>(
-        &self,
-        handle: u64,
-        kind: &'static str,
-        body: impl FnOnce(&T) -> R,
-    ) -> anyhow::Result<R> {
-        let entry = self
-            .values
-            .get(&handle)
-            .ok_or_else(|| anyhow::anyhow!("retained state handle has been released"))?;
-        anyhow::ensure!(
-            entry.owner.as_ref().is_none_or(|owner| owner.is_active()),
-            "retained state owner has been released"
-        );
-        anyhow::ensure!(
-            entry.kind == kind,
-            "retained state kind mismatch: expected `{kind}`, found `{}`",
-            entry.kind
-        );
-        let value = entry.value.downcast_ref::<T>().ok_or_else(|| {
-            anyhow::anyhow!("adapter state type does not match registered kind `{kind}`")
-        })?;
+    pub fn with<T: Any, R>(&self, handle: u64, kind: &'static str, body: impl FnOnce(&T) -> R) -> anyhow::Result<R> {
+        let entry = self.values.get(&handle).ok_or_else(|| anyhow::anyhow!("retained state handle has been released"))?;
+        anyhow::ensure!(entry.owner.as_ref().is_none_or(|owner| owner.is_active()), "retained state owner has been released");
+        anyhow::ensure!(entry.kind == kind, "retained state kind mismatch: expected `{kind}`, found `{}`", entry.kind);
+        let value = entry.value.downcast_ref::<T>().ok_or_else(|| anyhow::anyhow!("adapter state type does not match registered kind `{kind}`"))?;
         Ok(body(value))
     }
 
-    pub fn with_mut<T: Any, R>(
-        &mut self,
-        handle: u64,
-        kind: &'static str,
-        body: impl FnOnce(&mut T) -> R,
-    ) -> anyhow::Result<R> {
-        let entry = self
-            .values
-            .get_mut(&handle)
-            .ok_or_else(|| anyhow::anyhow!("retained state handle has been released"))?;
-        anyhow::ensure!(
-            entry.owner.as_ref().is_none_or(|owner| owner.is_active()),
-            "retained state owner has been released"
-        );
-        anyhow::ensure!(
-            entry.kind == kind,
-            "retained state kind mismatch: expected `{kind}`, found `{}`",
-            entry.kind
-        );
-        let value = entry.value.downcast_mut::<T>().ok_or_else(|| {
-            anyhow::anyhow!("adapter state type does not match registered kind `{kind}`")
-        })?;
+    pub fn with_mut<T: Any, R>(&mut self, handle: u64, kind: &'static str, body: impl FnOnce(&mut T) -> R) -> anyhow::Result<R> {
+        let entry = self.values.get_mut(&handle).ok_or_else(|| anyhow::anyhow!("retained state handle has been released"))?;
+        anyhow::ensure!(entry.owner.as_ref().is_none_or(|owner| owner.is_active()), "retained state owner has been released");
+        anyhow::ensure!(entry.kind == kind, "retained state kind mismatch: expected `{kind}`, found `{}`", entry.kind);
+        let value = entry.value.downcast_mut::<T>().ok_or_else(|| anyhow::anyhow!("adapter state type does not match registered kind `{kind}`"))?;
         Ok(body(value))
     }
 
     pub fn release_application(&mut self, application: &Rc<crate::runtime::ApplicationGeneration>) {
-        self.values.retain(|_, entry| {
-            !entry
-                .owner
-                .as_ref()
-                .is_some_and(|owner| Rc::ptr_eq(owner, application))
-        });
+        self.values.retain(|_, entry| !entry.owner.as_ref().is_some_and(|owner| Rc::ptr_eq(owner, application)));
     }
 }
 
 use anyhow::Context as _;
 use smallvec::SmallVec;
 
-use gpui::{
-    AnyElement, App, ClickEvent, IntoElement, ParentElement, Refineable as _, StyleRefinement,
-    Styled, Window,
-};
+use gpui::{AnyElement, App, ClickEvent, IntoElement, ParentElement, Refineable as _, StyleRefinement, Styled, Window};
 
 pub const COMPONENT_REGISTRY_API_VERSION: u32 = 1;
 
@@ -153,20 +94,12 @@ pub struct ComponentElementFactory {
 }
 
 impl ComponentElementFactory {
-    pub(crate) fn new(
-        build: impl Fn(&mut Window, &mut App) -> anyhow::Result<AnyElement> + 'static,
-    ) -> Self {
-        Self {
-            build: Rc::new(build),
-            building: Rc::new(Cell::new(false)),
-        }
+    pub(crate) fn new(build: impl Fn(&mut Window, &mut App) -> anyhow::Result<AnyElement> + 'static) -> Self {
+        Self { build: Rc::new(build), building: Rc::new(Cell::new(false)) }
     }
 
     pub fn build(&self, window: &mut Window, cx: &mut App) -> anyhow::Result<AnyElement> {
-        anyhow::ensure!(
-            !self.building.replace(true),
-            "component element factory is already building"
-        );
+        anyhow::ensure!(!self.building.replace(true), "component element factory is already building");
         struct Reset<'a>(&'a Cell<bool>);
         impl Drop for Reset<'_> {
             fn drop(&mut self) {
@@ -276,12 +209,7 @@ impl ComponentDelegateSnapshot {
         self.rows.is_empty()
     }
     pub fn row(&self, index: usize) -> anyhow::Result<&ComponentDataValue> {
-        self.rows.get(index).ok_or_else(|| {
-            anyhow::anyhow!(
-                "delegate row index {index} is out of bounds for {} rows",
-                self.rows.len()
-            )
-        })
+        self.rows.get(index).ok_or_else(|| anyhow::anyhow!("delegate row index {index} is out of bounds for {} rows", self.rows.len()))
     }
 }
 
@@ -347,8 +275,7 @@ impl ArgumentDescriptor {
     }
 }
 
-type PayloadFactory =
-    dyn Fn(&[ComponentArgument]) -> Result<ComponentPayload, String> + Send + Sync + 'static;
+type PayloadFactory = dyn Fn(&[ComponentArgument]) -> Result<ComponentPayload, String> + Send + Sync + 'static;
 
 /// A retained, adapter-owned value created on GPUI's application thread.
 ///
@@ -356,21 +283,10 @@ type PayloadFactory =
 /// `Sync`: GPUI entities and component state are owned by the app thread.
 pub type RetainedState = Box<dyn Any + 'static>;
 
-type StateFactory = dyn Fn(&[ComponentArgument], &mut Window, &mut App) -> Result<RetainedState, String>
-    + Send
-    + Sync
-    + 'static;
+type StateFactory = dyn Fn(&[ComponentArgument], &mut Window, &mut App) -> Result<RetainedState, String> + Send + Sync + 'static;
 
-type PreparedStateCall =
-    Box<dyn FnOnce(&mut Window, &mut App) -> anyhow::Result<ComponentDataValue>>;
-type PrepareStateCall = dyn Fn(
-        &RetainedStateStore,
-        u64,
-        &'static str,
-        Vec<ComponentDataValue>,
-    ) -> anyhow::Result<PreparedStateCall>
-    + Send
-    + Sync;
+type PreparedStateCall = Box<dyn FnOnce(&mut Window, &mut App) -> anyhow::Result<ComponentDataValue>>;
+type PrepareStateCall = dyn Fn(&RetainedStateStore, u64, &'static str, Vec<ComponentDataValue>) -> anyhow::Result<PreparedStateCall> + Send + Sync;
 
 /// An opt-in operation on retained state. Clone the handle before entering GPUI,
 /// so callbacks never execute with the registry's state table borrowed.
@@ -385,15 +301,7 @@ impl StateMethodDescriptor {
     pub fn new<T: Any + Clone>(
         name: &'static str,
         signature: &'static str,
-        call: impl Fn(
-            &T,
-            &[ComponentDataValue],
-            &mut Window,
-            &mut App,
-        ) -> anyhow::Result<ComponentDataValue>
-        + Send
-        + Sync
-        + 'static,
+        call: impl Fn(&T, &[ComponentDataValue], &mut Window, &mut App) -> anyhow::Result<ComponentDataValue> + Send + Sync + 'static,
     ) -> Self {
         let call = Arc::new(call);
         Self {
@@ -421,13 +329,7 @@ impl StateMethodDescriptor {
     pub fn is_readonly(&self) -> bool {
         self.readonly
     }
-    pub(crate) fn prepare(
-        &self,
-        store: &RetainedStateStore,
-        handle: u64,
-        kind: &'static str,
-        args: Vec<ComponentDataValue>,
-    ) -> anyhow::Result<PreparedStateCall> {
+    pub(crate) fn prepare(&self, store: &RetainedStateStore, handle: u64, kind: &'static str, args: Vec<ComponentDataValue>) -> anyhow::Result<PreparedStateCall> {
         (self.prepare)(store, handle, kind, args)
     }
 }
@@ -454,19 +356,9 @@ impl StateDescriptor {
         export: &'static str,
         kind: &'static str,
         arguments: Vec<ArgumentDescriptor>,
-        factory: impl Fn(&[ComponentArgument], &mut Window, &mut App) -> Result<RetainedState, String>
-        + Send
-        + Sync
-        + 'static,
+        factory: impl Fn(&[ComponentArgument], &mut Window, &mut App) -> Result<RetainedState, String> + Send + Sync + 'static,
     ) -> Self {
-        Self {
-            methods: Vec::new(),
-            export,
-            kind,
-            arguments,
-            documentation: None,
-            factory: Arc::new(factory),
-        }
+        Self { methods: Vec::new(), export, kind, arguments, documentation: None, factory: Arc::new(factory) }
     }
 
     pub fn with_documentation(mut self, documentation: &'static str) -> Self {
@@ -498,12 +390,7 @@ impl StateDescriptor {
         self.documentation
     }
 
-    pub(crate) fn create(
-        &self,
-        arguments: &[ComponentArgument],
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Result<RetainedState, String> {
+    pub(crate) fn create(&self, arguments: &[ComponentArgument], window: &mut Window, cx: &mut App) -> Result<RetainedState, String> {
         (self.factory)(arguments, window, cx)
     }
 }
@@ -546,27 +433,12 @@ pub struct ConstructorDescriptor {
 }
 
 impl ConstructorDescriptor {
-    pub fn new(
-        export: &'static str,
-        arguments: Vec<ArgumentDescriptor>,
-        factory: impl Fn(&[ComponentArgument]) -> Result<ComponentPayload, String>
-        + Send
-        + Sync
-        + 'static,
-    ) -> Self {
-        Self {
-            export,
-            arguments,
-            deprecation: None,
-            factory: Arc::new(factory),
-        }
+    pub fn new(export: &'static str, arguments: Vec<ArgumentDescriptor>, factory: impl Fn(&[ComponentArgument]) -> Result<ComponentPayload, String> + Send + Sync + 'static) -> Self {
+        Self { export, arguments, deprecation: None, factory: Arc::new(factory) }
     }
 
     pub fn with_deprecation(mut self, replacement: &'static str, message: &'static str) -> Self {
-        self.deprecation = Some(DeprecationDescriptor {
-            replacement,
-            message,
-        });
+        self.deprecation = Some(DeprecationDescriptor { replacement, message });
         self
     }
 
@@ -582,22 +454,14 @@ impl ConstructorDescriptor {
         self.deprecation.as_ref()
     }
 
-    pub(crate) fn payload(
-        &self,
-        arguments: &[ComponentArgument],
-    ) -> Result<ComponentPayload, String> {
+    pub(crate) fn payload(&self, arguments: &[ComponentArgument]) -> Result<ComponentPayload, String> {
         (self.factory)(arguments)
     }
 }
 
 impl fmt::Debug for ConstructorDescriptor {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("ConstructorDescriptor")
-            .field("export", &self.export)
-            .field("arguments", &self.arguments)
-            .field("deprecation", &self.deprecation)
-            .finish_non_exhaustive()
+        formatter.debug_struct("ConstructorDescriptor").field("export", &self.export).field("arguments", &self.arguments).field("deprecation", &self.deprecation).finish_non_exhaustive()
     }
 }
 
@@ -610,20 +474,8 @@ pub struct MethodDescriptor {
 }
 
 impl MethodDescriptor {
-    pub fn new(
-        name: &'static str,
-        arguments: Vec<ArgumentDescriptor>,
-        recorder: impl Fn(&[ComponentArgument]) -> Result<ComponentPayload, String>
-        + Send
-        + Sync
-        + 'static,
-    ) -> Self {
-        Self {
-            name,
-            arguments,
-            documentation: None,
-            recorder: Arc::new(recorder),
-        }
+    pub fn new(name: &'static str, arguments: Vec<ArgumentDescriptor>, recorder: impl Fn(&[ComponentArgument]) -> Result<ComponentPayload, String> + Send + Sync + 'static) -> Self {
+        Self { name, arguments, documentation: None, recorder: Arc::new(recorder) }
     }
 
     pub fn with_documentation(mut self, documentation: &'static str) -> Self {
@@ -643,22 +495,14 @@ impl MethodDescriptor {
         self.documentation
     }
 
-    pub(crate) fn record(
-        &self,
-        arguments: &[ComponentArgument],
-    ) -> Result<ComponentPayload, String> {
+    pub(crate) fn record(&self, arguments: &[ComponentArgument]) -> Result<ComponentPayload, String> {
         (self.recorder)(arguments)
     }
 }
 
 impl fmt::Debug for MethodDescriptor {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("MethodDescriptor")
-            .field("name", &self.name)
-            .field("arguments", &self.arguments)
-            .field("documentation", &self.documentation)
-            .finish_non_exhaustive()
+        formatter.debug_struct("MethodDescriptor").field("name", &self.name).field("arguments", &self.arguments).field("documentation", &self.documentation).finish_non_exhaustive()
     }
 }
 
@@ -667,8 +511,7 @@ pub struct MaterializeRequest<'a> {
     payload: &'a ComponentPayload,
     operations: &'a [crate::spec::SpecOp],
     runtime: &'a Rc<crate::ShellRuntime>,
-    resolve_element:
-        &'a mut dyn FnMut(u32, Option<&mut Window>, Option<&mut App>) -> anyhow::Result<AnyElement>,
+    resolve_element: &'a mut dyn FnMut(u32, Option<&mut Window>, Option<&mut App>) -> anyhow::Result<AnyElement>,
     window: Option<&'a mut Window>,
     cx: Option<&'a mut App>,
     style: Option<StyleRefinement>,
@@ -691,10 +534,7 @@ pub struct MaterializeRequest<'a> {
     disabled: bool,
     selected: bool,
     on_click: Option<crate::spec::CallbackId>,
-    application_owner: Option<(
-        Rc<crate::runtime::ApplicationGeneration>,
-        gpui::WeakEntity<crate::ScriptView>,
-    )>,
+    application_owner: Option<(Rc<crate::runtime::ApplicationGeneration>, gpui::WeakEntity<crate::ScriptView>)>,
 }
 
 pub(crate) type Children = SmallVec<[AnyElement; 8]>;
@@ -708,8 +548,7 @@ pub(crate) struct MaterializeRequestInit<'a> {
     pub payload: &'a ComponentPayload,
     pub operations: &'a [crate::spec::SpecOp],
     pub runtime: &'a Rc<crate::ShellRuntime>,
-    pub resolve_element:
-        &'a mut dyn FnMut(u32, Option<&mut Window>, Option<&mut App>) -> anyhow::Result<AnyElement>,
+    pub resolve_element: &'a mut dyn FnMut(u32, Option<&mut Window>, Option<&mut App>) -> anyhow::Result<AnyElement>,
     pub style: StyleRefinement,
     pub children: Children,
     pub child_specs: ChildSpecs,
@@ -719,10 +558,7 @@ pub(crate) struct MaterializeRequestInit<'a> {
     pub disabled: bool,
     pub selected: bool,
     pub on_click: Option<crate::spec::CallbackId>,
-    pub application_owner: Option<(
-        Rc<crate::runtime::ApplicationGeneration>,
-        gpui::WeakEntity<crate::ScriptView>,
-    )>,
+    pub application_owner: Option<(Rc<crate::runtime::ApplicationGeneration>, gpui::WeakEntity<crate::ScriptView>)>,
 }
 
 impl<'a> MaterializeRequest<'a> {
@@ -757,9 +593,7 @@ impl<'a> MaterializeRequest<'a> {
     /// Returns an application-lifecycle effect capability for this materialization.
     /// The effect is deferred beyond render and is retired with the root view.
     pub fn app_effects(&self) -> anyhow::Result<ComponentAppEffects> {
-        let (application, view) = self.application_owner.clone().ok_or_else(|| {
-            anyhow::anyhow!("component app effects require a root application snapshot")
-        })?;
+        let (application, view) = self.application_owner.clone().ok_or_else(|| anyhow::anyhow!("component app effects require a root application snapshot"))?;
         Ok(ComponentAppEffects::new(self.runtime, application, view))
     }
 
@@ -791,59 +625,34 @@ impl<'a> MaterializeRequest<'a> {
     /// render phase. These are raw GPUI authorities and can mutate application
     /// state; adapters remain responsible for following their own state and
     /// callback conventions and must not retain either reference.
-    pub fn with_window_app<R>(
-        &mut self,
-        body: impl FnOnce(&mut Window, &mut App) -> anyhow::Result<R>,
-    ) -> anyhow::Result<R> {
-        let window = self
-            .window
-            .as_deref_mut()
-            .ok_or_else(|| anyhow::anyhow!("render Window authority is unavailable"))?;
-        let cx = self
-            .cx
-            .as_deref_mut()
-            .ok_or_else(|| anyhow::anyhow!("render App authority is unavailable"))?;
+    pub fn with_window_app<R>(&mut self, body: impl FnOnce(&mut Window, &mut App) -> anyhow::Result<R>) -> anyhow::Result<R> {
+        let window = self.window.as_deref_mut().ok_or_else(|| anyhow::anyhow!("render Window authority is unavailable"))?;
+        let cx = self.cx.as_deref_mut().ok_or_else(|| anyhow::anyhow!("render App authority is unavailable"))?;
         body(window, cx)
     }
 
     /// Reads adapter-owned retained state without allowing render-time mutation.
-    pub fn with_state<T: Any, R>(
-        &self,
-        argument: &ComponentArgument,
-        body: impl FnOnce(&T) -> R,
-    ) -> anyhow::Result<R> {
+    pub fn with_state<T: Any, R>(&self, argument: &ComponentArgument, body: impl FnOnce(&T) -> R) -> anyhow::Result<R> {
         let ComponentArgument::Entity { kind, handle } = argument else {
             anyhow::bail!("component argument is not retained state");
         };
-        self.runtime
-            .with_component_state::<T, R>(*handle, kind, body)
+        self.runtime.with_component_state::<T, R>(*handle, kind, body)
     }
 
     /// Returns an opaque capability that may update state later from a GPUI event.
-    pub fn state_handle<T: Any>(
-        &self,
-        argument: &ComponentArgument,
-    ) -> anyhow::Result<ComponentState<T>> {
+    pub fn state_handle<T: Any>(&self, argument: &ComponentArgument) -> anyhow::Result<ComponentState<T>> {
         let ComponentArgument::Entity { kind, handle } = argument else {
             anyhow::bail!("component argument is not retained state");
         };
-        self.runtime
-            .with_component_state::<T, _>(*handle, kind, |_| ())?;
-        Ok(ComponentState {
-            runtime: Rc::downgrade(self.runtime),
-            kind,
-            handle: *handle,
-            state: PhantomData,
-        })
+        self.runtime.with_component_state::<T, _>(*handle, kind, |_| ())?;
+        Ok(ComponentState { runtime: Rc::downgrade(self.runtime), kind, handle: *handle, state: PhantomData })
     }
 
     pub fn methods(&self) -> impl Iterator<Item = &RecordedComponentMethod> {
-        self.operations
-            .iter()
-            .filter_map(|operation| match operation {
-                crate::spec::SpecOp::RegisteredMethod(method) => Some(method),
-                _ => None,
-            })
+        self.operations.iter().filter_map(|operation| match operation {
+            crate::spec::SpecOp::RegisteredMethod(method) => Some(method),
+            _ => None,
+        })
     }
 
     pub fn disabled(&self) -> bool {
@@ -863,19 +672,14 @@ impl<'a> MaterializeRequest<'a> {
     }
 
     pub fn take_children(&mut self) -> anyhow::Result<Vec<AnyElement>> {
-        anyhow::ensure!(
-            self.child_lane != ChildLane::Typed,
-            "{} already issued typed children; take_children is exclusive with take_typed_children",
-            self.component_name
-        );
+        anyhow::ensure!(self.child_lane != ChildLane::Typed, "{} already issued typed children; take_children is exclusive with take_typed_children", self.component_name);
         self.child_lane = ChildLane::Ordinary;
         let mut children = std::mem::take(&mut self.children).into_vec();
         while self.resolved_child_specs < self.child_specs.len() {
             let (id, _) = self.child_specs[self.resolved_child_specs];
             // Resolved before the cursor advances: a child that fails stays
             // unconsumed, so `Drop` still reports it.
-            let child =
-                (self.resolve_element)(id, self.window.as_deref_mut(), self.cx.as_deref_mut())?;
+            let child = (self.resolve_element)(id, self.window.as_deref_mut(), self.cx.as_deref_mut())?;
             self.resolved_child_specs += 1;
             children.push(child);
         }
@@ -892,51 +696,26 @@ impl<'a> MaterializeRequest<'a> {
     /// list: silently rendering a component with none of its children, and
     /// only a log line to say why, is the harder failure to find.
     pub fn take_typed_children(&mut self) -> anyhow::Result<Vec<ComponentChild<'a>>> {
-        anyhow::ensure!(
-            self.child_lane != ChildLane::Ordinary,
-            "{} already materialized ordinary children; take_typed_children is exclusive with take_children",
-            self.component_name
-        );
+        anyhow::ensure!(self.child_lane != ChildLane::Ordinary, "{} already materialized ordinary children; take_typed_children is exclusive with take_children", self.component_name);
         self.child_lane = ChildLane::Typed;
         self.resolved_child_specs = 0;
         Ok(std::mem::take(&mut self.child_specs)
             .into_iter()
             .map(|(id, component_name)| {
                 let token = self.next_child_token;
-                self.next_child_token = self
-                    .next_child_token
-                    .checked_add(1)
-                    .expect("a materialization request exhausted its child token space");
+                self.next_child_token = self.next_child_token.checked_add(1).expect("a materialization request exhausted its child token space");
                 self.issued_children.push((token, id));
-                ComponentChild {
-                    runtime: Rc::downgrade(self.runtime),
-                    request_id: self.request_id,
-                    token,
-                    component_name,
-                    request_lifetime: PhantomData,
-                }
+                ComponentChild { runtime: Rc::downgrade(self.runtime), request_id: self.request_id, token, component_name, request_lifetime: PhantomData }
             })
             .collect())
     }
 
     /// Materializes one opaque child token exactly once.
-    pub fn materialize_child(
-        &mut self,
-        child: &mut ComponentChild<'a>,
-    ) -> anyhow::Result<AnyElement> {
-        anyhow::ensure!(
-            child.request_id == self.request_id
-                && Weak::ptr_eq(&child.runtime, &Rc::downgrade(self.runtime)),
-            "component child belongs to a different runtime or materialization request"
-        );
-        let index = self
-            .issued_children
-            .iter()
-            .position(|(token, _)| *token == child.token)
-            .ok_or_else(|| anyhow::anyhow!("component child was already consumed"))?;
+    pub fn materialize_child(&mut self, child: &mut ComponentChild<'a>) -> anyhow::Result<AnyElement> {
+        anyhow::ensure!(child.request_id == self.request_id && Weak::ptr_eq(&child.runtime, &Rc::downgrade(self.runtime)), "component child belongs to a different runtime or materialization request");
+        let index = self.issued_children.iter().position(|(token, _)| *token == child.token).ok_or_else(|| anyhow::anyhow!("component child was already consumed"))?;
         let id = self.issued_children[index].1;
-        let element =
-            (self.resolve_element)(id, self.window.as_deref_mut(), self.cx.as_deref_mut())?;
+        let element = (self.resolve_element)(id, self.window.as_deref_mut(), self.cx.as_deref_mut())?;
         // Order does not matter here — the token, not the position, identifies
         // the child — so this avoids shifting the rest on every consumed child.
         self.issued_children.swap_remove(index);
@@ -955,39 +734,25 @@ impl<'a> MaterializeRequest<'a> {
     /// them would let a script's element disappear without a diagnostic.
     pub fn take_slot(&mut self, name: &str) -> anyhow::Result<Option<AnyElement>> {
         if let Some(index) = self.slots.iter().position(|(held, _)| *held == name) {
-            if let Some(factory) = self
-                .slot_factory_specs
-                .iter()
-                .position(|(held, _)| *held == name)
-            {
+            if let Some(factory) = self.slot_factory_specs.iter().position(|(held, _)| *held == name) {
                 self.slot_factory_specs.remove(factory);
             }
             return Ok(Some(self.slots.remove(index).1));
         }
-        if !self
-            .slot_factory_specs
-            .iter()
-            .any(|(held, _)| *held == name)
-        {
+        if !self.slot_factory_specs.iter().any(|(held, _)| *held == name) {
             return Ok(None);
         }
         // Checked before the factory is consumed. Taking it first and then
         // failing to find the render authority would drop the script's element
         // and leave `unread_parts` with nothing left to report.
-        anyhow::ensure!(
-            self.window.is_some() && self.cx.is_some(),
-            "the `{name}` slot is deferred and needs render Window and App authority to build"
-        );
+        anyhow::ensure!(self.window.is_some() && self.cx.is_some(), "the `{name}` slot is deferred and needs render Window and App authority to build");
         let Some(factory) = self.take_slot_factory(name) else {
             return Ok(None);
         };
         let (Some(window), Some(cx)) = (self.window.as_deref_mut(), self.cx.as_deref_mut()) else {
             anyhow::bail!("the `{name}` slot lost its render authority");
         };
-        factory
-            .build(window, cx)
-            .map(Some)
-            .with_context(|| format!("failed to materialize the `{name}` slot"))
+        factory.build(window, cx).map(Some).with_context(|| format!("failed to materialize the `{name}` slot"))
     }
 
     /// Takes the next named slot as a repeatable owned factory.
@@ -996,10 +761,7 @@ impl<'a> MaterializeRequest<'a> {
     /// consumes the matching slot from the other lane as well. Repeated names
     /// are returned in script order.
     pub fn take_slot_factory(&mut self, name: &str) -> Option<ComponentElementFactory> {
-        let index = self
-            .slot_factory_specs
-            .iter()
-            .position(|(held, _)| *held == name)?;
+        let index = self.slot_factory_specs.iter().position(|(held, _)| *held == name)?;
         if let Some(eager) = self.slots.iter().position(|(held, _)| *held == name) {
             self.slots.remove(eager);
         }
@@ -1013,11 +775,7 @@ impl<'a> MaterializeRequest<'a> {
         let mut index = 0;
         while index < self.slots.len() {
             if self.slots[index].0 == name {
-                if let Some(factory) = self
-                    .slot_factory_specs
-                    .iter()
-                    .position(|(held, _)| *held == name)
-                {
+                if let Some(factory) = self.slot_factory_specs.iter().position(|(held, _)| *held == name) {
                     self.slot_factory_specs.remove(factory);
                 }
                 taken.push(self.slots.remove(index).1);
@@ -1056,10 +814,7 @@ impl<'a> MaterializeRequest<'a> {
     }
 
     pub fn on_click(&self) -> Option<ComponentClickCallback> {
-        self.on_click.map(|id| ComponentClickCallback {
-            runtime: Rc::downgrade(self.runtime),
-            id,
-        })
+        self.on_click.map(|id| ComponentClickCallback { runtime: Rc::downgrade(self.runtime), id })
     }
 
     /// Applies this node's style and ordinary children exactly once.
@@ -1078,16 +833,7 @@ impl<'a> MaterializeRequest<'a> {
         (
             self.style.is_some(),
             self.children.len() + self.remaining_child_specs() + self.issued_children.len(),
-            self.slots
-                .iter()
-                .map(|(name, _)| *name)
-                .chain(
-                    self.slot_factory_specs
-                        .iter()
-                        .filter(|(name, _)| !self.slots.iter().any(|(eager, _)| eager == name))
-                        .map(|(name, _)| *name),
-                )
-                .collect(),
+            self.slots.iter().map(|(name, _)| *name).chain(self.slot_factory_specs.iter().filter(|(name, _)| !self.slots.iter().any(|(eager, _)| eager == name)).map(|(name, _)| *name)).collect(),
         )
     }
 
@@ -1098,61 +844,30 @@ impl<'a> MaterializeRequest<'a> {
         (self.resolve_element)(*element, self.window.as_deref_mut(), self.cx.as_deref_mut())
     }
 
-    pub fn resolve_entity(
-        &self,
-        argument: &ComponentArgument,
-    ) -> anyhow::Result<ComponentEntityRef> {
+    pub fn resolve_entity(&self, argument: &ComponentArgument) -> anyhow::Result<ComponentEntityRef> {
         let ComponentArgument::Entity { kind, handle } = argument else {
             anyhow::bail!("component argument is not an entity");
         };
-        let actual = self
-            .runtime
-            .component_entity_kind(*handle)
-            .ok_or_else(|| anyhow::anyhow!("component entity is no longer live"))?;
-        anyhow::ensure!(
-            actual == *kind,
-            "component entity kind changed from `{kind}` to `{actual}`"
-        );
-        Ok(ComponentEntityRef {
-            runtime: Rc::downgrade(self.runtime),
-            kind,
-            handle: *handle,
-        })
+        let actual = self.runtime.component_entity_kind(*handle).ok_or_else(|| anyhow::anyhow!("component entity is no longer live"))?;
+        anyhow::ensure!(actual == *kind, "component entity kind changed from `{kind}` to `{actual}`");
+        Ok(ComponentEntityRef { runtime: Rc::downgrade(self.runtime), kind, handle: *handle })
     }
 
-    pub fn resolve_callback(
-        &self,
-        argument: &ComponentArgument,
-    ) -> anyhow::Result<ComponentCallback> {
+    pub fn resolve_callback(&self, argument: &ComponentArgument) -> anyhow::Result<ComponentCallback> {
         let ComponentArgument::Callback(callback) = argument else {
             anyhow::bail!("component argument is not a callback");
         };
-        Ok(ComponentCallback {
-            runtime: Rc::downgrade(self.runtime),
-            id: *callback,
-        })
+        Ok(ComponentCallback { runtime: Rc::downgrade(self.runtime), id: *callback })
     }
 
-    pub fn resolve_data_callback(
-        &self,
-        argument: &ComponentArgument,
-    ) -> anyhow::Result<ComponentDataCallback> {
+    pub fn resolve_data_callback(&self, argument: &ComponentArgument) -> anyhow::Result<ComponentDataCallback> {
         let callback = self.resolve_callback(argument)?;
-        Ok(ComponentDataCallback {
-            callback,
-            active: Rc::new(Cell::new(false)),
-        })
+        Ok(ComponentDataCallback { callback, active: Rc::new(Cell::new(false)) })
     }
 
-    pub fn resolve_element_callback(
-        &self,
-        argument: &ComponentArgument,
-    ) -> anyhow::Result<ComponentElementCallback> {
+    pub fn resolve_element_callback(&self, argument: &ComponentArgument) -> anyhow::Result<ComponentElementCallback> {
         let callback = self.resolve_callback(argument)?;
-        Ok(ComponentElementCallback {
-            callback,
-            active: Rc::new(Cell::new(false)),
-        })
+        Ok(ComponentElementCallback { callback, active: Rc::new(Cell::new(false)) })
     }
 }
 
@@ -1160,23 +875,13 @@ impl Drop for MaterializeRequest<'_> {
     fn drop(&mut self) {
         let (style, children, slots) = self.unread_parts();
         if style {
-            tracing::warn!(
-                "{} did not consume its style; call MaterializeRequest::finish or take_style",
-                self.component_name
-            );
+            tracing::warn!("{} did not consume its style; call MaterializeRequest::finish or take_style", self.component_name);
         }
         if children != 0 {
-            tracing::warn!(
-                "{} did not consume {} child element(s)",
-                self.component_name,
-                children
-            );
+            tracing::warn!("{} did not consume {} child element(s)", self.component_name, children);
         }
         for name in slots {
-            tracing::warn!(
-                "{} has no `{name}` slot, so the element given to it is not rendered at all",
-                self.component_name
-            );
+            tracing::warn!("{} has no `{name}` slot, so the element given to it is not rendered at all", self.component_name);
         }
     }
 }
@@ -1194,9 +899,7 @@ impl ComponentEntityRef {
     }
 
     pub fn is_live(&self) -> bool {
-        self.runtime
-            .upgrade()
-            .is_some_and(|runtime| runtime.component_entity_kind(self.handle) == Some(self.kind))
+        self.runtime.upgrade().is_some_and(|runtime| runtime.component_entity_kind(self.handle) == Some(self.kind))
     }
 }
 
@@ -1210,26 +913,13 @@ pub struct ComponentState<T: Any> {
 
 impl<T: Any> Clone for ComponentState<T> {
     fn clone(&self) -> Self {
-        Self {
-            runtime: self.runtime.clone(),
-            kind: self.kind,
-            handle: self.handle,
-            state: PhantomData,
-        }
+        Self { runtime: self.runtime.clone(), kind: self.kind, handle: self.handle, state: PhantomData }
     }
 }
 
 impl<T: Any> ComponentState<T> {
-    pub fn update<R>(
-        &self,
-        window: &mut Window,
-        cx: &mut App,
-        body: impl FnOnce(&mut T, &mut Window, &mut App) -> R,
-    ) -> anyhow::Result<R> {
-        let runtime = self
-            .runtime
-            .upgrade()
-            .ok_or_else(|| anyhow::anyhow!("retained state runtime has been released"))?;
+    pub fn update<R>(&self, window: &mut Window, cx: &mut App, body: impl FnOnce(&mut T, &mut Window, &mut App) -> R) -> anyhow::Result<R> {
+        let runtime = self.runtime.upgrade().ok_or_else(|| anyhow::anyhow!("retained state runtime has been released"))?;
         runtime.update_component_state(self.handle, self.kind, window, cx, body)
     }
 }
@@ -1255,21 +945,10 @@ pub struct ComponentElementCallback {
 impl ComponentDataCallback {
     #[cfg(test)]
     pub(crate) fn from_runtime(runtime: &Rc<crate::ShellRuntime>, id: u64) -> Self {
-        Self {
-            callback: ComponentCallback::from_runtime(runtime, id),
-            active: Rc::new(Cell::new(false)),
-        }
+        Self { callback: ComponentCallback::from_runtime(runtime, id), active: Rc::new(Cell::new(false)) }
     }
-    pub fn snapshot_with(
-        &self,
-        arguments: &[ComponentCallbackArgument],
-        window: &mut Window,
-        cx: &mut App,
-    ) -> anyhow::Result<ComponentDataValue> {
-        anyhow::ensure!(
-            !self.active.replace(true),
-            "component data callback is already running"
-        );
+    pub fn snapshot_with(&self, arguments: &[ComponentCallbackArgument], window: &mut Window, cx: &mut App) -> anyhow::Result<ComponentDataValue> {
+        anyhow::ensure!(!self.active.replace(true), "component data callback is already running");
         struct Reset<'a>(&'a Cell<bool>);
         impl Drop for Reset<'_> {
             fn drop(&mut self) {
@@ -1277,20 +956,11 @@ impl ComponentDataCallback {
             }
         }
         let _reset = Reset(&self.active);
-        let runtime = self
-            .callback
-            .runtime
-            .upgrade()
-            .ok_or_else(|| anyhow::anyhow!("component callback runtime has been released"))?;
+        let runtime = self.callback.runtime.upgrade().ok_or_else(|| anyhow::anyhow!("component callback runtime has been released"))?;
         runtime.dispatch_component_data_callback(self.callback.id, arguments, window, cx)
     }
 
-    pub fn snapshot_rows_with(
-        &self,
-        arguments: &[ComponentCallbackArgument],
-        window: &mut Window,
-        cx: &mut App,
-    ) -> anyhow::Result<ComponentDelegateSnapshot> {
+    pub fn snapshot_rows_with(&self, arguments: &[ComponentCallbackArgument], window: &mut Window, cx: &mut App) -> anyhow::Result<ComponentDelegateSnapshot> {
         match self.snapshot_with(arguments, window, cx)? {
             ComponentDataValue::Array(rows) => Ok(ComponentDelegateSnapshot::new(rows)),
             _ => anyhow::bail!("component delegate snapshot callback must return an array of rows"),
@@ -1300,21 +970,10 @@ impl ComponentDataCallback {
 
 impl ComponentElementCallback {
     pub(crate) fn from_runtime(runtime: &Rc<crate::ShellRuntime>, id: u64) -> Self {
-        Self {
-            callback: ComponentCallback::from_runtime(runtime, id),
-            active: Rc::new(Cell::new(false)),
-        }
+        Self { callback: ComponentCallback::from_runtime(runtime, id), active: Rc::new(Cell::new(false)) }
     }
-    pub fn build_with(
-        &self,
-        arguments: &[ComponentCallbackArgument],
-        window: &mut Window,
-        cx: &mut App,
-    ) -> anyhow::Result<Option<AnyElement>> {
-        anyhow::ensure!(
-            !self.active.replace(true),
-            "component element callback is already running"
-        );
+    pub fn build_with(&self, arguments: &[ComponentCallbackArgument], window: &mut Window, cx: &mut App) -> anyhow::Result<Option<AnyElement>> {
+        anyhow::ensure!(!self.active.replace(true), "component element callback is already running");
         struct Reset<'a>(&'a Cell<bool>);
         impl Drop for Reset<'_> {
             fn drop(&mut self) {
@@ -1322,24 +981,12 @@ impl ComponentElementCallback {
             }
         }
         let _reset = Reset(&self.active);
-        let runtime = self
-            .callback
-            .runtime
-            .upgrade()
-            .ok_or_else(|| anyhow::anyhow!("component callback runtime has been released"))?;
+        let runtime = self.callback.runtime.upgrade().ok_or_else(|| anyhow::anyhow!("component callback runtime has been released"))?;
         runtime.dispatch_component_element_callback(self.callback.id, arguments, window, cx)
     }
 
-    pub fn build_data_with(
-        &self,
-        arguments: &[ComponentDataValue],
-        window: &mut Window,
-        cx: &mut App,
-    ) -> anyhow::Result<Option<AnyElement>> {
-        anyhow::ensure!(
-            !self.active.replace(true),
-            "component element callback is already running"
-        );
+    pub fn build_data_with(&self, arguments: &[ComponentDataValue], window: &mut Window, cx: &mut App) -> anyhow::Result<Option<AnyElement>> {
+        anyhow::ensure!(!self.active.replace(true), "component element callback is already running");
         struct Reset<'a>(&'a Cell<bool>);
         impl Drop for Reset<'_> {
             fn drop(&mut self) {
@@ -1347,24 +994,12 @@ impl ComponentElementCallback {
             }
         }
         let _reset = Reset(&self.active);
-        let runtime = self
-            .callback
-            .runtime
-            .upgrade()
-            .ok_or_else(|| anyhow::anyhow!("component callback runtime has been released"))?;
+        let runtime = self.callback.runtime.upgrade().ok_or_else(|| anyhow::anyhow!("component callback runtime has been released"))?;
         runtime.dispatch_component_element_data_callback(self.callback.id, arguments, window, cx)
     }
     /// Build a frame-owned inline subtree whose child callbacks retire with that frame.
-    pub fn build_interactive_data_with(
-        &self,
-        arguments: &[ComponentDataValue],
-        window: &mut Window,
-        cx: &mut App,
-    ) -> anyhow::Result<Option<AnyElement>> {
-        anyhow::ensure!(
-            !self.active.replace(true),
-            "component element callback is already running"
-        );
+    pub fn build_interactive_data_with(&self, arguments: &[ComponentDataValue], window: &mut Window, cx: &mut App) -> anyhow::Result<Option<AnyElement>> {
+        anyhow::ensure!(!self.active.replace(true), "component element callback is already running");
         struct Reset<'a>(&'a Cell<bool>);
         impl Drop for Reset<'_> {
             fn drop(&mut self) {
@@ -1372,11 +1007,7 @@ impl ComponentElementCallback {
             }
         }
         let _reset = Reset(&self.active);
-        let runtime = self
-            .callback
-            .runtime
-            .upgrade()
-            .ok_or_else(|| anyhow::anyhow!("component callback runtime has been released"))?;
+        let runtime = self.callback.runtime.upgrade().ok_or_else(|| anyhow::anyhow!("component callback runtime has been released"))?;
         runtime.dispatch_inline_element_data(self.callback.id, arguments, true, window, cx)
     }
 }
@@ -1402,16 +1033,8 @@ pub struct ComponentAppEffects {
 pub type ComponentAppEffectCleanup = Box<dyn FnOnce(&mut App)>;
 
 impl ComponentAppEffects {
-    pub(crate) fn new(
-        runtime: &Rc<crate::ShellRuntime>,
-        application: Rc<crate::runtime::ApplicationGeneration>,
-        view: gpui::WeakEntity<crate::ScriptView>,
-    ) -> Self {
-        Self {
-            runtime: Rc::downgrade(runtime),
-            application,
-            view,
-        }
+    pub(crate) fn new(runtime: &Rc<crate::ShellRuntime>, application: Rc<crate::runtime::ApplicationGeneration>, view: gpui::WeakEntity<crate::ScriptView>) -> Self {
+        Self { runtime: Rc::downgrade(runtime), application, view }
     }
 
     pub fn replace(
@@ -1422,19 +1045,8 @@ impl ComponentAppEffects {
         cx: &mut App,
         install: impl FnOnce(&mut App) -> ComponentAppEffectCleanup + 'static,
     ) -> anyhow::Result<()> {
-        let runtime = self
-            .runtime
-            .upgrade()
-            .ok_or_else(|| anyhow::anyhow!("component app effect runtime has been released"))?;
-        runtime.schedule_component_app_effect(
-            self.application.clone(),
-            self.view.clone(),
-            key.into(),
-            revision.into(),
-            window,
-            cx,
-            Box::new(install),
-        )
+        let runtime = self.runtime.upgrade().ok_or_else(|| anyhow::anyhow!("component app effect runtime has been released"))?;
+        runtime.schedule_component_app_effect(self.application.clone(), self.view.clone(), key.into(), revision.into(), window, cx, Box::new(install))
     }
 }
 
@@ -1459,19 +1071,12 @@ pub struct ComponentEventEffects<'event> {
 }
 
 impl ComponentEventEffects<'_> {
-    pub fn run_once<R>(
-        &mut self,
-        key: impl Into<String>,
-        body: impl FnOnce(&mut Window, &mut App) -> anyhow::Result<R>,
-    ) -> anyhow::Result<ComponentEffectRun<R>> {
+    pub fn run_once<R>(&mut self, key: impl Into<String>, body: impl FnOnce(&mut Window, &mut App) -> anyhow::Result<R>) -> anyhow::Result<ComponentEffectRun<R>> {
         let key = key.into();
         if self.completed.contains(&key) {
             return Ok(ComponentEffectRun::Duplicate);
         }
-        anyhow::ensure!(
-            self.in_progress.insert(key.clone()),
-            "component window effect `{key}` is already running"
-        );
+        anyhow::ensure!(self.in_progress.insert(key.clone()), "component window effect `{key}` is already running");
         struct Reset<'a> {
             keys: &'a mut HashSet<String>,
             key: String,
@@ -1481,10 +1086,7 @@ impl ComponentEventEffects<'_> {
                 self.keys.remove(&self.key);
             }
         }
-        let reset = Reset {
-            keys: &mut self.in_progress,
-            key: key.clone(),
-        };
+        let reset = Reset { keys: &mut self.in_progress, key: key.clone() };
         let value = body(self.window, self.cx)?;
         drop(reset);
         self.completed.insert(key);
@@ -1498,16 +1100,8 @@ impl ComponentWindowEffects {
         self.active.get()
     }
 
-    pub fn event<R>(
-        &self,
-        window: &mut Window,
-        cx: &mut App,
-        body: impl FnOnce(&mut ComponentEventEffects<'_>) -> anyhow::Result<R>,
-    ) -> anyhow::Result<R> {
-        anyhow::ensure!(
-            !self.active.replace(true),
-            "component window effect event is already running"
-        );
+    pub fn event<R>(&self, window: &mut Window, cx: &mut App, body: impl FnOnce(&mut ComponentEventEffects<'_>) -> anyhow::Result<R>) -> anyhow::Result<R> {
+        anyhow::ensure!(!self.active.replace(true), "component window effect event is already running");
         struct Reset<'a>(&'a Cell<bool>);
         impl Drop for Reset<'_> {
             fn drop(&mut self) {
@@ -1515,26 +1109,12 @@ impl ComponentWindowEffects {
             }
         }
         let _reset = Reset(&self.active);
-        let runtime =
-            self.reporter.runtime.upgrade().ok_or_else(|| {
-                anyhow::anyhow!("component window effect runtime has been released")
-            })?;
+        let runtime = self.reporter.runtime.upgrade().ok_or_else(|| anyhow::anyhow!("component window effect runtime has been released"))?;
         let result =
-            runtime.with_component_callback_event(self.reporter.id, window, cx, |window, cx| {
-                body(&mut ComponentEventEffects {
-                    completed: HashSet::new(),
-                    in_progress: HashSet::new(),
-                    window,
-                    cx,
-                })
-            });
+            runtime.with_component_callback_event(self.reporter.id, window, cx, |window, cx| body(&mut ComponentEventEffects { completed: HashSet::new(), in_progress: HashSet::new(), window, cx }));
         if let Err(error) = &result
             && crate::scope::current_phase().is_none_or(crate::scope::ScopePhase::allows_notify)
-            && let Err(report_error) = self.reporter.invoke_with(
-                &[ComponentCallbackArgument::String(error.to_string())],
-                window,
-                cx,
-            )
+            && let Err(report_error) = self.reporter.invoke_with(&[ComponentCallbackArgument::String(error.to_string())], window, cx)
         {
             tracing::error!("component window effect error reporter failed: {report_error:#}");
         }
@@ -1560,10 +1140,7 @@ impl ComponentClickCallback {
 
 impl ComponentCallback {
     pub(crate) fn from_runtime(runtime: &Rc<crate::ShellRuntime>, id: u64) -> Self {
-        Self {
-            runtime: Rc::downgrade(runtime),
-            id,
-        }
+        Self { runtime: Rc::downgrade(runtime), id }
     }
 
     /// Creates an event-scoped native-effect service owned by this callback.
@@ -1576,35 +1153,19 @@ impl ComponentCallback {
     /// idempotent only within one [`ComponentWindowEffects::event`] call so a
     /// later user event may intentionally perform the same command again.
     pub fn window_effects(&self) -> ComponentWindowEffects {
-        ComponentWindowEffects {
-            reporter: self.clone(),
-            active: Rc::new(Cell::new(false)),
-        }
+        ComponentWindowEffects { reporter: self.clone(), active: Rc::new(Cell::new(false)) }
     }
 
     pub fn invoke(&self, window: &mut Window, cx: &mut App) -> anyhow::Result<()> {
         self.invoke_with(&[], window, cx)
     }
 
-    pub fn invoke_with(
-        &self,
-        arguments: &[ComponentCallbackArgument],
-        window: &mut Window,
-        cx: &mut App,
-    ) -> anyhow::Result<()> {
+    pub fn invoke_with(&self, arguments: &[ComponentCallbackArgument], window: &mut Window, cx: &mut App) -> anyhow::Result<()> {
         self.invoke_value_with(arguments, window, cx).map(|_| ())
     }
 
-    pub fn invoke_value_with(
-        &self,
-        arguments: &[ComponentCallbackArgument],
-        window: &mut Window,
-        cx: &mut App,
-    ) -> anyhow::Result<ComponentCallbackValue> {
-        let runtime = self
-            .runtime
-            .upgrade()
-            .ok_or_else(|| anyhow::anyhow!("component callback runtime has been released"))?;
+    pub fn invoke_value_with(&self, arguments: &[ComponentCallbackArgument], window: &mut Window, cx: &mut App) -> anyhow::Result<ComponentCallbackValue> {
+        let runtime = self.runtime.upgrade().ok_or_else(|| anyhow::anyhow!("component callback runtime has been released"))?;
         runtime.dispatch_component_callback_value(self.id, arguments, window, cx)
     }
 
@@ -1613,28 +1174,12 @@ impl ComponentCallback {
     ///
     /// GPUI event closures cannot return an error. Adapters should use this
     /// entry point instead of discarding the [`Result`] from [`Self::invoke_with`].
-    pub fn invoke_data_with(
-        &self,
-        arguments: &[ComponentDataValue],
-        window: &mut Window,
-        cx: &mut App,
-    ) -> anyhow::Result<()> {
-        let runtime = self
-            .runtime
-            .upgrade()
-            .ok_or_else(|| anyhow::anyhow!("component callback runtime has been released"))?;
-        runtime
-            .dispatch_component_event_data(self.id, arguments, window, cx)
-            .map(|_| ())
+    pub fn invoke_data_with(&self, arguments: &[ComponentDataValue], window: &mut Window, cx: &mut App) -> anyhow::Result<()> {
+        let runtime = self.runtime.upgrade().ok_or_else(|| anyhow::anyhow!("component callback runtime has been released"))?;
+        runtime.dispatch_component_event_data(self.id, arguments, window, cx).map(|_| ())
     }
 
-    pub fn invoke_and_report_with(
-        &self,
-        context: &str,
-        arguments: &[ComponentCallbackArgument],
-        window: &mut Window,
-        cx: &mut App,
-    ) {
+    pub fn invoke_and_report_with(&self, context: &str, arguments: &[ComponentCallbackArgument], window: &mut Window, cx: &mut App) {
         if let Err(error) = self.invoke_with(arguments, window, cx) {
             tracing::error!("{context}: {error:#}");
         }
@@ -1680,13 +1225,7 @@ pub struct ComponentDescriptor {
 
 impl ComponentDescriptor {
     pub fn new(name: &'static str, materializer: Arc<dyn ComponentMaterializer>) -> Self {
-        Self {
-            name,
-            constructors: Vec::new(),
-            methods: Vec::new(),
-            documentation: None,
-            materializer,
-        }
+        Self { name, constructors: Vec::new(), methods: Vec::new(), documentation: None, materializer }
     }
 
     pub fn with_constructors(mut self, constructors: Vec<ConstructorDescriptor>) -> Self {
@@ -1742,57 +1281,20 @@ impl fmt::Debug for ComponentDescriptor {
 #[derive(Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum RegistryError {
-    IncompatibleApiVersion {
-        expected: u32,
-        actual: u32,
-    },
+    IncompatibleApiVersion { expected: u32, actual: u32 },
     DuplicateComponent(&'static str),
     InvalidComponent(&'static str),
     DuplicateExport(&'static str),
     InvalidExport(&'static str),
-    InvalidMethod {
-        component: &'static str,
-        method: &'static str,
-    },
-    InvalidArgument {
-        component: &'static str,
-        callable: &'static str,
-        argument: &'static str,
-    },
-    DuplicateArgument {
-        component: &'static str,
-        callable: &'static str,
-        argument: &'static str,
-    },
-    InvalidArgumentSchema {
-        component: &'static str,
-        callable: &'static str,
-        argument: &'static str,
-        reason: &'static str,
-    },
-    RequiredArgumentAfterOptional {
-        component: &'static str,
-        callable: &'static str,
-        argument: &'static str,
-    },
-    DuplicateMethod {
-        component: &'static str,
-        method: &'static str,
-    },
-    UndocumentedMethod {
-        component: &'static str,
-        method: &'static str,
-    },
-    UnreachableMethodVocabulary {
-        component: &'static str,
-        method: &'static str,
-        literal: &'static str,
-    },
-    InvalidDeprecationReplacement {
-        component: &'static str,
-        export: &'static str,
-        replacement: &'static str,
-    },
+    InvalidMethod { component: &'static str, method: &'static str },
+    InvalidArgument { component: &'static str, callable: &'static str, argument: &'static str },
+    DuplicateArgument { component: &'static str, callable: &'static str, argument: &'static str },
+    InvalidArgumentSchema { component: &'static str, callable: &'static str, argument: &'static str, reason: &'static str },
+    RequiredArgumentAfterOptional { component: &'static str, callable: &'static str, argument: &'static str },
+    DuplicateMethod { component: &'static str, method: &'static str },
+    UndocumentedMethod { component: &'static str, method: &'static str },
+    UnreachableMethodVocabulary { component: &'static str, method: &'static str, literal: &'static str },
+    InvalidDeprecationReplacement { component: &'static str, export: &'static str, replacement: &'static str },
     EmptyConstructorList(&'static str),
     InvalidStateKind(&'static str),
     DuplicateStateKind(&'static str),
@@ -1801,8 +1303,7 @@ pub enum RegistryError {
 
 /// Module names the runtime answers to itself. A component catalog may not
 /// claim one: the runtime's resolvers run first.
-const RUNTIME_MODULE_SPECIFIERS: &[&str] =
-    &["gpui-kit", "gpui", "gpui-base", "gpui-shell", "gpui-fps"];
+const RUNTIME_MODULE_SPECIFIERS: &[&str] = &["gpui-kit", "gpui", "gpui-base", "gpui-shell", "gpui-fps"];
 
 /// Opens the window a catalog's components need.
 ///
@@ -1815,11 +1316,7 @@ const RUNTIME_MODULE_SPECIFIERS: &[&str] =
 ///
 /// A catalog that registers none gets the ordinary window, rooted at
 /// `ShellRoot`.
-pub type ComponentWindowOpener = fn(
-    &mut App,
-    gpui::WindowOptions,
-    &mut dyn FnMut(&mut Window, &mut App) -> gpui::AnyView,
-) -> anyhow::Result<gpui::AnyWindowHandle>;
+pub type ComponentWindowOpener = fn(&mut App, gpui::WindowOptions, &mut dyn FnMut(&mut Window, &mut App) -> gpui::AnyView) -> anyhow::Result<gpui::AnyWindowHandle>;
 
 /// Element methods whose argument the runtime's own prototype checks against a
 /// fixed vocabulary, before the call can reach a registered component.
@@ -1845,74 +1342,30 @@ const PRELUDE_CHECKED_VOCABULARIES: &[(&str, &[&str])] = &[
 impl fmt::Display for RegistryError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::IncompatibleApiVersion { expected, actual } => write!(
-                formatter,
-                "component registry API version {actual} is incompatible; expected {expected}"
-            ),
+            Self::IncompatibleApiVersion { expected, actual } => write!(formatter, "component registry API version {actual} is incompatible; expected {expected}"),
             Self::DuplicateComponent(name) => {
                 write!(formatter, "component `{name}` is already registered")
             }
-            Self::InvalidComponent(name) => write!(
-                formatter,
-                "component name `{name}` is not a valid non-reserved identifier"
-            ),
+            Self::InvalidComponent(name) => write!(formatter, "component name `{name}` is not a valid non-reserved identifier"),
             Self::DuplicateExport(name) => {
-                write!(
-                    formatter,
-                    "JavaScript export `{name}` is already registered"
-                )
+                write!(formatter, "JavaScript export `{name}` is already registered")
             }
-            Self::InvalidExport(name) => write!(
-                formatter,
-                "JavaScript export `{name}` is not a valid non-reserved identifier"
-            ),
-            Self::InvalidMethod { component, method } => write!(
-                formatter,
-                "component `{component}` method `{method}` is not a valid non-reserved identifier"
-            ),
-            Self::InvalidArgument {
-                component,
-                callable,
-                argument,
-            } => write!(
-                formatter,
-                "component `{component}` callable `{callable}` argument `{argument}` is not a valid non-reserved identifier"
-            ),
-            Self::DuplicateArgument {
-                component,
-                callable,
-                argument,
-            } => write!(
-                formatter,
-                "component `{component}` callable `{callable}` repeats argument `{argument}`"
-            ),
-            Self::InvalidArgumentSchema {
-                component,
-                callable,
-                argument,
-                reason,
-            } => write!(
-                formatter,
-                "component `{component}` callable `{callable}` argument `{argument}` has an invalid schema: {reason}"
-            ),
-            Self::RequiredArgumentAfterOptional {
-                component,
-                callable,
-                argument,
-            } => write!(
-                formatter,
-                "component `{component}` callable `{callable}` has required argument `{argument}` after an optional argument"
-            ),
+            Self::InvalidExport(name) => write!(formatter, "JavaScript export `{name}` is not a valid non-reserved identifier"),
+            Self::InvalidMethod { component, method } => write!(formatter, "component `{component}` method `{method}` is not a valid non-reserved identifier"),
+            Self::InvalidArgument { component, callable, argument } => write!(formatter, "component `{component}` callable `{callable}` argument `{argument}` is not a valid non-reserved identifier"),
+            Self::DuplicateArgument { component, callable, argument } => write!(formatter, "component `{component}` callable `{callable}` repeats argument `{argument}`"),
+            Self::InvalidArgumentSchema { component, callable, argument, reason } => {
+                write!(formatter, "component `{component}` callable `{callable}` argument `{argument}` has an invalid schema: {reason}")
+            }
+            Self::RequiredArgumentAfterOptional { component, callable, argument } => {
+                write!(formatter, "component `{component}` callable `{callable}` has required argument `{argument}` after an optional argument")
+            }
             Self::UndocumentedMethod { component, method } => write!(
                 formatter,
                 "component `{component}` method `{method}` has no documentation; \
                  call MethodDescriptor::with_documentation"
             ),
-            Self::UnreachableMethodVocabulary {
-                component,
-                method,
-                literal,
-            } => write!(
+            Self::UnreachableMethodVocabulary { component, method, literal } => write!(
                 formatter,
                 "component `{component}` method `{method}` declares `{literal}`, which the \
                  runtime's own `{method}` check rejects before the call can reach the \
@@ -1920,30 +1373,16 @@ impl fmt::Display for RegistryError {
                  that vocabulary or choose another method name"
             ),
             Self::DuplicateMethod { component, method } => {
-                write!(
-                    formatter,
-                    "component `{component}` registers method `{method}` twice"
-                )
+                write!(formatter, "component `{component}` registers method `{method}` twice")
             }
-            Self::InvalidDeprecationReplacement {
-                component,
-                export,
-                replacement,
-            } => write!(
-                formatter,
-                "component `{component}` deprecated export `{export}` must name another export from the same descriptor, not `{replacement}`"
-            ),
+            Self::InvalidDeprecationReplacement { component, export, replacement } => {
+                write!(formatter, "component `{component}` deprecated export `{export}` must name another export from the same descriptor, not `{replacement}`")
+            }
             Self::EmptyConstructorList(name) => {
-                write!(
-                    formatter,
-                    "component `{name}` has no JavaScript constructor"
-                )
+                write!(formatter, "component `{name}` has no JavaScript constructor")
             }
             Self::InvalidStateKind(kind) => {
-                write!(
-                    formatter,
-                    "state kind `{kind}` is not a valid non-reserved identifier"
-                )
+                write!(formatter, "state kind `{kind}` is not a valid non-reserved identifier")
             }
             Self::DuplicateStateKind(kind) => {
                 write!(formatter, "state kind `{kind}` is already registered")
@@ -1980,27 +1419,13 @@ impl ComponentRegistry {
     /// would be unreachable rather than overriding.
     pub fn new(api_version: u32, module_specifier: &'static str) -> Result<Self, RegistryError> {
         if api_version != COMPONENT_REGISTRY_API_VERSION {
-            return Err(RegistryError::IncompatibleApiVersion {
-                expected: COMPONENT_REGISTRY_API_VERSION,
-                actual: api_version,
-            });
+            return Err(RegistryError::IncompatibleApiVersion { expected: COMPONENT_REGISTRY_API_VERSION, actual: api_version });
         }
-        if module_specifier.trim().is_empty()
-            || RUNTIME_MODULE_SPECIFIERS.contains(&module_specifier)
-        {
+        if module_specifier.trim().is_empty() || RUNTIME_MODULE_SPECIFIERS.contains(&module_specifier) {
             return Err(RegistryError::InvalidModuleSpecifier(module_specifier));
         }
 
-        Ok(Self {
-            module_specifier,
-            initializer: None,
-            window_opener: None,
-            descriptors: Vec::new(),
-            names: HashSet::new(),
-            exports: HashSet::new(),
-            states: Vec::new(),
-            state_kinds: HashSet::new(),
-        })
+        Ok(Self { module_specifier, initializer: None, window_opener: None, descriptors: Vec::new(), names: HashSet::new(), exports: HashSet::new(), states: Vec::new(), state_kinds: HashSet::new() })
     }
 
     /// Installs the globals this catalog's components need, at startup.
@@ -2024,10 +1449,7 @@ impl ComponentRegistry {
         self
     }
 
-    pub fn register(
-        &mut self,
-        descriptor: ComponentDescriptor,
-    ) -> Result<ComponentId, RegistryError> {
+    pub fn register(&mut self, descriptor: ComponentDescriptor) -> Result<ComponentId, RegistryError> {
         if self.names.contains(descriptor.name) {
             return Err(RegistryError::DuplicateComponent(descriptor.name));
         }
@@ -2041,39 +1463,22 @@ impl ComponentRegistry {
         let mut methods = HashSet::new();
         for method in &descriptor.methods {
             if !is_javascript_identifier(method.name) {
-                return Err(RegistryError::InvalidMethod {
-                    component: descriptor.name,
-                    method: method.name,
-                });
+                return Err(RegistryError::InvalidMethod { component: descriptor.name, method: method.name });
             }
             if !methods.insert(method.name) {
-                return Err(RegistryError::DuplicateMethod {
-                    component: descriptor.name,
-                    method: method.name,
-                });
+                return Err(RegistryError::DuplicateMethod { component: descriptor.name, method: method.name });
             }
-            if let Some((_, accepted)) = PRELUDE_CHECKED_VOCABULARIES
-                .iter()
-                .find(|(name, _)| *name == method.name)
-                && let Some(literal) = declared_enum_literals(&method.arguments)
-                    .into_iter()
-                    .find(|literal| !accepted.contains(literal))
+            if let Some((_, accepted)) = PRELUDE_CHECKED_VOCABULARIES.iter().find(|(name, _)| *name == method.name)
+                && let Some(literal) = declared_enum_literals(&method.arguments).into_iter().find(|literal| !accepted.contains(literal))
             {
-                return Err(RegistryError::UnreachableMethodVocabulary {
-                    component: descriptor.name,
-                    method: method.name,
-                    literal,
-                });
+                return Err(RegistryError::UnreachableMethodVocabulary { component: descriptor.name, method: method.name, literal });
             }
             // Every method becomes a line of `gpui-kit.d.ts` that a script author
             // reads in an editor. Filling a default sentence in here would make
             // the published surface look documented without anyone having
             // described it, so an omission is refused instead.
             if method.documentation.is_none() {
-                return Err(RegistryError::UndocumentedMethod {
-                    component: descriptor.name,
-                    method: method.name,
-                });
+                return Err(RegistryError::UndocumentedMethod { component: descriptor.name, method: method.name });
             }
             validate_arguments(descriptor.name, method.name, &method.arguments)?;
         }
@@ -2083,29 +1488,21 @@ impl ComponentRegistry {
                 return Err(RegistryError::InvalidExport(constructor.export));
             }
             validate_arguments(descriptor.name, constructor.export, &constructor.arguments)?;
-            if !descriptor_exports.insert(constructor.export)
-                || self.exports.contains(constructor.export)
-            {
+            if !descriptor_exports.insert(constructor.export) || self.exports.contains(constructor.export) {
                 return Err(RegistryError::DuplicateExport(constructor.export));
             }
         }
         for constructor in &descriptor.constructors {
             if let Some(deprecation) = &constructor.deprecation
-                && (deprecation.replacement == constructor.export
-                    || !descriptor_exports.contains(deprecation.replacement))
+                && (deprecation.replacement == constructor.export || !descriptor_exports.contains(deprecation.replacement))
             {
-                return Err(RegistryError::InvalidDeprecationReplacement {
-                    component: descriptor.name,
-                    export: constructor.export,
-                    replacement: deprecation.replacement,
-                });
+                return Err(RegistryError::InvalidDeprecationReplacement { component: descriptor.name, export: constructor.export, replacement: deprecation.replacement });
             }
         }
 
         let id = ComponentId(self.descriptors.len() as u32);
         self.names.insert(descriptor.name);
-        self.exports
-            .extend(descriptor.constructors.iter().map(|entry| entry.export));
+        self.exports.extend(descriptor.constructors.iter().map(|entry| entry.export));
         self.descriptors.push(Arc::new(descriptor));
         Ok(id)
     }
@@ -2126,10 +1523,7 @@ impl ComponentRegistry {
         let mut method_names = HashSet::new();
         for method in &descriptor.methods {
             if !is_javascript_identifier(method.name) || !method_names.insert(method.name) {
-                return Err(RegistryError::InvalidMethod {
-                    component: descriptor.kind,
-                    method: method.name,
-                });
+                return Err(RegistryError::InvalidMethod { component: descriptor.kind, method: method.name });
             }
         }
         validate_arguments(descriptor.kind, descriptor.export, &descriptor.arguments)?;
@@ -2155,8 +1549,7 @@ impl ComponentRegistry {
 }
 
 #[cfg(test)]
-pub(crate) fn prelude_checked_vocabularies_for_test()
--> &'static [(&'static str, &'static [&'static str])] {
+pub(crate) fn prelude_checked_vocabularies_for_test() -> &'static [(&'static str, &'static [&'static str])] {
     PRELUDE_CHECKED_VOCABULARIES
 }
 
@@ -2176,44 +1569,23 @@ fn declared_enum_literals(arguments: &[ArgumentDescriptor]) -> Vec<&'static str>
     literals
 }
 
-fn validate_arguments(
-    component: &'static str,
-    callable: &'static str,
-    arguments: &[ArgumentDescriptor],
-) -> Result<(), RegistryError> {
+fn validate_arguments(component: &'static str, callable: &'static str, arguments: &[ArgumentDescriptor]) -> Result<(), RegistryError> {
     let mut saw_optional = false;
     let mut names = HashSet::new();
     for argument in arguments {
         if !is_javascript_identifier(argument.name) {
-            return Err(RegistryError::InvalidArgument {
-                component,
-                callable,
-                argument: argument.name,
-            });
+            return Err(RegistryError::InvalidArgument { component, callable, argument: argument.name });
         }
         if !names.insert(argument.name) {
-            return Err(RegistryError::DuplicateArgument {
-                component,
-                callable,
-                argument: argument.name,
-            });
+            return Err(RegistryError::DuplicateArgument { component, callable, argument: argument.name });
         }
         if let Err(reason) = validate_argument_schema(&argument.schema, true) {
-            return Err(RegistryError::InvalidArgumentSchema {
-                component,
-                callable,
-                argument: argument.name,
-                reason,
-            });
+            return Err(RegistryError::InvalidArgumentSchema { component, callable, argument: argument.name, reason });
         }
         if matches!(argument.schema, ArgumentSchema::Optional(_)) {
             saw_optional = true;
         } else if saw_optional {
-            return Err(RegistryError::RequiredArgumentAfterOptional {
-                component,
-                callable,
-                argument: argument.name,
-            });
+            return Err(RegistryError::RequiredArgumentAfterOptional { component, callable, argument: argument.name });
         }
     }
     Ok(())
@@ -2221,34 +1593,19 @@ fn validate_arguments(
 
 fn validate_argument_schema(schema: &ArgumentSchema, top_level: bool) -> Result<(), &'static str> {
     match schema {
-        ArgumentSchema::String
-        | ArgumentSchema::Number
-        | ArgumentSchema::Boolean
-        | ArgumentSchema::Element => Ok(()),
-        ArgumentSchema::Entity(kind) if kind.trim().is_empty() => {
-            Err("entity kind must not be empty")
-        }
+        ArgumentSchema::String | ArgumentSchema::Number | ArgumentSchema::Boolean | ArgumentSchema::Element => Ok(()),
+        ArgumentSchema::Entity(kind) if kind.trim().is_empty() => Err("entity kind must not be empty"),
         ArgumentSchema::Entity(_) => Ok(()),
-        ArgumentSchema::Callback(signature) if signature.trim().is_empty() => {
-            Err("callback signature must not be empty")
-        }
+        ArgumentSchema::Callback(signature) if signature.trim().is_empty() => Err("callback signature must not be empty"),
         ArgumentSchema::Callback(_) => Ok(()),
         ArgumentSchema::Enum([]) => Err("enum must contain at least one literal"),
-        ArgumentSchema::Enum(values) if values.iter().any(|value| value.is_empty()) => {
-            Err("enum literals must not be empty")
-        }
+        ArgumentSchema::Enum(values) if values.iter().any(|value| value.is_empty()) => Err("enum literals must not be empty"),
         ArgumentSchema::Enum(values) => {
             let mut unique = HashSet::with_capacity(values.len());
-            if values.iter().all(|value| unique.insert(*value)) {
-                Ok(())
-            } else {
-                Err("enum literals must be unique")
-            }
+            if values.iter().all(|value| unique.insert(*value)) { Ok(()) } else { Err("enum literals must be unique") }
         }
         ArgumentSchema::Array(item) => validate_argument_schema(item, false),
-        ArgumentSchema::Optional(_) if !top_level => {
-            Err("optional schemas are only valid for top-level arguments")
-        }
+        ArgumentSchema::Optional(_) if !top_level => Err("optional schemas are only valid for top-level arguments"),
         ArgumentSchema::Optional(item) => validate_argument_schema(item, false),
     }
 }
@@ -2258,11 +1615,7 @@ fn is_javascript_identifier(name: &str) -> bool {
     let Some(first) = chars.next() else {
         return false;
     };
-    if !(first == '_' || first == '$' || first.is_ascii_alphabetic())
-        || !chars.all(|character| {
-            character == '_' || character == '$' || character.is_ascii_alphanumeric()
-        })
-    {
+    if !(first == '_' || first == '$' || first.is_ascii_alphabetic()) || !chars.all(|character| character == '_' || character == '$' || character.is_ascii_alphanumeric()) {
         return false;
     }
     !matches!(
@@ -2357,13 +1710,8 @@ impl FrozenComponentRegistry {
         self.states.iter().map(Arc::as_ref)
     }
 
-    pub(crate) fn registered(
-        &self,
-    ) -> impl ExactSizeIterator<Item = (ComponentId, &ComponentDescriptor)> {
-        self.descriptors
-            .iter()
-            .enumerate()
-            .map(|(index, descriptor)| (ComponentId(index as u32), descriptor.as_ref()))
+    pub(crate) fn registered(&self) -> impl ExactSizeIterator<Item = (ComponentId, &ComponentDescriptor)> {
+        self.descriptors.iter().enumerate().map(|(index, descriptor)| (ComponentId(index as u32), descriptor.as_ref()))
     }
 
     pub(crate) fn javascript_module_source(&self, state_proof: &str) -> String {
@@ -2392,9 +1740,7 @@ impl FrozenComponentRegistry {
             for constructor in &descriptor.constructors {
                 source.push_str("function ");
                 source.push_str(constructor.export);
-                source.push_str(
-                    "(...args) { return globalThis.__gpui.__element(globalThis.__gpui_components[",
-                );
+                source.push_str("(...args) { return globalThis.__gpui.__element(globalThis.__gpui_components[");
                 source.push_str(&format!("{:?}", constructor.export));
                 source.push_str("](args.map(__unwrapState))); }\nexport { ");
                 source.push_str(constructor.export);
@@ -2419,15 +1765,10 @@ mod tests {
         use gpui::{Empty, VisualTestContext};
         use std::ops::Deref;
 
-        let callback = ComponentCallback {
-            runtime: Weak::new(),
-            id: 0,
-        };
+        let callback = ComponentCallback { runtime: Weak::new(), id: 0 };
         let window = cx.add_window(|_, _| Empty);
         let mut context = VisualTestContext::from_window(*window.deref(), cx);
-        let error = context
-            .update(|window, cx| callback.invoke_value_with(&[], window, cx))
-            .unwrap_err();
+        let error = context.update(|window, cx| callback.invoke_value_with(&[], window, cx)).unwrap_err();
         assert!(error.to_string().contains("runtime has been released"));
     }
 
@@ -2451,9 +1792,7 @@ mod tests {
         let runtime = crate::ShellRuntime::new_isolated().unwrap();
         let payload = ComponentPayload::new(());
         let operations = [];
-        let mut resolve_element = |_, _: Option<&mut Window>, _: Option<&mut App>| {
-            anyhow::bail!("no element argument expected")
-        };
+        let mut resolve_element = |_, _: Option<&mut Window>, _: Option<&mut App>| anyhow::bail!("no element argument expected");
         let mut request = MaterializeRequest::new(MaterializeRequestInit {
             element_id: gpui::ElementId::Name("test".into()),
             component_name: "Slotted",
@@ -2473,9 +1812,7 @@ mod tests {
             application_owner: None,
         });
 
-        let error = request
-            .with_window_app(|_, _| Ok::<(), anyhow::Error>(()))
-            .expect_err("a request outside render has no Window/App authority");
+        let error = request.with_window_app(|_, _| Ok::<(), anyhow::Error>(())).expect_err("a request outside render has no Window/App authority");
         assert_eq!(error.to_string(), "render Window authority is unavailable");
         assert_eq!(request.unread_parts(), (true, 1, vec!["trigger"]));
         assert!(request.take_slot("content").unwrap().is_none());
@@ -2491,9 +1828,7 @@ mod tests {
         let runtime = crate::ShellRuntime::new_isolated().unwrap();
         let payload = ComponentPayload::new(());
         let operations = [];
-        let mut resolve_element = |_, _: Option<&mut Window>, _: Option<&mut App>| {
-            anyhow::bail!("no element argument expected")
-        };
+        let mut resolve_element = |_, _: Option<&mut Window>, _: Option<&mut App>| anyhow::bail!("no element argument expected");
         let mut request = MaterializeRequest::new(MaterializeRequestInit {
             element_id: gpui::ElementId::Name("test".into()),
             component_name: "Slotted",
@@ -2504,11 +1839,7 @@ mod tests {
             style: StyleRefinement::default(),
             children: SmallVec::new(),
             child_specs: SmallVec::new(),
-            slots: smallvec::smallvec![
-                ("content", div().into_any_element()),
-                ("content", div().into_any_element()),
-                ("trigger", div().into_any_element()),
-            ],
+            slots: smallvec::smallvec![("content", div().into_any_element()), ("content", div().into_any_element()), ("trigger", div().into_any_element()),],
             slot_factory_specs: smallvec::smallvec![("content", 0), ("content", 1), ("content", 2)],
             make_slot_factory: &test_slot_factory,
             disabled: false,
@@ -2585,10 +1916,7 @@ mod tests {
             resolve_element: &mut resolve_element,
             style: StyleRefinement::default(),
             children: SmallVec::new(),
-            child_specs: smallvec::smallvec![
-                (7, Some("RepeatedChild")),
-                (7, Some("RepeatedChild"))
-            ],
+            child_specs: smallvec::smallvec![(7, Some("RepeatedChild")), (7, Some("RepeatedChild"))],
             slots: SmallVec::new(),
             slot_factory_specs: SmallVec::new(),
             make_slot_factory: &test_slot_factory,
@@ -2614,8 +1942,7 @@ mod tests {
         let payload = ComponentPayload::new(());
         let operations = [];
 
-        let mut ordinary_resolver =
-            |_, _: Option<&mut Window>, _: Option<&mut App>| Ok(div().into_any_element());
+        let mut ordinary_resolver = |_, _: Option<&mut Window>, _: Option<&mut App>| Ok(div().into_any_element());
         let mut ordinary = MaterializeRequest::new(MaterializeRequestInit {
             element_id: gpui::ElementId::Name("test".into()),
             component_name: "Ordinary",
@@ -2635,14 +1962,10 @@ mod tests {
             application_owner: None,
         });
         assert_eq!(ordinary.take_children().unwrap().len(), 1);
-        assert!(
-            ordinary.take_typed_children().is_err(),
-            "the typed lane must report the conflict, not answer with no children"
-        );
+        assert!(ordinary.take_typed_children().is_err(), "the typed lane must report the conflict, not answer with no children");
         assert_eq!(ordinary.child_lane, ChildLane::Ordinary);
 
-        let mut typed_resolver =
-            |_, _: Option<&mut Window>, _: Option<&mut App>| Ok(div().into_any_element());
+        let mut typed_resolver = |_, _: Option<&mut Window>, _: Option<&mut App>| Ok(div().into_any_element());
         let mut typed = MaterializeRequest::new(MaterializeRequestInit {
             element_id: gpui::ElementId::Name("test".into()),
             component_name: "Typed",
@@ -2664,10 +1987,7 @@ mod tests {
         let mut child = typed.take_typed_children().unwrap().pop().unwrap();
         assert_eq!(child.component_name(), None, "built-ins stay opaque");
         assert!(typed.materialize_child(&mut child).is_ok());
-        assert!(
-            typed.take_children().is_err(),
-            "the ordinary lane must report the conflict too"
-        );
+        assert!(typed.take_children().is_err(), "the ordinary lane must report the conflict too");
         assert_eq!(typed.child_lane, ChildLane::Typed);
     }
 
@@ -2684,8 +2004,7 @@ mod tests {
         let runtime = crate::ShellRuntime::new_isolated().unwrap();
         let payload = ComponentPayload::new(());
         let operations = [];
-        let mut resolve_element =
-            |_, _: Option<&mut Window>, _: Option<&mut App>| anyhow::bail!("child adapter failed");
+        let mut resolve_element = |_, _: Option<&mut Window>, _: Option<&mut App>| anyhow::bail!("child adapter failed");
         let request = MaterializeRequest::new(MaterializeRequestInit {
             element_id: gpui::ElementId::Name("test".into()),
             component_name: "Parent",
@@ -2705,10 +2024,7 @@ mod tests {
             application_owner: None,
         });
 
-        let error = FinishingMaterializer
-            .materialize(request)
-            .err()
-            .expect("a failed child must fail its parent materializer");
+        let error = FinishingMaterializer.materialize(request).err().expect("a failed child must fail its parent materializer");
         assert_eq!(error.to_string(), "child adapter failed");
     }
 
@@ -2718,12 +2034,9 @@ mod tests {
         let runtime_b = crate::ShellRuntime::new_isolated().unwrap();
         let payload = ComponentPayload::new(());
         let operations = [];
-        let mut resolver_a =
-            |_, _: Option<&mut Window>, _: Option<&mut App>| Ok(div().into_any_element());
-        let mut resolver_b =
-            |_, _: Option<&mut Window>, _: Option<&mut App>| Ok(div().into_any_element());
-        let mut resolver_c =
-            |_, _: Option<&mut Window>, _: Option<&mut App>| Ok(div().into_any_element());
+        let mut resolver_a = |_, _: Option<&mut Window>, _: Option<&mut App>| Ok(div().into_any_element());
+        let mut resolver_b = |_, _: Option<&mut Window>, _: Option<&mut App>| Ok(div().into_any_element());
+        let mut resolver_c = |_, _: Option<&mut Window>, _: Option<&mut App>| Ok(div().into_any_element());
         let mut request_a = MaterializeRequest::new(MaterializeRequestInit {
             element_id: gpui::ElementId::Name("test".into()),
             component_name: "A",
@@ -2780,34 +2093,15 @@ mod tests {
         });
 
         let mut child = request_a.take_typed_children().unwrap().pop().unwrap();
-        let error = request_b
-            .materialize_child(&mut child)
-            .err()
-            .expect("foreign child must fail");
-        assert!(
-            error
-                .to_string()
-                .contains("different runtime or materialization request")
-        );
-        let error = request_c
-            .materialize_child(&mut child)
-            .err()
-            .expect("foreign request in the same runtime must fail");
-        assert!(
-            error
-                .to_string()
-                .contains("different runtime or materialization request")
-        );
+        let error = request_b.materialize_child(&mut child).err().expect("foreign child must fail");
+        assert!(error.to_string().contains("different runtime or materialization request"));
+        let error = request_c.materialize_child(&mut child).err().expect("foreign request in the same runtime must fail");
+        assert!(error.to_string().contains("different runtime or materialization request"));
         assert_eq!(request_a.unread_parts().1, 1);
     }
 
-    fn empty_descriptor(
-        name: &'static str,
-        constructors: Vec<ConstructorDescriptor>,
-    ) -> ComponentDescriptor {
-        ComponentDescriptor::new(name, Arc::new(EmptyMaterializer))
-            .with_constructors(constructors)
-            .with_methods(Vec::new())
+    fn empty_descriptor(name: &'static str, constructors: Vec<ConstructorDescriptor>) -> ComponentDescriptor {
+        ComponentDescriptor::new(name, Arc::new(EmptyMaterializer)).with_constructors(constructors).with_methods(Vec::new())
     }
 
     fn nullary(export: &'static str) -> ConstructorDescriptor {
@@ -2820,81 +2114,33 @@ mod tests {
 
     #[test]
     fn state_exports_share_the_component_export_namespace() {
-        let mut registry =
-            ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, DEFAULT_COMPONENT_MODULE)
-                .unwrap();
-        registry
-            .register_state(state("InputState", "InputState"))
-            .unwrap();
+        let mut registry = ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, DEFAULT_COMPONENT_MODULE).unwrap();
+        registry.register_state(state("InputState", "InputState")).unwrap();
 
-        assert_eq!(
-            registry
-                .register(empty_descriptor("Input", vec![nullary("InputState")]))
-                .unwrap_err(),
-            RegistryError::DuplicateExport("InputState")
-        );
+        assert_eq!(registry.register(empty_descriptor("Input", vec![nullary("InputState")])).unwrap_err(), RegistryError::DuplicateExport("InputState"));
     }
 
     #[test]
     fn state_descriptors_validate_export_kind_and_arguments() {
-        let mut registry =
-            ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, DEFAULT_COMPONENT_MODULE)
-                .unwrap();
+        let mut registry = ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, DEFAULT_COMPONENT_MODULE).unwrap();
+        assert_eq!(registry.register_state(state("class", "State")).unwrap_err(), RegistryError::InvalidExport("class"));
+        assert_eq!(registry.register_state(state("State", "bad-kind")).unwrap_err(), RegistryError::InvalidStateKind("bad-kind"));
         assert_eq!(
-            registry
-                .register_state(state("class", "State"))
-                .unwrap_err(),
-            RegistryError::InvalidExport("class")
-        );
-        assert_eq!(
-            registry
-                .register_state(state("State", "bad-kind"))
-                .unwrap_err(),
-            RegistryError::InvalidStateKind("bad-kind")
-        );
-        assert_eq!(
-            registry
-                .register_state(StateDescriptor::new(
-                    "State",
-                    "State",
-                    vec![ArgumentDescriptor::new("class", ArgumentSchema::String)],
-                    |_, _, _| Ok(Box::new(())),
-                ))
-                .unwrap_err(),
-            RegistryError::InvalidArgument {
-                component: "State",
-                callable: "State",
-                argument: "class",
-            }
+            registry.register_state(StateDescriptor::new("State", "State", vec![ArgumentDescriptor::new("class", ArgumentSchema::String)], |_, _, _| Ok(Box::new(())),)).unwrap_err(),
+            RegistryError::InvalidArgument { component: "State", callable: "State", argument: "class" }
         );
 
-        let mut registry =
-            ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, DEFAULT_COMPONENT_MODULE)
-                .unwrap();
-        registry
-            .register_state(state("FirstState", "SharedState"))
-            .unwrap();
-        assert_eq!(
-            registry
-                .register_state(state("SecondState", "SharedState"))
-                .unwrap_err(),
-            RegistryError::DuplicateStateKind("SharedState")
-        );
+        let mut registry = ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, DEFAULT_COMPONENT_MODULE).unwrap();
+        registry.register_state(state("FirstState", "SharedState")).unwrap();
+        assert_eq!(registry.register_state(state("SecondState", "SharedState")).unwrap_err(), RegistryError::DuplicateStateKind("SharedState"));
     }
 
     #[test]
     fn frozen_registry_module_declares_state_exports() {
-        let mut registry =
-            ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, DEFAULT_COMPONENT_MODULE)
-                .unwrap();
-        registry
-            .register_state(state("InputState", "InputState"))
-            .unwrap();
+        let mut registry = ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, DEFAULT_COMPONENT_MODULE).unwrap();
+        registry.register_state(state("InputState", "InputState")).unwrap();
 
-        let source = registry
-            .freeze()
-            .unwrap()
-            .javascript_module_source("test-proof");
+        let source = registry.freeze().unwrap().javascript_module_source("test-proof");
 
         assert!(source.contains("export { InputState }"), "{source}");
     }
@@ -2915,9 +2161,7 @@ mod tests {
         let owner = crate::runtime::ApplicationGeneration::new(91);
         let mut store = RetainedStateStore::default();
         for value in 0..MAX_RETAINED_COMPONENT_STATES {
-            store
-                .insert("State", Some(owner.clone()), Box::new(value))
-                .unwrap();
+            store.insert("State", Some(owner.clone()), Box::new(value)).unwrap();
         }
         store.release_application(&owner);
         assert_eq!(store.len(), 0);
@@ -2926,46 +2170,21 @@ mod tests {
 
     #[test]
     fn duplicate_methods_are_rejected_with_the_component_name() {
-        let mut registry =
-            ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, DEFAULT_COMPONENT_MODULE)
-                .unwrap();
+        let mut registry = ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, DEFAULT_COMPONENT_MODULE).unwrap();
         let error = registry
-            .register(
-                ComponentDescriptor::new("Button", Arc::new(EmptyMaterializer))
-                    .with_constructors(vec![nullary("Button")])
-                    .with_methods(vec![
-                        MethodDescriptor::new("disabled", Vec::new(), |_| {
-                            Ok(ComponentPayload::new(()))
-                        })
-                        .with_documentation("Disables the button."),
-                        MethodDescriptor::new("disabled", Vec::new(), |_| {
-                            Ok(ComponentPayload::new(()))
-                        })
-                        .with_documentation("Disables the button, again."),
-                    ]),
-            )
+            .register(ComponentDescriptor::new("Button", Arc::new(EmptyMaterializer)).with_constructors(vec![nullary("Button")]).with_methods(vec![
+                MethodDescriptor::new("disabled", Vec::new(), |_| Ok(ComponentPayload::new(()))).with_documentation("Disables the button."),
+                MethodDescriptor::new("disabled", Vec::new(), |_| Ok(ComponentPayload::new(()))).with_documentation("Disables the button, again."),
+            ]))
             .unwrap_err();
 
-        assert_eq!(
-            error,
-            RegistryError::DuplicateMethod {
-                component: "Button",
-                method: "disabled",
-            }
-        );
+        assert_eq!(error, RegistryError::DuplicateMethod { component: "Button", method: "disabled" });
     }
 
     #[test]
     fn duplicate_exports_inside_one_descriptor_are_rejected() {
-        let mut registry =
-            ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, DEFAULT_COMPONENT_MODULE)
-                .unwrap();
-        let error = registry
-            .register(empty_descriptor(
-                "Button",
-                vec![nullary("Button"), nullary("Button")],
-            ))
-            .unwrap_err();
+        let mut registry = ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, DEFAULT_COMPONENT_MODULE).unwrap();
+        let error = registry.register(empty_descriptor("Button", vec![nullary("Button"), nullary("Button")])).unwrap_err();
 
         assert_eq!(error, RegistryError::DuplicateExport("Button"));
     }
@@ -2973,205 +2192,89 @@ mod tests {
     #[test]
     fn invalid_and_reserved_javascript_exports_are_rejected() {
         for export in ["not-valid", "class"] {
-            let mut registry =
-                ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, DEFAULT_COMPONENT_MODULE)
-                    .unwrap();
-            let error = registry
-                .register(empty_descriptor("Button", vec![nullary(export)]))
-                .unwrap_err();
+            let mut registry = ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, DEFAULT_COMPONENT_MODULE).unwrap();
+            let error = registry.register(empty_descriptor("Button", vec![nullary(export)])).unwrap_err();
             assert_eq!(error, RegistryError::InvalidExport(export));
         }
     }
 
     #[test]
     fn method_and_argument_names_must_be_javascript_identifiers() {
-        let mut registry =
-            ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, DEFAULT_COMPONENT_MODULE)
-                .unwrap();
-        let error = registry
-            .register(empty_descriptor("not-valid", vec![nullary("Button")]))
-            .unwrap_err();
+        let mut registry = ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, DEFAULT_COMPONENT_MODULE).unwrap();
+        let error = registry.register(empty_descriptor("not-valid", vec![nullary("Button")])).unwrap_err();
         assert_eq!(error, RegistryError::InvalidComponent("not-valid"));
 
-        let mut registry =
-            ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, DEFAULT_COMPONENT_MODULE)
-                .unwrap();
+        let mut registry = ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, DEFAULT_COMPONENT_MODULE).unwrap();
         let error = registry
-            .register(
-                ComponentDescriptor::new("Button", Arc::new(EmptyMaterializer))
-                    .with_constructors(vec![nullary("Button")])
-                    .with_methods(vec![MethodDescriptor::new("not-valid", Vec::new(), |_| {
-                        Ok(ComponentPayload::new(()))
-                    })]),
-            )
+            .register(ComponentDescriptor::new("Button", Arc::new(EmptyMaterializer)).with_constructors(vec![nullary("Button")]).with_methods(vec![MethodDescriptor::new(
+                "not-valid",
+                Vec::new(),
+                |_| Ok(ComponentPayload::new(())),
+            )]))
             .unwrap_err();
-        assert_eq!(
-            error,
-            RegistryError::InvalidMethod {
-                component: "Button",
-                method: "not-valid",
-            }
-        );
+        assert_eq!(error, RegistryError::InvalidMethod { component: "Button", method: "not-valid" });
 
-        let mut registry =
-            ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, DEFAULT_COMPONENT_MODULE)
-                .unwrap();
+        let mut registry = ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, DEFAULT_COMPONENT_MODULE).unwrap();
         let error = registry
-            .register(empty_descriptor(
-                "Button",
-                vec![ConstructorDescriptor::new(
-                    "Button",
-                    vec![ArgumentDescriptor::new("class", ArgumentSchema::String)],
-                    |_| Ok(ComponentPayload::new(())),
-                )],
-            ))
+            .register(empty_descriptor("Button", vec![ConstructorDescriptor::new("Button", vec![ArgumentDescriptor::new("class", ArgumentSchema::String)], |_| Ok(ComponentPayload::new(())))]))
             .unwrap_err();
-        assert_eq!(
-            error,
-            RegistryError::InvalidArgument {
-                component: "Button",
-                callable: "Button",
-                argument: "class",
-            }
-        );
+        assert_eq!(error, RegistryError::InvalidArgument { component: "Button", callable: "Button", argument: "class" });
     }
 
     #[test]
     fn required_arguments_cannot_follow_optional_arguments() {
-        let mut registry =
-            ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, DEFAULT_COMPONENT_MODULE)
-                .unwrap();
+        let mut registry = ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, DEFAULT_COMPONENT_MODULE).unwrap();
         let error = registry
             .register(empty_descriptor(
                 "Button",
                 vec![ConstructorDescriptor::new(
                     "Button",
-                    vec![
-                        ArgumentDescriptor::new(
-                            "label",
-                            ArgumentSchema::Optional(Box::new(ArgumentSchema::String)),
-                        ),
-                        ArgumentDescriptor::new("id", ArgumentSchema::String),
-                    ],
+                    vec![ArgumentDescriptor::new("label", ArgumentSchema::Optional(Box::new(ArgumentSchema::String))), ArgumentDescriptor::new("id", ArgumentSchema::String)],
                     |_| Ok(ComponentPayload::new(())),
                 )],
             ))
             .unwrap_err();
-        assert_eq!(
-            error,
-            RegistryError::RequiredArgumentAfterOptional {
-                component: "Button",
-                callable: "Button",
-                argument: "id",
-            }
-        );
+        assert_eq!(error, RegistryError::RequiredArgumentAfterOptional { component: "Button", callable: "Button", argument: "id" });
     }
 
     #[test]
     fn argument_schemas_are_validated_recursively() {
         for (schema, reason) in [
-            (
-                ArgumentSchema::Array(Box::new(ArgumentSchema::Enum(&[]))),
-                "enum must contain at least one literal",
-            ),
-            (
-                ArgumentSchema::Optional(Box::new(ArgumentSchema::Array(Box::new(
-                    ArgumentSchema::Enum(&["quiet", "quiet"]),
-                )))),
-                "enum literals must be unique",
-            ),
-            (
-                ArgumentSchema::Array(Box::new(ArgumentSchema::Enum(&[""]))),
-                "enum literals must not be empty",
-            ),
-            (
-                ArgumentSchema::Array(Box::new(ArgumentSchema::Optional(Box::new(
-                    ArgumentSchema::String,
-                )))),
-                "optional schemas are only valid for top-level arguments",
-            ),
+            (ArgumentSchema::Array(Box::new(ArgumentSchema::Enum(&[]))), "enum must contain at least one literal"),
+            (ArgumentSchema::Optional(Box::new(ArgumentSchema::Array(Box::new(ArgumentSchema::Enum(&["quiet", "quiet"]))))), "enum literals must be unique"),
+            (ArgumentSchema::Array(Box::new(ArgumentSchema::Enum(&[""]))), "enum literals must not be empty"),
+            (ArgumentSchema::Array(Box::new(ArgumentSchema::Optional(Box::new(ArgumentSchema::String)))), "optional schemas are only valid for top-level arguments"),
             (ArgumentSchema::Entity(""), "entity kind must not be empty"),
-            (
-                ArgumentSchema::Callback(" "),
-                "callback signature must not be empty",
-            ),
+            (ArgumentSchema::Callback(" "), "callback signature must not be empty"),
         ] {
-            let mut registry =
-                ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, DEFAULT_COMPONENT_MODULE)
-                    .unwrap();
+            let mut registry = ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, DEFAULT_COMPONENT_MODULE).unwrap();
             let error = registry
-                .register(empty_descriptor(
-                    "Button",
-                    vec![ConstructorDescriptor::new(
-                        "Button",
-                        vec![ArgumentDescriptor::new("value", schema)],
-                        |_| Ok(ComponentPayload::new(())),
-                    )],
-                ))
+                .register(empty_descriptor("Button", vec![ConstructorDescriptor::new("Button", vec![ArgumentDescriptor::new("value", schema)], |_| Ok(ComponentPayload::new(())))]))
                 .unwrap_err();
-            assert_eq!(
-                error,
-                RegistryError::InvalidArgumentSchema {
-                    component: "Button",
-                    callable: "Button",
-                    argument: "value",
-                    reason,
-                }
-            );
+            assert_eq!(error, RegistryError::InvalidArgumentSchema { component: "Button", callable: "Button", argument: "value", reason });
         }
     }
 
     #[test]
     fn one_signature_cannot_repeat_an_argument_name() {
-        let mut registry =
-            ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, DEFAULT_COMPONENT_MODULE)
-                .unwrap();
+        let mut registry = ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, DEFAULT_COMPONENT_MODULE).unwrap();
         let error = registry
             .register(empty_descriptor(
                 "Button",
-                vec![ConstructorDescriptor::new(
-                    "Button",
-                    vec![
-                        ArgumentDescriptor::new("value", ArgumentSchema::String),
-                        ArgumentDescriptor::new("value", ArgumentSchema::Boolean),
-                    ],
-                    |_| Ok(ComponentPayload::new(())),
-                )],
+                vec![ConstructorDescriptor::new("Button", vec![ArgumentDescriptor::new("value", ArgumentSchema::String), ArgumentDescriptor::new("value", ArgumentSchema::Boolean)], |_| {
+                    Ok(ComponentPayload::new(()))
+                })],
             ))
             .unwrap_err();
-        assert_eq!(
-            error,
-            RegistryError::DuplicateArgument {
-                component: "Button",
-                callable: "Button",
-                argument: "value",
-            }
-        );
+        assert_eq!(error, RegistryError::DuplicateArgument { component: "Button", callable: "Button", argument: "value" });
     }
 
     #[test]
     fn deprecated_exports_must_name_another_export_from_the_same_descriptor() {
         for replacement in ["MissingButton", "OldButton"] {
-            let mut registry =
-                ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, DEFAULT_COMPONENT_MODULE)
-                    .unwrap();
-            let error = registry
-                .register(empty_descriptor(
-                    "Button",
-                    vec![
-                        nullary("Button"),
-                        nullary("OldButton").with_deprecation(replacement, "Use Button."),
-                    ],
-                ))
-                .unwrap_err();
-            assert_eq!(
-                error,
-                RegistryError::InvalidDeprecationReplacement {
-                    component: "Button",
-                    export: "OldButton",
-                    replacement,
-                }
-            );
+            let mut registry = ComponentRegistry::new(COMPONENT_REGISTRY_API_VERSION, DEFAULT_COMPONENT_MODULE).unwrap();
+            let error = registry.register(empty_descriptor("Button", vec![nullary("Button"), nullary("OldButton").with_deprecation(replacement, "Use Button.")])).unwrap_err();
+            assert_eq!(error, RegistryError::InvalidDeprecationReplacement { component: "Button", export: "OldButton", replacement });
         }
     }
 }

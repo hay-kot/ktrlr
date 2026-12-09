@@ -59,12 +59,7 @@ fn list_is_recursive_with_titles_and_folders_first() {
     let summary: Vec<_> = entries.iter().map(|e| (e.path.as_str(), e.kind, e.title.as_deref())).collect();
     assert_eq!(
         summary,
-        [
-            ("plans", EntryKind::Dir, None),
-            ("image.png", EntryKind::Image, None),
-            ("plans/page.html", EntryKind::Html, Some("A page")),
-            ("plans/x.md", EntryKind::Markdown, Some("The plan")),
-        ]
+        [("plans", EntryKind::Dir, None), ("image.png", EntryKind::Image, None), ("plans/page.html", EntryKind::Html, Some("A page")), ("plans/x.md", EntryKind::Markdown, Some("The plan")),]
     );
     assert!(entries.iter().all(|e| e.modified.ends_with('Z') && e.modified.contains('T')), "{entries:?}");
     assert_eq!(entries[3].size, "---\ntitle: The plan\ntags: [a, b]\n---\n# Heading\nbody\n".len() as u64);
@@ -210,7 +205,17 @@ fn file_refuses_what_read_refuses_and_hidden_names() {
     fs::create_dir_all(root.path().join("shared/sub")).unwrap();
     std::os::unix::fs::symlink(root.path().join("shared/ok.txt"), root.path().join("shared/link.txt")).unwrap();
     std::os::unix::fs::symlink(root.path().join("shared/sub"), root.path().join("shared/linked")).unwrap();
-    for (project, path) in [("shared", "../x"), ("shared", "/etc/passwd"), ("shared", ""), ("shared", "sub"), ("shared", "link.txt"), ("shared", "linked/a"), ("hay-kot/ktrlr", ".git/config"), ("hay-kot/ktrlr", "node_modules/x.js"), ("bare", "a")] {
+    for (project, path) in [
+        ("shared", "../x"),
+        ("shared", "/etc/passwd"),
+        ("shared", ""),
+        ("shared", "sub"),
+        ("shared", "link.txt"),
+        ("shared", "linked/a"),
+        ("hay-kot/ktrlr", ".git/config"),
+        ("hay-kot/ktrlr", "node_modules/x.js"),
+        ("bare", "a"),
+    ] {
         assert!(matches!(root.file(project, path), Err(DriveError::Invalid(_))), "{project} {path}");
     }
     assert!(matches!(root.file("shared", "none.png"), Err(DriveError::NotFound(_))));

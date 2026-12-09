@@ -86,7 +86,8 @@ fn run(inner: &Arc<Inner>, input: SetupCheckIn) -> Result<SetupCheckOut, RpcErro
 fn core(inner: &Arc<Inner>) -> Check {
     let terminals = inner.terminals.clone();
     let reached = within(DEADLINE, move || terminals.list(&Default::default(), false).map(|t| t.len()));
-    let version = inner.machines.catalog().and_then(|catalog| within(DEADLINE, move || catalog.hc(&["--version"], None, DEADLINE).ok()).flatten()).filter(|o| o.code == 0).map(|o| o.stdout.trim().to_owned());
+    let version =
+        inner.machines.catalog().and_then(|catalog| within(DEADLINE, move || catalog.hc(&["--version"], None, DEADLINE).ok()).flatten()).filter(|o| o.code == 0).map(|o| o.stdout.trim().to_owned());
     let version = version.unwrap_or_else(|| "herdr-core".into());
     match reached {
         None => timed_out("core", "herdr-core", DEADLINE),

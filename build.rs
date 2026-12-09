@@ -40,8 +40,7 @@ fn embed(base: &Path, folder: &str, name: &str, file: &str) {
 fn session_daemon() -> Option<std::path::PathBuf> {
     let var = |key: &str| std::env::var_os(key).filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
     let home = std::env::home_dir()?;
-    let run_dir = var("XDG_RUNTIME_DIR").map(|runtime| runtime.join("ktrlr"))
-        .unwrap_or_else(|| var("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local/share")).join("ktrlr").join("run"));
+    let run_dir = var("XDG_RUNTIME_DIR").map(|runtime| runtime.join("ktrlr")).unwrap_or_else(|| var("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local/share")).join("ktrlr").join("run"));
     let socket = run_dir.join("daemon.sock");
     #[cfg(unix)]
     return std::os::unix::net::UnixStream::connect(&socket).ok().map(|_| socket);

@@ -23,9 +23,7 @@ pub fn diff_handlers(router: &mut Router) {
         };
         match Repo::new(&dir).changes(&input.target.target()) {
             Ok((changes, _)) => Ok(DiffChangesOut { machine: LOCAL.to_owned(), session, unavailable: None, changes }),
-            Err(GitError::NotARepository) => {
-                Ok(DiffChangesOut { machine: LOCAL.to_owned(), session, unavailable: Some(not_a_repository(&dir)), ..Default::default() })
-            }
+            Err(GitError::NotARepository) => Ok(DiffChangesOut { machine: LOCAL.to_owned(), session, unavailable: Some(not_a_repository(&dir)), ..Default::default() }),
             Err(e) => Err(git_error(e)),
         }
     });

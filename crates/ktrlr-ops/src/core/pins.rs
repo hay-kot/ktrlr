@@ -3,10 +3,10 @@
 //! client of that daemon shows the same list.
 
 use clap::{Args, ValueEnum};
+use ktrlr_kernel::pins::{Pin, PinKey};
 use ktrlr_proto::{ErrorKind, RpcError};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use ktrlr_kernel::pins::{Pin, PinKey};
 
 use crate::{Effect, Layer, Op, Spec, Validate};
 

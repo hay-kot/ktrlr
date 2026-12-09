@@ -194,18 +194,13 @@ fn p99(mut samples: Vec<u64>) -> u64 {
 }
 
 fn median_ns(mut samples: Vec<u64>) -> u64 {
-    assert!(
-        samples.len() % 2 == 1,
-        "reload observations must have an odd count"
-    );
+    assert!(samples.len() % 2 == 1, "reload observations must have an odd count");
     let middle = samples.len() / 2;
     *samples.select_nth_unstable(middle).1
 }
 
 fn source(rows: usize, columns: usize) -> String {
-    TEMPLATE
-        .replace("__ROWS__", &rows.to_string())
-        .replace("__COLUMNS__", &columns.to_string())
+    TEMPLATE.replace("__ROWS__", &rows.to_string()).replace("__COLUMNS__", &columns.to_string())
 }
 
 #[gpui::test]
@@ -213,12 +208,7 @@ fn describing_a_panel_stays_inside_the_frame_budget(cx: &mut TestAppContext) {
     let (runtime, mut context, object) = grid(cx, ROWS, COLUMNS);
 
     // Warm up: the style table and the module both initialize lazily.
-    let nodes = context.update(|window, cx| {
-        runtime
-            .build_snapshot(&object, None, crate::policy::default(), window, cx)
-            .expect("render")
-            .len()
-    });
+    let nodes = context.update(|window, cx| runtime.build_snapshot(&object, None, crate::policy::default(), window, cx).expect("render").len());
 
     // Best of several batches rather than one average. Every source of noise
     // available to a benchmark on a shared machine adds time; none removes it,
@@ -229,9 +219,7 @@ fn describing_a_panel_stays_inside_the_frame_budget(cx: &mut TestAppContext) {
         for _ in 0..ROUNDS {
             let started = Instant::now();
             for _ in 0..ITERATIONS {
-                runtime
-                    .build_snapshot(&object, None, crate::policy::default(), window, cx)
-                    .expect("render");
+                runtime.build_snapshot(&object, None, crate::policy::default(), window, cx).expect("render");
             }
             per_build = per_build.min(started.elapsed() / ITERATIONS as u32);
         }
@@ -245,37 +233,16 @@ fn describing_a_panel_stays_inside_the_frame_budget(cx: &mut TestAppContext) {
         per_build.as_nanos() as usize / ops.max(1),
     );
 
-    let automatic_tree = context
-        .update(|window, cx| {
-            runtime
-                .build_snapshot(&object, None, crate::policy::default(), window, cx)
-                .expect("automatic parity render")
-        })
-        .debug_tree();
+    let automatic_tree = context.update(|window, cx| runtime.build_snapshot(&object, None, crate::policy::default(), window, cx).expect("automatic parity render")).debug_tree();
     let automatic_renders = runtime.read_metrics().script_renders();
-    let (interpreter, mut interpreter_context, interpreter_object) =
-        runtime_with_source(cx, &source(ROWS, COLUMNS), true);
+    let (interpreter, mut interpreter_context, interpreter_object) = runtime_with_source(cx, &source(ROWS, COLUMNS), true);
     let mut interpreted_tree = String::new();
     for _ in 0..automatic_renders {
-        interpreted_tree = interpreter_context
-            .update(|window, cx| {
-                interpreter
-                    .build_snapshot(
-                        &interpreter_object,
-                        None,
-                        crate::policy::default(),
-                        window,
-                        cx,
-                    )
-                    .expect("interpreter parity render")
-            })
-            .debug_tree();
+        interpreted_tree =
+            interpreter_context.update(|window, cx| interpreter.build_snapshot(&interpreter_object, None, crate::policy::default(), window, cx).expect("interpreter parity render")).debug_tree();
     }
     assert_eq!(automatic_tree, interpreted_tree);
-    assert_eq!(
-        automatic_renders,
-        interpreter.read_metrics().script_renders()
-    );
+    assert_eq!(automatic_renders, interpreter.read_metrics().script_renders());
 
     let jit = runtime.jit_metrics_for_benchmark();
     println!(
@@ -304,17 +271,11 @@ fn describing_a_panel_stays_inside_the_frame_budget(cx: &mut TestAppContext) {
         .saturating_add(jit.compiler_panics)
         .saturating_add(jit.invalid_artifacts)
         .saturating_add(jit.install_failures);
-    assert!(
-        jit.compile_failures == 0 || categorized_failures > 0,
-        "aggregate JIT failures had no diagnostic category: {jit:?}"
-    );
+    assert!(jit.compile_failures == 0 || categorized_failures > 0, "aggregate JIT failures had no diagnostic category: {jit:?}");
 
     // A smoke bound, not the real gate: the doc's 1.5 ms budget is for a
     // release build, and this assertion has to hold in debug too.
-    assert!(
-        per_build.as_millis() < 200,
-        "describing {nodes} nodes took {per_build:?}, which is far outside any budget"
-    );
+    assert!(per_build.as_millis() < 200, "describing {nodes} nodes took {per_build:?}, which is far outside any budget");
 }
 
 #[gpui::test]
@@ -325,11 +286,7 @@ fn numeric_layout_installs_and_enters_native_code(cx: &mut TestAppContext) {
     let mut automatic_renders = 0;
 
     for _ in 0..1_000 {
-        let snapshot = context.update(|window, cx| {
-            runtime
-                .build_snapshot(&object, None, crate::policy::default(), window, cx)
-                .expect("numeric render")
-        });
+        let snapshot = context.update(|window, cx| runtime.build_snapshot(&object, None, crate::policy::default(), window, cx).expect("numeric render"));
         tree = snapshot.debug_tree();
         automatic_renders += 1;
         if runtime.jit_metrics_for_benchmark().native_entries > 0 {
@@ -337,77 +294,33 @@ fn numeric_layout_installs_and_enters_native_code(cx: &mut TestAppContext) {
         }
     }
 
-    let (interpreter, mut interpreter_context, interpreter_object) =
-        runtime_with_source(cx, COMPUTE_TEMPLATE, true);
+    let (interpreter, mut interpreter_context, interpreter_object) = runtime_with_source(cx, COMPUTE_TEMPLATE, true);
     let mut interpreted_tree = String::new();
     for _ in 0..automatic_renders {
-        interpreted_tree = interpreter_context
-            .update(|window, cx| {
-                interpreter
-                    .build_snapshot(
-                        &interpreter_object,
-                        None,
-                        crate::policy::default(),
-                        window,
-                        cx,
-                    )
-                    .expect("interpreter numeric render")
-            })
-            .debug_tree();
+        interpreted_tree =
+            interpreter_context.update(|window, cx| interpreter.build_snapshot(&interpreter_object, None, crate::policy::default(), window, cx).expect("interpreter numeric render")).debug_tree();
     }
 
     let jit = runtime.jit_metrics_for_benchmark();
     println!("\n[N/JIT] {jit:#?}");
     assert_eq!(tree, interpreted_tree);
-    assert_eq!(
-        runtime.read_metrics().script_renders(),
-        interpreter.read_metrics().script_renders()
-    );
+    assert_eq!(runtime.read_metrics().script_renders(), interpreter.read_metrics().script_renders());
     assert!(tree.contains("layout:165580141"), "{tree}");
-    assert!(
-        jit.installed > 0,
-        "numeric layout installed no artifact: {jit:?}"
-    );
-    assert!(
-        jit.native_entries > 0,
-        "numeric layout never entered native code: {jit:?}"
-    );
+    assert!(jit.installed > 0, "numeric layout installed no artifact: {jit:?}");
+    assert!(jit.native_entries > 0, "numeric layout never entered native code: {jit:?}");
 }
 
 #[gpui::test]
 #[cfg(not(debug_assertions))]
 fn mixed_market_panel_matches_interpreter_and_enters_native_code(cx: &mut TestAppContext) {
-    let (interpreter, mut interpreter_context, interpreter_object) =
-        runtime_with_source(cx, MIXED_MARKET_TEMPLATE, true);
-    let interpreter_tree = interpreter_context.update(|window, cx| {
-        interpreter
-            .build_snapshot(
-                &interpreter_object,
-                None,
-                crate::policy::default(),
-                window,
-                cx,
-            )
-            .expect("interpreter mixed render")
-            .debug_tree()
-    });
+    let (interpreter, mut interpreter_context, interpreter_object) = runtime_with_source(cx, MIXED_MARKET_TEMPLATE, true);
+    let interpreter_tree =
+        interpreter_context.update(|window, cx| interpreter.build_snapshot(&interpreter_object, None, crate::policy::default(), window, cx).expect("interpreter mixed render").debug_tree());
 
-    let (automatic, mut automatic_context, automatic_object) =
-        runtime_with_source(cx, MIXED_MARKET_TEMPLATE, false);
+    let (automatic, mut automatic_context, automatic_object) = runtime_with_source(cx, MIXED_MARKET_TEMPLATE, false);
     let mut automatic_tree = String::new();
     for _ in 0..JIT_WARMUP_RENDERS {
-        automatic_tree = automatic_context.update(|window, cx| {
-            automatic
-                .build_snapshot(
-                    &automatic_object,
-                    None,
-                    crate::policy::default(),
-                    window,
-                    cx,
-                )
-                .expect("JIT mixed render")
-                .debug_tree()
-        });
+        automatic_tree = automatic_context.update(|window, cx| automatic.build_snapshot(&automatic_object, None, crate::policy::default(), window, cx).expect("JIT mixed render").debug_tree());
         cx.run_until_parked();
     }
 
@@ -423,20 +336,12 @@ fn mixed_market_panel_matches_interpreter_and_enters_native_code(cx: &mut TestAp
 fn first_render_defers_jit_profiling_until_the_view_is_warm(cx: &mut TestAppContext) {
     let (runtime, mut context, object) = runtime_with_source(cx, COMPUTE_TEMPLATE, false);
 
-    context.update(|window, cx| {
-        runtime
-            .build_snapshot(&object, None, crate::policy::default(), window, cx)
-            .expect("first numeric render")
-    });
+    context.update(|window, cx| runtime.build_snapshot(&object, None, crate::policy::default(), window, cx).expect("first numeric render"));
     let first = runtime.jit_metrics_for_benchmark();
     assert_eq!(first.snapshot_requests, 0, "{first:?}");
 
     for _ in 0..1_000 {
-        context.update(|window, cx| {
-            runtime
-                .build_snapshot(&object, None, crate::policy::default(), window, cx)
-                .expect("warm numeric render")
-        });
+        context.update(|window, cx| runtime.build_snapshot(&object, None, crate::policy::default(), window, cx).expect("warm numeric render"));
         if runtime.jit_metrics_for_benchmark().native_entries > 0 {
             break;
         }
@@ -450,11 +355,7 @@ fn first_render_defers_jit_profiling_until_the_view_is_warm(cx: &mut TestAppCont
 fn materializing_a_snapshot_stays_inside_the_frame_budget(cx: &mut TestAppContext) {
     let (runtime, mut context, object) = grid(cx, ROWS, COLUMNS);
 
-    let snapshot = context.update(|window, cx| {
-        runtime
-            .build_snapshot(&object, None, crate::policy::default(), window, cx)
-            .expect("render")
-    });
+    let snapshot = context.update(|window, cx| runtime.build_snapshot(&object, None, crate::policy::default(), window, cx).expect("render"));
     let nodes = snapshot.len();
 
     // This is the number that belongs to the frame budget: no VM runs here, and
@@ -467,10 +368,7 @@ fn materializing_a_snapshot_stays_inside_the_frame_budget(cx: &mut TestAppContex
         per_materialize.as_secs_f64() * 1000.0,
     );
 
-    assert!(
-        per_materialize.as_millis() < 200,
-        "materializing {nodes} nodes took {per_materialize:?}, which is far outside any budget"
-    );
+    assert!(per_materialize.as_millis() < 200, "materializing {nodes} nodes took {per_materialize:?}, which is far outside any budget");
 }
 
 #[gpui::test]
@@ -523,30 +421,18 @@ fn repainting_a_clean_view_never_enters_the_vm(cx: &mut TestAppContext) {
 #[gpui::test]
 #[ignore = "walks panel sizes up to 8403 nodes; run explicitly in release"]
 fn every_size_pays_the_script_only_when_it_changes(cx: &mut TestAppContext) {
-    println!(
-        "\n{:>6} | {:>12} | {:>12} | {:>12} | {}",
-        "nodes", "A build", "B materialize", "C frame", "script renders"
-    );
+    println!("\n{:>6} | {:>12} | {:>12} | {:>12} | {}", "nodes", "A build", "B materialize", "C frame", "script renders");
 
     for (rows, columns) in SIZES {
         let (runtime, mut context, object) = grid(cx, rows, columns);
 
-        let nodes = context.update(|window, cx| {
-            runtime
-                .build_snapshot(&object, None, crate::policy::default(), window, cx)
-                .expect("render")
-                .len()
-        });
+        let nodes = context.update(|window, cx| runtime.build_snapshot(&object, None, crate::policy::default(), window, cx).expect("render").len());
 
         let started = Instant::now();
         let snapshot = context.update(|window, cx| {
             let mut last = None;
             for _ in 0..ITERATIONS {
-                last = Some(
-                    runtime
-                        .build_snapshot(&object, None, crate::policy::default(), window, cx)
-                        .expect("render"),
-                );
+                last = Some(runtime.build_snapshot(&object, None, crate::policy::default(), window, cx).expect("render"));
             }
             last.expect("snapshot")
         });
@@ -565,97 +451,54 @@ fn every_size_pays_the_script_only_when_it_changes(cx: &mut TestAppContext) {
         let per_frame = started.elapsed() / ITERATIONS as u32;
         let renders = runtime.metrics().read().script_renders() - after_first_frame;
 
-        println!(
-            "{nodes:>6} | {:>9.2} ms | {:>9.2} ms | {:>9.2} ms | {renders}",
-            per_build.as_secs_f64() * 1000.0,
-            per_materialize.as_secs_f64() * 1000.0,
-            per_frame.as_secs_f64() * 1000.0,
-        );
+        println!("{nodes:>6} | {:>9.2} ms | {:>9.2} ms | {:>9.2} ms | {renders}", per_build.as_secs_f64() * 1000.0, per_materialize.as_secs_f64() * 1000.0, per_frame.as_secs_f64() * 1000.0,);
 
-        assert_eq!(
-            renders, 0,
-            "{ITERATIONS} repaints of a clean {nodes}-node view entered the VM"
-        );
+        assert_eq!(renders, 0, "{ITERATIONS} repaints of a clean {nodes}-node view entered the VM");
     }
     println!();
 }
 
-fn time_materializations(
-    context: &mut VisualTestContext,
-    runtime: &std::rc::Rc<ShellRuntime>,
-    snapshot: &RenderSnapshot,
-    iterations: usize,
-) -> std::time::Duration {
+fn time_materializations(context: &mut VisualTestContext, runtime: &std::rc::Rc<ShellRuntime>, snapshot: &RenderSnapshot, iterations: usize) -> std::time::Duration {
     // Elements are arena-allocated and only live inside a draw, so the timing
     // runs inside one — measuring materialization alone, with layout and paint
     // outside the clock.
     let mut elapsed = std::time::Duration::MAX;
-    context.draw(
-        gpui::Point::default(),
-        gpui::size(gpui::px(800.), gpui::px(600.)),
-        |window, cx| {
-            // Best of several batches, for the reason given in [A].
-            for _ in 0..ROUNDS {
-                let started = Instant::now();
-                for _ in 0..iterations {
-                    let element = materialize(runtime, snapshot, window, cx);
-                    std::hint::black_box(&element);
-                }
-                elapsed = elapsed.min(started.elapsed());
+    context.draw(gpui::Point::default(), gpui::size(gpui::px(800.), gpui::px(600.)), |window, cx| {
+        // Best of several batches, for the reason given in [A].
+        for _ in 0..ROUNDS {
+            let started = Instant::now();
+            for _ in 0..iterations {
+                let element = materialize(runtime, snapshot, window, cx);
+                std::hint::black_box(&element);
             }
-            gpui::div().into_any_element()
-        },
-    );
+            elapsed = elapsed.min(started.elapsed());
+        }
+        gpui::div().into_any_element()
+    });
     elapsed / iterations as u32
 }
 
 fn draw(context: &mut VisualTestContext, view: &Entity<ScriptView>) {
     let view = view.clone();
-    context.draw(
-        gpui::Point::default(),
-        gpui::size(gpui::px(800.), gpui::px(600.)),
-        move |_, _| view.into_any_element(),
-    );
+    context.draw(gpui::Point::default(), gpui::size(gpui::px(800.), gpui::px(600.)), move |_, _| view.into_any_element());
 }
 
 /// The grid application, instantiated in a window.
-fn grid(
-    cx: &mut TestAppContext,
-    rows: usize,
-    columns: usize,
-) -> (
-    std::rc::Rc<ShellRuntime>,
-    VisualTestContext,
-    crate::engine::ViewObject,
-) {
+fn grid(cx: &mut TestAppContext, rows: usize, columns: usize) -> (std::rc::Rc<ShellRuntime>, VisualTestContext, crate::engine::ViewObject) {
     runtime_with_source(cx, &source(rows, columns), false)
 }
 
-fn runtime_with_source(
-    cx: &mut TestAppContext,
-    source: &str,
-    interpreter: bool,
-) -> (
-    std::rc::Rc<ShellRuntime>,
-    VisualTestContext,
-    crate::engine::ViewObject,
-) {
+fn runtime_with_source(cx: &mut TestAppContext, source: &str, interpreter: bool) -> (std::rc::Rc<ShellRuntime>, VisualTestContext, crate::engine::ViewObject) {
     cx.update(|cx| crate::init(cx));
 
-    let runtime = if interpreter {
-        ShellRuntime::new_isolated_interpreter().expect("interpreter runtime")
-    } else {
-        ShellRuntime::new_isolated_jit().expect("automatic JIT runtime")
-    };
+    let runtime = if interpreter { ShellRuntime::new_isolated_interpreter().expect("interpreter runtime") } else { ShellRuntime::new_isolated_jit().expect("automatic JIT runtime") };
     cx.update(|cx| runtime.set_global(cx));
 
     let view_type = runtime.load_source("benchmark-view", source).expect("load");
 
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context
-        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
-        .expect("instantiate");
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx)).expect("instantiate");
 
     (runtime, context, object)
 }
@@ -675,10 +518,7 @@ fn emit_one_jit_acceptance_sample(cx: &mut TestAppContext) {
         Ok("automatic") => false,
         _ => panic!("GPUI_SHELL_JIT_MODE must be interpreter or automatic"),
     };
-    let pair_index: usize = std::env::var("GPUI_SHELL_JIT_PAIR")
-        .expect("GPUI_SHELL_JIT_PAIR")
-        .parse()
-        .expect("numeric pair index");
+    let pair_index: usize = std::env::var("GPUI_SHELL_JIT_PAIR").expect("GPUI_SHELL_JIT_PAIR").parse().expect("numeric pair index");
     let workload = std::env::var("GPUI_SHELL_JIT_WORKLOAD").unwrap_or_else(|_| "panel".into());
     let benchmark_source = match workload.as_str() {
         "panel" => source(ROWS, COLUMNS),
@@ -689,21 +529,13 @@ fn emit_one_jit_acceptance_sample(cx: &mut TestAppContext) {
 
     let first_started = Instant::now();
     let (runtime, mut context, object) = runtime_with_source(cx, &benchmark_source, interpreter);
-    let first = context.update(|window, cx| {
-        runtime
-            .build_snapshot(&object, None, crate::policy::default(), window, cx)
-            .expect("first render")
-    });
+    let first = context.update(|window, cx| runtime.build_snapshot(&object, None, crate::policy::default(), window, cx).expect("first render"));
     let first_window_ns = first_started.elapsed().as_nanos() as u64;
     let expected_tree = first.debug_tree();
     cx.run_until_parked();
 
     for _ in 0..JIT_WARMUP_RENDERS {
-        let snapshot = context.update(|window, cx| {
-            runtime
-                .build_snapshot(&object, None, crate::policy::default(), window, cx)
-                .expect("warmup render")
-        });
+        let snapshot = context.update(|window, cx| runtime.build_snapshot(&object, None, crate::policy::default(), window, cx).expect("warmup render"));
         assert_eq!(snapshot.debug_tree(), expected_tree);
     }
 
@@ -711,22 +543,14 @@ fn emit_one_jit_acceptance_sample(cx: &mut TestAppContext) {
     let steady_started = Instant::now();
     for _ in 0..ACCEPTANCE_ITERATIONS {
         let started = Instant::now();
-        let snapshot = context.update(|window, cx| {
-            runtime
-                .build_snapshot(&object, None, crate::policy::default(), window, cx)
-                .expect("measured render")
-        });
+        let snapshot = context.update(|window, cx| runtime.build_snapshot(&object, None, crate::policy::default(), window, cx).expect("measured render"));
         assert_eq!(snapshot.debug_tree(), expected_tree);
         render_ns.push(started.elapsed().as_nanos() as u64);
     }
     let steady_state_ns = steady_started.elapsed().as_nanos() as u64 / ACCEPTANCE_ITERATIONS as u64;
     let p99_script_render_ns = p99(render_ns);
     let metrics = runtime.jit_metrics_for_benchmark();
-    assert_eq!(
-        metrics.native_enabled(),
-        !interpreter,
-        "interpreter samples must not attach a JIT backend: {metrics:?}"
-    );
+    assert_eq!(metrics.native_enabled(), !interpreter, "interpreter samples must not attach a JIT backend: {metrics:?}");
 
     let mut reload_totals = Vec::with_capacity(RELOAD_OBSERVATIONS);
     let mut reload_observations = Vec::with_capacity(RELOAD_OBSERVATIONS);
@@ -734,24 +558,13 @@ fn emit_one_jit_acceptance_sample(cx: &mut TestAppContext) {
     for observation in 0..RELOAD_OBSERVATIONS {
         let reload_started = Instant::now();
         let source_started = Instant::now();
-        let reload_type = runtime
-            .load_source(
-                &format!("benchmark-view-reload-{observation}"),
-                &benchmark_source,
-            )
-            .expect("reload source");
+        let reload_type = runtime.load_source(&format!("benchmark-view-reload-{observation}"), &benchmark_source).expect("reload source");
         let source_eval_ns = source_started.elapsed().as_nanos() as u64;
         let instantiate_started = Instant::now();
-        let reload_object = context
-            .update(|window, cx| runtime.instantiate(&reload_type, window, cx))
-            .expect("reload instantiate");
+        let reload_object = context.update(|window, cx| runtime.instantiate(&reload_type, window, cx)).expect("reload instantiate");
         let instantiate_ns = instantiate_started.elapsed().as_nanos() as u64;
         let render_started = Instant::now();
-        let reloaded = context.update(|window, cx| {
-            runtime
-                .build_snapshot(&reload_object, None, crate::policy::default(), window, cx)
-                .expect("reload render")
-        });
+        let reloaded = context.update(|window, cx| runtime.build_snapshot(&reload_object, None, crate::policy::default(), window, cx).expect("reload render"));
         let render_ns = render_started.elapsed().as_nanos() as u64;
         let total_ns = reload_started.elapsed().as_nanos() as u64;
         assert_eq!(reloaded.debug_tree(), expected_tree);
@@ -795,21 +608,13 @@ fn emit_one_jit_acceptance_sample(cx: &mut TestAppContext) {
         "deopts": metrics.deopts,
         "reload_observations": reload_observations,
     });
-    std::fs::write(
-        path,
-        serde_json::to_vec_pretty(&sample).expect("serialize sample"),
-    )
-    .expect("write sample");
+    std::fs::write(path, serde_json::to_vec_pretty(&sample).expect("serialize sample")).expect("write sample");
 }
 
 struct Empty;
 
 impl gpui::Render for Empty {
-    fn render(
-        &mut self,
-        _: &mut gpui::Window,
-        _: &mut gpui::Context<Self>,
-    ) -> impl gpui::IntoElement {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
         gpui::div()
     }
 }
@@ -918,13 +723,8 @@ fn one_recorded_call_is_priced_stage_by_stage(cx: &mut TestAppContext) {
     runtime.eval_for_benchmark(BENCH_SETUP).expect("setup");
 
     let calls = BENCH_ELEMENTS * BENCH_PER_ELEMENT;
-    let floor = time_stage(
-        &runtime,
-        &format!("__bench.floor({BENCH_ELEMENTS}, {BENCH_PER_ELEMENT})"),
-    );
-    let per_call = |elapsed: std::time::Duration| {
-        elapsed.saturating_sub(floor).as_nanos() as f64 / calls as f64
-    };
+    let floor = time_stage(&runtime, &format!("__bench.floor({BENCH_ELEMENTS}, {BENCH_PER_ELEMENT})"));
+    let per_call = |elapsed: std::time::Duration| elapsed.saturating_sub(floor).as_nanos() as f64 / calls as f64;
 
     println!(
         "\n[D] one recorded call, {calls} calls per round (best of {ROUNDS})\n\
@@ -933,20 +733,14 @@ fn one_recorded_call_is_priced_stage_by_stage(cx: &mut TestAppContext) {
     );
 
     let mut shipped = Vec::new();
-    for (family, argument, label) in [
-        ("nullary", None, "items_center()"),
-        ("parametric", Some("\"#f8f8f8\""), "bg(\"#f8f8f8\")"),
-    ] {
+    for (family, argument, label) in [("nullary", None, "items_center()"), ("parametric", Some("\"#f8f8f8\""), "bg(\"#f8f8f8\")")] {
         println!("{label}:");
         let mut previous = floor;
         for (stage, adds) in [
             ("js", "QuickJS interpreting the builder"),
             ("crossing", "the bare crossing into Rust"),
             ("name", "the method name as a Rust String"),
-            (
-                "arguments",
-                "the argument list, in a JS array, as `Bridged`",
-            ),
+            ("arguments", "the argument list, in a JS array, as `Bridged`"),
             ("recorded", "dispatch and the arena write"),
             ("shipped", "— what the prelude binds instead"),
         ] {
@@ -961,11 +755,7 @@ fn one_recorded_call_is_priced_stage_by_stage(cx: &mut TestAppContext) {
                 ),
             };
             let elapsed = time_stage(&runtime, &call);
-            println!(
-                "{stage:>11} | {:>9.0} ns | {:>9.0} ns | {adds}",
-                per_call(elapsed),
-                per_call(elapsed) - per_call(previous),
-            );
+            println!("{stage:>11} | {:>9.0} ns | {:>9.0} ns | {adds}", per_call(elapsed), per_call(elapsed) - per_call(previous),);
             if stage == "shipped" {
                 shipped.push((label, per_call(previous), per_call(elapsed)));
             }

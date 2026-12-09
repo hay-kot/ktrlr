@@ -22,16 +22,11 @@
 
 use std::rc::Rc;
 
-use gpui::{
-    AnyElement, App, IntoElement as _, ParentElement as _, Refineable as _, StyleRefinement,
-    Styled as _, Window, div, prelude::FluentBuilder as _,
-};
+use gpui::{AnyElement, App, IntoElement as _, ParentElement as _, Refineable as _, StyleRefinement, Styled as _, Window, div, prelude::FluentBuilder as _};
 use gpui_base::{Avatar, AvatarFallback, AvatarImage};
 
 use crate::ShellRuntime;
-use crate::materialize::{
-    Behavior, Children, SlotSpecs, StateStyles, resolve_slot, take_slot_spec, warn_unhonoured_a11y,
-};
+use crate::materialize::{Behavior, Children, SlotSpecs, StateStyles, resolve_slot, take_slot_spec, warn_unhonoured_a11y};
 use crate::snapshot::RenderSnapshot;
 use crate::spec::{Component, SpecArena, SpecId};
 
@@ -75,15 +70,8 @@ pub(in crate::materialize) fn avatar(
     }
 
     let mut element = Avatar::new()
-        .when_some(
-            image.and_then(|slot| avatar_image(arena, slot, window, cx)),
-            Avatar::image,
-        )
-        .when_some(
-            fallback
-                .map(|slot| avatar_fallback(runtime, snapshot, arena, slot, inherited, window, cx)),
-            Avatar::fallback,
-        );
+        .when_some(image.and_then(|slot| avatar_image(arena, slot, window, cx)), Avatar::image)
+        .when_some(fallback.map(|slot| avatar_fallback(runtime, snapshot, arena, slot, inherited, window, cx)), Avatar::fallback);
     element.style().refine(&refinement);
     // Ordinary children are drawn beside whichever slot won, which is where a
     // badge or a status dot goes.
@@ -103,12 +91,7 @@ pub(in crate::materialize) fn avatar(
 /// from, so it is reported and dropped rather than silently rendered as a
 /// child: a slot element is detached from the tree, and a dropped one would
 /// simply vanish.
-fn avatar_image(
-    arena: &SpecArena,
-    slot: SpecId,
-    window: &mut Window,
-    cx: &mut App,
-) -> Option<AvatarImage> {
+fn avatar_image(arena: &SpecArena, slot: SpecId, window: &mut Window, cx: &mut App) -> Option<AvatarImage> {
     let node = arena.node(slot)?;
     let Some(Component::AvatarImage(path)) = node.component() else {
         tracing::warn!(
@@ -125,15 +108,7 @@ fn avatar_image(
 }
 
 /// The fallback slot, rebuilt as the concrete type `Avatar::fallback` takes.
-fn avatar_fallback(
-    runtime: &Rc<ShellRuntime>,
-    snapshot: Option<&RenderSnapshot>,
-    arena: &SpecArena,
-    slot: SpecId,
-    inherited: gpui::Hsla,
-    window: &mut Window,
-    cx: &mut App,
-) -> AvatarFallback {
+fn avatar_fallback(runtime: &Rc<ShellRuntime>, snapshot: Option<&RenderSnapshot>, arena: &SpecArena, slot: SpecId, inherited: gpui::Hsla, window: &mut Window, cx: &mut App) -> AvatarFallback {
     let mut fallback = AvatarFallback::new();
     let Some(node) = arena.node(slot) else {
         return fallback;
@@ -147,9 +122,7 @@ fn avatar_fallback(
     }
     let (refinement, _, _) = resolve_slot(arena, slot, "AvatarFallback", window, cx);
     fallback.style().refine(&refinement);
-    fallback.extend(crate::materialize::materialize_children(
-        runtime, snapshot, arena, slot, inherited, window, cx,
-    ));
+    fallback.extend(crate::materialize::materialize_children(runtime, snapshot, arena, slot, inherited, window, cx));
     fallback
 }
 

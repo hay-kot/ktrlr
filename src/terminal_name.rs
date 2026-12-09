@@ -23,10 +23,7 @@ pub fn is_given(name: &str) -> bool {
 /// A rename wins, then the program that is not the shell, then the cwd's last folder (`~` for home).
 pub fn display_name(facts: &Facts, home: &str) -> String {
     let given = |s: Option<&str>| s.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
-    given(facts.renamed.filter(|n| is_given(n)))
-        .or_else(|| given(facts.program))
-        .or_else(|| facts.cwd.map(|cwd| folder_name(cwd, home)))
-        .unwrap_or_else(|| "terminal".into())
+    given(facts.renamed.filter(|n| is_given(n))).or_else(|| given(facts.program)).or_else(|| facts.cwd.map(|cwd| folder_name(cwd, home))).unwrap_or_else(|| "terminal".into())
 }
 
 fn folder_name(cwd: &str, home: &str) -> String {
@@ -149,11 +146,7 @@ mod tests {
 
     #[test]
     fn rows_that_read_the_same_get_the_parent_path_or_the_machine() {
-        let rows = [
-            ("api".to_owned(), Some("/Users/h/work/api".to_owned()), None),
-            ("api".to_owned(), Some("/srv/api".to_owned()), None),
-            ("~".to_owned(), Some("/Users/h".to_owned()), None),
-        ];
+        let rows = [("api".to_owned(), Some("/Users/h/work/api".to_owned()), None), ("api".to_owned(), Some("/srv/api".to_owned()), None), ("~".to_owned(), Some("/Users/h".to_owned()), None)];
         assert_eq!(details(&rows, HOME), [Some("~/work".into()), Some("/srv".into()), None]);
         let twins = [("~".to_owned(), Some("/Users/h".to_owned()), None), ("~".to_owned(), Some("/Users/h".to_owned()), None)];
         assert_eq!(details(&twins, HOME), [None, None], "identical twins have nothing to tell them apart");
@@ -173,20 +166,14 @@ mod tests {
 
     #[test]
     fn a_chat_is_named_after_the_chat_not_its_workspace() {
-        let places = session_places(&[
-            place("Ktrlr Manager", Some("orchestration"), &[("t15w", "claude")]),
-            place("Recipinned Orc", Some("orchestration"), &[("t15v", "claude")]),
-        ]);
+        let places = session_places(&[place("Ktrlr Manager", Some("orchestration"), &[("t15w", "claude")]), place("Recipinned Orc", Some("orchestration"), &[("t15v", "claude")])]);
         assert_eq!((places["t15w"].as_str(), places["t15v"].as_str()), ("Ktrlr Manager", "Recipinned Orc"));
     }
 
     #[test]
     fn sessions_with_one_name_add_their_repo_or_workspace() {
-        let places = session_places(&[
-            place("review", Some("acme/web"), &[("t1", "claude")]),
-            place("review", Some("homelab"), &[("t2", "claude")]),
-            place("billing", Some("acme/api"), &[("t3", "codex")]),
-        ]);
+        let places =
+            session_places(&[place("review", Some("acme/web"), &[("t1", "claude")]), place("review", Some("homelab"), &[("t2", "claude")]), place("billing", Some("acme/api"), &[("t3", "codex")])]);
         assert_eq!(places["t1"], "review · acme/web");
         assert_eq!(places["t2"], "review · homelab");
         assert_eq!(places["t3"], "billing", "a unique name needs no group");

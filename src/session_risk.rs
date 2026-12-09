@@ -7,9 +7,9 @@
 use crate::ui::tokens;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use std::time::Duration;
 use ktrlr_proto::{ErrorKind, RpcError};
 use serde_json::Value;
+use std::time::Duration;
 
 use crate::settings::{self, color as c, z};
 use crate::ui::{Button, ButtonKind, Dialog, Icon, form::error_band};
@@ -242,27 +242,22 @@ impl SessionRisk {
 
     fn list(section: &Section, id: usize) -> Div {
         let mono = settings::get().font_family.clone();
-        div()
-            .flex()
-            .flex_col()
-            .gap(z(6.0))
-            .child(div().text_size(z(tokens::text::BODY)).text_color(c("muted")).child(section.title.clone()))
-            .child(
-                div()
-                    .id(SharedString::from(format!("session-risk-list-{id}")))
-                    .max_h(z(LIST_MAX_HEIGHT))
-                    .overflow_y_scroll()
-                    .px(z(10.0))
-                    .py(z(8.0))
-                    .rounded(z(tokens::radius::LG))
-                    .border_1()
-                    .border_color(c("border"))
-                    .bg(c("background"))
-                    .font_family(mono)
-                    .text_size(z(tokens::text::BODY))
-                    .text_color(c("foreground"))
-                    .children(section.lines.iter().map(|line| div().py(z(1.0)).whitespace_nowrap().child(line.clone()))),
-            )
+        div().flex().flex_col().gap(z(6.0)).child(div().text_size(z(tokens::text::BODY)).text_color(c("muted")).child(section.title.clone())).child(
+            div()
+                .id(SharedString::from(format!("session-risk-list-{id}")))
+                .max_h(z(LIST_MAX_HEIGHT))
+                .overflow_y_scroll()
+                .px(z(10.0))
+                .py(z(8.0))
+                .rounded(z(tokens::radius::LG))
+                .border_1()
+                .border_color(c("border"))
+                .bg(c("background"))
+                .font_family(mono)
+                .text_size(z(tokens::text::BODY))
+                .text_color(c("foreground"))
+                .children(section.lines.iter().map(|line| div().py(z(1.0)).whitespace_nowrap().child(line.clone()))),
+        )
     }
 }
 
@@ -279,14 +274,21 @@ impl Render for SessionRisk {
         };
         // Both end the session's terminals and can drop its checkout.
         let mut dialog = Dialog::new("session-risk-panel", lifecycle.title(), Icon::Ban).danger(true).child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(z(6.0))
-                .child(div().text_size(z(tokens::text::FIELD)).font_weight(FontWeight::MEDIUM).text_color(c("foreground")).child(self.session.clone()))
-                .when_some(branch, |d, branch| {
-                    d.child(div().flex().items_center().gap(z(6.0)).text_size(z(tokens::text::BODY)).text_color(c("muted")).child("Branch").child(div().font_family(settings::get().font_family.clone()).text_color(c("foreground")).child(branch)))
-                }),
+            div().flex().flex_col().gap(z(6.0)).child(div().text_size(z(tokens::text::FIELD)).font_weight(FontWeight::MEDIUM).text_color(c("foreground")).child(self.session.clone())).when_some(
+                branch,
+                |d, branch| {
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(z(6.0))
+                            .text_size(z(tokens::text::BODY))
+                            .text_color(c("muted"))
+                            .child("Branch")
+                            .child(div().font_family(settings::get().font_family.clone()).text_color(c("foreground")).child(branch)),
+                    )
+                },
+            ),
         );
         let mut at_risk = false;
         let mut error = None;

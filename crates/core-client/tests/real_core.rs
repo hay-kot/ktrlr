@@ -148,12 +148,7 @@ fn a_status_board_follows_working_blocked_done() {
     let mut board = StatusBoard::new(SESSION_KEY);
 
     let blocked = format!("state=blocked:kind=permission:app=test:msg={}", base64(b"approve Bash: touch x"));
-    let program = format!(
-        "printf %s '{}'; sleep 0.3; printf %s '{}'; sleep 0.3; printf %s '{}'; sleep 30",
-        osc_7501("state=working:app=test"),
-        osc_7501(&blocked),
-        osc_7501("state=done:app=test"),
-    );
+    let program = format!("printf %s '{}'; sleep 0.3; printf %s '{}'; sleep 0.3; printf %s '{}'; sleep 30", osc_7501("state=working:app=test"), osc_7501(&blocked), osc_7501("state=done:app=test"),);
     let mut spec = sh(&program);
     spec.labels = labelled(SESSION_KEY, "s1");
     let address = session.core.run(&spec).unwrap();

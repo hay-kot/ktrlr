@@ -181,10 +181,7 @@ pub struct Shown<'a> {
 
 /// The script call that draws `comments` with the two mark colours (CSS colours).
 pub fn show_call(comments: &[Shown], mark: &str, active: &str) -> String {
-    let comments: Vec<_> = comments
-        .iter()
-        .map(|c| json!({ "id": c.id, "quote": c.quote, "active": c.active, "anchor": { "selector": c.selector, "prefix": c.prefix, "suffix": c.suffix } }))
-        .collect();
+    let comments: Vec<_> = comments.iter().map(|c| json!({ "id": c.id, "quote": c.quote, "active": c.active, "anchor": { "selector": c.selector, "prefix": c.prefix, "suffix": c.suffix } })).collect();
     format!("ktrlrComments.show({})", json!({ "comments": comments, "colors": { "mark": mark, "active": active } }))
 }
 

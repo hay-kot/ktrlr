@@ -95,7 +95,9 @@ pub struct SessionView {
     /// workspace editor needs a workspace or a create flow, so a bare one from the + menu would
     /// be empty). `sessions` predates `code` and `chats` and is part of the mod contract.
     #[serde(default, rename = "where", skip_serializing_if = "Vec::is_empty")]
-    #[schemars(description = "The spaces it opens in: code (code sessions), chats, sessions (both), terminals (every other space), or commands (no menu lists it; only its own commands open it). Empty: every space.")]
+    #[schemars(
+        description = "The spaces it opens in: code (code sessions), chats, sessions (both), terminals (every other space), or commands (no menu lists it; only its own commands open it). Empty: every space."
+    )]
     pub places: Vec<String>,
     /// The view draws its own header row, so its pane frame draws none: one row above the content, not two.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -193,8 +195,7 @@ struct Registry {
     features: Vec<Feature>,
 }
 
-static FEATURES: LazyLock<Vec<Feature>> =
-    LazyLock::new(|| serde_json::from_str::<Registry>(REGISTRY).expect("defaults/features.json").features);
+static FEATURES: LazyLock<Vec<Feature>> = LazyLock::new(|| serde_json::from_str::<Registry>(REGISTRY).expect("defaults/features.json").features);
 
 pub fn registry() -> &'static [Feature] {
     &FEATURES
@@ -387,11 +388,7 @@ pub fn set_mod_page_groups(groups: BTreeMap<String, String>) -> bool {
 /// The feature a mod belongs to: the registry's word wins over the mod's own.
 pub fn mod_owner(name: &str) -> Option<String> {
     let name = name.strip_prefix("frame-").unwrap_or(name);
-    registry()
-        .iter()
-        .find(|f| f.adds.mods.iter().any(|m| m == name))
-        .map(|f| f.id.clone())
-        .or_else(|| STATE.with_borrow(|s| s.manifest_owners.get(name).cloned()))
+    registry().iter().find(|f| f.adds.mods.iter().any(|m| m == name)).map(|f| f.id.clone()).or_else(|| STATE.with_borrow(|s| s.manifest_owners.get(name).cloned()))
 }
 
 pub fn mod_enabled(name: &str) -> bool {
@@ -401,14 +398,10 @@ pub fn mod_enabled(name: &str) -> bool {
 /// The feature owning a command: an app command the registry lists, or a
 /// mod's `<mod>.<command>`.
 pub fn command_owner(name: &str) -> Option<String> {
-    registry()
-        .iter()
-        .find(|f| f.adds.commands.iter().any(|c| c == name))
-        .map(|f| f.id.clone())
-        .or_else(|| {
-            let is_mod_command = crate::commands::find(name).is_none();
-            name.split_once('.').filter(|_| is_mod_command).and_then(|(m, _)| mod_owner(m))
-        })
+    registry().iter().find(|f| f.adds.commands.iter().any(|c| c == name)).map(|f| f.id.clone()).or_else(|| {
+        let is_mod_command = crate::commands::find(name).is_none();
+        name.split_once('.').filter(|_| is_mod_command).and_then(|(m, _)| mod_owner(m))
+    })
 }
 
 pub fn command_enabled(name: &str) -> bool {
@@ -433,11 +426,7 @@ pub fn node_enabled(id: &str) -> bool {
 /// group's own kinds, or in a group of its own name after the built-in ones.
 /// Any other page, a mod's that names no group or a person's own layout, goes
 /// in [`OTHER_PAGES`], last.
-pub const PAGE_GROUPS: &[(&str, &[&str])] = &[
-    ("Work", &["code", "tasks"]),
-    ("Docs", &["drive"]),
-    ("Activity", &["runs"]),
-];
+pub const PAGE_GROUPS: &[(&str, &[&str])] = &[("Work", &["code", "tasks"]), ("Docs", &["drive"]), ("Activity", &["runs"])];
 pub const OTHER_PAGES: &str = "Mods";
 
 /// A page kind's group and its sort key in the page lists: the group's rank,
@@ -491,10 +480,15 @@ pub fn pages(layouts: &[String], page: impl Fn(&str) -> Option<Value>) -> Vec<Va
 /// Every view kind that can open now: the registry's, then the mods' (a
 /// kind already taken keeps its first owner; a mod whose feature is off adds none).
 pub fn views() -> Vec<SessionView> {
-    let mut out: Vec<SessionView> = registry().iter().filter(|f| enabled(&f.id)).flat_map(|f| f.adds.views.iter().cloned()).map(|mut v| {
-        v.svg = view_icon(None, &v.icon);
-        v
-    }).collect();
+    let mut out: Vec<SessionView> = registry()
+        .iter()
+        .filter(|f| enabled(&f.id))
+        .flat_map(|f| f.adds.views.iter().cloned())
+        .map(|mut v| {
+            v.svg = view_icon(None, &v.icon);
+            v
+        })
+        .collect();
     for v in STATE.with_borrow(|s| s.mod_views.clone()) {
         if !out.iter().any(|o| o.kind == v.kind) && v.mod_name.as_deref().is_none_or(mod_enabled) {
             out.push(v);
@@ -630,10 +624,7 @@ mod tests {
             _ => None,
         };
         set_mod_page_groups(BTreeMap::from([("board".into(), "activity".into()), ("beta".into(), "Reading".into())]));
-        let shown: Vec<(String, String)> = pages(&layouts, declared)
-            .iter()
-            .map(|k| (k["group"].as_str().unwrap().to_owned(), k["layout"].as_str().unwrap().to_owned()))
-            .collect();
+        let shown: Vec<(String, String)> = pages(&layouts, declared).iter().map(|k| (k["group"].as_str().unwrap().to_owned(), k["layout"].as_str().unwrap().to_owned())).collect();
         set_mod_page_groups(BTreeMap::new());
         let order: Vec<&str> = shown.iter().map(|(_, l)| l.as_str()).collect();
         let want: Vec<&str> = ["code", "tasks", "drive", "runs", "board", "beta", "alpha", "notes", "zeta"].into_iter().filter(|l| order.contains(l)).collect();

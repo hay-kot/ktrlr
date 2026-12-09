@@ -19,10 +19,7 @@ fn zig_target(target: &str) -> &'static str {
 
 fn main() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
-    let src = manifest
-        .join("../../vendor/ghostty")
-        .canonicalize()
-        .expect("vendor/ghostty missing: run `git submodule update --init --depth 1`");
+    let src = manifest.join("../../vendor/ghostty").canonicalize().expect("vendor/ghostty missing: run `git submodule update --init --depth 1`");
     // Windows' canonical form is `\\?\C:\...`, which clang can't resolve includes against.
     let src = PathBuf::from(src.to_string_lossy().trim_start_matches(r"\\?\").to_owned());
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
@@ -60,16 +57,10 @@ fn main() {
     // libclang without a full clang install lacks its builtin headers; Zig ships the same ones.
     let zig_env = Command::new(&zig).arg("env").output().expect("zig env");
     let zig_env = String::from_utf8_lossy(&zig_env.stdout);
-    let zig_lib = zig_env
-        .lines()
-        .find_map(|l| l.trim().strip_prefix(".lib_dir = \""))
-        .and_then(|l| l.strip_suffix("\","))
-        .expect("zig env has no lib_dir");
+    let zig_lib = zig_env.lines().find_map(|l| l.trim().strip_prefix(".lib_dir = \"")).and_then(|l| l.strip_suffix("\",")).expect("zig env has no lib_dir");
 
     let include = src.join("include");
-    let mut builder = bindgen::Builder::default()
-        .header(include.join("ghostty/vt.h").to_string_lossy())
-        .clang_arg(format!("-I{}", include.display()));
+    let mut builder = bindgen::Builder::default().header(include.join("ghostty/vt.h").to_string_lossy()).clang_arg(format!("-I{}", include.display()));
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         // Apple's libclang has its builtin headers but needs the SDK for the C
         // library (Zig's builtin headers clash with it there).

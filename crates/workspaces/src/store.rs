@@ -11,10 +11,7 @@ use crate::generate::{GenerateInput, Outcome, generate};
 use crate::gocompat::go_quote;
 use crate::library::{McpLibrary, McpServer};
 use crate::manifest::{Workspace, load_workspace};
-use crate::skills::{
-    RenderedSkill, SharedSkill, SkillLibrary, load_shared_skills, load_skill_library,
-    skill_library_path, skill_names,
-};
+use crate::skills::{RenderedSkill, SharedSkill, SkillLibrary, load_shared_skills, load_skill_library, skill_library_path, skill_names};
 
 /// The old workspace root's MCP library. Only the drop-default migration reads it.
 pub const LIBRARY_FILE: &str = "mcps.yaml";
@@ -201,10 +198,9 @@ impl Store {
     pub fn with_plugins(mut self, plugins: &[PluginFolder]) -> Store {
         for plugin in plugins {
             self.plugin_servers.entry(plugin.plugin.clone()).or_insert_with(|| plugin_servers(plugin.mcps.as_ref()));
-            self.plugin_skills.entry(plugin.plugin.clone()).or_insert_with(|| PluginSkills {
-                dir: plugin.folder.join(crate::skills::SKILLS_DIR),
-                packages: load_or_default(load_skill_library(&skill_library_path(&plugin.folder))),
-            });
+            self.plugin_skills
+                .entry(plugin.plugin.clone())
+                .or_insert_with(|| PluginSkills { dir: plugin.folder.join(crate::skills::SKILLS_DIR), packages: load_or_default(load_skill_library(&skill_library_path(&plugin.folder))) });
             if plugin.outside && plugin.folder.join(MANIFEST_FILE).is_file() {
                 let key = plugin_key(&plugin.plugin, &plugin.plugin);
                 self.add_plugin_status(plugin, key, plugin.folder.clone(), true);
@@ -278,21 +274,14 @@ impl Store {
             return Err(if valid_dir_name(key) || Path::new(key).is_absolute() {
                 Error::NotFound(go_quote(key))
             } else {
-                Error::invalid(format!(
-                    "workspace {} is not a valid workspace directory name",
-                    go_quote(key)
-                ))
+                Error::invalid(format!("workspace {} is not a valid workspace directory name", go_quote(key)))
             });
         };
         let dir = key;
         let workspace = match (&status.workspace, &status.error) {
             (Some(workspace), None) => workspace,
             (_, error) => {
-                return Err(Error::invalid(format!(
-                    "workspace {}: {}",
-                    go_quote(dir),
-                    error.as_deref().unwrap_or("unreadable manifest")
-                )));
+                return Err(Error::invalid(format!("workspace {}: {}", go_quote(dir), error.as_deref().unwrap_or("unreadable manifest"))));
             }
         };
 
@@ -301,12 +290,7 @@ impl Store {
         if status.installed {
             prepare_run_folder(&status.path, &status.run_path)?;
         }
-        let mut outcome = generate(&GenerateInput {
-            dir: &status.run_path,
-            workspace,
-            servers: &servers.servers,
-            skills: &skills.skills,
-        })?;
+        let mut outcome = generate(&GenerateInput { dir: &status.run_path, workspace, servers: &servers.servers, skills: &skills.skills })?;
         outcome.missing_packages = skills.missing;
         outcome.missing_mcps = servers.missing;
         outcome.problems.splice(0..0, servers.problems.into_iter().chain(skills.problems));
@@ -318,11 +302,7 @@ impl Store {
     /// packages no `skills.yml` defines. [`Store::open`] reports the same lists
     /// after it generates; this is for a read-only view of them.
     pub fn missing(&self, key: &str, shipped: &[RenderedSkill]) -> Result<Missing, Error> {
-        let Some((status, workspace)) = self
-            .statuses
-            .get(key)
-            .and_then(|status| Some((status, status.workspace.as_ref()?)))
-        else {
+        let Some((status, workspace)) = self.statuses.get(key).and_then(|status| Some((status, status.workspace.as_ref()?))) else {
             return Err(Error::NotFound(go_quote(key)));
         };
         let mcps = self.resolve_servers(status, workspace).missing;
@@ -352,7 +332,9 @@ impl Store {
         for (plugin, servers) in &self.plugin_servers {
             match servers {
                 Err(why) => problems.push((plugin.clone(), format!("{MCP_PIECE}*"), why.clone())),
-                Ok(servers) => problems.extend(servers.iter().filter_map(|(name, server)| Some((plugin.clone(), format!("{MCP_PIECE}{name}"), format!("plugin.yaml: MCP server {}: {}", go_quote(name), server.as_ref().err()?))))),
+                Ok(servers) => problems.extend(
+                    servers.iter().filter_map(|(name, server)| Some((plugin.clone(), format!("{MCP_PIECE}{name}"), format!("plugin.yaml: MCP server {}: {}", go_quote(name), server.as_ref().err()?)))),
+                ),
             }
         }
         problems
@@ -360,10 +342,7 @@ impl Store {
 
     /// The plugins whose `skills.yml` does not load, as (plugin, `skills:skills.yml`, why).
     pub fn plugin_skill_problems(&self) -> Vec<(String, String, String)> {
-        self.plugin_skills
-            .iter()
-            .filter_map(|(plugin, skills)| Some((plugin.clone(), format!("{SKILLS_PIECE}skills.yml"), skills.packages.as_ref().err()?.clone())))
-            .collect()
+        self.plugin_skills.iter().filter_map(|(plugin, skills)| Some((plugin.clone(), format!("{SKILLS_PIECE}skills.yml"), skills.packages.as_ref().err()?.clone()))).collect()
     }
 
     /// Why the workspace's declared skills do not all install, without writing anything.
@@ -627,16 +606,7 @@ fn load_status(key: String, path: PathBuf, required: bool) -> Option<WorkspaceSt
             (Some(workspace), None)
         }
     };
-    Some(WorkspaceStatus {
-        dir: key,
-        external: false,
-        plugin: None,
-        run_path: path.clone(),
-        path,
-        installed: false,
-        workspace,
-        error,
-    })
+    Some(WorkspaceStatus { dir: key, external: false, plugin: None, run_path: path.clone(), path, installed: false, workspace, error })
 }
 
 fn load_or_default<T: Default>(loaded: Result<T, Error>) -> Result<T, String> {
@@ -658,10 +628,7 @@ mod tests {
 
     fn write_workspace(root: &Path, dir: &str, name: &str) -> PathBuf {
         let path = root.join(dir).join(MANIFEST_FILE);
-        write(
-            &path,
-            &format!("version: 6\nname: {name}\ncommand: claude\n"),
-        );
+        write(&path, &format!("version: 6\nname: {name}\ncommand: claude\n"));
         path
     }
 
@@ -682,18 +649,9 @@ mod tests {
     #[test]
     fn missing_names_what_the_plugin_cannot_resolve_without_writing() {
         let root = tempfile::tempdir().unwrap();
-        write(
-            &root.path().join("workspaces/a").join(MANIFEST_FILE),
-            "version: 6\nname: A\ncommand: claude\nmcps: [playwright, nope]\nskills: [gone]\n",
-        );
+        write(&root.path().join("workspaces/a").join(MANIFEST_FILE), "version: 6\nname: A\ncommand: claude\nmcps: [playwright, nope]\nskills: [gone]\n");
         let store = load(root.path());
-        assert_eq!(
-            store.missing("p:a", &[]).unwrap(),
-            Missing {
-                mcps: vec!["nope".into()],
-                packages: vec!["gone".into()]
-            }
-        );
+        assert_eq!(store.missing("p:a", &[]).unwrap(), Missing { mcps: vec!["nope".into()], packages: vec!["gone".into()] });
         assert!(!root.path().join("workspaces/a/docs").exists());
         assert!(store.missing("p:b", &[]).is_err());
     }
@@ -704,35 +662,19 @@ mod tests {
         write_plugin_workspace(root.path(), "a", "Alpha");
         let path_b = write_plugin_workspace(root.path(), "b", "Bravo");
         let store = load(root.path());
-        assert_eq!(
-            store.status("p:a").unwrap().workspace.as_ref().unwrap().name,
-            "Alpha"
-        );
-        assert_eq!(
-            store.status("p:b").unwrap().workspace.as_ref().unwrap().name,
-            "Bravo"
-        );
+        assert_eq!(store.status("p:a").unwrap().workspace.as_ref().unwrap().name, "Alpha");
+        assert_eq!(store.status("p:b").unwrap().workspace.as_ref().unwrap().name, "Bravo");
 
         fs::write(&path_b, "version: 6\nfoo: bar\n").unwrap();
         write_plugin_workspace(root.path(), "a", "Alpha Prime");
         let store = load(root.path());
 
-        assert_eq!(
-            store.status("p:a").unwrap().workspace.as_ref().unwrap().name,
-            "Alpha Prime"
-        );
+        assert_eq!(store.status("p:a").unwrap().workspace.as_ref().unwrap().name, "Alpha Prime");
         let b = store.status("p:b").unwrap();
         assert!(b.workspace.is_none());
         assert!(b.error.is_some());
-        assert_eq!(
-            store.statuses().count(),
-            2,
-            "the list must not blank when one workspace breaks"
-        );
-        assert_eq!(
-            store.statuses().map(|s| s.dir.as_str()).collect::<Vec<_>>(),
-            ["p:a", "p:b"]
-        );
+        assert_eq!(store.statuses().count(), 2, "the list must not blank when one workspace breaks");
+        assert_eq!(store.statuses().map(|s| s.dir.as_str()).collect::<Vec<_>>(), ["p:a", "p:b"]);
     }
 
     #[test]
@@ -764,15 +706,9 @@ mod tests {
         fs::create_dir_all(root.path().join("workspaces/weird").join(MANIFEST_FILE)).unwrap();
         let store = load(root.path());
 
-        assert!(
-            store.status("p:stray.txt").is_none(),
-            "a regular file is not a workspace"
-        );
+        assert!(store.status("p:stray.txt").is_none(), "a regular file is not a workspace");
         let weird = store.status("p:weird").unwrap();
-        assert!(
-            weird.workspace.is_none(),
-            "a directory-shaped manifest still surfaces as an entry"
-        );
+        assert!(weird.workspace.is_none(), "a directory-shaped manifest still surfaces as an entry");
         assert!(weird.error.is_some());
     }
 
@@ -783,8 +719,7 @@ mod tests {
         let elsewhere = tempfile::tempdir().unwrap();
         write_workspace(elsewhere.path(), "real", "Real");
         fs::create_dir_all(root.path().join(PLUGIN_WORKSPACES)).unwrap();
-        std::os::unix::fs::symlink(elsewhere.path().join("real"), root.path().join("workspaces/link"))
-            .unwrap();
+        std::os::unix::fs::symlink(elsewhere.path().join("real"), root.path().join("workspaces/link")).unwrap();
         assert_eq!(load(root.path()).statuses().count(), 0);
     }
 
@@ -820,32 +755,17 @@ mod tests {
 
     fn open_fixture(manifest_extra: &str) -> (tempfile::TempDir, Store) {
         let root = tempfile::tempdir().unwrap();
-        write(
-            &fixture_dir(&root).join(MANIFEST_FILE),
-            &format!("version: 6\nname: Demo\ncommand: claude\n{manifest_extra}"),
-        );
-        write(
-            &root.path().join("skills.yml"),
-            "version: 1\npackages:\n  infra:\n    include: [\"terraform-*\", \"ship-*\"]\n",
-        );
-        write(
-            &root.path().join("skills/terraform-plan/SKILL.md"),
-            "# plan\n",
-        );
-        write(
-            &root.path().join("skills/ship-mcp/SKILL.md"),
-            "# plugin wins\n",
-        );
+        write(&fixture_dir(&root).join(MANIFEST_FILE), &format!("version: 6\nname: Demo\ncommand: claude\n{manifest_extra}"));
+        write(&root.path().join("skills.yml"), "version: 1\npackages:\n  infra:\n    include: [\"terraform-*\", \"ship-*\"]\n");
+        write(&root.path().join("skills/terraform-plan/SKILL.md"), "# plan\n");
+        write(&root.path().join("skills/ship-mcp/SKILL.md"), "# plugin wins\n");
         let mcps = "remote:\n  type: http\n  url: https://example.com/mcp\nplaywright:\n  command: custom-playwright\n";
         let store = Store::new().with_plugins(&[plugin_folder("p", root.path(), mcps)]);
         (root, store)
     }
 
     fn shipped() -> Vec<RenderedSkill> {
-        vec![
-            RenderedSkill::new("ship-mcp", "# shipped\n"),
-            RenderedSkill::new("ship-flows", "# flows\n"),
-        ]
+        vec![RenderedSkill::new("ship-mcp", "# shipped\n"), RenderedSkill::new("ship-flows", "# flows\n")]
     }
 
     #[test]
@@ -868,22 +788,10 @@ mod tests {
         assert_eq!(outcome.missing_packages, ["nope"]);
 
         let skills = fixture_dir(&root).join(".claude/skills");
-        assert_eq!(
-            fs::read_to_string(skills.join("ship-mcp/SKILL.md")).unwrap(),
-            "# plugin wins\n"
-        );
-        assert_eq!(
-            fs::read_to_string(skills.join("ship-flows/SKILL.md")).unwrap(),
-            "# flows\n"
-        );
-        assert_eq!(
-            fs::read_to_string(skills.join("terraform-plan/SKILL.md")).unwrap(),
-            "# plan\n"
-        );
-        assert_eq!(
-            fs::read_to_string(skills.join(".ktrlr-installed")).unwrap(),
-            "ship-flows\nship-mcp\nterraform-plan\n"
-        );
+        assert_eq!(fs::read_to_string(skills.join("ship-mcp/SKILL.md")).unwrap(), "# plugin wins\n");
+        assert_eq!(fs::read_to_string(skills.join("ship-flows/SKILL.md")).unwrap(), "# flows\n");
+        assert_eq!(fs::read_to_string(skills.join("terraform-plan/SKILL.md")).unwrap(), "# plan\n");
+        assert_eq!(fs::read_to_string(skills.join(".ktrlr-installed")).unwrap(), "ship-flows\nship-mcp\nterraform-plan\n");
     }
 
     #[test]
@@ -909,10 +817,7 @@ mod tests {
     #[test]
     fn open_rejects_bad_and_unknown_and_broken_workspaces() {
         let (root, _) = open_fixture("");
-        write(
-            &root.path().join("workspaces/bad/agent-workspace.yaml"),
-            "version: 1\nfoo: bar\n",
-        );
+        write(&root.path().join("workspaces/bad/agent-workspace.yaml"), "version: 1\nfoo: bar\n");
         let store = load(root.path());
 
         assert!(matches!(store.open("../x", &[]), Err(Error::Invalid(_))));
@@ -930,19 +835,13 @@ mod tests {
         assert_eq!(outcome.problems.len(), 1);
         assert!(outcome.problems[0].contains("plugin.yaml"));
         let json = fs::read_to_string(fixture_dir(&root).join(".mcp.json")).unwrap();
-        assert!(
-            json.contains("@playwright/mcp@latest"),
-            "the shipped entry still resolves"
-        );
+        assert!(json.contains("@playwright/mcp@latest"), "the shipped entry still resolves");
     }
 
     #[test]
     fn a_remote_server_with_no_url_is_left_out() {
         let root = tempfile::tempdir().unwrap();
-        write(
-            &fixture_dir(&root).join(MANIFEST_FILE),
-            "version: 6\nname: Demo\ncommand: claude\nmcps: [x, playwright]\n",
-        );
+        write(&fixture_dir(&root).join(MANIFEST_FILE), "version: 6\nname: Demo\ncommand: claude\nmcps: [x, playwright]\n");
         let store = Store::new().with_plugins(&[plugin_folder("p", root.path(), "x: { type: http }")]);
         let status = store.status(FIXTURE_KEY).unwrap();
         let servers = store.resolve_servers(status, status.workspace.as_ref().unwrap());
@@ -1072,10 +971,7 @@ mod tests {
         write(&lab.join("workspaces/ops").join(MANIFEST_FILE), "version: 6\nname: Ops\ncommand: claude\nmcps: [mine, scratch:mine, tool]\nmcp_servers:\n  tool: { command: own-tool }\n");
         let scratch = plugins.path().join("scratch");
         write(&scratch.join("workspaces/note").join(MANIFEST_FILE), "version: 6\nname: Note\ncommand: claude\nmcps: [mine, tool]\n");
-        let folders = [
-            plugin_folder("lab", &lab, "tool: { command: lab-tool }"),
-            plugin_folder("scratch", &scratch, "mine: { command: mine-mcp }\ntool: { command: scratch-tool }"),
-        ];
+        let folders = [plugin_folder("lab", &lab, "tool: { command: lab-tool }"), plugin_folder("scratch", &scratch, "mine: { command: mine-mcp }\ntool: { command: scratch-tool }")];
         let store = Store::new().with_plugins(&folders);
 
         assert!(store.missing("scratch:note", &[]).unwrap().mcps.is_empty());

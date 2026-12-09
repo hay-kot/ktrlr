@@ -113,8 +113,45 @@ const ALLOWED_DEPS: &[(&str, &[&str])] = &[
     // App: view state only. Domain data comes through the daemon (AGENTS.md, "Where code goes").
     ("ktrlr", &["ktrlr-client", "ktrlr-proto", "ktrlr-core-client", "ktrlr-shell", "ghostty-sys"]),
     ("ktrl", &["ktrlr-client", "ktrlr-daemon", "ktrlr-ops", "ktrlr-proto"]),
-    ("ktrlr-daemon", &["ktrlr-cloud-proto", "ktrlr-core-client", "ktrlr-ops", "ktrlr-proto", "ktrlr-spawn", "ktrlr-drive", "ktrlr-flows", "ktrlr-gitdiff", "ktrlr-inbox", "ktrlr-kernel", "ktrlr-memories", "ktrlr-plugins", "ktrlr-reviews", "ktrlr-runs", "ktrlr-sessions", "ktrlr-tasks", "ktrlr-workspaces"]),
-    ("ktrlr-ops", &["ktrlr-proto", "ktrlr-drive", "ktrlr-flows", "ktrlr-gitdiff", "ktrlr-inbox", "ktrlr-kernel", "ktrlr-memories", "ktrlr-reviews", "ktrlr-runs", "ktrlr-sessions", "ktrlr-tasks", "ktrlr-workspaces"]),
+    (
+        "ktrlr-daemon",
+        &[
+            "ktrlr-cloud-proto",
+            "ktrlr-core-client",
+            "ktrlr-ops",
+            "ktrlr-proto",
+            "ktrlr-spawn",
+            "ktrlr-drive",
+            "ktrlr-flows",
+            "ktrlr-gitdiff",
+            "ktrlr-inbox",
+            "ktrlr-kernel",
+            "ktrlr-memories",
+            "ktrlr-plugins",
+            "ktrlr-reviews",
+            "ktrlr-runs",
+            "ktrlr-sessions",
+            "ktrlr-tasks",
+            "ktrlr-workspaces",
+        ],
+    ),
+    (
+        "ktrlr-ops",
+        &[
+            "ktrlr-proto",
+            "ktrlr-drive",
+            "ktrlr-flows",
+            "ktrlr-gitdiff",
+            "ktrlr-inbox",
+            "ktrlr-kernel",
+            "ktrlr-memories",
+            "ktrlr-reviews",
+            "ktrlr-runs",
+            "ktrlr-sessions",
+            "ktrlr-tasks",
+            "ktrlr-workspaces",
+        ],
+    ),
     ("ktrlr-client", &["ktrlr-proto"]),
     ("ktrlr-core-client", &["ktrlr-spawn"]),
     ("ktrlr-shell", &[]),
@@ -236,7 +273,8 @@ fn without_unit_tests(path: &Path) -> String {
 }
 
 /// Daemon modules of the controller core (`.hive/design-docs/ktrlr-architecture.md`, "Controller core").
-const CORE_MODULES: &[&str] = &["drive.rs", "drive_comments.rs", "drive_tags.rs", "events.rs", "inbox.rs", "item_tags.rs", "kv.rs", "notifications.rs", "pins.rs", "tasks.rs", "terminals.rs", "machines/tasks.rs"];
+const CORE_MODULES: &[&str] =
+    &["drive.rs", "drive_comments.rs", "drive_tags.rs", "events.rs", "inbox.rs", "item_tags.rs", "kv.rs", "notifications.rs", "pins.rs", "tasks.rs", "terminals.rs", "machines/tasks.rs"];
 
 /// Core modules that still reach into the agent layer, and why. Pay these down when the file
 /// changes; the list may only shrink. The ops keep the boundary (`core/` imports nothing from `agent/`).
@@ -274,12 +312,7 @@ fn raw_spawns(text: &str) -> usize {
 fn the_daemon_starts_processes_only_through_ktrlr_spawn() {
     let mut sources = Vec::new();
     files(&root().join("crates/ktrlr-daemon/src"), &["rs"], &mut sources);
-    let found: Vec<String> = sources
-        .iter()
-        .filter(|p| !p.to_string_lossy().ends_with("tests.rs"))
-        .filter(|p| raw_spawns(&without_unit_tests(p)) > 0)
-        .map(|p| relative(p))
-        .collect();
+    let found: Vec<String> = sources.iter().filter(|p| !p.to_string_lossy().ends_with("tests.rs")).filter(|p| raw_spawns(&without_unit_tests(p)) > 0).map(|p| relative(p)).collect();
     assert!(found.is_empty(), "start the process with spawn::spawn, spawn::output or capture_command: {found:#?}");
 }
 
@@ -313,10 +346,8 @@ fn mods_run_a_shell_only_where_listed() {
 
 /// App files that still name an agent program, and how many times. Which agent can do what is the daemon's to say
 /// (`.hive/workflows/2026-12-08-agent-generic-review.md`); the app shows what it is sent. These may only shrink.
-const APP_AGENT_NAMES: &[(&str, usize, &str)] = &[
-    ("src/conversation_view.rs", 1, "fallback for a daemon older than mode_info"),
-    ("src/programs.rs", 3, "the new-session menu lists agents first, in this order"),
-];
+const APP_AGENT_NAMES: &[(&str, usize, &str)] =
+    &[("src/conversation_view.rs", 1, "fallback for a daemon older than mode_info"), ("src/programs.rs", 3, "the new-session menu lists agents first, in this order")];
 
 fn agent_names(text: &str) -> usize {
     text.lines().filter(|line| !line.trim_start().starts_with("//")).map(|line| ["\"claude\"", "\"codex\"", "\"pi\""].iter().map(|w| line.matches(w).count()).sum::<usize>()).sum()

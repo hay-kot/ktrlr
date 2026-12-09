@@ -73,9 +73,7 @@ fn needed_mods(text: &str, layout: &Value) -> Vec<String> {
         }
     }
     let mut used = Vec::new();
-    if layout["options"].as_object().is_some_and(|options| options.values().any(|option| {
-        matches!(option["kind"].as_str(), Some("switch" | "choice")) && option.get("set").is_some()
-    })) {
+    if layout["options"].as_object().is_some_and(|options| options.values().any(|option| matches!(option["kind"].as_str(), Some("switch" | "choice")) && option.get("set").is_some())) {
         // Let the layout reader report an invalid set before checking its mods.
         let Ok(parsed) = serde_json::from_str::<Node>(text) else { return vec![] };
         if parsed.has_option_sets() {
@@ -117,9 +115,11 @@ mod tests {
 
     #[test]
     fn a_layout_has_a_pane_area_when_a_block_shows_the_active_tab() {
-        let chats = parse(r#"{ "id": "root", "type": "row", "children": [
+        let chats = parse(
+            r#"{ "id": "root", "type": "row", "children": [
             { "id": "side", "type": "block", "content": { "view": "chats" } },
-            { "id": "main", "type": "block", "content": { "tab": "active", "pane": {} } } ] }"#);
+            { "id": "main", "type": "block", "content": { "tab": "active", "pane": {} } } ] }"#,
+        );
         assert!(chats.pane_area);
         let tasks = parse(r#"{ "id": "root", "type": "block", "content": { "view": "tasks" }, "props": { "tab": "x" } }"#);
         assert!(!tasks.pane_area, "a tab key outside a block's content is not a pane area");

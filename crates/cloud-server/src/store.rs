@@ -166,8 +166,7 @@ impl Store {
     pub fn open(dir: &Path) -> anyhow::Result<Store> {
         let path = dir.join(FILE);
         make_private(dir, 0o700)?;
-        let mut conn =
-            Connection::open(&path).with_context(|| format!("cannot open {}", path.display()))?;
+        let mut conn = Connection::open(&path).with_context(|| format!("cannot open {}", path.display()))?;
         // SQLite gives the -wal and -shm files the database file's mode, so this comes before WAL starts; an older
         // database's existing ones are set too.
         make_private(&path, 0o600)?;
@@ -181,22 +180,15 @@ impl Store {
         conn.pragma_update(None, "foreign_keys", true)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         migrate(&mut conn).with_context(|| format!("cannot migrate {}", path.display()))?;
-        crate::search::index_missing(&conn)
-            .with_context(|| format!("cannot index {}", path.display()))?;
-        Ok(Store {
-            conn: Arc::new(Mutex::new(conn)),
-            path,
-        })
+        crate::search::index_missing(&conn).with_context(|| format!("cannot index {}", path.display()))?;
+        Ok(Store { conn: Arc::new(Mutex::new(conn)), path })
     }
 
     /// Opens a database that must already exist, for the operator commands: a mistyped `--data` should say so,
     /// not leave an empty database behind.
     pub fn open_existing(dir: &Path) -> anyhow::Result<Store> {
         if !dir.join(FILE).is_file() {
-            bail!(
-                "no {FILE} in {}: point --data at the server's data folder",
-                dir.display()
-            );
+            bail!("no {FILE} in {}: point --data at the server's data folder", dir.display());
         }
         Store::open(dir)
     }
@@ -219,9 +211,7 @@ impl Store {
 
     pub fn accounts(&self) -> anyhow::Result<Vec<Account>> {
         self.with(|c| {
-            let mut stmt = c.prepare(&format!(
-                "SELECT {ACCOUNT_COLUMNS} FROM accounts ORDER BY created_at, email"
-            ))?;
+            let mut stmt = c.prepare(&format!("SELECT {ACCOUNT_COLUMNS} FROM accounts ORDER BY created_at, email"))?;
             let rows = stmt.query_map([], account_row)?;
             rows.collect()
         })
@@ -229,25 +219,11 @@ impl Store {
 
     pub fn account_by_email(&self, email: &str) -> anyhow::Result<Option<Account>> {
         let email = normalize_email(email);
-        self.with(|c| {
-            c.query_row(
-                &format!("SELECT {ACCOUNT_COLUMNS} FROM accounts WHERE email = ?1"),
-                [email],
-                account_row,
-            )
-            .optional()
-        })
+        self.with(|c| c.query_row(&format!("SELECT {ACCOUNT_COLUMNS} FROM accounts WHERE email = ?1"), [email], account_row).optional())
     }
 
     pub fn account_by_id(&self, id: &str) -> anyhow::Result<Option<Account>> {
-        self.with(|c| {
-            c.query_row(
-                &format!("SELECT {ACCOUNT_COLUMNS} FROM accounts WHERE id = ?1"),
-                [id],
-                account_row,
-            )
-            .optional()
-        })
+        self.with(|c| c.query_row(&format!("SELECT {ACCOUNT_COLUMNS} FROM accounts WHERE id = ?1"), [id], account_row).optional())
     }
 
     /// Adds an account, or returns the one that already has this email. Policies are the caller's business: the
@@ -266,22 +242,10 @@ impl Store {
     }
 
     /// Sets or, with None, clears the name people see on the account's comments.
-    pub fn set_display_name(
-        &self,
-        id: &str,
-        name: Option<&str>,
-    ) -> anyhow::Result<Option<Account>> {
+    pub fn set_display_name(&self, id: &str, name: Option<&str>) -> anyhow::Result<Option<Account>> {
         self.with(|c| {
-            c.execute(
-                "UPDATE accounts SET display_name = ?2 WHERE id = ?1",
-                params![id, name],
-            )?;
-            c.query_row(
-                &format!("SELECT {ACCOUNT_COLUMNS} FROM accounts WHERE id = ?1"),
-                [id],
-                account_row,
-            )
-            .optional()
+            c.execute("UPDATE accounts SET display_name = ?2 WHERE id = ?1", params![id, name])?;
+            c.query_row(&format!("SELECT {ACCOUNT_COLUMNS} FROM accounts WHERE id = ?1"), [id], account_row).optional()
         })
     }
 
@@ -293,20 +257,11 @@ impl Store {
         let at = disabled.then(|| jiff::Timestamp::now().to_string());
         let mut conn = self.lock();
         let tx = conn.transaction()?;
-        let account = tx
-            .query_row(
-                &format!("UPDATE accounts SET disabled_at = ?2 WHERE email = ?1 RETURNING {ACCOUNT_COLUMNS}"),
-                params![email, at],
-                account_row,
-            )
-            .optional()?;
+        let account = tx.query_row(&format!("UPDATE accounts SET disabled_at = ?2 WHERE email = ?1 RETURNING {ACCOUNT_COLUMNS}"), params![email, at], account_row).optional()?;
         if let Some(account) = &account
             && disabled
         {
-            tx.execute(
-                "DELETE FROM web_sessions WHERE account_id = ?1",
-                [&account.id],
-            )?;
+            tx.execute("DELETE FROM web_sessions WHERE account_id = ?1", [&account.id])?;
         }
         tx.commit()?;
         Ok(account)
@@ -319,40 +274,22 @@ impl Store {
         let email = normalize_email(email);
         let mut conn = self.lock();
         let tx = conn.transaction()?;
-        let Some(id) = tx
-            .query_row("SELECT id FROM accounts WHERE email = ?1", [&email], |r| {
-                r.get::<_, String>(0)
-            })
-            .optional()?
-        else {
+        let Some(id) = tx.query_row("SELECT id FROM accounts WHERE email = ?1", [&email], |r| r.get::<_, String>(0)).optional()? else {
             return Ok(None);
         };
         let held: Vec<String> = {
-            let mut stmt =
-                tx.prepare("SELECT DISTINCT sha256 FROM documents WHERE account_id = ?1")?;
-            stmt.query_map([&id], |r| r.get(0))?
-                .collect::<rusqlite::Result<_>>()?
+            let mut stmt = tx.prepare("SELECT DISTINCT sha256 FROM documents WHERE account_id = ?1")?;
+            stmt.query_map([&id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
         };
-        let documents: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM documents WHERE account_id = ?1",
-            [&id],
-            |r| r.get(0),
-        )?;
+        let documents: i64 = tx.query_row("SELECT COUNT(*) FROM documents WHERE account_id = ?1", [&id], |r| r.get(0))?;
         tx.execute("DELETE FROM accounts WHERE id = ?1", [&id])?;
         tx.execute("DELETE FROM sign_in_codes WHERE email = ?1", [&email])?;
         tx.execute("DELETE FROM sign_in_attempts WHERE email = ?1", [&email])?;
         for sha256 in &held {
-            tx.execute(
-                "DELETE FROM blobs WHERE sha256 = ?1 AND NOT EXISTS (SELECT 1 FROM documents WHERE sha256 = ?1)",
-                [sha256],
-            )?;
+            tx.execute("DELETE FROM blobs WHERE sha256 = ?1 AND NOT EXISTS (SELECT 1 FROM documents WHERE sha256 = ?1)", [sha256])?;
         }
         tx.commit()?;
-        Ok(Some(DeletedAccount {
-            id,
-            email,
-            documents: documents as u64,
-        }))
+        Ok(Some(DeletedAccount { id, email, documents: documents as u64 }))
     }
 }
 
@@ -367,23 +304,13 @@ pub struct DeletedAccount {
 const ACCOUNT_COLUMNS: &str = "id, email, display_name, created_at, disabled_at, last_sign_in_at";
 
 fn account_row(r: &rusqlite::Row) -> rusqlite::Result<Account> {
-    Ok(Account {
-        id: r.get(0)?,
-        email: r.get(1)?,
-        display_name: r.get(2)?,
-        created_at: r.get(3)?,
-        disabled_at: r.get(4)?,
-        last_sign_in_at: r.get(5)?,
-    })
+    Ok(Account { id: r.get(0)?, email: r.get(1)?, display_name: r.get(2)?, created_at: r.get(3)?, disabled_at: r.get(4)?, last_sign_in_at: r.get(5)? })
 }
 
 fn migrate(conn: &mut Connection) -> anyhow::Result<()> {
     let have: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if have > schema_version() {
-        bail!(
-            "schema version {have} is newer than this server's {}: run a newer ktrlr-cloud",
-            schema_version()
-        );
+        bail!("schema version {have} is newer than this server's {}: run a newer ktrlr-cloud", schema_version());
     }
     for (at, sql) in MIGRATIONS.iter().enumerate().skip(have as usize) {
         let tx = conn.transaction()?;
@@ -399,8 +326,7 @@ pub(crate) fn make_private(path: &Path, mode: u32) -> anyhow::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
-            .with_context(|| format!("cannot set {} to mode {mode:o}", path.display()))?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).with_context(|| format!("cannot set {} to mode {mode:o}", path.display()))?;
     }
     #[cfg(not(unix))]
     let _ = (path, mode);
@@ -423,25 +349,13 @@ impl PageAt {
     pub(crate) fn after(&self) -> Result<Option<(&str, &str)>, crate::auth::AuthError> {
         self.after
             .as_deref()
-            .map(|c| {
-                c.rsplit_once('.')
-                    .filter(|(key, id)| !key.is_empty() && !id.is_empty())
-                    .ok_or_else(|| {
-                        crate::auth::AuthError::Invalid("after is not a page cursor".into())
-                    })
-            })
+            .map(|c| c.rsplit_once('.').filter(|(key, id)| !key.is_empty() && !id.is_empty()).ok_or_else(|| crate::auth::AuthError::Invalid("after is not a page cursor".into())))
             .transpose()
     }
 
     /// The cursor's sort key as unix milliseconds, for listings ordered by time.
     pub(crate) fn after_ms(&self) -> Result<Option<(i64, &str)>, crate::auth::AuthError> {
-        self.after()?
-            .map(|(key, id)| {
-                key.parse::<i64>().map(|key| (key, id)).map_err(|_| {
-                    crate::auth::AuthError::Invalid("after is not a page cursor".into())
-                })
-            })
-            .transpose()
+        self.after()?.map(|(key, id)| key.parse::<i64>().map(|key| (key, id)).map_err(|_| crate::auth::AuthError::Invalid("after is not a page cursor".into()))).transpose()
     }
 
     /// One more than the page holds, so a full page knows whether another follows.
@@ -463,10 +377,7 @@ impl<T> Paged<T> {
         let more = rows.len() > limit;
         rows.truncate(limit);
         let next = more.then(|| rows.last().map(|(_, c)| c.clone())).flatten();
-        Paged {
-            items: rows.into_iter().map(|(item, _)| item).collect(),
-            next,
-        }
+        Paged { items: rows.into_iter().map(|(item, _)| item).collect(), next }
     }
 }
 
@@ -475,13 +386,7 @@ pub(crate) fn new_id(prefix: &str) -> anyhow::Result<String> {
     const ALPHABET: &[u8] = b"0123456789abcdefghjkmnpqrstvwxyz";
     let mut bytes = [0u8; 10];
     getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("no randomness: {e}"))?;
-    Ok(format!(
-        "{prefix}-{}",
-        bytes
-            .iter()
-            .map(|b| ALPHABET[(*b & 31) as usize] as char)
-            .collect::<String>()
-    ))
+    Ok(format!("{prefix}-{}", bytes.iter().map(|b| ALPHABET[(*b & 31) as usize] as char).collect::<String>()))
 }
 
 #[cfg(test)]
@@ -521,26 +426,14 @@ mod tests {
         drop(store);
         let store = Store::open(dir.path()).unwrap();
         assert_eq!(store.accounts().unwrap(), vec![a.clone()]);
-        assert_eq!(
-            store
-                .with(|c| c.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0)))
-                .unwrap(),
-            schema_version()
-        );
-        assert_eq!(
-            store.create_account("ada@example.com").unwrap().id,
-            a.id,
-            "email compares without case"
-        );
+        assert_eq!(store.with(|c| c.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))).unwrap(), schema_version());
+        assert_eq!(store.create_account("ada@example.com").unwrap().id, a.id, "email compares without case");
     }
 
     #[test]
     fn a_newer_schema_is_refused() {
         let dir = tempfile::tempdir().unwrap();
-        Connection::open(dir.path().join(FILE))
-            .unwrap()
-            .pragma_update(None, "user_version", schema_version() + 1)
-            .unwrap();
+        Connection::open(dir.path().join(FILE)).unwrap().pragma_update(None, "user_version", schema_version() + 1).unwrap();
         let error = Store::open(dir.path()).err().unwrap();
         assert!(format!("{error:#}").contains("newer"), "{error:#}");
     }

@@ -1,7 +1,7 @@
 //! JSON Schemas of the files a plugin author writes here, made from the types the loaders decode into so the two cannot drift.
 
-use schemars::generate::SchemaSettings;
 use schemars::JsonSchema;
+use schemars::generate::SchemaSettings;
 use serde_json::{Value, json};
 
 const BASE: &str = "https://raw.githubusercontent.com/hay-kot/ktrlr/main/api/schemas";
@@ -44,7 +44,8 @@ fn document<T: JsonSchema>(file: &str, title: &str, description: &str) -> Value 
 
 /// The schema of `agent-workspace.yaml`.
 pub fn agent_workspace_schema() -> Value {
-    let mut schema = document::<crate::manifest::Workspace>("agent-workspace.schema.json", "ktrlr agent workspace", "An agent-workspace.yaml: one agent workspace in a plugin's workspaces/<name>/ folder.");
+    let mut schema =
+        document::<crate::manifest::Workspace>("agent-workspace.schema.json", "ktrlr agent workspace", "An agent-workspace.yaml: one agent workspace in a plugin's workspaces/<name>/ folder.");
     require(&mut schema, "", &["version", "name", "command"]);
     require(&mut schema, "/$defs/Schedule", &["id", "cron", "prompt"]);
     schema

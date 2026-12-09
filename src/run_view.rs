@@ -108,7 +108,13 @@ impl RunView {
         cx.spawn(async move |this, cx| {
             let known = daemon::with_runs(|r| r.has_detail(&id));
             if !known {
-                let shown = cx.background_executor().spawn({ let id = id.clone(); async move { daemon::call("run.show", json!({ "run": id })) } }).await;
+                let shown = cx
+                    .background_executor()
+                    .spawn({
+                        let id = id.clone();
+                        async move { daemon::call("run.show", json!({ "run": id })) }
+                    })
+                    .await;
                 match shown {
                     Ok(detail) => daemon::update_runs(|r| r.insert(detail)),
                     Err(e) => {
@@ -122,7 +128,13 @@ impl RunView {
             }
             loop {
                 let after = daemon::with_runs(|r| r.last_line(&id)).unwrap_or(0);
-                let page = cx.background_executor().spawn({ let id = id.clone(); async move { daemon::call("run.logs", json!({ "run": id, "after": after, "limit": PAGE })) } }).await;
+                let page = cx
+                    .background_executor()
+                    .spawn({
+                        let id = id.clone();
+                        async move { daemon::call("run.logs", json!({ "run": id, "after": after, "limit": PAGE })) }
+                    })
+                    .await;
                 let page = match page {
                     Ok(page) => page,
                     Err(e) => {
@@ -189,7 +201,9 @@ impl RunView {
             .flex()
             .flex_col()
             .pb(z(6.0))
-            .when(hidden > 0, |d| d.child(div().px(z(20.0)).py(z(4.0)).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(format!("{hidden} earlier lines are not drawn. Copy log has all of them."))))
+            .when(hidden > 0, |d| {
+                d.child(div().px(z(20.0)).py(z(4.0)).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(format!("{hidden} earlier lines are not drawn. Copy log has all of them.")))
+            })
             .children(own.into_iter().skip(hidden).map(|(n, line)| log_line(*n, line)))
     }
 }
@@ -290,9 +304,7 @@ impl Render for RunView {
                     }))
                 })
             })
-            .child({
-                action("run-cancel", "Cancel", running).when(running, |d| d.on_click(cx.listener(|_, _, _, cx| cx.emit(RunViewEvent::Cancel))))
-            })
+            .child({ action("run-cancel", "Cancel", running).when(running, |d| d.on_click(cx.listener(|_, _, _, cx| cx.emit(RunViewEvent::Cancel)))) })
             .child({
                 let failed = status == "failed";
                 action("run-retry", "Retry", failed).when(failed, |d| d.on_click(cx.listener(|_, _, _, cx| cx.emit(RunViewEvent::Retry))))

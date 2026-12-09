@@ -101,10 +101,5 @@ fn folders(dir: &Path) -> Vec<String> {
 /// The stems of the visible files under `dir` that end in `suffix`.
 fn files_with(dir: &Path, suffix: &str) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
-    entries
-        .flatten()
-        .filter(|e| e.path().is_file())
-        .filter_map(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(suffix)).map(str::to_owned))
-        .filter(|n| !n.starts_with('.'))
-        .collect()
+    entries.flatten().filter(|e| e.path().is_file()).filter_map(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(suffix)).map(str::to_owned)).filter(|n| !n.starts_with('.')).collect()
 }

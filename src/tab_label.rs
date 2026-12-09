@@ -53,21 +53,12 @@ pub fn clean(title: &str) -> String {
 /// carries its program's name, as the agents list does.
 pub fn label(named: bool, name: &str, lead: Option<&Lead>) -> String {
     let program = lead.and_then(|l| l.program_name);
-    let base = if named {
-        name
-    } else {
-        lead.and_then(|l| l.display).or(program).unwrap_or("Terminal")
-    };
+    let base = if named { name } else { lead.and_then(|l| l.display).or(program).unwrap_or("Terminal") };
     let Some(lead) = lead.filter(|l| l.agent) else { return base.to_owned() };
     let live = clean(lead.title);
     // clean() would strip a path's leading ~ or /: test the title with only its status glyph gone.
     let path = PATH.is_match(&GLYPHS_BEFORE_PATH.replace(lead.title, ""));
-    let telling = !live.is_empty()
-        && Some(live.as_str()) != lead.terminal
-        && Some(live.as_str()) != program
-        && !path
-        && !live.contains('@')
-        && Some(live.to_lowercase().as_str()) != lead.program_key;
+    let telling = !live.is_empty() && Some(live.as_str()) != lead.terminal && Some(live.as_str()) != program && !path && !live.contains('@') && Some(live.to_lowercase().as_str()) != lead.program_key;
     if (Some(name) == program || !named) && telling { live } else { base.to_owned() }
 }
 

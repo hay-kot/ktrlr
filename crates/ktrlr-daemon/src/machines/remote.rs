@@ -7,12 +7,12 @@
 //! another machine (it relays one of its own links) is dropped here, so the
 //! hub never relays a relay.
 
+use ktrlr_kernel::Timestamp;
 use ktrlr_ops::core::machines::LinkState;
 use ktrlr_proto::{Event, Message, Missed, Snapshot, Topic, notification};
-use ktrlr_kernel::Timestamp;
 use serde_json::{Value, json};
-use sessions::{LOCAL_MACHINE, NewNotification, NotificationKind, NotificationLevel, NotificationTarget};
 use sessions::view::SessionView;
+use sessions::{LOCAL_MACHINE, NewNotification, NotificationKind, NotificationLevel, NotificationTarget};
 
 use super::qualify;
 use crate::{Inner, State, pins};
@@ -206,7 +206,9 @@ fn append_notify_row(state: &mut State, machine: &str, data: &Value) {
     let Some(title) = data["title"].as_str() else { return };
     let level = if data["level"].as_str() == Some("needs") { NotificationLevel::Needs } else { NotificationLevel::Info };
     let text = |key: &str| data[key].as_str().map(str::to_owned);
-    let new = NewNotification::raised(machine, NotificationKind::Inbox, level, title, text("body"), text("source"), NotificationTarget::default()).delivered_to(text("deliver_to")).opening(text("target_url").and_then(|url| ::inbox::notify::http_url(&url)));
+    let new = NewNotification::raised(machine, NotificationKind::Inbox, level, title, text("body"), text("source"), NotificationTarget::default())
+        .delivered_to(text("deliver_to"))
+        .opening(text("target_url").and_then(|url| ::inbox::notify::http_url(&url)));
     if let Err(error) = crate::notifications::append(state, &new) {
         tracing::warn!(%machine, error = %error.message, "cannot keep a notification a machine raised");
     }
@@ -238,7 +240,20 @@ fn qualified(machine: &str, mut snapshot: Snapshot) -> Snapshot {
     for row in snapshot.memories.iter_mut().flatten() {
         qualify::memory_row(machine, row);
     }
-    Snapshot { machine: machine.to_owned(), tasks: snapshot.tasks, sessions: snapshot.sessions, config: None, runs: snapshot.runs, machines: None, pins: None, workspaces: snapshot.workspaces, tags: snapshot.tags, reviews: snapshot.reviews, inbox: snapshot.inbox, memories: snapshot.memories }
+    Snapshot {
+        machine: machine.to_owned(),
+        tasks: snapshot.tasks,
+        sessions: snapshot.sessions,
+        config: None,
+        runs: snapshot.runs,
+        machines: None,
+        pins: None,
+        workspaces: snapshot.workspaces,
+        tags: snapshot.tags,
+        reviews: snapshot.reviews,
+        inbox: snapshot.inbox,
+        memories: snapshot.memories,
+    }
 }
 
 /// `method` is `snapshot` for the one a link sends when it comes up, `missed` for one the remote sent after it fell behind.
@@ -387,7 +402,14 @@ mod tests {
 
     #[test]
     fn a_snapshot_keeps_only_the_hubs_topics_and_names_the_machine() {
-        let snapshot = Snapshot { machine: "local".into(), tasks: Some(vec![json!({"id": "t-1", "machine": "local", "epic_id": "", "blocker_ids": []})]), config: Some(json!({"file": "daemon.json"})), sessions: Some(vec![json!({"id": "s-1", "machine": "local", "terminals": []})]), runs: Some(vec![json!({"run": {"id": "r-1", "machine": "local"}, "steps": []})]), ..Snapshot::default() };
+        let snapshot = Snapshot {
+            machine: "local".into(),
+            tasks: Some(vec![json!({"id": "t-1", "machine": "local", "epic_id": "", "blocker_ids": []})]),
+            config: Some(json!({"file": "daemon.json"})),
+            sessions: Some(vec![json!({"id": "s-1", "machine": "local", "terminals": []})]),
+            runs: Some(vec![json!({"run": {"id": "r-1", "machine": "local"}, "steps": []})]),
+            ..Snapshot::default()
+        };
         let out = qualified("box", snapshot);
         assert_eq!(out.machine, "box");
         assert!(out.config.is_none());

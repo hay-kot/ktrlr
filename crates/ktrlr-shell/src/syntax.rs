@@ -2,9 +2,7 @@
 use std::{collections::HashMap, ops::Range, sync::LazyLock};
 
 use gpui::{Context, HighlightStyle, SharedString, Window};
-use gpui_base::input::{
-    EditorState, FoldRange, HighlightStyleResolver, InputEdit, InputHighlighter, Rope,
-};
+use gpui_base::input::{EditorState, FoldRange, HighlightStyleResolver, InputEdit, InputHighlighter, Rope};
 use syntect::{
     parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet},
     util::LinesWithEndings,
@@ -33,13 +31,7 @@ impl SyntectHighlighter {
     pub(crate) fn new(language: &str) -> Option<Self> {
         let syntax = find_syntax(language)?;
 
-        Some(Self {
-            language: language.to_owned().into(),
-            syntax,
-            highlights: Vec::new(),
-            fold_ranges: Vec::new(),
-            semantic_names: HashMap::new(),
-        })
+        Some(Self { language: language.to_owned().into(), syntax, highlights: Vec::new(), fold_ranges: Vec::new(), semantic_names: HashMap::new() })
     }
 
     fn push_highlight(&mut self, range: Range<usize>, scopes: &ScopeStack) {
@@ -47,12 +39,7 @@ impl SyntectHighlighter {
             return;
         }
 
-        let name = scopes.scopes.iter().rev().find_map(|scope| {
-            *self
-                .semantic_names
-                .entry(*scope)
-                .or_insert_with(|| semantic_name(*scope, self.syntax.name == "Markdown"))
-        });
+        let name = scopes.scopes.iter().rev().find_map(|scope| *self.semantic_names.entry(*scope).or_insert_with(|| semantic_name(*scope, self.syntax.name == "Markdown")));
         if let Some(name) = name {
             self.highlights.push((range, name));
         }
@@ -80,9 +67,7 @@ impl SyntectHighlighter {
 }
 
 fn find_syntax(language: &str) -> Option<&'static SyntaxReference> {
-    SYNTAX_SET
-        .find_syntax_by_token(language)
-        .or_else(|| SYNTAX_SET.find_syntax_by_extension(language))
+    SYNTAX_SET.find_syntax_by_token(language).or_else(|| SYNTAX_SET.find_syntax_by_extension(language))
 }
 
 impl InputHighlighter for SyntectHighlighter {
@@ -90,30 +75,15 @@ impl InputHighlighter for SyntectHighlighter {
         self.language.clone()
     }
 
-    fn update(
-        &mut self,
-        _edit: Option<InputEdit>,
-        text: &Rope,
-        folding: bool,
-        _window: &mut Window,
-        _cx: &mut Context<EditorState>,
-    ) {
+    fn update(&mut self, _edit: Option<InputEdit>, text: &Rope, folding: bool, _window: &mut Window, _cx: &mut Context<EditorState>) {
         // `syntect` has no incremental mode, so the whole document is reparsed.
         // Read the rope once and reuse that string for folding too.
         let text = text.to_string();
         self.reparse(&text);
-        self.fold_ranges = if folding {
-            brace_fold_ranges(&text)
-        } else {
-            Vec::new()
-        };
+        self.fold_ranges = if folding { brace_fold_ranges(&text) } else { Vec::new() };
     }
 
-    fn styles(
-        &self,
-        range: &Range<usize>,
-        resolver: &dyn HighlightStyleResolver,
-    ) -> Vec<(Range<usize>, HighlightStyle)> {
+    fn styles(&self, range: &Range<usize>, resolver: &dyn HighlightStyleResolver) -> Vec<(Range<usize>, HighlightStyle)> {
         resolve_styles(&self.highlights, range, resolver)
     }
 
@@ -130,11 +100,7 @@ impl InputHighlighter for SyntectHighlighter {
 ///
 /// `highlights` is ordered and non-overlapping, so the first candidate is found
 /// by binary search instead of scanning the whole document on every frame.
-fn resolve_styles(
-    highlights: &[(Range<usize>, &'static str)],
-    range: &Range<usize>,
-    resolver: &dyn HighlightStyleResolver,
-) -> Vec<(Range<usize>, HighlightStyle)> {
+fn resolve_styles(highlights: &[(Range<usize>, &'static str)], range: &Range<usize>, resolver: &dyn HighlightStyleResolver) -> Vec<(Range<usize>, HighlightStyle)> {
     let first = highlights.partition_point(|(highlight, _)| highlight.end <= range.start);
     let mut runs = Vec::new();
     let mut cursor = range.start;
@@ -190,10 +156,7 @@ fn semantic_name(scope: Scope, markdown: bool) -> Option<&'static str> {
         "attribute"
     } else if scope.starts_with("entity.name.function") || scope.starts_with("support.function") {
         "function"
-    } else if scope.starts_with("entity.name.type")
-        || scope.starts_with("entity.name.class")
-        || scope.starts_with("support.type")
-    {
+    } else if scope.starts_with("entity.name.type") || scope.starts_with("entity.name.class") || scope.starts_with("support.type") {
         "type"
     } else if scope.starts_with("variable") {
         "variable"
@@ -213,34 +176,15 @@ fn semantic_name(scope: Scope, markdown: bool) -> Option<&'static str> {
 /// marker and URL: the list item's own text stays plain.
 fn markup_name(scope: &str) -> Option<&'static str> {
     const NAMES: &[(&[&str], &str)] = &[
-        (
-            &["markup.heading", "punctuation.definition.heading"],
-            "heading",
-        ),
+        (&["markup.heading", "punctuation.definition.heading"], "heading"),
         (&["markup.bold", "punctuation.definition.bold"], "strong"),
-        (
-            &["markup.italic", "punctuation.definition.italic"],
-            "emphasis",
-        ),
+        (&["markup.italic", "punctuation.definition.italic"], "emphasis"),
         (&["markup.raw", "punctuation.definition.raw"], "code"),
-        (
-            &["markup.quote", "punctuation.definition.blockquote"],
-            "quote",
-        ),
-        (
-            &[
-                "markup.list.numbered.bullet",
-                "markup.list.unnumbered.bullet",
-                "punctuation.definition.list_item",
-            ],
-            "list",
-        ),
+        (&["markup.quote", "punctuation.definition.blockquote"], "quote"),
+        (&["markup.list.numbered.bullet", "markup.list.unnumbered.bullet", "punctuation.definition.list_item"], "list"),
         (&["markup.underline.link"], "link"),
     ];
-    NAMES
-        .iter()
-        .find(|(prefixes, _)| prefixes.iter().any(|prefix| scope.starts_with(prefix)))
-        .map(|(_, name)| *name)
+    NAMES.iter().find(|(prefixes, _)| prefixes.iter().any(|prefix| scope.starts_with(prefix))).map(|(_, name)| *name)
 }
 
 /// HERDR: a Markdown name a mod gave no color takes the color of a code name,
@@ -290,26 +234,17 @@ fn brace_fold_ranges(text: &str) -> Vec<FoldRange> {
 /// The highlighter every code editor uses, for an `EditorState` the app builds itself
 /// (`set_highlighter_factory`). A language syntect doesn't know stays plain.
 pub fn code_highlighter_factory() -> gpui_base::input::InputHighlighterFactory {
-    std::rc::Rc::new(|language| {
-        SyntectHighlighter::new(language).map(|h| Box::new(h) as Box<dyn InputHighlighter>)
-    })
+    std::rc::Rc::new(|language| SyntectHighlighter::new(language).map(|h| Box::new(h) as Box<dyn InputHighlighter>))
 }
 
 /// Styles for `code` in `language` (a name or file extension), as byte ranges of `code`:
 /// what a Markdown view's `code_block_highlighter` returns. Empty for an unknown language.
-pub fn highlight_code(
-    language: &str,
-    code: &str,
-    resolver: &dyn HighlightStyleResolver,
-) -> Vec<(Range<usize>, HighlightStyle)> {
+pub fn highlight_code(language: &str, code: &str, resolver: &dyn HighlightStyleResolver) -> Vec<(Range<usize>, HighlightStyle)> {
     let Some(mut highlighter) = SyntectHighlighter::new(language) else {
         return Vec::new();
     };
     highlighter.reparse(code);
-    resolve_styles(&highlighter.highlights, &(0..code.len()), resolver)
-        .into_iter()
-        .filter(|(_, style)| *style != HighlightStyle::default())
-        .collect()
+    resolve_styles(&highlighter.highlights, &(0..code.len()), resolver).into_iter().filter(|(_, style)| *style != HighlightStyle::default()).collect()
 }
 
 /// HERDR: semantic overrides fall back to readable, dark-editor defaults.
@@ -321,35 +256,24 @@ impl HighlightStyleResolver for SyntaxStyles {
         let root = name.split('.').next()?;
         // HERDR: `storage` was part of `keyword`, so a resolver that names only `keyword` colours both alike.
         let fallback = markup_fallback(root).or((root == "storage").then_some("keyword"));
-        let color = self
-            .0
-            .get(name)
-            .or_else(|| self.0.get(root))
-            .or_else(|| fallback.and_then(|fallback| self.0.get(fallback)))
-            .copied()
-            .or_else(|| {
-                let rgb = match fallback.unwrap_or(root) {
-                    "comment" => 0x7f848e,
-                    "string" => 0x98c379,
-                    "number" => 0xd19a66,
-                    "keyword" => 0xc678dd,
-                    "boolean" | "constant" => 0xe5c07b,
-                    "function" => 0x61afef,
-                    "type" => 0xe5c07b,
-                    "operator" => 0x56b6c2,
-                    // Unclassified identifiers and punctuation follow the theme foreground.
-                    _ => return None,
-                };
-                Some(gpui::rgb(rgb).into())
-            });
+        let color = self.0.get(name).or_else(|| self.0.get(root)).or_else(|| fallback.and_then(|fallback| self.0.get(fallback))).copied().or_else(|| {
+            let rgb = match fallback.unwrap_or(root) {
+                "comment" => 0x7f848e,
+                "string" => 0x98c379,
+                "number" => 0xd19a66,
+                "keyword" => 0xc678dd,
+                "boolean" | "constant" => 0xe5c07b,
+                "function" => 0x61afef,
+                "type" => 0xe5c07b,
+                "operator" => 0x56b6c2,
+                // Unclassified identifiers and punctuation follow the theme foreground.
+                _ => return None,
+            };
+            Some(gpui::rgb(rgb).into())
+        });
         let font_weight = matches!(root, "heading" | "strong").then_some(gpui::FontWeight::BOLD);
         let font_style = (root == "emphasis").then_some(gpui::FontStyle::Italic);
-        (color.is_some() || font_weight.is_some() || font_style.is_some()).then(|| HighlightStyle {
-            color,
-            font_weight,
-            font_style,
-            ..Default::default()
-        })
+        (color.is_some() || font_weight.is_some() || font_style.is_some()).then(|| HighlightStyle { color, font_weight, font_style, ..Default::default() })
     }
 }
 
@@ -379,24 +303,14 @@ mod tests {
              Generated from two_face::acknowledgement::listing().\n",
         );
         for license in two_face::acknowledgement::listing().for_syntaxes() {
-            text.push_str(&format!(
-                "\n==== {} ({:?}) ====\n\n{}\n",
-                license.rel_path.display(),
-                license.ty,
-                license.text.trim_end()
-            ));
+            text.push_str(&format!("\n==== {} ({:?}) ====\n\n{}\n", license.rel_path.display(), license.ty, license.text.trim_end()));
         }
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../licenses/two-face-syntaxes.txt");
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../licenses/two-face-syntaxes.txt");
         if std::env::var_os("KTRLR_BLESS_SYNTAX_LICENSES").is_some() {
             std::fs::write(&path, &text).unwrap();
         }
         let saved = std::fs::read_to_string(&path).unwrap_or_default();
-        assert!(
-            saved == text,
-            "{} is stale: rerun with KTRLR_BLESS_SYNTAX_LICENSES=1, then `just notices`",
-            path.display()
-        );
+        assert!(saved == text, "{} is stale: rerun with KTRLR_BLESS_SYNTAX_LICENSES=1, then `just notices`", path.display());
     }
 
     #[test]
@@ -415,11 +329,7 @@ mod tests {
 
     #[test]
     fn resolved_styles_cover_the_requested_range_without_gaps() {
-        let runs = resolve_styles(
-            &[(2..4, "keyword"), (6..8, "string")],
-            &(0..10),
-            &SyntaxStyles::default(),
-        );
+        let runs = resolve_styles(&[(2..4, "keyword"), (6..8, "string")], &(0..10), &SyntaxStyles::default());
         let ranges: Vec<_> = runs.into_iter().map(|(range, _)| range).collect();
         assert_eq!(ranges, vec![0..2, 2..4, 4..6, 6..8, 8..10]);
     }
@@ -449,32 +359,17 @@ mod tests {
     fn highlight_names<'a>(language: &str, text: &'a str) -> Vec<(&'a str, &'static str)> {
         let mut highlighter = SyntectHighlighter::new(language).unwrap();
         highlighter.reparse(text);
-        highlighter
-            .highlights
-            .into_iter()
-            .map(|(range, name)| (text[range].trim(), name))
-            .filter(|(text, _)| !text.is_empty())
-            .collect()
+        highlighter.highlights.into_iter().map(|(range, name)| (text[range].trim(), name)).filter(|(text, _)| !text.is_empty()).collect()
     }
 
     #[test]
     fn markdown_shows_its_structure() {
-        let text =
-            "# Title\n\n- item with `code` and **bold** and *it*\n\n> quote\n\n[x](http://x)\n";
+        let text = "# Title\n\n- item with `code` and **bold** and *it*\n\n> quote\n\n[x](http://x)\n";
         let names = highlight_names("markdown", text);
         assert_eq!(highlight_names("md", text), names);
-        for expected in [
-            ("#", "heading"),
-            ("Title", "heading"),
-            ("-", "list"),
-            ("`", "code"),
-            ("code", "code"),
-            ("**", "strong"),
-            ("bold", "strong"),
-            ("it", "emphasis"),
-            ("quote", "quote"),
-            ("http://x", "link"),
-        ] {
+        for expected in
+            [("#", "heading"), ("Title", "heading"), ("-", "list"), ("`", "code"), ("code", "code"), ("**", "strong"), ("bold", "strong"), ("it", "emphasis"), ("quote", "quote"), ("http://x", "link")]
+        {
             assert!(names.contains(&expected), "{expected:?} not in {names:?}");
         }
         assert!(!names.iter().any(|(text, _)| text.contains("item with")));
@@ -484,12 +379,7 @@ mod tests {
     fn restructuredtext_keeps_its_existing_syntax() {
         let names = highlight_names("rst", "**strong** and *emphasis* and ``literal``.\n");
         assert!(names.contains(&("**", "punctuation")), "{names:?}");
-        assert!(
-            !names
-                .iter()
-                .any(|(text, _)| matches!(*text, "strong" | "emphasis" | "literal")),
-            "{names:?}"
-        );
+        assert!(!names.iter().any(|(text, _)| matches!(*text, "strong" | "emphasis" | "literal")), "{names:?}");
     }
 
     #[test]
@@ -500,16 +390,10 @@ mod tests {
         let style = styles.style("heading").unwrap();
         assert_eq!(style.color, Some(keyword));
         assert_eq!(style.font_weight, Some(gpui::FontWeight::BOLD));
-        assert_eq!(
-            styles.style("emphasis").unwrap().font_style,
-            Some(gpui::FontStyle::Italic)
-        );
+        assert_eq!(styles.style("emphasis").unwrap().font_style, Some(gpui::FontStyle::Italic));
         assert!(styles.style("code").unwrap().color.is_some());
 
-        let styles = SyntaxStyles(HashMap::from([
-            ("keyword".into(), keyword),
-            ("heading".into(), heading),
-        ]));
+        let styles = SyntaxStyles(HashMap::from([("keyword".into(), keyword), ("heading".into(), heading)]));
         assert_eq!(styles.style("heading").unwrap().color, Some(heading));
     }
 }

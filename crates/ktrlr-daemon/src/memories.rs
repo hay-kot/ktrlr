@@ -3,11 +3,15 @@
 //! Every op is a primitive any caller may use, and a workflow builds review rules on top. An approval records whether a
 //! person or an agent gave it.
 
+use ::memories::{ApproverKind, Author, AuthorKind, Change, LinkKind, ListFilter, Memory, MemoryError, MemoryStore, MemoryUpdate, NewFeedback, NewLink, NewMemory, NewUse, Timestamp, UseOp};
 use ktrlr_ops::agent::memory::{MemoryRecall, MemoryRecallIn, MemoryRecallOut, RecallRow};
-use ktrlr_ops::core::memory::{GraphEdge, GraphNode, MAX_GRAPH_NODES, MemoryCopy, MemoryCopyIn, MemoryGraph, MemoryGraphIn, MemoryGraphOut, AuthorIn, LinkIn, MemoryAdd, MemoryAddIn, MemoryDelete, MemoryDeleteOut, MemoryEdit, MemoryEditIn, MemoryApprove, MemoryApproveIn, MemoryFeedback, MemoryFeedbackIn, MemoryFilterIn, MemoryList, MemoryListOut, MemoryRestore, MemoryRetire, MemoryRetireIn, MemoryRevisions, MemoryRevisionsOut, MemoryRow, MemorySearch, MemoryShow, MemoryShowOut, MemoryUses, MemoryUsesOut, UsedBy, uses_cursor, DEFAULT_LIST_LIMIT};
 use ktrlr_ops::core::machines::LOCAL;
+use ktrlr_ops::core::memory::{
+    AuthorIn, DEFAULT_LIST_LIMIT, GraphEdge, GraphNode, LinkIn, MAX_GRAPH_NODES, MemoryAdd, MemoryAddIn, MemoryApprove, MemoryApproveIn, MemoryCopy, MemoryCopyIn, MemoryDelete, MemoryDeleteOut,
+    MemoryEdit, MemoryEditIn, MemoryFeedback, MemoryFeedbackIn, MemoryFilterIn, MemoryGraph, MemoryGraphIn, MemoryGraphOut, MemoryList, MemoryListOut, MemoryRestore, MemoryRetire, MemoryRetireIn,
+    MemoryRevisions, MemoryRevisionsOut, MemoryRow, MemorySearch, MemoryShow, MemoryShowOut, MemoryUses, MemoryUsesOut, UsedBy, uses_cursor,
+};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
-use ::memories::{Author, AuthorKind, ApproverKind, Change, Timestamp, LinkKind, ListFilter, Memory, MemoryError, MemoryStore, MemoryUpdate, NewFeedback, NewLink, NewMemory, NewUse, UseOp};
 use serde_json::{Value, json};
 
 use crate::agent_sessions::{agent_name, resolve};
@@ -32,7 +36,8 @@ pub(crate) fn memory_error(error: MemoryError) -> RpcError {
         MemoryError::TooNew { .. } => RpcError::new(ErrorKind::Unavailable, error.to_string()),
         MemoryError::Db(cause) if stale_schema(&cause) => {
             tracing::error!(error = %cause, "memories.db does not match this build");
-            RpcError::new(ErrorKind::Unavailable, "memories.db is from an older ktrlr build: delete memories.db from ktrlr's data folder and restart").hint("stop ktrlr, delete memories.db from its data folder, and start it again")
+            RpcError::new(ErrorKind::Unavailable, "memories.db is from an older ktrlr build: delete memories.db from ktrlr's data folder and restart")
+                .hint("stop ktrlr, delete memories.db from its data folder, and start it again")
         }
         MemoryError::Db(cause) => {
             tracing::error!(error = %cause, "memory store failed");
@@ -154,7 +159,15 @@ fn row(store: &MemoryStore, memory: Memory, snippet: String, with_links: bool) -
 fn show(store: &MemoryStore, id: &str) -> Result<MemoryShowOut, RpcError> {
     let memory = store.get(id).map_err(memory_error)?;
     let usage = store.usage(id).map_err(memory_error)?;
-    Ok(MemoryShowOut { links: store.links(id).map_err(memory_error)?, feedback: store.feedback(id).map_err(memory_error)?, revisions: store.revisions(id).map_err(memory_error)?.len(), memory, stale: None, usage, use_id: None })
+    Ok(MemoryShowOut {
+        links: store.links(id).map_err(memory_error)?,
+        feedback: store.feedback(id).map_err(memory_error)?,
+        revisions: store.revisions(id).map_err(memory_error)?.len(),
+        memory,
+        stale: None,
+        usage,
+        use_id: None,
+    })
 }
 
 /// A client that shows one memory again and again (a view that redraws, an agent that rereads) counts once in this window.
@@ -187,9 +200,7 @@ impl UseCaller {
     }
 
     fn uses(&self, op: UseOp, each: impl IntoIterator<Item = (String, Value)>) -> Vec<NewUse> {
-        each.into_iter()
-            .map(|(memory_id, context)| NewUse { memory_id, op, session: self.session.clone(), repo: self.repo.clone(), workspace: self.workspace.clone(), context })
-            .collect()
+        each.into_iter().map(|(memory_id, context)| NewUse { memory_id, op, session: self.session.clone(), repo: self.repo.clone(), workspace: self.workspace.clone(), context }).collect()
     }
 }
 
@@ -244,11 +255,13 @@ pub(crate) fn prune_uses(inner: &Inner, now: &jiff::ZonedDateTime) -> usize {
 /// Prunes the use rows at start and once a day, by the daemon's clock.
 pub(crate) fn start_use_retention(inner: &Arc<Inner>) {
     let reach = Arc::downgrade(inner);
-    let spawned = std::thread::Builder::new().name("memory-uses".into()).spawn(move || loop {
-        let Some(inner) = reach.upgrade() else { return };
-        prune_uses(&inner, &(inner.options.clock)());
-        drop(inner);
-        std::thread::sleep(USE_PRUNE_EVERY);
+    let spawned = std::thread::Builder::new().name("memory-uses".into()).spawn(move || {
+        loop {
+            let Some(inner) = reach.upgrade() else { return };
+            prune_uses(&inner, &(inner.options.clock)());
+            drop(inner);
+            std::thread::sleep(USE_PRUNE_EVERY);
+        }
     });
     if let Err(e) = spawned {
         tracing::error!(error = %e, "cannot start the memory use retention thread");
@@ -405,7 +418,11 @@ pub fn memory_handlers(router: &mut Router) {
             let uses = UseCaller::calling(state, caller, input.used_by.as_ref()).uses(UseOp::Search, found.iter().map(|(m, _)| (m.id.clone(), json!({ "query": input.query }))));
             let ids = record(state, &uses);
             let store = &state.memories;
-            found.into_iter().zip(ids.into_iter().chain(std::iter::repeat(None))).map(|((m, snippet), use_id)| Ok((m.clone(), MemoryRow { use_id, ..row(store, m, snippet, input.filter.links)? }))).collect()
+            found
+                .into_iter()
+                .zip(ids.into_iter().chain(std::iter::repeat(None)))
+                .map(|((m, snippet), use_id)| Ok((m.clone(), MemoryRow { use_id, ..row(store, m, snippet, input.filter.links)? })))
+                .collect()
         })
     });
     router.bind::<MemoryEdit>(edit);
@@ -636,18 +653,13 @@ pub(crate) struct Walked {
 /// Walks links from `seeds` (memory ids as the caller names them) up to `depth` links away. `fetch` answers the rows of
 /// `memory.list {ids, links: true}` of one machine, each id and link target named for the caller. `place` splits a memory
 /// id into its machine and the machine's own id, or None when no machine here holds it.
-pub(crate) fn walk(
-    seeds: Vec<String>,
-    depth: u32,
-    rels: &[String],
-    mut fetch: impl FnMut(&str, &[String]) -> Result<Vec<Value>, String>,
-    place: impl Fn(&str) -> Option<(String, String)>,
-) -> Walked {
+pub(crate) fn walk(seeds: Vec<String>, depth: u32, rels: &[String], mut fetch: impl FnMut(&str, &[String]) -> Result<Vec<Value>, String>, place: impl Fn(&str) -> Option<(String, String)>) -> Walked {
     let mut walked = Walked { nodes: Vec::new(), edges: Vec::new(), errors: BTreeMap::new(), truncated: false };
     let mut placed: BTreeSet<String> = BTreeSet::new();
     let mut seen: BTreeSet<String> = seeds.iter().cloned().collect();
     let mut frontier = seeds;
-    let missing = |id: &str, machine: &str| GraphNode { id: id.to_owned(), kind: LinkKind::Memory, machine: machine.to_owned(), title: String::new(), status: String::new(), path: String::new(), missing: true };
+    let missing =
+        |id: &str, machine: &str| GraphNode { id: id.to_owned(), kind: LinkKind::Memory, machine: machine.to_owned(), title: String::new(), status: String::new(), path: String::new(), missing: true };
     for hop in 0..=depth {
         let mut by_machine: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
         for id in frontier.drain(..) {
@@ -674,7 +686,15 @@ pub(crate) fn walk(
                 if !placed.insert(id.clone()) {
                     continue;
                 }
-                walked.nodes.push(GraphNode { id: id.clone(), kind: LinkKind::Memory, machine: row["machine"].as_str().unwrap_or_default().to_owned(), title: row["title"].as_str().unwrap_or_default().to_owned(), status: row["status"].as_str().unwrap_or_default().to_owned(), path: String::new(), missing: false });
+                walked.nodes.push(GraphNode {
+                    id: id.clone(),
+                    kind: LinkKind::Memory,
+                    machine: row["machine"].as_str().unwrap_or_default().to_owned(),
+                    title: row["title"].as_str().unwrap_or_default().to_owned(),
+                    status: row["status"].as_str().unwrap_or_default().to_owned(),
+                    path: String::new(),
+                    missing: false,
+                });
                 if hop == depth {
                     continue;
                 }
@@ -692,7 +712,15 @@ pub(crate) fn walk(
                         }
                     } else if placed.insert(target.clone()) {
                         let machine = if kind.is_machine_owned() { target.split_once('/').map(|(m, _)| m.to_owned()).unwrap_or_default() } else { String::new() };
-                        walked.nodes.push(GraphNode { id: target, kind, machine, title: String::new(), status: String::new(), path: link["path"].as_str().unwrap_or_default().to_owned(), missing: false });
+                        walked.nodes.push(GraphNode {
+                            id: target,
+                            kind,
+                            machine,
+                            title: String::new(),
+                            status: String::new(),
+                            path: link["path"].as_str().unwrap_or_default().to_owned(),
+                            missing: false,
+                        });
                     }
                 }
             }
@@ -776,7 +804,10 @@ mod tests {
     fn a_recall_chain_runs_narrowest_first_and_adds_scopes_once() {
         let strings = |scopes: &[&str]| scopes.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
         assert_eq!(recall_chain(Some("home"), "acme/app", &strings(&["project/x"]), &[]), ["workspace/home", "global"], "a chat ignores the repo");
-        assert_eq!(recall_chain(None, "acme/app", &strings(&["project/x", "project/y"]), &strings(&["global", "workspace/home", "project/x"])), ["repo/acme/app", "project/x", "project/y", "workspace/home", "global"]);
+        assert_eq!(
+            recall_chain(None, "acme/app", &strings(&["project/x", "project/y"]), &strings(&["global", "workspace/home", "project/x"])),
+            ["repo/acme/app", "project/x", "project/y", "workspace/home", "global"]
+        );
         assert_eq!(recall_chain(None, "", &[], &strings(&["workspace/home"])), ["workspace/home", "global"], "a chat's workspace from a hub ranks above global");
         assert_eq!(recall_chain(None, "", &[], &[]), ["global"]);
     }

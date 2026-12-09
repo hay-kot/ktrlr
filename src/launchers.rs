@@ -167,7 +167,10 @@ pub fn publish(all: &BTreeMap<String, Launcher>) {
 
 /// `launcher.<id>`, its label and what it does, for each launcher now.
 pub fn commands() -> Vec<(String, String, String)> {
-    CURRENT.lock().unwrap_or_else(|e| e.into_inner()).iter()
+    CURRENT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
         .map(|(id, label)| (command_name(id), label.clone(), format!("Open {label} in a popup terminal, in the focused terminal's folder.")))
         .collect()
 }

@@ -28,62 +28,71 @@ impl TasksView {
     pub(super) fn board(&self, items: &BTreeMap<String, Value>, query: &Query, selected: Option<&Value>, progress: &HashMap<String, (usize, usize)>, cx: &mut Context<Self>) -> Div {
         let columns = tree::columns(items, query);
         let many = many_machines(items, &super::linked_machines());
-        let board = div().id("tasks-board").flex().flex_1().min_w_0().h_full().gap(z(12.0)).p(z(12.0)).overflow_x_scroll().on_click(cx.listener(|this, _, _, cx| this.deselect(cx))).children(columns.into_iter().map(|column| {
-            let total = column.ids.len();
-            let cards: Vec<_> = column.ids.iter().take(CARDS_PER_COLUMN).filter_map(|id| Some(self.card(items.get(id)?, items, progress, many, cx))).collect();
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w(z(COLUMN_MIN))
-                .h_full()
-                .rounded(z(tokens::radius::XL))
-                .bg(c("chrome"))
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(z(8.0))
-                        .px(z(12.0))
-                        .h(z(40.0))
-                        .child(status_icon(column.status, 14.0))
-                        .child(div().text_size(z(tokens::text::FIELD)).child(status_label(column.status)))
-                        .child(div().text_size(z(tokens::text::BODY)).font_family(mono()).text_color(c("dim")).child(total.to_string())),
-                )
-                .child(
-                    div()
-                        .id(SharedString::from(format!("tasks-column-{}", column.status)))
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_h_0()
-                        .gap(z(8.0))
-                        .px(z(8.0))
-                        .pb(z(8.0))
-                        .overflow_y_scroll()
-                        .when(total == 0, |d| {
-                            d.child(
-                                div()
-                                    .flex()
-                                    .justify_center()
-                                    .py(z(18.0))
-                                    .rounded(z(tokens::radius::LG))
-                                    .border_1()
-                                    .border_dashed()
-                                    .border_color(c("border"))
-                                    .text_size(z(tokens::text::BODY))
-                                    .text_color(c("dim"))
-                                    .child(format!("No {} tasks", status_label(column.status).to_lowercase())),
-                            )
-                        })
-                        .children(cards)
-                        .when(total > CARDS_PER_COLUMN, |d| d.child(div().py(z(8.0)).text_center().text_size(z(tokens::text::BODY)).text_color(c("dim")).child(format!("{} more; narrow the search to see them", total - CARDS_PER_COLUMN)))),
-                )
-        }));
-        div().flex().flex_1().min_w_0().h_full().child(board).when_some(selected, |d, item| {
-            d.child(self.detail_panel(cx).child(self.detail(item, items, progress, cx)))
-        })
+        let board = div().id("tasks-board").flex().flex_1().min_w_0().h_full().gap(z(12.0)).p(z(12.0)).overflow_x_scroll().on_click(cx.listener(|this, _, _, cx| this.deselect(cx))).children(
+            columns.into_iter().map(|column| {
+                let total = column.ids.len();
+                let cards: Vec<_> = column.ids.iter().take(CARDS_PER_COLUMN).filter_map(|id| Some(self.card(items.get(id)?, items, progress, many, cx))).collect();
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w(z(COLUMN_MIN))
+                    .h_full()
+                    .rounded(z(tokens::radius::XL))
+                    .bg(c("chrome"))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(z(8.0))
+                            .px(z(12.0))
+                            .h(z(40.0))
+                            .child(status_icon(column.status, 14.0))
+                            .child(div().text_size(z(tokens::text::FIELD)).child(status_label(column.status)))
+                            .child(div().text_size(z(tokens::text::BODY)).font_family(mono()).text_color(c("dim")).child(total.to_string())),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("tasks-column-{}", column.status)))
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h_0()
+                            .gap(z(8.0))
+                            .px(z(8.0))
+                            .pb(z(8.0))
+                            .overflow_y_scroll()
+                            .when(total == 0, |d| {
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .justify_center()
+                                        .py(z(18.0))
+                                        .rounded(z(tokens::radius::LG))
+                                        .border_1()
+                                        .border_dashed()
+                                        .border_color(c("border"))
+                                        .text_size(z(tokens::text::BODY))
+                                        .text_color(c("dim"))
+                                        .child(format!("No {} tasks", status_label(column.status).to_lowercase())),
+                                )
+                            })
+                            .children(cards)
+                            .when(total > CARDS_PER_COLUMN, |d| {
+                                d.child(
+                                    div()
+                                        .py(z(8.0))
+                                        .text_center()
+                                        .text_size(z(tokens::text::BODY))
+                                        .text_color(c("dim"))
+                                        .child(format!("{} more; narrow the search to see them", total - CARDS_PER_COLUMN)),
+                                )
+                            }),
+                    )
+            }),
+        );
+        div().flex().flex_1().min_w_0().h_full().child(board).when_some(selected, |d, item| d.child(self.detail_panel(cx).child(self.detail(item, items, progress, cx))))
     }
 
     fn card(&self, item: &Value, items: &BTreeMap<String, Value>, progress: &HashMap<String, (usize, usize)>, many: bool, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -107,10 +116,12 @@ impl TasksView {
         let more_button = {
             let id = id.clone();
             let anchor = format!("card-more-{id}");
-            ui::hover_only(ui::icon_button(SharedString::from(format!("tasks-card-more-{id}")), Icon::More, false).relative().child(self.anchors.track(anchor.clone())), CARD).on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                cx.stop_propagation();
-                this.open_menu(MenuFor::Actions(id.clone()), &anchor, event.position(), window, cx);
-            }))
+            ui::hover_only(ui::icon_button(SharedString::from(format!("tasks-card-more-{id}")), Icon::More, false).relative().child(self.anchors.track(anchor.clone())), CARD).on_click(cx.listener(
+                move |this, event: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.open_menu(MenuFor::Actions(id.clone()), &anchor, event.position(), window, cx);
+                },
+            ))
         };
         div()
             .id(SharedString::from(format!("tasks-card-{id}")))

@@ -20,10 +20,7 @@ fn root() -> Command {
         .subcommand_required(true)
         .arg_required_else_help(true)
         .subcommand(Command::new("run").about("Run the daemon in the foreground"))
-        .subcommand(
-            Command::new("stdio")
-                .about("Relay stdin and stdout to the daemon, starting it when absent"),
-        )
+        .subcommand(Command::new("stdio").about("Relay stdin and stdout to the daemon, starting it when absent"))
         .subcommand(Command::new("status").about("Show the running daemon"))
         .subcommand(Command::new("stop").about("Stop the running daemon"));
     let root = Command::new("ktrl")
@@ -89,31 +86,17 @@ fn root() -> Command {
         .mut_subcommand("task", |task| task.mut_subcommand("create", input::add_task_input_flag))
         .mut_subcommand("review", |review| review.mut_subcommand("put", input::add_review_input_flag))
         .mut_subcommand("drive", |drive| {
-            drive.mut_subcommand("path", |path| {
-                path.arg(Arg::new("json").long("json").action(clap::ArgAction::SetTrue).help("Print the whole answer as JSON (default: the folder's path alone)"))
-            })
+            drive.mut_subcommand("path", |path| path.arg(Arg::new("json").long("json").action(clap::ArgAction::SetTrue).help("Print the whole answer as JSON (default: the folder's path alone)")))
         })
         .mut_subcommand("run", |run| {
-        run.mut_subcommand("logs", |logs| {
-            logs.arg(
-                Arg::new("follow")
-                    .long("follow")
-                    .action(clap::ArgAction::SetTrue)
-                    .help("Keep reading until the run ends: print each line as a JSON line"),
-            )
+            run.mut_subcommand("logs", |logs| logs.arg(Arg::new("follow").long("follow").action(clap::ArgAction::SetTrue).help("Keep reading until the run ends: print each line as a JSON line")))
         })
-    })
 }
 
 /// Adds `--op-id` to the write at `path`: the idempotency key a retry repeats (`op_id` on the wire, not part of the op's input).
 fn with_op_id(command: Command, path: &[&'static str]) -> Command {
     match path.split_first() {
-        None => command.arg(
-            Arg::new("op-id")
-                .long("op-id")
-                .value_name("UUID")
-                .help("Idempotency key: a repeat with the same key and arguments returns the first reply and changes nothing again"),
-        ),
+        None => command.arg(Arg::new("op-id").long("op-id").value_name("UUID").help("Idempotency key: a repeat with the same key and arguments returns the first reply and changes nothing again")),
         Some((name, rest)) => command.mut_subcommand(*name, |sub| with_op_id(sub, rest)),
     }
 }
@@ -180,11 +163,8 @@ fn run(matches: &clap::ArgMatches) -> Result<Option<Value>, RpcError> {
         return match daemon.subcommand_name() {
             Some("run") => ktrlr_daemon::run(paths).map(|()| None).map_err(internal),
             Some("stdio") => stdio::relay(&paths).map(|()| None),
-            Some("status") => ktrlr_client::connect_existing(&paths, &client_name())?
-                .call("daemon.status", json!({}))
-                .map(Some),
-            Some("stop") => ktrlr_client::stop(&paths, &client_name())
-                .map(|stopped| Some(json!({"stopped": stopped}))),
+            Some("status") => ktrlr_client::connect_existing(&paths, &client_name())?.call("daemon.status", json!({})).map(Some),
+            Some("stop") => ktrlr_client::stop(&paths, &client_name()).map(|stopped| Some(json!({"stopped": stopped}))),
             _ => unreachable!("clap requires a daemon subcommand"),
         };
     }
@@ -192,9 +172,7 @@ fn run(matches: &clap::ArgMatches) -> Result<Option<Value>, RpcError> {
     if matches.subcommand_name() == Some("ops") {
         return Ok(Some(catalog.document()));
     }
-    let caller = std::env::var("KTRLR_SESSION")
-        .ok()
-        .filter(|s| !s.is_empty());
+    let caller = std::env::var("KTRLR_SESSION").ok().filter(|s| !s.is_empty());
     if let Some(("notify", notify)) = matches.subcommand() {
         let mut input = json!({"title": notify.get_one::<String>("title"), "source": "ktrl"});
         for field in ["body", "session", "level"] {
@@ -209,20 +187,11 @@ fn run(matches: &clap::ArgMatches) -> Result<Option<Value>, RpcError> {
         return follow(connect(&paths, caller)?, topics).map(|()| None);
     }
     if let Some(("mcp", mcp)) = matches.subcommand() {
-        let names: Vec<String> = mcp
-            .get_many::<String>("tools")
-            .map(|names| names.cloned().collect())
-            .unwrap_or_default();
-        let served = if names.is_empty() {
-            catalog
-        } else {
-            catalog.select(&names)?
-        };
+        let names: Vec<String> = mcp.get_many::<String>("tools").map(|names| names.cloned().collect()).unwrap_or_default();
+        let served = if names.is_empty() { catalog } else { catalog.select(&names)? };
         let stdin = std::io::stdin().lock();
         let stdout = std::io::stdout().lock();
-        return mcp::serve(served, paths, caller, stdin, stdout)
-            .map(|()| None)
-            .map_err(internal);
+        return mcp::serve(served, paths, caller, stdin, stdout).map(|()| None).map_err(internal);
     }
     if let Some(("run", run)) = matches.subcommand()
         && let Some(("logs", logs)) = run.subcommand()
@@ -252,13 +221,13 @@ fn run(matches: &clap::ArgMatches) -> Result<Option<Value>, RpcError> {
         let input = with_key(input::review_put(put, source)?, matches);
         return connect(&paths, caller)?.call("review.put", input).map(Some);
     }
-    let (op, mut input) =
-        cli::matched(&catalog, matches).expect("clap only matches declared subcommands")?;
+    let (op, mut input) = cli::matched(&catalog, matches).expect("clap only matches declared subcommands")?;
     if op.spec.name == "cloud.login" {
         input["token"] = json!(secret_input::read_value("Ktrlr Cloud API token", "make a token with scope push on the cloud's account page")?);
     }
     // A person's shell outside any session finds its session by the folder it stands in; ktrl runs on the daemon's machine, so the path means the same there.
-    if matches!(op.spec.name, "session.show" | "drive.init" | "drive.path") && ["session", "project", "cwd"].iter().all(|key| input.get(*key).is_none_or(Value::is_null))
+    if matches!(op.spec.name, "session.show" | "drive.init" | "drive.path")
+        && ["session", "project", "cwd"].iter().all(|key| input.get(*key).is_none_or(Value::is_null))
         && let Ok(cwd) = std::env::current_dir()
     {
         input["cwd"] = json!(cwd.to_string_lossy());
@@ -328,20 +297,10 @@ fn client_name() -> String {
 /// This executable starts the daemon, so the CLI and the daemon it starts are
 /// one build.
 fn launcher() -> Result<ktrlr_client::Launcher, RpcError> {
-    std::env::current_exe()
-        .map(ktrlr_client::Launcher::new)
-        .map_err(|e| {
-            RpcError::new(
-                ErrorKind::Unavailable,
-                format!("cannot find the ktrl executable: {e}"),
-            )
-        })
+    std::env::current_exe().map(ktrlr_client::Launcher::new).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot find the ktrl executable: {e}")))
 }
 
-pub(crate) fn connect(
-    paths: &Paths,
-    caller: Option<String>,
-) -> Result<ktrlr_client::Client, RpcError> {
+pub(crate) fn connect(paths: &Paths, caller: Option<String>) -> Result<ktrlr_client::Client, RpcError> {
     let launcher = launcher()?;
     let token = std::env::var("KTRLR_TOKEN").ok().filter(|s| !s.is_empty());
     ktrlr_client::connect(paths, Some(&launcher), &client_name(), caller, token).map(|(client, _)| client)
@@ -398,7 +357,9 @@ fn doctor(matches: &clap::ArgMatches) -> Result<ExitCode, RpcError> {
     for (machine, down) in names {
         let report = match down {
             Some(reason) => json!({"machine": machine, "checks": [{"key": "link", "title": "Link", "state": "fail", "detail": reason}]}),
-            None => client.call("setup.check", json!({"machine": machine})).unwrap_or_else(|e| json!({"machine": machine, "checks": [{"key": "link", "title": "Link", "state": "fail", "detail": e.message}]})),
+            None => client
+                .call("setup.check", json!({"machine": machine}))
+                .unwrap_or_else(|e| json!({"machine": machine, "checks": [{"key": "link", "title": "Link", "state": "fail", "detail": e.message}]})),
         };
         reports.push(report);
     }

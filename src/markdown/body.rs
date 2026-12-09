@@ -72,12 +72,8 @@ impl RenderOnce for Body {
         let source = if self.hard_breaks { hard_breaks(&self.source) } else { self.source };
         let reader = self.long_form;
         let density = if reader.is_some() { Density::Full } else { Density::Compact };
-        let view = TextView::markdown(self.id, source)
-            .selectable(true)
-            .markdown_extensions(fences::extensions(column, None, density))
-            .shared_code_block_highlighter(super::highlight::fences());
-        let view = super::code_header::with_headers(view)
-            .when_some(reader, |view, reader| view.style(super::typography::style(crate::mods::text_view_style(&gpui_base::Theme::global(cx)), &reader)));
+        let view = TextView::markdown(self.id, source).selectable(true).markdown_extensions(fences::extensions(column, None, density)).shared_code_block_highlighter(super::highlight::fences());
+        let view = super::code_header::with_headers(view).when_some(reader, |view, reader| view.style(super::typography::style(crate::mods::text_view_style(&gpui_base::Theme::global(cx)), &reader)));
         div()
             .relative()
             .w_full()

@@ -147,7 +147,19 @@ mod tests {
     #[test]
     fn a_graphql_pull_request_maps_every_field() {
         let pr = from_graphql(&node("OPEN", serde_json::json!({"state": "SUCCESS"})));
-        assert_eq!(pr, Some(PullRequest { number: 42, url: "https://github.com/o/r/pull/42".into(), state: "open".into(), draft: true, checks: Some("passing".into()), title: "Fix it".into(), additions: 3, deletions: 1 }));
+        assert_eq!(
+            pr,
+            Some(PullRequest {
+                number: 42,
+                url: "https://github.com/o/r/pull/42".into(),
+                state: "open".into(),
+                draft: true,
+                checks: Some("passing".into()),
+                title: "Fix it".into(),
+                additions: 3,
+                deletions: 1
+            })
+        );
     }
 
     #[test]

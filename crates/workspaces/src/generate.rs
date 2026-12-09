@@ -58,9 +58,7 @@ pub struct Outcome {
 pub fn generate(input: &GenerateInput) -> Result<Outcome, Error> {
     let mut outcome = Outcome::default();
 
-    if let Some(problem) =
-        generate_agents_files(input.dir, &input.workspace.name, &input.workspace.context)?
-    {
+    if let Some(problem) = generate_agents_files(input.dir, &input.workspace.name, &input.workspace.context)? {
         outcome.problems.push(problem);
     }
 
@@ -72,8 +70,7 @@ pub fn generate(input: &GenerateInput) -> Result<Outcome, Error> {
     }
 
     let docs = input.dir.join("docs");
-    create_dir_all_private(&docs)
-        .map_err(|e| Error::io(format!("create docs dir {}", docs.display()), e))?;
+    create_dir_all_private(&docs).map_err(|e| Error::io(format!("create docs dir {}", docs.display()), e))?;
 
     Ok(outcome)
 }
@@ -194,11 +191,7 @@ fn read_installed_skills(dir: &Path) -> Result<Vec<String>, Error> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(Error::io(format!("read {INSTALLED_LIST_FILE}"), e)),
     };
-    Ok(String::from_utf8_lossy(&data)
-        .split('\n')
-        .filter(|line| !line.is_empty())
-        .map(str::to_owned)
-        .collect())
+    Ok(String::from_utf8_lossy(&data).split('\n').filter(|line| !line.is_empty()).map(str::to_owned).collect())
 }
 
 /// Makes `dir` contain exactly the files in `target`, each key a path
@@ -231,10 +224,7 @@ fn remove_stale(dir: &Path, target: &BTreeMap<String, Vec<u8>>) -> Result<(), Er
     }
 
     for entry in entries.iter().filter(|entry| !entry.is_dir) {
-        let in_target = entry
-            .rel
-            .to_str()
-            .is_some_and(|rel| target.contains_key(rel));
+        let in_target = entry.rel.to_str().is_some_and(|rel| target.contains_key(rel));
         if in_target {
             continue;
         }
@@ -264,10 +254,7 @@ fn remove_stale(dir: &Path, target: &BTreeMap<String, Vec<u8>>) -> Result<(), Er
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => {
-                return Err(Error::io(
-                    format!("remove empty dir {}", entry.rel.display()),
-                    e,
-                ));
+                return Err(Error::io(format!("remove empty dir {}", entry.rel.display()), e));
             }
         }
     }
@@ -281,10 +268,7 @@ fn list_tree(root: &Path, rel: &Path, out: &mut Vec<TreeEntry>) -> io::Result<()
         let entry = entry?;
         let child = rel.join(entry.file_name());
         let is_dir = entry.file_type()?.is_dir();
-        out.push(TreeEntry {
-            rel: child.clone(),
-            is_dir,
-        });
+        out.push(TreeEntry { rel: child.clone(), is_dir });
         if is_dir {
             list_tree(root, &child, out)?;
         }
@@ -300,11 +284,7 @@ fn remove_all(path: &Path) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e),
     };
-    let result = if metadata.is_dir() {
-        fs::remove_dir_all(path)
-    } else {
-        fs::remove_file(path)
-    };
+    let result = if metadata.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) };
     match result {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         other => other,
@@ -318,29 +298,15 @@ mod tests {
     use super::*;
 
     fn workspace() -> Workspace {
-        Workspace {
-            dir: "demo".into(),
-            version: 6,
-            name: "Demo".into(),
-            command: "claude".into(),
-            ..Workspace::default()
-        }
+        Workspace { dir: "demo".into(), version: 6, name: "Demo".into(), command: "claude".into(), ..Workspace::default() }
     }
 
     fn servers() -> BTreeMap<String, Server> {
         let mut remote = Server::stdio("", &[]);
         remote.transport = crate::catalog::Transport::Http;
         remote.url = "https://example.com/mcp".into();
-        remote
-            .headers
-            .insert("Authorization".into(), "Bearer xyz".into());
-        BTreeMap::from([
-            ("zulu-remote".to_owned(), remote),
-            (
-                "alpha-local".to_owned(),
-                Server::stdio("npx", &["-y", "@playwright/mcp@latest"]),
-            ),
-        ])
+        remote.headers.insert("Authorization".into(), "Bearer xyz".into());
+        BTreeMap::from([("zulu-remote".to_owned(), remote), ("alpha-local".to_owned(), Server::stdio("npx", &["-y", "@playwright/mcp@latest"]))])
     }
 
     fn write(path: &Path, content: &str) {
@@ -352,18 +318,8 @@ mod tests {
         String::from_utf8(fs::read(path).unwrap()).unwrap()
     }
 
-    fn run(
-        dir: &Path,
-        ws: &Workspace,
-        servers: &BTreeMap<String, Server>,
-        skills: &[RenderedSkill],
-    ) -> Result<Outcome, Error> {
-        generate(&GenerateInput {
-            dir,
-            workspace: ws,
-            servers,
-            skills,
-        })
+    fn run(dir: &Path, ws: &Workspace, servers: &BTreeMap<String, Server>, skills: &[RenderedSkill]) -> Result<Outcome, Error> {
+        generate(&GenerateInput { dir, workspace: ws, servers, skills })
     }
 
     fn skill(slug: &str, body: &str) -> RenderedSkill {
@@ -379,10 +335,7 @@ mod tests {
         for entry in entries.into_iter().filter(|e| !e.is_dir) {
             let path = dir.join(&entry.rel);
             let mode = crate::fsx::file_mode(&path).unwrap();
-            out.insert(
-                entry.rel.to_string_lossy().into_owned(),
-                (fs::read(&path).unwrap(), mode),
-            );
+            out.insert(entry.rel.to_string_lossy().into_owned(), (fs::read(&path).unwrap(), mode));
         }
         out
     }
@@ -399,10 +352,7 @@ mod tests {
         let mut ws = workspace();
         ws.mcps = vec!["alpha-local".into(), "zulu-remote".into()];
         ws.skills = vec!["team".into()];
-        let skills = [
-            skill("team-notes", "# Team notes\n"),
-            skill("team-mcp", "# MCP\n"),
-        ];
+        let skills = [skill("team-notes", "# Team notes\n"), skill("team-mcp", "# MCP\n")];
 
         let out_a = run(&dir_a, &ws, &servers(), &skills).unwrap();
         let out_b = run(&dir_b, &ws, &servers(), &skills).unwrap();
@@ -414,23 +364,14 @@ mod tests {
         assert_eq!(snap_a, snap_b);
         for (rel, (data, _)) in &snap_a {
             let text = String::from_utf8_lossy(data);
-            assert!(
-                !text.contains(root_a.path().to_str().unwrap()),
-                "{rel} must not embed an absolute path"
-            );
+            assert!(!text.contains(root_a.path().to_str().unwrap()), "{rel} must not embed an absolute path");
         }
 
         let mcp_json = read(dir_a.join(".mcp.json"));
         assert!(mcp_json.find("alpha-local").unwrap() < mcp_json.find("zulu-remote").unwrap());
         let codex = read(dir_a.join(".codex/config.toml"));
-        assert!(
-            codex.find("mcp_servers.alpha-local").unwrap()
-                < codex.find("mcp_servers.zulu-remote").unwrap()
-        );
-        assert_eq!(
-            read(dir_a.join(".claude/skills/.ktrlr-installed")),
-            "team-mcp\nteam-notes\n"
-        );
+        assert!(codex.find("mcp_servers.alpha-local").unwrap() < codex.find("mcp_servers.zulu-remote").unwrap());
+        assert_eq!(read(dir_a.join(".claude/skills/.ktrlr-installed")), "team-mcp\nteam-notes\n");
     }
 
     #[test]
@@ -450,12 +391,7 @@ mod tests {
             ".agents/skills/team-mcp/SKILL.md",
             ".claude/skills/.ktrlr-installed",
         ];
-        let mtimes = |dir: &Path| -> Vec<_> {
-            paths
-                .iter()
-                .map(|p| fs::metadata(dir.join(p)).unwrap().modified().unwrap())
-                .collect()
-        };
+        let mtimes = |dir: &Path| -> Vec<_> { paths.iter().map(|p| fs::metadata(dir.join(p)).unwrap().modified().unwrap()).collect() };
         let before = mtimes(dir.path());
         std::thread::sleep(Duration::from_millis(20));
         run(dir.path(), &workspace(), &servers(), &skills).unwrap();
@@ -467,10 +403,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
         write(&d.join("AGENTS.md"), "# Demo\n");
-        write(
-            &d.join("agent-workspace.yaml"),
-            "version: 6\nname: Demo\ncommand: claude\n",
-        );
+        write(&d.join("agent-workspace.yaml"), "version: 6\nname: Demo\ncommand: claude\n");
         write(&d.join("docs/notes.md"), "agent notes\n");
         run(d, &workspace(), &servers(), &[]).unwrap();
 
@@ -508,26 +441,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
         let empty = BTreeMap::new();
-        run(
-            d,
-            &workspace(),
-            &empty,
-            &[
-                skill("team-mcp", "# MCP\n"),
-                skill("team-flows", "# Flows\n"),
-            ],
-        )
-        .unwrap();
+        run(d, &workspace(), &empty, &[skill("team-mcp", "# MCP\n"), skill("team-flows", "# Flows\n")]).unwrap();
 
         for tree in [".claude", ".agents"] {
-            write(
-                &d.join(tree).join("skills/weekly-report/SKILL.md"),
-                "# mine\n",
-            );
-            write(
-                &d.join(tree).join("skills/weekly-report/template.md"),
-                "# template\n",
-            );
+            write(&d.join(tree).join("skills/weekly-report/SKILL.md"), "# mine\n");
+            write(&d.join(tree).join("skills/weekly-report/template.md"), "# template\n");
             write(&d.join(tree).join("skills/team-mcp/stray.md"), "# stray\n");
         }
 
@@ -536,15 +454,9 @@ mod tests {
             let skills = d.join(tree).join("skills");
             assert!(skills.join("weekly-report/SKILL.md").is_file());
             assert!(skills.join("weekly-report/template.md").is_file());
-            assert!(
-                !skills.join("team-flows").exists(),
-                "an installed and dropped skill is removed"
-            );
+            assert!(!skills.join("team-flows").exists(), "an installed and dropped skill is removed");
             assert!(skills.join("team-mcp/SKILL.md").is_file());
-            assert!(
-                !skills.join("team-mcp/stray.md").exists(),
-                "an installed skill stays owned"
-            );
+            assert!(!skills.join("team-mcp/stray.md").exists(), "an installed skill stays owned");
         }
 
         run(d, &workspace(), &empty, &[]).unwrap();
@@ -600,13 +512,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
         write(&d.join(".claude/skills/unknown/SKILL.md"), "# ?\n");
-        run(
-            d,
-            &workspace(),
-            &BTreeMap::new(),
-            &[skill("team-mcp", "# MCP\n")],
-        )
-        .unwrap();
+        run(d, &workspace(), &BTreeMap::new(), &[skill("team-mcp", "# MCP\n")]).unwrap();
         assert!(d.join(".claude/skills/unknown/SKILL.md").is_file());
         assert!(d.join(".claude/skills/team-mcp/SKILL.md").is_file());
     }
@@ -616,20 +522,14 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("demo");
         fs::create_dir_all(&dir).unwrap();
-        write(
-            &crate::skills::shared_skills_dir(root.path()).join("team-notes/SKILL.md"),
-            "# team notes\n",
-        );
+        write(&crate::skills::shared_skills_dir(root.path()).join("team-notes/SKILL.md"), "# team notes\n");
         let mut ws = workspace();
         ws.skills = vec!["team".into()];
         run(&dir, &ws, &BTreeMap::new(), &[skill("team-mcp", "# MCP\n")]).unwrap();
 
         assert!(dir.join(".claude/skills/team-mcp/SKILL.md").is_file());
         assert!(dir.join(".agents/skills/team-mcp/SKILL.md").is_file());
-        assert!(
-            !dir.join(".claude/skills/team-notes").exists(),
-            "a shared skill no enabled package selected must not install"
-        );
+        assert!(!dir.join(".claude/skills/team-notes").exists(), "a shared skill no enabled package selected must not install");
     }
 
     fn agents_after(dir: &Path, text: &str) -> (String, String) {
@@ -652,24 +552,15 @@ mod tests {
 
         let importing = "# Inline\nSee @./AGENTS.gen.md for the framing.\n";
         let (agents, claude) = agents_after(d, importing);
-        assert_eq!(
-            agents, importing,
-            "an AGENTS.md that imports the file is left as it is"
-        );
+        assert_eq!(agents, importing, "an AGENTS.md that imports the file is left as it is");
         assert_eq!(claude, importing);
 
         let (agents, _) = agents_after(d, "# Fenced\n```md\n@AGENTS.gen.md\n```\n");
-        assert_eq!(
-            agents, "# Fenced\n\n@AGENTS.gen.md\n\n```md\n@AGENTS.gen.md\n```\n",
-            "an import inside a code fence does not count"
-        );
+        assert_eq!(agents, "# Fenced\n\n@AGENTS.gen.md\n\n```md\n@AGENTS.gen.md\n```\n", "an import inside a code fence does not count");
 
         fs::remove_file(d.join("AGENTS.md")).unwrap();
         run(d, &workspace(), &BTreeMap::new(), &[]).unwrap();
-        assert!(
-            !d.join("AGENTS.md").exists(),
-            "a deleted AGENTS.md stays deleted"
-        );
+        assert!(!d.join("AGENTS.md").exists(), "a deleted AGENTS.md stays deleted");
         assert_eq!(read(d.join("CLAUDE.md")), "@AGENTS.gen.md\n");
     }
 
@@ -682,10 +573,7 @@ mod tests {
         write(&path, "# Demo\n");
         fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
         run(dir.path(), &workspace(), &BTreeMap::new(), &[]).unwrap();
-        assert_eq!(
-            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o640
-        );
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o640);
     }
 
     #[cfg(unix)]
@@ -720,10 +608,7 @@ mod tests {
         run(dir.path(), &ws, &BTreeMap::new(), &[]).unwrap();
         let text = read(dir.path().join("AGENTS.gen.md"));
         assert!(text.contains("the \"Demo\" agent workspace"));
-        assert!(
-            text.ends_with("## Context\n\nUse the team glossary.\nLinks: {{ .Name }}\n"),
-            "{text:?}"
-        );
+        assert!(text.ends_with("## Context\n\nUse the team glossary.\nLinks: {{ .Name }}\n"), "{text:?}");
 
         ws.context.clear();
         run(dir.path(), &ws, &BTreeMap::new(), &[]).unwrap();
@@ -759,23 +644,14 @@ mod tests {
 
     #[cfg(unix)]
     fn is_root() -> bool {
-        std::process::Command::new("id")
-            .arg("-u")
-            .output()
-            .is_ok_and(|out| out.stdout == b"0\n")
+        std::process::Command::new("id").arg("-u").output().is_ok_and(|out| out.stdout == b"0\n")
     }
 
     #[test]
     fn a_traversing_skill_slug_is_refused() {
         for slug in ["../outside", "/etc/passwd", "", "..", "."] {
             let dir = tempfile::tempdir().unwrap();
-            let err = run(
-                dir.path(),
-                &workspace(),
-                &BTreeMap::new(),
-                &[skill(slug, "x")],
-            )
-            .unwrap_err();
+            let err = run(dir.path(), &workspace(), &BTreeMap::new(), &[skill(slug, "x")]).unwrap_err();
             assert!(matches!(err, Error::InvalidSkillSlug(_)), "{slug:?}: {err}");
             assert!(!dir.path().join(".claude/skills").exists(), "{slug:?}");
         }
@@ -790,19 +666,10 @@ mod tests {
         assert_eq!(fs::read_dir(d.join("docs")).unwrap().count(), 0);
 
         write(&d.join("docs/notes.md"), "written by the agent\n");
-        let before = fs::metadata(d.join("docs/notes.md"))
-            .unwrap()
-            .modified()
-            .unwrap();
+        let before = fs::metadata(d.join("docs/notes.md")).unwrap().modified().unwrap();
         std::thread::sleep(Duration::from_millis(20));
         run(d, &workspace(), &BTreeMap::new(), &[]).unwrap();
-        assert_eq!(
-            fs::metadata(d.join("docs/notes.md"))
-                .unwrap()
-                .modified()
-                .unwrap(),
-            before
-        );
+        assert_eq!(fs::metadata(d.join("docs/notes.md")).unwrap().modified().unwrap(), before);
         assert_eq!(read(d.join("docs/notes.md")), "written by the agent\n");
     }
 
@@ -811,14 +678,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
         write(&d.join(".pi/settings.json"), "{}");
-        let servers =
-            BTreeMap::from([("tool".to_owned(), Server::stdio("tool", &["mcp", "serve"]))]);
+        let servers = BTreeMap::from([("tool".to_owned(), Server::stdio("tool", &["mcp", "serve"]))]);
         run(d, &Workspace::default(), &servers, &[]).unwrap();
-        assert_eq!(
-            read(d.join(".pi/mcp.json")),
-            read(d.join(".mcp.json")),
-            "pi reads claude's format"
-        );
+        assert_eq!(read(d.join(".pi/mcp.json")), read(d.join(".mcp.json")), "pi reads claude's format");
         assert!(d.join(".pi/settings.json").is_file());
     }
 
@@ -830,10 +692,7 @@ mod tests {
         write(&d.join(".codex/nested/deep/stray.txt"), "x");
         run(d, &workspace(), &BTreeMap::new(), &[]).unwrap();
         assert!(!d.join(".codex/stray.txt").exists());
-        assert!(
-            !d.join(".codex/nested").exists(),
-            "emptied directories are pruned"
-        );
+        assert!(!d.join(".codex/nested").exists(), "emptied directories are pruned");
         assert_eq!(read(d.join(".codex/config.toml")), "");
     }
 

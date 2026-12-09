@@ -83,7 +83,9 @@ impl TasksConfig {
         if self.archive_after == "never" {
             return Ok(None);
         }
-        ktrlr_ops::core::tasks::parse_age(&self.archive_after).map(|secs| Some(Duration::from_secs(secs))).map_err(|_| format!("tasks.archive_after {:?} is a number and a unit (90s, 30m, 12h, 7d) or never", self.archive_after))
+        ktrlr_ops::core::tasks::parse_age(&self.archive_after)
+            .map(|secs| Some(Duration::from_secs(secs)))
+            .map_err(|_| format!("tasks.archive_after {:?} is a number and a unit (90s, 30m, 12h, 7d) or never", self.archive_after))
     }
 }
 
@@ -101,7 +103,8 @@ pub struct AgentWiring {
 
 /// What each agent program can be given per session: claude takes both through one plugin, codex only the MCP server
 /// (its skills come from files in the checkout), pi only skills (its MCP servers come from its own config).
-pub const WIRABLE: [(&str, AgentWiring); 3] = [("claude", AgentWiring { mcp: true, skills: true }), ("codex", AgentWiring { mcp: true, skills: false }), ("pi", AgentWiring { mcp: false, skills: true })];
+pub const WIRABLE: [(&str, AgentWiring); 3] =
+    [("claude", AgentWiring { mcp: true, skills: true }), ("codex", AgentWiring { mcp: true, skills: false }), ("pi", AgentWiring { mcp: false, skills: true })];
 
 pub fn check_wiring(agent: &str, wiring: AgentWiring) -> Result<(), String> {
     let Some((_, can)) = WIRABLE.iter().find(|(name, _)| *name == agent) else {
@@ -291,7 +294,24 @@ pub struct RepoEntry {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { log: "info".into(), workspaces: Vec::new(), repos: Vec::new(), machines: BTreeMap::new(), link: LinkConfig::default(), agent_workspaces: AgentWorkspacesConfig::default(), rules: Vec::new(), agents: AgentsConfig::default(), drive: DriveConfig::default(), agent_wiring: BTreeMap::new(), max_idle_clones: DEFAULT_MAX_IDLE_CLONES, forges: BTreeMap::new(), tasks: TasksConfig::default(), user: None, plugins: PluginsConfig::default(), cloud: CloudConfig::default() }
+        Config {
+            log: "info".into(),
+            workspaces: Vec::new(),
+            repos: Vec::new(),
+            machines: BTreeMap::new(),
+            link: LinkConfig::default(),
+            agent_workspaces: AgentWorkspacesConfig::default(),
+            rules: Vec::new(),
+            agents: AgentsConfig::default(),
+            drive: DriveConfig::default(),
+            agent_wiring: BTreeMap::new(),
+            max_idle_clones: DEFAULT_MAX_IDLE_CLONES,
+            forges: BTreeMap::new(),
+            tasks: TasksConfig::default(),
+            user: None,
+            plugins: PluginsConfig::default(),
+            cloud: CloudConfig::default(),
+        }
     }
 }
 
@@ -793,7 +813,13 @@ mod tests {
         write(dir.path(), r#"{"workspaces": ["~/code"], "repos": [{"remote": "git@github.com:acme/app.git", "path": "~/src/app"}, {"remote": "https://example.com/x.git"}]}"#);
         let config = load(dir.path(), &Config::default());
         assert_eq!(config.workspaces, ["~/code"]);
-        assert_eq!(config.repos, [RepoEntry { remote: "git@github.com:acme/app.git".into(), path: Some("~/src/app".into()), clone: None }, RepoEntry { remote: "https://example.com/x.git".into(), path: None, clone: None }]);
+        assert_eq!(
+            config.repos,
+            [
+                RepoEntry { remote: "git@github.com:acme/app.git".into(), path: Some("~/src/app".into()), clone: None },
+                RepoEntry { remote: "https://example.com/x.git".into(), path: None, clone: None }
+            ]
+        );
         assert_eq!(error_file(dir.path()), None);
     }
 
@@ -825,7 +851,10 @@ mod tests {
         write(dir.path(), r#"{"machines": {"box": {"argv": ["ssh", "box"]}}, "link": {"silence_ms": 500, "backoff_ms": [100]}}"#);
         let config = load(dir.path(), &Config::default());
         assert_eq!(config.machines["box"].argv, Some(vec!["ssh".to_owned(), "box".to_owned()]));
-        assert_eq!((config.link.silence(), config.link.backoff(0), config.link.backoff(7), config.link.connect()), (Duration::from_millis(500), Duration::from_millis(100), Duration::from_millis(100), Duration::from_secs(5)));
+        assert_eq!(
+            (config.link.silence(), config.link.backoff(0), config.link.backoff(7), config.link.connect()),
+            (Duration::from_millis(500), Duration::from_millis(100), Duration::from_millis(100), Duration::from_secs(5))
+        );
         assert_eq!(error_file(dir.path()), None);
 
         for text in [r#"{"machines": {"a/b": {}}}"#, r#"{"machines": {"box": {"argv": []}}}"#, r#"{"link": {"read_ms": 0}}"#, r#"{"link": {"backoff_ms": []}}"#, r#"{"link": {"nope": 1}}"#] {
@@ -846,7 +875,14 @@ mod tests {
         assert_eq!(config.agent_workspaces.external["gtm"].command.as_deref(), Some("claude {{ .Dir }}"));
         assert_eq!(error_file(dir.path()), None);
 
-        for text in [r#"{"agent_workspaces": {"root": "relative/ws"}}"#, r#"{"agent_workspaces": {"nope": 1}}"#, r#"{"agent_workspaces": {"schedules": false}}"#, r#"{"agent_workspaces": {"external": {"gtm": {"nope": 1}}}}"#, r#"{"agent_workspaces": {"external": {" ": {}}}}"#, r#"{"agent_workspaces": {"external": {"gtm": {"command": "{{ range .X }}"}}}}"#] {
+        for text in [
+            r#"{"agent_workspaces": {"root": "relative/ws"}}"#,
+            r#"{"agent_workspaces": {"nope": 1}}"#,
+            r#"{"agent_workspaces": {"schedules": false}}"#,
+            r#"{"agent_workspaces": {"external": {"gtm": {"nope": 1}}}}"#,
+            r#"{"agent_workspaces": {"external": {" ": {}}}}"#,
+            r#"{"agent_workspaces": {"external": {"gtm": {"command": "{{ range .X }}"}}}}"#,
+        ] {
             write(dir.path(), text);
             assert_eq!(load(dir.path(), &config).agent_workspaces, config.agent_workspaces, "{text}");
             assert!(error_file(dir.path()).is_some(), "{text}");
@@ -856,12 +892,23 @@ mod tests {
     #[test]
     fn rules_and_agents_parse_and_bad_ones_are_errors() {
         let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), r#"{"agents": {"default": "claude", "profiles": {"claude": {"command": "claude", "flags": ["--x"], "env": {"A": "b"}}}}, "rules": [{"pattern": "", "setup": ["hive drive init"]}, {"pattern": "grafana/*", "branch_template": "hay-kot/{slug}", "clone_strategy": "worktree", "terminals": [{"name": "dev", "command": "make dev"}]}]}"#);
+        write(
+            dir.path(),
+            r#"{"agents": {"default": "claude", "profiles": {"claude": {"command": "claude", "flags": ["--x"], "env": {"A": "b"}}}}, "rules": [{"pattern": "", "setup": ["hive drive init"]}, {"pattern": "grafana/*", "branch_template": "hay-kot/{slug}", "clone_strategy": "worktree", "terminals": [{"name": "dev", "command": "make dev"}]}]}"#,
+        );
         let config = load(dir.path(), &Config::default());
         assert_eq!((config.rules.len(), config.agents.profiles["claude"].flags.clone(), config.agents.default.as_deref()), (2, vec!["--x".to_owned()], Some("claude")));
         assert_eq!(error_file(dir.path()), None);
 
-        for text in [r#"{"rules": [{"setup": ["x"]}]}"#, r#"{"rules": [{"pattern": "", "nope": 1}]}"#, r#"{"rules": [{"pattern": "", "branch_template": "{bogus}"}]}"#, r#"{"rules": [{"pattern": "", "copy": ["../x"]}]}"#, r#"{"rules": [{"pattern": "", "clone_strategy": "sideways"}]}"#, r#"{"agents": {"profiles": {"x": {"command": ""}}}}"#, r#"{"agents": {"nope": 1}}"#] {
+        for text in [
+            r#"{"rules": [{"setup": ["x"]}]}"#,
+            r#"{"rules": [{"pattern": "", "nope": 1}]}"#,
+            r#"{"rules": [{"pattern": "", "branch_template": "{bogus}"}]}"#,
+            r#"{"rules": [{"pattern": "", "copy": ["../x"]}]}"#,
+            r#"{"rules": [{"pattern": "", "clone_strategy": "sideways"}]}"#,
+            r#"{"agents": {"profiles": {"x": {"command": ""}}}}"#,
+            r#"{"agents": {"nope": 1}}"#,
+        ] {
             write(dir.path(), text);
             assert_eq!(load(dir.path(), &config), config, "{text}");
             assert!(error_file(dir.path()).is_some(), "{text}");

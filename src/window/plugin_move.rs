@@ -31,7 +31,10 @@ impl Piece {
 
     /// `<machine>/workspace/<key>`, as the Chats section names a workspace.
     pub(super) fn workspace(given: &str) -> Result<Piece, String> {
-        let (machine, key) = given.split_once("/workspace/").filter(|(m, k)| !m.is_empty() && !k.is_empty()).ok_or_else(|| format!("workspace {given:?} is <machine>/workspace/<key>, as `ktrl workspace list` shows it"))?;
+        let (machine, key) = given
+            .split_once("/workspace/")
+            .filter(|(m, k)| !m.is_empty() && !k.is_empty())
+            .ok_or_else(|| format!("workspace {given:?} is <machine>/workspace/<key>, as `ktrl workspace list` shows it"))?;
         let plugin = key.split_once(':').map(|(plugin, _)| plugin.to_owned());
         Ok(Piece { kind: "workspace", machine: machine.to_owned(), id: key.to_owned(), plugin, given: given.to_owned() })
     }
@@ -128,7 +131,11 @@ impl AppWindow {
                 Ok(list) => {
                     let rows = plugin_choices(&list, &piece, copy);
                     if rows.is_empty() {
-                        let body = format!("{} has no plugin of your own collection to take it. Make one with `ktrl plugin new <name> --machine {}`.", crate::new_session::machine_label(&piece.machine), piece.machine);
+                        let body = format!(
+                            "{} has no plugin of your own collection to take it. Make one with `ktrl plugin new <name> --machine {}`.",
+                            crate::new_session::machine_label(&piece.machine),
+                            piece.machine
+                        );
                         this.error_notice("No plugin to put it in", &body, window, cx);
                     } else {
                         this.open_row_menu_of(&rows, None, window, cx);

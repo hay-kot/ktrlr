@@ -24,27 +24,16 @@
 
 use std::rc::Rc;
 
-use gpui::{
-    AnyElement, App, IntoElement as _, ParentElement as _, Refineable as _, SharedString,
-    StyleRefinement, Styled as _, Window, div, prelude::FluentBuilder as _,
-};
+use gpui::{AnyElement, App, IntoElement as _, ParentElement as _, Refineable as _, SharedString, StyleRefinement, Styled as _, Window, div, prelude::FluentBuilder as _};
 use gpui_base::{Accordion, AccordionHeader, AccordionItem, AccordionPanel, AccordionTrigger};
 
 use crate::ShellRuntime;
-use crate::materialize::{
-    Behavior, Children, SlotSpecs, StateStyles, materialize_children, resolve_slot, take_slot_spec,
-    warn_unhonoured_a11y,
-};
+use crate::materialize::{Behavior, Children, SlotSpecs, StateStyles, materialize_children, resolve_slot, take_slot_spec, warn_unhonoured_a11y};
 use crate::snapshot::RenderSnapshot;
 use crate::spec::{Component, SpecArena, SpecId};
 
 /// The accordion root: a group holding items, and nothing else.
-pub(in crate::materialize) fn accordion(
-    id: &str,
-    refinement: StyleRefinement,
-    behavior: Behavior,
-    children: Children,
-) -> AnyElement {
+pub(in crate::materialize) fn accordion(id: &str, refinement: StyleRefinement, behavior: Behavior, children: Children) -> AnyElement {
     warn_unhonoured_a11y(&behavior, "Accordion", &[]);
     let mut element = Accordion::new(SharedString::from(id.to_owned()));
     element.style().refine(&refinement);
@@ -96,32 +85,15 @@ pub(in crate::materialize) fn accordion_item(
     let mut element = AccordionItem::new()
         .open(open)
         .disabled(behavior.disabled)
-        .when_some(
-            header.map(|slot| {
-                accordion_header(runtime, snapshot, arena, slot, inherited, window, cx)
-            }),
-            AccordionItem::header,
-        )
-        .when_some(
-            panel
-                .map(|slot| accordion_panel(runtime, snapshot, arena, slot, inherited, window, cx)),
-            AccordionItem::panel,
-        );
+        .when_some(header.map(|slot| accordion_header(runtime, snapshot, arena, slot, inherited, window, cx)), AccordionItem::header)
+        .when_some(panel.map(|slot| accordion_panel(runtime, snapshot, arena, slot, inherited, window, cx)), AccordionItem::panel);
     element.style().refine(&refinement);
     element.extend(children);
     element.into_any_element()
 }
 
 /// The heading, rebuilt around the trigger in its own slot.
-fn accordion_header(
-    runtime: &Rc<ShellRuntime>,
-    snapshot: Option<&RenderSnapshot>,
-    arena: &SpecArena,
-    slot: SpecId,
-    inherited: gpui::Hsla,
-    window: &mut Window,
-    cx: &mut App,
-) -> AccordionHeader {
+fn accordion_header(runtime: &Rc<ShellRuntime>, snapshot: Option<&RenderSnapshot>, arena: &SpecArena, slot: SpecId, inherited: gpui::Hsla, window: &mut Window, cx: &mut App) -> AccordionHeader {
     let Some(node) = arena.node(slot) else {
         return AccordionHeader::new(placeholder_trigger(slot));
     };
@@ -133,8 +105,7 @@ fn accordion_header(
         );
     }
 
-    let (refinement, behavior, mut slots) =
-        resolve_slot(arena, slot, "AccordionHeader", window, cx);
+    let (refinement, behavior, mut slots) = resolve_slot(arena, slot, "AccordionHeader", window, cx);
     let trigger = take_slot_spec(&mut slots, "trigger")
         .map(|slot| accordion_trigger(runtime, snapshot, arena, slot, inherited, window, cx))
         // `AccordionHeader::new` takes a trigger and there is no way not to
@@ -151,22 +122,12 @@ fn accordion_header(
         header = header.id(key);
     }
     header.style().refine(&refinement);
-    header.extend(materialize_children(
-        runtime, snapshot, arena, slot, inherited, window, cx,
-    ));
+    header.extend(materialize_children(runtime, snapshot, arena, slot, inherited, window, cx));
     header
 }
 
 /// The button, rebuilt with the handler that asks for the other state.
-fn accordion_trigger(
-    runtime: &Rc<ShellRuntime>,
-    snapshot: Option<&RenderSnapshot>,
-    arena: &SpecArena,
-    slot: SpecId,
-    inherited: gpui::Hsla,
-    window: &mut Window,
-    cx: &mut App,
-) -> AccordionTrigger {
+fn accordion_trigger(runtime: &Rc<ShellRuntime>, snapshot: Option<&RenderSnapshot>, arena: &SpecArena, slot: SpecId, inherited: gpui::Hsla, window: &mut Window, cx: &mut App) -> AccordionTrigger {
     let Some(node) = arena.node(slot) else {
         return placeholder_trigger(slot);
     };
@@ -200,22 +161,12 @@ fn accordion_trigger(
         );
     }
     trigger.style().refine(&refinement);
-    trigger.extend(materialize_children(
-        runtime, snapshot, arena, slot, inherited, window, cx,
-    ));
+    trigger.extend(materialize_children(runtime, snapshot, arena, slot, inherited, window, cx));
     trigger
 }
 
 /// The region, rebuilt from its description.
-fn accordion_panel(
-    runtime: &Rc<ShellRuntime>,
-    snapshot: Option<&RenderSnapshot>,
-    arena: &SpecArena,
-    slot: SpecId,
-    inherited: gpui::Hsla,
-    window: &mut Window,
-    cx: &mut App,
-) -> AccordionPanel {
+fn accordion_panel(runtime: &Rc<ShellRuntime>, snapshot: Option<&RenderSnapshot>, arena: &SpecArena, slot: SpecId, inherited: gpui::Hsla, window: &mut Window, cx: &mut App) -> AccordionPanel {
     let mut panel = AccordionPanel::new();
     let Some(node) = arena.node(slot) else {
         return panel;
@@ -239,9 +190,7 @@ fn accordion_panel(
         panel = panel.id(key);
     }
     panel.style().refine(&refinement);
-    panel.extend(materialize_children(
-        runtime, snapshot, arena, slot, inherited, window, cx,
-    ));
+    panel.extend(materialize_children(runtime, snapshot, arena, slot, inherited, window, cx));
     panel
 }
 

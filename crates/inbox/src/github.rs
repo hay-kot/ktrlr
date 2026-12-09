@@ -64,7 +64,17 @@ fn observation(node: &Value, scope: &str) -> Option<Observation> {
         "url": url,
         "body": body(node),
     });
-    Some(Observation { key_kind: "github".into(), key_scope: scope.to_owned(), key_id: id, title: title.to_owned(), url: url.to_owned(), kind: kind.to_owned(), state, updated_at: millis(updated), payload })
+    Some(Observation {
+        key_kind: "github".into(),
+        key_scope: scope.to_owned(),
+        key_id: id,
+        title: title.to_owned(),
+        url: url.to_owned(),
+        kind: kind.to_owned(),
+        state,
+        updated_at: millis(updated),
+        payload,
+    })
 }
 
 /// The longest description an item keeps: a list read carries every item's payload.

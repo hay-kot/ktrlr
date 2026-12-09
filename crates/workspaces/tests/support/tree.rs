@@ -37,10 +37,7 @@ fn walk(dir: &Path, prefix: &str, tree: &mut Tree) {
     for entry in fs::read_dir(dir).unwrap() {
         let entry = entry.unwrap();
         let name = entry.file_name().into_string().unwrap();
-        assert!(
-            !name.contains('\n'),
-            "a newline in {name:?} does not fit the tree format"
-        );
+        assert!(!name.contains('\n'), "a newline in {name:?} does not fit the tree format");
         let path = format!("{prefix}{name}");
         let meta = fs::symlink_metadata(entry.path()).unwrap();
         let mode = mode_of(&meta);
@@ -117,28 +114,16 @@ pub fn decode(bytes: &[u8]) -> Result<Tree, String> {
     let mut tree = Tree::new();
     let header = take_line(&mut rest).ok_or("empty tree file")?;
     if header != HEADER.as_bytes() {
-        return Err(format!(
-            "unknown header {:?}",
-            String::from_utf8_lossy(header)
-        ));
+        return Err(format!("unknown header {:?}", String::from_utf8_lossy(header)));
     }
     while !rest.is_empty() {
         let line = take_line(&mut rest).ok_or("record without a line end")?;
         let line = std::str::from_utf8(line).map_err(|e| e.to_string())?;
-        let (kind, fields) = line
-            .split_once(' ')
-            .ok_or_else(|| format!("bad record {line:?}"))?;
+        let (kind, fields) = line.split_once(' ').ok_or_else(|| format!("bad record {line:?}"))?;
         match kind {
             "dir" => {
-                let (path, mode) = fields
-                    .rsplit_once(' ')
-                    .ok_or_else(|| format!("bad record {line:?}"))?;
-                tree.insert(
-                    path.to_owned(),
-                    Entry::Dir {
-                        mode: parse_mode(mode)?,
-                    },
-                );
+                let (path, mode) = fields.rsplit_once(' ').ok_or_else(|| format!("bad record {line:?}"))?;
+                tree.insert(path.to_owned(), Entry::Dir { mode: parse_mode(mode)? });
             }
             "file" => {
                 let mut parts = fields.rsplitn(3, ' ');
@@ -150,13 +135,7 @@ pub fn decode(bytes: &[u8]) -> Result<Tree, String> {
                 if rest.len() < len + 1 || rest[len] != b'\n' {
                     return Err(format!("{path}: content is not {len} bytes and a newline"));
                 }
-                tree.insert(
-                    path.to_owned(),
-                    Entry::File {
-                        mode: parse_mode(mode)?,
-                        data: rest[..len].to_vec(),
-                    },
-                );
+                tree.insert(path.to_owned(), Entry::File { mode: parse_mode(mode)?, data: rest[..len].to_vec() });
                 rest = &rest[len + 1..];
             }
             _ => return Err(format!("unknown record {line:?}")),
@@ -192,19 +171,12 @@ pub fn diff(want: &Tree, got: &Tree) -> String {
                     out.push_str(&format!("{path}: dir mode golden {wm:o}, port {gm:o}\n"));
                 }
             }
-            (
-                Some(Entry::File { mode: wm, data: wd }),
-                Some(Entry::File { mode: gm, data: gd }),
-            ) => {
+            (Some(Entry::File { mode: wm, data: wd }), Some(Entry::File { mode: gm, data: gd })) => {
                 if cfg!(unix) && wm != gm {
                     out.push_str(&format!("{path}: file mode golden {wm:o}, port {gm:o}\n"));
                 }
                 if wd != gd {
-                    out.push_str(&format!(
-                        "{path}: content differs (golden {} bytes, port {} bytes)\n",
-                        wd.len(),
-                        gd.len()
-                    ));
+                    out.push_str(&format!("{path}: content differs (golden {} bytes, port {} bytes)\n", wd.len(), gd.len()));
                     out.push_str(&content_diff(wd, gd));
                 }
             }

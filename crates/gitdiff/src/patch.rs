@@ -93,15 +93,7 @@ mod tests {
         assert_eq!(hunks.len(), 2);
         assert_eq!(hunks[0].header, "@@ -1,3 +1,3 @@ fn x");
         let lines: Vec<_> = hunks[0].rows.iter().map(|r| (r.kind, r.old_line, r.new_line, r.text.as_str())).collect();
-        assert_eq!(
-            lines,
-            vec![
-                (RowKind::Context, 1, 1, "one"),
-                (RowKind::Deletion, 2, 0, "two"),
-                (RowKind::Addition, 0, 2, "TWO"),
-                (RowKind::Context, 3, 3, "three"),
-            ]
-        );
+        assert_eq!(lines, vec![(RowKind::Context, 1, 1, "one"), (RowKind::Deletion, 2, 0, "two"), (RowKind::Addition, 0, 2, "TWO"), (RowKind::Context, 3, 3, "three"),]);
         assert_eq!((hunks[1].rows[0].old_line, hunks[1].rows[1].new_line), (10, 11));
     }
 

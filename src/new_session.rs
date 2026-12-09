@@ -732,21 +732,27 @@ impl NewSession {
         self.sync_workspace_select(cx);
         let machine = self.machine.clone();
         let asked = machine.clone();
-        self.load(window, cx, move |b| b.workspaces(&asked), move |this, result, _, cx| {
-            if this.machine != machine {
-                return;
-            }
-            match result {
-                Ok(rows) => {
-                    this.workspaces = rows;
-                    this.workspaces_load = Load::Ready(());
-                    let usable = |w: &&WorkspaceChoice| w.problems.is_empty();
-                    this.chosen_workspace = this.want_workspace.as_deref().and_then(|want| this.workspaces.iter().filter(usable).find(|w| w.id == want)).or_else(|| this.workspaces.iter().find(usable)).cloned();
+        self.load(
+            window,
+            cx,
+            move |b| b.workspaces(&asked),
+            move |this, result, _, cx| {
+                if this.machine != machine {
+                    return;
                 }
-                Err(failure) => this.workspaces_load = Load::Failed(failure.message.into()),
-            }
-            this.sync_workspace_select(cx);
-        });
+                match result {
+                    Ok(rows) => {
+                        this.workspaces = rows;
+                        this.workspaces_load = Load::Ready(());
+                        let usable = |w: &&WorkspaceChoice| w.problems.is_empty();
+                        this.chosen_workspace =
+                            this.want_workspace.as_deref().and_then(|want| this.workspaces.iter().filter(usable).find(|w| w.id == want)).or_else(|| this.workspaces.iter().find(usable)).cloned();
+                    }
+                    Err(failure) => this.workspaces_load = Load::Failed(failure.message.into()),
+                }
+                this.sync_workspace_select(cx);
+            },
+        );
     }
 
     fn sync_workspace_select(&mut self, cx: &mut Context<Self>) {
@@ -781,7 +787,13 @@ impl NewSession {
         next.update(cx, |s, cx| s.focus(window, cx));
     }
 
-    fn load<T: Send + 'static>(&self, window: &Window, cx: &mut Context<Self>, work: impl FnOnce(Arc<dyn Backend>) -> T + Send + 'static, done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static) {
+    fn load<T: Send + 'static>(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(Arc<dyn Backend>) -> T + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         let backend = self.backend.clone();
         let fetch = cx.background_executor().spawn(async move { work(backend) });
         cx.spawn_in(window, async move |this, cx| {
@@ -794,10 +806,15 @@ impl NewSession {
     fn load_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.load_repos(window, cx);
         self.load_agents(window, cx);
-        self.load(window, cx, |b| b.sessions(), |this, result, _, cx| {
-            this.sessions = result.ok();
-            cx.notify();
-        });
+        self.load(
+            window,
+            cx,
+            |b| b.sessions(),
+            |this, result, _, cx| {
+                this.sessions = result.ok();
+                cx.notify();
+            },
+        );
     }
 
     /// The repository list is the chosen machine's: a path listed on another machine is no place to start here.
@@ -806,11 +823,16 @@ impl NewSession {
         self.repos_load = Load::Loading;
         let machine = self.machine.clone();
         let asked = machine.clone();
-        self.load(window, cx, move |b| b.repos(&asked), move |this, result, window, cx| {
-            if this.machine == machine {
-                this.repos_loaded(result, window, cx);
-            }
-        });
+        self.load(
+            window,
+            cx,
+            move |b| b.repos(&asked),
+            move |this, result, window, cx| {
+                if this.machine == machine {
+                    this.repos_loaded(result, window, cx);
+                }
+            },
+        );
     }
 
     fn repos_loaded(&mut self, result: Result<Vec<Repo>, Failure>, window: &mut Window, cx: &mut Context<Self>) {
@@ -858,16 +880,22 @@ impl NewSession {
         self.agents_load = Load::Loading;
         let machine = self.machine.clone();
         let asked = machine.clone();
-        self.load(window, cx, move |b| b.agents(&asked), move |this, result, window, cx| {
-            if this.machine == machine {
-                this.agents_loaded(result, window, cx);
-            }
-        });
+        self.load(
+            window,
+            cx,
+            move |b| b.agents(&asked),
+            move |this, result, window, cx| {
+                if this.machine == machine {
+                    this.agents_loaded(result, window, cx);
+                }
+            },
+        );
     }
 
     fn agents_loaded(&mut self, result: Result<Vec<Agent>, String>, _: &mut Window, cx: &mut Context<Self>) {
         let (items, load) = match result {
-            Ok(agents) => (agents
+            Ok(agents) => (
+                agents
                     .into_iter()
                     .map(|a| {
                         let item = SelectItem::new(a.command, a.name);
@@ -876,7 +904,9 @@ impl NewSession {
                             None => item,
                         }
                     })
-                    .collect::<Vec<_>>(), Load::Ready(())),
+                    .collect::<Vec<_>>(),
+                Load::Ready(()),
+            ),
             Err(message) => (Vec::new(), Load::Failed(message.into())),
         };
         self.agent.update(cx, |select, cx| {
@@ -1015,17 +1045,22 @@ impl NewSession {
         self.creating = true;
         self.failure = None;
         cx.notify();
-        self.load(window, cx, move |b| b.create(sent), move |this, result, _, cx| {
-            this.creating = false;
-            match result {
-                Ok(session) => cx.emit(NewSessionEvent::Created(session["id"].as_str().map(str::to_owned))),
-                Err(failure) => {
-                    this.unanswered = failure.op_id.clone().map(|key| (input, key));
-                    this.failure = Some(failure);
+        self.load(
+            window,
+            cx,
+            move |b| b.create(sent),
+            move |this, result, _, cx| {
+                this.creating = false;
+                match result {
+                    Ok(session) => cx.emit(NewSessionEvent::Created(session["id"].as_str().map(str::to_owned))),
+                    Err(failure) => {
+                        this.unanswered = failure.op_id.clone().map(|key| (input, key));
+                        this.failure = Some(failure);
+                    }
                 }
-            }
-            cx.notify();
-        });
+                cx.notify();
+            },
+        );
     }
 
     /// Makes the chat, then pins it when asked: the create has no field for it. When the pin fails the chat exists, so the next try only repeats the pin.
@@ -1036,17 +1071,22 @@ impl NewSession {
         self.creating = true;
         self.failure = None;
         cx.notify();
-        self.load(window, cx, move |b| make_chat(b.as_ref(), made, create, pin), |this, result, _, cx| {
-            this.creating = false;
-            match result {
-                Ok(id) => cx.emit(NewSessionEvent::Created(Some(id))),
-                Err((made, failure)) => {
-                    this.made = made;
-                    this.failure = Some(failure);
+        self.load(
+            window,
+            cx,
+            move |b| make_chat(b.as_ref(), made, create, pin),
+            |this, result, _, cx| {
+                this.creating = false;
+                match result {
+                    Ok(id) => cx.emit(NewSessionEvent::Created(Some(id))),
+                    Err((made, failure)) => {
+                        this.made = made;
+                        this.failure = Some(failure);
+                    }
                 }
-            }
-            cx.notify();
-        });
+                cx.notify();
+            },
+        );
     }
 
     fn fields(&self) -> Vec<Field> {
@@ -1236,7 +1276,10 @@ impl Render for NewSession {
                 .error(band)
                 .actions(
                     Button::new("ns-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(NewSessionEvent::Close))),
-                    Button::new("ns-create", label, ButtonKind::Primary).kbd(keys).disabled(self.creating || check != Check::Ready).on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                    Button::new("ns-create", label, ButtonKind::Primary)
+                        .kbd(keys)
+                        .disabled(self.creating || check != Check::Ready)
+                        .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
                 )
                 .on_dismiss({
                     let this = cx.entity().downgrade();
@@ -1251,7 +1294,10 @@ impl Render for NewSession {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::{Agent, Backend, Check, Failure, Mode, NewSession, Prefill, Preselect, Repo, SessionRef, WorkspaceChoice, check, create_input, default_name, direct_chat_name, looks_like_remote, machine_items, name_taken, preselect, repo_item, repo_rows, slugify, with_origin};
+    use super::{
+        Agent, Backend, Check, Failure, Mode, NewSession, Prefill, Preselect, Repo, SessionRef, WorkspaceChoice, check, create_input, default_name, direct_chat_name, looks_like_remote, machine_items,
+        name_taken, preselect, repo_item, repo_rows, slugify, with_origin,
+    };
     use crate::ui::SelectItem;
     use gpui::{AppContext as _, Context, Entity, Focusable as _, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window, div};
     use serde_json::{Value, json};
@@ -1326,7 +1372,10 @@ mod tests {
     #[test]
     fn create_input_uses_the_remote_or_else_the_path() {
         let by_path = repo("app", "", Some("/code/app"), "local");
-        assert_eq!(create_input(&by_path, "local", "app", Some("claude --x"), "  do it \n"), json!({ "name": "app", "machine": "local", "path": "/code/app", "agent": "claude --x", "prompt": "do it" }));
+        assert_eq!(
+            create_input(&by_path, "local", "app", Some("claude --x"), "  do it \n"),
+            json!({ "name": "app", "machine": "local", "path": "/code/app", "agent": "claude --x", "prompt": "do it" })
+        );
         let by_remote = repo("app", "git@h:o/app.git", Some("/code/app"), "local");
         assert_eq!(create_input(&by_remote, "box", "app", None, " "), json!({ "name": "app", "machine": "box", "remote": "git@h:o/app.git" }));
     }
@@ -1367,7 +1416,10 @@ mod tests {
     #[test]
     fn the_origin_adds_a_branch_for_a_remote_and_links_only_an_item_of_the_starting_machine() {
         let by_remote = json!({ "name": "x", "machine": "local", "remote": "git@h:o/app.git" });
-        assert_eq!(with_origin(by_remote.clone(), "local", " fix/login ", Some("local/i-1")), json!({ "name": "x", "machine": "local", "remote": "git@h:o/app.git", "branch": "fix/login", "source_item": "local/i-1" }));
+        assert_eq!(
+            with_origin(by_remote.clone(), "local", " fix/login ", Some("local/i-1")),
+            json!({ "name": "x", "machine": "local", "remote": "git@h:o/app.git", "branch": "fix/login", "source_item": "local/i-1" })
+        );
         assert_eq!(with_origin(by_remote.clone(), "box", "", Some("local/i-1")), by_remote, "an item of another machine is not linked; an empty branch is the default");
         assert_eq!(with_origin(by_remote, "box", "", Some("box/i-1"))["source_item"], "box/i-1");
         let by_path = json!({ "name": "x", "machine": "local", "path": "/code/app" });
@@ -1418,7 +1470,13 @@ mod tests {
         }
         fn workspaces(&self, machine: &str) -> Result<Vec<WorkspaceChoice>, Failure> {
             self.asked.lock().unwrap().push(format!("workspaces:{machine}"));
-            let choice = |name: &str, problems: &[&str]| WorkspaceChoice { id: format!("{machine}/workspace/{name}"), machine: machine.into(), name: name.into(), path: format!("/ws/{name}"), problems: problems.iter().map(|p| p.to_string()).collect() };
+            let choice = |name: &str, problems: &[&str]| WorkspaceChoice {
+                id: format!("{machine}/workspace/{name}"),
+                machine: machine.into(),
+                name: name.into(),
+                path: format!("/ws/{name}"),
+                problems: problems.iter().map(|p| p.to_string()).collect(),
+            };
             Ok(match machine {
                 "box" => Vec::new(),
                 _ => vec![choice("broken", &["manifest does not parse"]), choice("homelab", &[]), choice("gtm", &[])],
@@ -1544,7 +1602,10 @@ mod tests {
         dialog.update_in(cx, |d, window, cx| d.submit(window, cx));
         cx.run_until_parked();
         let sent = created.lock().unwrap().last().cloned().unwrap();
-        assert_eq!((sent["remote"].as_str(), sent["branch"].as_str(), sent["source_item"].as_str(), sent["name"].as_str()), (Some("git@github.com:acme/api.git"), Some("fix/login"), Some("local/i-1a2b3c4d"), Some("fix-login")));
+        assert_eq!(
+            (sent["remote"].as_str(), sent["branch"].as_str(), sent["source_item"].as_str(), sent["name"].as_str()),
+            (Some("git@github.com:acme/api.git"), Some("fix/login"), Some("local/i-1a2b3c4d"), Some("fix-login"))
+        );
         assert_eq!(sent["prompt"], "Pull request acme/api #4: Fix login");
 
         dialog.update_in(cx, |d, window, cx| d.machine_picked("box".into(), window, cx));

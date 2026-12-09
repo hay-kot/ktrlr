@@ -195,26 +195,14 @@ fn a_value_only_change_repeats_the_structure(cx: &mut TestAppContext) {
 
     render_once(&mut context, &view);
     let first = runtime.metrics().read();
-    assert_eq!(
-        (first.structure_repeats(), first.structure_changes()),
-        (0, 0),
-        "a first build has no predecessor and is not a data point either way"
-    );
-    assert_eq!(
-        first.structure_repeat_rate(),
-        None,
-        "and a rate over no comparisons is absent rather than zero"
-    );
+    assert_eq!((first.structure_repeats(), first.structure_changes()), (0, 0), "a first build has no predecessor and is not a data point either way");
+    assert_eq!(first.structure_repeat_rate(), None, "and a rate over no comparisons is absent rather than zero");
 
     invalidate(&mut context, &view);
     invalidate(&mut context, &view);
 
     let reading = runtime.metrics().read();
-    assert_eq!(
-        (reading.structure_repeats(), reading.structure_changes()),
-        (2, 0),
-        "only the numbers moved, so both rebuilds described the shape they replaced"
-    );
+    assert_eq!((reading.structure_repeats(), reading.structure_changes()), (2, 0), "only the numbers moved, so both rebuilds described the shape they replaced");
     assert_eq!(reading.structure_repeat_rate(), Some(1.0));
 }
 
@@ -243,11 +231,7 @@ fn taking_the_other_branch_changes_the_structure(cx: &mut TestAppContext) {
     invalidate(&mut context, &view);
 
     let reading = runtime.metrics().read();
-    assert_eq!(
-        (reading.structure_repeats(), reading.structure_changes()),
-        (0, 2),
-        "the two branches describe different trees"
-    );
+    assert_eq!((reading.structure_repeats(), reading.structure_changes()), (0, 2), "the two branches describe different trees");
     assert_eq!(reading.structure_repeat_rate(), Some(0.0));
 }
 
@@ -259,11 +243,7 @@ fn a_row_appearing_changes_the_structure(cx: &mut TestAppContext) {
     invalidate(&mut context, &view);
 
     let reading = runtime.metrics().read();
-    assert_eq!(
-        (reading.structure_repeats(), reading.structure_changes()),
-        (0, 1),
-        "one more child is one more node and one more attachment"
-    );
+    assert_eq!((reading.structure_repeats(), reading.structure_changes()), (0, 1), "one more child is one more node and one more attachment");
 }
 
 /// What a template could and could not fill, counted on a 40-row watchlist
@@ -277,11 +257,7 @@ fn the_slot_census_of_a_repeating_panel(cx: &mut TestAppContext) {
     let (runtime, mut context, object) = script_object(cx, WATCHLIST);
 
     let (before, after) = context.update(|window, cx| {
-        let mut build = || {
-            runtime
-                .build_snapshot(&object, None, crate::policy::default(), window, cx)
-                .expect("render")
-        };
+        let mut build = || runtime.build_snapshot(&object, None, crate::policy::default(), window, cx).expect("render");
         // Three builds, comparing the last two: the first pays for lazily
         // initialized module state and is not representative of a steady tick.
         build();
@@ -316,10 +292,7 @@ fn the_slot_census_of_a_repeating_panel(cx: &mut TestAppContext) {
         percent(diff.handler_ops, total_ops),
         diff.components + diff.value_ops + diff.handler_ops,
         after.nodes.len() + total_ops,
-        percent(
-            diff.components + diff.value_ops + diff.handler_ops,
-            after.nodes.len() + total_ops
-        ),
+        percent(diff.components + diff.value_ops + diff.handler_ops, after.nodes.len() + total_ops),
     );
 }
 
@@ -348,11 +321,7 @@ struct Diff {
 
 impl Census {
     fn diff(&self, other: &Self) -> Diff {
-        let mut diff = Diff {
-            components: 0,
-            value_ops: 0,
-            handler_ops: 0,
-        };
+        let mut diff = Diff { components: 0, value_ops: 0, handler_ops: 0 };
 
         for (mine, theirs) in self.nodes.iter().zip(&other.nodes) {
             if mine.0 != theirs.0 {
@@ -385,45 +354,25 @@ fn census(snapshot: &crate::RenderSnapshot) -> Census {
                 (node.component().cloned(), node.ops().to_vec())
             })
             .collect(),
-        children: (0..arena.len() as u32)
-            .map(|id| arena.node(id).expect("node").children().to_vec())
-            .collect(),
+        children: (0..arena.len() as u32).map(|id| arena.node(id).expect("node").children().to_vec()).collect(),
     }
 }
 
 struct Empty;
 
 impl gpui::Render for Empty {
-    fn render(
-        &mut self,
-        _: &mut gpui::Window,
-        _: &mut gpui::Context<Self>,
-    ) -> impl gpui::IntoElement {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
         gpui::div()
     }
 }
 
-pub(super) fn script_view(
-    cx: &mut TestAppContext,
-    source: &str,
-) -> (
-    std::rc::Rc<ShellRuntime>,
-    VisualTestContext,
-    Entity<ScriptView>,
-) {
+pub(super) fn script_view(cx: &mut TestAppContext, source: &str) -> (std::rc::Rc<ShellRuntime>, VisualTestContext, Entity<ScriptView>) {
     let (runtime, mut context, object) = script_object(cx, source);
     let view = context.update(|_, cx| cx.new(|_| ScriptView::new(runtime.clone(), object)));
     (runtime, context, view)
 }
 
-pub(super) fn script_object(
-    cx: &mut TestAppContext,
-    source: &str,
-) -> (
-    std::rc::Rc<ShellRuntime>,
-    VisualTestContext,
-    crate::engine::ViewObject,
-) {
+pub(super) fn script_object(cx: &mut TestAppContext, source: &str) -> (std::rc::Rc<ShellRuntime>, VisualTestContext, crate::engine::ViewObject) {
     cx.update(|cx| crate::init(cx));
 
     let runtime = ShellRuntime::new_isolated().expect("runtime");
@@ -433,22 +382,14 @@ pub(super) fn script_object(
 
     let window = cx.add_window(|_, _| Empty);
     let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let object = context.update(|window, cx| {
-        runtime
-            .instantiate(&view_type, window, cx)
-            .expect("instantiate")
-    });
+    let object = context.update(|window, cx| runtime.instantiate(&view_type, window, cx).expect("instantiate"));
 
     (runtime, context, object)
 }
 
 pub(super) fn render_once(context: &mut VisualTestContext, view: &Entity<ScriptView>) {
     let view = view.clone();
-    context.draw(
-        gpui::Point::default(),
-        gpui::size(gpui::px(400.), gpui::px(300.)),
-        move |_, _| view.into_any_element(),
-    );
+    context.draw(gpui::Point::default(), gpui::size(gpui::px(400.), gpui::px(300.)), move |_, _| view.into_any_element());
 }
 
 /// Marks the view dirty the way `cx.notify()` does, then draws — which is the
@@ -483,10 +424,7 @@ fn one_row_against_the_panel_that_holds_it(cx: &mut TestAppContext) {
         panel.as_secs_f64() / row.as_secs_f64().max(f64::MIN_POSITIVE),
     );
 
-    assert!(
-        row < panel,
-        "describing one row must cost less than describing forty: {row:?} against {panel:?}"
-    );
+    assert!(row < panel, "describing one row must cost less than describing forty: {row:?} against {panel:?}");
 }
 
 /// One row of [`WATCHLIST`], as a view of its own.
@@ -514,19 +452,10 @@ export default class Row extends View {
 }
 "#;
 
-fn time_source(
-    cx: &mut TestAppContext,
-    source: &str,
-    iterations: usize,
-    rounds: usize,
-) -> std::time::Duration {
+fn time_source(cx: &mut TestAppContext, source: &str, iterations: usize, rounds: usize) -> std::time::Duration {
     let (runtime, mut context, object) = script_object(cx, source);
     context.update(|window, cx| {
-        let mut build = || {
-            runtime
-                .build_snapshot(&object, None, crate::policy::default(), window, cx)
-                .expect("render")
-        };
+        let mut build = || runtime.build_snapshot(&object, None, crate::policy::default(), window, cx).expect("render");
         build();
 
         let mut best = std::time::Duration::MAX;
@@ -568,11 +497,7 @@ fn the_fill_path_against_the_rebuild_it_would_replace(cx: &mut TestAppContext) {
     let (runtime, mut context, object) = script_object(cx, WATCHLIST);
 
     let (rebuild, fill, nodes, ops) = context.update(|window, cx| {
-        let mut build = || {
-            runtime
-                .build_snapshot(&object, None, crate::policy::default(), window, cx)
-                .expect("render")
-        };
+        let mut build = || runtime.build_snapshot(&object, None, crate::policy::default(), window, cx).expect("render");
 
         build();
         let template = census(&build());
@@ -609,11 +534,7 @@ fn the_fill_path_against_the_rebuild_it_would_replace(cx: &mut TestAppContext) {
     let (bare_runtime, mut bare_context, bare) = script_object(cx, WATCHLIST_WITHOUT_HANDLERS);
     let handlerless = bare_context.update(|window, cx| {
         let runtime = &bare_runtime;
-        let mut build = || {
-            runtime
-                .build_snapshot(&bare, None, crate::policy::default(), window, cx)
-                .expect("render")
-        };
+        let mut build = || runtime.build_snapshot(&bare, None, crate::policy::default(), window, cx).expect("render");
         build();
         let mut best = std::time::Duration::MAX;
         for _ in 0..ROUNDS {

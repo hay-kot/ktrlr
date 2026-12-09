@@ -62,14 +62,9 @@ fn html_text(html: &str) -> String {
         let rest = &lower[open..];
         let skip_to = if rest.starts_with("<!--") {
             lower[open..].find("-->").map(|i| open + i + 3)
-        } else if let Some(tag) = ["<script", "<style"]
-            .into_iter()
-            .find(|t| rest.starts_with(t))
-        {
+        } else if let Some(tag) = ["<script", "<style"].into_iter().find(|t| rest.starts_with(t)) {
             let close = format!("</{}", &tag[1..]);
-            lower[open..]
-                .find(&close)
-                .and_then(|i| lower[open + i..].find('>').map(|j| open + i + j + 1))
+            lower[open..].find(&close).and_then(|i| lower[open + i..].find('>').map(|j| open + i + j + 1))
         } else {
             lower[open..].find('>').map(|i| open + i + 1)
         };
@@ -81,38 +76,16 @@ fn html_text(html: &str) -> String {
         at = next;
     }
     out.push_str(&html[at..]);
-    out.replace("&nbsp;", " ")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&amp;", "&")
+    out.replace("&nbsp;", " ").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&")
 }
 
 /// Puts a document's current title, path and text in the index, replacing what it had. The caller's transaction
 /// covers the push, so the index never names a version the documents table does not.
-pub(crate) fn index_document(
-    conn: &Connection,
-    document_id: &str,
-    account_id: &str,
-    title: Option<&str>,
-    path: &str,
-    kind: DocumentKind,
-    content: &str,
-) -> rusqlite::Result<()> {
-    conn.execute(
-        "DELETE FROM documents_fts WHERE document_id = ?1",
-        [document_id],
-    )?;
+pub(crate) fn index_document(conn: &Connection, document_id: &str, account_id: &str, title: Option<&str>, path: &str, kind: DocumentKind, content: &str) -> rusqlite::Result<()> {
+    conn.execute("DELETE FROM documents_fts WHERE document_id = ?1", [document_id])?;
     conn.execute(
         "INSERT INTO documents_fts (title, path, body, document_id, account_id) VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![
-            indexable(&display_title(title, path)),
-            indexable(path),
-            search_text(kind, content),
-            document_id,
-            account_id
-        ],
+        params![indexable(&display_title(title, path)), indexable(path), search_text(kind, content), document_id, account_id],
     )?;
     Ok(())
 }
@@ -124,27 +97,10 @@ pub(crate) fn index_missing(conn: &Connection) -> rusqlite::Result<()> {
          WHERE d.id NOT IN (SELECT document_id FROM documents_fts)",
     )?;
     let missing = stmt
-        .query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, Option<String>>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, String>(4)?,
-                r.get::<_, Vec<u8>>(5)?,
-            ))
-        })?
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, Vec<u8>>(5)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for (id, account, title, path, kind, content) in missing {
-        index_document(
-            conn,
-            &id,
-            &account,
-            title.as_deref(),
-            &path,
-            documents::kind_from(&kind),
-            &String::from_utf8_lossy(&content),
-        )?;
+        index_document(conn, &id, &account, title.as_deref(), &path, documents::kind_from(&kind), &String::from_utf8_lossy(&content))?;
     }
     Ok(())
 }
@@ -157,10 +113,7 @@ fn parts(marked: &str) -> Vec<TextPart> {
     for c in marked.chars() {
         if c == MARK_START || c == MARK_END {
             if !text.is_empty() {
-                out.push(TextPart {
-                    text: std::mem::take(&mut text),
-                    hit,
-                });
+                out.push(TextPart { text: std::mem::take(&mut text), hit });
             }
             hit = c == MARK_START;
         } else {
@@ -175,13 +128,7 @@ fn parts(marked: &str) -> Vec<TextPart> {
 
 impl Store {
     /// The account's documents that match `text`, best first. Only the account's own documents are searched.
-    pub fn search(
-        &self,
-        account_id: &str,
-        text: &str,
-        filter: &SourceFilter,
-        limit: usize,
-    ) -> anyhow::Result<Vec<SearchHit>> {
+    pub fn search(&self, account_id: &str, text: &str, filter: &SourceFilter, limit: usize) -> anyhow::Result<Vec<SearchHit>> {
         let Some(query) = fts_query(text) else {
             return Ok(Vec::new());
         };
@@ -201,22 +148,15 @@ impl Store {
                  ORDER BY bm25(documents_fts, 20.0, 10.0, 1.0), d.updated_at DESC
                  LIMIT ?5",
             )?;
-            let rows = stmt.query_map(
-                params![query, account_id, start, end, limit, filter.machine, filter.project, filter.path],
-                |r| {
+            let rows = stmt.query_map(params![query, account_id, start, end, limit, filter.machine, filter.project, filter.path], |r| {
                 let snippet = parts(&r.get::<_, String>(13)?);
                 Ok(SearchHit {
                     document: documents::row_at(r, 0)?,
                     title: parts(&r.get::<_, String>(11)?),
                     path: parts(&r.get::<_, String>(12)?),
-                    snippet: if snippet.iter().any(|p| p.hit) {
-                        snippet
-                    } else {
-                        Vec::new()
-                    },
+                    snippet: if snippet.iter().any(|p| p.hit) { snippet } else { Vec::new() },
                 })
-            },
-            )?;
+            })?;
             rows.collect()
         })
     }
@@ -229,24 +169,11 @@ mod tests {
     use super::*;
     use crate::documents::sha256_hex;
 
-    fn push(
-        store: &Store,
-        account: &str,
-        path: &str,
-        title: Option<&str>,
-        content: &str,
-    ) -> String {
+    fn push(store: &Store, account: &str, path: &str, title: Option<&str>, content: &str) -> String {
         push_kind(store, account, path, title, DocumentKind::Markdown, content)
     }
 
-    fn push_kind(
-        store: &Store,
-        account: &str,
-        path: &str,
-        title: Option<&str>,
-        kind: DocumentKind,
-        content: &str,
-    ) -> String {
+    fn push_kind(store: &Store, account: &str, path: &str, title: Option<&str>, kind: DocumentKind, content: &str) -> String {
         store
             .push_document(
                 account,
@@ -268,11 +195,7 @@ mod tests {
     }
 
     fn hit_words(parts: &[TextPart]) -> Vec<String> {
-        parts
-            .iter()
-            .filter(|p| p.hit)
-            .map(|p| p.text.clone())
-            .collect()
+        parts.iter().filter(|p| p.hit).map(|p| p.text.clone()).collect()
     }
 
     fn ids(hits: &[SearchHit]) -> Vec<String> {
@@ -284,53 +207,24 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         let a = store.create_account("ada@example.com").unwrap().id;
-        let by_title = push(
-            &store,
-            &a,
-            "notes/one.md",
-            Some("Launch checklist"),
-            "# Launch checklist\n\nNothing else.",
-        );
+        let by_title = push(&store, &a, "notes/one.md", Some("Launch checklist"), "# Launch checklist\n\nNothing else.");
         let by_path = push(&store, &a, "rollout/two.md", None, "# Two\n\nSteps.");
-        let by_body = push(
-            &store,
-            &a,
-            "notes/three.md",
-            Some("Three"),
-            "# Three\n\nWe ship the rollout on Friday after the freeze lifts.",
-        );
+        let by_body = push(&store, &a, "notes/three.md", Some("Three"), "# Three\n\nWe ship the rollout on Friday after the freeze lifts.");
 
-        let found = store
-            .search(&a, "checklist", &SourceFilter::default(), 20)
-            .unwrap();
+        let found = store.search(&a, "checklist", &SourceFilter::default(), 20).unwrap();
         assert_eq!(ids(&found), [by_title]);
         assert_eq!(hit_words(&found[0].title), ["checklist"]);
 
-        let found = store
-            .search(&a, "rollout", &SourceFilter::default(), 20)
-            .unwrap();
-        assert_eq!(
-            ids(&found),
-            [by_path.clone(), by_body.clone()],
-            "a path match outranks a text match"
-        );
+        let found = store.search(&a, "rollout", &SourceFilter::default(), 20).unwrap();
+        assert_eq!(ids(&found), [by_path.clone(), by_body.clone()], "a path match outranks a text match");
         assert_eq!(hit_words(&found[0].path), ["rollout"]);
         assert!(found[0].snippet.is_empty(), "only the path matched");
         let snippet: String = found[1].snippet.iter().map(|p| p.text.as_str()).collect();
         assert!(snippet.contains("ship the rollout on Friday"), "{snippet}");
         assert_eq!(hit_words(&found[1].snippet), ["rollout"]);
 
-        let two = &store
-            .search(&a, "two", &SourceFilter::default(), 20)
-            .unwrap()[0];
-        assert_eq!(
-            two.title
-                .iter()
-                .map(|p| p.text.as_str())
-                .collect::<String>(),
-            "two.md",
-            "a document with no title shows its file name"
-        );
+        let two = &store.search(&a, "two", &SourceFilter::default(), 20).unwrap()[0];
+        assert_eq!(two.title.iter().map(|p| p.text.as_str()).collect::<String>(), "two.md", "a document with no title shows its file name");
     }
 
     #[test]
@@ -338,37 +232,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         let a = store.create_account("ada@example.com").unwrap().id;
-        let doc = push(
-            &store,
-            &a,
-            "plan.md",
-            Some("Plan"),
-            "Deploying the server on Friday.",
-        );
-        assert_eq!(
-            ids(&store
-                .search(&a, "depl", &SourceFilter::default(), 20)
-                .unwrap()),
-            std::slice::from_ref(&doc)
-        );
-        assert_eq!(
-            ids(&store
-                .search(&a, "server fri", &SourceFilter::default(), 20)
-                .unwrap()),
-            [doc]
-        );
-        assert!(
-            store
-                .search(&a, "server monday", &SourceFilter::default(), 20)
-                .unwrap()
-                .is_empty()
-        );
-        assert!(
-            store
-                .search(&a, "  ", &SourceFilter::default(), 20)
-                .unwrap()
-                .is_empty()
-        );
+        let doc = push(&store, &a, "plan.md", Some("Plan"), "Deploying the server on Friday.");
+        assert_eq!(ids(&store.search(&a, "depl", &SourceFilter::default(), 20).unwrap()), std::slice::from_ref(&doc));
+        assert_eq!(ids(&store.search(&a, "server fri", &SourceFilter::default(), 20).unwrap()), [doc]);
+        assert!(store.search(&a, "server monday", &SourceFilter::default(), 20).unwrap().is_empty());
+        assert!(store.search(&a, "  ", &SourceFilter::default(), 20).unwrap().is_empty());
     }
 
     #[test]
@@ -377,27 +245,10 @@ mod tests {
         let store = Store::open(dir.path()).unwrap();
         let a = store.create_account("ada@example.com").unwrap().id;
         push(&store, &a, "plan.md", None, "alpha beta");
-        for text in [
-            "\"",
-            "alpha OR",
-            "NEAR(alpha beta)",
-            "title:alpha",
-            "*",
-            "alpha AND NOT",
-            "-alpha",
-            "a\"b",
-        ] {
-            store
-                .search(&a, text, &SourceFilter::default(), 20)
-                .unwrap_or_else(|e| panic!("{text:?}: {e:#}"));
+        for text in ["\"", "alpha OR", "NEAR(alpha beta)", "title:alpha", "*", "alpha AND NOT", "-alpha", "a\"b"] {
+            store.search(&a, text, &SourceFilter::default(), 20).unwrap_or_else(|e| panic!("{text:?}: {e:#}"));
         }
-        assert!(
-            store
-                .search(&a, "alpha OR gamma", &SourceFilter::default(), 20)
-                .unwrap()
-                .is_empty(),
-            "OR is a word to find, not an operator"
-        );
+        assert!(store.search(&a, "alpha OR gamma", &SourceFilter::default(), 20).unwrap().is_empty(), "OR is a word to find, not an operator");
     }
 
     #[test]
@@ -407,19 +258,8 @@ mod tests {
         let a = store.create_account("ada@example.com").unwrap().id;
         let b = store.create_account("bo@example.com").unwrap().id;
         push(&store, &a, "plan.md", None, "secret roadmap");
-        assert!(
-            store
-                .search(&b, "roadmap", &SourceFilter::default(), 20)
-                .unwrap()
-                .is_empty()
-        );
-        assert_eq!(
-            store
-                .search(&a, "roadmap", &SourceFilter::default(), 20)
-                .unwrap()
-                .len(),
-            1
-        );
+        assert!(store.search(&b, "roadmap", &SourceFilter::default(), 20).unwrap().is_empty());
+        assert_eq!(store.search(&a, "roadmap", &SourceFilter::default(), 20).unwrap().len(), 1);
     }
 
     #[test]
@@ -429,24 +269,10 @@ mod tests {
         let a = store.create_account("ada@example.com").unwrap().id;
         let doc = push(&store, &a, "plan.md", None, "old words");
         push(&store, &a, "plan.md", None, "new words");
-        assert!(
-            store
-                .search(&a, "old", &SourceFilter::default(), 20)
-                .unwrap()
-                .is_empty()
-        );
-        assert_eq!(
-            ids(&store
-                .search(&a, "new", &SourceFilter::default(), 20)
-                .unwrap()),
-            std::slice::from_ref(&doc)
-        );
-        store
-            .with(|c| c.execute("DELETE FROM documents WHERE id = ?1", [&doc]))
-            .unwrap();
-        let left: i64 = store
-            .with(|c| c.query_row("SELECT COUNT(*) FROM documents_fts", [], |r| r.get(0)))
-            .unwrap();
+        assert!(store.search(&a, "old", &SourceFilter::default(), 20).unwrap().is_empty());
+        assert_eq!(ids(&store.search(&a, "new", &SourceFilter::default(), 20).unwrap()), std::slice::from_ref(&doc));
+        store.with(|c| c.execute("DELETE FROM documents WHERE id = ?1", [&doc])).unwrap();
+        let left: i64 = store.with(|c| c.query_row("SELECT COUNT(*) FROM documents_fts", [], |r| r.get(0))).unwrap();
         assert_eq!(left, 0);
     }
 
@@ -464,26 +290,11 @@ mod tests {
             "<html><head><style>.quarterly { color: red }</style><script>var hidden = 1;</script></head>\
              <body><!-- draft --><p class=\"note\">Revenue &amp; costs</p></body></html>",
         );
-        assert_eq!(
-            store
-                .search(&a, "revenue costs", &SourceFilter::default(), 20)
-                .unwrap()
-                .len(),
-            1
-        );
+        assert_eq!(store.search(&a, "revenue costs", &SourceFilter::default(), 20).unwrap().len(), 1);
         for markup in ["quarterly", "hidden", "draft", "note", "class"] {
-            assert!(
-                store
-                    .search(&a, markup, &SourceFilter::default(), 20)
-                    .unwrap()
-                    .is_empty(),
-                "{markup} is markup, not text"
-            );
+            assert!(store.search(&a, markup, &SourceFilter::default(), 20).unwrap().is_empty(), "{markup} is markup, not text");
         }
-        assert_eq!(
-            html_text("<p>a &lt;b&gt; &amp;amp;</p>").trim(),
-            "a <b> &amp;"
-        );
+        assert_eq!(html_text("<p>a &lt;b&gt; &amp;amp;</p>").trim(), "a <b> &amp;");
     }
 
     #[test]
@@ -491,16 +302,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         let a = store.create_account("ada@example.com").unwrap().id;
-        push(
-            &store,
-            &a,
-            "plan.md",
-            Some("x\u{E000}fake\u{E001}"),
-            "zebra \u{E000}fake\u{E001}",
-        );
-        let hit = &store
-            .search(&a, "zebra", &SourceFilter::default(), 20)
-            .unwrap()[0];
+        push(&store, &a, "plan.md", Some("x\u{E000}fake\u{E001}"), "zebra \u{E000}fake\u{E001}");
+        let hit = &store.search(&a, "zebra", &SourceFilter::default(), 20).unwrap()[0];
         assert_eq!(hit_words(&hit.snippet), ["zebra"]);
         assert!(hit_words(&hit.title).is_empty());
     }
@@ -511,26 +314,15 @@ mod tests {
         let store = Store::open(dir.path()).unwrap();
         let a = store.create_account("ada@example.com").unwrap().id;
         push(&store, &a, "plan.md", None, "kept words");
-        store
-            .with(|c| c.execute("DELETE FROM documents_fts", []))
-            .unwrap();
+        store.with(|c| c.execute("DELETE FROM documents_fts", [])).unwrap();
         drop(store);
         let store = Store::open(dir.path()).unwrap();
-        assert_eq!(
-            store
-                .search(&a, "kept", &SourceFilter::default(), 20)
-                .unwrap()
-                .len(),
-            1
-        );
+        assert_eq!(store.search(&a, "kept", &SourceFilter::default(), 20).unwrap().len(), 1);
     }
 
     #[test]
     fn queries_quote_every_word() {
-        assert_eq!(
-            fts_query("plan v2.md").as_deref(),
-            Some("\"plan\"* \"v2\"* \"md\"*")
-        );
+        assert_eq!(fts_query("plan v2.md").as_deref(), Some("\"plan\"* \"v2\"* \"md\"*"));
         assert_eq!(fts_query(" \" * : "), None);
     }
 }

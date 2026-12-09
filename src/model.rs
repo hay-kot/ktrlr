@@ -3,8 +3,8 @@
 //! how they're split. Plus which pane has focus and agent attention (done vs
 //! seen) with Ktrlr's rollup. Pure data; the window drives it.
 
-use crate::status::AgentStatus;
 use crate::layout::{Axis, Content, Node};
+use crate::status::AgentStatus;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -370,9 +370,8 @@ impl Model {
             return p.name.clone();
         }
         let first = p.tabs.iter().flat_map(|c| c.root.terminals()).next();
-        let folder = first
-            .and_then(|n| n.terminal().and_then(|a| self.folder_info.get(a)).map(|f| f.top.clone()).or_else(|| self.pane_folders.get(&n.id).cloned()))
-            .unwrap_or_else(|| p.folder.clone());
+        let folder =
+            first.and_then(|n| n.terminal().and_then(|a| self.folder_info.get(a)).map(|f| f.top.clone()).or_else(|| self.pane_folders.get(&n.id).cloned())).unwrap_or_else(|| p.folder.clone());
         folder_name(&folder, home)
     }
 
@@ -799,20 +798,13 @@ impl Model {
 
     /// Since when an agent in a tab has been working, ms (the earliest, if several).
     pub fn working_since(&self, c: &Tab) -> Option<u64> {
-        addresses(&c.root)
-            .iter()
-            .filter_map(|a| self.agents.get(a))
-            .filter(|a| a.word.as_deref() == Some("working") && a.since > 0)
-            .map(|a| a.since)
-            .min()
+        addresses(&c.root).iter().filter_map(|a| self.agents.get(a)).filter(|a| a.word.as_deref() == Some("working") && a.since > 0).map(|a| a.since).min()
     }
 
     /// The most urgent status among some terminals.
     pub fn rollup<'a>(&self, addresses: impl IntoIterator<Item = &'a String>) -> Option<&'static str> {
         addresses.into_iter().filter_map(|a| self.status(a)).max_by_key(|s| priority(Some(s)))
     }
-
-
 }
 
 pub fn pane(id: &str, address: &str) -> Node {

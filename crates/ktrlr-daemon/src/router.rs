@@ -38,7 +38,8 @@ impl Caller {
     /// The session id an assign records, refused when the caller is another machine's session.
     pub fn assignee(&self) -> Result<&str, RpcError> {
         match &self.foreign_machine {
-            Some(machine) => Err(RpcError::new(ErrorKind::Invalid, format!("KTRLR_SESSION {} is a session of machine {machine}, not this one", self.id)).hint("assign from a terminal of this machine's session, or name the session: --assign-session <session>")),
+            Some(machine) => Err(RpcError::new(ErrorKind::Invalid, format!("KTRLR_SESSION {} is a session of machine {machine}, not this one", self.id))
+                .hint("assign from a terminal of this machine's session, or name the session: --assign-session <session>")),
             None => Ok(&self.id),
         }
     }

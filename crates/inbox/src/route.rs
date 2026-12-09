@@ -49,35 +49,19 @@ pub struct Run {
 
 /// Compiles every script node of `workflow` into one runtime. The error names the node and the problem.
 pub fn compile(workflow: &Workflow) -> Result<ScriptRuntime, String> {
-    let specs = workflow
-        .scripts()
-        .map(|(node, script)| ScriptSpec {
-            node: node.id.clone(),
-            code: script.code.clone(),
-            outputs: script.outputs,
-            timeout: script.timeout,
-        })
-        .collect();
+    let specs = workflow.scripts().map(|(node, script)| ScriptSpec { node: node.id.clone(), code: script.code.clone(), outputs: script.outputs, timeout: script.timeout }).collect();
     ScriptRuntime::new(&workflow.id, specs)
 }
 
 /// Offers `sources` (the messages each source node returned, by node id) to the graph. `commit` receives the `kv` writes of each
 /// call that succeeded, before the next call runs, so a script sees what it wrote for an earlier message.
-pub fn run(
-    workflow: &Workflow,
-    scripts: &ScriptRuntime,
-    sources: &BTreeMap<String, Vec<Value>>,
-    kv: &Kv,
-    commit: &mut dyn FnMut(&[KvWrite]),
-) -> Run {
+pub fn run(workflow: &Workflow, scripts: &ScriptRuntime, sources: &BTreeMap<String, Vec<Value>>, kv: &Kv, commit: &mut dyn FnMut(&[KvWrite])) -> Run {
     let mut run = Run::default();
     let mut inputs: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     for node in workflow.topological_order() {
         let (messages, outputs) = match &node.kind {
             NodeKind::Source(_) => (sources.get(&node.id).cloned().unwrap_or_default(), 1),
-            NodeKind::Script(script) => {
-                (inputs.remove(&node.id).unwrap_or_default(), script.outputs)
-            }
+            NodeKind::Script(script) => (inputs.remove(&node.id).unwrap_or_default(), script.outputs),
             NodeKind::Deliver(_) | NodeKind::Notify(_) | NodeKind::Start(_) => (inputs.remove(&node.id).unwrap_or_default(), 0),
         };
         let mut report = NodeReport { received: messages.len(), emitted: vec![PortReport::default(); outputs], ..NodeReport::default() };
@@ -120,19 +104,9 @@ pub fn run(
             }
         }
         for (port, messages) in ports.iter().enumerate() {
-            report.emitted[port] = PortReport {
-                count: messages.len(),
-                sample: messages.iter().take(SAMPLES).cloned().collect(),
-            };
-            for wire in workflow
-                .wires
-                .iter()
-                .filter(|wire| wire.from == node.id && wire.out == port)
-            {
-                inputs
-                    .entry(wire.to.clone())
-                    .or_default()
-                    .extend(messages.iter().cloned());
+            report.emitted[port] = PortReport { count: messages.len(), sample: messages.iter().take(SAMPLES).cloned().collect() };
+            for wire in workflow.wires.iter().filter(|wire| wire.from == node.id && wire.out == port) {
+                inputs.entry(wire.to.clone()).or_default().extend(messages.iter().cloned());
             }
         }
         run.reports.insert(node.id.clone(), report);
@@ -153,7 +127,17 @@ pub fn observation(message: &Value, key_kind: &str, key_scope: &str) -> Result<O
         state => state.to_lowercase(),
     };
     let updated_at = jiff::Timestamp::from_str(&text("updatedAt")).map_or(0, |at| at.as_millisecond());
-    Ok(Observation { key_kind: key_kind.to_owned(), key_scope: key_scope.to_owned(), key_id: id, title: text("title"), url: text("url"), kind: text("kind"), state, updated_at, payload: message.clone() })
+    Ok(Observation {
+        key_kind: key_kind.to_owned(),
+        key_scope: key_scope.to_owned(),
+        key_id: id,
+        title: text("title"),
+        url: text("url"),
+        kind: text("kind"),
+        state,
+        updated_at,
+        payload: message.clone(),
+    })
 }
 
 #[cfg(test)]

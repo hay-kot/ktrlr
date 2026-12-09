@@ -86,24 +86,10 @@ impl RenderSnapshot {
         application: Option<Rc<crate::runtime::ApplicationGeneration>>,
         view: Option<gpui::WeakEntity<crate::ScriptView>>,
     ) -> Self {
-        Self {
-            inner: Rc::new(SnapshotInner {
-                generation,
-                root,
-                arena,
-                runtime: Rc::downgrade(runtime),
-                application,
-                view,
-            }),
-        }
+        Self { inner: Rc::new(SnapshotInner { generation, root, arena, runtime: Rc::downgrade(runtime), application, view }) }
     }
 
-    pub(crate) fn application_owner(
-        &self,
-    ) -> Option<(
-        Rc<crate::runtime::ApplicationGeneration>,
-        gpui::WeakEntity<crate::ScriptView>,
-    )> {
+    pub(crate) fn application_owner(&self) -> Option<(Rc<crate::runtime::ApplicationGeneration>, gpui::WeakEntity<crate::ScriptView>)> {
         Some((self.inner.application.clone()?, self.inner.view.clone()?))
     }
 

@@ -31,29 +31,17 @@ fn check_machine(machine: &Option<String>) -> Result<(), RpcError> {
 
 /// An inbox is `<machine>/<id>`, as `inbox.list` shows it. The bare `<id>` is the machine that takes the call.
 pub fn check_inbox(inbox: &str) -> Result<(), RpcError> {
-    check_id(inbox).map_err(|()| {
-        invalid(format!(
-            "inbox {inbox:?} is <machine>/<id> or <id>, as inbox.list shows it"
-        ))
-    })
+    check_id(inbox).map_err(|()| invalid(format!("inbox {inbox:?} is <machine>/<id> or <id>, as inbox.list shows it")))
 }
 
 /// A folder is `<machine>/<id>`, as `inbox.list` shows it.
 pub fn check_folder(folder: &str) -> Result<(), RpcError> {
-    check_id(folder).map_err(|()| {
-        invalid(format!(
-            "folder {folder:?} is <machine>/<id> or <id>, as inbox.list shows it"
-        ))
-    })
+    check_id(folder).map_err(|()| invalid(format!("folder {folder:?} is <machine>/<id> or <id>, as inbox.list shows it")))
 }
 
 fn check_id(id: &str) -> Result<(), ()> {
     let parts: Vec<&str> = id.split('/').collect();
-    if matches!(parts.len(), 1 | 2) && parts.iter().all(|part| !part.is_empty()) {
-        Ok(())
-    } else {
-        Err(())
-    }
+    if matches!(parts.len(), 1 | 2) && parts.iter().all(|part| !part.is_empty()) { Ok(()) } else { Err(()) }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
@@ -223,11 +211,7 @@ impl Validate for InboxUpdateIn {
         if let Some(before) = self.before.as_deref().filter(|b| !b.is_empty()) {
             check_inbox(before)?;
         }
-        if self
-            .title
-            .as_deref()
-            .is_some_and(|title| title.trim().is_empty())
-        {
+        if self.title.as_deref().is_some_and(|title| title.trim().is_empty()) {
             return Err(invalid("an inbox needs a title"));
         }
         match self.folder.as_deref() {
@@ -395,11 +379,7 @@ impl Validate for InboxFolderUpdateIn {
         if let Some(parent) = self.parent.as_deref().filter(|p| !p.is_empty()) {
             check_folder(parent)?;
         }
-        if self
-            .name
-            .as_deref()
-            .is_some_and(|name| name.trim().is_empty())
-        {
+        if self.name.as_deref().is_some_and(|name| name.trim().is_empty()) {
             return Err(invalid("a folder needs a name"));
         }
         Ok(())

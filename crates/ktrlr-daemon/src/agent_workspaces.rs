@@ -9,8 +9,8 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -20,7 +20,10 @@ use ::workspaces::store::{BUILT_IN_PLUGIN, MANIFEST_FILE, PLUGIN_WORKSPACES, Plu
 use ::workspaces::template;
 use ::workspaces::write::{create_workspace, write_workspace};
 use ktrlr_ops::Catalog;
-use ktrlr_ops::agent::workspaces::{LibraryMcp, ScheduleIn, WorkspaceCreate, WorkspaceCreateIn, WorkspaceDelete, WorkspaceDeleteIn, WorkspaceDeleteOut, WorkspaceUpdate, WorkspaceUpdateIn, LibraryPackage, LibraryPreset, ScheduleRow, WorkspaceDetail, WorkspaceId, WorkspaceLibrary, WorkspaceLibraryOut, WorkspaceList, WorkspaceListOut, WorkspaceRef, WorkspaceRow, WorkspaceShow};
+use ktrlr_ops::agent::workspaces::{
+    LibraryMcp, LibraryPackage, LibraryPreset, ScheduleIn, ScheduleRow, WorkspaceCreate, WorkspaceCreateIn, WorkspaceDelete, WorkspaceDeleteIn, WorkspaceDeleteOut, WorkspaceDetail, WorkspaceId,
+    WorkspaceLibrary, WorkspaceLibraryOut, WorkspaceList, WorkspaceListOut, WorkspaceRef, WorkspaceRow, WorkspaceShow, WorkspaceUpdate, WorkspaceUpdateIn,
+};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -98,13 +101,37 @@ fn schedule_rows(workspace: &::workspaces::manifest::Workspace) -> Vec<ScheduleR
     workspace
         .schedules
         .iter()
-        .map(|s| ScheduleRow { id: s.id.clone(), name: s.display_name().to_owned(), cron: s.cron.clone(), prompt: s.prompt.clone(), disabled: s.disabled, on_missed: (if s.on_missed == OnMissed::Skip { "skip" } else { "run" }).to_owned(), tags: Vec::new() })
+        .map(|s| ScheduleRow {
+            id: s.id.clone(),
+            name: s.display_name().to_owned(),
+            cron: s.cron.clone(),
+            prompt: s.prompt.clone(),
+            disabled: s.disabled,
+            on_missed: (if s.on_missed == OnMissed::Skip { "skip" } else { "run" }).to_owned(),
+            tags: Vec::new(),
+        })
         .collect()
 }
 
 fn row(status: &WorkspaceStatus, store: &Store, settings: &Settings, shipped: &[RenderedSkill]) -> WorkspaceRow {
     let id = WorkspaceId::new(LOCAL, &status.dir).to_string();
-    let mut row = WorkspaceRow { id, machine: LOCAL.to_owned(), key: status.dir.clone(), name: status.dir.clone(), external: status.external, plugin: status.plugin.clone(), path: status.path.to_string_lossy().into_owned(), run_path: status.installed.then(|| status.run_path.to_string_lossy().into_owned()), command: String::new(), mcps: Vec::new(), skills: Vec::new(), schedules: Vec::new(), problems: Vec::new(), chats: 0, tags: Vec::new() };
+    let mut row = WorkspaceRow {
+        id,
+        machine: LOCAL.to_owned(),
+        key: status.dir.clone(),
+        name: status.dir.clone(),
+        external: status.external,
+        plugin: status.plugin.clone(),
+        path: status.path.to_string_lossy().into_owned(),
+        run_path: status.installed.then(|| status.run_path.to_string_lossy().into_owned()),
+        command: String::new(),
+        mcps: Vec::new(),
+        skills: Vec::new(),
+        schedules: Vec::new(),
+        problems: Vec::new(),
+        chats: 0,
+        tags: Vec::new(),
+    };
     row.problems.extend(status.error.clone());
     row.problems.extend(store.hidden(&status.dir).iter().cloned());
     if let Some(workspace) = &status.workspace {
@@ -278,7 +305,8 @@ fn skill_plugins_of(store: &Store) -> BTreeMap<String, Vec<String>> {
     let mut out = BTreeMap::new();
     for status in store.statuses() {
         let Some(workspace) = &status.workspace else { continue };
-        let mut plugins: Vec<String> = workspace.skills.iter().filter_map(|name| name.split_once(':')).map(|(plugin, _)| plugin.to_owned()).filter(|plugin| plugin != "ktrlr" && Some(plugin) != status.plugin.as_ref()).collect();
+        let mut plugins: Vec<String> =
+            workspace.skills.iter().filter_map(|name| name.split_once(':')).map(|(plugin, _)| plugin.to_owned()).filter(|plugin| plugin != "ktrlr" && Some(plugin) != status.plugin.as_ref()).collect();
         plugins.sort();
         plugins.dedup();
         if !plugins.is_empty() {
@@ -587,7 +615,14 @@ fn write_error(error: ::workspaces::Error) -> RpcError {
 }
 
 fn schedule_from(input: &ScheduleIn) -> Schedule {
-    Schedule { id: input.id.clone(), name: input.name.clone(), cron: input.cron.clone(), prompt: input.prompt.clone(), disabled: input.disabled, on_missed: if input.on_missed.as_deref() == Some("skip") { OnMissed::Skip } else { OnMissed::Run } }
+    Schedule {
+        id: input.id.clone(),
+        name: input.name.clone(),
+        cron: input.cron.clone(),
+        prompt: input.prompt.clone(),
+        disabled: input.disabled,
+        on_missed: if input.on_missed.as_deref() == Some("skip") { OnMissed::Skip } else { OnMissed::Run },
+    }
 }
 
 fn this_machine(machine: &str) -> Result<(), RpcError> {
@@ -790,7 +825,8 @@ pub(crate) fn rename_key(inner: &Arc<Inner>, from: &str, to: &str) -> Result<(),
             return Err(RpcError::new(ErrorKind::Invalid, format!("workspace {id} is external: it is keyed by its folder's path, which ktrlr does not rename")));
         }
         if !crate::plugins::workflow_folders(inner).iter().any(|folder| folder.plugin == plugin && folder.writable) {
-            return Err(RpcError::new(ErrorKind::Invalid, format!("workspace {id} is in plugin {plugin}, which ktrlr does not write into")).hint("copy it into a plugin of yours with ktrl plugin copy workspace"));
+            return Err(RpcError::new(ErrorKind::Invalid, format!("workspace {id} is in plugin {plugin}, which ktrlr does not write into"))
+                .hint("copy it into a plugin of yours with ktrl plugin copy workspace"));
         }
         let to_dir = from_dir.parent().map_or_else(|| PathBuf::from(to_name), |parent| parent.join(to_name));
         if to_dir.exists() {
@@ -843,7 +879,8 @@ pub(crate) fn move_into_plugin(inner: &Arc<Inner>, from: &str, plugin: &str, fol
         } else {
             let writable = owner.as_deref().is_none_or(|owner| crate::plugins::workflow_folders(inner).iter().any(|folder| folder.plugin == owner && folder.writable));
             if external || !writable {
-                return Err(RpcError::new(ErrorKind::Invalid, format!("workspace {id} is in a folder ktrlr does not move: another collection's or an outside path; nothing changed")).hint("use plugin copy to take a copy of it"));
+                return Err(RpcError::new(ErrorKind::Invalid, format!("workspace {id} is in a folder ktrlr does not move: another collection's or an outside path; nothing changed"))
+                    .hint("use plugin copy to take a copy of it"));
             }
             refuse_resumable(inner, &id, from, "a move")?;
             let backup = crate::pieces::back_up(inner, ktrlr_ops::agent::pieces::PieceKind::Workspace, from)?;
@@ -1063,7 +1100,8 @@ mod tests {
 
     fn write_workspace(root: &Path, dir: &str, extra: &str) {
         std::fs::create_dir_all(root.join(dir)).unwrap();
-        std::fs::write(root.join(dir).join("agent-workspace.yaml"), format!("version: 6\nname: {dir} name\ncommand: claude {{{{ if .Prompt }}}}-- {{{{ .Prompt | shq }}}}{{{{ end }}}}\n{extra}")).unwrap();
+        std::fs::write(root.join(dir).join("agent-workspace.yaml"), format!("version: 6\nname: {dir} name\ncommand: claude {{{{ if .Prompt }}}}-- {{{{ .Prompt | shq }}}}{{{{ end }}}}\n{extra}"))
+            .unwrap();
     }
 
     /// Plugin `p` with its workspaces in `<folder>/workspaces`, and the settings that load it.
@@ -1155,11 +1193,17 @@ mod tests {
         let dir = root.path().join("workspaces");
         write_workspace(&dir, "a", "");
         write_workspace(&dir, "b", "");
-        let before = { let (store, settings) = plugin_p(root.path(), BTreeMap::new(), Vec::new()); rows(&store, &settings, &[]) };
+        let before = {
+            let (store, settings) = plugin_p(root.path(), BTreeMap::new(), Vec::new());
+            rows(&store, &settings, &[])
+        };
         std::fs::remove_dir_all(dir.join("a")).unwrap();
         write_workspace(&dir, "b", "mcps: [x]\n");
         write_workspace(&dir, "c", "");
-        let after = { let (store, settings) = plugin_p(root.path(), BTreeMap::new(), Vec::new()); rows(&store, &settings, &[]) };
+        let after = {
+            let (store, settings) = plugin_p(root.path(), BTreeMap::new(), Vec::new());
+            rows(&store, &settings, &[])
+        };
         assert_eq!(changed_ids(&before, &after), ["local/workspace/p:a", "local/workspace/p:b", "local/workspace/p:c"]);
         assert!(changed_ids(&after, &after).is_empty());
     }

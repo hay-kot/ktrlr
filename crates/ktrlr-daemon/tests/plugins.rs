@@ -436,7 +436,10 @@ fn without_plugins_collections_the_daemon_makes_a_collection_with_a_personal_plu
     let mut conn = h.conn();
     let personal = h.paths.config_home.join("plugins/personal");
     assert!(personal.join("personal").is_dir());
-    assert_eq!(std::fs::read_to_string(personal.join("ktrlr-plugins.yaml")).unwrap(), "schema: 1\nname: personal\nplugins:\n  - name: personal\n    folder: personal\n    description: Your own workspaces and workflows.\n");
+    assert_eq!(
+        std::fs::read_to_string(personal.join("ktrlr-plugins.yaml")).unwrap(),
+        "schema: 1\nname: personal\nplugins:\n  - name: personal\n    folder: personal\n    description: Your own workspaces and workflows.\n"
+    );
     let config: Value = serde_json::from_str(&std::fs::read_to_string(h.config_file("daemon.json")).unwrap()).unwrap();
     assert_eq!(config["plugins"]["collections"], json!([personal.to_str().unwrap()]));
 
@@ -763,7 +766,15 @@ fn a_workspace_with_a_running_chat_waits_and_a_piece_that_cannot_move_keeps_the_
         put(&paths.config_home.join("workflows/bad.yaml"), "nodes: [\n");
         std::fs::create_dir_all(&paths.data_home).unwrap();
         let mut store = sessions::SessionStore::open(&paths.data_home.join("sessions.db")).unwrap();
-        let mut chat = sessions::new_session("s-busy".into(), "busy".into(), paths.config_home.join("workspaces/busy").to_string_lossy().into_owned(), String::new(), false, Default::default(), sessions::Timestamp(1));
+        let mut chat = sessions::new_session(
+            "s-busy".into(),
+            "busy".into(),
+            paths.config_home.join("workspaces/busy").to_string_lossy().into_owned(),
+            String::new(),
+            false,
+            Default::default(),
+            sessions::Timestamp(1),
+        );
         chat.kind = sessions::Kind::Chat;
         chat.workspace = Some("busy".into());
         store.save(&chat).unwrap();

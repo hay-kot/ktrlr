@@ -131,10 +131,11 @@ mod tests {
 
     impl Render for Form {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().relative().size_full().child(self.0.probe()).child(sections(
-                self.0.stacked(),
-                [Section::new("one", "One", "The first.", div().h(px(40.0)).child("a")), Section::new("two", "Two", "The second.", div().h(px(40.0)).child("b"))],
-            ))
+            div()
+                .relative()
+                .size_full()
+                .child(self.0.probe())
+                .child(sections(self.0.stacked(), [Section::new("one", "One", "The first.", div().h(px(40.0)).child("a")), Section::new("two", "Two", "The second.", div().h(px(40.0)).child("b"))]))
         }
     }
 

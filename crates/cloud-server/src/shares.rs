@@ -22,9 +22,7 @@ pub fn expiry(expires_in: &str, now: i64) -> Result<Option<i64>, AuthError> {
         "7d" => 7,
         "30d" => 30,
         _ => {
-            return Err(AuthError::Invalid(
-                r#"expires_in is "", "1d", "7d" or "30d""#.into(),
-            ));
+            return Err(AuthError::Invalid(r#"expires_in is "", "1d", "7d" or "30d""#.into()));
         }
     };
     Ok(Some(now + days * DAY_MS))
@@ -49,13 +47,7 @@ const SHARE_COLUMNS: &str = "s.id, s.slug, s.expires_at, s.created_at, d.id, d.m
 
 fn share_row(r: &rusqlite::Row) -> rusqlite::Result<Share> {
     let expires_at: Option<i64> = r.get(2)?;
-    Ok(Share {
-        id: r.get(0)?,
-        slug: r.get(1)?,
-        expires_at: expires_at.map(rfc3339),
-        created_at: rfc3339(r.get(3)?),
-        document: documents::row_at(r, 4)?,
-    })
+    Ok(Share { id: r.get(0)?, slug: r.get(1)?, expires_at: expires_at.map(rfc3339), created_at: rfc3339(r.get(3)?), document: documents::row_at(r, 4)? })
 }
 
 /// A share that expired is no share: every read below filters it out, so a sweep is only tidying.
@@ -64,33 +56,15 @@ pub(crate) const LIVE: &str = "(s.expires_at IS NULL OR s.expires_at > ?)";
 impl Store {
     /// Makes the document's link, or sets a new expiry on the live one it has, keeping its slug. None when the
     /// account does not own the document. An expired link is replaced with a new slug, so an old URL never wakes up.
-    pub fn share_document(
-        &self,
-        account_id: &str,
-        document_id: &str,
-        expires_at: Option<i64>,
-        now: i64,
-    ) -> anyhow::Result<Option<(Share, bool)>> {
+    pub fn share_document(&self, account_id: &str, document_id: &str, expires_at: Option<i64>, now: i64) -> anyhow::Result<Option<(Share, bool)>> {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
-        let owned = tx
-            .query_row(
-                "SELECT 1 FROM documents WHERE id = ?1 AND account_id = ?2",
-                params![document_id, account_id],
-                |_| Ok(()),
-            )
-            .optional()?;
+        let owned = tx.query_row("SELECT 1 FROM documents WHERE id = ?1 AND account_id = ?2", params![document_id, account_id], |_| Ok(())).optional()?;
         if owned.is_none() {
             return Ok(None);
         }
-        tx.execute(
-            "DELETE FROM shares WHERE document_id = ?1 AND expires_at IS NOT NULL AND expires_at <= ?2",
-            params![document_id, now],
-        )?;
-        let updated = tx.execute(
-            "UPDATE shares SET expires_at = ?2 WHERE document_id = ?1",
-            params![document_id, expires_at],
-        )?;
+        tx.execute("DELETE FROM shares WHERE document_id = ?1 AND expires_at IS NOT NULL AND expires_at <= ?2", params![document_id, now])?;
+        let updated = tx.execute("UPDATE shares SET expires_at = ?2 WHERE document_id = ?1", params![document_id, expires_at])?;
         let created = updated == 0;
         if created {
             tx.execute(
@@ -98,11 +72,7 @@ impl Store {
                 params![new_id("sh")?, account_id, document_id, new_slug()?, expires_at, now],
             )?;
         }
-        let share = tx.query_row(
-            &format!("SELECT {SHARE_COLUMNS} FROM shares s JOIN documents d ON d.id = s.document_id WHERE s.document_id = ?1"),
-            [document_id],
-            share_row,
-        )?;
+        let share = tx.query_row(&format!("SELECT {SHARE_COLUMNS} FROM shares s JOIN documents d ON d.id = s.document_id WHERE s.document_id = ?1"), [document_id], share_row)?;
         tx.commit()?;
         Ok(Some((share, created)))
     }
@@ -111,14 +81,7 @@ impl Store {
     /// already revoked.
     pub fn unshare_document(&self, account_id: &str, document_id: &str) -> anyhow::Result<bool> {
         self.with(|c| {
-            let owned = c
-                .query_row(
-                    "SELECT 1 FROM documents WHERE id = ?1 AND account_id = ?2",
-                    params![document_id, account_id],
-                    |_| Ok(()),
-                )
-                .optional()?
-                .is_some();
+            let owned = c.query_row("SELECT 1 FROM documents WHERE id = ?1 AND account_id = ?2", params![document_id, account_id], |_| Ok(())).optional()?.is_some();
             if owned {
                 c.execute("DELETE FROM shares WHERE document_id = ?1", [document_id])?;
             }
@@ -127,12 +90,7 @@ impl Store {
     }
 
     /// The account's live links, newest first, one page at a time.
-    pub fn shares(
-        &self,
-        account_id: &str,
-        now: i64,
-        page: &PageAt,
-    ) -> Result<Paged<Share>, AuthError> {
+    pub fn shares(&self, account_id: &str, now: i64, page: &PageAt) -> Result<Paged<Share>, AuthError> {
         let after = page.after_ms()?;
         let rows = self.with(|c| {
             let mut stmt = c.prepare(&format!(
@@ -141,14 +99,11 @@ impl Store {
                    AND (?3 IS NULL OR s.created_at < ?3 OR (s.created_at = ?3 AND s.id > ?4))
                  ORDER BY s.created_at DESC, s.id LIMIT ?5"
             ))?;
-            let rows = stmt.query_map(
-                params![account_id, now, after.map(|a| a.0), after.map(|a| a.1), page.fetch()],
-                |r| {
-                    let share = share_row(r)?;
-                    let cursor = format!("{}.{}", r.get::<_, i64>(15)?, share.id);
-                    Ok((share, cursor))
-                },
-            )?;
+            let rows = stmt.query_map(params![account_id, now, after.map(|a| a.0), after.map(|a| a.1), page.fetch()], |r| {
+                let share = share_row(r)?;
+                let cursor = format!("{}.{}", r.get::<_, i64>(15)?, share.id);
+                Ok((share, cursor))
+            })?;
             rows.collect::<rusqlite::Result<Vec<_>>>()
         })?;
         Ok(Paged::from_rows(rows, page.limit))
@@ -224,55 +179,27 @@ mod tests {
     #[test]
     fn sharing_again_keeps_the_slug_and_changes_the_expiry() {
         let (_dir, store, account, doc) = store_with_doc();
-        let (first, created) = store
-            .share_document(&account, &doc, None, 1_000)
-            .unwrap()
-            .unwrap();
+        let (first, created) = store.share_document(&account, &doc, None, 1_000).unwrap().unwrap();
         assert!(created);
         assert_eq!(first.slug.len(), 22);
-        let (again, created) = store
-            .share_document(&account, &doc, Some(5_000), 2_000)
-            .unwrap()
-            .unwrap();
+        let (again, created) = store.share_document(&account, &doc, Some(5_000), 2_000).unwrap().unwrap();
         assert!(!created);
-        assert_eq!(
-            (again.id, again.slug.clone()),
-            (first.id, first.slug.clone())
-        );
+        assert_eq!((again.id, again.slug.clone()), (first.id, first.slug.clone()));
         assert!(again.expires_at.is_some());
         let read = store.shared_document(&first.slug, 2_000).unwrap().unwrap();
         assert_eq!(read.document.name, "plan.md");
         assert_eq!(read.document.content, "# plan");
-        assert_eq!(
-            store
-                .shares(&account, 2_000, &PageAt::first(1000))
-                .unwrap()
-                .items
-                .len(),
-            1
-        );
+        assert_eq!(store.shares(&account, 2_000, &PageAt::first(1000)).unwrap().items.len(), 1);
     }
 
     #[test]
     fn an_expired_link_reads_as_missing_and_sharing_again_makes_a_new_slug() {
         let (_dir, store, account, doc) = store_with_doc();
-        let (old, _) = store
-            .share_document(&account, &doc, Some(5_000), 1_000)
-            .unwrap()
-            .unwrap();
+        let (old, _) = store.share_document(&account, &doc, Some(5_000), 1_000).unwrap().unwrap();
         assert!(store.shared_document(&old.slug, 4_999).unwrap().is_some());
         assert!(store.shared_document(&old.slug, 5_000).unwrap().is_none());
-        assert!(
-            store
-                .shares(&account, 5_000, &PageAt::first(1000))
-                .unwrap()
-                .items
-                .is_empty()
-        );
-        let (new, created) = store
-            .share_document(&account, &doc, None, 6_000)
-            .unwrap()
-            .unwrap();
+        assert!(store.shares(&account, 5_000, &PageAt::first(1000)).unwrap().items.is_empty());
+        let (new, created) = store.share_document(&account, &doc, None, 6_000).unwrap().unwrap();
         assert!(created);
         assert_ne!(new.slug, old.slug);
         assert!(store.shared_document(&old.slug, 6_000).unwrap().is_none());
@@ -282,36 +209,21 @@ mod tests {
     fn only_the_owner_shares_or_revokes() {
         let (_dir, store, account, doc) = store_with_doc();
         let other = store.create_account("bo@example.com").unwrap();
-        assert!(
-            store
-                .share_document(&other.id, &doc, None, 1)
-                .unwrap()
-                .is_none()
-        );
-        let (share, _) = store
-            .share_document(&account, &doc, None, 1)
-            .unwrap()
-            .unwrap();
+        assert!(store.share_document(&other.id, &doc, None, 1).unwrap().is_none());
+        let (share, _) = store.share_document(&account, &doc, None, 1).unwrap().unwrap();
         assert!(!store.unshare_document(&other.id, &doc).unwrap());
         assert!(store.shared_document(&share.slug, 2).unwrap().is_some());
         assert!(store.unshare_document(&account, &doc).unwrap());
         assert!(store.shared_document(&share.slug, 2).unwrap().is_none());
-        assert!(
-            store.unshare_document(&account, &doc).unwrap(),
-            "revoking twice is fine"
-        );
+        assert!(store.unshare_document(&account, &doc).unwrap(), "revoking twice is fine");
     }
 
     #[test]
     fn a_link_goes_with_its_document() {
         let (_dir, store, account, doc) = store_with_doc();
         store.share_document(&account, &doc, None, 1).unwrap();
-        store
-            .with(|c| c.execute("DELETE FROM documents WHERE id = ?1", [&doc]))
-            .unwrap();
-        let left: i64 = store
-            .with(|c| c.query_row("SELECT COUNT(*) FROM shares", [], |r| r.get(0)))
-            .unwrap();
+        store.with(|c| c.execute("DELETE FROM documents WHERE id = ?1", [&doc])).unwrap();
+        let left: i64 = store.with(|c| c.query_row("SELECT COUNT(*) FROM shares", [], |r| r.get(0))).unwrap();
         assert_eq!(left, 0);
     }
 

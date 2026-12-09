@@ -63,14 +63,17 @@ pub(super) fn heights(column: f32, header: f32, sections: &[Section]) -> Vec<Hei
     // Too little room: fixed sections give back down to their floor (header for auto, `min`
     // otherwise), in proportion to what each has to give, so none goes negative.
     let floor = |s: &Section| if s.auto { header } else { s.min.max(header) };
-    let taken: f32 = out.iter().zip(sections).map(|(h, s)| match h {
-        Height::Fixed(v) => *v,
-        Height::Flex(_) => floor(s),
-    }).sum();
+    let taken: f32 = out
+        .iter()
+        .zip(sections)
+        .map(|(h, s)| match h {
+            Height::Fixed(v) => *v,
+            Height::Flex(_) => floor(s),
+        })
+        .sum();
     let excess = taken - column;
     if excess > 0.0 {
-        let spare: f32 = out.iter().zip(sections).filter(|(_, s)| !s.collapsed)
-            .map(|(h, s)| if let Height::Fixed(v) = h { (v - floor(s)).max(0.0) } else { 0.0 }).sum();
+        let spare: f32 = out.iter().zip(sections).filter(|(_, s)| !s.collapsed).map(|(h, s)| if let Height::Fixed(v) = h { (v - floor(s)).max(0.0) } else { 0.0 }).sum();
         if spare > 0.0 {
             let share = (excess / spare).min(1.0);
             for (h, s) in out.iter_mut().zip(sections).filter(|(_, s)| !s.collapsed) {
@@ -100,30 +103,42 @@ impl AppWindow {
         let bounds = *self.bounds.borrow().get(&column.id)?;
         let height = f32::from(bounds.size.height) - separators;
         let zoomed = |v: f32| f32::from(settings::z(v));
-        let sections: Vec<Section> = shown.iter().map(|n| Section {
-            collapsed: n.collapsed,
-            auto: n.auto,
-            size: n.size.map(|size| match size {
-                Span::Px { px } => Span::Px { px: zoomed(px) },
-                weight => weight,
-            }),
-            min: n.min.map_or(0.0, zoomed),
-            content: self.section_content_height(&n.id),
-        }).collect();
+        let sections: Vec<Section> = shown
+            .iter()
+            .map(|n| Section {
+                collapsed: n.collapsed,
+                auto: n.auto,
+                size: n.size.map(|size| match size {
+                    Span::Px { px } => Span::Px { px: zoomed(px) },
+                    weight => weight,
+                }),
+                min: n.min.map_or(0.0, zoomed),
+                content: self.section_content_height(&n.id),
+            })
+            .collect();
         Some(heights(height, zoomed(super::COLLAPSED), &sections))
     }
 
     /// Records how tall something a section's view draws is, and draws again when it changed.
     pub(super) fn measured(&self, key: String, el: impl IntoElement, cx: &mut Context<Self>) -> Div {
         let (store, this) = (self.section_content.clone(), cx.entity().downgrade());
-        div().relative().flex_none().flex().flex_col().child(el).child(canvas(move |b, _, cx| {
-            let height = f32::from(b.size.height);
-            let changed = store.borrow_mut().insert(key, height).is_none_or(|old| (old - height).abs() > 0.5);
-            if changed {
-                let this = this.clone();
-                cx.defer(move |cx| { let _ = this.update(cx, |_, cx| cx.notify()); });
-            }
-        }, |_, _, _, _| {}).absolute().size_full())
+        div().relative().flex_none().flex().flex_col().child(el).child(
+            canvas(
+                move |b, _, cx| {
+                    let height = f32::from(b.size.height);
+                    let changed = store.borrow_mut().insert(key, height).is_none_or(|old| (old - height).abs() > 0.5);
+                    if changed {
+                        let this = this.clone();
+                        cx.defer(move |cx| {
+                            let _ = this.update(cx, |_, cx| cx.notify());
+                        });
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full(),
+        )
     }
 }
 

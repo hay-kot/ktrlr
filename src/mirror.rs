@@ -158,10 +158,8 @@ impl Model {
     fn rename_pane_prop(&mut self, view: &str, prop: &str, old: &str, new: &str) -> bool {
         let mut changed = false;
         for tab in self.tabs_mut() {
-            let panes: Vec<String> = tab.root.panes().into_iter()
-                .filter(|n| matches!(n.content(), Some(Content::View { view: v, props }) if v == view && props[prop] == old))
-                .map(|n| n.id.clone())
-                .collect();
+            let panes: Vec<String> =
+                tab.root.panes().into_iter().filter(|n| matches!(n.content(), Some(Content::View { view: v, props }) if v == view && props[prop] == old)).map(|n| n.id.clone()).collect();
             for pane in panes {
                 if let Some(props) = tab.root.find_mut(&pane).and_then(Node::view_props_mut) {
                     props[prop] = serde_json::json!(new);
@@ -415,7 +413,12 @@ mod tests {
         let flow = |machine: &str, id: &str| Content::View { view: crate::flow_view::VIEW.into(), props: serde_json::json!({ "workflow": format!("{machine}/{id}") }) };
         m.place_tab(&crate::model::workflow_space("local/mealie"), Tab::with_pane("tb1", "mealie", Node::block("p1", flow("local", "mealie"))), "", true);
         m.place_tab(&crate::model::workflow_space("box/mealie"), Tab::with_pane("tb2", "mealie", Node::block("p2", flow("box", "mealie"))), "", true);
-        m.place_tab("s", Tab::with_pane("tb3", "notes", Node::block("p3", Content::View { view: crate::workspace_view::VIEW.into(), props: serde_json::json!({ "workspace": "local/workspace/notes" }) })), "", true);
+        m.place_tab(
+            "s",
+            Tab::with_pane("tb3", "notes", Node::block("p3", Content::View { view: crate::workspace_view::VIEW.into(), props: serde_json::json!({ "workspace": "local/workspace/notes" }) })),
+            "",
+            true,
+        );
         m
     }
 
@@ -446,7 +449,11 @@ mod tests {
         assert!(text.contains("workflow:local/core:mealie") && !text.contains("workflow:local/mealie"));
         assert!(text.contains("workflow:box/mealie"));
         assert_eq!(saved.active.as_deref(), Some("workflow:local/core:mealie"));
-        let again = serde_json::to_string(&{ saved.migrate("local", &moves); saved }).unwrap();
+        let again = serde_json::to_string(&{
+            saved.migrate("local", &moves);
+            saved
+        })
+        .unwrap();
         assert_eq!(again, text, "a second application is a no-op");
 
         let reread: View = serde_json::from_str(&text).unwrap();

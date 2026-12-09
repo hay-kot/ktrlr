@@ -37,13 +37,7 @@ pub fn refresh_menus(cx: &mut App) {
 /// An item that runs a command as keys.json names it (`pane.split:right`).
 /// It is the same action as the key's, so the item shows the person's key.
 fn command(title: &str, command: &str) -> MenuItem {
-    MenuItem::Action {
-        name: title.to_owned().into(),
-        action: action(command).unwrap_or_else(|| Box::new(ShellAction::new(command.to_owned()))),
-        os_action: None,
-        checked: false,
-        disabled: false,
-    }
+    MenuItem::Action { name: title.to_owned().into(), action: action(command).unwrap_or_else(|| Box::new(ShellAction::new(command.to_owned()))), os_action: None, checked: false, disabled: false }
 }
 
 /// Menu items keep the terminal command's shortcut, but editing belongs to
@@ -67,10 +61,8 @@ pub fn dispatch_edit(action: &ShellAction, terminal_focused: bool, window: &mut 
 /// GPUI registers the menu named "Window" as the app's windows menu, so
 /// macOS adds its own window items there (tiling, the window list).
 pub(crate) fn menus(layouts: &[String], shown: Option<&str>) -> Vec<Menu> {
-    let layout_items = layouts
-        .iter()
-        .map(|name| command(name, &format!("layout.switch:{name}")).checked(Some(name.as_str()) == shown))
-        .chain([MenuItem::separator(), command("Next Layout", "layout.switch")]);
+    let layout_items =
+        layouts.iter().map(|name| command(name, &format!("layout.switch:{name}")).checked(Some(name.as_str()) == shown)).chain([MenuItem::separator(), command("Next Layout", "layout.switch")]);
     vec![
         Menu::new("Ktrlr").items([
             command("What's New", "app.whats_new"),
@@ -132,10 +124,7 @@ pub(crate) fn menus(layouts: &[String], shown: Option<&str>) -> Vec<Menu> {
             command("Back", "nav.back"),
             command("Forward", "nav.forward"),
         ]),
-        Menu::new("Help").items([
-            command("Keyboard Shortcuts", "app.help"),
-            command("Welcome to Ktrlr", "app.welcome"),
-        ]),
+        Menu::new("Help").items([command("Keyboard Shortcuts", "app.help"), command("Welcome to Ktrlr", "app.welcome")]),
     ]
 }
 

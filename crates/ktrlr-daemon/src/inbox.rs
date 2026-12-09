@@ -21,29 +21,19 @@ use ::inbox::graph;
 use ::inbox::notify as rules;
 use ::inbox::route::{self, NodeReport};
 use ::inbox::workflow::{self, CronSource, Deliver, Exec, NodeKind, Notify, NotifyLevel, Source, Workflow};
-use ::inbox::{
-    ARCHIVED_RETENTION_MS, Cursor, EVENTS_PER_ITEM, InboxError, InboxStore, Item, Observation,
-    Outcome,
-};
+use ::inbox::{ARCHIVED_RETENTION_MS, Cursor, EVENTS_PER_ITEM, InboxError, InboxStore, Item, Observation, Outcome};
 use flows::{Kv, KvBackend, KvWrite, OverlayKv, ScriptRuntime};
 use ktrlr_ops::core::inbox::{
-    DEFAULT_ITEM_LIMIT, FolderRow, InboxCreate, InboxCreateIn, InboxCreateOut, InboxDelete,
-    InboxDeleteIn, InboxDeleteOut, InboxFolderCreate, InboxFolderCreateIn, InboxFolderDelete,
-    InboxFolderDeleteIn, InboxFolderDeleteOut, InboxFolderOut, InboxFolderUpdate,
-    InboxFolderUpdateIn, InboxItemArchive, InboxItemArchiveIn, InboxItemArchiveOut, InboxItemEvent, InboxItemPost, InboxItemPostIn, InboxItemPostOut,
-    InboxItemList, InboxItemListIn, InboxItemListOut, InboxItemPr, InboxItemPrCheck,
-    InboxItemPrIn, InboxItemPrOut, InboxItemPrReviewer, InboxItemRow, InboxItemShow, InboxItemShowIn,
-    InboxItemShowOut, InboxList, InboxListIn, InboxListOut, InboxRow, InboxSeen, InboxSeenIn,
-    InboxSeenOut, InboxUpdate, InboxUpdateIn,
+    DEFAULT_ITEM_LIMIT, FolderRow, InboxCreate, InboxCreateIn, InboxCreateOut, InboxDelete, InboxDeleteIn, InboxDeleteOut, InboxFolderCreate, InboxFolderCreateIn, InboxFolderDelete,
+    InboxFolderDeleteIn, InboxFolderDeleteOut, InboxFolderOut, InboxFolderUpdate, InboxFolderUpdateIn, InboxItemArchive, InboxItemArchiveIn, InboxItemArchiveOut, InboxItemEvent, InboxItemList,
+    InboxItemListIn, InboxItemListOut, InboxItemPost, InboxItemPostIn, InboxItemPostOut, InboxItemPr, InboxItemPrCheck, InboxItemPrIn, InboxItemPrOut, InboxItemPrReviewer, InboxItemRow,
+    InboxItemShow, InboxItemShowIn, InboxItemShowOut, InboxList, InboxListIn, InboxListOut, InboxRow, InboxSeen, InboxSeenIn, InboxSeenOut, InboxUpdate, InboxUpdateIn,
 };
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_ops::core::workflow::{
-    NodePorts, PreviewNode, PreviewPort, SourceRow, WorkflowCreate, WorkflowCreateIn,
-    WorkflowCreateOut, WorkflowDelete, WorkflowDeleteIn, WorkflowDeleteOut, WorkflowGet,
-    WorkflowGetIn, WorkflowGetOut, WorkflowGraph, WorkflowList, WorkflowListIn, WorkflowListOut,
-    WorkflowMigrate, WorkflowPreview, WorkflowPreviewIn, WorkflowPreviewOut, WorkflowPut,
-    WorkflowPutIn, WorkflowPutOut, WorkflowRefresh, WorkflowRefreshIn, WorkflowRefreshOut,
-    WorkflowRename, WorkflowRenameIn, WorkflowRow, WorkflowRun, WorkflowRunIn, WorkflowRunOut,
+    NodePorts, PreviewNode, PreviewPort, SourceRow, WorkflowCreate, WorkflowCreateIn, WorkflowCreateOut, WorkflowDelete, WorkflowDeleteIn, WorkflowDeleteOut, WorkflowGet, WorkflowGetIn,
+    WorkflowGetOut, WorkflowGraph, WorkflowList, WorkflowListIn, WorkflowListOut, WorkflowMigrate, WorkflowPreview, WorkflowPreviewIn, WorkflowPreviewOut, WorkflowPut, WorkflowPutIn, WorkflowPutOut,
+    WorkflowRefresh, WorkflowRefreshIn, WorkflowRefreshOut, WorkflowRename, WorkflowRenameIn, WorkflowRow, WorkflowRun, WorkflowRunIn, WorkflowRunOut,
 };
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use notify::{RecursiveMode, Watcher};
@@ -99,9 +89,7 @@ pub fn inbox_handlers(router: &mut Router) {
     router.bind_free::<WorkflowGet>(|inner, _, input| workflow_get(inner, &input));
     router.bind_free::<WorkflowPut>(|inner, _, input| workflow_put(inner, &input));
     router.bind_free::<WorkflowPreview>(|inner, _, input| preview(inner, &input));
-    router.bind_free::<WorkflowMigrate>(|inner, _, input| {
-        crate::inbox_migrate::migrate(inner, &input)
-    });
+    router.bind_free::<WorkflowMigrate>(|inner, _, input| crate::inbox_migrate::migrate(inner, &input));
 }
 
 /// What the daemon keeps of the inbox beside the store.
@@ -306,15 +294,12 @@ pub(crate) fn workflow_titles(state: &State) -> Vec<(String, String)> {
 }
 
 pub(crate) fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
 fn store_error(error: InboxError) -> RpcError {
     match error {
-        InboxError::NotFound(message) => RpcError::new(ErrorKind::NotFound, message)
-            .hint("inbox.list shows the inboxes and folders"),
+        InboxError::NotFound(message) => RpcError::new(ErrorKind::NotFound, message).hint("inbox.list shows the inboxes and folders"),
         InboxError::Invalid(message) => RpcError::new(ErrorKind::Invalid, message),
         InboxError::TooNew => RpcError::new(ErrorKind::Unavailable, error.to_string()),
         InboxError::Db(cause) => {
@@ -353,40 +338,19 @@ fn publish_changed(state: &mut State, inbox: &str) {
 
 /// The `inbox` snapshot: the counts of every inbox.
 pub(crate) fn snapshot(state: &State) -> Vec<Value> {
-    state
-        .inbox
-        .store
-        .inboxes()
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|inbox| counts_json(state, &inbox.id))
-        .collect()
+    state.inbox.store.inboxes().unwrap_or_default().iter().filter_map(|inbox| counts_json(state, &inbox.id)).collect()
 }
 
 fn list(state: &mut State, _: &InboxListIn) -> Result<InboxListOut, RpcError> {
     let mut folders = Vec::new();
     for folder in state.inbox.store.folders().map_err(store_error)? {
-        let tags = state
-            .sessions
-            .item_tags((LOCAL_MACHINE, ItemKind::Folder, &folder.id))
-            .map_err(session_error)?;
-        folders.push(FolderRow {
-            id: folder.id,
-            machine: LOCAL.to_owned(),
-            name: folder.name,
-            parent: folder.parent,
-            position: folder.position,
-            collapsed: folder.collapsed,
-            tags,
-        });
+        let tags = state.sessions.item_tags((LOCAL_MACHINE, ItemKind::Folder, &folder.id)).map_err(session_error)?;
+        folders.push(FolderRow { id: folder.id, machine: LOCAL.to_owned(), name: folder.name, parent: folder.parent, position: folder.position, collapsed: folder.collapsed, tags });
     }
     let mut inboxes = Vec::new();
     for inbox in state.inbox.store.inboxes().map_err(store_error)? {
         let counts = state.inbox.store.counts(&inbox.id).map_err(store_error)?;
-        let tags = state
-            .sessions
-            .item_tags((LOCAL_MACHINE, ItemKind::Inbox, &inbox.id))
-            .map_err(session_error)?;
+        let tags = state.sessions.item_tags((LOCAL_MACHINE, ItemKind::Inbox, &inbox.id)).map_err(session_error)?;
         let folder_tags = enclosing_tags(&folders, inbox.folder.as_deref());
         inboxes.push(InboxRow {
             id: inbox.id,
@@ -400,20 +364,11 @@ fn list(state: &mut State, _: &InboxListIn) -> Result<InboxListOut, RpcError> {
             folder_tags,
         });
     }
-    Ok(InboxListOut {
-        inboxes,
-        folders,
-        machines: Vec::new(),
-    })
+    Ok(InboxListOut { inboxes, folders, machines: Vec::new() })
 }
 
 fn inbox_out(inbox: ::inbox::InboxRecord) -> InboxCreateOut {
-    InboxCreateOut {
-        id: inbox.id,
-        machine: LOCAL.to_owned(),
-        title: inbox.title,
-        folder: inbox.folder,
-    }
+    InboxCreateOut { id: inbox.id, machine: LOCAL.to_owned(), title: inbox.title, folder: inbox.folder }
 }
 
 /// Tells subscribers an inbox was made or changed, with its counts and where it sits.
@@ -426,11 +381,7 @@ fn create_inbox(inner: &Arc<Inner>, input: &InboxCreateIn) -> Result<InboxCreate
     let folder = input.folder.as_deref().map(own_id);
     let created = {
         let mut state = inner.state();
-        let created = state
-            .inbox
-            .store
-            .create_inbox(&input.title, folder, now_ms())
-            .map_err(store_error)?;
+        let created = state.inbox.store.create_inbox(&input.title, folder, now_ms()).map_err(store_error)?;
         publish_inbox(&mut state, &created);
         created
     };
@@ -467,22 +418,8 @@ pub(crate) fn make_inbox(state: &mut State, title: &str, folder: Option<&str>) -
 }
 
 fn update_inbox(state: &mut State, input: &InboxUpdateIn) -> Result<InboxCreateOut, RpcError> {
-    let folder = input
-        .folder
-        .as_deref()
-        .map(own_id)
-        .map(|id| if id.is_empty() { None } else { Some(id) });
-    let updated = state
-        .inbox
-        .store
-        .update_inbox(
-            own_id(&input.inbox),
-            input.title.as_deref(),
-            folder,
-            input.position,
-            own_parent(input.before.as_deref()),
-        )
-        .map_err(store_error)?;
+    let folder = input.folder.as_deref().map(own_id).map(|id| if id.is_empty() { None } else { Some(id) });
+    let updated = state.inbox.store.update_inbox(own_id(&input.inbox), input.title.as_deref(), folder, input.position, own_parent(input.before.as_deref())).map_err(store_error)?;
     publish_inbox(state, &updated);
     Ok(inbox_out(updated))
 }
@@ -496,43 +433,17 @@ fn delete_inbox(inner: &Arc<Inner>, input: &InboxDeleteIn) -> Result<InboxDelete
         }
         let feeders = state.inbox.delivering(id);
         if !feeders.is_empty() && !input.force {
-            let names: Vec<String> = feeders
-                .iter()
-                .map(|workflow| {
-                    state.inbox.workflows.get(workflow).map_or_else(
-                        || workflow.clone(),
-                        |known| format!("{} ({workflow})", known.name),
-                    )
-                })
-                .collect();
-            return Err(RpcError::new(
-                ErrorKind::Conflict,
-                format!("inbox {id} is delivered to by {}", names.join(", ")),
-            )
-            .hint("remove the deliver nodes, or pass force to delete the inbox anyway"));
+            let names: Vec<String> = feeders.iter().map(|workflow| state.inbox.workflows.get(workflow).map_or_else(|| workflow.clone(), |known| format!("{} ({workflow})", known.name))).collect();
+            return Err(RpcError::new(ErrorKind::Conflict, format!("inbox {id} is delivered to by {}", names.join(", "))).hint("remove the deliver nodes, or pass force to delete the inbox anyway"));
         }
         state.inbox.store.delete_inbox(id).map_err(store_error)?;
-        state
-            .sessions
-            .set_item_tags((LOCAL_MACHINE, ItemKind::Inbox, id), &[])
-            .map_err(session_error)?;
-        state.hub.publish(
-            Topic::Tags,
-            "tag.changed",
-            json!({ "kind": "inbox", "id": id, "tags": Vec::<String>::new() }),
-        );
-        state.hub.publish(
-            Topic::Inbox,
-            "inbox.deleted",
-            json!({ "machine": LOCAL, "inbox": id }),
-        );
+        state.sessions.set_item_tags((LOCAL_MACHINE, ItemKind::Inbox, id), &[]).map_err(session_error)?;
+        state.hub.publish(Topic::Tags, "tag.changed", json!({ "kind": "inbox", "id": id, "tags": Vec::<String>::new() }));
+        state.hub.publish(Topic::Inbox, "inbox.deleted", json!({ "machine": LOCAL, "inbox": id }));
     }
     wake(inner);
     crate::plugins::rebind_soon(inner);
-    Ok(InboxDeleteOut {
-        id: id.to_owned(),
-        machine: LOCAL.to_owned(),
-    })
+    Ok(InboxDeleteOut { id: id.to_owned(), machine: LOCAL.to_owned() })
 }
 
 /// The tags of `folder` and every folder around it, innermost first, each once. A loop in the rows ends the walk.
@@ -556,22 +467,11 @@ fn enclosing_tags(folders: &[FolderRow], folder: Option<&str>) -> Vec<String> {
 }
 
 fn folder_out(folder: ::inbox::FolderRecord) -> InboxFolderOut {
-    InboxFolderOut {
-        id: folder.id,
-        machine: LOCAL.to_owned(),
-        name: folder.name,
-        parent: folder.parent,
-        position: folder.position,
-        collapsed: folder.collapsed,
-    }
+    InboxFolderOut { id: folder.id, machine: LOCAL.to_owned(), name: folder.name, parent: folder.parent, position: folder.position, collapsed: folder.collapsed }
 }
 
 fn publish_folder(state: &mut State, folder: &::inbox::FolderRecord) {
-    state.hub.publish(
-        Topic::Inbox,
-        "inbox.folder.changed",
-        json!({ "machine": LOCAL, "folder": folder.id, "name": folder.name, "parent": folder.parent, "collapsed": folder.collapsed }),
-    );
+    state.hub.publish(Topic::Inbox, "inbox.folder.changed", json!({ "machine": LOCAL, "folder": folder.id, "name": folder.name, "parent": folder.parent, "collapsed": folder.collapsed }));
 }
 
 /// A folder input's bare id: `""` (and `local/`) is no folder.
@@ -579,23 +479,13 @@ fn own_parent(parent: Option<&str>) -> Option<Option<&str>> {
     parent.map(own_id).map(|id| (!id.is_empty()).then_some(id))
 }
 
-fn create_folder(
-    state: &mut State,
-    input: &InboxFolderCreateIn,
-) -> Result<InboxFolderOut, RpcError> {
-    let folder = state
-        .inbox
-        .store
-        .create_folder(&input.name, own_parent(input.parent.as_deref()).flatten())
-        .map_err(store_error)?;
+fn create_folder(state: &mut State, input: &InboxFolderCreateIn) -> Result<InboxFolderOut, RpcError> {
+    let folder = state.inbox.store.create_folder(&input.name, own_parent(input.parent.as_deref()).flatten()).map_err(store_error)?;
     publish_folder(state, &folder);
     Ok(folder_out(folder))
 }
 
-fn update_folder(
-    state: &mut State,
-    input: &InboxFolderUpdateIn,
-) -> Result<InboxFolderOut, RpcError> {
+fn update_folder(state: &mut State, input: &InboxFolderUpdateIn) -> Result<InboxFolderOut, RpcError> {
     let folder = state
         .inbox
         .store
@@ -614,32 +504,13 @@ fn update_folder(
     Ok(folder_out(folder))
 }
 
-fn delete_folder(
-    state: &mut State,
-    input: &InboxFolderDeleteIn,
-) -> Result<InboxFolderDeleteOut, RpcError> {
+fn delete_folder(state: &mut State, input: &InboxFolderDeleteIn) -> Result<InboxFolderDeleteOut, RpcError> {
     let id = own_id(&input.folder);
     let moved = state.inbox.store.delete_folder(id).map_err(store_error)?;
-    state
-        .sessions
-        .set_item_tags((LOCAL_MACHINE, ItemKind::Folder, id), &[])
-        .map_err(session_error)?;
-    state.hub.publish(
-        Topic::Tags,
-        "tag.changed",
-        json!({ "kind": "folder", "id": id, "tags": Vec::<String>::new() }),
-    );
-    state.hub.publish(
-        Topic::Inbox,
-        "inbox.folder.deleted",
-        json!({ "machine": LOCAL, "folder": id, "moved": moved.inboxes, "moved_folders": moved.folders }),
-    );
-    Ok(InboxFolderDeleteOut {
-        id: id.to_owned(),
-        machine: LOCAL.to_owned(),
-        moved: moved.inboxes,
-        moved_folders: moved.folders,
-    })
+    state.sessions.set_item_tags((LOCAL_MACHINE, ItemKind::Folder, id), &[]).map_err(session_error)?;
+    state.hub.publish(Topic::Tags, "tag.changed", json!({ "kind": "folder", "id": id, "tags": Vec::<String>::new() }));
+    state.hub.publish(Topic::Inbox, "inbox.folder.deleted", json!({ "machine": LOCAL, "folder": id, "moved": moved.inboxes, "moved_folders": moved.folders }));
+    Ok(InboxFolderDeleteOut { id: id.to_owned(), machine: LOCAL.to_owned(), moved: moved.inboxes, moved_folders: moved.folders })
 }
 
 fn item_list(state: &mut State, input: &InboxItemListIn) -> Result<InboxItemListOut, RpcError> {
@@ -661,7 +532,21 @@ fn item_list(state: &mut State, input: &InboxItemListIn) -> Result<InboxItemList
         .into_iter()
         .map(|row| {
             let tags = reach.tags(row.item.payload["repo"].as_str());
-            InboxItemRow { id: row.item.id, machine: LOCAL.to_owned(), title: row.item.title, url: row.item.url, kind: row.item.kind, state: row.item.state, last_event_at: row.item.last_event_at, unread: row.unread, archived_at: row.item.archived_at, archived_actor: row.item.archived_actor, archived_reason: row.item.archived_reason, tags, payload: row.item.payload }
+            InboxItemRow {
+                id: row.item.id,
+                machine: LOCAL.to_owned(),
+                title: row.item.title,
+                url: row.item.url,
+                kind: row.item.kind,
+                state: row.item.state,
+                last_event_at: row.item.last_event_at,
+                unread: row.unread,
+                archived_at: row.item.archived_at,
+                archived_actor: row.item.archived_actor,
+                archived_reason: row.item.archived_reason,
+                tags,
+                payload: row.item.payload,
+            }
         })
         .collect();
     Ok(InboxItemListOut { machine: LOCAL.to_owned(), inbox: input.inbox.clone(), items, next })
@@ -700,7 +585,8 @@ fn item_show(state: &mut State, input: &InboxItemShowIn) -> Result<InboxItemShow
     let item = state.inbox.store.get(&input.item).map_err(store_error)?;
     let inboxes = state.inbox.store.inboxes_of(&item.id).map_err(store_error)?;
     let events = state.inbox.store.events(&item.id, SHOWN_EVENTS).map_err(store_error)?;
-    let events = events.into_iter().map(|e| InboxItemEvent { kind: e.kind, transition: e.transition, attention: e.attention, summary: e.summary, detail: e.detail, created_at: e.created_at }).collect();
+    let events =
+        events.into_iter().map(|e| InboxItemEvent { kind: e.kind, transition: e.transition, attention: e.attention, summary: e.summary, detail: e.detail, created_at: e.created_at }).collect();
     Ok(InboxItemShowOut {
         id: item.id,
         machine: LOCAL.to_owned(),
@@ -749,7 +635,14 @@ fn archive(state: &mut State, input: &InboxItemArchiveIn) -> Result<InboxItemArc
         announce_item(state, &done.item.id).map_err(store_error)?;
     }
     let item = done.item;
-    Ok(InboxItemArchiveOut { id: item.id, machine: LOCAL.to_owned(), archived: item.archived_at.is_some(), archived_at: item.archived_at, archived_actor: item.archived_actor, archived_reason: item.archived_reason })
+    Ok(InboxItemArchiveOut {
+        id: item.id,
+        machine: LOCAL.to_owned(),
+        archived: item.archived_at.is_some(),
+        archived_at: item.archived_at,
+        archived_actor: item.archived_actor,
+        archived_reason: item.archived_reason,
+    })
 }
 
 /// The membership source of posted items. It has no `/`, so it never matches a workflow source (`<workflow>/<node>`), whose polls
@@ -768,7 +661,8 @@ fn post(state: &mut State, input: &InboxItemPostIn) -> Result<InboxItemPostOut, 
     if let Some(body) = input.body.as_deref().filter(|body| !body.trim().is_empty()) {
         payload["body"] = json!(body);
     }
-    let observation = Observation { key_kind: POST_SOURCE.to_owned(), key_scope: input.inbox.clone(), key_id: key.clone(), title, url, kind: "post".to_owned(), state: "open".to_owned(), updated_at: 0, payload };
+    let observation =
+        Observation { key_kind: POST_SOURCE.to_owned(), key_scope: input.inbox.clone(), key_id: key.clone(), title, url, kind: "post".to_owned(), state: "open".to_owned(), updated_at: 0, payload };
     let (id, outcome) = state.inbox.store.upsert(&observation, now_ms()).map_err(store_error)?;
     state.inbox.store.add_member(&input.inbox, &id, POST_SOURCE).map_err(store_error)?;
     announce_item(state, &id).map_err(store_error)?;
@@ -809,17 +703,9 @@ fn refresh(inner: &Arc<Inner>, input: &WorkflowRefreshIn) -> Result<WorkflowRefr
             if !inbox.has_inbox(address) {
                 return Err(no_inbox(address));
             }
-            inbox
-                .workflows
-                .values()
-                .flat_map(|workflow| sources_of(inbox, workflow, Some(address)))
-                .collect()
+            inbox.workflows.values().flat_map(|workflow| sources_of(inbox, workflow, Some(address))).collect()
         }
-        (None, None) => inbox
-            .workflows
-            .values()
-            .flat_map(|workflow| sources_of(inbox, workflow, None))
-            .collect(),
+        (None, None) => inbox.workflows.values().flat_map(|workflow| sources_of(inbox, workflow, None)).collect(),
     };
     for address in &wanted {
         if let Some(status) = inbox.sources.get_mut(address) {
@@ -829,10 +715,7 @@ fn refresh(inner: &Arc<Inner>, input: &WorkflowRefreshIn) -> Result<WorkflowRefr
     }
     drop(state);
     wake(inner);
-    Ok(WorkflowRefreshOut {
-        machine: LOCAL.to_owned(),
-        sources: wanted,
-    })
+    Ok(WorkflowRefreshOut { machine: LOCAL.to_owned(), sources: wanted })
 }
 
 /// The addresses of a workflow's polled sources: the source nodes wired to a deliver node whose inbox exists, narrowed to those
@@ -843,10 +726,7 @@ fn sources_of(inbox_state: &InboxState, workflow: &Workflow, inbox: Option<&str>
         .iter()
         .filter(|node| matches!(node.kind, NodeKind::Source(_)))
         .filter(|node| {
-            let fed: Vec<String> = inbox_state.deliveries(workflow, &node.id)
-                .into_iter()
-                .filter_map(|(_, inbox)| inbox)
-                .collect();
+            let fed: Vec<String> = inbox_state.deliveries(workflow, &node.id).into_iter().filter_map(|(_, inbox)| inbox).collect();
             let notifies = inbox.is_none() && (!workflow.notifies_of(&node.id).is_empty() || !workflow.starts_of(&node.id).is_empty());
             notifies || (!fed.is_empty() && inbox.is_none_or(|wanted| fed.iter().any(|target| target == wanted)))
         })
@@ -939,16 +819,8 @@ fn reload(inner: &Arc<Inner>) {
     let gone: Vec<String> = {
         let mut state = inner.state();
         state.inbox.files = present.iter().map(|found| (found.id.clone(), found.file.clone())).collect();
-        let known = state
-            .inbox
-            .read_text
-            .keys()
-            .chain(state.inbox.workflows.keys())
-            .chain(state.inbox.errors.keys());
-        let mut gone: Vec<String> = known
-            .filter(|id| !present.iter().any(|found| found.id == **id))
-            .cloned()
-            .collect();
+        let known = state.inbox.read_text.keys().chain(state.inbox.workflows.keys()).chain(state.inbox.errors.keys());
+        let mut gone: Vec<String> = known.filter(|id| !present.iter().any(|found| found.id == **id)).cloned().collect();
         gone.sort();
         gone.dedup();
         gone
@@ -1000,16 +872,8 @@ fn error_file(inner: &Inner, stem: &str) -> PathBuf {
 fn accept(inner: &Arc<Inner>, workflow: Workflow, text: String) {
     let _ = std::fs::remove_file(error_file(inner, &workflow.id));
     let id = workflow.id.clone();
-    let scripts: Vec<String> = workflow
-        .scripts()
-        .map(|(node, _)| node.id.clone())
-        .collect();
-    let notifies: Vec<String> = workflow
-        .nodes
-        .iter()
-        .filter(|node| matches!(node.kind, NodeKind::Notify(_)))
-        .map(|node| node.id.clone())
-        .collect();
+    let scripts: Vec<String> = workflow.scripts().map(|(node, _)| node.id.clone()).collect();
+    let notifies: Vec<String> = workflow.nodes.iter().filter(|node| matches!(node.kind, NodeKind::Notify(_))).map(|node| node.id.clone()).collect();
     let starts: Vec<String> = workflow.nodes.iter().filter(|node| matches!(node.kind, NodeKind::Start(_))).map(|node| node.id.clone()).collect();
     {
         let mut state = inner.state();
@@ -1024,11 +888,7 @@ fn accept(inner: &Arc<Inner>, workflow: Workflow, text: String) {
         state.inbox.read_text.insert(id.clone(), text);
         state.inbox.workflows.insert(id.clone(), workflow);
         sync_sources(&mut state.inbox);
-        state.hub.publish(
-            Topic::Inbox,
-            "workflow.changed",
-            json!({ "machine": LOCAL, "workflow": id, "error": null }),
-        );
+        state.hub.publish(Topic::Inbox, "workflow.changed", json!({ "machine": LOCAL, "workflow": id, "error": null }));
     }
     wake(inner);
 }
@@ -1047,16 +907,8 @@ fn refuse(inner: &Arc<Inner>, stem: &str, error: &str, text: Option<String>) {
         state.inbox.read_text.insert(stem.to_owned(), text);
     }
     let file = state.inbox.files.get(stem).map_or_else(|| format!("{DIR}/{stem}.{WORKFLOW_EXTENSION}"), |file| file.shown.clone());
-    state.hub.publish(
-        Topic::Config,
-        "config.invalid",
-        json!({ "file": file, "error": error }),
-    );
-    state.hub.publish(
-        Topic::Inbox,
-        "workflow.changed",
-        json!({ "machine": LOCAL, "workflow": stem, "error": error }),
-    );
+    state.hub.publish(Topic::Config, "config.invalid", json!({ "file": file, "error": error }));
+    state.hub.publish(Topic::Inbox, "workflow.changed", json!({ "machine": LOCAL, "workflow": stem, "error": error }));
 }
 
 /// A workflow file that is gone: its items stay in their inboxes, which just get no more updates from it.
@@ -1079,11 +931,7 @@ fn forget(state: &mut State, stem: &str) {
     state.inbox.notify_errors.retain(|address, _| !address.starts_with(&format!("{stem}/")));
     state.inbox.start_errors.retain(|address, _| !address.starts_with(&format!("{stem}/")));
     sync_sources(&mut state.inbox);
-    state.hub.publish(
-        Topic::Inbox,
-        "workflow.changed",
-        json!({ "machine": LOCAL, "workflow": stem, "error": null }),
-    );
+    state.hub.publish(Topic::Inbox, "workflow.changed", json!({ "machine": LOCAL, "workflow": stem, "error": null }));
 }
 
 // ---- workflow ops ------------------------------------------------------------
@@ -1095,10 +943,12 @@ fn locate(inner: &Inner, id: &str) -> Option<WorkflowFile> {
         return Some(file.clone());
     }
     let (plugin, stem) = id.split_once(':')?;
-    folders(inner)
-        .into_iter()
-        .find(|folder| folder.plugin == plugin)
-        .map(|folder| WorkflowFile { path: folder.path.join(format!("{stem}.{WORKFLOW_EXTENSION}")), shown: shown_path(&folder, stem), plugin: Some(folder.plugin), writable: folder.writable })
+    folders(inner).into_iter().find(|folder| folder.plugin == plugin).map(|folder| WorkflowFile {
+        path: folder.path.join(format!("{stem}.{WORKFLOW_EXTENSION}")),
+        shown: shown_path(&folder, stem),
+        plugin: Some(folder.plugin),
+        writable: folder.writable,
+    })
 }
 
 /// The file of a workflow an op may change.
@@ -1106,15 +956,17 @@ fn writable_file(inner: &Inner, id: &str) -> Result<WorkflowFile, RpcError> {
     let file = locate(inner, id).ok_or_else(|| no_workflow(inner, id))?;
     if !file.writable {
         let plugin = file.plugin.as_deref().unwrap_or("another collection");
-        return Err(RpcError::new(ErrorKind::Invalid, format!("workflow {id} belongs to plugin {plugin}, which ktrlr does not edit: it is installed, in another collection or at an outside path; nothing changed"))
-            .hint("copy it into one of your plugins (ktrl plugin copy workflow), change the plugin's inputs, or edit the file in the plugin's own folder"));
+        return Err(RpcError::new(
+            ErrorKind::Invalid,
+            format!("workflow {id} belongs to plugin {plugin}, which ktrlr does not edit: it is installed, in another collection or at an outside path; nothing changed"),
+        )
+        .hint("copy it into one of your plugins (ktrl plugin copy workflow), change the plugin's inputs, or edit the file in the plugin's own folder"));
     }
     Ok(file)
 }
 
 fn invalid_workflow(error: impl Into<String>) -> RpcError {
-    RpcError::new(ErrorKind::Invalid, error)
-        .hint("workflow.get shows a workflow's file; the docs list the node types")
+    RpcError::new(ErrorKind::Invalid, error).hint("workflow.get shows a workflow's file; the docs list the node types")
 }
 
 fn no_workflow(inner: &Inner, id: &str) -> RpcError {
@@ -1135,14 +987,8 @@ pub(crate) fn plugin_workflow_ids(state: &State, plugin: &str) -> Vec<String> {
 }
 
 fn workflow_list(inner: &Inner, state: &mut State, _: &WorkflowListIn) -> Result<WorkflowListOut, RpcError> {
-    let tags: BTreeMap<String, Vec<String>> = state
-        .sessions
-        .tagged(ItemKind::Workflow)
-        .map_err(session_error)?
-        .into_iter()
-        .filter(|(machine, _, _)| machine == LOCAL_MACHINE)
-        .map(|(_, id, tags)| (id, tags))
-        .collect();
+    let tags: BTreeMap<String, Vec<String>> =
+        state.sessions.tagged(ItemKind::Workflow).map_err(session_error)?.into_iter().filter(|(machine, _, _)| machine == LOCAL_MACHINE).map(|(_, id, tags)| (id, tags)).collect();
     let tags_of = |id: &str| tags.get(id).cloned().unwrap_or_default();
     let inbox = &state.inbox;
     let mut workflows: Vec<WorkflowRow> = inbox
@@ -1165,23 +1011,17 @@ fn workflow_list(inner: &Inner, state: &mut State, _: &WorkflowListIn) -> Result
         })
         .collect();
     // A file that never read has no workflow; it still shows with its error.
-    workflows.extend(
-        inbox
-            .errors
-            .iter()
-            .filter(|(id, _)| !inbox.workflows.contains_key(*id))
-            .map(|(id, error)| WorkflowRow {
-                id: id.clone(),
-                machine: LOCAL.to_owned(),
-                title: id.clone(),
-                error: Some(error.clone()),
-                job: Piece::Workflow(id).job(),
-                on: false,
-                new: false,
-                stopped: None,
-                tags: tags_of(id),
-            }),
-    );
+    workflows.extend(inbox.errors.iter().filter(|(id, _)| !inbox.workflows.contains_key(*id)).map(|(id, error)| WorkflowRow {
+        id: id.clone(),
+        machine: LOCAL.to_owned(),
+        title: id.clone(),
+        error: Some(error.clone()),
+        job: Piece::Workflow(id).job(),
+        on: false,
+        new: false,
+        stopped: None,
+        tags: tags_of(id),
+    }));
     workflows.sort_by(|a, b| a.id.cmp(&b.id));
 
     let now = (inner.options.clock)();
@@ -1195,26 +1035,16 @@ fn workflow_list(inner: &Inner, state: &mut State, _: &WorkflowListIn) -> Result
             };
             let runs_now = matches!(node.kind, NodeKind::Start(_)) && !cron_feeds(workflow, &node.id).is_empty();
             let (kind, last_poll_at, error) = match &node.kind {
-                NodeKind::Deliver(deliver) => {
-                    ("deliver".to_owned(), None, inbox.deliver_error(&workflow.id, deliver))
-                }
+                NodeKind::Deliver(deliver) => ("deliver".to_owned(), None, inbox.deliver_error(&workflow.id, deliver)),
                 NodeKind::Notify(_) => ("notify".to_owned(), None, inbox.notify_errors.get(&address).cloned()),
                 NodeKind::Start(start) => (start.type_name().to_owned(), None, inbox.start_errors.get(&address).cloned()),
                 NodeKind::Script(_) => {
                     let status = inbox.scripts.get(&address);
-                    (
-                        "script".to_owned(),
-                        status.and_then(|s| s.last_run_at),
-                        status.and_then(|s| s.error.clone()),
-                    )
+                    ("script".to_owned(), status.and_then(|s| s.last_run_at), status.and_then(|s| s.error.clone()))
                 }
                 NodeKind::Source(source) => {
                     let status = inbox.sources.get(&address);
-                    (
-                        source.type_name().to_owned(),
-                        status.and_then(|s| s.last_poll_at),
-                        status.and_then(|s| s.error.clone()),
-                    )
+                    (source.type_name().to_owned(), status.and_then(|s| s.last_poll_at), status.and_then(|s| s.error.clone()))
                 }
             };
             sources.push(SourceRow {
@@ -1230,11 +1060,7 @@ fn workflow_list(inner: &Inner, state: &mut State, _: &WorkflowListIn) -> Result
             });
         }
     }
-    Ok(WorkflowListOut {
-        workflows,
-        sources,
-        machines: Vec::new(),
-    })
+    Ok(WorkflowListOut { workflows, sources, machines: Vec::new() })
 }
 
 /// The cron sources that feed `node`, by node id.
@@ -1272,68 +1098,45 @@ fn run_now(inner: &Arc<Inner>, input: &WorkflowRunIn) -> Result<WorkflowRunOut, 
     let run = route::run(&workflow, &runtime, &sources, &kv, &mut |writes| overlay.borrow_mut().apply(writes));
     let reached = run.started.get(&node.id).into_iter().flatten().find_map(|message| rules::occurrence(message).map(|(item, _)| (item, message.clone())));
     let Some((item, message)) = reached else {
-        return Err(RpcError::new(ErrorKind::Invalid, format!("the cron's message for {} did not reach node {:?}: a script dropped it", ktrlr_kernel::cron::clock_text(&due), input.node)).hint("workflow.preview shows where it stops"));
+        return Err(RpcError::new(ErrorKind::Invalid, format!("the cron's message for {} did not reach node {:?}: a script dropped it", ktrlr_kernel::cron::clock_text(&due), input.node))
+            .hint("workflow.preview shows where it stops"));
     };
-    let pending = crate::workflow_starts::Pending { workflow_id: workflow.id.clone(), workflow_name: workflow.name.clone(), node: node.id.clone(), start: start.clone(), messages: vec![(item, message)], skip_at_cap: false };
+    let pending = crate::workflow_starts::Pending {
+        workflow_id: workflow.id.clone(),
+        workflow_name: workflow.name.clone(),
+        node: node.id.clone(),
+        start: start.clone(),
+        messages: vec![(item, message)],
+        skip_at_cap: false,
+    };
     let (session, run_id) = crate::workflow_starts::run_now(inner, &pending)?;
     Ok(WorkflowRunOut { machine: LOCAL.to_owned(), workflow: workflow.id.clone(), node: node.id.clone(), session, run_id })
 }
 
-fn workflow_create(
-    inner: &Arc<Inner>,
-    input: &WorkflowCreateIn,
-) -> Result<WorkflowCreateOut, RpcError> {
+fn workflow_create(inner: &Arc<Inner>, input: &WorkflowCreateIn) -> Result<WorkflowCreateOut, RpcError> {
     let title = input.title.trim();
     let target = crate::plugin_move::create_target(inner, input.plugin.as_deref())?;
     let folder = target.folder.join(plugins::PLUGIN_WORKFLOWS);
     let qualified = |stem: &str| format!("{}:{stem}", target.name);
-    std::fs::create_dir_all(&folder).map_err(|e| {
-        RpcError::new(
-            ErrorKind::Unavailable,
-            format!("cannot make the workflow folder: {e}"),
-        )
-    })?;
+    std::fs::create_dir_all(&folder).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot make the workflow folder: {e}")))?;
     let text = graph::to_text(&json!({ "name": title, "nodes": [] })).map_err(invalid_workflow)?;
     // `create_new` makes a clash with a hand-named file an error instead of an overwrite; ids are random, so one retry is plenty.
     let mut stem = ::inbox::new_workflow_id();
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(folder.join(format!("{stem}.{WORKFLOW_EXTENSION}")));
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(folder.join(format!("{stem}.{WORKFLOW_EXTENSION}")));
     if file.is_err() {
         stem = ::inbox::new_workflow_id();
-        file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(folder.join(format!("{stem}.{WORKFLOW_EXTENSION}")));
+        file = std::fs::OpenOptions::new().write(true).create_new(true).open(folder.join(format!("{stem}.{WORKFLOW_EXTENSION}")));
     }
     let id = qualified(&stem);
-    let mut file = file.map_err(|e| {
-        RpcError::new(
-            ErrorKind::Unavailable,
-            format!("cannot write the workflow file: {e}"),
-        )
-    })?;
-    std::io::Write::write_all(&mut file, text.as_bytes()).map_err(|e| {
-        RpcError::new(
-            ErrorKind::Unavailable,
-            format!("cannot write the workflow file: {e}"),
-        )
-    })?;
+    let mut file = file.map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot write the workflow file: {e}")))?;
+    std::io::Write::write_all(&mut file, text.as_bytes()).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot write the workflow file: {e}")))?;
     drop(file);
     reload(inner);
     plugins::made_here(inner, &[Piece::Workflow(&id)]);
-    Ok(WorkflowCreateOut {
-        id,
-        machine: LOCAL.to_owned(),
-        title: title.to_owned(),
-    })
+    Ok(WorkflowCreateOut { id, machine: LOCAL.to_owned(), title: title.to_owned() })
 }
 
-fn workflow_delete(
-    inner: &Arc<Inner>,
-    input: &WorkflowDeleteIn,
-) -> Result<WorkflowDeleteOut, RpcError> {
+fn workflow_delete(inner: &Arc<Inner>, input: &WorkflowDeleteIn) -> Result<WorkflowDeleteOut, RpcError> {
     let id = own_id(&input.workflow);
     if !workflow::valid_id(id) {
         return Err(no_workflow(inner, id));
@@ -1343,10 +1146,7 @@ fn workflow_delete(
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(no_workflow(inner, id)),
         Err(e) => {
-            return Err(RpcError::new(
-                ErrorKind::Unavailable,
-                format!("cannot delete the workflow file: {e}"),
-            ));
+            return Err(RpcError::new(ErrorKind::Unavailable, format!("cannot delete the workflow file: {e}")));
         }
     }
     reload(inner);
@@ -1354,67 +1154,42 @@ fn workflow_delete(
     plugins::forget_jobs(inner, |switched| switched == job);
     {
         let mut state = inner.state();
-        state
-            .sessions
-            .set_item_tags((LOCAL_MACHINE, ItemKind::Workflow, id), &[])
-            .map_err(session_error)?;
-        state.hub.publish(
-            Topic::Tags,
-            "tag.changed",
-            json!({ "kind": "workflow", "id": id, "tags": Vec::<String>::new() }),
-        );
+        state.sessions.set_item_tags((LOCAL_MACHINE, ItemKind::Workflow, id), &[]).map_err(session_error)?;
+        state.hub.publish(Topic::Tags, "tag.changed", json!({ "kind": "workflow", "id": id, "tags": Vec::<String>::new() }));
     }
-    Ok(WorkflowDeleteOut {
-        id: id.to_owned(),
-        machine: LOCAL.to_owned(),
-    })
+    Ok(WorkflowDeleteOut { id: id.to_owned(), machine: LOCAL.to_owned() })
 }
 
-fn workflow_rename(
-    inner: &Arc<Inner>,
-    input: &WorkflowRenameIn,
-) -> Result<WorkflowCreateOut, RpcError> {
+fn workflow_rename(inner: &Arc<Inner>, input: &WorkflowRenameIn) -> Result<WorkflowCreateOut, RpcError> {
     let id = own_id(&input.workflow);
     if !workflow::valid_id(id) {
         return Err(no_workflow(inner, id));
     }
     let title = input.title.trim();
     let path = writable_file(inner, id)?.path;
-    let text = std::fs::read_to_string(&path).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            no_workflow(inner, id)
-        } else {
-            RpcError::new(
-                ErrorKind::Unavailable,
-                format!("cannot read the workflow file: {e}"),
-            )
-        }
-    })?;
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { no_workflow(inner, id) } else { RpcError::new(ErrorKind::Unavailable, format!("cannot read the workflow file: {e}")) })?;
     let renamed = graph::rename_text(&text, title).map_err(invalid_workflow)?;
     // Same temporary name as `workflow.put`: the reload skips it and the watcher only reacts to `.yaml`.
     let temporary = temporary_beside(&path);
-    std::fs::write(&temporary, &renamed)
-        .and_then(|()| std::fs::rename(&temporary, &path))
-        .map_err(|e| {
-            let _ = std::fs::remove_file(&temporary);
-            RpcError::new(
-                ErrorKind::Unavailable,
-                format!("cannot write the workflow file: {e}"),
-            )
-        })?;
+    std::fs::write(&temporary, &renamed).and_then(|()| std::fs::rename(&temporary, &path)).map_err(|e| {
+        let _ = std::fs::remove_file(&temporary);
+        RpcError::new(ErrorKind::Unavailable, format!("cannot write the workflow file: {e}"))
+    })?;
     reload(inner);
-    Ok(WorkflowCreateOut {
-        id: id.to_owned(),
-        machine: LOCAL.to_owned(),
-        title: title.to_owned(),
-    })
+    Ok(WorkflowCreateOut { id: id.to_owned(), machine: LOCAL.to_owned(), title: title.to_owned() })
 }
 
 /// The machines a workflow's start nodes start sessions on, this one included: where its live sessions can be.
 pub(crate) fn start_machines(inner: &Inner, id: &str) -> BTreeSet<String> {
     let state = inner.state();
     let starts = state.inbox.workflows.get(id).into_iter().flat_map(|workflow| workflow.nodes.iter());
-    let mut machines: BTreeSet<String> = starts.filter_map(|node| match &node.kind { NodeKind::Start(start) => start.machine().map(str::to_owned), _ => None }).collect();
+    let mut machines: BTreeSet<String> = starts
+        .filter_map(|node| match &node.kind {
+            NodeKind::Start(start) => start.machine().map(str::to_owned),
+            _ => None,
+        })
+        .collect();
     machines.insert(LOCAL.to_owned());
     machines
 }
@@ -1532,7 +1307,8 @@ fn place_file(from: &Path, to: &Path, text: Option<&str>) -> std::io::Result<()>
 /// A workflow's file as it is on disk, and its plugin: what `plugin.move` and `plugin.copy` start from.
 pub(crate) fn workflow_text(inner: &Inner, id: &str) -> Result<(String, Option<String>), RpcError> {
     let file = locate(inner, id).ok_or_else(|| no_workflow(inner, id))?;
-    let text = std::fs::read_to_string(&file.path).map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { no_workflow(inner, id) } else { RpcError::new(ErrorKind::Unavailable, format!("cannot read the workflow file: {e}")) })?;
+    let text = std::fs::read_to_string(&file.path)
+        .map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { no_workflow(inner, id) } else { RpcError::new(ErrorKind::Unavailable, format!("cannot read the workflow file: {e}")) })?;
     Ok((text, file.plugin))
 }
 
@@ -1601,26 +1377,13 @@ fn workflow_get(inner: &Arc<Inner>, input: &WorkflowGetIn) -> Result<WorkflowGet
         return Err(no_workflow(inner, id));
     }
     let path = locate(inner, id).ok_or_else(|| no_workflow(inner, id))?.path;
-    let text = std::fs::read_to_string(&path).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            no_workflow(inner, id)
-        } else {
-            RpcError::new(
-                ErrorKind::Unavailable,
-                format!("cannot read the workflow file: {e}"),
-            )
-        }
-    })?;
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { no_workflow(inner, id) } else { RpcError::new(ErrorKind::Unavailable, format!("cannot read the workflow file: {e}")) })?;
     let mut error = inner.state().inbox.errors.get(id).cloned();
     let (graph, ports) = match graph::from_text(id, &text) {
         Ok(graph) => {
-            let ports = workflow::parse(id, &text)
-                .map(|workflow| graph::ports(&workflow))
-                .unwrap_or_default();
-            (
-                Some(from_json::<WorkflowGraph>(graph)?),
-                from_json::<BTreeMap<String, NodePorts>>(ports)?,
-            )
+            let ports = workflow::parse(id, &text).map(|workflow| graph::ports(&workflow)).unwrap_or_default();
+            (Some(from_json::<WorkflowGraph>(graph)?), from_json::<BTreeMap<String, NodePorts>>(ports)?)
         }
         Err(parse_error) => {
             error.get_or_insert(parse_error);
@@ -1645,16 +1408,7 @@ fn workflow_get(inner: &Arc<Inner>, input: &WorkflowGetIn) -> Result<WorkflowGet
         }
         errors
     };
-    Ok(WorkflowGetOut {
-        id: id.to_owned(),
-        machine: LOCAL.to_owned(),
-        path: absolute_path(&path),
-        text,
-        error,
-        graph,
-        ports,
-        node_errors,
-    })
+    Ok(WorkflowGetOut { id: id.to_owned(), machine: LOCAL.to_owned(), path: absolute_path(&path), text, error, graph, ports, node_errors })
 }
 
 fn workflow_put(inner: &Arc<Inner>, input: &WorkflowPutIn) -> Result<WorkflowPutOut, RpcError> {
@@ -1668,24 +1422,15 @@ fn workflow_put(inner: &Arc<Inner>, input: &WorkflowPutIn) -> Result<WorkflowPut
     }
     let created = !path.exists();
     let temporary = temporary_beside(&path);
-    std::fs::write(&temporary, text)
-        .and_then(|()| std::fs::rename(&temporary, &path))
-        .map_err(|e| {
-            let _ = std::fs::remove_file(&temporary);
-            RpcError::new(
-                ErrorKind::Unavailable,
-                format!("cannot write the workflow file: {e}"),
-            )
-        })?;
+    std::fs::write(&temporary, text).and_then(|()| std::fs::rename(&temporary, &path)).map_err(|e| {
+        let _ = std::fs::remove_file(&temporary);
+        RpcError::new(ErrorKind::Unavailable, format!("cannot write the workflow file: {e}"))
+    })?;
     reload(inner);
     if created {
         plugins::made_here(inner, &[Piece::Workflow(id)]);
     }
-    Ok(WorkflowPutOut {
-        id: id.to_owned(),
-        machine: LOCAL.to_owned(),
-        created,
-    })
+    Ok(WorkflowPutOut { id: id.to_owned(), machine: LOCAL.to_owned(), created })
 }
 
 /// Refuses a deliver node that names an inbox by id when the workflow's plugin binds that inbox to a key: the file is shared by every
@@ -1709,31 +1454,10 @@ fn refuse_bound_ids(inner: &Inner, workflow: &Workflow) -> Result<(), RpcError> 
 
 fn preview(inner: &Arc<Inner>, input: &WorkflowPreviewIn) -> Result<WorkflowPreviewOut, RpcError> {
     let id = own_id(&input.workflow);
-    let workflow = if let Some(text) = &input.text {
-        check_workflow(id, text).map_err(invalid_workflow)?
-    } else {
-        inner
-            .state()
-            .inbox
-            .workflows
-            .get(id)
-            .cloned()
-            .ok_or_else(|| no_workflow(inner, id))?
-    };
-    if let Some(unknown) = input
-        .input
-        .iter()
-        .flat_map(|input| input.keys())
-        .find(|node| {
-            !matches!(
-                workflow.node(node).map(|node| &node.kind),
-                Some(NodeKind::Source(_))
-            )
-        })
-    {
-        return Err(invalid_workflow(format!(
-            "input names {unknown:?}, which is not a source node of the workflow"
-        )));
+    let workflow =
+        if let Some(text) = &input.text { check_workflow(id, text).map_err(invalid_workflow)? } else { inner.state().inbox.workflows.get(id).cloned().ok_or_else(|| no_workflow(inner, id))? };
+    if let Some(unknown) = input.input.iter().flat_map(|input| input.keys()).find(|node| !matches!(workflow.node(node).map(|node| &node.kind), Some(NodeKind::Source(_)))) {
+        return Err(invalid_workflow(format!("input names {unknown:?}, which is not a source node of the workflow")));
     }
     let runtime = route::compile(&workflow).map_err(invalid_workflow)?;
 
@@ -1748,13 +1472,7 @@ fn preview(inner: &Arc<Inner>, input: &WorkflowPreviewIn) -> Result<WorkflowPrev
             Some(messages) => messages.as_array().cloned().unwrap_or_default(),
             None => {
                 let settings = format!("{source:?}");
-                let cached = inner
-                    .state()
-                    .inbox
-                    .snapshots
-                    .get(&workflow.address(&node.id))
-                    .filter(|(polled_with, _)| *polled_with == settings)
-                    .map(|(_, messages)| messages.clone());
+                let cached = inner.state().inbox.snapshots.get(&workflow.address(&node.id)).filter(|(polled_with, _)| *polled_with == settings).map(|(_, messages)| messages.clone());
                 match cached {
                     Some(messages) => messages,
                     // Nothing polled yet, or the unsaved text changed the source: ask once and keep the answer to this call.
@@ -1771,13 +1489,8 @@ fn preview(inner: &Arc<Inner>, input: &WorkflowPreviewIn) -> Result<WorkflowPrev
         sources.insert(node.id.clone(), messages);
     }
 
-    let (overlay, kv) = OverlayKv::over(Rc::new(RefCell::new(StoreKv {
-        inner: inner.clone(),
-        workflow: workflow.id.clone(),
-    })));
-    let run = route::run(&workflow, &runtime, &sources, &kv, &mut |writes| {
-        overlay.borrow_mut().apply(writes)
-    });
+    let (overlay, kv) = OverlayKv::over(Rc::new(RefCell::new(StoreKv { inner: inner.clone(), workflow: workflow.id.clone() })));
+    let run = route::run(&workflow, &runtime, &sources, &kv, &mut |writes| overlay.borrow_mut().apply(writes));
 
     let nodes = workflow
         .topological_order()
@@ -1796,13 +1509,7 @@ fn preview(inner: &Arc<Inner>, input: &WorkflowPreviewIn) -> Result<WorkflowPrev
                     (start.type_name(), ids, None)
                 }
                 NodeKind::Deliver(deliver) => {
-                    let mut ids: Vec<String> = run
-                        .landed
-                        .get(&node.id)
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|message| message["id"].as_str().map(str::to_owned))
-                        .collect();
+                    let mut ids: Vec<String> = run.landed.get(&node.id).into_iter().flatten().filter_map(|message| message["id"].as_str().map(str::to_owned)).collect();
                     ids.dedup();
                     ("deliver", ids, inner.state().inbox.deliver_error(&workflow.id, deliver))
                 }
@@ -1814,19 +1521,12 @@ fn preview(inner: &Arc<Inner>, input: &WorkflowPreviewIn) -> Result<WorkflowPrev
                 emitted: report.emitted.into_iter().map(|port| PreviewPort { count: port.count, sample: port.sample }).collect(),
                 dropped: report.dropped,
                 logs: report.logs,
-                error: report
-                    .error
-                    .or_else(|| source_errors.get(&node.id).cloned())
-                    .or(deliver_error),
+                error: report.error.or_else(|| source_errors.get(&node.id).cloned()).or(deliver_error),
                 items,
             }
         })
         .collect();
-    Ok(WorkflowPreviewOut {
-        machine: LOCAL.to_owned(),
-        workflow: workflow.id,
-        nodes,
-    })
+    Ok(WorkflowPreviewOut { machine: LOCAL.to_owned(), workflow: workflow.id, nodes })
 }
 
 enum Signal {
@@ -1887,10 +1587,7 @@ fn watch_folder(folder: &Path, signals: Sender<Signal>) -> Option<notify::Recomm
     let live = signals.clone();
     let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         if let Ok(event) = event
-            && event.paths.iter().any(|path| {
-                path.extension()
-                    .is_some_and(|ext| ext == WORKFLOW_EXTENSION)
-            })
+            && event.paths.iter().any(|path| path.extension().is_some_and(|ext| ext == WORKFLOW_EXTENSION))
         {
             let _ = signals.send(Signal::Change);
         }
@@ -1941,10 +1638,7 @@ fn sync_sources(inbox: &mut InboxState) -> Vec<Job> {
                 continue;
             };
             let reached = inbox.deliveries(workflow, &node.id);
-            let deliveries: Vec<(String, String)> = reached
-                .iter()
-                .filter_map(|(node, target)| Some((node.clone(), target.clone()?)))
-                .collect();
+            let deliveries: Vec<(String, String)> = reached.iter().filter_map(|(node, target)| Some((node.clone(), target.clone()?))).collect();
             let notifies: Vec<_> = workflow.notifies_of(&node.id).into_iter().map(|(node, notify)| (&node.id, notify)).collect();
             let starts: Vec<_> = workflow.starts_of(&node.id).into_iter().map(|(node, start)| (&node.id, start)).collect();
             if deliveries.is_empty() && notifies.is_empty() && starts.is_empty() {
@@ -1958,33 +1652,15 @@ fn sync_sources(inbox: &mut InboxState) -> Vec<Job> {
                     address.clone()
                 }
             };
-            let scripts: Vec<_> = workflow
-                .scripts()
-                .map(|(node, script)| (&node.id, script))
-                .collect();
+            let scripts: Vec<_> = workflow.scripts().map(|(node, script)| (&node.id, script)).collect();
             let signature = format!("{source:?}{reached:?}{scripts:?}{notifies:?}{starts:?}{:?}", workflow.wires);
             let status = inbox.sources.entry(address.clone()).or_default();
             if status.signature != signature {
                 status.signature.clone_from(&signature);
                 status.force = true;
             }
-            let generation = inbox
-                .generations
-                .get(&workflow.id)
-                .copied()
-                .unwrap_or_default();
-            jobs.push(Job {
-                address,
-                scope,
-                source: source.clone(),
-                workflow: workflow.clone(),
-                node: node.id.clone(),
-                generation,
-                deliveries,
-                signature,
-                refresh: false,
-                after_off: false,
-            });
+            let generation = inbox.generations.get(&workflow.id).copied().unwrap_or_default();
+            jobs.push(Job { address, scope, source: source.clone(), workflow: workflow.clone(), node: node.id.clone(), generation, deliveries, signature, refresh: false, after_off: false });
         }
     }
     inbox.sources.retain(|address, _| jobs.iter().any(|job| job.address == *address));
@@ -2029,30 +1705,28 @@ pub(crate) fn start(inner: &Arc<Inner>) {
     let (tx, rx) = channel();
     *lock(&inner.inbox.wake) = Some(tx);
     let reach = Arc::downgrade(inner);
-    let spawned = std::thread::Builder::new()
-        .name("inbox-poll".into())
-        .spawn(move || {
-            let mut next_retention = i64::MIN;
-            // Script runtimes cannot leave the thread that made them, so the poller keeps them: one per workflow, made again when the workflow
-            // loads again, which also resets the `state` of its nodes.
-            let mut runtimes: HashMap<String, (u64, ScriptRuntime)> = HashMap::new();
-            let mut exec = ExecRuns::default();
-            loop {
-                let Some(inner) = reach.upgrade() else { return };
-                if inner.stopping.load(Ordering::SeqCst) {
-                    return;
-                }
-                // Each job is contained in `poll`; this catches the rest of a turn, so the poller never stops.
-                let wait = contain("an inbox poll", || turn(&inner, &mut runtimes, &mut exec, &mut next_retention)).unwrap_or_else(|_| {
-                    runtimes.clear();
-                    LONGEST_NAP
-                });
-                drop(inner);
-                if !wait_for_wake(&rx, wait.clamp(SHORTEST_NAP, LONGEST_NAP)) {
-                    return;
-                }
+    let spawned = std::thread::Builder::new().name("inbox-poll".into()).spawn(move || {
+        let mut next_retention = i64::MIN;
+        // Script runtimes cannot leave the thread that made them, so the poller keeps them: one per workflow, made again when the workflow
+        // loads again, which also resets the `state` of its nodes.
+        let mut runtimes: HashMap<String, (u64, ScriptRuntime)> = HashMap::new();
+        let mut exec = ExecRuns::default();
+        loop {
+            let Some(inner) = reach.upgrade() else { return };
+            if inner.stopping.load(Ordering::SeqCst) {
+                return;
             }
-        });
+            // Each job is contained in `poll`; this catches the rest of a turn, so the poller never stops.
+            let wait = contain("an inbox poll", || turn(&inner, &mut runtimes, &mut exec, &mut next_retention)).unwrap_or_else(|_| {
+                runtimes.clear();
+                LONGEST_NAP
+            });
+            drop(inner);
+            if !wait_for_wake(&rx, wait.clamp(SHORTEST_NAP, LONGEST_NAP)) {
+                return;
+            }
+        }
+    });
     if let Err(e) = spawned {
         tracing::warn!(error = %e, "cannot start the inbox poller");
     }
@@ -2228,24 +1902,9 @@ impl StoreKv {
         let now = self.now();
         let rows: Vec<_> = writes
             .iter()
-            .map(|write| {
-                (
-                    write.node.clone(),
-                    write.key.clone(),
-                    write.value.clone(),
-                    write.ttl.map(|ttl| {
-                        now.saturating_add(i64::try_from(ttl.as_millis()).unwrap_or(i64::MAX))
-                    }),
-                )
-            })
+            .map(|write| (write.node.clone(), write.key.clone(), write.value.clone(), write.ttl.map(|ttl| now.saturating_add(i64::try_from(ttl.as_millis()).unwrap_or(i64::MAX)))))
             .collect();
-        if let Err(error) = self
-            .inner
-            .state()
-            .inbox
-            .store
-            .kv_commit(&self.workflow, &rows)
-        {
+        if let Err(error) = self.inner.state().inbox.store.kv_commit(&self.workflow, &rows) {
             tracing::warn!(workflow = %self.workflow, %error, "cannot write the kv rows of a script call");
         }
     }
@@ -2254,28 +1913,18 @@ impl StoreKv {
 impl KvBackend for StoreKv {
     fn get(&mut self, node: &str, key: &str) -> Option<String> {
         let now = self.now();
-        self.inner
-            .state()
-            .inbox
-            .store
-            .kv_get(&self.workflow, node, key, now)
-            .unwrap_or_else(|error| {
-                tracing::warn!(workflow = %self.workflow, %error, "cannot read a kv row");
-                None
-            })
+        self.inner.state().inbox.store.kv_get(&self.workflow, node, key, now).unwrap_or_else(|error| {
+            tracing::warn!(workflow = %self.workflow, %error, "cannot read a kv row");
+            None
+        })
     }
 
     fn keys(&mut self, node: &str, prefix: &str) -> Vec<String> {
         let now = self.now();
-        self.inner
-            .state()
-            .inbox
-            .store
-            .kv_keys(&self.workflow, node, prefix, now, 1000)
-            .unwrap_or_else(|error| {
-                tracing::warn!(workflow = %self.workflow, %error, "cannot list kv keys");
-                Vec::new()
-            })
+        self.inner.state().inbox.store.kv_keys(&self.workflow, node, prefix, now, 1000).unwrap_or_else(|error| {
+            tracing::warn!(workflow = %self.workflow, %error, "cannot list kv keys");
+            Vec::new()
+        })
     }
 }
 
@@ -2287,21 +1936,11 @@ struct Routed {
     run: route::Run,
 }
 
-fn route_snapshot(
-    inner: &Arc<Inner>,
-    job: &Job,
-    runtime: &ScriptRuntime,
-    messages: Vec<Value>,
-) -> Routed {
-    let store = Rc::new(RefCell::new(StoreKv {
-        inner: inner.clone(),
-        workflow: job.workflow.id.clone(),
-    }));
+fn route_snapshot(inner: &Arc<Inner>, job: &Job, runtime: &ScriptRuntime, messages: Vec<Value>) -> Routed {
+    let store = Rc::new(RefCell::new(StoreKv { inner: inner.clone(), workflow: job.workflow.id.clone() }));
     let kv: Kv = store.clone();
     let sources = BTreeMap::from([(job.node.clone(), messages)]);
-    let run = route::run(&job.workflow, runtime, &sources, &kv, &mut |writes| {
-        store.borrow().commit(writes)
-    });
+    let run = route::run(&job.workflow, runtime, &sources, &kv, &mut |writes| store.borrow().commit(writes));
     let mut items: Vec<Observation> = Vec::new();
     let mut routes: Vec<(String, Vec<String>)> = Vec::new();
     for (node, inbox) in &job.deliveries {
@@ -2323,11 +1962,7 @@ fn route_snapshot(
             }
         }
         match routes.iter_mut().find(|(known, _)| known == inbox) {
-            Some((_, known)) => known.extend(
-                keys.into_iter()
-                    .filter(|key| !known.contains(key))
-                    .collect::<Vec<_>>(),
-            ),
+            Some((_, known)) => known.extend(keys.into_iter().filter(|key| !known.contains(key)).collect::<Vec<_>>()),
             None => routes.push((inbox.clone(), keys)),
         }
     }
@@ -2469,7 +2104,14 @@ fn pending_starts(inbox: &mut InboxState, job: &Job, routed: &Routed, now: i64) 
             continue;
         }
         let messages = ::inbox::start::candidates(messages, &history.recorded).into_iter().map(|(id, message)| (id, message.clone())).collect();
-        pending.push(crate::workflow_starts::Pending { workflow_id: job.workflow.id.clone(), workflow_name: job.workflow.name.clone(), node: node.id.clone(), start: start.clone(), messages, skip_at_cap: cron });
+        pending.push(crate::workflow_starts::Pending {
+            workflow_id: job.workflow.id.clone(),
+            workflow_name: job.workflow.name.clone(),
+            node: node.id.clone(),
+            start: start.clone(),
+            messages,
+            skip_at_cap: cron,
+        });
     }
     pending
 }
@@ -2505,7 +2147,9 @@ fn raise_for_node(state: &mut State, workflow: &Workflow, node: &str, notify: &N
     };
     for raise in rules::compose(notify, &workflow.name, &fired) {
         let deliver_to = crate::notifications::most_recent_app(state);
-        let new = NewNotification::raised(LOCAL_MACHINE, NotificationKind::Inbox, level, &raise.title, raise.body.clone(), Some(workflow.name.clone()), NotificationTarget::default()).delivered_to(deliver_to.clone()).opening(raise.url.clone());
+        let new = NewNotification::raised(LOCAL_MACHINE, NotificationKind::Inbox, level, &raise.title, raise.body.clone(), Some(workflow.name.clone()), NotificationTarget::default())
+            .delivered_to(deliver_to.clone())
+            .opening(raise.url.clone());
         crate::notifications::append(state, &new).map_err(|e| e.message)?;
         // A hub that links to this machine appends its own row from this event, since only the hub's apps are the person's.
         let data = json!({ "machine": LOCAL, "title": raise.title, "body": raise.body, "level": level.as_str(), "source": workflow.name, "deliver_to": deliver_to, "target_url": raise.url });
@@ -2515,33 +2159,17 @@ fn raise_for_node(state: &mut State, workflow: &Workflow, node: &str, notify: &N
 }
 
 /// The workflow's compiled scripts, made again when the workflow loaded since.
-fn compiled<'a>(
-    runtimes: &'a mut HashMap<String, (u64, ScriptRuntime)>,
-    job: &Job,
-) -> Result<&'a ScriptRuntime, String> {
-    let current = runtimes
-        .get(&job.workflow.id)
-        .is_some_and(|(generation, _)| *generation == job.generation);
+fn compiled<'a>(runtimes: &'a mut HashMap<String, (u64, ScriptRuntime)>, job: &Job) -> Result<&'a ScriptRuntime, String> {
+    let current = runtimes.get(&job.workflow.id).is_some_and(|(generation, _)| *generation == job.generation);
     if !current {
-        runtimes.insert(
-            job.workflow.id.clone(),
-            (
-                job.generation,
-                route::compile(&job.workflow).map_err(|error| format!("scripts: {error}"))?,
-            ),
-        );
+        runtimes.insert(job.workflow.id.clone(), (job.generation, route::compile(&job.workflow).map_err(|error| format!("scripts: {error}"))?));
     }
     Ok(&runtimes[&job.workflow.id].1)
 }
 
 /// Keeps what a run did to each script node: the time it last took a message, and its last error, which a run that reached it without
 /// one clears.
-fn record_scripts(
-    inbox: &mut InboxState,
-    workflow: &Workflow,
-    reports: &BTreeMap<String, NodeReport>,
-    now: i64,
-) {
+fn record_scripts(inbox: &mut InboxState, workflow: &Workflow, reports: &BTreeMap<String, NodeReport>, now: i64) {
     for (node, _) in workflow.scripts() {
         let Some(report) = reports.get(&node.id).filter(|report| report.received > 0) else {
             continue;

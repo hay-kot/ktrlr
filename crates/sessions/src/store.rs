@@ -12,7 +12,8 @@ use crate::tags::{self, TagChanges};
 const ID_PREFIX: &str = "s-";
 
 /// Each entry upgrades the schema by one `user_version`.
-pub(crate) const MIGRATIONS: &[&str] = &["
+pub(crate) const MIGRATIONS: &[&str] = &[
+    "
 CREATE TABLE sessions (
   id TEXT PRIMARY KEY, name TEXT NOT NULL, slug TEXT NOT NULL,
   remote TEXT NOT NULL DEFAULT '', repo TEXT NOT NULL DEFAULT '', path TEXT NOT NULL,
@@ -21,8 +22,8 @@ CREATE TABLE sessions (
   props TEXT NOT NULL DEFAULT '{}', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
 CREATE INDEX sessions_state ON sessions(state);
 ",
-// SQLite cannot widen a CHECK, so the table is rebuilt to allow 'stopped' and gain `launch`.
-"
+    // SQLite cannot widen a CHECK, so the table is rebuilt to allow 'stopped' and gain `launch`.
+    "
 CREATE TABLE sessions_next (
   id TEXT PRIMARY KEY, name TEXT NOT NULL, slug TEXT NOT NULL,
   remote TEXT NOT NULL DEFAULT '', repo TEXT NOT NULL DEFAULT '', path TEXT NOT NULL,
@@ -36,8 +37,8 @@ DROP TABLE sessions;
 ALTER TABLE sessions_next RENAME TO sessions;
 CREATE INDEX sessions_state ON sessions(state);
 ",
-// The state CHECK widens again, for 'creating' and 'failed'.
-"
+    // The state CHECK widens again, for 'creating' and 'failed'.
+    "
 CREATE TABLE sessions_next (
   id TEXT PRIMARY KEY, name TEXT NOT NULL, slug TEXT NOT NULL,
   remote TEXT NOT NULL DEFAULT '', repo TEXT NOT NULL DEFAULT '', path TEXT NOT NULL,
@@ -51,42 +52,42 @@ DROP TABLE sessions;
 ALTER TABLE sessions_next RENAME TO sessions;
 CREATE INDEX sessions_state ON sessions(state);
 ",
-// Every record names its machine (the multi-machine rule). Rows from before are this daemon's own.
-"
+    // Every record names its machine (the multi-machine rule). Rows from before are this daemon's own.
+    "
 ALTER TABLE sessions ADD COLUMN machine TEXT NOT NULL DEFAULT 'local';
 ",
-// Tags are a JSON array: a session has few, and the list filter runs on the loaded records.
-"ALTER TABLE sessions ADD COLUMN tags TEXT NOT NULL DEFAULT '[]';",
-// The hub's cache of what another machine's daemon last sent, for answering while it is offline. One row per machine and topic, replaced whole.
-"
+    // Tags are a JSON array: a session has few, and the list filter runs on the loaded records.
+    "ALTER TABLE sessions ADD COLUMN tags TEXT NOT NULL DEFAULT '[]';",
+    // The hub's cache of what another machine's daemon last sent, for answering while it is offline. One row per machine and topic, replaced whole.
+    "
 CREATE TABLE machine_snapshots (
   machine TEXT NOT NULL, topic TEXT NOT NULL, as_of INTEGER NOT NULL, payload TEXT NOT NULL,
   PRIMARY KEY (machine, topic));
 ",
-// Agent pins: a terminal address on one machine, kept by this daemon for any machine.
-"
+    // Agent pins: a terminal address on one machine, kept by this daemon for any machine.
+    "
 CREATE TABLE pins (
   machine TEXT NOT NULL, terminal TEXT NOT NULL, pinned_at INTEGER NOT NULL,
   PRIMARY KEY (machine, terminal));
 ",
-// Chats: a session of kind 'chat' lives in an agent workspace folder and keeps its agent's conversation id.
-"
+    // Chats: a session of kind 'chat' lives in an agent workspace folder and keeps its agent's conversation id.
+    "
 ALTER TABLE sessions ADD COLUMN kind TEXT NOT NULL DEFAULT 'code' CHECK (kind IN ('code','chat'));
 ALTER TABLE sessions ADD COLUMN workspace TEXT;
 ALTER TABLE sessions ADD COLUMN agent_session_id TEXT;
 ALTER TABLE sessions ADD COLUMN in_code INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE sessions ADD COLUMN token_hash TEXT;
 ",
-// The scheduler's memory per schedule of an agent workspace, beside the sessions its fires made: the check for a chat that is still live reads both in one hold of the state lock.
-"
+    // The scheduler's memory per schedule of an agent workspace, beside the sessions its fires made: the check for a chat that is still live reads both in one hold of the state lock.
+    "
 CREATE TABLE schedule_state (
   machine TEXT NOT NULL, workspace TEXT NOT NULL, schedule_id TEXT NOT NULL,
   paused INTEGER NOT NULL DEFAULT 0, last_due INTEGER NOT NULL,
   last_at INTEGER, last_status TEXT, last_session TEXT, last_run TEXT, last_error TEXT,
   PRIMARY KEY (machine, workspace, schedule_id));
 ",
-// Pins of any terminal or session, in list order. Old agent pins come first by age, then this machine's chats that were shown in Code; `in_code` stays as it is.
-"
+    // Pins of any terminal or session, in list order. Old agent pins come first by age, then this machine's chats that were shown in Code; `in_code` stays as it is.
+    "
 CREATE TABLE pins_next (
   machine TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('terminal','session')), target TEXT NOT NULL,
   position INTEGER NOT NULL, pinned_at INTEGER NOT NULL,
@@ -99,9 +100,9 @@ INSERT INTO pins_next (machine, kind, target, position, pinned_at)
 DROP TABLE pins;
 ALTER TABLE pins_next RENAME TO pins;
 ",
-// One tag table for every kind of item this daemon runs (sessions and chats, plain terminals), so tags follow one set of rules and ops.
-// A session's tags move out of its JSON column, in their order.
-"
+    // One tag table for every kind of item this daemon runs (sessions and chats, plain terminals), so tags follow one set of rules and ops.
+    // A session's tags move out of its JSON column, in their order.
+    "
 CREATE TABLE item_tags (
   machine TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('session','terminal')), target TEXT NOT NULL,
   tag TEXT NOT NULL, position INTEGER NOT NULL,
@@ -110,8 +111,8 @@ INSERT OR IGNORE INTO item_tags (machine, kind, target, tag, position)
   SELECT s.machine, 'session', s.id, j.value, j.key FROM sessions s, json_each(s.tags) j WHERE j.type = 'text';
 ALTER TABLE sessions DROP COLUMN tags;
 ",
-// Alerts for the person, about targets on any machine. Append only; `notifications.rs` keeps the newest 1000.
-"
+    // Alerts for the person, about targets on any machine. Append only; `notifications.rs` keeps the newest 1000.
+    "
 CREATE TABLE notifications (
   id INTEGER PRIMARY KEY AUTOINCREMENT, machine TEXT NOT NULL DEFAULT 'local', at INTEGER NOT NULL,
   kind TEXT NOT NULL CHECK (kind IN ('agent','task','mod','system')),
@@ -121,9 +122,9 @@ CREATE TABLE notifications (
   target_session TEXT, target_terminal TEXT, target_task TEXT, read_at INTEGER);
 CREATE INDEX notifications_unread ON notifications (read_at) WHERE read_at IS NULL;
 ",
-// Tags on inboxes and the folders of their workflows. SQLite cannot change a CHECK, so the table is rebuilt.
-// The inbox itself lives in `inbox.db`: a tag stays here when its workflow or node goes, so a file that comes back finds its tags.
-"
+    // Tags on inboxes and the folders of their workflows. SQLite cannot change a CHECK, so the table is rebuilt.
+    // The inbox itself lives in `inbox.db`: a tag stays here when its workflow or node goes, so a file that comes back finds its tags.
+    "
 CREATE TABLE item_tags_next (
   machine TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('session','terminal','inbox','folder')), target TEXT NOT NULL,
   tag TEXT NOT NULL, position INTEGER NOT NULL,
@@ -132,8 +133,8 @@ INSERT INTO item_tags_next (machine, kind, target, tag, position) SELECT machine
 DROP TABLE item_tags;
 ALTER TABLE item_tags_next RENAME TO item_tags;
 ",
-// Tags on workflows. Same rebuild as above, and the same rule: a tag stays here when its workflow file goes, until the delete op clears it.
-"
+    // Tags on workflows. Same rebuild as above, and the same rule: a tag stays here when its workflow file goes, until the delete op clears it.
+    "
 CREATE TABLE item_tags_next (
   machine TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('session','terminal','inbox','folder','workflow')), target TEXT NOT NULL,
   tag TEXT NOT NULL, position INTEGER NOT NULL,
@@ -142,8 +143,8 @@ INSERT INTO item_tags_next (machine, kind, target, tag, position) SELECT machine
 DROP TABLE item_tags;
 ALTER TABLE item_tags_next RENAME TO item_tags;
 ",
-// Notifications from inbox workflows. SQLite cannot change a CHECK, so the table is rebuilt with its ids and rows.
-"
+    // Notifications from inbox workflows. SQLite cannot change a CHECK, so the table is rebuilt with its ids and rows.
+    "
 CREATE TABLE notifications_next (
   id INTEGER PRIMARY KEY AUTOINCREMENT, machine TEXT NOT NULL DEFAULT 'local', at INTEGER NOT NULL,
   kind TEXT NOT NULL CHECK (kind IN ('agent','task','mod','system','inbox')),
@@ -157,10 +158,10 @@ DROP TABLE notifications;
 ALTER TABLE notifications_next RENAME TO notifications;
 CREATE INDEX notifications_unread ON notifications (read_at) WHERE read_at IS NULL;
 ",
-// The app that shows a notification a workflow raised. Older rows have none and show wherever they arrive.
-"ALTER TABLE notifications ADD COLUMN deliver_to TEXT;",
-// Tags on repositories (owner/repo), which memory.list matches on. Same rebuild as for workflows.
-"
+    // The app that shows a notification a workflow raised. Older rows have none and show wherever they arrive.
+    "ALTER TABLE notifications ADD COLUMN deliver_to TEXT;",
+    // Tags on repositories (owner/repo), which memory.list matches on. Same rebuild as for workflows.
+    "
 CREATE TABLE item_tags_next (
   machine TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('session','terminal','inbox','folder','workflow','repo')), target TEXT NOT NULL,
   tag TEXT NOT NULL, position INTEGER NOT NULL,
@@ -169,11 +170,11 @@ INSERT INTO item_tags_next (machine, kind, target, tag, position) SELECT machine
 DROP TABLE item_tags;
 ALTER TABLE item_tags_next RENAME TO item_tags;
 ",
-// The web page a workflow notification opens when clicked. Older rows have none.
-"ALTER TABLE notifications ADD COLUMN target_url TEXT;",
-// Tags on chat workspaces and their schedules, and the kinds project pages tag next (runs, Drive documents and folders, machines),
-// so they need no further rebuild. A workspace's target is its key; a schedule's is `<workspace key>#<schedule id>`.
-"
+    // The web page a workflow notification opens when clicked. Older rows have none.
+    "ALTER TABLE notifications ADD COLUMN target_url TEXT;",
+    // Tags on chat workspaces and their schedules, and the kinds project pages tag next (runs, Drive documents and folders, machines),
+    // so they need no further rebuild. A workspace's target is its key; a schedule's is `<workspace key>#<schedule id>`.
+    "
 CREATE TABLE item_tags_next (
   machine TEXT NOT NULL,
   kind TEXT NOT NULL CHECK (kind IN ('session','terminal','inbox','folder','workflow','repo','workspace','schedule','run','drive','machine')),
@@ -183,8 +184,9 @@ INSERT INTO item_tags_next (machine, kind, target, tag, position) SELECT machine
 DROP TABLE item_tags;
 ALTER TABLE item_tags_next RENAME TO item_tags;
 ",
-// The inbox item a session was started from. Rows from before have none.
-"ALTER TABLE sessions ADD COLUMN source_item TEXT;"];
+    // The inbox item a session was started from. Rows from before have none.
+    "ALTER TABLE sessions ADD COLUMN source_item TEXT;",
+];
 
 /// The columns a save writes. Tags are in `item_tags`, written beside the row.
 const COLUMNS: &str = "id, name, slug, remote, repo, path, owned, state, props, created_at, updated_at, launch, machine, kind, workspace, agent_session_id, token_hash, source_item";
@@ -232,10 +234,8 @@ impl SessionStore {
 
     /// When the snapshot was taken and its payload, or None when the hub holds none.
     pub fn snapshot(&self, machine: &str, topic: &str) -> Result<Option<(Timestamp, String)>, SessionError> {
-        let found = self
-            .conn
-            .query_row("SELECT as_of, payload FROM machine_snapshots WHERE machine = ? AND topic = ?", params![machine, topic], |row| Ok((Timestamp(row.get(0)?), row.get(1)?)))
-            .optional()?;
+        let found =
+            self.conn.query_row("SELECT as_of, payload FROM machine_snapshots WHERE machine = ? AND topic = ?", params![machine, topic], |row| Ok((Timestamp(row.get(0)?), row.get(1)?))).optional()?;
         Ok(found)
     }
 
@@ -283,10 +283,7 @@ impl SessionStore {
     }
 
     pub fn get(&self, id: &str) -> Result<Session, SessionError> {
-        self.conn
-            .query_row(&format!("SELECT {READ_COLUMNS} FROM sessions WHERE id = ?"), params![id], row_to_session)
-            .optional()?
-            .ok_or_else(|| SessionError::NotFound(format!("no session {id}")))
+        self.conn.query_row(&format!("SELECT {READ_COLUMNS} FROM sessions WHERE id = ?"), params![id], row_to_session).optional()?.ok_or_else(|| SessionError::NotFound(format!("no session {id}")))
     }
 
     /// Forgets the record. The checkout is the caller's to deal with.
@@ -361,12 +358,7 @@ impl SessionStore {
 
     /// Moves the tags of each `(old, new)` target of `kind` on `machine` to the new target, in one transaction. Tags the new target
     /// has already stay first, and a tag both have is kept once. Running it again moves nothing. Answers how many targets moved.
-    pub fn move_item_tags(
-        &mut self,
-        machine: &str,
-        kind: ItemKind,
-        moves: &[(String, String)],
-    ) -> Result<usize, SessionError> {
+    pub fn move_item_tags(&mut self, machine: &str, kind: ItemKind, moves: &[(String, String)]) -> Result<usize, SessionError> {
         let tx = self.conn.transaction()?;
         let mut moved = 0;
         for (old, new) in moves.iter().filter(|(old, new)| old != new) {
@@ -502,7 +494,9 @@ impl SessionStore {
 
     /// Every schedule state of `machine`.
     pub fn schedule_states(&self, machine: &str) -> Result<Vec<ScheduleState>, SessionError> {
-        let mut stmt = self.conn.prepare("SELECT machine, workspace, schedule_id, paused, last_due, last_at, last_status, last_session, last_run, last_error FROM schedule_state WHERE machine = ? ORDER BY workspace, schedule_id")?;
+        let mut stmt = self.conn.prepare(
+            "SELECT machine, workspace, schedule_id, paused, last_due, last_at, last_status, last_session, last_run, last_error FROM schedule_state WHERE machine = ? ORDER BY workspace, schedule_id",
+        )?;
         let rows = stmt.query_map(params![machine], row_to_schedule_state)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -510,7 +504,18 @@ impl SessionStore {
     pub fn save_schedule_state(&mut self, state: &ScheduleState) -> Result<(), SessionError> {
         self.conn.execute(
             "INSERT OR REPLACE INTO schedule_state (machine, workspace, schedule_id, paused, last_due, last_at, last_status, last_session, last_run, last_error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            params![state.machine, state.workspace, state.schedule_id, state.paused, state.last_due, state.last_at.map(|t| t.0), state.last_status, state.last_session, state.last_run, state.last_error],
+            params![
+                state.machine,
+                state.workspace,
+                state.schedule_id,
+                state.paused,
+                state.last_due,
+                state.last_at.map(|t| t.0),
+                state.last_status,
+                state.last_session,
+                state.last_run,
+                state.last_error
+            ],
         )?;
         Ok(())
     }
@@ -626,10 +631,7 @@ impl SessionStore {
             other => return other,
         }
         let slug = name::slugify(reference);
-        self.list()?
-            .into_iter()
-            .find(|s| s.state.holds_name() && (s.name == reference || s.slug == slug))
-            .ok_or_else(|| SessionError::NotFound(format!("no session {reference}")))
+        self.list()?.into_iter().find(|s| s.state.holds_name() && (s.name == reference || s.slug == slug)).ok_or_else(|| SessionError::NotFound(format!("no session {reference}")))
     }
 
     /// The name to use for a new session: `name` when its slug is free,
@@ -705,7 +707,26 @@ fn encode_props(props: &Map<String, Value>) -> String {
 fn insert_session(conn: &Connection, verb: &str, s: &Session) -> Result<(), SessionError> {
     conn.execute(
         &format!("{verb} INTO sessions ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
-        params![s.id, s.name, s.slug, s.remote, s.repo, s.path, s.owned, s.state.as_str(), encode_props(&s.props), s.created_at.0, s.updated_at.0, encode_launch(&s.launch), s.machine, s.kind.as_str(), s.workspace, s.agent_session_id, s.token_hash, s.source_item],
+        params![
+            s.id,
+            s.name,
+            s.slug,
+            s.remote,
+            s.repo,
+            s.path,
+            s.owned,
+            s.state.as_str(),
+            encode_props(&s.props),
+            s.created_at.0,
+            s.updated_at.0,
+            encode_launch(&s.launch),
+            s.machine,
+            s.kind.as_str(),
+            s.workspace,
+            s.agent_session_id,
+            s.token_hash,
+            s.source_item
+        ],
     )?;
     Ok(())
 }
@@ -813,7 +834,6 @@ fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
         source_item: row.get(17)?,
     })
 }
-
 
 /// The position of the one migration whose SQL contains `needle`. Tests that start from an older schema find their migration by
 /// what it does, because main adds migrations often and a count from the end goes stale on every rebase.
@@ -1048,7 +1068,10 @@ mod tests {
         }
         let mut store = SessionStore::open(&path).unwrap();
         let old = store.get("s-old").unwrap();
-        assert_eq!((old.state, old.launch.clone(), old.created_at, old.props.len()), (State::Recycled, Launch { agent: Some("claude".into()), terminals: vec!["shell".into()], commands: Default::default(), branch: None }, Timestamp(5), 1));
+        assert_eq!(
+            (old.state, old.launch.clone(), old.created_at, old.props.len()),
+            (State::Recycled, Launch { agent: Some("claude".into()), terminals: vec!["shell".into()], commands: Default::default(), branch: None }, Timestamp(5), 1)
+        );
         let mut stopped = session("s-new", "new", State::Stopped, 7);
         stopped.launch = Launch { agent: None, terminals: vec![], commands: Default::default(), branch: None };
         store.save(&stopped).unwrap();
@@ -1155,13 +1178,16 @@ mod tests {
 
     #[test]
     fn the_pin_migration_keeps_terminal_pins_in_age_order_and_pins_in_code_chats_after_them() {
-        let (_dir, path) = database_before(9, "INSERT INTO pins (machine, terminal, pinned_at) VALUES ('local', 't2', 20), ('box', 't7', 10), ('local', 't1', 20);
+        let (_dir, path) = database_before(
+            9,
+            "INSERT INTO pins (machine, terminal, pinned_at) VALUES ('local', 't2', 20), ('box', 't7', 10), ('local', 't1', 20);
                  INSERT INTO sessions (id, name, slug, path, state, created_at, updated_at, kind, in_code, machine) VALUES
                    ('s-late', 'Late', 'late', '/w/1', 'active', 50, 50, 'chat', 1, 'local'),
                    ('s-early', 'Early', 'early', '/w/2', 'active', 30, 30, 'chat', 1, 'local'),
                    ('s-hidden', 'Hidden', 'hidden', '/w/3', 'active', 31, 31, 'chat', 0, 'local'),
                    ('s-remote', 'Remote', 'remote', '/w/4', 'active', 32, 32, 'chat', 1, 'box'),
-                   ('s-code', 'Code', 'code', '/w/5', 'active', 33, 33, 'code', 1, 'local');");
+                   ('s-code', 'Code', 'code', '/w/5', 'active', 33, 33, 'code', 1, 'local');",
+        );
         let store = SessionStore::open(&path).unwrap();
         assert_eq!(
             keys(&store),
@@ -1180,9 +1206,12 @@ mod tests {
     #[test]
     fn the_tag_migration_moves_session_tags_into_item_tags_in_order() {
         let before = 10;
-        let (_dir, path) = database_before(before, r#"INSERT INTO sessions (id, name, slug, path, state, created_at, updated_at, machine, tags) VALUES
+        let (_dir, path) = database_before(
+            before,
+            r#"INSERT INTO sessions (id, name, slug, path, state, created_at, updated_at, machine, tags) VALUES
                    ('s-a', 'A', 'a', '/w/1', 'active', 1, 1, 'local', '["Bug","ui"]'),
-                   ('s-b', 'B', 'b', '/w/2', 'stopped', 2, 2, 'local', '[]');"#);
+                   ('s-b', 'B', 'b', '/w/2', 'stopped', 2, 2, 'local', '[]');"#,
+        );
         let store = SessionStore::open(&path).unwrap();
         assert_eq!(store.get("s-a").unwrap().tags, ["Bug", "ui"]);
         assert!(store.get("s-b").unwrap().tags.is_empty());
@@ -1217,53 +1246,20 @@ mod tests {
     #[test]
     fn tags_move_to_a_new_target_merge_with_its_own_and_a_second_move_changes_nothing() {
         let mut store = SessionStore::open_in_memory().unwrap();
-        store
-            .set_item_tags(
-                ("local", ItemKind::Folder, "work/PRs"),
-                &["Work".into(), "ui".into()],
-            )
-            .unwrap();
-        store
-            .set_item_tags(
-                ("local", ItemKind::Folder, "home/PRs"),
-                &["work".into(), "home".into()],
-            )
-            .unwrap();
-        let moves = [
-            ("work/PRs".to_owned(), "fo-1".to_owned()),
-            ("home/PRs".to_owned(), "fo-1".to_owned()),
-            ("none/x".to_owned(), "fo-2".to_owned()),
-        ];
-        assert_eq!(
-            store
-                .move_item_tags("local", ItemKind::Folder, &moves)
-                .unwrap(),
-            2
-        );
-        assert_eq!(
-            store
-                .item_tags(("local", ItemKind::Folder, "fo-1"))
-                .unwrap(),
-            ["Work", "ui", "home"]
-        );
-        assert!(
-            store
-                .item_tags(("local", ItemKind::Folder, "work/PRs"))
-                .unwrap()
-                .is_empty()
-        );
-        assert_eq!(
-            store
-                .move_item_tags("local", ItemKind::Folder, &moves)
-                .unwrap(),
-            0
-        );
+        store.set_item_tags(("local", ItemKind::Folder, "work/PRs"), &["Work".into(), "ui".into()]).unwrap();
+        store.set_item_tags(("local", ItemKind::Folder, "home/PRs"), &["work".into(), "home".into()]).unwrap();
+        let moves = [("work/PRs".to_owned(), "fo-1".to_owned()), ("home/PRs".to_owned(), "fo-1".to_owned()), ("none/x".to_owned(), "fo-2".to_owned())];
+        assert_eq!(store.move_item_tags("local", ItemKind::Folder, &moves).unwrap(), 2);
+        assert_eq!(store.item_tags(("local", ItemKind::Folder, "fo-1")).unwrap(), ["Work", "ui", "home"]);
+        assert!(store.item_tags(("local", ItemKind::Folder, "work/PRs")).unwrap().is_empty());
+        assert_eq!(store.move_item_tags("local", ItemKind::Folder, &moves).unwrap(), 0);
     }
 
     #[test]
     fn the_source_item_migration_keeps_old_sessions_without_one() {
         let before = migration_index("ADD COLUMN source_item");
-        let (_dir, path) = database_before(before, "INSERT INTO sessions (id, name, slug, path, state, created_at, updated_at, machine) VALUES ('s-old', 'Old', 'old', '/w', 'active', 1, 1, 'local');");
+        let (_dir, path) =
+            database_before(before, "INSERT INTO sessions (id, name, slug, path, state, created_at, updated_at, machine) VALUES ('s-old', 'Old', 'old', '/w', 'active', 1, 1, 'local');");
         let mut store = SessionStore::open(&path).unwrap();
         assert_eq!(store.get("s-old").unwrap().source_item, None);
         let mut made = new_session("s-new".into(), "New".into(), "/w2".into(), String::new(), false, Map::new(), Timestamp(2));
@@ -1275,7 +1271,8 @@ mod tests {
     #[test]
     fn the_repo_tag_migration_keeps_old_tags_and_accepts_the_repo_kind() {
         let before = migration_index("'workflow','repo')");
-        let (_dir, path) = database_before(before, "INSERT INTO item_tags (machine, kind, target, tag, position) VALUES ('local', 'workflow', 'wf-1', 'work', 0), ('local', 'session', 's-1', 'ui', 0);");
+        let (_dir, path) =
+            database_before(before, "INSERT INTO item_tags (machine, kind, target, tag, position) VALUES ('local', 'workflow', 'wf-1', 'work', 0), ('local', 'session', 's-1', 'ui', 0);");
         assert!(refuses(&path, "INSERT INTO item_tags (machine, kind, target, tag, position) VALUES ('local', 'repo', 'o/r', 'x', 0)"), "the old table refuses the repo kind");
         let mut store = SessionStore::open(&path).unwrap();
         assert_eq!(store.item_tags(("local", ItemKind::Workflow, "wf-1")).unwrap(), ["work"]);
@@ -1289,7 +1286,10 @@ mod tests {
     #[test]
     fn the_workflow_tag_migration_keeps_old_tags_and_accepts_the_workflow_kind() {
         let before = migration_index("'inbox','folder','workflow')");
-        let (_dir, path) = database_before(before, "INSERT INTO item_tags (machine, kind, target, tag, position) VALUES ('local', 'inbox', 'w/mine', 'docker', 0), ('local', 'inbox', 'w/mine', 'ci', 1), ('box', 'folder', 'fo-1', 'ui', 0);");
+        let (_dir, path) = database_before(
+            before,
+            "INSERT INTO item_tags (machine, kind, target, tag, position) VALUES ('local', 'inbox', 'w/mine', 'docker', 0), ('local', 'inbox', 'w/mine', 'ci', 1), ('box', 'folder', 'fo-1', 'ui', 0);",
+        );
         assert!(refuses(&path, "INSERT INTO item_tags (machine, kind, target, tag, position) VALUES ('local', 'workflow', 'wf-1', 'x', 0)"), "the old table refuses the workflow kind");
         let mut store = SessionStore::open(&path).unwrap();
         assert_eq!(store.item_tags(("local", ItemKind::Inbox, "w/mine")).unwrap(), ["docker", "ci"], "old rows keep their order");
@@ -1307,7 +1307,10 @@ mod tests {
     #[test]
     fn the_inbox_tag_migration_keeps_old_tags_and_accepts_inbox_and_folder_kinds() {
         let before = migration_index("'session','terminal','inbox','folder')");
-        let (_dir, path) = database_before(before, "INSERT INTO item_tags (machine, kind, target, tag, position) VALUES ('local', 'terminal', 't7', 'docker', 0), ('local', 'terminal', 't7', 'ci', 1), ('box', 'session', 's-a', 'ui', 0);");
+        let (_dir, path) = database_before(
+            before,
+            "INSERT INTO item_tags (machine, kind, target, tag, position) VALUES ('local', 'terminal', 't7', 'docker', 0), ('local', 'terminal', 't7', 'ci', 1), ('box', 'session', 's-a', 'ui', 0);",
+        );
         assert!(refuses(&path, "INSERT INTO item_tags (machine, kind, target, tag, position) VALUES ('local', 'inbox', 'w/mine', 'x', 0)"), "the old table refuses the new kinds");
         let mut store = SessionStore::open(&path).unwrap();
         assert_eq!(store.item_tags(("local", ItemKind::Terminal, "t7")).unwrap(), ["docker", "ci"], "old rows keep their order");
@@ -1328,7 +1331,8 @@ mod tests {
     #[test]
     fn the_workspace_tag_migration_keeps_old_tags_and_accepts_workspaces_and_schedules() {
         let before = migration_index("'repo','workspace',");
-        let (_dir, path) = database_before(before, "INSERT INTO item_tags (machine, kind, target, tag, position) VALUES ('local', 'workflow', 'wf-1', 'ci', 0), ('local', 'inbox', 'w/mine', 'docker', 0);");
+        let (_dir, path) =
+            database_before(before, "INSERT INTO item_tags (machine, kind, target, tag, position) VALUES ('local', 'workflow', 'wf-1', 'ci', 0), ('local', 'inbox', 'w/mine', 'docker', 0);");
         assert!(refuses(&path, "INSERT INTO item_tags (machine, kind, target, tag, position) VALUES ('local', 'workspace', 'home', 'x', 0)"), "the old table refuses the workspace kind");
         let mut store = SessionStore::open(&path).unwrap();
         assert_eq!(store.item_tags(("local", ItemKind::Workflow, "wf-1")).unwrap(), ["ci"], "old rows stay");

@@ -47,13 +47,7 @@ pub fn style(base: TextViewStyle, reader: &Reader) -> TextViewStyle {
     base.with_foreground(c("foreground"))
         .with_muted_foreground(c("dim"))
         .with_paragraph_gap(paragraph_gap(reader))
-        .with_heading(move |level| {
-            StyleRefinement::default()
-                .text_size(heading_size(level, body))
-                .line_height(relative(HEADING_LINE_HEIGHT))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(heading_ink)
-        })
+        .with_heading(move |level| StyleRefinement::default().text_size(heading_size(level, body)).line_height(relative(HEADING_LINE_HEIGHT)).font_weight(FontWeight::SEMIBOLD).text_color(heading_ink))
         .with_code_block(
             StyleRefinement::default()
                 .text_color(c("code_foreground"))
@@ -67,13 +61,7 @@ pub fn style(base: TextViewStyle, reader: &Reader) -> TextViewStyle {
                 .rounded(px(7.0)),
         )
         .with_inline_code_style(
-            StyleRefinement::default()
-                .text_color(c("inline_code_foreground"))
-                .bg(c("inline_code"))
-                .text_size(z(body * CODE_SCALE))
-                .px(z(5.0))
-                .py(z(1.0))
-                .rounded(px(tokens::radius::SM)),
+            StyleRefinement::default().text_color(c("inline_code_foreground")).bg(c("inline_code")).text_size(z(body * CODE_SCALE)).px(z(5.0)).py(z(1.0)).rounded(px(tokens::radius::SM)),
         )
         .with_list_style(StyleRefinement::default().text_color(c("dim")))
         .with_blockquote_style(StyleRefinement::default().border_l(px(3.0)).text_color(c("dim")))

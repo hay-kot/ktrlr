@@ -112,7 +112,9 @@ fn body(icon: Icon) -> &'static str {
         Icon::Document => r#"<path d="M4 2h5l3 3v9H4Z"/><path d="M9 2v3h3M6 8.5h4M6 11h4"/>"#,
         Icon::Rows => r#"<rect x="2" y="2.7" width="12" height="10.6" rx="1.4"/><path d="M2 8h12"/>"#,
         Icon::Columns => r#"<rect x="2" y="2.7" width="12" height="10.6" rx="1.4"/><path d="M8 2.7v10.6"/>"#,
-        Icon::PullRequest => r#"<circle cx="4.5" cy="3.8" r="1.6"/><circle cx="4.5" cy="12.2" r="1.6"/><circle cx="11.5" cy="12.2" r="1.6"/><path d="M4.5 5.4v5.2M11.5 10.6V6.2a1.6 1.6 0 0 0-1.6-1.6H8"/><path d="M9.6 3 8 4.6l1.6 1.6"/>"#,
+        Icon::PullRequest => {
+            r#"<circle cx="4.5" cy="3.8" r="1.6"/><circle cx="4.5" cy="12.2" r="1.6"/><circle cx="11.5" cy="12.2" r="1.6"/><path d="M4.5 5.4v5.2M11.5 10.6V6.2a1.6 1.6 0 0 0-1.6-1.6H8"/><path d="M9.6 3 8 4.6l1.6 1.6"/>"#
+        }
         Icon::Issue => r#"<circle cx="8" cy="8" r="5.8"/><path d="M8 8h.01" stroke-width="2.4"/>"#,
         Icon::ExternalLink => r#"<path d="M9.5 2.5h4v4M13.5 2.5 7.5 8.5"/><path d="M12 9.5v3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3"/>"#,
         Icon::Archive => r#"<rect x="2" y="3" width="12" height="3" rx=".8"/><path d="M3 6v6.5a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V6M6.5 9h3"/>"#,
@@ -134,8 +136,12 @@ fn body(icon: Icon) -> &'static str {
         Icon::Sleeping => r#"<path d="M4.5 9h3l-3 3.5h3M9 5h2.5L9 8h2.5" stroke-width="1.2"/>"#,
         Icon::StatusOpen => r#"<circle cx="8" cy="8" r="5.8"/>"#,
         Icon::StatusInProgress => r##"<circle cx="8" cy="8" r="5.8"/><path d="M8 4.6a3.4 3.4 0 0 1 0 6.8Z" fill="#000"/>"##,
-        Icon::StatusDone => r##"<mask id="m"><rect width="16" height="16" fill="#fff" stroke="none"/><path d="M5.2 8.2l1.9 1.9 3.8-4" stroke="#000" stroke-width="1.6"/></mask><circle cx="8" cy="8" r="6.4" fill="#000" stroke="none" mask="url(#m)"/>"##,
-        Icon::StatusCancelled => r##"<mask id="m"><rect width="16" height="16" fill="#fff" stroke="none"/><path d="M5.8 5.8l4.4 4.4M10.2 5.8l-4.4 4.4" stroke="#000" stroke-width="1.6"/></mask><circle cx="8" cy="8" r="6.4" fill="#000" stroke="none" mask="url(#m)"/>"##,
+        Icon::StatusDone => {
+            r##"<mask id="m"><rect width="16" height="16" fill="#fff" stroke="none"/><path d="M5.2 8.2l1.9 1.9 3.8-4" stroke="#000" stroke-width="1.6"/></mask><circle cx="8" cy="8" r="6.4" fill="#000" stroke="none" mask="url(#m)"/>"##
+        }
+        Icon::StatusCancelled => {
+            r##"<mask id="m"><rect width="16" height="16" fill="#fff" stroke="none"/><path d="M5.8 5.8l4.4 4.4M10.2 5.8l-4.4 4.4" stroke="#000" stroke-width="1.6"/></mask><circle cx="8" cy="8" r="6.4" fill="#000" stroke="none" mask="url(#m)"/>"##
+        }
     }
 }
 

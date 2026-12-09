@@ -71,7 +71,13 @@ fn read(token: &str) -> Option<Qualifier> {
         "tag" => {
             let all = !negated && value.contains('+');
             let values = list(if all { &['+'] } else { &[',', '+'] });
-            let op = if negated { TagOp::None } else if all { TagOp::All } else { TagOp::Any };
+            let op = if negated {
+                TagOp::None
+            } else if all {
+                TagOp::All
+            } else {
+                TagOp::Any
+            };
             (!values.is_empty()).then_some(Qualifier::Condition(Condition::Tag { op, values }))
         }
         "status" => {
@@ -191,10 +197,15 @@ impl Query {
         match field {
             Field::Repo => self.repo.clone(),
             Field::Machine => self.machine.clone(),
-            Field::Tag => self.conditions.iter().filter_map(|c| match c {
-                Condition::Tag { op, values } if *op != TagOp::None => Some(values.iter().cloned()),
-                _ => None,
-            }).flatten().collect(),
+            Field::Tag => self
+                .conditions
+                .iter()
+                .filter_map(|c| match c {
+                    Condition::Tag { op, values } if *op != TagOp::None => Some(values.iter().cloned()),
+                    _ => None,
+                })
+                .flatten()
+                .collect(),
             _ => Vec::new(),
         }
     }
@@ -252,7 +263,12 @@ impl Field {
     fn owns(self, condition: &Condition) -> bool {
         matches!(
             (self, condition),
-            (Field::Tag, Condition::Tag { .. }) | (Field::Status, Condition::Status { .. }) | (Field::Assignee, Condition::Assigned(_)) | (Field::Type, Condition::Type(_)) | (Field::Blocked, Condition::Blocked(_)) | (Field::Archived, Condition::Archived(_))
+            (Field::Tag, Condition::Tag { .. })
+                | (Field::Status, Condition::Status { .. })
+                | (Field::Assignee, Condition::Assigned(_))
+                | (Field::Type, Condition::Type(_))
+                | (Field::Blocked, Condition::Blocked(_))
+                | (Field::Archived, Condition::Archived(_))
         )
     }
 
@@ -355,7 +371,12 @@ pub fn toggle(text: &str, field: Field, value: &str) -> String {
 }
 
 /// The tasks search box's keys, for `ui::QueryField`.
-pub static GRAMMAR: Grammar = Grammar { keys: &["status:", "type:", "repo:", "machine:", "tag:", "is:", "session:"], lists: &["status", "repo", "machine", "tag"], toggle: toggle_key, count: |text| parse(text).active_filters() };
+pub static GRAMMAR: Grammar = Grammar {
+    keys: &["status:", "type:", "repo:", "machine:", "tag:", "is:", "session:"],
+    lists: &["status", "repo", "machine", "tag"],
+    toggle: toggle_key,
+    count: |text| parse(text).active_filters(),
+};
 
 fn toggle_key(text: &str, key: &str, value: &str) -> String {
     Field::from_key(key).map_or_else(|| text.to_owned(), |field| toggle(text, field, value))
@@ -378,11 +399,7 @@ mod tests {
         assert_eq!(q.search, "parser nope:x");
         assert_eq!(
             q.conditions,
-            [
-                Condition::Tag { op: TagOp::Any, values: vec!["ui".into()] },
-                Condition::Blocked(false),
-                Condition::Status { negated: false, values: vec!["open".into(), "in_progress".into()] }
-            ]
+            [Condition::Tag { op: TagOp::Any, values: vec!["ui".into()] }, Condition::Blocked(false), Condition::Status { negated: false, values: vec!["open".into(), "in_progress".into()] }]
         );
         assert_eq!(q.active_filters(), 4);
         assert_eq!(parse("status:bogus").search, "status:bogus", "an unknown status stays a word");

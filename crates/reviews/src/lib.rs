@@ -13,8 +13,9 @@ mod store;
 
 pub use doc::{DocComment, DocState};
 pub use feedback::{FeedbackComment, doc_feedback, feedback};
-pub use outgoing::{Outgoing, outgoing};
 pub use model::{
-    Anchor, AuthorKind, CloudAnchor, CloudComment, CloudCommentIn, CloudNews, CloudThread, CloudThreadIn, CloudThreads, Comment, CommentKind, CommentStatus, DocRef, ListFilter, NewComment, NewDraftComment, NewReview, Region, Review, ReviewError, ReviewState, ReviewStatus, Severity, Subject, Summary, Viewed, LOCAL_MACHINE,
+    Anchor, AuthorKind, CloudAnchor, CloudComment, CloudCommentIn, CloudNews, CloudThread, CloudThreadIn, CloudThreads, Comment, CommentKind, CommentStatus, DocRef, LOCAL_MACHINE, ListFilter,
+    NewComment, NewDraftComment, NewReview, Region, Review, ReviewError, ReviewState, ReviewStatus, Severity, Subject, Summary, Viewed,
 };
+pub use outgoing::{Outgoing, outgoing};
 pub use store::Store;

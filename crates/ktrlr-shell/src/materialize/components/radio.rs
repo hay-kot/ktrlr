@@ -19,32 +19,16 @@ use gpui_base::Radio;
 
 use crate::{
     engine::ShellRuntime,
-    materialize::{
-        Behavior, Children, StateStyles, dispatch_change, finish, tracked_focus, warn_ignored_key,
-        warn_unhonoured_a11y, with_active_and_focus, with_hover, with_input_handlers,
-    },
+    materialize::{Behavior, Children, StateStyles, dispatch_change, finish, tracked_focus, warn_ignored_key, warn_unhonoured_a11y, with_active_and_focus, with_hover, with_input_handlers},
 };
 
 /// One radio. Controlled: `checked(...)` in, `on_change(...)` out.
-pub(in crate::materialize) fn radio(
-    runtime: &Rc<ShellRuntime>,
-    id: String,
-    refinement: StyleRefinement,
-    behavior: Behavior,
-    states: StateStyles,
-    children: Children,
-) -> AnyElement {
+pub(in crate::materialize) fn radio(runtime: &Rc<ShellRuntime>, id: String, refinement: StyleRefinement, behavior: Behavior, states: StateStyles, children: Children) -> AnyElement {
     warn_ignored_key(&behavior, "Radio");
     // `Radio::render` announces `Role::RadioButton` and mirrors `checked` into
     // `aria_selected`, so those two would be overwritten rather than honoured.
-    warn_unhonoured_a11y(
-        &behavior,
-        "Radio",
-        &["track_focus", "tab_index", "tab_stop"],
-    );
-    let mut radio = Radio::new(SharedString::from(id))
-        .checked(behavior.checked)
-        .disabled(behavior.disabled);
+    warn_unhonoured_a11y(&behavior, "Radio", &["track_focus", "tab_index", "tab_stop"]);
+    let mut radio = Radio::new(SharedString::from(id)).checked(behavior.checked).disabled(behavior.disabled);
 
     if let Some(focus) = tracked_focus(runtime, &behavior, "Radio") {
         radio = radio.track_focus(&focus);

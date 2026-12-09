@@ -67,8 +67,7 @@ impl Render for DiagramView {
         .absolute()
         .size_full();
         let size = self.area.get();
-        let card = (size.width > px(0.0) && size.height > px(0.0))
-            .then(|| card::render(&self.source, 0, Sizing::Fixed(size), leave, window, cx));
+        let card = (size.width > px(0.0) && size.height > px(0.0)).then(|| card::render(&self.source, 0, Sizing::Fixed(size), leave, window, cx));
         div()
             .flex()
             .flex_col()
@@ -86,23 +85,9 @@ impl Render for DiagramView {
                     .child(div().min_w_0().truncate().child(self.document.clone()))
                     .child(div().text_color(c("dim")).child(format!("Diagram {}", self.index + 1)))
                     .child(div().flex_1())
-                    .child(
-                        ui::icon_button("diagram-close", Icon::Close, false)
-                            .debug_selector(|| "diagram-close".into())
-                            .tooltip(|_, cx| cx.new(|_| ui::Tip("Close".into())).into())
-                            .on_click(close),
-                    ),
+                    .child(ui::icon_button("diagram-close", Icon::Close, false).debug_selector(|| "diagram-close".into()).tooltip(|_, cx| cx.new(|_| ui::Tip("Close".into())).into()).on_click(close)),
             )
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .mx(z(8.0))
-                    .mb(z(8.0))
-                    .child(measure)
-                    .children(card),
-            )
+            .child(div().relative().flex_1().min_h_0().mx(z(8.0)).mb(z(8.0)).child(measure).children(card))
     }
 }
 

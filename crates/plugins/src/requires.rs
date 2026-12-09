@@ -151,7 +151,9 @@ mod tests {
     fn a_bad_part_of_requires_is_a_plugin_yaml_problem_and_the_rest_stays() {
         let (requires, problems) = read_yaml("requires:\n  ktrlr: soon\n  plugins: [feed, Feed, feed, 3, x@]\n  colour: red\n");
         assert_eq!((requires.ktrlr, requires.plugins.len()), (None, 1));
-        for reason in ["requires.colour: unknown key", "requires.ktrlr: \"soon\" is not a version range", "\"Feed\" is not a plugin name", "feed is listed twice", "3 is not a plugin name", "requires.plugins: "] {
+        for reason in
+            ["requires.colour: unknown key", "requires.ktrlr: \"soon\" is not a version range", "\"Feed\" is not a plugin name", "feed is listed twice", "3 is not a plugin name", "requires.plugins: "]
+        {
             assert!(problems.iter().any(|problem| problem.contains(reason)), "{reason}: {problems:?}");
         }
         assert_eq!(read_yaml("requires: [feed]\n").1.len(), 1);

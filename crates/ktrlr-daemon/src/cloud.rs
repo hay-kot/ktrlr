@@ -11,7 +11,11 @@ use std::sync::Arc;
 use base64::Engine;
 use ktrlr_cloud_proto::{Account, DocumentKind, DocumentPush, ProjectKind, Thread};
 use ktrlr_kernel::Timestamp;
-use ktrlr_ops::agent::cloud::{CloudAccount, CloudDelete, CloudDeleteIn, CloudDeleteOut, CloudLogin, CloudLoginIn, CloudLoginOut, CloudLogout, CloudLogoutOut, CloudPullComments, CloudPullCommentsIn, CloudPullCommentsOut, CloudPulled, CloudPush, CloudPushIn, CloudPushOut, CloudReply, CloudReplyIn, CloudReplyOut, CloudResolve, CloudResolveIn, CloudResolveOut, CloudShare, CloudShareIn, CloudShareLink, CloudShareOut, CloudShares, CloudSharesIn, CloudSharesOut, CloudStatus, CloudStatusIn, CloudStatusOut, CloudUnshare, CloudUnshareIn, CloudUnshareOut, CloudUpload};
+use ktrlr_ops::agent::cloud::{
+    CloudAccount, CloudDelete, CloudDeleteIn, CloudDeleteOut, CloudLogin, CloudLoginIn, CloudLoginOut, CloudLogout, CloudLogoutOut, CloudPullComments, CloudPullCommentsIn, CloudPullCommentsOut,
+    CloudPulled, CloudPush, CloudPushIn, CloudPushOut, CloudReply, CloudReplyIn, CloudReplyOut, CloudResolve, CloudResolveIn, CloudResolveOut, CloudShare, CloudShareIn, CloudShareLink, CloudShareOut,
+    CloudShares, CloudSharesIn, CloudSharesOut, CloudStatus, CloudStatusIn, CloudStatusOut, CloudUnshare, CloudUnshareIn, CloudUnshareOut, CloudUpload,
+};
 use ktrlr_ops::agent::drive::DriveCloudThreadsOut;
 use ktrlr_ops::core::drive::{DriveFileOut, DriveReadOut, EntryKind};
 use ktrlr_ops::core::machines::LOCAL;
@@ -156,7 +160,16 @@ fn status(inner: &Arc<Inner>, input: CloudStatusIn) -> Result<CloudStatusOut, Rp
             pushed_at: u.pushed_at.to_string(),
         })
         .collect();
-    Ok(CloudStatusOut { url: cloud.base_url(), token_file: file.display().to_string(), has_token: token.is_some(), account, error, uploads, pull_minutes: cloud.pull_minutes(), inbox: cloud.inbox().map(str::to_owned) })
+    Ok(CloudStatusOut {
+        url: cloud.base_url(),
+        token_file: file.display().to_string(),
+        has_token: token.is_some(),
+        account,
+        error,
+        uploads,
+        pull_minutes: cloud.pull_minutes(),
+        inbox: cloud.inbox().map(str::to_owned),
+    })
 }
 
 fn decode<T: serde::de::DeserializeOwned>(method: &str, value: serde_json::Value) -> Result<T, RpcError> {
@@ -164,7 +177,8 @@ fn decode<T: serde::de::DeserializeOwned>(method: &str, value: serde_json::Value
 }
 
 fn push(inner: &Arc<Inner>, caller: Option<&Caller>, input: CloudPushIn) -> Result<CloudPushOut, RpcError> {
-    let (machine, project) = crate::machines::drive_route::split(input.project.trim()).ok_or_else(|| invalid(format!("{:?} is not a Drive project id", input.project)).hint("use the id drive.projects shows: <machine>/drive/<project>"))?;
+    let (machine, project) = crate::machines::drive_route::split(input.project.trim())
+        .ok_or_else(|| invalid(format!("{:?} is not a Drive project id", input.project)).hint("use the id drive.projects shows: <machine>/drive/<project>"))?;
     let (machine, project) = (machine.to_owned(), project.to_owned());
     let (base, token) = ready(inner)?;
     let target = json!({ "project": input.project.trim(), "path": input.path.trim() });
@@ -189,7 +203,17 @@ fn push(inner: &Arc<Inner>, caller: Option<&Caller>, input: CloudPushIn) -> Resu
     if !input.force
         && let Some(upload) = recorded.filter(|u| u.sha256 == sha256 && still_held(u))
     {
-        return Ok(CloudPushOut { url: client.document_url(&upload.document), machine, project: input.project.trim().to_owned(), path, document: upload.document, sha256, version: upload.version, skipped: true, changed: false });
+        return Ok(CloudPushOut {
+            url: client.document_url(&upload.document),
+            machine,
+            project: input.project.trim().to_owned(),
+            path,
+            document: upload.document,
+            sha256,
+            version: upload.version,
+            skipped: true,
+            changed: false,
+        });
     }
     let project_kind = Some(match ktrlr_drive::ProjectKind::of(&project) {
         ktrlr_drive::ProjectKind::Repo => ProjectKind::Repo,
@@ -203,9 +227,29 @@ fn push(inner: &Arc<Inner>, caller: Option<&Caller>, input: CloudPushIn) -> Resu
         _ => e.into_rpc("; nothing changed"),
     })?;
     let document = pushed.document;
-    let upload = Upload { server: base, machine: machine.clone(), project, path: path.clone(), account: pushed.account, document: document.id.clone(), sha256, version: document.version, pushed_at: Timestamp::now() };
+    let upload = Upload {
+        server: base,
+        machine: machine.clone(),
+        project,
+        path: path.clone(),
+        account: pushed.account,
+        document: document.id.clone(),
+        sha256,
+        version: document.version,
+        pushed_at: Timestamp::now(),
+    };
     inner.cloud_uploads.put(&upload).map_err(|e| RpcError::new(ErrorKind::Internal, format!("the server has the document, but cloud.db did not record it: {e}")))?;
-    Ok(CloudPushOut { url: client.document_url(&document.id), machine, project: input.project.trim().to_owned(), path, document: document.id, sha256: upload.sha256, version: document.version, skipped: false, changed: pushed.changed })
+    Ok(CloudPushOut {
+        url: client.document_url(&document.id),
+        machine,
+        project: input.project.trim().to_owned(),
+        path,
+        document: document.id,
+        sha256: upload.sha256,
+        version: document.version,
+        skipped: false,
+        changed: pushed.changed,
+    })
 }
 
 fn db_error(e: rusqlite::Error) -> RpcError {
@@ -222,15 +266,28 @@ fn share(inner: &Arc<Inner>, caller: Option<&Caller>, input: CloudShareIn) -> Re
         other => other,
     };
     let link = client.share(&pushed.document, expires_in).map_err(|e| e.into_rpc("; the link did not change"))?;
-    Ok(CloudShareOut { url: client.share_url(&link.slug), expires_at: link.expires_at, machine: pushed.machine, project: pushed.project, path: pushed.path, document: pushed.document, pushed: pushed.changed })
+    Ok(CloudShareOut {
+        url: client.share_url(&link.slug),
+        expires_at: link.expires_at,
+        machine: pushed.machine,
+        project: pushed.project,
+        path: pushed.path,
+        document: pushed.document,
+        pushed: pushed.changed,
+    })
 }
 
 fn unshare(inner: &Arc<Inner>, input: CloudUnshareIn) -> Result<CloudUnshareOut, RpcError> {
     let id = input.project.trim();
-    let (machine, project) = crate::machines::drive_route::split(id).ok_or_else(|| invalid(format!("{:?} is not a Drive project id", input.project)).hint("use the id drive.projects shows: <machine>/drive/<project>"))?;
+    let (machine, project) =
+        crate::machines::drive_route::split(id).ok_or_else(|| invalid(format!("{:?} is not a Drive project id", input.project)).hint("use the id drive.projects shows: <machine>/drive/<project>"))?;
     let (base, token) = ready(inner)?;
     let path = input.path.trim();
-    let upload = inner.cloud_uploads.get(&base, machine, project, path).map_err(db_error)?.ok_or_else(|| RpcError::new(ErrorKind::NotFound, format!("this hub never pushed {id} {path} to {base}, so it has no link here")).hint("ktrl cloud shares lists the account's links"))?;
+    let upload = inner
+        .cloud_uploads
+        .get(&base, machine, project, path)
+        .map_err(db_error)?
+        .ok_or_else(|| RpcError::new(ErrorKind::NotFound, format!("this hub never pushed {id} {path} to {base}, so it has no link here")).hint("ktrl cloud shares lists the account's links"))?;
     Client::new(&base, &token).unshare(&upload.document).map_err(|e| e.into_rpc("; the link did not change"))?;
     Ok(CloudUnshareOut { machine: machine.to_owned(), project: id.to_owned(), path: path.to_owned(), document: upload.document })
 }
@@ -239,10 +296,14 @@ fn unshare(inner: &Arc<Inner>, input: CloudUnshareIn) -> Result<CloudUnshareOut,
 /// holds is forgotten too: the person asked for it to be gone, and it is.
 fn delete(inner: &Arc<Inner>, input: CloudDeleteIn) -> Result<CloudDeleteOut, RpcError> {
     let id = input.project.trim();
-    let (machine, project) = crate::machines::drive_route::split(id).ok_or_else(|| invalid(format!("{:?} is not a Drive project id", input.project)).hint("use the id drive.projects shows: <machine>/drive/<project>"))?;
+    let (machine, project) =
+        crate::machines::drive_route::split(id).ok_or_else(|| invalid(format!("{:?} is not a Drive project id", input.project)).hint("use the id drive.projects shows: <machine>/drive/<project>"))?;
     let (base, token) = ready(inner)?;
     let path = input.path.trim();
-    let upload = inner.cloud_uploads.get(&base, machine, project, path).map_err(db_error)?.ok_or_else(|| RpcError::new(ErrorKind::NotFound, format!("this hub never pushed {id} {path} to {base}, so it has no copy to delete")).hint("ktrl cloud status lists what this hub pushed"))?;
+    let upload =
+        inner.cloud_uploads.get(&base, machine, project, path).map_err(db_error)?.ok_or_else(|| {
+            RpcError::new(ErrorKind::NotFound, format!("this hub never pushed {id} {path} to {base}, so it has no copy to delete")).hint("ktrl cloud status lists what this hub pushed")
+        })?;
     let deleted = Client::new(&base, &token).delete(&upload.document).map_err(|e| e.into_rpc("; nothing was deleted"))?;
     inner.cloud_uploads.forget(&base, machine, project, path).map_err(|e| RpcError::new(ErrorKind::Internal, format!("the server deleted the copy, but cloud.db still records it: {e}")))?;
     Ok(CloudDeleteOut { machine: machine.to_owned(), project: id.to_owned(), path: path.to_owned(), document: upload.document, deleted })
@@ -272,7 +333,8 @@ fn shares(inner: &Arc<Inner>, input: CloudSharesIn) -> Result<CloudSharesOut, Rp
 
 /// The upload record of a document, for an op that names it by its Drive project and path.
 fn uploaded(inner: &Inner, base: &str, id: &str, path: &str) -> Result<Upload, RpcError> {
-    let (machine, project) = crate::machines::drive_route::split(id).ok_or_else(|| invalid(format!("{id:?} is not a Drive project id")).hint("use the id drive.projects shows: <machine>/drive/<project>"))?;
+    let (machine, project) =
+        crate::machines::drive_route::split(id).ok_or_else(|| invalid(format!("{id:?} is not a Drive project id")).hint("use the id drive.projects shows: <machine>/drive/<project>"))?;
     inner
         .cloud_uploads
         .get(base, machine, project, path)
@@ -319,7 +381,13 @@ fn thread_in(thread: Thread) -> CloudThreadIn {
 /// other accounts that are new there: the hub's own replies and the owner's comments in the web are not news.
 pub(crate) fn pull_one(inner: &Arc<Inner>, caller: Option<&Caller>, client: &Client, upload: &Upload) -> Result<(CloudPulled, Vec<CloudNews>), RpcError> {
     let list = client.threads(&upload.document).map_err(|e| e.into_rpc(""))?;
-    let threads = CloudThreads { server: upload.server.clone(), document: upload.document.clone(), url: client.document_url(&upload.document), version: list.document_sha256, threads: list.threads.into_iter().map(thread_in).collect() };
+    let threads = CloudThreads {
+        server: upload.server.clone(),
+        document: upload.document.clone(),
+        url: client.document_url(&upload.document),
+        version: list.document_sha256,
+        threads: list.threads.into_iter().map(thread_in).collect(),
+    };
     let project = project_id(upload);
     let stored: DriveCloudThreadsOut = decode("drive.cloud_threads", crate::call(inner, caller, "drive.cloud_threads", json!({ "project": project, "path": upload.path, "threads": threads }))?)?;
     let news: Vec<CloudNews> = stored.news.into_iter().filter(|n| n.author_id.as_deref() != Some(upload.account.as_str())).collect();
@@ -333,7 +401,8 @@ pub(crate) fn pull_comments(inner: &Arc<Inner>, caller: Option<&Caller>, input: 
     let uploads = match (input.project.as_deref().map(str::trim), input.path.as_deref().map(|p| p.trim())) {
         (Some(project), Some(path)) => vec![uploaded(inner, &base, project, path)?],
         (Some(project), None) => {
-            let (machine, name) = crate::machines::drive_route::split(project).ok_or_else(|| invalid(format!("{project:?} is not a Drive project id")).hint("use the id drive.projects shows: <machine>/drive/<project>"))?;
+            let (machine, name) = crate::machines::drive_route::split(project)
+                .ok_or_else(|| invalid(format!("{project:?} is not a Drive project id")).hint("use the id drive.projects shows: <machine>/drive/<project>"))?;
             inner.cloud_uploads.list(Some(machine)).map_err(db_error)?.into_iter().filter(|u| u.server == base && u.project == name).collect()
         }
         _ => inner.cloud_uploads.list(None).map_err(db_error)?.into_iter().filter(|u| u.server == base).collect(),
@@ -347,7 +416,15 @@ pub(crate) fn pull_comments(inner: &Arc<Inner>, caller: Option<&Caller>, input: 
                 documents.push(pulled);
             }
             Err(e) if single => return Err(e),
-            Err(e) => documents.push(CloudPulled { machine: upload.machine.clone(), project: project_id(upload), path: upload.path.clone(), document: upload.document.clone(), threads: 0, new: 0, error: Some(e.message) }),
+            Err(e) => documents.push(CloudPulled {
+                machine: upload.machine.clone(),
+                project: project_id(upload),
+                path: upload.path.clone(),
+                document: upload.document.clone(),
+                threads: 0,
+                new: 0,
+                error: Some(e.message),
+            }),
         }
     }
     Ok(CloudPullCommentsOut { url: base, documents })

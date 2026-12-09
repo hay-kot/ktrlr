@@ -71,13 +71,7 @@ mod tests {
 
         fn run(&self, argv: Vec<String>, shell: Option<&str>) -> Output {
             let mut cmd = Command::new(&argv[0]);
-            cmd.args(&argv[1..])
-                .env_clear()
-                .env("HOME", &self.0)
-                .env("ZDOTDIR", &self.0)
-                .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
-                .env("TERM", "dumb")
-                .stdin(Stdio::null());
+            cmd.args(&argv[1..]).env_clear().env("HOME", &self.0).env("ZDOTDIR", &self.0).env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin").env("TERM", "dumb").stdin(Stdio::null());
             if let Some(shell) = shell {
                 cmd.env("SHELL", shell);
             }

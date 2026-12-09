@@ -18,12 +18,7 @@ pub struct Anchor {
 
 /// Moves each anchor to `next`. `lines` maps the version the anchors were placed on to `next`; `None` when that
 /// version is gone, so only the quote can find them.
-pub fn reanchor(
-    lines: Option<&LineMap>,
-    next: &str,
-    anchors: &[Anchor],
-    html: bool,
-) -> Vec<Anchor> {
+pub fn reanchor(lines: Option<&LineMap>, next: &str, anchors: &[Anchor], html: bool) -> Vec<Anchor> {
     if anchors.is_empty() {
         return Vec::new();
     }
@@ -45,13 +40,7 @@ pub fn reanchor(
                     hint = mapped;
                 }
             }
-            let source = source.get_or_insert_with(|| {
-                if html {
-                    normalize_html(next)
-                } else {
-                    normalize_source(next)
-                }
-            });
+            let source = source.get_or_insert_with(|| if html { normalize_html(next) } else { normalize_source(next) });
             match source.find(&normalize_quote(&a.quote), hint) {
                 Some((start, end)) => {
                     a.start_line = start;
@@ -69,11 +58,7 @@ pub fn reanchor(
 /// the page text on each side of it (up to 32 characters, as `comments.js` sends) to tell repeated quotes apart. None
 /// when the source does not hold the text: a script wrote it.
 pub fn locate_html(content: &str, quote: &str, prefix: &str, suffix: &str) -> Option<(u32, u32)> {
-    normalize_html(content).find_in_context(
-        &normalize_quote(quote),
-        &normalize_quote(prefix),
-        &normalize_quote(suffix),
-    )
+    normalize_html(content).find_in_context(&normalize_quote(quote), &normalize_quote(prefix), &normalize_quote(suffix))
 }
 
 /// How many lines the reader numbers in `text`.
@@ -105,11 +90,7 @@ impl LineMap {
     }
 
     fn at(&self, line: u32) -> u32 {
-        self.0
-            .get(line as usize)
-            .copied()
-            .filter(|_| line >= 1)
-            .unwrap_or(0)
+        self.0.get(line as usize).copied().filter(|_| line >= 1).unwrap_or(0)
     }
 
     /// The range's new lines, when every line survived unchanged and stayed together.
@@ -118,9 +99,7 @@ impl LineMap {
         if first == 0 {
             return None;
         }
-        (start + 1..=end)
-            .all(|l| self.at(l) == first + (l - start))
-            .then_some((first, first + (end - start)))
+        (start + 1..=end).all(|l| self.at(l) == first + (l - start)).then_some((first, first + (end - start)))
     }
 
     /// Where the range would start, from its first line that survived.
@@ -136,12 +115,7 @@ impl LineMap {
 /// first, so a typical edit leaves Myers a small middle. A middle over the ceilings keeps only the head and tail.
 fn matched_lines(old: &[&str], new: &[&str]) -> Vec<(usize, usize)> {
     let head = old.iter().zip(new).take_while(|(a, b)| a == b).count();
-    let tail = old[head..]
-        .iter()
-        .rev()
-        .zip(new[head..].iter().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
+    let tail = old[head..].iter().rev().zip(new[head..].iter().rev()).take_while(|(a, b)| a == b).count();
     let mut pairs: Vec<(usize, usize)> = (0..head).map(|i| (i, i)).collect();
     let (a, b) = (&old[head..old.len() - tail], &new[head..new.len() - tail]);
     if a.len() + b.len() <= MAX_DIFF_LINES {
@@ -187,11 +161,7 @@ fn myers(a: &[u32], b: &[u32], max_edits: usize) -> Option<Vec<(usize, usize)>> 
     'outer: for d in 0..=max {
         for k in (-d..=d).step_by(2) {
             let idx = (k + offset) as usize;
-            let mut x = if k == -d || (k != d && v[idx - 1] < v[idx + 1]) {
-                v[idx + 1]
-            } else {
-                v[idx - 1] + 1
-            };
+            let mut x = if k == -d || (k != d && v[idx - 1] < v[idx + 1]) { v[idx + 1] } else { v[idx - 1] + 1 };
             let mut y = x - k;
             while x < n && y < m && a[x as usize] == b[y as usize] {
                 x += 1;
@@ -203,12 +173,7 @@ fn myers(a: &[u32], b: &[u32], max_edits: usize) -> Option<Vec<(usize, usize)>> 
                 break 'outer;
             }
         }
-        fronts.push(
-            v[(offset - d) as usize..=(offset + d) as usize]
-                .iter()
-                .map(|&x| x as u32)
-                .collect(),
-        );
+        fronts.push(v[(offset - d) as usize..=(offset + d) as usize].iter().map(|&x| x as u32).collect());
     }
     let end = end?;
     let mut pairs = Vec::new();
@@ -284,18 +249,13 @@ fn append_normalized(out: &mut String, s: &str, mut lines: Option<(&mut Vec<u32>
 /// The elements whose content a page does not show as text, as `comments.js` skips them.
 const HIDDEN: [&str; 5] = ["script", "style", "noscript", "template", "textarea"];
 /// Inline elements: a tag of one of these does not break the text around it, as a block's tag does.
-const INLINE: [&str; 26] = [
-    "a", "abbr", "b", "bdi", "bdo", "cite", "code", "data", "dfn", "em", "i", "kbd", "mark", "q",
-    "s", "samp", "small", "span", "strong", "sub", "sup", "time", "u", "var", "label", "font",
-];
+const INLINE: [&str; 26] =
+    ["a", "abbr", "b", "bdi", "bdo", "cite", "code", "data", "dfn", "em", "i", "kbd", "mark", "q", "s", "samp", "small", "span", "strong", "sub", "sup", "time", "u", "var", "label", "font"];
 
 /// HTML source under the [`normalize_quote`] rule, as its page reads: tags, comments and hidden elements' content
 /// dropped, a block tag counted as a break between words, character references decoded.
 fn normalize_html(src: &str) -> Normalized {
-    let mut out = Normalized {
-        text: String::new(),
-        line_of: Vec::new(),
-    };
+    let mut out = Normalized { text: String::new(), line_of: Vec::new() };
     let mut line: u32 = 1;
     let mut rest = src;
     while !rest.is_empty() {
@@ -309,12 +269,7 @@ fn normalize_html(src: &str) -> Normalized {
             rest.find("-->").map_or(rest.len(), |end| end + 3)
         } else {
             let end = rest.find('>').map_or(rest.len(), |end| end + 1);
-            let name = rest[1..end]
-                .trim_start_matches('/')
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
-                .collect::<String>()
-                .to_ascii_lowercase();
+            let name = rest[1..end].trim_start_matches('/').chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-').collect::<String>().to_ascii_lowercase();
             if !INLINE.contains(&name.as_str()) {
                 out.word_break(line);
             }
@@ -322,15 +277,10 @@ fn normalize_html(src: &str) -> Normalized {
             if opening && HIDDEN.contains(&name.as_str()) {
                 // ASCII lowercasing keeps every byte offset, so `at` indexes `rest` too.
                 let close = format!("</{name}");
-                rest[end..]
-                    .to_ascii_lowercase()
-                    .find(&close)
-                    .map_or(rest.len(), |at| {
-                        let after = end + at;
-                        rest[after..]
-                            .find('>')
-                            .map_or(rest.len(), |gt| after + gt + 1)
-                    })
+                rest[end..].to_ascii_lowercase().find(&close).map_or(rest.len(), |at| {
+                    let after = end + at;
+                    rest[after..].find('>').map_or(rest.len(), |gt| after + gt + 1)
+                })
             } else {
                 end
             }
@@ -349,11 +299,7 @@ impl Normalized {
                 *line += 1;
                 self.word_break(*line);
             }
-            append_normalized(
-                &mut self.text,
-                &decode_references(part),
-                Some((&mut self.line_of, *line)),
-            );
+            append_normalized(&mut self.text, &decode_references(part), Some((&mut self.line_of, *line)));
         }
     }
 
@@ -391,9 +337,7 @@ fn decode_references(s: &str) -> std::borrow::Cow<'_, str> {
                 "nbsp" => ' ',
                 _ => {
                     let code = match name.strip_prefix('#') {
-                        Some(hex) if hex.starts_with(['x', 'X']) => {
-                            u32::from_str_radix(&hex[1..], 16).ok()
-                        }
+                        Some(hex) if hex.starts_with(['x', 'X']) => u32::from_str_radix(&hex[1..], 16).ok(),
                         Some(dec) => dec.parse().ok(),
                         None => None,
                     }?;
@@ -422,12 +366,7 @@ fn decode_references(s: &str) -> std::borrow::Cow<'_, str> {
 /// `^[ \t]*(?:>[ \t]*)*(?:[-*+][ \t]+|\d+[.)][ \t]+|#{1,6}[ \t]+)?(?:\[[ xX]\][ \t]+)?`.
 fn block_prefix_len(line: &str) -> usize {
     let b = line.as_bytes();
-    let blanks = |at: usize| {
-        b[at..]
-            .iter()
-            .take_while(|c| matches!(c, b' ' | b'\t'))
-            .count()
-    };
+    let blanks = |at: usize| b[at..].iter().take_while(|c| matches!(c, b' ' | b'\t')).count();
     let mut at = blanks(0);
     while b.get(at) == Some(&b'>') {
         at += 1;
@@ -451,11 +390,7 @@ fn block_prefix_len(line: &str) -> usize {
             at = end + gap;
         }
     }
-    if b.len() >= at + 3
-        && b[at] == b'['
-        && matches!(b[at + 1], b' ' | b'x' | b'X')
-        && b[at + 2] == b']'
-    {
+    if b.len() >= at + 3 && b[at] == b'[' && matches!(b[at + 1], b' ' | b'x' | b'X') && b[at + 2] == b']' {
         let gap = blanks(at + 3);
         if gap > 0 {
             at += 3 + gap;
@@ -483,19 +418,8 @@ impl Normalized {
                 if whole_words && (!edge(at as isize - 1) || !edge(end as isize)) {
                     continue;
                 }
-                let tail = self.text[..at]
-                    .trim_end()
-                    .bytes()
-                    .rev()
-                    .zip(before.bytes().rev())
-                    .take_while(|(a, b)| a == b)
-                    .count();
-                let head = self.text[end..]
-                    .trim_start()
-                    .bytes()
-                    .zip(after.bytes())
-                    .take_while(|(a, b)| a == b)
-                    .count();
+                let tail = self.text[..at].trim_end().bytes().rev().zip(before.bytes().rev()).take_while(|(a, b)| a == b).count();
+                let head = self.text[end..].trim_start().bytes().zip(after.bytes()).take_while(|(a, b)| a == b).count();
                 let score = tail + head;
                 if best.is_none_or(|(s, _, _)| score > s) {
                     best = Some((score, self.line_of[at], self.line_of[end - 1]));
@@ -514,9 +438,7 @@ impl Normalized {
         if quote.is_empty() {
             return None;
         }
-        let edge = |i: isize| {
-            i < 0 || i as usize >= self.text.len() || self.text.as_bytes()[i as usize] == b' '
-        };
+        let edge = |i: isize| i < 0 || i as usize >= self.text.len() || self.text.as_bytes()[i as usize] == b' ';
         for whole_words in [true, false] {
             let mut best: Option<(u32, u32, u32)> = None;
             let mut from = 0;
@@ -547,44 +469,24 @@ mod tests {
     const PLAN_V1: &str = "# Plan\n\n## Phase 1\n\nWe rotate every API token in one release.\nKeep the old ones valid for 7 days.\n\n## Phase 2\n\nClean up the flags.\n";
 
     fn anchor(start: u32, end: u32, quote: &str) -> Anchor {
-        Anchor {
-            thread_id: "t".into(),
-            start_line: start,
-            end_line: end,
-            quote: quote.into(),
-            outdated: false,
-        }
+        Anchor { thread_id: "t".into(), start_line: start, end_line: end, quote: quote.into(), outdated: false }
     }
 
     fn outdated(start: u32, end: u32, quote: &str) -> Anchor {
-        Anchor {
-            outdated: true,
-            ..anchor(start, end, quote)
-        }
+        Anchor { outdated: true, ..anchor(start, end, quote) }
     }
 
     /// Hive's `TestReanchor`, case for case.
     #[test]
     fn reanchor_cases_ported_from_hive() {
-        let after_intro = format!(
-            "# Plan\n\nIntro line.\nAnother.\n{}",
-            &PLAN_V1["# Plan\n".len()..]
-        );
+        let after_intro = format!("# Plan\n\nIntro line.\nAnother.\n{}", &PLAN_V1["# Plan\n".len()..]);
         let cases: Vec<(&str, &str, &str, Anchor, Anchor)> = vec![
             (
                 "unchanged lines move down with an insert above",
                 PLAN_V1,
                 &after_intro,
-                anchor(
-                    5,
-                    6,
-                    "We rotate every API token in one release. Keep the old ones valid",
-                ),
-                anchor(
-                    8,
-                    9,
-                    "We rotate every API token in one release. Keep the old ones valid",
-                ),
+                anchor(5, 6, "We rotate every API token in one release. Keep the old ones valid"),
+                anchor(8, 9, "We rotate every API token in one release. Keep the old ones valid"),
             ),
             (
                 "an edited line in the range is found by its quote",
@@ -600,20 +502,8 @@ mod tests {
                 anchor(5, 5, "We rotate every API token in one"),
                 anchor(7, 7, "We rotate every API token in one"),
             ),
-            (
-                "of two matches the one nearer the old place wins",
-                "a\nb\nTarget text\nc\n",
-                "Target text\na\nb\nTarget text!\nc\n",
-                anchor(3, 3, "Target text"),
-                anchor(4, 4, "Target text"),
-            ),
-            (
-                "a whole-word match beats a match inside a word",
-                "x\none\n",
-                "x\nsomeone\ny\nz\none!\n",
-                anchor(2, 2, "one"),
-                anchor(5, 5, "one"),
-            ),
+            ("of two matches the one nearer the old place wins", "a\nb\nTarget text\nc\n", "Target text\na\nb\nTarget text!\nc\n", anchor(3, 3, "Target text"), anchor(4, 4, "Target text")),
+            ("a whole-word match beats a match inside a word", "x\none\n", "x\nsomeone\ny\nz\none!\n", anchor(2, 2, "one"), anchor(5, 5, "one")),
             (
                 "a quote across list items ignores the bullets and numbers",
                 "intro\n\n1. first step\n2. second step\n",
@@ -635,20 +525,10 @@ mod tests {
                 outdated(6, 6, "Keep the old ones valid for 7 days."),
                 anchor(5, 5, "Keep the old ones valid for 7 days."),
             ),
-            (
-                "an unchanged document keeps every anchor",
-                PLAN_V1,
-                PLAN_V1,
-                anchor(10, 10, "Clean up the flags."),
-                anchor(10, 10, "Clean up the flags."),
-            ),
+            ("an unchanged document keeps every anchor", PLAN_V1, PLAN_V1, anchor(10, 10, "Clean up the flags."), anchor(10, 10, "Clean up the flags.")),
         ];
         for (name, prev, next, input, want) in cases {
-            assert_eq!(
-                reanchor(Some(&LineMap::new(prev, next)), next, &[input], false),
-                vec![want],
-                "{name}"
-            );
+            assert_eq!(reanchor(Some(&LineMap::new(prev, next)), next, &[input], false), vec![want], "{name}");
         }
     }
 
@@ -682,10 +562,7 @@ mod tests {
             let pairs = myers(&a, &b, usize::MAX).unwrap();
             assert_eq!(pairs.len(), lcs(&a, &b), "{a:?} {b:?}");
             assert!(pairs.iter().all(|&(i, j)| a[i] == b[j]), "{a:?} {b:?}");
-            assert!(
-                pairs.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 < w[1].1),
-                "{a:?} {b:?}"
-            );
+            assert!(pairs.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 < w[1].1), "{a:?} {b:?}");
         }
     }
 
@@ -710,20 +587,13 @@ mod tests {
     #[test]
     fn a_diff_over_the_ceilings_maps_only_the_head_and_tail_and_quotes_find_the_rest() {
         for lines in [20_000, 200_000] {
-            let prev = format!(
-                "# Head\n\n{}Keep the old ones.\n",
-                alternating(lines, false)
-            );
+            let prev = format!("# Head\n\n{}Keep the old ones.\n", alternating(lines, false));
             let next = format!("# Head\n\n{}Keep the old ones.\n", alternating(lines, true));
             let map = LineMap::new(&prev, &next);
             let last = line_count(&prev);
             assert_eq!(map.at(1), 1, "{lines}");
             assert_eq!(map.at(last), last, "{lines}");
-            assert_eq!(
-                map.at(5),
-                0,
-                "an unchanged middle line goes unmapped past the ceilings ({lines})"
-            );
+            assert_eq!(map.at(5), 0, "an unchanged middle line goes unmapped past the ceilings ({lines})");
             let moved = reanchor(Some(&map), &next, &[anchor(5, 5, "line 2")], false);
             assert_eq!(moved, vec![anchor(5, 5, "line 2")], "{lines}");
         }
@@ -736,10 +606,7 @@ mod tests {
 
     #[test]
     fn normalize_quote_ported_from_hive() {
-        assert_eq!(
-            normalize_quote("  Keep the **old** ones! "),
-            "keep the old ones"
-        );
+        assert_eq!(normalize_quote("  Keep the **old** ones! "), "keep the old ones");
         assert_eq!(normalize_quote("Ünïcode — 42"), "ünïcode 42");
         assert_eq!(normalize_quote("** -- **"), "");
     }
@@ -747,10 +614,7 @@ mod tests {
     #[test]
     fn a_gone_version_is_found_by_its_quote_not_its_stale_lines() {
         let next = "# Plan\n\nIntro.\n\nShip it on Friday.\n";
-        assert_eq!(
-            reanchor(None, next, &[anchor(2, 2, "Ship it on Friday")], false),
-            vec![anchor(5, 5, "Ship it on Friday")]
-        );
+        assert_eq!(reanchor(None, next, &[anchor(2, 2, "Ship it on Friday")], false), vec![anchor(5, 5, "Ship it on Friday")]);
     }
 
     #[test]
@@ -774,10 +638,7 @@ mod tests {
         let old = ["a\n", "b\n", "c\n", "d\n"];
         let new = ["x\n", "a\n", "c\n", "y\n", "d\n"];
         assert_eq!(matched_lines(&old, &new), vec![(0, 1), (2, 2), (3, 4)]);
-        assert_eq!(
-            matched_lines(&old, &old),
-            vec![(0, 0), (1, 1), (2, 2), (3, 3)]
-        );
+        assert_eq!(matched_lines(&old, &old), vec![(0, 0), (1, 1), (2, 2), (3, 3)]);
         assert!(matched_lines(&old, &[]).is_empty());
         assert_eq!(line_count("a\nb"), 2);
         assert_eq!(line_count("a\nb\n"), 2);
@@ -789,47 +650,25 @@ mod tests {
     #[test]
     fn html_quotes_are_found_in_the_text_a_page_shows() {
         // Tags inside the quote, an entity, and a line break between its words.
-        assert_eq!(
-            locate_html(PAGE, "ship it on Mon", "We", "day"),
-            Some((7, 7))
-        );
+        assert_eq!(locate_html(PAGE, "ship it on Mon", "We", "day"), Some((7, 7)));
         assert_eq!(locate_html(PAGE, "& then rest.", "", ""), Some((7, 8)));
         // Script, style and comment text is not the page's: a quote only there is not found.
         assert_eq!(locate_html(PAGE, "color red", "", ""), None);
         assert_eq!(locate_html(PAGE, "const ship", "", ""), None);
         // A repeated quote: the context picks which one.
-        assert_eq!(
-            locate_html(PAGE, "Ship it on Friday", "then rest.", "."),
-            Some((8, 8))
-        );
-        assert_eq!(
-            locate_html(PAGE, "Ship it on Friday", "", ", again."),
-            Some((10, 10))
-        );
-        assert_eq!(
-            locate_html(PAGE, "Ship it on Friday", "", ""),
-            Some((8, 8)),
-            "the first on a tie"
-        );
+        assert_eq!(locate_html(PAGE, "Ship it on Friday", "then rest.", "."), Some((8, 8)));
+        assert_eq!(locate_html(PAGE, "Ship it on Friday", "", ", again."), Some((10, 10)));
+        assert_eq!(locate_html(PAGE, "Ship it on Friday", "", ""), Some((8, 8)), "the first on a tie");
         // Block tags break words; inline tags do not.
         assert_eq!(locate_html("<p>a</p><p>b</p>", "a b", "", ""), Some((1, 1)));
         assert_eq!(locate_html("<p>a</p><p>b</p>", "ab", "", ""), None);
-        assert_eq!(
-            locate_html("<p>w<b>or</b>d</p>", "word", "", ""),
-            Some((1, 1))
-        );
-        assert_eq!(
-            locate_html("<p>&#72;&#x69; &bogus; there</p>", "Hi bogus there", "", ""),
-            Some((1, 1))
-        );
+        assert_eq!(locate_html("<p>w<b>or</b>d</p>", "word", "", ""), Some((1, 1)));
+        assert_eq!(locate_html("<p>&#72;&#x69; &bogus; there</p>", "Hi bogus there", "", ""), Some((1, 1)));
     }
 
     #[test]
     fn html_threads_follow_their_quote_through_a_push() {
-        let next = PAGE.replace(
-            "<h1>Plan</h1>",
-            "<h1>Plan</h1>\n<p>New intro.</p>\n<p>More.</p>",
-        );
+        let next = PAGE.replace("<h1>Plan</h1>", "<h1>Plan</h1>\n<p>New intro.</p>\n<p>More.</p>");
         // The line of the quote changed, so the line map does not hold it; the quote is found in the page text.
         let moved = reanchor(None, &next, &[anchor(8, 8, "Ship it on Friday.")], true);
         assert_eq!(moved, vec![anchor(10, 10, "Ship it on Friday.")]);

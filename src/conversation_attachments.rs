@@ -126,7 +126,8 @@ pub fn upload(session: &str, path: &Path) -> Result<String, String> {
     check(path)?;
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let name = path.file_name().map_or_else(|| "file".to_owned(), |n| n.to_string_lossy().into_owned());
-    let stored = crate::daemon::call("conversation.attach", json!({ "session": session, "name": name, "data": base64::engine::general_purpose::STANDARD.encode(bytes) })).map_err(|e| format!("{name}: {}", e.message))?;
+    let stored = crate::daemon::call("conversation.attach", json!({ "session": session, "name": name, "data": base64::engine::general_purpose::STANDARD.encode(bytes) }))
+        .map_err(|e| format!("{name}: {}", e.message))?;
     stored["path"].as_str().map(str::to_owned).ok_or_else(|| format!("{name}: the daemon gave no path"))
 }
 

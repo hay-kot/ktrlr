@@ -218,10 +218,7 @@ impl CoreInstaller {
     fn link_core(&self, machine: &str, log: &dyn Fn(&str)) -> Result<(), RpcError> {
         let linked = self.sh(machine, LINK_CORE, None, PROBE_SECS)?;
         if linked.code != Some(0) {
-            return Err(install_failed(format!(
-                "cannot link hc beside ktrl on {machine}: {}; link it by hand: ln -s <herdr-core> ~/.local/share/ktrlr/bin/hc",
-                linked.stderr.trim()
-            )));
+            return Err(install_failed(format!("cannot link hc beside ktrl on {machine}: {}; link it by hand: ln -s <herdr-core> ~/.local/share/ktrlr/bin/hc", linked.stderr.trim())));
         }
         log(&format!("hc on {machine}: {}", linked.stdout.trim()));
         Ok(())
@@ -560,10 +557,12 @@ mod tests {
         let (uname, releases) = installable();
         let machine = FakeMachine::new(uname);
         let installer = Arc::new(CoreInstaller::new(machine.clone(), Arc::new(releases)));
-        let threads: Vec<_> = (0..2).map(|_| {
-            let installer = Arc::clone(&installer);
-            std::thread::spawn(move || installer.install("box", &|_| {}))
-        }).collect();
+        let threads: Vec<_> = (0..2)
+            .map(|_| {
+                let installer = Arc::clone(&installer);
+                std::thread::spawn(move || installer.install("box", &|_| {}))
+            })
+            .collect();
         for t in threads {
             t.join().unwrap().unwrap();
         }

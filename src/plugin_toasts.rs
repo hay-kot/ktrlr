@@ -21,20 +21,23 @@ impl Seen {
     /// comes back toasts again.
     pub fn toasts(&mut self, listed: &Value) -> Vec<Value> {
         let rows = listed["plugins"].as_array().map(Vec::as_slice).unwrap_or_default();
-        let answered: BTreeSet<String> = listed["machines"].as_array().map(Vec::as_slice).unwrap_or_default().iter()
+        let answered: BTreeSet<String> = listed["machines"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
             .filter(|m| m["state"] == "connected")
             .filter_map(|m| m["name"].as_str().map(str::to_owned))
             .chain(rows.iter().filter_map(|row| row["machine"].as_str().map(str::to_owned)))
             .collect();
-        let now: Vec<(Key, Value)> = rows.iter().flat_map(|row| {
-            let problems = row["problems"].as_array().map(Vec::as_slice).unwrap_or_default();
-            problems.iter().map(move |problem| (key(row, problem), toast(row, problem)))
-        }).collect();
-        let toasts = now.iter()
-            .filter(|((machine, ..), _)| self.machines.contains(machine))
-            .filter(|(key, _)| !self.problems.contains(key))
-            .map(|(_, toast)| toast.clone())
+        let now: Vec<(Key, Value)> = rows
+            .iter()
+            .flat_map(|row| {
+                let problems = row["problems"].as_array().map(Vec::as_slice).unwrap_or_default();
+                problems.iter().map(move |problem| (key(row, problem), toast(row, problem)))
+            })
             .collect();
+        let toasts = now.iter().filter(|((machine, ..), _)| self.machines.contains(machine)).filter(|(key, _)| !self.problems.contains(key)).map(|(_, toast)| toast.clone()).collect();
         // A machine that did not answer keeps what was seen of it, so it doesn't toast again when it comes back.
         self.problems.retain(|(machine, ..)| !answered.contains(machine));
         self.problems.extend(now.into_iter().map(|(key, _)| key));
@@ -111,7 +114,10 @@ mod tests {
         let only_local = json!({ "plugins": [], "machines": [{ "name": "local", "state": "connected" }, { "name": "box", "state": "unreachable" }] });
         assert!(seen.toasts(&only_local).is_empty());
         assert!(seen.toasts(&listed(json!([row("box", "homelab", json!([job("old")]))]))).is_empty(), "box's first answer");
-        let back = seen.toasts(&listed(json!([row("box", "homelab", json!([job("old")])), json!({ "machine": "local", "name": "scratch", "title": "Scratch", "problems": [{ "kind": "folder_missing", "message": "folder missing", "section": "source" }] })])));
+        let back = seen.toasts(&listed(json!([
+            row("box", "homelab", json!([job("old")])),
+            json!({ "machine": "local", "name": "scratch", "title": "Scratch", "problems": [{ "kind": "folder_missing", "message": "folder missing", "section": "source" }] })
+        ])));
         assert_eq!(back.len(), 1, "{back:?}");
         assert_eq!((back[0]["title"].as_str(), back[0]["actions"][0]["args"]["anchor"].as_str()), (Some("Scratch has a problem"), Some("source")));
     }

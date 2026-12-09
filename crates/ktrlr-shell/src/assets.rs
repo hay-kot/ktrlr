@@ -85,10 +85,7 @@ impl AppAssets {
     /// The cache identity of a local asset, using the same spelling as its
     /// resolved path. This is lexical so missing/deleted files keep their key.
     pub fn cache_key(path: &str) -> SharedString {
-        Self::relative_path(path)
-            .map(|path| path.to_string_lossy().into_owned())
-            .unwrap_or_else(|| path.to_owned())
-            .into()
+        Self::relative_path(path).map(|path| path.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_owned()).into()
     }
 
     fn relative_path(path: &str) -> Option<PathBuf> {
@@ -166,8 +163,7 @@ impl AssetSource for AppAssets {
         for entry in listing {
             let name = entry?.to_string_lossy().into_owned();
             name_bytes += name.len();
-            check_asset_list_budget(names.len(), name_bytes)
-                .map_err(|error| anyhow::anyhow!("asset list `{path}` {error}"))?;
+            check_asset_list_budget(names.len(), name_bytes).map_err(|error| anyhow::anyhow!("asset list `{path}` {error}"))?;
             names.push(SharedString::from(name));
         }
         names.sort();
@@ -267,8 +263,7 @@ mod tests {
     use super::*;
 
     fn sandbox(name: &str) -> PathBuf {
-        let base =
-            std::env::temp_dir().join(format!("gpui-shell-assets-{}-{name}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("gpui-shell-assets-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(base.join("app")).expect("an application");
         base
@@ -281,8 +276,7 @@ mod tests {
         std::fs::create_dir_all(base.join("plugin")).unwrap();
         std::fs::write(base.join("plugin/icon.svg"), "plugin").unwrap();
         let plugin = base.join("plugin");
-        let assets = AppAssets::new(base.join("app"))
-            .redirecting(move |path| (path == "mods/lab:board/icon.svg").then(|| plugin.join("icon.svg")));
+        let assets = AppAssets::new(base.join("app")).redirecting(move |path| (path == "mods/lab:board/icon.svg").then(|| plugin.join("icon.svg")));
         assert_eq!(assets.load("mods/lab:board/icon.svg").unwrap().as_deref(), Some(&b"plugin"[..]));
         assert_eq!(assets.load("here.svg").unwrap().as_deref(), Some(&b"here"[..]));
         let _ = std::fs::remove_dir_all(&base);
@@ -316,11 +310,7 @@ mod tests {
             }
             assert!(!reported.insert("missing-256.svg".to_owned()));
             assert!(reported.insert("missing-0.svg".to_owned()));
-            assert!(
-                reported.len() <= MAX_REPORTED_MISSING_ASSETS,
-                "kept {} paths",
-                reported.len()
-            );
+            assert!(reported.len() <= MAX_REPORTED_MISSING_ASSETS, "kept {} paths", reported.len());
         });
     }
 
@@ -331,9 +321,7 @@ mod tests {
         let file = std::fs::File::create(&path).expect("asset");
         file.set_len(MAX_ASSET_BYTES + 1).expect("sparse asset");
 
-        let error = AppAssets::new(base.join("app"))
-            .load("huge.svg")
-            .expect_err("oversized asset must fail");
+        let error = AppAssets::new(base.join("app")).load("huge.svg").expect_err("oversized asset must fail");
         assert!(error.to_string().contains("asset") && error.to_string().contains("limit"));
         let _ = std::fs::remove_dir_all(base);
     }
@@ -362,18 +350,8 @@ mod tests {
 
         let assets = AppAssets::new(root);
 
-        assert!(
-            assets.load("icons/secret.svg").is_err(),
-            "an asset was read through a symlink out of the application directory"
-        );
-        assert_eq!(
-            assets
-                .load("real.svg")
-                .expect("an ordinary asset")
-                .expect("its bytes")
-                .as_ref(),
-            b"real"
-        );
+        assert!(assets.load("icons/secret.svg").is_err(), "an asset was read through a symlink out of the application directory");
+        assert_eq!(assets.load("real.svg").expect("an ordinary asset").expect("its bytes").as_ref(), b"real");
         assert!(assets.resolve("../outside/secret.svg").is_none());
 
         let _ = std::fs::remove_dir_all(&base);

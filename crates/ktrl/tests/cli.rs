@@ -1,4 +1,3 @@
-
 mod common;
 
 use common::Scratch;
@@ -10,10 +9,7 @@ fn tasks_round_trip_through_an_auto_started_daemon() {
     assert!(!s.dir.path().join("s.sock").exists());
 
     let epic = s.json(&["task", "create", "Ship it", "--type", "epic"]);
-    assert!(
-        s.dir.path().join("s.sock").exists(),
-        "the first op starts the daemon"
-    );
+    assert!(s.dir.path().join("s.sock").exists(), "the first op starts the daemon");
     let epic_id = epic["id"].as_str().unwrap().to_string();
 
     let child = s.json(&["task", "create", "Write it", "--parent-id", &epic_id]);
@@ -21,41 +17,25 @@ fn tasks_round_trip_through_an_auto_started_daemon() {
     assert_eq!(child["parent_id"], json!(epic_id));
 
     let listed = s.json(&["task", "list"]).to_string();
-    assert!(
-        listed.contains(&epic_id) && listed.contains(&child_id),
-        "{listed}"
-    );
+    assert!(listed.contains(&epic_id) && listed.contains(&child_id), "{listed}");
 
     assert_eq!(s.json(&["task", "show", &child_id])["task"]["id"], json!(child_id));
 
     let updated = s.json(&["task", "update", &child_id, "--status", "in_progress"]);
     assert_eq!(updated["status"], json!("in_progress"));
 
-    let commented = s
-        .json(&["task", "comment", &child_id, "looks fine to me"])
-        .to_string();
+    let commented = s.json(&["task", "comment", &child_id, "looks fine to me"]).to_string();
     assert!(commented.contains("looks fine to me"), "{commented}");
 }
 
 #[test]
 fn next_assigns_to_the_session_that_asks() {
     let s = Scratch::new();
-    let epic_id = s.json(&["task", "create", "Epic", "--type", "epic"])["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let child_id = s.json(&["task", "create", "Leaf", "--parent-id", &epic_id])["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let epic_id = s.json(&["task", "create", "Epic", "--type", "epic"])["id"].as_str().unwrap().to_string();
+    let child_id = s.json(&["task", "create", "Leaf", "--parent-id", &epic_id])["id"].as_str().unwrap().to_string();
 
     let output = s.run_as("s1", &["task", "next", &epic_id, "--assign"]);
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
     let next = common::parse_line(&output.stdout).to_string();
     assert!(next.contains(&child_id) && next.contains("s1"), "{next}");
 }
@@ -63,15 +43,7 @@ fn next_assigns_to_the_session_that_asks() {
 #[test]
 fn props_survive_a_round_trip() {
     let s = Scratch::new();
-    let task = s.json(&[
-        "task",
-        "create",
-        "With props",
-        "--type",
-        "epic",
-        "--props",
-        r#"{"acme.x":1}"#,
-    ]);
+    let task = s.json(&["task", "create", "With props", "--type", "epic", "--props", r#"{"acme.x":1}"#]);
     let shown = s.json(&["task", "show", task["id"].as_str().unwrap()]);
     assert_eq!(shown["task"]["props"]["acme.x"], json!(1), "{shown}");
 }
@@ -86,12 +58,7 @@ fn errors_exit_with_their_kind() {
     assert!(error["hint"].is_string());
 
     let bad = s.run(&["task", "create", "Orphan"]);
-    assert_eq!(
-        bad.status.code(),
-        Some(2),
-        "{}",
-        String::from_utf8_lossy(&bad.stderr)
-    );
+    assert_eq!(bad.status.code(), Some(2), "{}", String::from_utf8_lossy(&bad.stderr));
     assert_eq!(common::parse_line(&bad.stderr)["kind"], json!("invalid"));
 
     let usage = s.run(&["task", "create"]);
@@ -134,10 +101,7 @@ fn daemon_status_and_stop() {
     let s = Scratch::new();
     let absent = s.run(&["daemon", "status"]);
     assert_eq!(absent.status.code(), Some(5));
-    assert_eq!(
-        common::parse_line(&absent.stderr)["kind"],
-        json!("unavailable")
-    );
+    assert_eq!(common::parse_line(&absent.stderr)["kind"], json!("unavailable"));
     assert_eq!(s.json(&["daemon", "stop"]), json!({"stopped": false}));
 
     s.json(&["task", "create", "Start it", "--type", "epic"]);
@@ -149,4 +113,3 @@ fn daemon_status_and_stop() {
     assert_eq!(s.json(&["daemon", "stop"]), json!({"stopped": true}));
     assert_eq!(s.run(&["daemon", "status"]).status.code(), Some(5));
 }
-

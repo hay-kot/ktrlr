@@ -599,16 +599,22 @@ impl TasksView {
         if let Some(parent) = &self.selected {
             self.collapsed.remove(parent);
         }
-        self.send("task.create", params, move |this, created, window, cx| {
-            this.new_title.update(cx, |s, cx| s.set_value("", window, cx));
-            let Some(id) = created["id"].as_str() else { return };
-            this.select(id.to_owned(), cx);
-            // task.create assigns only to the caller, so a pane scoped to a session assigns
-            // the new task with an update; until it lands the task is outside the scope.
-            if let Some(session) = &scope_session {
-                this.send("task.update", json!({ "id": id, "assign_session": session }), |_, _, _, _| {}, window, cx);
-            }
-        }, window, cx);
+        self.send(
+            "task.create",
+            params,
+            move |this, created, window, cx| {
+                this.new_title.update(cx, |s, cx| s.set_value("", window, cx));
+                let Some(id) = created["id"].as_str() else { return };
+                this.select(id.to_owned(), cx);
+                // task.create assigns only to the caller, so a pane scoped to a session assigns
+                // the new task with an update; until it lands the task is outside the scope.
+                if let Some(session) = &scope_session {
+                    this.send("task.update", json!({ "id": id, "assign_session": session }), |_, _, _, _| {}, window, cx);
+                }
+            },
+            window,
+            cx,
+        );
     }
 
     fn comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -620,9 +626,15 @@ impl TasksView {
             cx.notify();
             return;
         }
-        self.send("task.comment", json!({ "id": id, "message": message }), |this, _, window, cx| {
-            this.new_comment.update(cx, |s, cx| s.set_value("", window, cx));
-        }, window, cx);
+        self.send(
+            "task.comment",
+            json!({ "id": id, "message": message }),
+            |this, _, window, cx| {
+                this.new_comment.update(cx, |s, cx| s.set_value("", window, cx));
+            },
+            window,
+            cx,
+        );
     }
 
     fn set_status(&mut self, id: String, status: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -926,12 +938,15 @@ impl Render for TasksView {
             .track_focus(&self.focus)
             // A click anywhere in the view puts focus here so Esc reaches it;
             // a field the click focused keeps it.
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
-                this.by_keyboard.pointer();
-                if !this.focus.contains_focused(window, cx) {
-                    window.focus(&this.focus, cx);
-                }
-            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.by_keyboard.pointer();
+                    if !this.focus.contains_focused(window, cx) {
+                        window.focus(&this.focus, cx);
+                    }
+                }),
+            )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if this.menu_key(&event.keystroke, window, cx) {
                     cx.stop_propagation();
@@ -948,7 +963,12 @@ impl Render for TasksView {
                 }
             }))
             .relative()
-            .size_full().flex().flex_col().bg(c("surface")).text_color(c("foreground")).font_family(settings::get().ui_font_family.clone());
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(c("surface"))
+            .text_color(c("foreground"))
+            .font_family(settings::get().ui_font_family.clone());
         if !crate::features::enabled("tasks") {
             return base.child(ui::empty_state(crate::features::refusal(Some("tasks".into())).unwrap_or_default(), None)).into_any_element();
         }
@@ -1023,8 +1043,10 @@ fn session_chip(item: &Value, sessions: &BTreeMap<String, Value>) -> Option<Stat
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
+    use super::{
+        NewTask, assignable, create_params, detail_after, machine_select, machine_tag, many_machines, new_task, offline_reason, opens_filter, opens_new_task, session_shown, without_newline_before,
+    };
     use crate::ui::Tone;
-    use super::{NewTask, assignable, session_shown, create_params, detail_after, machine_select, machine_tag, many_machines, new_task, offline_reason, opens_filter, opens_new_task, without_newline_before};
     use gpui::Keystroke;
 
     #[test]
@@ -1118,14 +1140,10 @@ mod tests {
     #[test]
     fn a_task_assigns_only_to_sessions_on_its_machine() {
         let session = |id: &str, machine: &str, repo: &str, state: &str| (id.to_owned(), json!({"id": id, "machine": machine, "name": id, "repo": repo, "state": state}));
-        let sessions: BTreeMap<String, Value> = [
-            session("s-1", "local", "a/b", "active"),
-            session("s-2", "local", "c/d", "active"),
-            session("box/s-1", "box", "a/b", "active"),
-            session("box/s-2", "box", "a/b", "stopped"),
-        ]
-        .into_iter()
-        .collect();
+        let sessions: BTreeMap<String, Value> =
+            [session("s-1", "local", "a/b", "active"), session("s-2", "local", "c/d", "active"), session("box/s-1", "box", "a/b", "active"), session("box/s-2", "box", "a/b", "stopped")]
+                .into_iter()
+                .collect();
         let ids = |repo: &str, machine: &str| assignable(&sessions, repo, machine).into_iter().map(|(id, _)| id).collect::<Vec<_>>();
         assert_eq!(ids("c/d", "local"), ["s-2", "s-1"], "the repo's sessions first");
         assert_eq!(ids("a/b", "box"), ["box/s-1"], "qualified ids as stored, and only active ones");
@@ -1166,7 +1184,8 @@ mod tests {
             ("s-2".to_owned(), json!({"id": "s-2", "name": "parser", "state": "active", "status": "blocked"})),
             ("s-3".to_owned(), json!({"id": "s-3", "name": "docs", "state": "stopped", "status": "idle"})),
             ("box/s-1".to_owned(), json!({"id": "box/s-1", "name": "on-box", "state": "active", "status": "done"})),
-        ].into();
+        ]
+        .into();
         let shown = |session: &str, machine: &str| session_shown(&json!({"id": "t-1", "session_id": session, "machine": machine}), &sessions).map(|s| (s.key, s.label, s.tone));
         assert_eq!(shown("s-1", "local"), Some(("s-1".into(), "ktrlr-gate \u{00b7} working".into(), Tone::Success)));
         assert_eq!(shown("s-2", "local"), Some(("s-2".into(), "parser \u{00b7} needs you".into(), Tone::Accent)));

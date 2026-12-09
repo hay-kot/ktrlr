@@ -150,16 +150,20 @@ pub fn render_header(header: &Header, window: &mut Window, cx: &mut App) -> AnyE
         .text_color(c("muted"))
         .when(has_rows, |d| {
             let open = open.clone();
-            d.cursor_pointer().on_click(move |_, _, cx| open.update(cx, |o, cx| {
-                *o = !*o;
-                cx.notify();
-            }))
+            d.cursor_pointer().on_click(move |_, _, cx| {
+                open.update(cx, |o, cx| {
+                    *o = !*o;
+                    cx.notify();
+                })
+            })
         })
         // The chevron keeps its place without rows, faded, so the label never moves.
         .child(ui::icon(if is_open && has_rows { Icon::ChevronDown } else { Icon::ChevronRight }, 12.0, c("dim")).into_any_element())
         .child(div().when(!has_rows, |d| d.opacity(tokens::fade::INACTIVE)).child("Properties"))
         .child(div().flex_1())
-        .when_some(header.updated.clone(), |d, updated| d.child(label("Updated")).child(div().font_family(crate::settings::get().font_family.clone()).text_size(z(tokens::text::DETAIL)).text_color(c("muted")).child(updated)));
+        .when_some(header.updated.clone(), |d, updated| {
+            d.child(label("Updated")).child(div().font_family(crate::settings::get().font_family.clone()).text_size(z(tokens::text::DETAIL)).text_color(c("muted")).child(updated))
+        });
     div()
         .flex()
         .flex_col()
@@ -169,7 +173,16 @@ pub fn render_header(header: &Header, window: &mut Window, cx: &mut App) -> AnyE
         .when(is_open, |d| d.children(front_matter(&header.rows).map(|t| t.mt(z(4.0)).mb(z(8.0)))))
         .when_some(header.title.clone(), |d, title| {
             let h1 = super::typography::heading_size(1, settings().text_size);
-            d.child(div().debug_selector(|| "drive-doc-title".into()).pt(z(8.0)).text_size(h1).font_weight(FontWeight::SEMIBOLD).line_height(relative(super::typography::HEADING_LINE_HEIGHT)).text_color(c("foreground")).child(title))
+            d.child(
+                div()
+                    .debug_selector(|| "drive-doc-title".into())
+                    .pt(z(8.0))
+                    .text_size(h1)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .line_height(relative(super::typography::HEADING_LINE_HEIGHT))
+                    .text_color(c("foreground"))
+                    .child(title),
+            )
         })
         .into_any_element()
 }
@@ -267,13 +280,20 @@ pub fn front_matter(rows: &[(String, String)]) -> Option<Div> {
     if rows.is_empty() {
         return None;
     }
-    let table = div().flex().flex_col().gap(z(4.0)).px(z(12.0)).py(z(8.0)).rounded(z(tokens::radius::LG)).border_1().border_color(c("border")).bg(c("chrome")).text_size(z(tokens::text::BODY)).line_height(relative(1.4));
+    let table = div()
+        .flex()
+        .flex_col()
+        .gap(z(4.0))
+        .px(z(12.0))
+        .py(z(8.0))
+        .rounded(z(tokens::radius::LG))
+        .border_1()
+        .border_color(c("border"))
+        .bg(c("chrome"))
+        .text_size(z(tokens::text::BODY))
+        .line_height(relative(1.4));
     Some(table.children(rows.iter().map(|(k, v)| {
-        div()
-            .flex()
-            .gap(z(12.0))
-            .child(div().flex_none().w(z(120.0)).truncate().text_color(c("dim")).child(k.clone()))
-            .child(div().flex_1().min_w_0().text_color(c("foreground")).child(v.clone()))
+        div().flex().gap(z(12.0)).child(div().flex_none().w(z(120.0)).truncate().text_color(c("dim")).child(k.clone())).child(div().flex_1().min_w_0().text_color(c("foreground")).child(v.clone()))
     })))
 }
 

@@ -14,22 +14,25 @@ use std::sync::Arc;
 use std::sync::mpsc::channel;
 
 use core_client::types::Terminal;
+use ktrlr_kernel::Timestamp;
 use ktrlr_ops::agent::rules::{AgentSource, RulesResolveOut};
 use ktrlr_ops::agent::sessions::{BatchStatus, CloneStrategy, SessionBatchOut, SessionBatchResult, SessionCreateIn, SessionCreateOut, SessionSpec};
 use ktrlr_proto::{ErrorKind, RpcError};
-use ktrlr_kernel::Timestamp;
 use runs::{Links, Run, StepStatus};
 use sessions::git::{self, GitRunner, SYSTEM};
 use sessions::view::SessionView;
 use sessions::{Launch, Session, SessionError, State as SessionState, remote, worktree};
 
+use crate::agent_sessions::{
+    self, DEFAULT_SHELL, added_worktree, agent_name as agent_name_of, kill_terminals, live_terminals, main_folder, owned_clone_folder, publish, refuse_at_risk, refuse_for_kind, remove_worktree,
+    resolve, spawn_terminals, update_record, worktree_branch, wrong_state,
+};
 use crate::chats;
+use crate::errors::session_error;
 use crate::rules::{self, BranchParts};
 use crate::rules_copy::copy_matching;
-use crate::session_setup;
-use crate::errors::session_error;
-use crate::agent_sessions::{self, DEFAULT_SHELL, added_worktree, main_folder, agent_name as agent_name_of, kill_terminals, live_terminals, owned_clone_folder, publish, refuse_at_risk, refuse_for_kind, remove_worktree, resolve, spawn_terminals, update_record, worktree_branch, wrong_state};
 use crate::run_service::{ExecError, RunHandle, RunSpec, StepHandle, start};
+use crate::session_setup;
 use crate::{Inner, lock};
 
 pub(crate) const CREATE_KIND: &str = "session.create";
@@ -176,7 +179,13 @@ fn plan(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<Plan, RpcError> {
     let agent_name = (!spec.no_agent).then(|| spec.agent.as_deref().map_or_else(|| resolved.agent.name.clone(), |explicit| explicit.trim().to_owned()));
     let agent = agent_name.as_deref().map(|name| rules::agent_command(&config.agents, name));
     let agent_note = agent_name.as_deref().filter(|name| config.agents.profiles.contains_key(*name) || (spec.agent.is_none() && resolved.agent.source != AgentSource::Builtin)).map(|name| {
-        let from = if spec.agent.is_some() { "session.create" } else if resolved.agent.source == AgentSource::Rule { "a rule" } else { "agents.default" };
+        let from = if spec.agent.is_some() {
+            "session.create"
+        } else if resolved.agent.source == AgentSource::Rule {
+            "a rule"
+        } else {
+            "agents.default"
+        };
         format!("agent: {name} from {from}: {}", agent.as_deref().unwrap_or_default())
     });
     let (shells, commands) = rules::launch_terminals(&spec.terminals, resolved.terminals.as_deref(), DEFAULT_SHELL);
@@ -333,7 +342,10 @@ fn check_entries(inner: &Arc<Inner>, specs: &[SessionSpec]) -> Result<Vec<Option
         let planned = if spec.workspace.is_some() {
             spec.validate().and_then(|()| chats::check(inner, spec)).map(|()| None).map_err(|e| e.message)
         } else {
-            spec.validate().and_then(|()| plan(inner, spec)).map_err(|e| e.message).and_then(|p| inner.state().sessions.claim_name(&spec.name, None).map(|_| Some(p)).map_err(|e| session_error(e).message))
+            spec.validate()
+                .and_then(|()| plan(inner, spec))
+                .map_err(|e| e.message)
+                .and_then(|p| inner.state().sessions.claim_name(&spec.name, None).map(|_| Some(p)).map_err(|e| session_error(e).message))
         };
         match planned {
             Ok(planned) => plans.push(planned),
@@ -709,7 +721,8 @@ impl Create {
                 if let Err(e) = kill_terminals(&self.inner, session) {
                     tracing::warn!(session = %session.id, "cannot end the terminals of a failed create: {}", e.message);
                 }
-                return Err(RpcError::new(ErrorKind::Unavailable, format!("session {} started without some terminals: {}", session.id, failed.join("; "))).hint(format!("fix the cause, then `ktrl run retry` its create run, or delete session {}", session.id)));
+                return Err(RpcError::new(ErrorKind::Unavailable, format!("session {} started without some terminals: {}", session.id, failed.join("; ")))
+                    .hint(format!("fix the cause, then `ktrl run retry` its create run, or delete session {}", session.id)));
             }
             Ok(live_terminals(&self.inner, session))
         })
@@ -786,7 +799,8 @@ pub(crate) fn recycle(inner: &Arc<Inner>, reference: &str, force: bool) -> Resul
     }
     refuse_for_kind(&session, "session.recycle")?;
     refuse_at_risk(&session, force)?;
-    let handle = start(inner, RunSpec { kind: RECYCLE_KIND.to_owned(), title: format!("Recycle session {}", session.name), links: Links { session_id: Some(session.id.clone()), ..Links::default() } })?;
+    let handle =
+        start(inner, RunSpec { kind: RECYCLE_KIND.to_owned(), title: format!("Recycle session {}", session.name), links: Links { session_id: Some(session.id.clone()), ..Links::default() } })?;
     let outcome = recycle_steps(inner, &handle, &session);
     handle.finish(outcome.as_ref().map(|_| ()).map_err(|e| e.message.clone()));
     outcome

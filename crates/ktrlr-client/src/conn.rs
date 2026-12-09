@@ -4,10 +4,7 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use ktrlr_proto::{
-    ErrorKind, GENERATION, HelloParams, HelloResult, Message, Paths, RpcError, SubscribeParams,
-    SubscribeResult, Topic, held_reply, read_line, request, write_line,
-};
+use ktrlr_proto::{ErrorKind, GENERATION, HelloParams, HelloResult, Message, Paths, RpcError, SubscribeParams, SubscribeResult, Topic, held_reply, read_line, request, write_line};
 use serde_json::{Value, json};
 
 use crate::sys::{self, Stream};
@@ -38,41 +35,21 @@ pub struct Client {
 
 impl Client {
     fn new(stream: Stream) -> Result<Self, RpcError> {
-        stream
-            .set_read_timeout(Some(READ_TIMEOUT))
-            .map_err(io_error)?;
+        stream.set_read_timeout(Some(READ_TIMEOUT)).map_err(io_error)?;
         let writer = stream.try_clone().map_err(io_error)?;
-        Ok(Client {
-            reader: BufReader::new(stream),
-            writer,
-            next_id: 1,
-            hello: None,
-        })
+        Ok(Client { reader: BufReader::new(stream), writer, next_id: 1, hello: None })
     }
 
     fn greet(&mut self, client: &str, caller: Option<String>, token: Option<String>) -> Result<(), RpcError> {
-        let params = HelloParams {
-            generation: Some(GENERATION),
-            client: Some(client.to_string()),
-            caller,
-            token,
-        };
-        let result = self.call(
-            "hello",
-            serde_json::to_value(params).expect("hello params serialize"),
-        )?;
-        self.hello = Some(
-            serde_json::from_value(result)
-                .map_err(|e| unavailable(format!("bad hello reply: {e}")))?,
-        );
+        let params = HelloParams { generation: Some(GENERATION), client: Some(client.to_string()), caller, token };
+        let result = self.call("hello", serde_json::to_value(params).expect("hello params serialize"))?;
+        self.hello = Some(serde_json::from_value(result).map_err(|e| unavailable(format!("bad hello reply: {e}")))?);
         Ok(())
     }
 
     /// The daemon's `hello` reply.
     pub fn hello(&self) -> &HelloResult {
-        self.hello
-            .as_ref()
-            .expect("a client is greeted before it is handed out")
+        self.hello.as_ref().expect("a client is greeted before it is handed out")
     }
 
     pub fn call(&mut self, method: &str, params: Value) -> Result<Value, RpcError> {
@@ -101,20 +78,15 @@ impl Client {
         if !read_line(&mut self.reader, &mut line).map_err(io_error)? {
             return Err(unavailable("the daemon closed the connection"));
         }
-        let text = std::str::from_utf8(&line)
-            .map_err(|e| unavailable(format!("daemon sent invalid UTF-8: {e}")))?;
+        let text = std::str::from_utf8(&line).map_err(|e| unavailable(format!("daemon sent invalid UTF-8: {e}")))?;
         Message::parse(text)
     }
 
     /// Turns this connection into an event stream. Empty `topics` means every
     /// topic. The reply holds the snapshot and the seq that events follow.
     pub fn subscribe(mut self, topics: Vec<Topic>) -> Result<(SubscribeResult, Events), RpcError> {
-        let reply = self.call(
-            "events.subscribe",
-            serde_json::to_value(SubscribeParams { topics }).expect("subscribe params serialize"),
-        )?;
-        let reply = serde_json::from_value(reply)
-            .map_err(|e| unavailable(format!("bad subscribe reply: {e}")))?;
+        let reply = self.call("events.subscribe", serde_json::to_value(SubscribeParams { topics }).expect("subscribe params serialize"))?;
+        let reply = serde_json::from_value(reply).map_err(|e| unavailable(format!("bad subscribe reply: {e}")))?;
         Ok((reply, Events { client: self }))
     }
 
@@ -162,19 +134,9 @@ impl Events {
 /// it starts the daemon when none answers and replaces one older than this
 /// build. A newer daemon is kept: it may serve clients that need it, and it
 /// speaks this build's protocol as long as `hello` accepted the generation.
-pub fn connect(
-    paths: &Paths,
-    launcher: Option<&Launcher>,
-    client: &str,
-    caller: Option<String>,
-    token: Option<String>,
-) -> Result<(Client, Connected), RpcError> {
+pub fn connect(paths: &Paths, launcher: Option<&Launcher>, client: &str, caller: Option<String>, token: Option<String>) -> Result<(Client, Connected), RpcError> {
     let (mut conn, started) = greeted(paths, launcher, client, caller.clone(), token.clone())?;
-    let mut connected = Connected {
-        version: conn.hello().version.clone(),
-        started,
-        replaced: None,
-    };
+    let mut connected = Connected { version: conn.hello().version.clone(), started, replaced: None };
     if launcher.is_some() && replaces(&connected.version) {
         let old = connected.version.clone();
         let pid = daemon_pid(&mut conn);
@@ -183,11 +145,7 @@ pub fn connect(
         wait_until_stopped(paths, pid, STOP_TIMEOUT)?;
         let (again, started) = greeted(paths, launcher, client, caller, token)?;
         conn = again;
-        connected = Connected {
-            version: conn.hello().version.clone(),
-            started,
-            replaced: Some(old),
-        };
+        connected = Connected { version: conn.hello().version.clone(), started, replaced: Some(old) };
     }
     Ok((conn, connected))
 }
@@ -225,13 +183,7 @@ pub fn stop(paths: &Paths, client: &str) -> Result<bool, RpcError> {
     Ok(true)
 }
 
-fn greeted(
-    paths: &Paths,
-    launcher: Option<&Launcher>,
-    client: &str,
-    caller: Option<String>,
-    token: Option<String>,
-) -> Result<(Client, bool), RpcError> {
+fn greeted(paths: &Paths, launcher: Option<&Launcher>, client: &str, caller: Option<String>, token: Option<String>) -> Result<(Client, bool), RpcError> {
     let (stream, started) = stream_to(paths, launcher)?;
     let mut conn = Client::new(stream)?;
     conn.greet(client, caller, token)?;
@@ -245,30 +197,18 @@ fn stream_to(paths: &Paths, launcher: Option<&Launcher>) -> Result<(Stream, bool
         Err(e) => return Err(io_error(e)),
     }
     let Some(launcher) = launcher else {
-        return Err(unavailable(format!(
-            "no ktrl daemon answers on {}",
-            paths.socket.display()
-        ))
-        .hint("any ktrl op starts one"));
+        return Err(unavailable(format!("no ktrl daemon answers on {}", paths.socket.display())).hint("any ktrl op starts one"));
     };
     start_daemon(paths, launcher)
 }
 
-
 /// Serialises starters on `start.lock`, so clients that race spawn one
 /// daemon. `true` means this call spawned it.
 fn start_daemon(paths: &Paths, launcher: &Launcher) -> Result<(Stream, bool), RpcError> {
-    sys::create_private_dir(&paths.run_dir)
-        .map_err(|e| unavailable(format!("cannot create {}: {e}", paths.run_dir.display())))?;
+    sys::create_private_dir(&paths.run_dir).map_err(|e| unavailable(format!("cannot create {}: {e}", paths.run_dir.display())))?;
     let lock_path = paths.run_dir.join("start.lock");
-    let lock = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&lock_path)
-        .map_err(|e| unavailable(format!("cannot open {}: {e}", lock_path.display())))?;
-    lock.lock()
-        .map_err(|e| unavailable(format!("cannot lock {}: {e}", lock_path.display())))?;
+    let lock = OpenOptions::new().create(true).truncate(false).write(true).open(&lock_path).map_err(|e| unavailable(format!("cannot open {}: {e}", lock_path.display())))?;
+    lock.lock().map_err(|e| unavailable(format!("cannot lock {}: {e}", lock_path.display())))?;
 
     // Another starter may have finished while this one waited for the lock.
     if let Ok(stream) = Stream::connect(&paths.socket) {
@@ -286,24 +226,17 @@ fn start_daemon(paths: &Paths, launcher: &Launcher) -> Result<(Stream, bool), Rp
         // A daemon that exits at once (bad socket path, lock held) will never
         // answer; report it now instead of after the full timeout.
         if let Ok(Some(status)) = child.try_wait() {
-            return Err(
-                unavailable(format!("the ktrl daemon exited at start ({status})")).hint(log_hint),
-            );
+            return Err(unavailable(format!("the ktrl daemon exited at start ({status})")).hint(log_hint));
         }
         if Instant::now() >= deadline {
-            return Err(unavailable(format!(
-                "the ktrl daemon did not answer within {}s",
-                START_TIMEOUT.as_secs()
-            ))
-            .hint(log_hint));
+            return Err(unavailable(format!("the ktrl daemon did not answer within {}s", START_TIMEOUT.as_secs())).hint(log_hint));
         }
         std::thread::sleep(POLL_INTERVAL);
     }
 }
 
 fn spawn_daemon(paths: &Paths, launcher: &Launcher) -> Result<Child, RpcError> {
-    let log = open_log(paths)
-        .map_err(|e| unavailable(format!("cannot open {}: {e}", paths.log().display())))?;
+    let log = open_log(paths).map_err(|e| unavailable(format!("cannot open {}: {e}", paths.log().display())))?;
     let mut command = Command::new(&launcher.exe);
     command
         .args(["daemon", "run"])
@@ -319,12 +252,7 @@ fn spawn_daemon(paths: &Paths, launcher: &Launcher) -> Result<Child, RpcError> {
         command.env("KTRLR_DAEMON_EXIT_WITH", pid.to_string());
     }
     sys::detach(&mut command);
-    command.spawn().map_err(|e| {
-        unavailable(format!(
-            "cannot start the ktrl daemon ({}): {e}",
-            launcher.exe.display()
-        ))
-    })
+    command.spawn().map_err(|e| unavailable(format!("cannot start the ktrl daemon ({}): {e}", launcher.exe.display())))
 }
 
 fn open_log(paths: &Paths) -> io::Result<File> {
@@ -368,9 +296,7 @@ fn wait_until_stopped(paths: &Paths, pid: Option<u32>, timeout: Duration) -> Res
     let deadline = Instant::now() + timeout;
     let mut next_ask = Instant::now();
     loop {
-        if Stream::connect(&paths.socket).is_err()
-            && lock_is_free(&paths.run_dir.join("daemon.lock"))
-        {
+        if Stream::connect(&paths.socket).is_err() && lock_is_free(&paths.run_dir.join("daemon.lock")) {
             return Ok(());
         }
         if let Some(pid) = pid
@@ -383,10 +309,7 @@ fn wait_until_stopped(paths: &Paths, pid: Option<u32>, timeout: Duration) -> Res
             }
         }
         if Instant::now() >= deadline {
-            return Err(unavailable(format!(
-                "the ktrl daemon did not stop within {}s",
-                timeout.as_secs()
-            )));
+            return Err(unavailable(format!("the ktrl daemon did not stop within {}s", timeout.as_secs())));
         }
         std::thread::sleep(POLL_INTERVAL);
     }

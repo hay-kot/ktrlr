@@ -28,10 +28,7 @@ impl EventEmitter<PluginPickEvent> for PluginPicker {}
 /// The own plugins of each machine that are switched on there, from a `plugin.list` answer.
 pub fn own_plugins(list: &Value) -> Vec<(String, String)> {
     let rows = list["plugins"].as_array().map(Vec::as_slice).unwrap_or_default();
-    rows.iter()
-        .filter(|row| row["origin"] == "mine" && row["enabled"] == true)
-        .filter_map(|row| Some((row["machine"].as_str()?.to_owned(), row["name"].as_str()?.to_owned())))
-        .collect()
+    rows.iter().filter(|row| row["origin"] == "mine" && row["enabled"] == true).filter_map(|row| Some((row["machine"].as_str()?.to_owned(), row["name"].as_str()?.to_owned()))).collect()
 }
 
 /// The picker's rows for one machine's plugins.
@@ -70,7 +67,8 @@ impl PluginPicker {
                 }
             }),
         ];
-        let mut picker = PluginPicker { select, name, plugins: Vec::new(), remembered: BTreeMap::new(), machine: machine.to_owned(), chosen: None, naming: false, busy: false, _subscriptions: subscriptions };
+        let mut picker =
+            PluginPicker { select, name, plugins: Vec::new(), remembered: BTreeMap::new(), machine: machine.to_owned(), chosen: None, naming: false, busy: false, _subscriptions: subscriptions };
         picker.sync(cx);
         picker
     }
@@ -186,7 +184,7 @@ impl PluginPicker {
                 self.naming = false;
                 self.busy = false;
                 let handle = self.select.read(cx).focus_handle().clone();
-            window.focus(&handle, cx);
+                window.focus(&handle, cx);
                 cx.notify();
                 return true;
             }

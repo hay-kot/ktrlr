@@ -2,47 +2,24 @@
 use crate::{ComponentDataValue as Data, StateMethodDescriptor};
 use anyhow::{Result, anyhow, bail};
 use gpui::{App, Entity, Window};
-use gpui_base::input::{
-    EditorState, InlineToken, InlineTokenClickEvent, InlineTokenContext, InlineTokenError,
-    InlineTokenHoverEvent, InputContent, InputState, Rope, RopeExt as _, TextareaState,
-};
+use gpui_base::input::{EditorState, InlineToken, InlineTokenClickEvent, InlineTokenContext, InlineTokenError, InlineTokenHoverEvent, InputContent, InputState, Rope, RopeExt as _, TextareaState};
 use std::rc::Rc;
 
 fn object(fields: impl IntoIterator<Item = (&'static str, Data)>) -> Data {
-    Data::Object(
-        fields
-            .into_iter()
-            .map(|(key, value)| (key.into(), value))
-            .collect(),
-    )
+    Data::Object(fields.into_iter().map(|(key, value)| (key.into(), value)).collect())
 }
 fn field<'a>(value: &'a Data, name: &str) -> Result<&'a Data> {
     let Data::Object(fields) = value else {
         bail!("expected a plain object");
     };
-    fields
-        .iter()
-        .find(|(key, _)| key == name)
-        .map(|(_, v)| v)
-        .ok_or_else(|| anyhow!("missing `{name}`"))
+    fields.iter().find(|(key, _)| key == name).map(|(_, v)| v).ok_or_else(|| anyhow!("missing `{name}`"))
 }
 fn string(value: &Data) -> Result<&str> {
-    if let Data::String(value) = value {
-        Ok(value)
-    } else {
-        bail!("expected a string")
-    }
+    if let Data::String(value) = value { Ok(value) } else { bail!("expected a string") }
 }
 fn token(value: &Data) -> Result<InlineToken> {
-    let result = InlineToken::new(
-        string(field(value, "id")?)?.to_owned(),
-        string(field(value, "text")?)?.to_owned(),
-    );
-    Ok(if let Ok(label) = field(value, "label") {
-        result.with_label(string(label)?.to_owned())
-    } else {
-        result
-    })
+    let result = InlineToken::new(string(field(value, "id")?)?.to_owned(), string(field(value, "text")?)?.to_owned());
+    Ok(if let Ok(label) = field(value, "label") { result.with_label(string(label)?.to_owned()) } else { result })
 }
 fn byte_offset(text: &str, value: &Data) -> Result<usize> {
     let Data::Number(offset) = value else {
@@ -62,15 +39,10 @@ fn byte_offset(text: &str, value: &Data) -> Result<usize> {
             return Err(InlineTokenError::InvalidBoundary.into());
         }
     }
-    if utf16 == target {
-        Ok(text.len())
-    } else {
-        Err(InlineTokenError::InvalidRange.into())
-    }
+    if utf16 == target { Ok(text.len()) } else { Err(InlineTokenError::InvalidRange.into()) }
 }
 fn range(text: &str, value: &Data) -> Result<std::ops::Range<usize>> {
-    let range =
-        byte_offset(text, field(value, "start")?)?..byte_offset(text, field(value, "end")?)?;
+    let range = byte_offset(text, field(value, "start")?)?..byte_offset(text, field(value, "end")?)?;
     if range.start > range.end {
         return Err(InlineTokenError::InvalidRange.into());
     }
@@ -83,64 +55,25 @@ fn decode_content(value: &Data) -> Result<InputContent> {
     };
     let mut content = InputContent::new(text.to_owned());
     for span in tokens {
-        content = content.with_token(
-            range(text, field(span, "range")?)?,
-            token(field(span, "token")?)?,
-        )?;
+        content = content.with_token(range(text, field(span, "range")?)?, token(field(span, "token")?)?)?;
     }
     Ok(content)
 }
 fn token_data(token: &InlineToken) -> Data {
-    object([
-        ("id", Data::String(token.id().to_string())),
-        ("text", Data::String(token.text().to_string())),
-        ("label", Data::String(token.label().to_string())),
-    ])
+    object([("id", Data::String(token.id().to_string())), ("text", Data::String(token.text().to_string())), ("label", Data::String(token.label().to_string()))])
 }
 fn range_data(text: &str, range: std::ops::Range<usize>) -> Data {
-    object([
-        (
-            "start",
-            Data::Number(text[..range.start].encode_utf16().count() as f64),
-        ),
-        (
-            "end",
-            Data::Number(text[..range.end].encode_utf16().count() as f64),
-        ),
-    ])
+    object([("start", Data::Number(text[..range.start].encode_utf16().count() as f64)), ("end", Data::Number(text[..range.end].encode_utf16().count() as f64))])
 }
 fn content_data(content: &InputContent) -> Data {
     object([
         ("text", Data::String(content.text().to_string())),
-        (
-            "tokens",
-            Data::Array(
-                content
-                    .tokens()
-                    .iter()
-                    .map(|span| {
-                        object([
-                            ("range", range_data(content.text(), span.range())),
-                            ("token", token_data(span.token())),
-                        ])
-                    })
-                    .collect(),
-            ),
-        ),
+        ("tokens", Data::Array(content.tokens().iter().map(|span| object([("range", range_data(content.text(), span.range())), ("token", token_data(span.token()))])).collect())),
     ])
 }
 
 fn rope_range_data(text: &Rope, range: std::ops::Range<usize>) -> Data {
-    object([
-        (
-            "start",
-            Data::Number(text.offset_to_offset_utf16(range.start) as f64),
-        ),
-        (
-            "end",
-            Data::Number(text.offset_to_offset_utf16(range.end) as f64),
-        ),
-    ])
+    object([("start", Data::Number(text.offset_to_offset_utf16(range.start) as f64)), ("end", Data::Number(text.offset_to_offset_utf16(range.end) as f64))])
 }
 
 /// Plain JS renderer context. Range coordinates follow JavaScript strings.
@@ -151,14 +84,8 @@ pub fn inline_token_context_data(token: &InlineTokenContext, text: &Rope) -> Dat
         ("selected", Data::Boolean(token.is_selected())),
         ("disabled", Data::Boolean(token.is_disabled())),
         ("readonly", Data::Boolean(token.is_readonly())),
-        (
-            "line_height",
-            Data::Number(f32::from(token.line_height()) as f64),
-        ),
-        (
-            "available_width",
-            Data::Number(f32::from(token.available_width()) as f64),
-        ),
+        ("line_height", Data::Number(f32::from(token.line_height()) as f64)),
+        ("available_width", Data::Number(f32::from(token.available_width()) as f64)),
     ])
 }
 /// Plain JS activation event, with current token identity and pointer modifiers.
@@ -179,12 +106,7 @@ pub fn inline_token_click_data(event: &InlineTokenClickEvent, text: &Rope) -> Da
         ),
         (
             "modifiers",
-            object([
-                ("shift", Data::Boolean(modifiers.shift)),
-                ("alt", Data::Boolean(modifiers.alt)),
-                ("control", Data::Boolean(modifiers.control)),
-                ("platform", Data::Boolean(modifiers.platform)),
-            ]),
+            object([("shift", Data::Boolean(modifiers.shift)), ("alt", Data::Boolean(modifiers.alt)), ("control", Data::Boolean(modifiers.control)), ("platform", Data::Boolean(modifiers.platform))]),
         ),
     ])
 }
@@ -197,10 +119,7 @@ pub fn inline_token_hover_data(event: &InlineTokenHoverEvent, text: &Rope) -> Da
         rope_range_data(text, event.range())
     } else {
         let (start, end) = event.range_utf16();
-        object([
-            ("start", Data::Number(start as f64)),
-            ("end", Data::Number(end as f64)),
-        ])
+        object([("start", Data::Number(start as f64)), ("end", Data::Number(end as f64))])
     };
     let bounds = event.bounds();
     object([
@@ -225,11 +144,7 @@ pub(crate) const METHODS: &[(&str, &str, bool)] = &[
     ("content", "(): InputContent", true),
     ("tokens", "(): InlineTokenSpan[]", true),
     ("replace_with_token", "(token: InlineToken): void", false),
-    (
-        "replace_range_with_token",
-        "(range: InputRange, token: InlineToken): void",
-        false,
-    ),
+    ("replace_range_with_token", "(range: InputRange, token: InlineToken): void", false),
     ("set_selected_range", "(range: InputRange): void", false),
     ("selected_range", "(): InputRange", true),
     ("replace", "(text: string): void", false),
@@ -237,19 +152,11 @@ pub(crate) const METHODS: &[(&str, &str, bool)] = &[
 
 macro_rules! state_binding {
     ($state:ty, $invoke:ident, $methods:ident) => {
-        pub(crate) fn $invoke(
-            entity: &Entity<$state>,
-            name: &str,
-            args: &[Data],
-            window: &mut Window,
-            cx: &mut App,
-        ) -> Result<Data> {
+        pub(crate) fn $invoke(entity: &Entity<$state>, name: &str, args: &[Data], window: &mut Window, cx: &mut App) -> Result<Data> {
             match (name, args) {
                 ("value", []) => Ok(Data::String(entity.read(cx).value().to_string())),
                 ("content", []) => Ok(content_data(&entity.read(cx).content())),
-                ("tokens", []) => {
-                    Ok(field(&content_data(&entity.read(cx).content()), "tokens")?.clone())
-                }
+                ("tokens", []) => Ok(field(&content_data(&entity.read(cx).content()), "tokens")?.clone()),
                 ("set_value", [value]) => {
                     let content = match value {
                         Data::String(text) => InputContent::new(text.to_owned()),
@@ -266,9 +173,7 @@ macro_rules! state_binding {
                 ("replace_range_with_token", [value, new_token]) => {
                     let range = range(&entity.read(cx).value(), value)?;
                     let token = token(new_token)?;
-                    entity.update(cx, |state, cx| {
-                        state.replace_range_with_token(range, token, window, cx)
-                    })?;
+                    entity.update(cx, |state, cx| state.replace_range_with_token(range, token, window, cx))?;
                     Ok(Data::Null)
                 }
                 ("set_selected_range", [value]) => {
@@ -293,12 +198,7 @@ macro_rules! state_binding {
             METHODS
                 .iter()
                 .map(|&(name, signature, readonly)| {
-                    StateMethodDescriptor::new::<Entity<$state>>(
-                        name,
-                        signature,
-                        move |entity, args, window, cx| $invoke(entity, name, args, window, cx),
-                    )
-                    .with_readonly(readonly)
+                    StateMethodDescriptor::new::<Entity<$state>>(name, signature, move |entity, args, window, cx| $invoke(entity, name, args, window, cx)).with_readonly(readonly)
                 })
                 .collect()
         }
@@ -308,18 +208,8 @@ state_binding!(InputState, invoke_input, input_token_state_methods);
 state_binding!(TextareaState, invoke_textarea, textarea_token_state_methods);
 /// HERDR: the selection operations of a source editor, so scripts can format
 /// the selection. Editors have no inline tokens.
-pub(crate) const EDITOR_METHODS: &[(&str, bool)] = &[
-    ("selected_range", true),
-    ("set_selected_range", false),
-    ("replace", false),
-];
-pub(crate) fn invoke_editor(
-    entity: &Entity<EditorState>,
-    name: &str,
-    args: &[Data],
-    window: &mut Window,
-    cx: &mut App,
-) -> Result<Data> {
+pub(crate) const EDITOR_METHODS: &[(&str, bool)] = &[("selected_range", true), ("set_selected_range", false), ("replace", false)];
+pub(crate) fn invoke_editor(entity: &Entity<EditorState>, name: &str, args: &[Data], window: &mut Window, cx: &mut App) -> Result<Data> {
     match (name, args) {
         ("selected_range", []) => {
             let state = entity.read(cx);
@@ -359,72 +249,54 @@ impl InlineTokenCallbacks {
         use gpui::{IntoElement as _, ParentElement as _};
         let renderer = renderer.map(|renderer| {
             let state = state.clone();
-            let render: gpui_base::input::InlineTokenRenderer =
-                Rc::new(move |token, window, cx| {
-                    let data = inline_token_context_data(token, state.read(cx).text());
-                    match renderer.build_interactive_data_with(&[data], window, cx) {
-                        Ok(Some(element)) => element,
-                        result => {
-                            if let Err(error) = result {
-                                tracing::error!("inline token renderer failed: {error:#}");
-                            }
-                            gpui::div()
-                                .child(token.token().label().clone())
-                                .into_any_element()
+            let render: gpui_base::input::InlineTokenRenderer = Rc::new(move |token, window, cx| {
+                let data = inline_token_context_data(token, state.read(cx).text());
+                match renderer.build_interactive_data_with(&[data], window, cx) {
+                    Ok(Some(element)) => element,
+                    result => {
+                        if let Err(error) = result {
+                            tracing::error!("inline token renderer failed: {error:#}");
                         }
+                        gpui::div().child(token.token().label().clone()).into_any_element()
                     }
-                });
+                }
+            });
             render
         });
         let listener = listener.map(|listener| {
             let state = state.clone();
-            let listen: gpui_base::input::InlineTokenClickListener =
-                Rc::new(move |event, window, cx| {
-                    let data = inline_token_click_data(event, state.read(cx).text());
-                    if let Err(error) = listener.invoke_data_with(&[data], window, cx) {
-                        tracing::error!("inline token activation failed: {error:#}");
-                    }
-                });
+            let listen: gpui_base::input::InlineTokenClickListener = Rc::new(move |event, window, cx| {
+                let data = inline_token_click_data(event, state.read(cx).text());
+                if let Err(error) = listener.invoke_data_with(&[data], window, cx) {
+                    tracing::error!("inline token activation failed: {error:#}");
+                }
+            });
             listen
         });
-        Self {
-            renderer,
-            listener,
-            hover_listener: None,
-        }
+        Self { renderer, listener, hover_listener: None }
     }
     /// Bind a hover listener without changing [`Self::new`]. The closure keeps
     /// only a weak handle to the state: removing a script input that uses just
     /// `on_token_hover` must still release its state, and a missing entity is
     /// a normal lifecycle outcome.
-    pub fn with_hover<M: gpui_base::input::InputModeKind>(
-        mut self,
-        state: &Entity<gpui_base::input::InputBaseState<M>>,
-        hover_listener: Option<crate::ComponentCallback>,
-    ) -> Self {
+    pub fn with_hover<M: gpui_base::input::InputModeKind>(mut self, state: &Entity<gpui_base::input::InputBaseState<M>>, hover_listener: Option<crate::ComponentCallback>) -> Self {
         self.hover_listener = hover_listener.map(|listener| {
             let weak = state.downgrade();
-            let listen: gpui_base::input::InlineTokenHoverListener =
-                Rc::new(move |event, window, cx| {
-                    let Some(state) = weak.upgrade() else {
-                        return;
-                    };
-                    let data = inline_token_hover_data(event, state.read(cx).text());
-                    if let Err(error) = listener.invoke_data_with(&[data], window, cx) {
-                        tracing::error!("inline token hover failed: {error:#}");
-                    }
-                });
+            let listen: gpui_base::input::InlineTokenHoverListener = Rc::new(move |event, window, cx| {
+                let Some(state) = weak.upgrade() else {
+                    return;
+                };
+                let data = inline_token_hover_data(event, state.read(cx).text());
+                if let Err(error) = listener.invoke_data_with(&[data], window, cx) {
+                    tracing::error!("inline token hover failed: {error:#}");
+                }
+            });
             listen
         });
         self
     }
     /// Install the callbacks on an element through its own builders.
-    pub fn apply<E>(
-        &self,
-        element: E,
-        token: impl FnOnce(E, gpui_base::input::InlineTokenRenderer) -> E,
-        on_token_click: impl FnOnce(E, gpui_base::input::InlineTokenClickListener) -> E,
-    ) -> E {
+    pub fn apply<E>(&self, element: E, token: impl FnOnce(E, gpui_base::input::InlineTokenRenderer) -> E, on_token_click: impl FnOnce(E, gpui_base::input::InlineTokenClickListener) -> E) -> E {
         let element = match &self.renderer {
             Some(renderer) => token(element, renderer.clone()),
             None => element,
@@ -436,11 +308,7 @@ impl InlineTokenCallbacks {
     }
     /// Install the hover listener from [`Self::with_hover`] on an element
     /// through its own builder.
-    pub fn apply_hover<E>(
-        &self,
-        element: E,
-        on_token_hover: impl FnOnce(E, gpui_base::input::InlineTokenHoverListener) -> E,
-    ) -> E {
+    pub fn apply_hover<E>(&self, element: E, on_token_hover: impl FnOnce(E, gpui_base::input::InlineTokenHoverListener) -> E) -> E {
         match &self.hover_listener {
             Some(listener) => on_token_hover(element, listener.clone()),
             None => element,

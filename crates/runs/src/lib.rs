@@ -7,4 +7,4 @@ mod model;
 mod store;
 
 pub use model::{Links, LogLine, Run, RunDetail, RunError, Status, Step, StepStatus, Stream, Timestamp};
-pub use store::{LOG_CAP_BYTES, LogPage, NewLine, RunFilter, RunStore, RETAINED_RUNS, new_id};
+pub use store::{LOG_CAP_BYTES, LogPage, NewLine, RETAINED_RUNS, RunFilter, RunStore, new_id};

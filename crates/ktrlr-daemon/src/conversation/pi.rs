@@ -9,8 +9,8 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use ktrlr_ops::agent::conversation::{CommandChoice, ImageRef, Item, ItemKind, ModelChoice, ToolCall, ToolKind, ToolStatus};
 use ktrlr_proto::RpcError;
-use ktrlr_ops::agent::conversation::{ToolKind, CommandChoice, ImageRef, Item, ItemKind, ModelChoice, ToolCall, ToolStatus};
 use serde_json::{Value, json};
 
 use super::adapter::{self, AgentAdapter, Fold as FoldApi, MAX_OUTPUT, clip, item, settle};
@@ -375,7 +375,6 @@ impl Fold {
         }
         vec![id]
     }
-
 }
 
 impl FoldApi for Fold {
@@ -634,7 +633,13 @@ mod tests {
     fn a_model_and_thinking_level_come_from_the_flags_the_file_and_the_replies() {
         assert_eq!(command_choice("pi --model openai/gpt-6 --thinking high"), (Some("openai/gpt-6".to_owned()), Some("high".to_owned())));
         assert_eq!(with_choice("pi --model a/b --x", Some("c/d"), Some("low")), "pi --x --model c/d --thinking low");
-        let file = [json!({"type": "model_change", "provider": "a", "modelId": "b"}), json!({"type": "thinking_level_change", "thinkingLevel": "high"}), json!({"type": "model_change", "provider": "c", "modelId": "d"})].map(|r| r.to_string()).join("\n");
+        let file = [
+            json!({"type": "model_change", "provider": "a", "modelId": "b"}),
+            json!({"type": "thinking_level_change", "thinkingLevel": "high"}),
+            json!({"type": "model_change", "provider": "c", "modelId": "d"}),
+        ]
+        .map(|r| r.to_string())
+        .join("\n");
         assert_eq!(session_choice(&file), (Some("c/d".to_owned()), Some("high".to_owned())));
 
         let mut fold = Fold::default();
@@ -758,10 +763,8 @@ mod tests {
 
     #[test]
     fn an_extension_dialog_is_cancelled_so_pi_does_not_wait_on_it() {
-        let (_, _, replies) = run(&[
-            json!({"type":"extension_ui_request","id":"d1","method":"confirm","title":"Allow?"}),
-            json!({"type":"extension_ui_request","id":"n1","method":"notify","message":"hi"}),
-        ]);
+        let (_, _, replies) =
+            run(&[json!({"type":"extension_ui_request","id":"d1","method":"confirm","title":"Allow?"}), json!({"type":"extension_ui_request","id":"n1","method":"notify","message":"hi"})]);
         assert_eq!(replies, [json!({"type":"extension_ui_response","id":"d1","cancelled":true})]);
     }
 
@@ -785,8 +788,12 @@ mod tests {
         file += &line(json!({"type":"message","id":"b","parentId":"a","message":{"role":"user","content":[{"type":"text","text":"first try"}],"timestamp":2}}));
         file += &line(json!({"type":"message","id":"c","parentId":"b","message":{"role":"assistant","content":[{"type":"text","text":"abandoned"}],"timestamp":3}}));
         file += &line(json!({"type":"message","id":"d","parentId":"a","message":{"role":"user","content":"run it","timestamp":100}}));
-        file += &line(json!({"type":"message","id":"e","parentId":"d","message":{"role":"assistant","content":[{"type":"thinking","thinking":"plan"},{"type":"toolCall","id":TOOL,"name":"bash","arguments":{"command":"ls"}}],"timestamp":108}}));
-        file += &line(json!({"type":"message","id":"f","parentId":"e","message":{"role":"toolResult","toolCallId":TOOL,"toolName":"bash","content":[{"type":"text","text":"a.txt"}],"isError":false,"timestamp":2419}}));
+        file += &line(
+            json!({"type":"message","id":"e","parentId":"d","message":{"role":"assistant","content":[{"type":"thinking","thinking":"plan"},{"type":"toolCall","id":TOOL,"name":"bash","arguments":{"command":"ls"}}],"timestamp":108}}),
+        );
+        file += &line(
+            json!({"type":"message","id":"f","parentId":"e","message":{"role":"toolResult","toolCallId":TOOL,"toolName":"bash","content":[{"type":"text","text":"a.txt"}],"isError":false,"timestamp":2419}}),
+        );
         file += &line(json!({"type":"message","id":"g","parentId":"f","message":{"role":"assistant","content":[{"type":"text","text":"One file."}],"timestamp":2423}}));
         file += &line(json!({"type":"label","id":"h","parentId":"g","targetId":"d","label":"x"}));
         file += "not json\n";
@@ -801,7 +808,8 @@ mod tests {
     fn a_history_ending_in_a_tool_call_with_no_result_settles_with_nothing_pending() {
         let line = |v: Value| format!("{v}\n");
         let mut file = line(json!({"type":"message","id":"a","parentId":null,"message":{"role":"user","content":"go","timestamp":1}}));
-        file += &line(json!({"type":"message","id":"b","parentId":"a","message":{"role":"assistant","content":[{"type":"toolCall","id":TOOL,"name":"bash","arguments":{"command":"ls"}}],"timestamp":2}}));
+        file +=
+            &line(json!({"type":"message","id":"b","parentId":"a","message":{"role":"assistant","content":[{"type":"toolCall","id":TOOL,"name":"bash","arguments":{"command":"ls"}}],"timestamp":2}}));
         let items = load(&file);
         let tool = items.items.last().and_then(|i| i.tool.as_ref()).unwrap();
         assert_eq!((tool.status, tool.request.as_deref()), (ToolStatus::Done, None));
@@ -813,8 +821,11 @@ mod tests {
         let line = |v: Value| format!("{v}\n");
         let mut file = String::new();
         file += &line(json!({"type":"message","id":"a","parentId":null,"message":{"role":"user","content":[{"type":"image","data":"AAAA","mimeType":"image/png"}],"timestamp":1}}));
-        file += &line(json!({"type":"message","id":"b","parentId":"a","message":{"role":"assistant","content":[{"type":"toolCall","id":TOOL,"name":"read","arguments":{"path":"a.png"}}],"timestamp":2}}));
-        file += &line(json!({"type":"message","id":"c","parentId":"b","message":{"role":"toolResult","toolCallId":TOOL,"toolName":"read","content":[{"type":"text","text":"Read image"},{"type":"image","data":"BBBB","mimeType":"image/jpeg"}],"isError":false,"timestamp":3}}));
+        file +=
+            &line(json!({"type":"message","id":"b","parentId":"a","message":{"role":"assistant","content":[{"type":"toolCall","id":TOOL,"name":"read","arguments":{"path":"a.png"}}],"timestamp":2}}));
+        file += &line(
+            json!({"type":"message","id":"c","parentId":"b","message":{"role":"toolResult","toolCallId":TOOL,"toolName":"read","content":[{"type":"text","text":"Read image"},{"type":"image","data":"BBBB","mimeType":"image/jpeg"}],"isError":false,"timestamp":3}}),
+        );
         let items = load(&file);
         assert_eq!(items.items[0].images[0].media_type, "image/png", "a message of only an image is kept");
         let shown = &items.items[1].images[0];

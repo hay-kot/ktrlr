@@ -112,9 +112,7 @@ fn installed_by_shell(commands: &[String], on: Option<&str>) -> Result<Vec<Strin
         Some(m) => {
             let argv = crate::remote_shell::check(commands);
             let result = match crate::mods::run_remote(m, &argv[0], &argv[1..], None) {
-                Err(e) if e.contains("cannot start sh: program not found") => {
-                    crate::mods::run_remote(m, "powershell.exe", &installed_powershell(commands), None)
-                }
+                Err(e) if e.contains("cannot start sh: program not found") => crate::mods::run_remote(m, "powershell.exe", &installed_powershell(commands), None),
                 r => r,
             };
             result.map(|(code, out, err)| (code, String::from_utf8_lossy(&out).into_owned(), String::from_utf8_lossy(&err).into_owned()))
@@ -451,10 +449,7 @@ mod tests {
         assert!(startable().iter().any(|a| a["key"] == "cursor" && a["run"] == json!(["agent"])));
         // A person's own key still beats a built-in `match` (python matches python3).
         let mut personal = t();
-        personal.programs.insert(
-            "python3".into(),
-            Entry { name: Some("Project Python".into()), ..Entry::default() },
-        );
+        personal.programs.insert("python3".into(), Entry { name: Some("Project Python".into()), ..Entry::default() });
         assert_eq!(resolve(&personal, None, &["python3".into()])["key"], "python3");
         assert_eq!(resolve(&personal, None, &["python3".into()])["name"], "Project Python");
         assert_eq!(key(None, &["/bin/zsh"]), "shell");
@@ -484,10 +479,7 @@ mod tests {
     fn installed_checks_functions_and_quoted_names_but_not_aliases() {
         let commands = ["issue57_function", "issue57_alias", "printf", "missing'command; false"].map(String::from);
         let line = installed_line(&commands, false);
-        let out = std::process::Command::new("sh")
-            .args(["-c", &format!("issue57_function() {{ :; }}; alias issue57_alias='printf alias'; {line}")])
-            .output()
-            .unwrap();
+        let out = std::process::Command::new("sh").args(["-c", &format!("issue57_function() {{ :; }}; alias issue57_alias='printf alias'; {line}")]).output().unwrap();
         assert!(out.status.success());
         assert_eq!(installed_result(&commands, Ok((0, String::from_utf8(out.stdout).unwrap(), String::new()))).unwrap(), ["issue57_function", "printf"]);
     }

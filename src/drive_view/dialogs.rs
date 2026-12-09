@@ -11,9 +11,9 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_base::input::{InputEvent, InputState, TextareaState};
 
+use super::actions::{self, AgentChoice, FolderChoice};
 use crate::settings::{color as c, z};
 use crate::status::AgentStatus;
-use super::actions::{self, AgentChoice, FolderChoice};
 use crate::ui::form::{error_band, text_field};
 use crate::ui::{self, Button, ButtonKind, Dialog, Icon};
 
@@ -92,7 +92,17 @@ impl NameDialog {
                 }
             }),
         ];
-        NameDialog { title: title.to_owned().into(), icon, button: button.to_owned().into(), hint: hint.map(Into::into), input, error: None, busy: false, focus: cx.focus_handle(), _subscriptions: subscriptions }
+        NameDialog {
+            title: title.to_owned().into(),
+            icon,
+            button: button.to_owned().into(),
+            hint: hint.map(Into::into),
+            input,
+            error: None,
+            busy: false,
+            focus: cx.focus_handle(),
+            _subscriptions: subscriptions,
+        }
     }
 
     pub fn value(&self, cx: &App) -> String {
@@ -312,7 +322,10 @@ impl Render for MoveDialog {
                 .error(self.error.clone().map(|e| error_band(e, None)))
                 .actions(
                     Button::new("drive-dialog-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(DialogEvent::Cancel))),
-                    Button::new("drive-dialog-submit", "Move", ButtonKind::Primary).kbd("\u{21b5}").disabled(self.busy || self.highlighted.is_none()).on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
+                    Button::new("drive-dialog-submit", "Move", ButtonKind::Primary)
+                        .kbd("\u{21b5}")
+                        .disabled(self.busy || self.highlighted.is_none())
+                        .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
                 )
                 .on_dismiss(move |_, cx| {
                     weak.update(cx, |_, cx| cx.emit(DialogEvent::Cancel)).ok();
@@ -546,7 +559,9 @@ fn agent_row(dialog: &Entity<SendToAgentDialog>, index: usize, choice: &AgentCho
             let machine = div().debug_selector(|| format!("drive-send-machine-{}", choice.id)).flex_none().w(z(MACHINE_COLUMN)).flex().justify_end();
             d.child(machine.when_some(choice.machine.clone(), |m, label| m.child(detail(label.into()))))
         })
-        .child(div().debug_selector(|| format!("drive-send-status-{}", choice.id)).flex_none().w(z(STATUS_COLUMN)).flex().justify_end().when_some(choice.status, |d, status| d.child(status_chip(status))));
+        .child(
+            div().debug_selector(|| format!("drive-send-status-{}", choice.id)).flex_none().w(z(STATUS_COLUMN)).flex().justify_end().when_some(choice.status, |d, status| d.child(status_chip(status))),
+        );
     if faded {
         return row.opacity(tokens::fade::DISABLED).text_color(c("muted"));
     }
@@ -572,16 +587,7 @@ fn group_label(choice: &AgentChoice) -> &'static str {
 }
 
 fn group_header(label: &'static str, first: bool) -> Div {
-    div()
-        .w_full()
-        .flex_none()
-        .h(z(HEADER_HEIGHT))
-        .when(!first, |d| d.mt(z(SECTION_GAP)))
-        .pl(z(ui::tree::LIST.indent(0)))
-        .pb(z(4.0))
-        .flex()
-        .items_end()
-        .child(ui::section_label(label))
+    div().w_full().flex_none().h(z(HEADER_HEIGHT)).when(!first, |d| d.mt(z(SECTION_GAP))).pl(z(ui::tree::LIST.indent(0))).pb(z(4.0)).flex().items_end().child(ui::section_label(label))
 }
 
 impl Render for SendToAgentDialog {
@@ -600,9 +606,29 @@ impl Render for SendToAgentDialog {
             rows.push(agent_row(&dialog, i, choice, self.highlighted == Some(i), machines).into_any_element());
         }
         let list = if self.choices.is_empty() {
-            div().w_full().h(z(ui::tree::ROW_HEIGHT)).pl(z(ui::tree::LIST.indent(0))).flex().items_center().text_size(z(tokens::text::BODY)).text_color(c("muted")).child(actions::NO_AGENTS).into_any_element()
+            div()
+                .w_full()
+                .h(z(ui::tree::ROW_HEIGHT))
+                .pl(z(ui::tree::LIST.indent(0)))
+                .flex()
+                .items_center()
+                .text_size(z(tokens::text::BODY))
+                .text_color(c("muted"))
+                .child(actions::NO_AGENTS)
+                .into_any_element()
         } else {
-            div().id("drive-send-rows").debug_selector(|| "drive-send-rows".into()).flex().flex_col().w_full().py(z(LIST_PAD)).max_h(z(self.list_height())).overflow_y_scroll().track_scroll(&self.scroll).children(rows).into_any_element()
+            div()
+                .id("drive-send-rows")
+                .debug_selector(|| "drive-send-rows".into())
+                .flex()
+                .flex_col()
+                .w_full()
+                .py(z(LIST_PAD))
+                .max_h(z(self.list_height()))
+                .overflow_y_scroll()
+                .track_scroll(&self.scroll)
+                .children(rows)
+                .into_any_element()
         };
         let working = self.highlighted.and_then(|h| self.choices.get(h)).is_some_and(AgentChoice::working);
         dialog_root(&self.focus).child(
@@ -644,7 +670,10 @@ impl Render for SendToAgentDialog {
                 .error(self.error.clone().map(|e| error_band(e, None)))
                 .actions(
                     Button::new("drive-dialog-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(DialogEvent::Cancel))),
-                    Button::new("drive-dialog-submit", "Send", ButtonKind::Primary).kbd("\u{21b5}").disabled(self.busy || self.highlighted.is_none()).on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
+                    Button::new("drive-dialog-submit", "Send", ButtonKind::Primary)
+                        .kbd("\u{21b5}")
+                        .disabled(self.busy || self.highlighted.is_none())
+                        .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
                 )
                 .on_dismiss(move |_, cx| {
                     weak.update(cx, |_, cx| cx.emit(DialogEvent::Cancel)).ok();
@@ -670,7 +699,12 @@ impl Render for NameDialog {
         let focused = self.input.read(cx).focus_handle(cx).is_focused(window);
         let weak = cx.entity().downgrade();
         let empty = self.input.read(cx).value().trim().is_empty();
-        let field = div().flex().flex_col().gap(z(8.0)).child(text_field("Name", false, &self.input, focused)).when_some(self.hint.clone(), |d, hint| d.child(div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(hint)));
+        let field = div()
+            .flex()
+            .flex_col()
+            .gap(z(8.0))
+            .child(text_field("Name", false, &self.input, focused))
+            .when_some(self.hint.clone(), |d, hint| d.child(div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(hint)));
         dialog_root(&self.focus).child(
             Dialog::new("drive-name-dialog", self.title.clone(), self.icon)
                 .child(field)
@@ -702,15 +736,9 @@ mod tests {
 /// The dialog's full-window layer. It sits at the window root, outside the Drive view, so it stops the global F2
 /// (`tab.rename`) itself: F2 in the name field must not start renaming the tab behind the dialog.
 fn dialog_root(focus: &FocusHandle) -> Stateful<Div> {
-    div()
-        .id("drive-dialog")
-        .debug_selector(|| "drive-dialog".into())
-        .absolute()
-        .inset_0()
-        .track_focus(focus)
-        .on_action(|action: &ktrlr_shell::action::ShellAction, _, cx| {
-            if action.id() != "tab.rename" {
-                cx.propagate();
-            }
-        })
+    div().id("drive-dialog").debug_selector(|| "drive-dialog".into()).absolute().inset_0().track_focus(focus).on_action(|action: &ktrlr_shell::action::ShellAction, _, cx| {
+        if action.id() != "tab.rename" {
+            cx.propagate();
+        }
+    })
 }

@@ -7,10 +7,10 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
-#[cfg(windows)]
-use uds_windows::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::time::Duration;
+#[cfg(windows)]
+use uds_windows::{UnixListener, UnixStream};
 
 fn socket() -> PathBuf {
     mods::app_dir().join("ktrlr.sock")
@@ -100,7 +100,7 @@ pub fn client(args: &[String]) -> i32 {
                 return fail("screenshot path must end in .png");
             }
             json!({ "shot": path })
-        },
+        }
         [verb] if verb == "status" => json!({ "status": true }),
         [verb] if verb == "ls" => json!({ "ls": true }),
         [verb, command, rest @ ..] if verb == "do" => match parse_args(rest) {
@@ -174,11 +174,7 @@ fn parse_args(rest: &[String]) -> Result<Value, String> {
 }
 
 /// Encode before opening the destination: GPU errors must not truncate a good shot.
-pub fn save_shot<C: gpui::AppContext>(
-    window: gpui::AnyWindowHandle,
-    cx: &mut C,
-    path: &std::path::Path,
-) -> anyhow::Result<()> {
+pub fn save_shot<C: gpui::AppContext>(window: gpui::AnyWindowHandle, cx: &mut C, path: &std::path::Path) -> anyhow::Result<()> {
     let image = window.render_current_to_image(cx)?;
     let mut bytes = Vec::new();
     {

@@ -50,7 +50,8 @@ const ARCHIVED_V3: &str = "ALTER TABLE task_items ADD COLUMN archived_at INTEGER
 
 const ITEM_COLUMNS: &str = "id, type, status, title, desc, epic_id, parent_id, session_id, repo, tags, depth, created_at, updated_at, props, machine, archived_at";
 
-const ALIASED_ITEM_COLUMNS: &str = "i.id, i.type, i.status, i.title, i.desc, i.epic_id, i.parent_id, i.session_id, i.repo, i.tags, i.depth, i.created_at, i.updated_at, i.props, i.machine, i.archived_at";
+const ALIASED_ITEM_COLUMNS: &str =
+    "i.id, i.type, i.status, i.title, i.desc, i.epic_id, i.parent_id, i.session_id, i.repo, i.tags, i.depth, i.created_at, i.updated_at, i.props, i.machine, i.archived_at";
 
 /// The ids of `?1` and every item under it.
 const SELF_AND_DESCENDANTS: &str = "WITH RECURSIVE under(id) AS (SELECT ?1 UNION SELECT t.id FROM task_items t JOIN under u ON t.parent_id = u.id) SELECT id FROM under";
@@ -247,9 +248,8 @@ impl TaskStore {
         let tx = self.conn.transaction()?;
         let before = index_by_id(snapshot(&tx)?);
         get_item(&tx, id)?;
-        let unfinished: Option<String> = tx
-            .query_row(&format!("SELECT id FROM task_items WHERE id IN ({SELF_AND_DESCENDANTS}) AND status NOT IN ('done', 'cancelled') LIMIT 1"), [id], |row| row.get(0))
-            .optional()?;
+        let unfinished: Option<String> =
+            tx.query_row(&format!("SELECT id FROM task_items WHERE id IN ({SELF_AND_DESCENDANTS}) AND status NOT IN ('done', 'cancelled') LIMIT 1"), [id], |row| row.get(0)).optional()?;
         if let Some(open) = unfinished {
             let what = if open == id { "it is not done or cancelled".to_owned() } else { format!("{open} under it is not done or cancelled") };
             return Err(TaskError::Invalid(format!("task {id:?} cannot be archived: {what}")));
@@ -505,7 +505,6 @@ fn migrate(conn: &mut Connection) -> Result<(), TaskError> {
     }
     Ok(())
 }
-
 
 /// Retries once with a new id when the primary key is taken.
 fn insert_with_fresh_id(ids: &mut Box<dyn FnMut(&str) -> String + Send>, prefix: &str, mut insert: impl FnMut(&str) -> rusqlite::Result<usize>) -> Result<String, TaskError> {

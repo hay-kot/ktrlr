@@ -132,14 +132,7 @@ impl ProjectKind {
     }
 
     pub fn parse(text: &str) -> Option<Self> {
-        [
-            ProjectKind::Repo,
-            ProjectKind::Workspace,
-            ProjectKind::Shared,
-            ProjectKind::Personal,
-        ]
-        .into_iter()
-        .find(|k| k.as_str() == text)
+        [ProjectKind::Repo, ProjectKind::Workspace, ProjectKind::Shared, ProjectKind::Personal].into_iter().find(|k| k.as_str() == text)
     }
 }
 

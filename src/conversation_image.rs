@@ -107,7 +107,15 @@ impl ImageView {
 
 /// The quiet note an image shows when its bytes can't be had.
 pub fn not_available() -> AnyElement {
-    div().flex().items_center().gap(z(6.0)).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(ui::icon(Icon::Image, ui::sidebar_icons::ROW_ICON, c("dim"))).child("Image not available").into_any_element()
+    div()
+        .flex()
+        .items_center()
+        .gap(z(6.0))
+        .text_size(z(tokens::text::DETAIL))
+        .text_color(c("dim"))
+        .child(ui::icon(Icon::Image, ui::sidebar_icons::ROW_ICON, c("dim")))
+        .child("Image not available")
+        .into_any_element()
 }
 
 impl Render for ImageView {
@@ -129,18 +137,14 @@ impl Render for ImageView {
                     .text_size(z(tokens::text::BODY))
                     .child(div().flex_none().child(self.name.clone()))
                     .child(div().flex_1().min_w_0().truncate().text_color(c("dim")).text_size(z(tokens::text::DETAIL)).children(self.path.clone()))
-                    .child(ui::icon_button("conversation-image-close", Icon::Close, false).debug_selector(|| "conversation-image-close".into()).tooltip(|_, cx| cx.new(|_| ui::Tip("Close".into())).into()).on_click(close)),
+                    .child(
+                        ui::icon_button("conversation-image-close", Icon::Close, false)
+                            .debug_selector(|| "conversation-image-close".into())
+                            .tooltip(|_, cx| cx.new(|_| ui::Tip("Close".into())).into())
+                            .on_click(close),
+                    ),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .items_center()
-                    .justify_center()
-                    .p(z(12.0))
-                    .child(element(&self.loaded, ObjectFit::ScaleDown)),
-            )
+            .child(div().flex().flex_1().min_h_0().items_center().justify_center().p(z(12.0)).child(element(&self.loaded, ObjectFit::ScaleDown)))
     }
 }
 
@@ -164,6 +168,9 @@ mod tests {
     #[test]
     fn props_carry_what_the_overlay_shows() {
         let props = props("local/s-1", Some("claude-2"), &json!({ "id": "img-1", "name": "shot.png", "path": "/tmp/shot.png", "available": true }));
-        assert_eq!((props["session"].as_str(), props["terminal"].as_str(), props["image"].as_str(), props["name"].as_str(), props["path"].as_str()), (Some("local/s-1"), Some("claude-2"), Some("img-1"), Some("shot.png"), Some("/tmp/shot.png")));
+        assert_eq!(
+            (props["session"].as_str(), props["terminal"].as_str(), props["image"].as_str(), props["name"].as_str(), props["path"].as_str()),
+            (Some("local/s-1"), Some("claude-2"), Some("img-1"), Some("shot.png"), Some("/tmp/shot.png"))
+        );
     }
 }

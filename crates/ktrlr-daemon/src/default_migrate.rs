@@ -317,9 +317,7 @@ pub(crate) fn plan(inner: &Inner) -> Plan {
     let live = live_chat_workspaces(inner);
     let mut skipped = Vec::new();
     // An index that read once keeps its last good copy through a bad edit, and its plugins stay listed: that is loaded too.
-    let ready = with_registry(inner, |registry| {
-        registry.collections.first().is_some_and(|own| own.problems.is_empty() || registry.plugins.iter().any(|plugin| plugin.collection_path == own.path))
-    });
+    let ready = with_registry(inner, |registry| registry.collections.first().is_some_and(|own| own.problems.is_empty() || registry.plugins.iter().any(|plugin| plugin.collection_path == own.path)));
     if !ready {
         skipped.push(Skip { id: "plugin index".to_owned(), why: "this machine's own plugin index has not loaded yet; the migration waits for it".to_owned(), waits: true });
     }
@@ -846,7 +844,8 @@ fn add_yaml_entry(file: &Path, key: &str, name: &str, definition: serde_yaml::Va
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && start.is_some() => start.unwrap_or_default().to_owned(),
         Err(e) => return Err(format!("cannot read {}: {e}", file.display())),
     };
-    let mut document: serde_yaml::Value = if text.trim().is_empty() { serde_yaml::Value::Mapping(Default::default()) } else { serde_yaml::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))? };
+    let mut document: serde_yaml::Value =
+        if text.trim().is_empty() { serde_yaml::Value::Mapping(Default::default()) } else { serde_yaml::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))? };
     let has_key = document.get(key).is_some_and(|value| !value.is_null());
     let written = if has_key {
         let Some(map) = document.get_mut(key).and_then(serde_yaml::Value::as_mapping_mut) else { return Err(format!("{}: {key} is not a mapping", file.display())) };
@@ -907,7 +906,9 @@ fn rewrite_moved_references(target: &Taker, out: &MigrationOut) {
         for (_, file) in stems(&target.folder.join(PLUGIN_WORKFLOWS), WORKFLOW_EXTENSION) {
             let Ok(text) = std::fs::read_to_string(&file) else { continue };
             let rewritten = rewrite_workspace_fields(&text, &workspaces, &target.name);
-            if rewritten != text && let Err(e) = std::fs::write(&file, rewritten) {
+            if rewritten != text
+                && let Err(e) = std::fs::write(&file, rewritten)
+            {
                 tracing::warn!(error = %e, file = %file.display(), "cannot point a workflow at its moved workspaces");
             }
         }
@@ -1045,9 +1046,25 @@ mod tests {
 
     fn chat_in(workspace: &str, state: State) -> sessions::Session {
         sessions::Session {
-            id: "s-chat".into(), machine: LOCAL.into(), name: "Cleanup".into(), slug: "cleanup".into(), remote: String::new(), repo: String::new(), path: String::new(), owned: false,
-            state, launch: Default::default(), props: Default::default(), tags: Vec::new(), created_at: ktrlr_kernel::Timestamp(1), updated_at: ktrlr_kernel::Timestamp(1),
-            kind: Kind::Chat, workspace: Some(workspace.to_owned()), agent_session_id: None, source_item: None, token_hash: None,
+            id: "s-chat".into(),
+            machine: LOCAL.into(),
+            name: "Cleanup".into(),
+            slug: "cleanup".into(),
+            remote: String::new(),
+            repo: String::new(),
+            path: String::new(),
+            owned: false,
+            state,
+            launch: Default::default(),
+            props: Default::default(),
+            tags: Vec::new(),
+            created_at: ktrlr_kernel::Timestamp(1),
+            updated_at: ktrlr_kernel::Timestamp(1),
+            kind: Kind::Chat,
+            workspace: Some(workspace.to_owned()),
+            agent_session_id: None,
+            source_item: None,
+            token_hash: None,
         }
     }
 
@@ -1097,7 +1114,11 @@ mod tests {
         let inner = &daemon.inner;
         let folder = with_registry(inner, |registry| registry.plugin(PERSONAL).map(|p| p.folder.clone())).expect("the first-run personal plugin");
         let tools = "{include: [tool-*]}";
-        std::fs::write(folder.join(SKILL_LIBRARY), format!("version: 1\npackages:\n  mine: {{include: [x]}}\n  tools: {tools}\n  tools-root: {tools}\n  tools-root-2: {tools}\n  tools-root-3: {{include: [edited]}}\n")).unwrap();
+        std::fs::write(
+            folder.join(SKILL_LIBRARY),
+            format!("version: 1\npackages:\n  mine: {{include: [x]}}\n  tools: {tools}\n  tools-root: {tools}\n  tools-root-2: {tools}\n  tools-root-3: {{include: [edited]}}\n"),
+        )
+        .unwrap();
         std::fs::write(folder.join(PLUGIN_MANIFEST), "schema: 1\nmcps:\n  tool: {command: npx}\n  tool-root: {command: npx}\n").unwrap();
         let moved = |kind: &str, from: &str, to: &str| MigrationMove { kind: kind.into(), from: from.into(), to: format!("{PERSONAL}:{to}") };
         let mut out = empty_out(PERSONAL.to_owned());

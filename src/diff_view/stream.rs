@@ -44,7 +44,17 @@ pub enum Item {
 impl Item {
     pub fn file(&self) -> usize {
         match self {
-            Item::Card(f, _) | Item::Draft(f, _) | Item::Composer(f) | Item::Header(f) | Item::Hunk(f, _) | Item::Row(f, ..) | Item::Pair(f, ..) | Item::Note(f, _) | Item::Expand(f, _) | Item::Opened(f, ..) | Item::Gap(f) => *f,
+            Item::Card(f, _)
+            | Item::Draft(f, _)
+            | Item::Composer(f)
+            | Item::Header(f)
+            | Item::Hunk(f, _)
+            | Item::Row(f, ..)
+            | Item::Pair(f, ..)
+            | Item::Note(f, _)
+            | Item::Expand(f, _)
+            | Item::Opened(f, ..)
+            | Item::Gap(f) => *f,
         }
     }
 
@@ -210,7 +220,16 @@ pub fn items(files: &[ChangedFile], order: &[usize], loaded: &HashMap<String, Fi
 
 /// `items` with the agent cards and the person's drafts.
 #[allow(clippy::too_many_arguments)]
-pub fn items_with(files: &[ChangedFile], order: &[usize], loaded: &HashMap<String, FileDiff>, expanded: &Expanded, folded: &HashSet<String>, isolate: Option<&str>, split: bool, extras: &Extras) -> Vec<Item> {
+pub fn items_with(
+    files: &[ChangedFile],
+    order: &[usize],
+    loaded: &HashMap<String, FileDiff>,
+    expanded: &Expanded,
+    folded: &HashSet<String>,
+    isolate: Option<&str>,
+    split: bool,
+    extras: &Extras,
+) -> Vec<Item> {
     let mut items: Vec<Item> = Vec::new();
     for (f, file) in order.iter().filter_map(|&f| Some((f, files.get(f)?))) {
         if isolate.is_some_and(|only| only != file.path) {
@@ -285,8 +304,16 @@ pub fn windows_of(items: &[Item], visible: Range<usize>) -> Vec<usize> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RailRow {
     /// A folder: its path (the fold key) and its label, which joins folders that hold only one folder (`src/diff_view`).
-    Dir { key: String, label: String, depth: usize, open: bool },
-    File { file: usize, depth: usize },
+    Dir {
+        key: String,
+        label: String,
+        depth: usize,
+        open: bool,
+    },
+    File {
+        file: usize,
+        depth: usize,
+    },
 }
 
 #[derive(Default)]
@@ -441,7 +468,19 @@ mod tests {
         let items = items(&files, &(0..files.len()).collect::<Vec<_>>(), &loaded, &Expanded::new(), &HashSet::new(), None, false);
         assert_eq!(
             items,
-            [Item::Header(0), Item::Hunk(0, 0), Item::Row(0, 0, 0), Item::Row(0, 0, 1), Item::Gap(0), Item::Header(1), Item::Note(1, Note::Binary), Item::Gap(1), Item::Header(2), Item::Note(2, Note::Loading), Item::Gap(2)]
+            [
+                Item::Header(0),
+                Item::Hunk(0, 0),
+                Item::Row(0, 0, 0),
+                Item::Row(0, 0, 1),
+                Item::Gap(0),
+                Item::Header(1),
+                Item::Note(1, Note::Binary),
+                Item::Gap(1),
+                Item::Header(2),
+                Item::Note(2, Note::Loading),
+                Item::Gap(2)
+            ]
         );
     }
 
@@ -450,8 +489,14 @@ mod tests {
         let files = [file("a.rs"), file("c.rs")];
         let loaded = HashMap::from([("a.rs".to_owned(), text_diff("a.rs", vec![vec![row(RowKind::Context, "x")]]))]);
         let folded = HashSet::from(["a.rs".to_owned()]);
-        assert_eq!(items(&files, &(0..files.len()).collect::<Vec<_>>(), &loaded, &Expanded::new(), &folded, None, false), [Item::Header(0), Item::Gap(0), Item::Header(1), Item::Note(1, Note::Loading), Item::Gap(1)]);
-        assert_eq!(items(&files, &(0..files.len()).collect::<Vec<_>>(), &loaded, &Expanded::new(), &HashSet::new(), Some("c.rs"), false), [Item::Header(1), Item::Note(1, Note::Loading), Item::Gap(1)]);
+        assert_eq!(
+            items(&files, &(0..files.len()).collect::<Vec<_>>(), &loaded, &Expanded::new(), &folded, None, false),
+            [Item::Header(0), Item::Gap(0), Item::Header(1), Item::Note(1, Note::Loading), Item::Gap(1)]
+        );
+        assert_eq!(
+            items(&files, &(0..files.len()).collect::<Vec<_>>(), &loaded, &Expanded::new(), &HashSet::new(), Some("c.rs"), false),
+            [Item::Header(1), Item::Note(1, Note::Loading), Item::Gap(1)]
+        );
     }
 
     fn hunk(header: &str) -> Hunk {
@@ -482,7 +527,19 @@ mod tests {
         let items = items(&files, &(0..files.len()).collect::<Vec<_>>(), &loaded, &expanded, &HashSet::new(), None, false);
         assert_eq!(
             items,
-            [Item::Header(0), Item::Opened(0, 0, 0), Item::Opened(0, 0, 1), Item::Hunk(0, 0), Item::Row(0, 0, 0), Item::Expand(0, 1), Item::Gap(0), Item::Header(1), Item::Hunk(1, 0), Item::Row(1, 0, 0), Item::Gap(1)]
+            [
+                Item::Header(0),
+                Item::Opened(0, 0, 0),
+                Item::Opened(0, 0, 1),
+                Item::Hunk(0, 0),
+                Item::Row(0, 0, 0),
+                Item::Expand(0, 1),
+                Item::Gap(0),
+                Item::Header(1),
+                Item::Hunk(1, 0),
+                Item::Row(1, 0, 0),
+                Item::Gap(1)
+            ]
         );
         files[1].status = "modified".into();
         assert!(super::items(&files, &(0..files.len()).collect::<Vec<_>>(), &loaded, &Expanded::new(), &HashSet::new(), None, false).contains(&Item::Expand(1, 1)));
@@ -493,11 +550,16 @@ mod tests {
         let files = [file("README.md"), file("src/b.rs"), file("src/a/x.rs")];
         assert_eq!(file_order(&files, true, &HashSet::new()), [2, 1, 0], "folders first, as the tree lists them");
         assert_eq!(file_order(&files, false, &HashSet::new()), [0, 1, 2]);
-        let headers: Vec<Item> = items(&files, &file_order(&files, true, &HashSet::new()), &HashMap::new(), &Expanded::new(), &HashSet::new(), None, false).into_iter().filter(|i| matches!(i, Item::Header(_))).collect();
+        let headers: Vec<Item> =
+            items(&files, &file_order(&files, true, &HashSet::new()), &HashMap::new(), &Expanded::new(), &HashSet::new(), None, false).into_iter().filter(|i| matches!(i, Item::Header(_))).collect();
         assert_eq!(headers, [Item::Header(2), Item::Header(1), Item::Header(0)]);
         let hidden = HashSet::from(["src/a/x.rs".to_owned()]);
         assert_eq!(file_order(&files, true, &hidden), [1, 0], "a hidden file leaves the order");
-        assert_eq!(rail_rows(&files, true, &HashSet::new(), &hidden), [RailRow::Dir { key: "src".into(), label: "src".into(), depth: 0, open: true }, RailRow::File { file: 1, depth: 1 }, RailRow::File { file: 0, depth: 0 }], "and its folder with it");
+        assert_eq!(
+            rail_rows(&files, true, &HashSet::new(), &hidden),
+            [RailRow::Dir { key: "src".into(), label: "src".into(), depth: 0, open: true }, RailRow::File { file: 1, depth: 1 }, RailRow::File { file: 0, depth: 0 }],
+            "and its folder with it"
+        );
     }
 
     #[test]
@@ -526,7 +588,17 @@ mod tests {
         let files = [file("README.md"), file("src/diff_view/data.rs"), file("src/diff_view/mod.rs"), file("src/main.rs")];
         let rows = rail_rows(&files, true, &HashSet::new(), &HashSet::new());
         let dir = |key: &str, label: &str, depth| RailRow::Dir { key: key.into(), label: label.into(), depth, open: true };
-        assert_eq!(rows, [dir("src", "src", 0), dir("src/diff_view", "diff_view", 1), RailRow::File { file: 1, depth: 2 }, RailRow::File { file: 2, depth: 2 }, RailRow::File { file: 3, depth: 1 }, RailRow::File { file: 0, depth: 0 }]);
+        assert_eq!(
+            rows,
+            [
+                dir("src", "src", 0),
+                dir("src/diff_view", "diff_view", 1),
+                RailRow::File { file: 1, depth: 2 },
+                RailRow::File { file: 2, depth: 2 },
+                RailRow::File { file: 3, depth: 1 },
+                RailRow::File { file: 0, depth: 0 }
+            ]
+        );
         let only = [file("crates/gitdiff/src/lib.rs")];
         assert_eq!(rail_rows(&only, true, &HashSet::new(), &HashSet::new())[0], dir("crates/gitdiff/src", "crates/gitdiff/src", 0));
         let closed = HashSet::from(["src/diff_view".to_owned()]);

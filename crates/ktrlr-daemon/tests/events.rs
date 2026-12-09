@@ -262,7 +262,11 @@ fn kv_writes_publish_kv_changed_and_a_no_op_delete_does_not() {
     writer.call("kv.set", json!({"ns": "ktrlr.example", "key": "repo:acme/api", "value": "swatch_red"})).unwrap();
     let (_, kind, data) = subscriber.event();
     assert_eq!(kind, "kv.changed");
-    assert_eq!((data["machine"].as_str(), data["ns"].as_str(), data["key"].as_str(), data["value"].as_str()), (Some("local"), Some("ktrlr.example"), Some("repo:acme/api"), Some("swatch_red")), "{data}");
+    assert_eq!(
+        (data["machine"].as_str(), data["ns"].as_str(), data["key"].as_str(), data["value"].as_str()),
+        (Some("local"), Some("ktrlr.example"), Some("repo:acme/api"), Some("swatch_red")),
+        "{data}"
+    );
 
     writer.call("kv.delete", json!({"ns": "ktrlr.example", "key": "repo:none"})).unwrap();
     writer.call("kv.delete", json!({"ns": "ktrlr.example", "key": "repo:acme/api"})).unwrap();
@@ -316,8 +320,7 @@ fn a_cascade_larger_than_the_queue_leaves_the_subscriber_consistent() {
     writer.call("task.update", json!({"id": epic, "status": "done"})).unwrap();
     let end = id_of(&writer.call("task.create", json!({"title": "end", "type": "epic"})).unwrap());
 
-    let mut state: BTreeMap<String, String> =
-        subscribed["snapshot"]["tasks"].as_array().unwrap().iter().map(|t| (id_of(t), t["status"].as_str().unwrap().to_string())).collect();
+    let mut state: BTreeMap<String, String> = subscribed["snapshot"]["tasks"].as_array().unwrap().iter().map(|t| (id_of(t), t["status"].as_str().unwrap().to_string())).collect();
     let mut floor = subscribed["seq"].as_u64().unwrap();
     for line in subscriber.lines_until_created(&end) {
         match line["method"].as_str().unwrap() {

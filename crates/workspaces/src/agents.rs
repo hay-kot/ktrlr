@@ -19,10 +19,7 @@ const AGENTS_GEN_IMPORT: &str = "@AGENTS.gen.md";
 /// Matches a whitespace-delimited `@AGENTS.gen.md` or `@./AGENTS.gen.md`
 /// token on one line. The whitespace class is spelled out: Go's `\s` has no
 /// vertical tab, and Rust's ASCII `\s` does.
-static AGENTS_GEN_TOKEN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(^|[\t\n\x0c\r ])@(\./)?AGENTS\.gen\.md([\t\n\x0c\r ]|$)")
-        .expect("the import token pattern is valid")
-});
+static AGENTS_GEN_TOKEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(^|[\t\n\x0c\r ])@(\./)?AGENTS\.gen\.md([\t\n\x0c\r ]|$)").expect("the import token pattern is valid"));
 
 /// Renders `AGENTS.gen.md`: the framing, then the manifest's context at the
 /// end. The context is plain text, never a template, so a `{{` typed into it
@@ -56,15 +53,8 @@ fn render_agents_gen(name: &str, context: &str) -> String {
 /// unless `AGENTS.md` is only evicted to an iCloud placeholder: replacing
 /// `CLAUDE.md` then would turn a recoverable state into data loss the user
 /// cannot see, so this reports a problem and leaves `CLAUDE.md` as it is.
-pub(crate) fn generate_agents_files(
-    dir: &Path,
-    name: &str,
-    context: &str,
-) -> Result<Option<String>, Error> {
-    write_if_different(
-        &dir.join(AGENTS_GEN_FILE),
-        render_agents_gen(name, context).as_bytes(),
-    )?;
+pub(crate) fn generate_agents_files(dir: &Path, name: &str, context: &str) -> Result<Option<String>, Error> {
+    write_if_different(&dir.join(AGENTS_GEN_FILE), render_agents_gen(name, context).as_bytes())?;
 
     let agents_path = dir.join(AGENTS_FILE);
     let claude_path = dir.join(CLAUDE_FILE);
@@ -74,9 +64,7 @@ pub(crate) fn generate_agents_files(
             if !imports_agents_gen(&agents) {
                 let mut with_import = insert_agents_gen_import(&agents);
                 if let Err(e) = write_authored_file(&agents_path, &with_import) {
-                    problem = Some(format!(
-                        "could not add {AGENTS_GEN_IMPORT} to AGENTS.md ({e}); only Claude reads this workspace's context"
-                    ));
+                    problem = Some(format!("could not add {AGENTS_GEN_IMPORT} to AGENTS.md ({e}); only Claude reads this workspace's context"));
                     with_import = append_agents_gen_import(&agents);
                 }
                 agents = with_import;
@@ -86,13 +74,9 @@ pub(crate) fn generate_agents_files(
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             let placeholder = dir.join(format!(".{AGENTS_FILE}.icloud"));
-            let evicted = exists_lstat(&placeholder)
-                .map_err(|e| Error::io(format!("stat .{AGENTS_FILE}.icloud"), e))?;
+            let evicted = exists_lstat(&placeholder).map_err(|e| Error::io(format!("stat .{AGENTS_FILE}.icloud"), e))?;
             if evicted {
-                return Ok(Some(
-                    "AGENTS.md is evicted to iCloud and cannot be read; CLAUDE.md was left untouched"
-                        .to_owned(),
-                ));
+                return Ok(Some("AGENTS.md is evicted to iCloud and cannot be read; CLAUDE.md was left untouched".to_owned()));
             }
             write_if_different(&claude_path, format!("{AGENTS_GEN_IMPORT}\n").as_bytes())?;
             Ok(None)
@@ -153,10 +137,7 @@ fn insert_agents_gen_import(agents: &[u8]) -> Vec<u8> {
 }
 
 fn append_agents_gen_import(agents: &[u8]) -> Vec<u8> {
-    let end = agents
-        .iter()
-        .rposition(|&b| b != b'\n')
-        .map_or(0, |i| i + 1);
+    let end = agents.iter().rposition(|&b| b != b'\n').map_or(0, |i| i + 1);
     let mut out = agents[..end].to_vec();
     if !out.is_empty() {
         out.extend_from_slice(b"\n\n");
@@ -186,9 +167,7 @@ mod tests {
     fn framing_without_context_ends_after_the_last_sentence() {
         let got = render_agents_gen("Demo", "");
         assert!(got.starts_with("<!-- ktrlr writes this file every time the workspace opens."));
-        assert!(
-            got.contains("This is the \"Demo\" agent workspace: a directory ktrlr\npre-configures")
-        );
+        assert!(got.contains("This is the \"Demo\" agent workspace: a directory ktrlr\npre-configures"));
         assert!(got.ends_with("docs/ persists between sessions.\n"));
         assert!(!got.contains("## Context"));
     }
@@ -196,21 +175,13 @@ mod tests {
     #[test]
     fn context_comes_last_trimmed_and_is_never_a_template() {
         let got = render_agents_gen("Demo", "\nUse the team glossary.\nLinks: {{ .Name }}\n\n");
-        assert!(
-            got.ends_with(
-                "sessions.\n\n## Context\n\nUse the team glossary.\nLinks: {{ .Name }}\n"
-            ),
-            "{got:?}"
-        );
+        assert!(got.ends_with("sessions.\n\n## Context\n\nUse the team glossary.\nLinks: {{ .Name }}\n"), "{got:?}");
     }
 
     #[test]
     fn context_keeps_the_first_lines_indent() {
         let got = render_agents_gen("Demo", "\n\n    make test\n\nThen ship.  \n");
-        assert!(
-            got.ends_with("## Context\n\n    make test\n\nThen ship.\n"),
-            "{got:?}"
-        );
+        assert!(got.ends_with("## Context\n\n    make test\n\nThen ship.\n"), "{got:?}");
     }
 
     #[test]
@@ -222,31 +193,15 @@ mod tests {
     #[test]
     fn the_name_goes_through_go_quote() {
         let got = render_agents_gen("a \"b\"\t\u{e9}", "");
-        assert!(
-            got.contains("This is the \"a \\\"b\\\"\\t\u{e9}\" agent workspace"),
-            "{got}"
-        );
+        assert!(got.contains("This is the \"a \\\"b\\\"\\t\u{e9}\" agent workspace"), "{got}");
     }
 
     #[test]
     fn import_token_matches_whole_whitespace_delimited_tokens() {
-        for yes in [
-            "@AGENTS.gen.md",
-            "@./AGENTS.gen.md",
-            "See @./AGENTS.gen.md for the framing.",
-            "x @AGENTS.gen.md\r",
-            "\t@AGENTS.gen.md\t",
-        ] {
+        for yes in ["@AGENTS.gen.md", "@./AGENTS.gen.md", "See @./AGENTS.gen.md for the framing.", "x @AGENTS.gen.md\r", "\t@AGENTS.gen.md\t"] {
             assert!(AGENTS_GEN_TOKEN.is_match(yes), "{yes:?}");
         }
-        for no in [
-            "@AGENTS.gen.mdx",
-            "a@AGENTS.gen.md",
-            "@AGENTS-gen.md",
-            "@AGENTSxgen.md",
-            "@../AGENTS.gen.md",
-            "\x0b@AGENTS.gen.md",
-        ] {
+        for no in ["@AGENTS.gen.mdx", "a@AGENTS.gen.md", "@AGENTS-gen.md", "@AGENTSxgen.md", "@../AGENTS.gen.md", "\x0b@AGENTS.gen.md"] {
             assert!(!AGENTS_GEN_TOKEN.is_match(no), "{no:?}");
         }
     }
@@ -266,14 +221,8 @@ mod tests {
 
     #[test]
     fn import_goes_under_the_title() {
-        assert_eq!(
-            insert("# Original\n\nBody.\n"),
-            "# Original\n\n@AGENTS.gen.md\n\nBody.\n"
-        );
-        assert_eq!(
-            insert("# Only a title"),
-            "# Only a title\n\n@AGENTS.gen.md\n"
-        );
+        assert_eq!(insert("# Original\n\nBody.\n"), "# Original\n\n@AGENTS.gen.md\n\nBody.\n");
+        assert_eq!(insert("# Only a title"), "# Only a title\n\n@AGENTS.gen.md\n");
         assert_eq!(insert("# T\n\n\n\nBody"), "# T\n\n@AGENTS.gen.md\n\nBody");
     }
 
@@ -293,8 +242,7 @@ mod tests {
 
     #[test]
     fn append_puts_the_import_after_the_content() {
-        let append =
-            |text: &str| String::from_utf8(append_agents_gen_import(text.as_bytes())).unwrap();
+        let append = |text: &str| String::from_utf8(append_agents_gen_import(text.as_bytes())).unwrap();
         assert_eq!(append("# Demo\n"), "# Demo\n\n@AGENTS.gen.md\n");
         assert_eq!(append("# Demo\n\n\n"), "# Demo\n\n@AGENTS.gen.md\n");
         assert_eq!(append(""), "@AGENTS.gen.md\n");

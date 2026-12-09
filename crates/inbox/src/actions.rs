@@ -144,7 +144,11 @@ impl Action {
     pub fn resolve_inputs(&self, given: &Map<String, Value>) -> Result<BTreeMap<String, String>, String> {
         if let Some(unknown) = given.keys().find(|name| !self.inputs.iter().any(|input| &input.name == *name)) {
             let known: Vec<&str> = self.inputs.iter().map(|input| input.name.as_str()).collect();
-            return Err(if known.is_empty() { format!("action {:?} takes no inputs, and {unknown:?} was given", self.id) } else { format!("no input {unknown:?} in action {:?}: its inputs are {}", self.id, known.join(", ")) });
+            return Err(if known.is_empty() {
+                format!("action {:?} takes no inputs, and {unknown:?} was given", self.id)
+            } else {
+                format!("no input {unknown:?} in action {:?}: its inputs are {}", self.id, known.join(", "))
+            });
         }
         let mut values = BTreeMap::new();
         for input in &self.inputs {
@@ -467,15 +471,8 @@ pub struct SessionFacts {
 
 /// `KTRLR_SESSION_<FIELD>` for each field, an empty field as an empty variable, so a script can test for it.
 pub fn session_env(session: &SessionFacts) -> Vec<(String, String)> {
-    let fields = [
-        ("ID", &session.id),
-        ("NAME", &session.name),
-        ("PATH", &session.path),
-        ("BRANCH", &session.branch),
-        ("REPO", &session.repo),
-        ("WEB_URL", &session.web_url),
-        ("MACHINE", &session.machine),
-    ];
+    let fields =
+        [("ID", &session.id), ("NAME", &session.name), ("PATH", &session.path), ("BRANCH", &session.branch), ("REPO", &session.repo), ("WEB_URL", &session.web_url), ("MACHINE", &session.machine)];
     fields.into_iter().filter(|(_, value)| fits(value)).map(|(name, value)| (format!("{SESSION_ENV_PREFIX}{name}"), value.clone())).collect()
 }
 
@@ -651,7 +648,13 @@ actions:
         assert_eq!(ok["how"], "squash", "the default fills a missing input");
         assert_eq!(ok["notes"], "go");
         assert_eq!(action.resolve_inputs(&given(json!({"notes": "go", "how": "rebase"}))).unwrap()["how"], "rebase");
-        for (bad, needle) in [(json!({}), "required"), (json!({"notes": "  "}), "required"), (json!({"notes": "x", "how": "merge"}), "one of"), (json!({"notes": "x", "extra": "y"}), "no input"), (json!({"notes": 3}), "text")] {
+        for (bad, needle) in [
+            (json!({}), "required"),
+            (json!({"notes": "  "}), "required"),
+            (json!({"notes": "x", "how": "merge"}), "one of"),
+            (json!({"notes": "x", "extra": "y"}), "no input"),
+            (json!({"notes": 3}), "text"),
+        ] {
             let error = action.resolve_inputs(&given(bad.clone())).unwrap_err();
             assert!(error.contains(needle), "{bad}: {error}");
         }

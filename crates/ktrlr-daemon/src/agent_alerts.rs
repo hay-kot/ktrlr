@@ -230,10 +230,7 @@ fn record(inner: &Arc<Inner>, raised: &[Raised]) {
     let mut state = inner.state();
     for found in raised {
         // Another machine's session ids are not in this store; its rows fall back to the agent's name.
-        let name = (found.machine == LOCAL_MACHINE)
-            .then(|| found.session.as_deref().and_then(|id| state.sessions.get(id).ok()))
-            .flatten()
-            .map(|s| s.name);
+        let name = (found.machine == LOCAL_MACHINE).then(|| found.session.as_deref().and_then(|id| state.sessions.get(id).ok())).flatten().map(|s| s.name);
         if let Err(e) = crate::notifications::append(&mut state, &notification(found, name.as_deref())) {
             tracing::error!(error = %e.message, "cannot record an agent alert");
         }
@@ -359,7 +356,10 @@ mod tests {
         let blocked = Some(Status { state: "blocked".into(), app: Some("claude".into()), msg: Some("approve rm".into()), ..Status::default() });
         let raised = tracker.apply(&Change::Event(Event { seq: 0, terminal: "t1".into(), kind: EventKind::Status { status: blocked, records: BTreeMap::new(), reported: true, status_ms: None } }));
         let named = notification(&raised[0], Some("fix-menu"));
-        assert_eq!((named.title.as_str(), named.body.as_deref(), named.target.session.as_deref(), named.target.terminal.as_deref()), ("fix-menu needs you", Some("approve rm"), Some("s-1"), Some("t1")));
+        assert_eq!(
+            (named.title.as_str(), named.body.as_deref(), named.target.session.as_deref(), named.target.terminal.as_deref()),
+            ("fix-menu needs you", Some("approve rm"), Some("s-1"), Some("t1"))
+        );
         let unnamed = notification(&raised[0], None);
         assert_eq!(unnamed.title, "claude needs you");
     }

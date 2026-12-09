@@ -12,13 +12,17 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use ktrlr_drive::{DriveError, Index, Located, Root};
+use ktrlr_ops::agent::drive::{DriveInit, DriveInitOut, DrivePath, DrivePathOut, DriveShow, DriveShowOut, LinkState};
+use ktrlr_ops::core::drive::{
+    DriveDelete, DriveDeleteOut, DriveEntry, DriveFile, DriveFileOut, DriveHit, DriveList, DriveListOut, DriveMkdir, DriveMkdirOut, DriveMove, DriveMoveOut, DriveProject, DriveProjects,
+    DriveProjectsOut, DriveRead, DriveReadOut, DriveResolve, DriveResolveOut, DriveSearch, DriveSearchOut, DriveTarget, DriveUpload, DriveUploadOut, EntryKind, FILE_LIST_LIMIT, FileBytes,
+    FileBytesOut, FileList, FileListEntry, FileListOut, FileRead, FileReadOut, ProjectKind,
+};
+use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::Topic;
+use ktrlr_proto::{ErrorKind, RpcError};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::json;
-use ktrlr_ops::agent::drive::{DriveInit, DriveInitOut, DrivePath, DrivePathOut, DriveShow, DriveShowOut, LinkState};
-use ktrlr_ops::core::drive::{DriveDelete, DriveHit, DriveDeleteOut, DriveEntry, DriveFile, DriveFileOut, FileBytes, FileBytesOut, FileList, FileListEntry, FileListOut, FILE_LIST_LIMIT, FileRead, FileReadOut, DriveList, DriveListOut, DriveMkdir, DriveMkdirOut, DriveUpload, DriveUploadOut, DriveMove, DriveMoveOut, DriveProject, DriveProjects, DriveProjectsOut, DriveRead, DriveReadOut, DriveResolve, DriveResolveOut, DriveSearch, DriveSearchOut, DriveTarget, EntryKind, ProjectKind};
-use ktrlr_ops::core::machines::LOCAL;
-use ktrlr_proto::{ErrorKind, RpcError};
 
 use crate::agent_sessions::resolve;
 use crate::paths::expand_home;
@@ -331,7 +335,9 @@ pub(crate) fn local_project(id: &str) -> Result<&str, RpcError> {
 /// `local_project` for a project the session's machine must own: another machine's is invalid, not missing.
 fn show_project(id: &str) -> Result<&str, RpcError> {
     local_project(id).map_err(|e| match e.kind() {
-        ErrorKind::NotFound => RpcError::new(ErrorKind::Invalid, format!("project {id:?} is not on the session's machine")).hint("the document must be in the Drive of the machine the session runs on"),
+        ErrorKind::NotFound => {
+            RpcError::new(ErrorKind::Invalid, format!("project {id:?} is not on the session's machine")).hint("the document must be in the Drive of the machine the session runs on")
+        }
         _ => e,
     })
 }
@@ -365,7 +371,8 @@ fn checkout_project(inner: &Inner, caller: Option<&Caller>, session: Option<&str
     };
     use sessions::git::GitRunner as _;
     let run = |args: &[&str]| sessions::git::SYSTEM.run(Some(Path::new(cwd)), args).map(|out| out.trim().to_owned());
-    let top = run(&["rev-parse", "--show-toplevel"]).map_err(|_| RpcError::new(ErrorKind::Invalid, format!("{cwd} is in no git checkout")).hint("run it in a checkout, or name a session: --session <session>"))?;
+    let top = run(&["rev-parse", "--show-toplevel"])
+        .map_err(|_| RpcError::new(ErrorKind::Invalid, format!("{cwd} is in no git checkout")).hint("run it in a checkout, or name a session: --session <session>"))?;
     let remote = run(&["remote", "get-url", "origin"]).unwrap_or_default();
     let repo = sessions::remote::owner_repo(&remote);
     if repo.is_empty() {
@@ -445,7 +452,8 @@ impl Indexer {
                 open()?
             }
         };
-        let shared = IndexShared { writer: Mutex::new(writer), reader: Mutex::new(reader), pending: Mutex::default(), wake: Condvar::new(), first_done: AtomicBool::new(false), closed: AtomicBool::new(false) };
+        let shared =
+            IndexShared { writer: Mutex::new(writer), reader: Mutex::new(reader), pending: Mutex::default(), wake: Condvar::new(), first_done: AtomicBool::new(false), closed: AtomicBool::new(false) };
         Ok(Indexer { shared: Arc::new(shared) })
     }
 
@@ -509,7 +517,13 @@ fn index_loop(shared: &IndexShared, inner: &Weak<Inner>) {
         let root = root(&inner);
         drop(inner);
         let mut index = lock(&shared.writer);
-        let result = if job.all { index.sync_all(&root) } else { job.projects.iter().try_fold(ktrlr_drive::Synced::default(), |total, project| index.sync_project(&root, project).map(|s| ktrlr_drive::Synced { indexed: total.indexed + s.indexed, removed: total.removed + s.removed })) };
+        let result = if job.all {
+            index.sync_all(&root)
+        } else {
+            job.projects.iter().try_fold(ktrlr_drive::Synced::default(), |total, project| {
+                index.sync_project(&root, project).map(|s| ktrlr_drive::Synced { indexed: total.indexed + s.indexed, removed: total.removed + s.removed })
+            })
+        };
         drop(index);
         if let Err(e) = result {
             tracing::warn!(error = %e, root = %root.path().display(), "the drive index could not sync");
@@ -556,7 +570,17 @@ pub fn drive_handlers(router: &mut Router) {
     router.bind_free::<DriveRead>(|inner, _, input| {
         let doc = root(inner).read(local_project(&input.project)?, &input.path).map_err(error)?;
         let (width, height) = doc.pixels.unzip();
-        Ok(DriveReadOut { project: input.project, path: input.path, kind: entry_kind(doc.kind), title: doc.title, front_matter: doc.front_matter, body: doc.body, modified: doc.modified, width, height })
+        Ok(DriveReadOut {
+            project: input.project,
+            path: input.path,
+            kind: entry_kind(doc.kind),
+            title: doc.title,
+            front_matter: doc.front_matter,
+            body: doc.body,
+            modified: doc.modified,
+            width,
+            height,
+        })
     });
 
     router.bind_free::<FileRead>(|_, _, input| {
@@ -698,18 +722,16 @@ mod tests {
     #[test]
     fn changes_group_by_project_and_a_folder_change_reads_it_again() {
         let root = PathBuf::from("/vault");
-        let paths: Vec<PathBuf> = ["/vault/hay-kot/ktrlr/b.md", "/vault/hay-kot/ktrlr/a.md", "/vault/hay-kot/ktrlr/a.md", "/vault/shared", "/vault/shared/x.md", "/vault/hay-kot", "/vault/x/.venv/y", "/elsewhere/a.md"]
-            .into_iter()
-            .map(PathBuf::from)
-            .collect();
+        let paths: Vec<PathBuf> =
+            ["/vault/hay-kot/ktrlr/b.md", "/vault/hay-kot/ktrlr/a.md", "/vault/hay-kot/ktrlr/a.md", "/vault/shared", "/vault/shared/x.md", "/vault/hay-kot", "/vault/x/.venv/y", "/elsewhere/a.md"]
+                .into_iter()
+                .map(PathBuf::from)
+                .collect();
         let got = changes(&[root], &paths);
-        let want: BTreeMap<Option<String>, Vec<String>> = [
-            (None, vec!["*".to_owned()]),
-            (Some("local/drive/hay-kot/ktrlr".to_owned()), vec!["a.md".to_owned(), "b.md".to_owned()]),
-            (Some("local/drive/shared".to_owned()), vec!["*".to_owned()]),
-        ]
-        .into_iter()
-        .collect();
+        let want: BTreeMap<Option<String>, Vec<String>> =
+            [(None, vec!["*".to_owned()]), (Some("local/drive/hay-kot/ktrlr".to_owned()), vec!["a.md".to_owned(), "b.md".to_owned()]), (Some("local/drive/shared".to_owned()), vec!["*".to_owned()])]
+                .into_iter()
+                .collect();
         assert_eq!(got, want);
     }
 

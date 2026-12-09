@@ -11,16 +11,16 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
+use ktrlr_kernel::Timestamp;
 use ktrlr_ops::agent::repos::RepoListIn;
 use ktrlr_ops::agent::reviews::ReviewListIn;
 use ktrlr_ops::agent::sessions::SessionListIn;
-use ktrlr_ops::core::tags::TagListIn;
 use ktrlr_ops::agent::workspaces::WorkspaceId;
 use ktrlr_ops::core::inbox::InboxListIn;
 use ktrlr_ops::core::machines::{LOCAL, LinkState, MachineStatus};
 use ktrlr_ops::core::runs::{DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT, RunListIn};
+use ktrlr_ops::core::tags::TagListIn;
 use ktrlr_proto::{ErrorKind, RpcError};
-use ktrlr_kernel::Timestamp;
 use runs::Run;
 use serde_json::{Value, json};
 use sessions::view::SessionView;
@@ -32,7 +32,34 @@ use super::tasks;
 use crate::{Caller, Inner, State, op_ids};
 
 /// Ops whose target is a session reference under `session`.
-const BY_SESSION: &[&str] = &["session.show", "session.read", "session.send", "session.stop", "session.start", "session.open", "session.risk", "session.recycle", "session.delete", "drive.show", "diff.changes", "diff.files", "diff.context", "diff.branches", "diff.locate", "conversation.show", "conversation.switch", "conversation.send", "conversation.answer", "conversation.interrupt", "conversation.mode", "conversation.attach", "conversation.files", "conversation.model", "conversation.image", "conversation.close"];
+const BY_SESSION: &[&str] = &[
+    "session.show",
+    "session.read",
+    "session.send",
+    "session.stop",
+    "session.start",
+    "session.open",
+    "session.risk",
+    "session.recycle",
+    "session.delete",
+    "drive.show",
+    "diff.changes",
+    "diff.files",
+    "diff.context",
+    "diff.branches",
+    "diff.locate",
+    "conversation.show",
+    "conversation.switch",
+    "conversation.send",
+    "conversation.answer",
+    "conversation.interrupt",
+    "conversation.mode",
+    "conversation.attach",
+    "conversation.files",
+    "conversation.model",
+    "conversation.image",
+    "conversation.close",
+];
 /// Ops that only read: a failed call cannot have changed anything.
 /// `task.next` is a write only with `assign`, and the hub refuses that for another machine, so a forwarded one reads.
 const READS: &[&str] = &[
@@ -134,22 +161,49 @@ pub(crate) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
         // A project names its machine and wins over the session; without one the session's machine answers.
         "drive.path" if params.get("project").is_some_and(|p| !p.is_null()) => super::drive_route::by_project(inner, method, params),
         "drive.path" | "drive.init" => by_reference(inner, method, "session", params),
-        "rules.resolve" | "machine.which" | "daemon.paths" | "agent.detect" | "agent.set" | "agent.wire" | "setup.check" | "piece.rename" | "repo_folder.suggest" | "repo_folder.set" | "user.show" | "user.set" | "repo.info" | "repo.status" | "repo.diff" | "repo.commit" | "kv.get" | "kv.set" | "kv.delete" | "kv.list" | "session.prune" | "task.prune" | "file.read" | "file.bytes" | "file.list" | "file.watch" => by_machine(inner, method, params),
+        "rules.resolve"
+        | "machine.which"
+        | "daemon.paths"
+        | "agent.detect"
+        | "agent.set"
+        | "agent.wire"
+        | "setup.check"
+        | "piece.rename"
+        | "repo_folder.suggest"
+        | "repo_folder.set"
+        | "user.show"
+        | "user.set"
+        | "repo.info"
+        | "repo.status"
+        | "repo.diff"
+        | "repo.commit"
+        | "kv.get"
+        | "kv.set"
+        | "kv.delete"
+        | "kv.list"
+        | "session.prune"
+        | "task.prune"
+        | "file.read"
+        | "file.bytes"
+        | "file.list"
+        | "file.watch" => by_machine(inner, method, params),
         _ if method.starts_with("review.") => reviews(inner, caller, method, params),
-        _ if method.starts_with("inbox.")
-            || method.starts_with("inbox_item.")
-            || method.starts_with("inbox_folder.")
-            || method.starts_with("workflow.") =>
-        {
-            inbox(inner, caller, method, params)
-        }
+        _ if method.starts_with("inbox.") || method.starts_with("inbox_item.") || method.starts_with("inbox_folder.") || method.starts_with("workflow.") => inbox(inner, caller, method, params),
         "action.list" => by_machine(inner, method, params),
         "action.run" => action_run(inner, params),
         _ if BY_RUN.contains(&method) => by_reference(inner, method, "run", params),
         _ if BY_SESSION.contains(&method) => by_reference(inner, method, "session", params),
         _ if method.starts_with("task.") => tasks::route(inner, caller, method, params),
         _ if method.starts_with("memory.") => super::memory_route::route(inner, caller, method, params),
-        _ if method.starts_with("plugin.") || method.starts_with("plugin_collection.") || method.starts_with("plugin_job.") || method.starts_with("plugin_binding.") || method.starts_with("plugin_input.") || method.starts_with("plugin_source.") => super::plugin_route::route(inner, caller, method, params),
+        _ if method.starts_with("plugin.")
+            || method.starts_with("plugin_collection.")
+            || method.starts_with("plugin_job.")
+            || method.starts_with("plugin_binding.")
+            || method.starts_with("plugin_input.")
+            || method.starts_with("plugin_source.") =>
+        {
+            super::plugin_route::route(inner, caller, method, params)
+        }
         _ if method.starts_with("workspace.") || method.starts_with("schedule.") => super::workspace_route::route(inner, caller, method, params),
         _ if method.starts_with("drive.") => super::drive_route::route(inner, caller, method, params),
         _ => Routed::Here(params),
@@ -206,7 +260,8 @@ fn own_project(machine: &str, params: &mut Value) -> Result<(), RpcError> {
             params["project"] = json!(format!("{LOCAL}/drive/{project}"));
             Ok(())
         }
-        _ => Err(RpcError::new(ErrorKind::Invalid, format!("project {id:?} is not on machine {machine}, where the session runs")).hint("the document must be in the Drive of the machine the session runs on")),
+        _ => Err(RpcError::new(ErrorKind::Invalid, format!("project {id:?} is not on machine {machine}, where the session runs"))
+            .hint("the document must be in the Drive of the machine the session runs on")),
     }
 }
 
@@ -377,8 +432,9 @@ fn action_run(inner: &Arc<Inner>, mut params: Value) -> Routed {
             None => params["machine"] = json!(owner),
             Some(machine) if machine == owner => {}
             Some(machine) => {
-                return Routed::Done(Err(RpcError::new(ErrorKind::Invalid, format!("session {owner}/{rest} is not a session of {machine}"))
-                    .hint("a session action runs on the session's machine: leave machine out")));
+                return Routed::Done(Err(
+                    RpcError::new(ErrorKind::Invalid, format!("session {owner}/{rest} is not a session of {machine}")).hint("a session action runs on the session's machine: leave machine out")
+                ));
             }
         }
         if owner != LOCAL {
@@ -405,7 +461,8 @@ fn action_run(inner: &Arc<Inner>, mut params: Value) -> Routed {
     match params["run_on"].as_str() {
         Some(run_on) if run_on == machine => params["run_on"] = json!(LOCAL),
         Some(run_on) if run_on != LOCAL => {
-            return Routed::Done(Err(RpcError::new(ErrorKind::Invalid, format!("run_on {run_on:?} is not {machine}, the machine that runs the action")).hint("a launch-session action started on a linked machine starts its session there")));
+            return Routed::Done(Err(RpcError::new(ErrorKind::Invalid, format!("run_on {run_on:?} is not {machine}, the machine that runs the action"))
+                .hint("a launch-session action started on a linked machine starts its session there")));
         }
         _ => {}
     }
@@ -443,7 +500,9 @@ fn only_machine(inner: &Inner, wanted: Option<&str>, references: &[Option<&str>]
             (Target::There(machine), _) => machine,
         };
         match &only {
-            Some(other) if *other != machine => return Err(RpcError::new(ErrorKind::Invalid, format!("the filters name two machines, {other} and {machine}")).hint("a run and the session or batch it belongs to are on one machine")),
+            Some(other) if *other != machine => {
+                return Err(RpcError::new(ErrorKind::Invalid, format!("the filters name two machines, {other} and {machine}")).hint("a run and the session or batch it belongs to are on one machine"));
+            }
             _ => only = Some(machine),
         }
     }
@@ -459,7 +518,8 @@ fn list_runs(inner: &Arc<Inner>, caller: Option<&Caller>, params: Value) -> Rout
         Err(e) => return Routed::Done(Err(e)),
     };
     // A reference to a run's session or batch as the merged rows hold it: bare for this daemon's own, qualified for another machine's.
-    let as_held = |reference: &Option<String>| reference.as_deref().map(|reference| if split(inner, reference).0 == Target::Here { split(inner, reference).1.to_owned() } else { reference.to_owned() });
+    let as_held =
+        |reference: &Option<String>| reference.as_deref().map(|reference| if split(inner, reference).0 == Target::Here { split(inner, reference).1.to_owned() } else { reference.to_owned() });
     let (session, batch) = (as_held(&input.session), as_held(&input.batch));
     let limit = input.limit.unwrap_or(DEFAULT_LIST_LIMIT);
     let mut local_params = params;
@@ -485,7 +545,10 @@ fn list_runs(inner: &Arc<Inner>, caller: Option<&Caller>, params: Value) -> Rout
 /// A run row against the list's filters, as the run store applies them.
 fn run_wanted(row: &Value, session: Option<&str>, batch: Option<&str>, input: &RunListIn) -> bool {
     let Ok(run) = serde_json::from_value::<Run>(row.clone()) else { return true };
-    session.is_none_or(|id| run.links.session_id.as_deref() == Some(id)) && batch.is_none_or(|id| run.links.batch_id.as_deref() == Some(id)) && input.kind.as_ref().is_none_or(|kind| run.kind == *kind) && input.status.is_none_or(|status| run.status == status.status())
+    session.is_none_or(|id| run.links.session_id.as_deref() == Some(id))
+        && batch.is_none_or(|id| run.links.batch_id.as_deref() == Some(id))
+        && input.kind.as_ref().is_none_or(|kind| run.kind == *kind)
+        && input.status.is_none_or(|status| run.status == status.status())
 }
 
 /// `inbox.*`, `inbox_folder.*` and `workflow.*`: every machine runs its own inboxes and workflows, so the lists merge them and every other
@@ -512,11 +575,9 @@ fn inbox(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, mut params: 
         if let (Some(machine), Some(known)) = (&machine, &of_id)
             && machine != known
         {
-            return Routed::Done(Err(RpcError::new(
-                ErrorKind::Invalid,
-                format!("the ids name two machines, {known} and {machine}"),
-            )
-            .hint("an inbox, its folder and a workflow of one call are on one machine")));
+            return Routed::Done(Err(
+                RpcError::new(ErrorKind::Invalid, format!("the ids name two machines, {known} and {machine}")).hint("an inbox, its folder and a workflow of one call are on one machine")
+            ));
         }
         params[*key] = json!(rest);
         of_id = machine.or(of_id);
@@ -560,20 +621,11 @@ fn id_keys(method: &str) -> Vec<&'static str> {
 /// `inbox.list` and `workflow.list`: the inboxes and folders, or the workflows and their nodes, of this daemon and every linked machine,
 /// each row naming its machine. A machine that cannot answer shows in `machines` with no rows: its records are its own, and the hub
 /// keeps no copy of them.
-fn list_inboxes(
-    inner: &Arc<Inner>,
-    caller: Option<&Caller>,
-    method: &str,
-    params: Value,
-) -> Routed {
+fn list_inboxes(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, params: Value) -> Routed {
     let Ok(input) = serde_json::from_value::<InboxListIn>(params.clone()) else {
         return Routed::Here(params);
     };
-    let keys: &[&str] = if method == "inbox.list" {
-        &["inboxes", "folders"]
-    } else {
-        &["workflows", "sources"]
-    };
+    let keys: &[&str] = if method == "inbox.list" { &["inboxes", "folders"] } else { &["workflows", "sources"] };
     inner.machines.await_first_sync(FIRST_SYNC_WAIT);
     let wanted = input.machine.as_deref();
     let names: Vec<String> = inner.state().links.entries.keys().filter(|name| wanted.is_none_or(|w| w == name.as_str())).cloned().collect();
@@ -584,19 +636,9 @@ fn list_inboxes(
     let list_deadline = crate::lock(&inner.config).link.list();
     let own_params = json!({ "machine": LOCAL });
     let (own, answers) = std::thread::scope(|scope| {
-        let jobs: Vec<_> = names
-            .iter()
-            .map(|name| {
-                scope.spawn(|| list_machine_inbox(inner, name, method, &own_params, list_deadline))
-            })
-            .collect();
+        let jobs: Vec<_> = names.iter().map(|name| scope.spawn(|| list_machine_inbox(inner, name, method, &own_params, list_deadline))).collect();
         let own = with_local.then(|| crate::call_here(inner, caller, method, own_params.clone()));
-        (
-            own,
-            jobs.into_iter()
-                .filter_map(|job| job.join().ok())
-                .collect::<Vec<_>>(),
-        )
+        (own, jobs.into_iter().filter_map(|job| job.join().ok()).collect::<Vec<_>>())
     });
     let mut out = json!({ "machines": [] });
     for key in keys {
@@ -604,9 +646,7 @@ fn list_inboxes(
     }
     let mut take = |mut reply: Value, status: MachineStatus| {
         for key in keys {
-            if let (Some(Value::Array(rows)), Some(Value::Array(into))) =
-                (reply.get_mut(*key).map(Value::take), out.get_mut(*key))
-            {
+            if let (Some(Value::Array(rows)), Some(Value::Array(into))) = (reply.get_mut(*key).map(Value::take), out.get_mut(*key)) {
                 into.extend(rows);
             }
         }
@@ -618,16 +658,7 @@ fn list_inboxes(
             Err(e) => return Routed::Done(Err(e)),
         };
         qualify::inbox_reply(LOCAL, method, &mut own);
-        take(
-            own,
-            MachineStatus {
-                name: LOCAL.to_owned(),
-                state: LinkState::Connected,
-                as_of: None,
-                error: None,
-                stale: false,
-            },
-        );
+        take(own, MachineStatus { name: LOCAL.to_owned(), state: LinkState::Connected, as_of: None, error: None, stale: false });
     }
     for (reply, status) in answers {
         take(reply, status);
@@ -636,40 +667,14 @@ fn list_inboxes(
 }
 
 /// One linked machine's `inbox.list` or `workflow.list`, its rows named for it, or an empty list with the reason it did not answer.
-fn list_machine_inbox(
-    inner: &Arc<Inner>,
-    name: &str,
-    method: &str,
-    params: &Value,
-    deadline: Duration,
-) -> (Value, MachineStatus) {
+fn list_machine_inbox(inner: &Arc<Inner>, name: &str, method: &str, params: &Value, deadline: Duration) -> (Value, MachineStatus) {
     let link = crate::lock(&inner.config).link.clone();
-    let live = inner.machines.conn(name).map(|conn| {
-        conn.call(
-            method,
-            params.clone(),
-            Deadline {
-                within: deadline,
-                write_line: link.write(),
-                changes: false,
-                op_id: None,
-            },
-        )
-    });
+    let live = inner.machines.conn(name).map(|conn| conn.call(method, params.clone(), Deadline { within: deadline, write_line: link.write(), changes: false, op_id: None }));
     let mut error = None;
     match live {
         Some(Ok(mut reply)) => {
             qualify::inbox_reply(name, method, &mut reply);
-            return (
-                reply,
-                MachineStatus {
-                    name: name.to_owned(),
-                    state: LinkState::Connected,
-                    as_of: None,
-                    error: None,
-                    stale: false,
-                },
-            );
+            return (reply, MachineStatus { name: name.to_owned(), state: LinkState::Connected, as_of: None, error: None, stale: false });
         }
         Some(Err(e)) => error = Some(e.message),
         None => {}
@@ -726,7 +731,9 @@ fn own_review_ids(machine: &str, params: &mut Value) -> Result<(), RpcError> {
         let Some(id) = params.get(key).and_then(Value::as_str).map(str::to_owned) else { continue };
         match id.strip_prefix(&format!("{machine}/")).filter(|rest| !rest.is_empty() && !rest.contains('/')) {
             Some(rest) => params[key] = json!(rest),
-            None => return Err(RpcError::new(ErrorKind::Invalid, format!("{key} {id:?} is not an id of machine {machine}, where the session is")).hint(format!("ids of {machine} start with {machine}/"))),
+            None => {
+                return Err(RpcError::new(ErrorKind::Invalid, format!("{key} {id:?} is not an id of machine {machine}, where the session is")).hint(format!("ids of {machine} start with {machine}/")));
+            }
         }
     }
     Ok(())
@@ -787,7 +794,14 @@ pub(super) struct Merge<'a> {
 }
 
 /// Asks this daemon and every linked machine `wanted` allows, in parallel, and joins their rows: the local ones first, then each machine's.
-pub(super) fn merged(inner: &Arc<Inner>, caller: Option<&Caller>, wanted: Option<&str>, local_params: &Value, remote_params: &Value, how: &Merge) -> Result<(Vec<Value>, Vec<MachineStatus>), RpcError> {
+pub(super) fn merged(
+    inner: &Arc<Inner>,
+    caller: Option<&Caller>,
+    wanted: Option<&str>,
+    local_params: &Value,
+    remote_params: &Value,
+    how: &Merge,
+) -> Result<(Vec<Value>, Vec<MachineStatus>), RpcError> {
     inner.machines.await_first_sync(FIRST_SYNC_WAIT);
     let names: Vec<String> = inner.state().links.entries.keys().filter(|name| wanted.is_none_or(|w| w == name.as_str())).cloned().collect();
     let with_local = wanted.is_none_or(|w| w == LOCAL);
@@ -861,7 +875,9 @@ fn list_machine(inner: &Arc<Inner>, name: &str, how: &Merge, params: &Value, dea
 fn wanted(input: &SessionListIn, row: &Value) -> bool {
     let Ok(view) = serde_json::from_value::<SessionView>(row.clone()) else { return true };
     let session = &view.session;
-    input.state.map_or(session.state.holds_name(), |filter| crate::agent_sessions::wants(filter, session.state)) && input.repo.as_ref().is_none_or(|repo| session.repo.eq_ignore_ascii_case(repo)) && sessions::tags::has_all(&session.tags, &input.tags)
+    input.state.map_or(session.state.holds_name(), |filter| crate::agent_sessions::wants(filter, session.state))
+        && input.repo.as_ref().is_none_or(|repo| session.repo.eq_ignore_ascii_case(repo))
+        && sessions::tags::has_all(&session.tags, &input.tags)
 }
 
 #[cfg(test)]

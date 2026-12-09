@@ -22,7 +22,20 @@ pub(super) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
     match method {
         "drive.projects" => projects(inner, caller, params),
         "drive.search" => search(inner, caller, params),
-        "drive.list" | "drive.read" | "drive.file" | "drive.upload" | "drive.mkdir" | "drive.move" | "drive.delete" | "drive.comments" | "drive.comment" | "drive.uncomment" | "drive.comments_sent" | "drive.discard_comments" | "drive.cloud_threads" | "drive.resolve" => by_project(inner, method, params),
+        "drive.list"
+        | "drive.read"
+        | "drive.file"
+        | "drive.upload"
+        | "drive.mkdir"
+        | "drive.move"
+        | "drive.delete"
+        | "drive.comments"
+        | "drive.comment"
+        | "drive.uncomment"
+        | "drive.comments_sent"
+        | "drive.discard_comments"
+        | "drive.cloud_threads"
+        | "drive.resolve" => by_project(inner, method, params),
         _ => Routed::Here(params),
     }
 }
@@ -134,7 +147,10 @@ pub(crate) fn send_comments(inner: &Arc<Inner>, caller: Option<&Caller>, input: 
         let review = draft.id.rsplit('/').next().unwrap_or(&draft.id);
         if let Err(e) = crate::call(inner, caller, "drive.comments_sent", json!({ "project": input.project, "path": path, "review": review })) {
             tracing::error!(error = %e.message, "sent document comments were not marked sent");
-            return Err(RpcError::new(ErrorKind::Internal, format!("the comments were typed into the session, but marking them sent failed ({}); the draft is kept, so a second send repeats it", e.message)));
+            return Err(RpcError::new(
+                ErrorKind::Internal,
+                format!("the comments were typed into the session, but marking them sent failed ({}); the draft is kept, so a second send repeats it", e.message),
+            ));
         }
     }
     Ok(DriveSendCommentsOut { project: input.project.clone(), path, session: session_id, sent: comments.len() as u32, text })
@@ -151,9 +167,9 @@ fn document_name(inner: &Arc<Inner>, caller: Option<&Caller>, project: &str, pat
     let root = if machine == LOCAL {
         Some(crate::drive::root_path(inner).join(folder).to_string_lossy().into_owned())
     } else {
-        crate::call(inner, caller, "drive.projects", json!({ "machine": machine })).ok().and_then(|out| {
-            out["projects"].as_array()?.iter().find(|p| p["id"].as_str() == Some(project))?["root"].as_str().map(str::to_owned)
-        })
+        crate::call(inner, caller, "drive.projects", json!({ "machine": machine }))
+            .ok()
+            .and_then(|out| out["projects"].as_array()?.iter().find(|p| p["id"].as_str() == Some(project))?["root"].as_str().map(str::to_owned))
     };
     match root {
         Some(root) => {

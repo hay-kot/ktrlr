@@ -276,7 +276,14 @@ mod tests {
     #[test]
     fn scalars_take_the_last_match_and_lists_append_in_file_order() {
         let rules = [
-            Rule { branch_template: Some("hay/{slug}".into()), setup: vec!["hive drive init".into()], copy: vec![".env".into()], clone_strategy: Some(CloneStrategy::Full), agent: Some("claude".into()), ..rule("") },
+            Rule {
+                branch_template: Some("hay/{slug}".into()),
+                setup: vec!["hive drive init".into()],
+                copy: vec![".env".into()],
+                clone_strategy: Some(CloneStrategy::Full),
+                agent: Some("claude".into()),
+                ..rule("")
+            },
             Rule { setup: vec!["mise trust".into()], ..rule("grafana/*") },
             Rule { clone_strategy: Some(CloneStrategy::Worktree), agent: Some("pi".into()), setup: vec!["task setup".into()], copy: vec!["*.local".into()], ..rule("grafana/loki") },
             Rule { setup: vec!["never".into()], ..rule("other/*") },
@@ -305,14 +312,22 @@ mod tests {
         let mut agents = AgentsConfig::default();
         agents.profiles.insert("claude".into(), AgentProfile { command: "claude".into(), flags: vec!["--dangerously-skip-permissions".into()], env: BTreeMap::from([("A".into(), "x y".into())]) });
         let by_default = resolve(&[], &agents, "local", "a/b");
-        assert_eq!((by_default.agent.source, by_default.agent.command.as_str(), by_default.agent.profile), (AgentSource::Builtin, "A='x y' claude --dangerously-skip-permissions", true), "the built-in name is a profile when one has it");
+        assert_eq!(
+            (by_default.agent.source, by_default.agent.command.as_str(), by_default.agent.profile),
+            (AgentSource::Builtin, "A='x y' claude --dangerously-skip-permissions", true),
+            "the built-in name is a profile when one has it"
+        );
 
         agents.default = Some("pi".into());
         let rules = [Rule { agent: Some("claude".into()), ..rule("a/*") }];
         let ruled = resolve(&rules, &agents, "local", "a/b");
         assert_eq!((ruled.agent.source, ruled.agent.name.as_str()), (AgentSource::Rule, "claude"));
         let other = resolve(&rules, &agents, "local", "c/d");
-        assert_eq!((other.agent.source, other.agent.name.as_str(), other.agent.command.as_str(), other.agent.profile), (AgentSource::Default, "pi", "pi", false), "a name with no profile is a command line");
+        assert_eq!(
+            (other.agent.source, other.agent.name.as_str(), other.agent.command.as_str(), other.agent.profile),
+            (AgentSource::Default, "pi", "pi", false),
+            "a name with no profile is a command line"
+        );
     }
 
     #[test]

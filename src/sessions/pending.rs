@@ -80,7 +80,13 @@ pub fn apply(sessions: Vec<Session>, pending: &HashMap<String, Pending>, failure
             } else if let Some(f) = failures.get(&s.id) {
                 let run_id = run_id(&s.id).or_else(|| f.run_id.clone());
                 s.note = Some(match &f.op_id {
-                    Some(_) => Note { text: format!("{} unanswered", f.verb.word()), failed: true, tip: Some(format!("The machine did not answer, and the {} may have applied. Click to retry; a repeat is safe.", f.verb.word())), retry: Some(f.verb.command()), ..Note::default() },
+                    Some(_) => Note {
+                        text: format!("{} unanswered", f.verb.word()),
+                        failed: true,
+                        tip: Some(format!("The machine did not answer, and the {} may have applied. Click to retry; a repeat is safe.", f.verb.word())),
+                        retry: Some(f.verb.command()),
+                        ..Note::default()
+                    },
                     None => Note { text: format!("{} failed", f.verb.word()), failed: true, run_id, ..Note::default() },
                 });
             }
@@ -159,7 +165,8 @@ mod tests {
 
     #[test]
     fn the_daemons_state_settles_what_it_caught_up_with() {
-        let mut pend = HashMap::from([("gone".to_owned(), pending(Verb::Delete)), ("kept".to_owned(), pending(Verb::Recycle)), ("off".to_owned(), pending(Verb::Stop)), ("on".to_owned(), pending(Verb::Stop))]);
+        let mut pend =
+            HashMap::from([("gone".to_owned(), pending(Verb::Delete)), ("kept".to_owned(), pending(Verb::Recycle)), ("off".to_owned(), pending(Verb::Stop)), ("on".to_owned(), pending(Verb::Stop))]);
         let mut fails = HashMap::from([
             ("moved".to_owned(), Failure { verb: Verb::Stop, state: "active".into(), run_id: None, op_id: None }),
             ("same".to_owned(), Failure { verb: Verb::Stop, state: "active".into(), run_id: None, op_id: None }),

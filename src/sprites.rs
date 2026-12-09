@@ -71,10 +71,18 @@ fn blocks(c: char) -> Option<(Vec<[f32; 4]>, f32)> {
     let r = |x0: f32, y0: f32, x1: f32, y1: f32| [x0, y0, x1, y1];
     let quads = |ul: bool, ur: bool, ll: bool, lr: bool| {
         let mut v = Vec::new();
-        if ul { v.push(r(0.0, 0.0, 0.5, 0.5)) }
-        if ur { v.push(r(0.5, 0.0, 1.0, 0.5)) }
-        if ll { v.push(r(0.0, 0.5, 0.5, 1.0)) }
-        if lr { v.push(r(0.5, 0.5, 1.0, 1.0)) }
+        if ul {
+            v.push(r(0.0, 0.0, 0.5, 0.5))
+        }
+        if ur {
+            v.push(r(0.5, 0.0, 1.0, 0.5))
+        }
+        if ll {
+            v.push(r(0.0, 0.5, 0.5, 1.0))
+        }
+        if lr {
+            v.push(r(0.5, 0.5, 1.0, 1.0))
+        }
         v
     };
     Some(match c {
@@ -187,8 +195,7 @@ pub fn paint(text: &str, cell: Bounds<Pixels>, color: Hsla, window: &mut Window)
     let (dw, dh) = (((x + w) * scale).round() - dx, ((y + h) * scale).round() - dy);
     if let Some(dots) = braille(c, dw as i32, dh as i32) {
         for [x0, y0, x1, y1] in dots {
-            rect((dx + x0 as f32) / scale, (dy + y0 as f32) / scale,
-                (dx + x1 as f32) / scale, (dy + y1 as f32) / scale, color);
+            rect((dx + x0 as f32) / scale, (dy + y0 as f32) / scale, (dx + x1 as f32) / scale, (dy + y1 as f32) / scale, color);
         }
         return;
     }
@@ -350,9 +357,7 @@ mod tests {
         for pattern in 0u32..256 {
             let c = char::from_u32(0x2800 + pattern).unwrap();
             assert!(is_sprite(&c.to_string()));
-            let expected: Vec<_> = positions.iter().enumerate()
-                .filter(|(bit, _)| pattern & (1 << bit) != 0)
-                .map(|(_, &(x, y))| [x, y, x + 2, y + 2]).collect();
+            let expected: Vec<_> = positions.iter().enumerate().filter(|(bit, _)| pattern & (1 << bit) != 0).map(|(_, &(x, y))| [x, y, x + 2, y + 2]).collect();
             assert_eq!(braille(c, 8, 22).unwrap(), expected);
         }
         for w in 0..80 {
@@ -374,25 +379,27 @@ mod tests {
     fn rendered_braille_matches_device_pixel_layout() {
         use gpui::{prelude::*, *};
 
-        struct BrailleScene { w: f32, h: f32 }
+        struct BrailleScene {
+            w: f32,
+            h: f32,
+        }
         impl Render for BrailleScene {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
                 let (w, h) = (self.w, self.h);
-                div().size_full().bg(rgb(0)).child(canvas(|_, _, _| {}, move |_, _, window, _| {
-                    for (col, c) in ['⠀', '⠁', '⠂', '⠄', '⠈', '⠐', '⠠', '⡀', '⢀', '⣿'].into_iter().enumerate() {
-                        paint(&c.to_string(), Bounds::new(
-                            point(px(7.3 + col as f32 * w), px(5.7)),
-                            size(px(w), px(h)),
-                        ), rgb(0xffffff).into(), window);
-                    }
-                }).size_full())
+                div().size_full().bg(rgb(0)).child(
+                    canvas(
+                        |_, _, _| {},
+                        move |_, _, window, _| {
+                            for (col, c) in ['⠀', '⠁', '⠂', '⠄', '⠈', '⠐', '⠠', '⡀', '⢀', '⣿'].into_iter().enumerate() {
+                                paint(&c.to_string(), Bounds::new(point(px(7.3 + col as f32 * w), px(5.7)), size(px(w), px(h))), rgb(0xffffff).into(), window);
+                            }
+                        },
+                    )
+                    .size_full(),
+                )
             }
         }
-        let mut cx = HeadlessAppContext::with_platform(
-            gpui_platform::current_platform(true).text_system(),
-            std::sync::Arc::new(()),
-            gpui_platform::current_headless_renderer,
-        );
+        let mut cx = HeadlessAppContext::with_platform(gpui_platform::current_platform(true).text_system(), std::sync::Arc::new(()), gpui_platform::current_headless_renderer);
         for (w, h) in [(4.2, 11.), (5.04, 13.2), (8.4, 22.), (10.08, 26.4)] {
             let handle = cx.open_window(size(px(120.), px(40.)), |_, cx| cx.new(|_| BrailleScene { w, h })).unwrap();
             cx.update_window(handle.into(), |_, window, cx| {
@@ -412,7 +419,8 @@ mod tests {
                         }
                     }
                 }
-            }).unwrap();
+            })
+            .unwrap();
         }
     }
 
@@ -443,28 +451,30 @@ mod tests {
     fn rendered_rounded_corners_join_straight_lines() {
         use gpui::{prelude::*, *};
 
-        struct BoxScene { w: f32, h: f32 }
+        struct BoxScene {
+            w: f32,
+            h: f32,
+        }
         impl Render for BoxScene {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
                 let (w, h) = (self.w, self.h);
-                div().size_full().bg(rgb(0)).child(canvas(|_, _, _| {}, move |_, _, window, _| {
-                    for (row, text) in ["╭─╮", "│ │", "╰─╯"].iter().enumerate() {
-                        for (col, c) in text.chars().enumerate() {
-                            paint(&c.to_string(), Bounds::new(
-                                point(px(7.3 + col as f32 * w), px(5.7 + row as f32 * h)),
-                                size(px(w), px(h)),
-                            ), rgb(0xffffff).into(), window);
-                        }
-                    }
-                }).size_full())
+                div().size_full().bg(rgb(0)).child(
+                    canvas(
+                        |_, _, _| {},
+                        move |_, _, window, _| {
+                            for (row, text) in ["╭─╮", "│ │", "╰─╯"].iter().enumerate() {
+                                for (col, c) in text.chars().enumerate() {
+                                    paint(&c.to_string(), Bounds::new(point(px(7.3 + col as f32 * w), px(5.7 + row as f32 * h)), size(px(w), px(h))), rgb(0xffffff).into(), window);
+                                }
+                            }
+                        },
+                    )
+                    .size_full(),
+                )
             }
         }
 
-        let mut cx = HeadlessAppContext::with_platform(
-            gpui_platform::current_platform(true).text_system(),
-            std::sync::Arc::new(()),
-            gpui_platform::current_headless_renderer,
-        );
+        let mut cx = HeadlessAppContext::with_platform(gpui_platform::current_platform(true).text_system(), std::sync::Arc::new(()), gpui_platform::current_headless_renderer);
         // The headless platform renders at 2x. Include half-sized cells to
         // exercise the one-device-pixel strokes used at 14 and 18.2px.
         for (w, h) in [(4.2, 11.), (5.46, 14.3), (8.4, 22.), (10.92, 28.6), (16., 32.)] {
@@ -498,7 +508,8 @@ mod tests {
                         }
                     }
                 }
-            }).unwrap();
+            })
+            .unwrap();
         }
     }
 

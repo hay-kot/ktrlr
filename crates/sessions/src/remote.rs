@@ -24,7 +24,11 @@ pub fn equivalent(left: &str, right: &str) -> bool {
 /// The lowercased host name of a remote, without a user or a port. None when the remote has no host (a local path).
 pub fn host(remote: &str) -> Option<String> {
     let (host, _) = host_path(remote.trim())?;
-    let name = if host.starts_with('[') { host.split_once(']').map_or(host.as_str(), |(h, _)| h.trim_start_matches('[')) } else { host.rsplit_once('@').map_or(host.as_str(), |(_, h)| h).split(':').next().unwrap_or_default() };
+    let name = if host.starts_with('[') {
+        host.split_once(']').map_or(host.as_str(), |(h, _)| h.trim_start_matches('['))
+    } else {
+        host.rsplit_once('@').map_or(host.as_str(), |(_, h)| h).split(':').next().unwrap_or_default()
+    };
     Some(name.to_lowercase()).filter(|name| !name.is_empty())
 }
 

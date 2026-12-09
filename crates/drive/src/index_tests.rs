@@ -157,7 +157,11 @@ fn a_title_only_match_falls_back_to_the_title_snippet() {
 #[test]
 fn html_is_searched_by_its_text_not_its_markup() {
     let (dir, root, mut index) = vault();
-    write(dir.path(), "shared/p.html", "<html><head><title>Report</title><style>.zzstyle { color: red }</style></head><body><!-- zzcomment --><script>var zzscript = 1;</script><p class=\"zzattr\">Fish &amp; chips</p></body></html>");
+    write(
+        dir.path(),
+        "shared/p.html",
+        "<html><head><title>Report</title><style>.zzstyle { color: red }</style></head><body><!-- zzcomment --><script>var zzscript = 1;</script><p class=\"zzattr\">Fish &amp; chips</p></body></html>",
+    );
     index.sync_all(&root).unwrap();
     assert_eq!(search(&index, "chips"), ["shared:p.html"]);
     assert_eq!(search(&index, "fish"), ["shared:p.html"]);

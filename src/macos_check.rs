@@ -62,8 +62,7 @@ struct Invocation {
 /// Called before any AppKit or runtime initialization.
 pub fn startup(args: &[String]) {
     if args.get(1).is_some_and(|arg| arg == SENTINEL) {
-        let result = args.get(2).zip(args.get(3)).ok_or_else(|| io::Error::other("missing checker job directory or target"))
-            .and_then(|(dir, target)| worker(Path::new(dir), target));
+        let result = args.get(2).zip(args.get(3)).ok_or_else(|| io::Error::other("missing checker job directory or target")).and_then(|(dir, target)| worker(Path::new(dir), target));
         if let Err(error) = result {
             eprintln!("ktrlr: checker job failed: {error}");
             std::process::exit(1);
@@ -74,8 +73,7 @@ pub fn startup(args: &[String]) {
         return;
     }
     // Only the job's immediate child may bypass submission, never a descendant.
-    let direct = std::env::var(DIRECT).ok().and_then(|s| s.parse::<libc::pid_t>().ok())
-        == Some(unsafe { libc::getppid() });
+    let direct = std::env::var(DIRECT).ok().and_then(|s| s.parse::<libc::pid_t>().ok()) == Some(unsafe { libc::getppid() });
     if direct {
         // main has not started any threads yet.
         unsafe { std::env::remove_var(DIRECT) };
@@ -85,7 +83,9 @@ pub fn startup(args: &[String]) {
         Ok(code) => std::process::exit(code),
         Err(error) => {
             let signal = INTERRUPTED.load(Ordering::Relaxed);
-            if signal != 0 { std::process::exit(128 + signal); }
+            if signal != 0 {
+                std::process::exit(128 + signal);
+            }
             eprintln!("ktrlr: launchd checker submission failed; checking in this process (shares the caller's coalition): {error}");
         }
     }
@@ -157,7 +157,9 @@ fn wait_for_checker(mut child: Child, ready: &UnixStream) -> io::Result<Option<E
         let count = unsafe { libc::poll(&mut poll, 1, 50) };
         if count < 0 {
             let error = io::Error::last_os_error();
-            if error.kind() == io::ErrorKind::Interrupted { continue; }
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
             return Err(error);
         }
         if count > 0 {
@@ -182,20 +184,11 @@ impl Job {
     fn request(&self, action: &str, deadline: Instant) -> io::Result<String> {
         let path = self.dir.join("launchctl.out");
         let output = File::create(&path)?;
-        let mut child = Command::new("/bin/launchctl")
-            .args([action, &self.target])
-            .stdin(Stdio::null())
-            .stdout(output.try_clone()?)
-            .stderr(output)
-            .spawn()?;
+        let mut child = Command::new("/bin/launchctl").args([action, &self.target]).stdin(Stdio::null()).stdout(output.try_clone()?).stderr(output).spawn()?;
         let status = wait_startup_command(&mut child, deadline)?;
         let mut output = String::new();
         File::open(path)?.take(64 * 1024).read_to_string(&mut output)?;
-        if status.success() {
-            Ok(output)
-        } else {
-            Err(io::Error::other(format!("launchctl {action}: {} ({status})", output.trim())))
-        }
+        if status.success() { Ok(output) } else { Err(io::Error::other(format!("launchctl {action}: {} ({status})", output.trim()))) }
     }
 
     fn failure(&self, phase: &str, error: io::Error) -> io::Error {
@@ -226,15 +219,16 @@ fn wait_for_connection(listener: &UnixListener, deadline: Instant) -> io::Result
             0 => return Err(io::Error::new(io::ErrorKind::TimedOut, "checker job did not connect before its deadline")),
             _ => {
                 let error = io::Error::last_os_error();
-                if error.kind() != io::ErrorKind::Interrupted { return Err(error); }
+                if error.kind() != io::ErrorKind::Interrupted {
+                    return Err(error);
+                }
             }
         }
     }
 }
 
 fn job_started(state: &str) -> bool {
-    state.split("; ").any(|field| ["pid = ", "runs = "].iter()
-        .any(|key| field.strip_prefix(key).and_then(|value| value.parse::<u64>().ok()).is_some_and(|value| value > 0)))
+    state.split("; ").any(|field| ["pid = ", "runs = "].iter().any(|key| field.strip_prefix(key).and_then(|value| value.parse::<u64>().ok()).is_some_and(|value| value > 0)))
 }
 
 fn wait_startup_command(child: &mut Child, deadline: Instant) -> io::Result<ExitStatus> {
@@ -260,18 +254,20 @@ fn wait_startup_command(child: &mut Child, deadline: Instant) -> io::Result<Exit
 }
 
 fn job_state(output: &str) -> String {
-    let fields: Vec<_> = output.lines()
+    let fields: Vec<_> = output
+        .lines()
         .filter(|line| line.starts_with('\t') && !line.starts_with("\t\t"))
         .map(str::trim)
-        .filter(|line| ["state =", "pid =", "runs =", "last exit code =", "last terminating signal =", "pended nondemand spawn ="]
-            .iter().any(|key| line.starts_with(key)))
+        .filter(|line| ["state =", "pid =", "runs =", "last exit code =", "last terminating signal =", "pended nondemand spawn ="].iter().any(|key| line.starts_with(key)))
         .collect();
     if fields.is_empty() { "no spawn state reported".into() } else { fields.join("; ") }
 }
 
 impl Drop for Job {
     fn drop(&mut self) {
-        if self.handed_off { return; }
+        if self.handed_off {
+            return;
+        }
         if self.loaded {
             let _ = Command::new("/bin/launchctl").args(["bootout", &self.target]).output();
         }
@@ -288,11 +284,7 @@ fn submit(args: &[String]) -> io::Result<i32> {
     let dir = PathBuf::from(format!("/tmp/ktrlr-check-{}-{stamp}", std::process::id()));
     fs::DirBuilder::new().mode(0o700).create(&dir)?;
     let mut job = Job { dir, target: format!("{domain}/{label}"), loaded: false, handed_off: false };
-    let invocation = Invocation {
-        args: args[1..].to_vec(),
-        env: std::env::vars_os().map(|(key, value)| (key.into_vec(), value.into_vec())).collect(),
-        cwd: std::env::current_dir()?,
-    };
+    let invocation = Invocation { args: args[1..].to_vec(), env: std::env::vars_os().map(|(key, value)| (key.into_vec(), value.into_vec())).collect(), cwd: std::env::current_dir()? };
     serde_json::to_writer(File::create(job.dir.join("invocation.json"))?, &invocation)?;
     let listener = UnixListener::bind(job.dir.join("ready"))?;
     let executable = std::env::current_exe()?;
@@ -316,8 +308,7 @@ fn submit(args: &[String]) -> io::Result<i32> {
                 return Err(job.failure_with_state("connect (10 seconds)", error, &state));
             }
             // Once spawned, a cold login can still delay the helper's first instructions.
-            wait_for_connection(&listener, started + Duration::from_secs(30))
-                .map_err(|error| job.failure("connect (30 seconds, job spawned)", error))?;
+            wait_for_connection(&listener, started + Duration::from_secs(30)).map_err(|error| job.failure("connect (30 seconds, job spawned)", error))?;
         }
         let (mut ready, _) = listener.accept()?;
         ready.write_all(&[1])?;
@@ -331,7 +322,7 @@ fn submit(args: &[String]) -> io::Result<i32> {
             match ready.read(&mut code[received..]) {
                 Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
                 Ok(count) => received += count,
-                Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted) => {},
+                Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted) => {}
                 Err(error) => return Err(error),
             }
         }
@@ -352,7 +343,9 @@ fn submit(args: &[String]) -> io::Result<i32> {
         Ok(i32::from_be_bytes(code))
     })();
     let signal = INTERRUPTED.load(Ordering::Relaxed);
-    if signal != 0 { return Ok(128 + signal); }
+    if signal != 0 {
+        return Ok(128 + signal);
+    }
     match result {
         Ok(code) => Ok(code),
         Err(error) => {
@@ -370,13 +363,19 @@ fn plist(executable: &str, label: &str, dir: &Path, target: &str) -> String {
          <key>ProgramArguments</key><array><string>{}</string><string>{SENTINEL}</string><string>{}</string><string>{}</string></array>\
          <key>RunAtLoad</key><false/><key>ProcessType</key><string>Background</string>\
          <key>StandardErrorPath</key><string>{}/worker-stderr</string></dict></plist>",
-        xml(executable), xml(dir.to_str().unwrap()), xml(target), xml(dir.to_str().unwrap()),
+        xml(executable),
+        xml(dir.to_str().unwrap()),
+        xml(target),
+        xml(dir.to_str().unwrap()),
     )
 }
 
 fn relay(dir: &Path, name: &str, out: &mut dyn Write) -> io::Result<()> {
     match File::open(dir.join(name)) {
-        Ok(mut file) => { io::copy(&mut file, out)?; Ok(()) }
+        Ok(mut file) => {
+            io::copy(&mut file, out)?;
+            Ok(())
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
     }
@@ -447,7 +446,9 @@ mod tests {
         job.request("kickstart", deadline).unwrap();
         loop {
             let state = job_state(&job.request("print", deadline).unwrap());
-            if state.contains("runs = 1") && !state.contains("pid =") { break; }
+            if state.contains("runs = 1") && !state.contains("pid =") {
+                break;
+            }
             assert!(Instant::now() < deadline, "{state}");
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -484,7 +485,9 @@ mod tests {
                 let task = scope.spawn(|| wait_for_ack(&mut worker).unwrap());
                 std::thread::sleep(Duration::from_millis(150));
                 assert!(!task.is_finished());
-                if acknowledge { caller.write_all(&[1]).unwrap(); }
+                if acknowledge {
+                    caller.write_all(&[1]).unwrap();
+                }
                 drop(caller);
                 task.join().unwrap();
             });
@@ -493,11 +496,7 @@ mod tests {
 
     #[test]
     fn invocation_preserves_arguments_and_unix_environment_bytes() {
-        let invocation = Invocation {
-            args: vec!["check".into(), "a mod/with 'quotes' & spaces".into()],
-            env: vec![(b"KEY".to_vec(), vec![0xff, b'\n', b'&'])],
-            cwd: PathBuf::from("/tmp/a folder"),
-        };
+        let invocation = Invocation { args: vec!["check".into(), "a mod/with 'quotes' & spaces".into()], env: vec![(b"KEY".to_vec(), vec![0xff, b'\n', b'&'])], cwd: PathBuf::from("/tmp/a folder") };
         let encoded = serde_json::to_vec(&invocation).unwrap();
         let decoded: Invocation = serde_json::from_slice(&encoded).unwrap();
         assert_eq!(decoded.args, invocation.args);

@@ -38,15 +38,18 @@ fn report(inner: &Arc<Inner>) -> DaemonPathsOut {
 
     let runtime = vec![row("Socket", &paths.socket, PathKind::Socket), row("Run folder", &paths.run_dir, PathKind::Folder), row("daemon.log", &paths.log(), PathKind::File)];
 
-    let roots = vec![
-        row("Drive", &crate::drive::root_path(inner), PathKind::Folder),
-        row("Checkouts", &inner.repos_dir, PathKind::Folder),
-    ];
+    let roots = vec![row("Drive", &crate::drive::root_path(inner), PathKind::Folder), row("Checkouts", &inner.repos_dir, PathKind::Folder)];
 
     DaemonPathsOut {
         machine: LOCAL.to_owned(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
-        groups: vec![group("binaries", "Binaries", binaries), group("config", "Config", config_rows), group("data", "Data", data), group("runtime", "Runtime", runtime), group("roots", "Roots", roots)],
+        groups: vec![
+            group("binaries", "Binaries", binaries),
+            group("config", "Config", config_rows),
+            group("data", "Data", data),
+            group("runtime", "Runtime", runtime),
+            group("roots", "Roots", roots),
+        ],
     }
 }
 

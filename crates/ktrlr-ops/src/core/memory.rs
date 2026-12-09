@@ -559,8 +559,19 @@ pub struct MemoryEditIn {
 
 impl MemoryEditIn {
     fn changes_something(&self) -> bool {
-        let MemoryEditIn { id: _, revert_to: _, author: _, title, body, kind, status, visibility, scope, paths, clear_paths, add_tag, remove_tag, cites, clear_cites, add_link, remove_link, props } = self;
-        [title, body, kind, status, scope].iter().any(|v| v.is_some()) || visibility.is_some() || paths.is_some() || *clear_paths || !add_tag.is_empty() || !remove_tag.is_empty() || cites.is_some() || *clear_cites || !add_link.is_empty() || !remove_link.is_empty() || props.is_some()
+        let MemoryEditIn { id: _, revert_to: _, author: _, title, body, kind, status, visibility, scope, paths, clear_paths, add_tag, remove_tag, cites, clear_cites, add_link, remove_link, props } =
+            self;
+        [title, body, kind, status, scope].iter().any(|v| v.is_some())
+            || visibility.is_some()
+            || paths.is_some()
+            || *clear_paths
+            || !add_tag.is_empty()
+            || !remove_tag.is_empty()
+            || cites.is_some()
+            || *clear_cites
+            || !add_link.is_empty()
+            || !remove_link.is_empty()
+            || props.is_some()
     }
 }
 

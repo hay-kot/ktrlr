@@ -34,7 +34,5 @@ pub fn tools(catalog: &Catalog, protocol_version: &str) -> Vec<Value> {
 }
 
 pub fn tool_op<'a>(catalog: &'a Catalog, tool: &str) -> Option<&'a OpInfo> {
-    catalog
-        .iter()
-        .find(|op| op.spec.name.replace('.', "_") == tool)
+    catalog.iter().find(|op| op.spec.name.replace('.', "_") == tool)
 }

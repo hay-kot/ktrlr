@@ -97,25 +97,14 @@ fn main() -> anyhow::Result<()> {
         Command::Accounts(Accounts::Add { email, json }) => add_account(&cli.data, &email, json),
         Command::Accounts(Accounts::Disable { email }) => set_disabled(&cli.data, &email, true),
         Command::Accounts(Accounts::Enable { email }) => set_disabled(&cli.data, &email, false),
-        Command::Accounts(Accounts::Delete { email, yes }) => {
-            delete_account(&cli.data, &email, yes)
-        }
-        Command::Accounts(Accounts::Token(Token::Create {
-            email,
-            name,
-            scope,
-            expires,
-            json,
-        })) => create_token(&cli.data, &email, &name, &scope, &expires, json),
+        Command::Accounts(Accounts::Delete { email, yes }) => delete_account(&cli.data, &email, yes),
+        Command::Accounts(Accounts::Token(Token::Create { email, name, scope, expires, json })) => create_token(&cli.data, &email, &name, &scope, &expires, json),
     }
 }
 
 fn serve(data: PathBuf) -> anyhow::Result<()> {
-    let initial = config::load(&data)
-        .map(|c| c.log)
-        .unwrap_or_else(|_| "info".into());
-    let (filter, handle) =
-        reload::Layer::new(EnvFilter::try_new(&initial).unwrap_or_else(|_| EnvFilter::new("info")));
+    let initial = config::load(&data).map(|c| c.log).unwrap_or_else(|_| "info".into());
+    let (filter, handle) = reload::Layer::new(EnvFilter::try_new(&initial).unwrap_or_else(|_| EnvFilter::new("info")));
     tracing_subscriber::registry()
         .with(filter)
         .with(
@@ -133,16 +122,13 @@ fn serve(data: PathBuf) -> anyhow::Result<()> {
         }
         Err(e) => tracing::warn!(error = %e, "log filter not applied"),
     });
-    tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()?
-        .block_on(async move {
-            let server = Server::start(&data, Some(on_log)).await?;
-            shutdown_signal().await;
-            tracing::info!("stopping");
-            server.stop().await;
-            Ok(())
-        })
+    tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(async move {
+        let server = Server::start(&data, Some(on_log)).await?;
+        shutdown_signal().await;
+        tracing::info!("stopping");
+        server.stop().await;
+        Ok(())
+    })
 }
 
 fn healthcheck(data: &std::path::Path) -> anyhow::Result<()> {
@@ -156,8 +142,7 @@ async fn shutdown_signal() {
     #[cfg(unix)]
     {
         // Docker stops a container with SIGTERM, not Ctrl-C.
-        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-            .expect("SIGTERM handler");
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("SIGTERM handler");
         tokio::select! {
             _ = tokio::signal::ctrl_c() => {}
             _ = term.recv() => {}
@@ -179,28 +164,11 @@ fn list_accounts(data: &std::path::Path, json: bool) -> anyhow::Result<()> {
         writeln!(out, "No accounts yet.")?;
         return Ok(());
     }
-    let width = accounts
-        .iter()
-        .map(|a| a.email.len())
-        .max()
-        .unwrap_or(0)
-        .max("EMAIL".len());
-    writeln!(
-        out,
-        "{:<14} {:<width$} {:<25} STATUS",
-        "ID", "EMAIL", "CREATED"
-    )?;
+    let width = accounts.iter().map(|a| a.email.len()).max().unwrap_or(0).max("EMAIL".len());
+    writeln!(out, "{:<14} {:<width$} {:<25} STATUS", "ID", "EMAIL", "CREATED")?;
     for a in accounts {
-        let status = if a.disabled_at.is_some() {
-            "disabled"
-        } else {
-            "active"
-        };
-        writeln!(
-            out,
-            "{:<14} {:<width$} {:<25} {status}",
-            a.id, a.email, a.created_at
-        )?;
+        let status = if a.disabled_at.is_some() { "disabled" } else { "active" };
+        writeln!(out, "{:<14} {:<width$} {:<25} {status}", a.id, a.email, a.created_at)?;
     }
     Ok(())
 }
@@ -209,10 +177,7 @@ fn list_accounts(data: &std::path::Path, json: bool) -> anyhow::Result<()> {
 fn warn_unless_admitted(data: &std::path::Path, email: &str) -> anyhow::Result<()> {
     let config = config::load(data).map_err(anyhow::Error::msg)?;
     if config::policy_for(&config.policies, email).is_none() {
-        eprintln!(
-            "warning: no policy in {} admits {email}: it cannot sign in or use a token until one does",
-            config::FILE
-        );
+        eprintln!("warning: no policy in {} admits {email}: it cannot sign in or use a token until one does", config::FILE);
     }
     Ok(())
 }
@@ -241,30 +206,16 @@ fn set_disabled(data: &std::path::Path, email: &str, disabled: bool) -> anyhow::
 
 fn delete_account(data: &std::path::Path, email: &str, yes: bool) -> anyhow::Result<()> {
     if !yes {
-        bail!(
-            "deleting {email} removes its documents and cannot be undone: run it again with --yes"
-        );
+        bail!("deleting {email} removes its documents and cannot be undone: run it again with --yes");
     }
     let Some(deleted) = Store::open_existing(data)?.delete_account(email)? else {
         bail!("no account has {email}");
     };
-    writeln!(
-        std::io::stdout().lock(),
-        "{} deleted with {} documents",
-        deleted.email,
-        deleted.documents
-    )?;
+    writeln!(std::io::stdout().lock(), "{} deleted with {} documents", deleted.email, deleted.documents)?;
     Ok(())
 }
 
-fn create_token(
-    data: &std::path::Path,
-    email: &str,
-    name: &str,
-    scope: &str,
-    expires: &str,
-    json: bool,
-) -> anyhow::Result<()> {
+fn create_token(data: &std::path::Path, email: &str, name: &str, scope: &str, expires: &str, json: bool) -> anyhow::Result<()> {
     let Some(scope) = Scope::parse(scope) else {
         bail!("--scope is read or push");
     };
@@ -275,17 +226,9 @@ fn create_token(
     warn_unless_admitted(data, email)?;
     let config = config::load(data).map_err(anyhow::Error::msg)?;
     let (_, config) = tokio::sync::watch::channel(Arc::new(config));
-    let auth = Auth::new(
-        store,
-        config,
-        system_clock(),
-        ktrlr_cloud_server::auth::load_code_key(data)?,
-    );
+    let auth = Auth::new(store, config, system_clock(), ktrlr_cloud_server::auth::load_code_key(data)?);
     let expires = if expires == "never" { "" } else { expires };
-    let (secret, token) = auth
-        .mint_token(&account.id, name, scope, expires)
-        .map_err(|e| anyhow::anyhow!("{e}"))
-        .context("cannot make the token")?;
+    let (secret, token) = auth.mint_token(&account.id, name, scope, expires).map_err(|e| anyhow::anyhow!("{e}")).context("cannot make the token")?;
     let mut out = std::io::stdout().lock();
     if json {
         serde_json::to_writer_pretty(&mut out, &TokenCreated { secret, token })?;

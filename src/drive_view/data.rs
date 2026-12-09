@@ -157,7 +157,16 @@ impl Document {
         let text = |key: &str| v[key].as_str().unwrap_or_default().to_owned();
         let pixel = |key: &str| v[key].as_u64().and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 0);
         let pixels = pixel("width").zip(pixel("height"));
-        Document { project: text("project"), path: text("path"), kind: Kind::parse(v["kind"].as_str().unwrap_or_default()), title: v["title"].as_str().map(str::to_owned), front_matter: v.get("front_matter").filter(|f| !f.is_null()).cloned(), body: text("body"), modified: text("modified"), pixels }
+        Document {
+            project: text("project"),
+            path: text("path"),
+            kind: Kind::parse(v["kind"].as_str().unwrap_or_default()),
+            title: v["title"].as_str().map(str::to_owned),
+            front_matter: v.get("front_matter").filter(|f| !f.is_null()).cloned(),
+            body: text("body"),
+            modified: text("modified"),
+            pixels,
+        }
     }
 }
 
@@ -670,12 +679,8 @@ impl Backend for DaemonBackend {
     fn projects(&self) -> Result<Projects, String> {
         let reply = call("drive.projects", json!({}))?;
         let projects = reply["projects"].as_array().into_iter().flatten().filter_map(Project::from_json).collect();
-        let unreachable = reply["machines"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|m| Some((m["name"].as_str()?.to_owned(), m["error"].as_str().filter(|e| !e.is_empty())?.to_owned())))
-            .collect();
+        let unreachable =
+            reply["machines"].as_array().into_iter().flatten().filter_map(|m| Some((m["name"].as_str()?.to_owned(), m["error"].as_str().filter(|e| !e.is_empty())?.to_owned()))).collect();
         Ok(Projects { projects, unreachable })
     }
 
@@ -979,7 +984,12 @@ mod tests {
     #[test]
     fn recent_lists_files_newest_first() {
         let at = |path: &str, kind: Kind, modified: &str| Entry { modified: modified.into(), ..entry(path, kind) };
-        let entries = vec![at("plans", Kind::Dir, "2026-12-05T10:00:00Z"), at("plans/a.md", Kind::Markdown, "2026-12-01T00:00:00Z"), at("b.rs", Kind::Other, "2026-12-04T00:00:00Z"), at("c.md", Kind::Markdown, "2026-12-04T00:00:00Z")];
+        let entries = vec![
+            at("plans", Kind::Dir, "2026-12-05T10:00:00Z"),
+            at("plans/a.md", Kind::Markdown, "2026-12-01T00:00:00Z"),
+            at("b.rs", Kind::Other, "2026-12-04T00:00:00Z"),
+            at("c.md", Kind::Markdown, "2026-12-04T00:00:00Z"),
+        ];
         let paths: Vec<&str> = recent(&entries, 2).into_iter().map(|e| e.path.as_str()).collect();
         assert_eq!(paths, ["b.rs", "c.md"]);
     }
@@ -990,7 +1000,15 @@ mod tests {
 
     #[test]
     fn the_tree_puts_folders_first_under_their_parent_and_hides_folded_ones() {
-        let entries = vec![entry("plans", Kind::Dir), entry("research", Kind::Dir), entry("README.md", Kind::Markdown), entry("plans/b.md", Kind::Markdown), entry("plans/old", Kind::Dir), entry("plans/old/a.md", Kind::Markdown), entry("research/x.md", Kind::Markdown)];
+        let entries = vec![
+            entry("plans", Kind::Dir),
+            entry("research", Kind::Dir),
+            entry("README.md", Kind::Markdown),
+            entry("plans/b.md", Kind::Markdown),
+            entry("plans/old", Kind::Dir),
+            entry("plans/old/a.md", Kind::Markdown),
+            entry("research/x.md", Kind::Markdown),
+        ];
         let paths = |folded: &[&str]| tree_rows(&entries, &folded.iter().map(|s| s.to_string()).collect()).iter().map(|e| e.path.clone()).collect::<Vec<_>>();
         assert_eq!(paths(&[]), ["plans", "plans/old", "plans/old/a.md", "plans/b.md", "research", "research/x.md", "README.md"]);
         assert_eq!(paths(&["plans"]), ["plans", "research", "research/x.md", "README.md"]);
@@ -1062,10 +1080,12 @@ mod tests {
 
     #[test]
     fn cloud_threads_sort_by_their_lines_with_the_unanchored_ones_last() {
-        let thread = |id: &str, line: Option<u32>| json!({ "id": format!("box/rv-{id}"), "cloud": { "thread": id }, "comments": [match line {
+        let thread = |id: &str, line: Option<u32>| {
+            json!({ "id": format!("box/rv-{id}"), "cloud": { "thread": id }, "comments": [match line {
             Some(n) => json!({ "id": "c", "text": "t", "quote": "q", "start_line": n, "end_line": n, "cloud": { "author": "bea" } }),
             None => json!({ "id": "c", "text": "t", "cloud": { "author": "bea" } }),
-        }] });
+        }] })
+        };
         let state = json!({ "cloud": [thread("whole", None), thread("late", Some(13)), thread("early", Some(7)), thread("also-early", Some(7)), thread("whole-2", None)] });
         let order: Vec<String> = DocComments::from_json(&state).cloud.into_iter().map(|t| t.thread).collect();
         assert_eq!(order, ["early", "also-early", "late", "whole", "whole-2"]);
@@ -1095,7 +1115,9 @@ mod tests {
         let region = Region { x: 4, y: 5, w: 60, h: 7 };
         let boxed = NewComment { text: "this".into(), region: Some(region), ..NewComment::default() };
         assert_eq!(boxed.params("local/drive/p", "a.png")["region"], json!({ "x": 4, "y": 5, "w": 60, "h": 7 }));
-        let read = DocComments::from_json(&json!({ "draft": { "comments": [{ "id": "rc-1", "text": "this", "quote": "", "region": { "x": 4, "y": 5, "w": 60, "h": 7 } }, { "id": "rc-2", "region": { "x": 0, "y": 0, "w": 0, "h": 1 } }] } }));
+        let read = DocComments::from_json(
+            &json!({ "draft": { "comments": [{ "id": "rc-1", "text": "this", "quote": "", "region": { "x": 4, "y": 5, "w": 60, "h": 7 } }, { "id": "rc-2", "region": { "x": 0, "y": 0, "w": 0, "h": 1 } }] } }),
+        );
         assert_eq!(read.draft.iter().map(|c| c.region).collect::<Vec<_>>(), [Some(region), None], "an empty region is no region");
     }
 }

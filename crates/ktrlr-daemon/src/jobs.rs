@@ -83,7 +83,10 @@ fn set(inner: &Arc<Inner>, input: &JobSetIn) -> Result<JobRow, RpcError> {
     }
     let wanted = input.job.trim();
     let jobs = all_jobs(inner);
-    let job = jobs.iter().find(|job| job.piece().job() == wanted).ok_or_else(|| RpcError::new(ErrorKind::NotFound, format!("no job {wanted:?} on this machine")).hint("ktrl plugin job list shows the jobs"))?;
+    let job = jobs
+        .iter()
+        .find(|job| job.piece().job() == wanted)
+        .ok_or_else(|| RpcError::new(ErrorKind::NotFound, format!("no job {wanted:?} on this machine")).hint("ktrl plugin job list shows the jobs"))?;
     plugins::write_jobs(inner, &[JobEdit { job: wanted.to_owned(), on: Some(input.on) }])?;
     Ok(row(inner, job))
 }
@@ -108,7 +111,8 @@ impl LegacySwitches {
     fn runs(&self, key: &str, path: &Path) -> bool {
         let name = path.file_name().and_then(|n| n.to_str());
         let was_external = Path::new(key).is_absolute() || key.contains(':');
-        let external = was_external.then(|| self.external.iter().find(|(entry, _)| expand_home(entry) == path || expand_home(entry).to_string_lossy() == key || Some(entry.as_str()) == name)).flatten();
+        let external =
+            was_external.then(|| self.external.iter().find(|(entry, _)| expand_home(entry) == path || expand_home(entry).to_string_lossy() == key || Some(entry.as_str()) == name)).flatten();
         external.map(|(_, on)| *on).or(self.machine).unwrap_or(true)
     }
 }

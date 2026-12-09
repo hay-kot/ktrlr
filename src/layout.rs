@@ -14,7 +14,9 @@ pub(crate) use option_sets::Projection;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Content {
-    Terminal { terminal: String },
+    Terminal {
+        terminal: String,
+    },
     Mod {
         #[serde(rename = "mod")]
         name: String,
@@ -31,7 +33,9 @@ pub enum Content {
         pane: Option<PaneFrame>,
     },
     /// An agent's terminal, full size (`"focused"`: the selected agent).
-    Agent { agent: String },
+    Agent {
+        agent: String,
+    },
     /// A first-party view the app draws itself (`"sessions"`: the coding-sessions
     /// tree; `"tasks"`). In a tab it is a pane like a terminal, and `props` says
     /// what it shows and on which machine (`{"machine", "scope"}`).
@@ -43,7 +47,9 @@ pub enum Content {
     /// A place mods fill: every mod whose `mod.json` names this slot shows here
     /// side by side, each its own `slot_size` wide (`"status"`: the title bar's
     /// right end). Expanded when the layout is shown, never written back.
-    Slot { slot: String },
+    Slot {
+        slot: String,
+    },
 }
 
 /// Which side of its node a floating block sits on. Left/right make it
@@ -425,9 +431,7 @@ enum LayoutOption {
 impl LayoutOption {
     fn validate(&self) -> Result<(), &'static str> {
         match self {
-            Self::Switch { label, .. } | Self::Choice { label, .. } if label.trim().is_empty() => {
-                Err("label must not be empty")
-            }
+            Self::Switch { label, .. } | Self::Choice { label, .. } if label.trim().is_empty() => Err("label must not be empty"),
             Self::Choice { default, choices, .. } => {
                 if !(2..=6).contains(&choices.len()) {
                     return Err("a choice needs two to six values");
@@ -494,9 +498,7 @@ fn read_options<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Opt
             let mut keys = BTreeSet::new();
             while let Some(key) = map.next_key::<String>()? {
                 let mut bytes = key.bytes();
-                if !bytes.next().is_some_and(|b| b.is_ascii_lowercase() || b == b'_')
-                    || !bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-                {
+                if !bytes.next().is_some_and(|b| b.is_ascii_lowercase() || b == b'_') || !bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') {
                     return Err(M::Error::custom(format!("option key {key:?} must match ^[a-z_][a-z0-9_]*$")));
                 }
                 if key == "__proto__" {
@@ -506,19 +508,16 @@ fn read_options<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Opt
                     return Err(M::Error::custom(format!("duplicate option {key:?}")));
                 }
                 let raw = map.next_value::<Value>()?;
-                let kind = raw.get("kind").and_then(Value::as_str)
-                    .ok_or_else(|| M::Error::custom(format!("option {key:?}: kind must be a string")))?;
+                let kind = raw.get("kind").and_then(Value::as_str).ok_or_else(|| M::Error::custom(format!("option {key:?}: kind must be a string")))?;
                 let supported = if matches!(kind, "switch" | "choice") {
-                    let option = serde_json::from_value::<LayoutOption>(raw.clone())
-                        .map_err(|error| M::Error::custom(format!("option {key:?}: {error}")))?;
+                    let option = serde_json::from_value::<LayoutOption>(raw.clone()).map_err(|error| M::Error::custom(format!("option {key:?}: {error}")))?;
                     option.validate().map_err(|error| M::Error::custom(format!("option {key:?}: {error}")))?;
                     Some(option)
                 } else {
                     None
                 };
                 let sets = match (raw.get("set"), &supported) {
-                    (Some(set), Some(option)) => option_sets::Sets::read(set, option)
-                        .map_err(|error| M::Error::custom(format!("option {key:?}: {error}")))?,
+                    (Some(set), Some(option)) => option_sets::Sets::read(set, option).map_err(|error| M::Error::custom(format!("option {key:?}: {error}")))?,
                     _ => option_sets::Sets::default(),
                 };
                 options.push(LayoutOptionEntry { key, raw, supported, sets });
@@ -695,10 +694,13 @@ impl Node {
     }
 
     pub fn container(id: impl Into<String>, axis: Axis, children: Vec<Node>) -> Node {
-        Node::new(id, match axis {
-            Axis::Row => Kind::Row { children },
-            Axis::Column => Kind::Column { children },
-        })
+        Node::new(
+            id,
+            match axis {
+                Axis::Row => Kind::Row { children },
+                Axis::Column => Kind::Column { children },
+            },
+        )
     }
 
     fn validate_option_sets(&self) -> Result<(), String> {
@@ -709,10 +711,14 @@ impl Node {
     }
 
     pub fn resolve_options(&self, saved: &Value) -> Value {
-        Value::Object(self.option_entries().filter_map(|entry| {
-            let option = entry.supported.as_ref()?;
-            Some((entry.key.clone(), option.resolve(&saved[&entry.key])))
-        }).collect())
+        Value::Object(
+            self.option_entries()
+                .filter_map(|entry| {
+                    let option = entry.supported.as_ref()?;
+                    Some((entry.key.clone(), option.resolve(&saved[&entry.key])))
+                })
+                .collect(),
+        )
     }
 
     fn option_entries(&self) -> impl Iterator<Item = &LayoutOptionEntry> {
@@ -720,9 +726,7 @@ impl Node {
     }
 
     pub fn skipped_options(&self) -> impl Iterator<Item = String> {
-        self.option_entries().filter(|entry| entry.supported.is_none()).map(|entry| {
-            format!("option {:?} skipped: unknown kind {}", entry.key, entry.raw["kind"])
-        })
+        self.option_entries().filter(|entry| entry.supported.is_none()).map(|entry| format!("option {:?} skipped: unknown kind {}", entry.key, entry.raw["kind"]))
     }
 
     pub fn children(&self) -> &[Node] {
@@ -1116,11 +1120,7 @@ pub fn snap(x: f32, y: f32, w: f32, h: f32) -> (Edge, Align) {
     let (x, y) = (x.clamp(0.0, w), y.clamp(0.0, h));
     // Distances as shares of the node, so wide windows don't favor top and bottom.
     let (fx, fy) = (x / w.max(1.0), y / h.max(1.0));
-    let edge = [(Edge::Left, fx), (Edge::Right, 1.0 - fx), (Edge::Top, fy), (Edge::Bottom, 1.0 - fy)]
-        .into_iter()
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(e, _)| e)
-        .unwrap_or_default();
+    let edge = [(Edge::Left, fx), (Edge::Right, 1.0 - fx), (Edge::Top, fy), (Edge::Bottom, 1.0 - fy)].into_iter().min_by(|a, b| a.1.total_cmp(&b.1)).map(|(e, _)| e).unwrap_or_default();
     let along = if edge.vertical() { fy } else { fx };
     let align = if along < 1.0 / 3.0 {
         Align::Start
@@ -1141,7 +1141,8 @@ mod tests {
                 { "id": "bar", "type": "block", "size": { "weight": 1 }, "content": { "mod": "page-bar" } },
                 { "id": "status", "type": "block", "content": { "slot": "status" } }
             ]
-        })).unwrap();
+        }))
+        .unwrap();
         assert!(matches!(tree.find("status").unwrap().content(), Some(Content::Slot { slot }) if slot == "status"));
         let filled = tree.expand_slots(&|slot| if slot == "status" { vec![("approvals".into(), 40.0), ("docker".into(), 36.0)] } else { vec![] }).unwrap();
         let status = filled.find("status").unwrap();
@@ -1149,10 +1150,13 @@ mod tests {
         assert!(!status.hidden);
         assert!(!status.resizable(), "no drag edge between the mods in a slot");
         let kids: Vec<_> = status.children().iter().map(|c| (c.id.clone(), c.content().cloned(), c.size)).collect();
-        assert_eq!(kids, [
-            ("status-approvals".to_owned(), Some(Content::Mod { name: "approvals".into(), props: serde_json::json!({"slot":"status"}) }), Some(Size::Px { px: 40.0 })),
-            ("status-docker".to_owned(), Some(Content::Mod { name: "docker".into(), props: serde_json::json!({"slot":"status"}) }), Some(Size::Px { px: 36.0 })),
-        ]);
+        assert_eq!(
+            kids,
+            [
+                ("status-approvals".to_owned(), Some(Content::Mod { name: "approvals".into(), props: serde_json::json!({"slot":"status"}) }), Some(Size::Px { px: 40.0 })),
+                ("status-docker".to_owned(), Some(Content::Mod { name: "docker".into(), props: serde_json::json!({"slot":"status"}) }), Some(Size::Px { px: 36.0 })),
+            ]
+        );
         assert!(tree.expand_slots(&|_| vec![]).unwrap().find("status").unwrap().hidden, "nothing fills it");
         assert!(filled.find("bar").is_some() && tree.find("bar").unwrap().expand_slots(&|_| vec![]).is_none(), "no slot, no copy");
     }
@@ -1194,10 +1198,8 @@ mod tests {
         });
         let node: Node = serde_json::from_value(source.clone()).unwrap();
         assert_eq!(serde_json::to_value(&node).unwrap()["options"], source["options"]);
-        assert_eq!(node.resolve_options(&serde_json::json!({"compact": true, "detail": "full", "unused": false})),
-            serde_json::json!({"compact": true, "detail": "full"}));
-        assert_eq!(node.resolve_options(&serde_json::json!({"compact": "true", "detail": "retired"})),
-            serde_json::json!({"compact": false, "detail": "short"}));
+        assert_eq!(node.resolve_options(&serde_json::json!({"compact": true, "detail": "full", "unused": false})), serde_json::json!({"compact": true, "detail": "full"}));
+        assert_eq!(node.resolve_options(&serde_json::json!({"compact": "true", "detail": "retired"})), serde_json::json!({"compact": false, "detail": "short"}));
         assert_eq!(Node::container("empty", Axis::Row, vec![]).resolve_options(&Value::Null), serde_json::json!({}));
     }
 

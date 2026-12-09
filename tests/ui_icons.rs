@@ -47,12 +47,8 @@ fn tokens_after<'a>(text: &'a str, needle: &str) -> impl Iterator<Item = &'a str
 
 /// The names under `defaults/mods/`, which are the mods that ship.
 fn shipped_mods(root: &Path) -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(root.join("defaults/mods"))
-        .unwrap()
-        .flatten()
-        .filter(|entry| entry.path().is_dir())
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .collect();
+    let mut names: Vec<String> =
+        std::fs::read_dir(root.join("defaults/mods")).unwrap().flatten().filter(|entry| entry.path().is_dir()).map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
     names.sort();
     names
 }

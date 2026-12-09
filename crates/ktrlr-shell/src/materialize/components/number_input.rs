@@ -38,19 +38,14 @@
 
 use std::rc::Rc;
 
-use gpui::{
-    AnyElement, App, IntoElement as _, ParentElement as _, Refineable as _, SharedString,
-    StyleRefinement, Styled as _, Window, div, prelude::FluentBuilder as _,
-};
+use gpui::{AnyElement, App, IntoElement as _, ParentElement as _, Refineable as _, SharedString, StyleRefinement, Styled as _, Window, div, prelude::FluentBuilder as _};
 use gpui_base::{Button, NumberInput, StepAction, StyledExt as _, input::Input};
 
 use crate::{
     engine::ShellRuntime,
     entities::EntityHandle,
     materialize::{
-        Behavior, Children, SlotSpecs, StateStyles, apply_motion, element_id, finish,
-        materialize_node, resolve_ops, warn_ignored_key, warn_unhonoured_a11y,
-        with_active_and_focus, with_hover,
+        Behavior, Children, SlotSpecs, StateStyles, apply_motion, element_id, finish, materialize_node, resolve_ops, warn_ignored_key, warn_unhonoured_a11y, with_active_and_focus, with_hover,
     },
     snapshot::RenderSnapshot,
     spec::{Component, SpecArena, SpecId},
@@ -116,30 +111,8 @@ pub(in crate::materialize) fn number_input(
         // frame inside this frame draws two borders.
         None => Input::new(&state).into_any_element(),
     };
-    let decrement = decrement.map(|slot| {
-        Decoration::resolve(
-            runtime,
-            snapshot,
-            arena,
-            slot,
-            "decrement_button",
-            inherited,
-            window,
-            cx,
-        )
-    });
-    let increment = increment.map(|slot| {
-        Decoration::resolve(
-            runtime,
-            snapshot,
-            arena,
-            slot,
-            "increment_button",
-            inherited,
-            window,
-            cx,
-        )
-    });
+    let decrement = decrement.map(|slot| Decoration::resolve(runtime, snapshot, arena, slot, "decrement_button", inherited, window, cx));
+    let increment = increment.map(|slot| Decoration::resolve(runtime, snapshot, arena, slot, "increment_button", inherited, window, cx));
     if decrement.is_none() || increment.is_none() {
         tracing::warn!(
             "a NumberInput whose `decrement_button` or `increment_button` slot is empty draws \
@@ -152,12 +125,8 @@ pub(in crate::materialize) fn number_input(
         .disabled(behavior.disabled)
         .input(editor)
         .when(behavior.controls_right, NumberInput::controls_right)
-        .when_some(decrement, |input, decoration| {
-            input.decrement_button(move |button| decoration.apply(button))
-        })
-        .when_some(increment, |input, decoration| {
-            input.increment_button(move |button| decoration.apply(button))
-        })
+        .when_some(decrement, |input, decoration| input.decrement_button(move |button| decoration.apply(button)))
+        .when_some(increment, |input, decoration| input.increment_button(move |button| decoration.apply(button)))
         .when_some(behavior.on_step, |input, callback| {
             let runtime = Rc::downgrade(runtime);
             input.on_step(move |action, window, cx| {
@@ -185,10 +154,7 @@ pub(in crate::materialize) fn number_input(
 /// what the two button slots need is the description, not an element built
 /// from it.
 fn take_slot(slots: &mut SlotSpecs, name: &str) -> Option<SpecId> {
-    slots
-        .iter()
-        .position(|(slot, _)| *slot == name)
-        .map(|index| slots.remove(index).1)
+    slots.iter().position(|(slot, _)| *slot == name).map(|index| slots.remove(index).1)
 }
 
 /// A described element, resolved into the parts that can be moved onto a
@@ -207,16 +173,7 @@ struct Decoration {
 
 impl Decoration {
     #[allow(clippy::too_many_arguments)]
-    fn resolve(
-        runtime: &Rc<ShellRuntime>,
-        snapshot: Option<&RenderSnapshot>,
-        arena: &SpecArena,
-        slot: SpecId,
-        name: &str,
-        inherited: gpui::Hsla,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Self {
+    fn resolve(runtime: &Rc<ShellRuntime>, snapshot: Option<&RenderSnapshot>, arena: &SpecArena, slot: SpecId, name: &str, inherited: gpui::Hsla, window: &mut Window, cx: &mut App) -> Self {
         let Some(node) = arena.node(slot) else {
             return Self::default();
         };
@@ -228,13 +185,7 @@ impl Decoration {
         // Motion is sampled against an identity the same way every other node's
         // is; the script's own name for the slot wins over its address for the
         // same reason it does there.
-        apply_motion(
-            element_id(slot, behavior.key.clone()),
-            &motions,
-            &mut refinement,
-            window,
-            cx,
-        );
+        apply_motion(element_id(slot, behavior.key.clone()), &motions, &mut refinement, window, cx);
 
         let flex = match component {
             Component::Div => None,
@@ -260,10 +211,7 @@ impl Decoration {
             }
         };
 
-        for (method, called) in [
-            ("disabled", behavior.disabled),
-            ("on_click", behavior.on_click.is_some()),
-        ] {
+        for (method, called) in [("disabled", behavior.disabled), ("on_click", behavior.on_click.is_some())] {
             if called {
                 tracing::warn!(
                     "`{method}` on a NumberInput's `{name}` slot is overwritten: base chains its \
@@ -285,13 +233,7 @@ impl Decoration {
             refinement,
             states,
             accessibility_label: behavior.accessibility_label,
-            children: node
-                .children()
-                .iter()
-                .map(|child| {
-                    materialize_node(runtime, snapshot, arena, *child, inherited, window, cx)
-                })
-                .collect(),
+            children: node.children().iter().map(|child| materialize_node(runtime, snapshot, arena, *child, inherited, window, cx)).collect(),
         }
     }
 

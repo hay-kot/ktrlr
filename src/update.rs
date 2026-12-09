@@ -305,9 +305,7 @@ fn prepare_macos_bundle(app: &Path, signature: &std::process::Output) -> Result<
 fn release_signature(success: bool, signature: &str) -> Result<bool, String> {
     if success && signature.lines().any(|line| line.starts_with("Authority=Developer ID Application:")) {
         Ok(true)
-    } else if (success && signature.lines().any(|line| line == "Signature=adhoc"))
-        || (!success && signature.lines().any(|line| line.ends_with(": code object is not signed at all")))
-    {
+    } else if (success && signature.lines().any(|line| line == "Signature=adhoc")) || (!success && signature.lines().any(|line| line.ends_with(": code object is not signed at all"))) {
         Ok(false)
     } else {
         Err(format!("cannot determine app signature: {}", signature.trim()))
@@ -338,19 +336,11 @@ pub(crate) fn curl_text(url: &str) -> Result<String, String> {
 
 pub(crate) fn run(cmd: &mut Command) -> Result<(), String> {
     let out = cmd.stdin(Stdio::null()).output().map_err(|e| format!("{:?}: {e}", cmd.get_program()))?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(format!("{:?}: {}", cmd.get_program(), String::from_utf8_lossy(&out.stderr).trim()))
-    }
+    if out.status.success() { Ok(()) } else { Err(format!("{:?}: {}", cmd.get_program(), String::from_utf8_lossy(&out.stderr).trim())) }
 }
 
 fn exe_in(app: &Path) -> PathBuf {
-    if cfg!(target_os = "macos") {
-        app.join("Contents/MacOS/Ktrlr")
-    } else {
-        app.join(format!("ktrlr{}", std::env::consts::EXE_SUFFIX))
-    }
+    if cfg!(target_os = "macos") { app.join("Contents/MacOS/Ktrlr") } else { app.join(format!("ktrlr{}", std::env::consts::EXE_SUFFIX)) }
 }
 
 /// What `ktrlr --version` says in this folder or bundle (`0.2.0`).
@@ -385,8 +375,7 @@ pub(crate) fn newer(a: &str, b: &str) -> bool {
 fn staged_version(root: &Path) -> Option<String> {
     let staged = beside(root, ".new");
     let receipt = beside(root, ".new.json");
-    let version = std::fs::read(&receipt).ok().and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        .and_then(|value| value["version"].as_str().map(str::to_owned));
+    let version = std::fs::read(&receipt).ok().and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok()).and_then(|value| value["version"].as_str().map(str::to_owned));
     let version = version?;
     if version_of(&staged).as_deref() != Some(&version) {
         tracing::warn!("update: staged executable does not match its verified manifest; discarding it");
@@ -526,12 +515,7 @@ fn relaunch_expected(expected: Option<&str>) -> bool {
     if let Some(expected) = expected {
         command.env("KTRLR_APP_UPDATE_EXPECTED", expected);
     }
-    let spawned = command
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+    let spawned = command.args(["-NoProfile", "-NonInteractive", "-Command", &script]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
     match spawned {
         Ok(_) => true,
         Err(e) => {
@@ -556,16 +540,7 @@ fn relaunch_expected(expected: Option<&str>) -> bool {
         if let Some(expected) = expected {
             command.env("KTRLR_APP_UPDATE_EXPECTED", expected);
         }
-        command
-            .arg("-c")
-            .arg(script)
-            .arg(std::process::id().to_string())
-            .arg(target)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .process_group(0)
-            .spawn()
+        command.arg("-c").arg(script).arg(std::process::id().to_string()).arg(target).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn()
     };
     match spawned {
         Ok(_) => true,
@@ -649,7 +624,8 @@ mod tests {
             let output = Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "update::tests::managed_cores_report_new_releases_without_running_updates", "--nocapture"])
                 .env(CHILD, "1")
-                .output().unwrap();
+                .output()
+                .unwrap();
             assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
             return;
         }
@@ -861,11 +837,7 @@ mod tests {
         let plist = work.join("Contents/Info.plist");
         std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
         std::fs::write(&plist, "unchanged plist").unwrap();
-        let signature = std::process::Output {
-            status: std::process::ExitStatus::from_raw(1 << 8),
-            stdout: Vec::new(),
-            stderr: b"codesign: internal error".to_vec(),
-        };
+        let signature = std::process::Output { status: std::process::ExitStatus::from_raw(1 << 8), stdout: Vec::new(), stderr: b"codesign: internal error".to_vec() };
         assert_eq!(prepare_macos_bundle(&work, &signature), Err("cannot determine app signature: codesign: internal error".into()));
         assert_eq!(std::fs::read_to_string(plist).unwrap(), "unchanged plist");
         assert_eq!(std::fs::read_dir(work.join("Contents")).unwrap().count(), 1);

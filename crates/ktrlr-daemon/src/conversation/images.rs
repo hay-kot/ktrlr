@@ -20,7 +20,10 @@ const MAX_FILE: u64 = 32 * 1024 * 1024;
 #[derive(Clone)]
 pub(crate) enum Source {
     /// Base64 data the agent's record holds.
-    Inline { media_type: String, data: Arc<str> },
+    Inline {
+        media_type: String,
+        data: Arc<str>,
+    },
     File(PathBuf),
 }
 

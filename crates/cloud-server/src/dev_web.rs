@@ -28,32 +28,15 @@ async fn serve(dir: &Path, path: &str) -> Response {
         _ => dir.join("index.html"),
     };
     match tokio::fs::read(&file).await {
-        Ok(bytes) => (
-            [
-                (
-                    header::CONTENT_TYPE,
-                    HeaderValue::from_static(content_type(&file)),
-                ),
-                (header::CACHE_CONTROL, HeaderValue::from_static("no-cache")),
-            ],
-            bytes,
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("cannot read {}: {e}", file.display()),
-        )
-            .into_response(),
+        Ok(bytes) => ([(header::CONTENT_TYPE, HeaderValue::from_static(content_type(&file))), (header::CACHE_CONTROL, HeaderValue::from_static("no-cache"))], bytes).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("cannot read {}: {e}", file.display())).into_response(),
     }
 }
 
 /// `path` under `dir`, or None when it would leave it.
 fn within(dir: &Path, path: &str) -> Option<PathBuf> {
     let relative = Path::new(path.trim_start_matches('/'));
-    relative
-        .components()
-        .all(|c| matches!(c, Component::Normal(_)))
-        .then(|| dir.join(relative))
+    relative.components().all(|c| matches!(c, Component::Normal(_))).then(|| dir.join(relative))
 }
 
 fn content_type(file: &Path) -> &'static str {
@@ -78,13 +61,8 @@ mod tests {
 
     async fn get(dir: &Path, path: &str) -> (String, String) {
         let response = serve(dir, path).await;
-        let kind = response.headers()[header::CONTENT_TYPE]
-            .to_str()
-            .unwrap()
-            .to_owned();
-        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
+        let kind = response.headers()[header::CONTENT_TYPE].to_str().unwrap().to_owned();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
         (kind, String::from_utf8_lossy(&body).into_owned())
     }
 
@@ -98,10 +76,7 @@ mod tests {
 
         // A file written after the server started, as `bun run build` does.
         std::fs::write(dir.join("assets/index-new.js"), "let x = 1;").unwrap();
-        assert_eq!(
-            get(&dir, "/assets/index-new.js").await,
-            ("text/javascript; charset=utf-8".into(), "let x = 1;".into())
-        );
+        assert_eq!(get(&dir, "/assets/index-new.js").await, ("text/javascript; charset=utf-8".into(), "let x = 1;".into()));
         for deep in ["/", "/account", "/sign-in/code", "/assets/gone.js"] {
             assert_eq!(get(&dir, deep).await.1, "<p>page</p>", "{deep}");
         }

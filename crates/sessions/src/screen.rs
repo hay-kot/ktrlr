@@ -59,11 +59,8 @@ impl Screen {
     }
 
     fn render(&self, blank: impl Fn(&Cell) -> bool) -> String {
-        let lines: Vec<String> = self
-            .lines
-            .iter()
-            .map(|line| line.iter().map(|cell| if blank(cell) && !cell.text.is_empty() { " " } else { cell.text.as_str() }).collect::<String>().trim_end().to_owned())
-            .collect();
+        let lines: Vec<String> =
+            self.lines.iter().map(|line| line.iter().map(|cell| if blank(cell) && !cell.text.is_empty() { " " } else { cell.text.as_str() }).collect::<String>().trim_end().to_owned()).collect();
         lines.join("\n").trim_end().to_owned()
     }
 }

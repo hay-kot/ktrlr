@@ -10,7 +10,6 @@ use std::{
     time::Instant,
 };
 
-
 #[gpui::test]
 fn mod_text_selection_stays_in_its_shell_root(cx: &mut TestAppContext) {
     use gpui::*;
@@ -23,7 +22,11 @@ fn mod_text_selection_stays_in_its_shell_root(cx: &mut TestAppContext) {
     }
     impl Render for Column {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().flex().flex_col().size_full().gap(px(20.))
+            div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .gap(px(20.))
                 .children(self.texts.iter().map(|text| TextView::new(text).scrollable(false).selectable(true)))
                 .child(SelectableText::new("plain", format!("{} plain text", self.label)).document_order(u64::MAX))
         }
@@ -33,37 +36,29 @@ fn mod_text_selection_stays_in_its_shell_root(cx: &mut TestAppContext) {
     }
     impl Render for Columns {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().flex().size_full().children(self.roots.iter().map(|root| {
-                div().w(px(240.)).h_full().child(root.clone())
-            }))
+            div().flex().size_full().children(self.roots.iter().map(|root| div().w(px(240.)).h_full().child(root.clone())))
         }
     }
     cx.update(ktrlr_shell::init);
     let mut texts = Vec::new();
     let (_, cx) = cx.add_window_view(|window, cx| {
-        let roots = ["LEFT", "CENTER", "RIGHT"].into_iter().map(|label| {
-            let blocks = ["first", "middle", "second"].into_iter().map(|block| {
-                cx.new(|cx| TextViewState::markdown(&format!("{label} {block} block"), cx))
-            }).collect::<Vec<_>>();
-            texts.push(blocks.clone());
-            let content = cx.new(|_| Column { texts: blocks, label }).into();
-            cx.new(|cx| ShellRoot::new(content, window, cx))
-        }).collect();
+        let roots = ["LEFT", "CENTER", "RIGHT"]
+            .into_iter()
+            .map(|label| {
+                let blocks = ["first", "middle", "second"].into_iter().map(|block| cx.new(|cx| TextViewState::markdown(&format!("{label} {block} block"), cx))).collect::<Vec<_>>();
+                texts.push(blocks.clone());
+                let content = cx.new(|_| Column { texts: blocks, label }).into();
+                cx.new(|cx| ShellRoot::new(content, window, cx))
+            })
+            .collect();
         Columns { roots }
     });
     cx.run_until_parked();
-    let bounds = |column: usize, block: usize, cx: &mut VisualTestContext| {
-        texts[column][block].read_with(cx, |text, _| text.bounds())
-    };
+    let bounds = |column: usize, block: usize, cx: &mut VisualTestContext| texts[column][block].read_with(cx, |text, _| text.bounds());
     let start = bounds(1, 0, cx).origin + point(px(1.), px(10.));
     let inside = bounds(1, 2, cx);
     let neighbor = bounds(2, 2, cx);
-    for end in [
-        point(inside.right() - px(1.), inside.top() + px(10.)),
-        point(neighbor.right() - px(1.), neighbor.top() + px(10.)),
-        point(px(900.), px(400.)),
-        point(px(-20.), px(400.)),
-    ] {
+    for end in [point(inside.right() - px(1.), inside.top() + px(10.)), point(neighbor.right() - px(1.), neighbor.top() + px(10.)), point(px(900.), px(400.)), point(px(-20.), px(400.))] {
         cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
         cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
         cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
@@ -85,11 +80,7 @@ struct Staged(PathBuf);
 impl Staged {
     fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let path = crate::test_tmp().join(format!(
-            "ktrlr-render-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+        let path = crate::test_tmp().join(format!("ktrlr-render-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
         std::fs::create_dir_all(&path).unwrap();
         let staged = Self(path);
         for (folder, files) in [("mods", DEFAULT_MODS), ("frame", FRAME_MODS)] {
@@ -119,9 +110,8 @@ impl Staged {
     }
     fn wrapper(&self, entry: &str, setup: &str) -> PathBuf {
         let dir = self.0.clone();
-        std::fs::write(dir.join("main.js"), format!(
-            "import Real from './{entry}/main.js'; export default class Scenario extends Real {{ init(props, cx) {{ super.init(props, cx); {setup} }} }}"
-        )).unwrap();
+        std::fs::write(dir.join("main.js"), format!("import Real from './{entry}/main.js'; export default class Scenario extends Real {{ init(props, cx) {{ super.init(props, cx); {setup} }} }}"))
+            .unwrap();
         dir
     }
 }
@@ -148,8 +138,7 @@ fn updates(app: &str, core: &str) -> Value {
 }
 
 fn fixture(populated: bool, props: Value, update: Value) -> BTreeMap<String, Value> {
-    let program =
-        json!({"key":"pi", "name":"Pi", "icon":null, "tint":true, "tile":"#334455", "color":"#aabbcc", "shell":false, "agent":true});
+    let program = json!({"key":"pi", "name":"Pi", "icon":null, "tint":true, "tile":"#334455", "color":"#aabbcc", "shell":false, "agent":true});
     let mut values = BTreeMap::from([
         ("props".into(), props),
         ("checking".into(), json!(false)),
@@ -158,7 +147,12 @@ fn fixture(populated: bool, props: Value, update: Value) -> BTreeMap<String, Val
         ("workspaces".into(), json!([])),
         ("notifications".into(), json!({ "unread": 0, "changed": 0 })),
         ("plugins".into(), json!({ "changed": 0 })),
-        ("spaces".into(), json!([])), ("agents".into(), json!([])), ("terminals".into(), json!([])), ("terminalRows".into(), Value::Null), ("panes".into(), json!([])), ("focused".into(), Value::Null),
+        ("spaces".into(), json!([])),
+        ("agents".into(), json!([])),
+        ("terminals".into(), json!([])),
+        ("terminalRows".into(), Value::Null),
+        ("panes".into(), json!([])),
+        ("focused".into(), Value::Null),
         ("layout".into(), serde_json::from_str(include_str!("../../defaults/layouts/main.json")).unwrap()),
         ("layoutOptions".into(), json!({})),
         ("layouts".into(), json!(crate::window::shipped_layouts())),
@@ -168,18 +162,46 @@ fn fixture(populated: bool, props: Value, update: Value) -> BTreeMap<String, Val
         ("nodeEnabled".into(), json!(true)),
         ("pages".into(), json!([{ "id": "code", "layout": "code", "title": "Code", "icon": "code", "feature": "sessions", "pinned": true, "active": true }])),
         ("views".into(), json!({ "code": [], "tasks": [] })),
-            ("viewKinds".into(), json!([{ "kind": "tasks", "title": "Tasks", "icon": "tasks" }])),
-            ("pageKinds".into(), json!([{ "layout": "code", "title": "Code", "icon": "code", "feature": "sessions", "pinned": true, "group": "Work" }, { "layout": "tasks", "title": "Tasks", "icon": "tasks", "feature": "tasks", "pinned": false, "group": "Work" }, { "layout": "runs", "title": "Runs", "icon": "runs", "feature": "runs", "single": true, "group": "Activity" }])),
+        ("viewKinds".into(), json!([{ "kind": "tasks", "title": "Tasks", "icon": "tasks" }])),
+        (
+            "pageKinds".into(),
+            json!([{ "layout": "code", "title": "Code", "icon": "code", "feature": "sessions", "pinned": true, "group": "Work" }, { "layout": "tasks", "title": "Tasks", "icon": "tasks", "feature": "tasks", "pinned": false, "group": "Work" }, { "layout": "runs", "title": "Runs", "icon": "runs", "feature": "runs", "single": true, "group": "Activity" }]),
+        ),
         ("theme".into(), serde_json::to_value(&*crate::settings::theme()).unwrap()),
         ("settings".into(), serde_json::to_value(crate::settings::Settings::default()).unwrap()),
-        ("themes".into(), json!([{"name":"graphite", "colors": &*crate::settings::theme()}])),  ("fonts".into(), json!(["Monospace", "Sans"])),
+        ("themes".into(), json!([{"name":"graphite", "colors": &*crate::settings::theme()}])),
+        ("fonts".into(), json!(["Monospace", "Sans"])),
         ("updates".into(), update),
         ("soundProblem".into(), Value::Null),
         ("window".into(), json!({"platform":"linux","titlebar":"none","buttons":true,"maximized":false,"fullscreen":false,"active":true,"visible":true})),
         ("placement".into(), Value::Null),
-        ("home".into(), json!("/fixture")), ("appHome".into(), json!("/fixture/app")), ("modDir".into(), json!("/fixture/app/mods/fixture")), ("paletteEntries".into(), json!([])), ("inkOn".into(), json!("#ffffff")), ("tint".into(), json!("#e5a33a14")), ("shell".into(), crate::ui::shell::spec()), ("spawnNext".into(), Value::Null),
-        ("keys".into(), Value::Array(serde_json::from_str::<BTreeMap<String, BTreeMap<String, String>>>(include_str!("../../defaults/keys.json")).unwrap().into_iter().flat_map(|(section, bindings)| bindings.into_iter().map(move |(keys, action)| json!({"section":section,"keys":keys,"action":action}))).collect())),
-        ("commands".into(), Value::Array(crate::commands::COMMANDS.iter().map(|c| json!({"name":c.name,"about":c.about,"args":c.args.iter().map(|a| json!({"name":a.name,"required":a.required})).collect::<Vec<_>>()})).collect())),
+        ("home".into(), json!("/fixture")),
+        ("appHome".into(), json!("/fixture/app")),
+        ("modDir".into(), json!("/fixture/app/mods/fixture")),
+        ("paletteEntries".into(), json!([])),
+        ("inkOn".into(), json!("#ffffff")),
+        ("tint".into(), json!("#e5a33a14")),
+        ("shell".into(), crate::ui::shell::spec()),
+        ("spawnNext".into(), Value::Null),
+        (
+            "keys".into(),
+            Value::Array(
+                serde_json::from_str::<BTreeMap<String, BTreeMap<String, String>>>(include_str!("../../defaults/keys.json"))
+                    .unwrap()
+                    .into_iter()
+                    .flat_map(|(section, bindings)| bindings.into_iter().map(move |(keys, action)| json!({"section":section,"keys":keys,"action":action})))
+                    .collect(),
+            ),
+        ),
+        (
+            "commands".into(),
+            Value::Array(
+                crate::commands::COMMANDS
+                    .iter()
+                    .map(|c| json!({"name":c.name,"about":c.about,"args":c.args.iter().map(|a| json!({"name":a.name,"required":a.required})).collect::<Vec<_>>()}))
+                    .collect(),
+            ),
+        ),
     ]);
     if populated {
         values.insert("spaces".into(), json!([
@@ -189,10 +211,7 @@ fn fixture(populated: bool, props: Value, update: Value) -> BTreeMap<String, Val
         values.insert("panes".into(), json!([{"pane":"p1","terminal":"t1","tab":"tab1","title":"Build","cwd":"/fixture/project","branch":"main","status":"working","app":"pi","program":program,"focused":true,"zoomed":false}, {"pane":"p2","terminal":"t2","tab":"tab2","title":"Remote task","cwd":"/remote/project","branch":null,"status":"done","app":"pi","program":program,"focused":false,"zoomed":false}]));
         values.insert("terminals".into(), json!([{"address":"t1","name":"Build","title":"Build","argv":["pi"],"parent":null,"labels":{},"state":"running","status":"working","report":{"app":"pi"},"program":program,"cwd":"/fixture/project"}, {"address":"t2","name":"Remote task","title":"Remote task","argv":["pi"],"parent":null,"labels":{},"state":"running","status":"done","report":{"app":"pi"},"program":program,"cwd":"/remote/project"}]));
         values.insert("agents".into(), json!([{"address":"t1","pane":"p1","space":"s1","space_name":"Local","tab":"tab1","tab_index":1,"tab_name":"Build","status":"working","app":"pi","program":program,"title":"Build","seq":1,"focused":true}, {"address":"t2","pane":"p2","space":"s2","space_name":"Remote","tab":"tab2","tab_index":1,"tab_name":"Done","status":"done","app":"pi","program":program,"title":"Remote task","seq":2,"focused":false}]));
-        values.insert(
-            "focused".into(),
-            json!({"space":"s1","tab":"tab1","pane":"p1","terminal":"t1","agent":"t1","shown":null,"cwd":"/fixture/project"}),
-        );
+        values.insert("focused".into(), json!({"space":"s1","tab":"tab1","pane":"p1","terminal":"t1","agent":"t1","shown":null,"cwd":"/fixture/project"}));
     }
     values
 }
@@ -218,7 +237,24 @@ fn module(mut values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> Hos
         shared.borrow_mut().shared.insert(a.string(0)?.into(), from_host(a.value(1)?));
         Ok(HostValue::Null)
     });
-    for name in ["run", "playSound", "setAgentOrder", "setSectionEmpty", "setSectionHeight", "setWindowTitle", "setBadge", "openPath", "setPaletteEntries", "spawn", "spawnWrite", "spawnKill", "openOverlay", "closeOverlay", "notify", "presentUpdateNotes"] {
+    for name in [
+        "run",
+        "playSound",
+        "setAgentOrder",
+        "setSectionEmpty",
+        "setSectionHeight",
+        "setWindowTitle",
+        "setBadge",
+        "openPath",
+        "setPaletteEntries",
+        "spawn",
+        "spawnWrite",
+        "spawnKill",
+        "openOverlay",
+        "closeOverlay",
+        "notify",
+        "presentUpdateNotes",
+    ] {
         let calls = calls.clone();
         module = module.function(name, move |a| {
             if name == "run" {
@@ -227,15 +263,8 @@ fn module(mut values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> Hos
                 let args = a.get(1).map(from_host).unwrap_or(Value::Null);
                 crate::commands::validate_args(command, &args).unwrap();
             }
-            calls
-                .borrow_mut()
-                .effects
-                .push((name.into(), (0..2).filter_map(|i| a.get(i).map(from_host)).collect()));
-            Ok(if name == "openOverlay" || name == "notify" {
-                "fixture-overlay".into()
-            } else {
-                HostValue::Null
-            })
+            calls.borrow_mut().effects.push((name.into(), (0..2).filter_map(|i| a.get(i).map(from_host)).collect()));
+            Ok(if name == "openOverlay" || name == "notify" { "fixture-overlay".into() } else { HostValue::Null })
         });
     }
     let recorded = calls.clone();
@@ -273,19 +302,13 @@ fn module(mut values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> Hos
                     .and_then(|p| p.strip_suffix(".json"))
                     .filter(|n| crate::window::shipped_layouts().contains(n))
                     .map(|_| json!("{}")),
-                "hc" if first == json!(["machine", "ls", "--json"]) => {
-                    Some(json!({"code":0,"stdout":"{\"machines\":[{\"name\":\"remote\",\"state\":\"online\"}]}","stderr":""}))
-                }
-                "hc" if first == json!(["machine", "add", "host", "--json"]) => {
-                    Some(json!({"code":1,"stdout":"{\"error\":{\"kind\":\"host_key\",\"message\":\"unknown host key\"}}","stderr":""}))
-                }
+                "hc" if first == json!(["machine", "ls", "--json"]) => Some(json!({"code":0,"stdout":"{\"machines\":[{\"name\":\"remote\",\"state\":\"online\"}]}","stderr":""})),
+                "hc" if first == json!(["machine", "add", "host", "--json"]) => Some(json!({"code":1,"stdout":"{\"error\":{\"kind\":\"host_key\",\"message\":\"unknown host key\"}}","stderr":""})),
                 // The files panel lists a folder with sh: kind and name pairs.
                 "exec" if first == "sh" && a.get(1).map(from_host).and_then(|v| v.get(2).cloned()) == Some(json!("files")) => {
                     Some(json!({"code":0,"stdout":"d\u{0}src\u{0}f\u{0}README.md\u{0}","stderr":""}))
                 }
-                "exec" if first == "wsl.exe" && a.get(1).map(from_host) == Some(json!(["--list", "--quiet"])) => {
-                    Some(json!({"code":0,"stdout":"Ubuntu\nDebian\ndocker-desktop\n","stderr":""}))
-                }
+                "exec" if first == "wsl.exe" && a.get(1).map(from_host) == Some(json!(["--list", "--quiet"])) => Some(json!({"code":0,"stdout":"Ubuntu\nDebian\ndocker-desktop\n","stderr":""})),
                 "exec"
                     if first == "git"
                         && [
@@ -314,11 +337,7 @@ fn module(mut values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> Hos
         });
     }
     let module = super::shared_components(module);
-    if settings_frame {
-        module.declarations(super::settings_frame_declarations())
-    } else {
-        module.declarations(DECLARATIONS)
-    }
+    if settings_frame { module.declarations(super::settings_frame_declarations()) } else { module.declarations(DECLARATIONS) }
 }
 
 #[gpui::test]
@@ -327,7 +346,9 @@ fn mod_copies_share_code_without_sharing_props_state_or_lifetime(cx: &mut TestAp
     let staged = Staged::new();
     let root = staged.0.join("cache");
     std::fs::create_dir_all(&root).unwrap();
-    std::fs::write(root.join("main.js"), r#"
+    std::fs::write(
+        root.join("main.js"),
+        r#"
 import { View, div } from 'gpui-kit';
 import { props, mark, next } from 'copy';
 const evaluation = mark();
@@ -342,39 +363,53 @@ export default class Panel extends View {
   }
   render() { return row(props() + ':' + this.count + ':' + evaluation + ':' + this.async); }
 }
-"#).unwrap();
+"#,
+    )
+    .unwrap();
     let marks = Rc::new(Cell::new(0));
     let policy = |name: &'static str| {
         let marks = marks.clone();
-        Policy::new().with_host_module(HostModule::new("copy")
-            .function("props", move |_| Ok(name.into()))
-            .function("mark", move |_| { marks.set(marks.get() + 1); Ok((marks.get() as f64).into()) })
-            .async_function("next", |_| Ok(std::future::ready(Ok(HostValue::Null))))
-        ).unwrap()
+        Policy::new()
+            .with_host_module(
+                HostModule::new("copy")
+                    .function("props", move |_| Ok(name.into()))
+                    .function("mark", move |_| {
+                        marks.set(marks.get() + 1);
+                        Ok((marks.get() as f64).into())
+                    })
+                    .async_function("next", |_| Ok(std::future::ready(Ok(HostValue::Null)))),
+            )
+            .unwrap()
     };
     let runtime = ShellRuntime::new_isolated().unwrap();
     let window = cx.add_window(|_, _| Empty);
-    let (first, mut second) = window.update(cx, |_, window, cx| {
-        let mut first = DescriptionSession::load(runtime.clone(), &root, policy("A"), window, cx).unwrap();
-        let mut second = DescriptionSession::load(runtime.clone(), &root, policy("B"), window, cx).unwrap();
-        assert!(first.describe(window, cx).unwrap().contains("A:1:1"));
-        assert!(second.describe(window, cx).unwrap().contains("B:1:1"));
-        assert!(DescriptionSession::load(runtime.clone(), &root, policy("bad"), window, cx).is_err());
-        (first, second)
-    }).unwrap();
+    let (first, mut second) = window
+        .update(cx, |_, window, cx| {
+            let mut first = DescriptionSession::load(runtime.clone(), &root, policy("A"), window, cx).unwrap();
+            let mut second = DescriptionSession::load(runtime.clone(), &root, policy("B"), window, cx).unwrap();
+            assert!(first.describe(window, cx).unwrap().contains("A:1:1"));
+            assert!(second.describe(window, cx).unwrap().contains("B:1:1"));
+            assert!(DescriptionSession::load(runtime.clone(), &root, policy("bad"), window, cx).is_err());
+            (first, second)
+        })
+        .unwrap();
     cx.run_until_parked();
     drop(first);
     cx.run_until_parked();
-    window.update(cx, |_, window, cx| {
-        let tree = second.describe(window, cx).unwrap();
-        assert!(tree.contains("B:1:1:B"), "{tree}");
-    }).unwrap();
+    window
+        .update(cx, |_, window, cx| {
+            let tree = second.describe(window, cx).unwrap();
+            assert!(tree.contains("B:1:1:B"), "{tree}");
+        })
+        .unwrap();
     drop(second);
     cx.run_until_parked();
-    window.update(cx, |_, window, cx| {
-        let mut reopened = DescriptionSession::load(runtime.clone(), &root, policy("C"), window, cx).unwrap();
-        assert!(reopened.describe(window, cx).unwrap().contains("C:1:1"));
-    }).unwrap();
+    window
+        .update(cx, |_, window, cx| {
+            let mut reopened = DescriptionSession::load(runtime.clone(), &root, policy("C"), window, cx).unwrap();
+            assert!(reopened.describe(window, cx).unwrap().contains("C:1:1"));
+        })
+        .unwrap();
     assert_eq!(marks.get(), 1, "reopening and failed init must reuse evaluated code");
     window.update(cx, |_, window, _| window.remove_window()).unwrap();
     cx.run_until_parked();
@@ -393,10 +428,7 @@ fn changes_retries_when_the_files_copy_owning_its_git_scan_closes_or_reloads(cx:
             let files_source = std::fs::read_to_string(&files_entry).unwrap();
             // GPUI advances the timers, so use the same clock for scan timestamps.
             // Files loads first and sets Date.now() for both mods in this VM.
-            std::fs::write(
-                &files_entry,
-                format!("import {{ now }} from 'test-clock'; Date.now = now;\n{files_source}"),
-            ).unwrap();
+            std::fs::write(&files_entry, format!("import {{ now }} from 'test-clock'; Date.now = now;\n{files_source}")).unwrap();
             let revision = Rc::new(Cell::new(0));
             let source_revision = revision.clone();
             runtime.set_source_revision_provider(move |_| Some(source_revision.get()));
@@ -431,29 +463,17 @@ fn changes_retries_when_the_files_copy_owning_its_git_scan_closes_or_reloads(cx:
                     } else {
                         json!({"ok":true,"result":{"kind":"text","added":1,"lines":["@@ -0,0 +1,1 @@","+recovered diff"]}})
                     };
-                    Ok(async move {
-                        if blocked {
-                            std::future::pending().await
-                        } else {
-                            Ok(to_host(&reply))
-                        }
-                    })
+                    Ok(async move { if blocked { std::future::pending().await } else { Ok(to_host(&reply)) } })
                 });
             let executor = cx.executor();
             let epoch = executor.now();
-            let clock = HostModule::new("test-clock").function("now", move |_| {
-                Ok((executor.now().duration_since(epoch).as_millis() as f64).into())
-            });
-            let policy = Policy::new()
-                .with_host_module(ktrlr).unwrap()
-                .with_host_module(clock).unwrap();
+            let clock = HostModule::new("test-clock").function("now", move |_| Ok((executor.now().duration_since(epoch).as_millis() as f64).into()));
+            let policy = Policy::new().with_host_module(ktrlr).unwrap().with_host_module(clock).unwrap();
             ktrlr_shell::policy::set_default(policy);
 
             let window = cx.add_window(|_, _| Empty);
             let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
-            let files = visual.update(|window, cx| {
-                runtime.try_load(staged.0.join("mods/files"), window, cx).unwrap()
-            });
+            let files = visual.update(|window, cx| runtime.try_load(staged.0.join("mods/files"), window, cx).unwrap());
             visual.run_until_parked();
             let changes = visual.update(|window, cx| {
                 let root = runtime.try_load(staged.0.join("mods/changes"), window, cx).unwrap();
@@ -470,10 +490,14 @@ fn changes_retries_when_the_files_copy_owning_its_git_scan_closes_or_reloads(cx:
 
             visual.update(|window, cx| {
                 if reload {
-                    std::fs::write(&files_entry, r#"
+                    std::fs::write(
+                        &files_entry,
+                        r#"
                         import { View, div } from "gpui-kit";
                         export default class extends View { render() { return div(); } }
-                    "#).unwrap();
+                    "#,
+                    )
+                    .unwrap();
                     revision.set(1);
                     runtime.reload_now(&files, window, cx).unwrap();
                 } else {
@@ -504,44 +528,52 @@ fn mod_code_revisions_share_successes_and_failures_without_poisoning_old_copies(
     let staged = Staged::new();
     let root = staged.0.join("cache");
     std::fs::create_dir_all(&root).unwrap();
-    std::fs::write(root.join("main.js"), r#"
+    std::fs::write(
+        root.join("main.js"),
+        r#"
 import { View, div } from 'gpui-kit';
 import { version } from './part.js';
 export default class Panel extends View { render() { return div().child('version:' + version); } }
-"#).unwrap();
+"#,
+    )
+    .unwrap();
     std::fs::write(root.join("part.js"), "import { mark } from 'copy'; mark(); export const version = 1;").unwrap();
     let marks = Rc::new(Cell::new(0));
     let policy = || {
         let marks = marks.clone();
-        Policy::new().with_host_module(HostModule::new("copy").function("mark", move |_| {
-            marks.set(marks.get() + 1); Ok(HostValue::Null)
-        })).unwrap()
+        Policy::new()
+            .with_host_module(HostModule::new("copy").function("mark", move |_| {
+                marks.set(marks.get() + 1);
+                Ok(HostValue::Null)
+            }))
+            .unwrap()
     };
     let runtime = ShellRuntime::new_isolated().unwrap();
     let window = cx.add_window(|_, _| Empty);
-    window.update(cx, |_, window, cx| {
-        let mut old = DescriptionSession::load(runtime.clone(), &root, policy(), window, cx).unwrap();
-        for version in [2, 3] {
-            std::fs::write(root.join("part.js"), format!("import {{ mark }} from 'copy'; mark(); export const version = {version};{}", " ".repeat(version))).unwrap();
-            for _ in 0..20 {
-                let mut new = DescriptionSession::load(runtime.clone(), &root, policy(), window, cx).unwrap();
-                assert!(new.describe(window, cx).unwrap().contains(&format!("version:{version}")));
+    window
+        .update(cx, |_, window, cx| {
+            let mut old = DescriptionSession::load(runtime.clone(), &root, policy(), window, cx).unwrap();
+            for version in [2, 3] {
+                std::fs::write(root.join("part.js"), format!("import {{ mark }} from 'copy'; mark(); export const version = {version};{}", " ".repeat(version))).unwrap();
+                for _ in 0..20 {
+                    let mut new = DescriptionSession::load(runtime.clone(), &root, policy(), window, cx).unwrap();
+                    assert!(new.describe(window, cx).unwrap().contains(&format!("version:{version}")));
+                }
             }
-        }
-        assert_eq!(marks.get(), 3);
-        std::fs::write(root.join("part.js"), "import { mark } from 'copy'; mark(); throw Error('broken save'); export const version = 4;").unwrap();
-        for _ in 0..20 {
-            assert!(DescriptionSession::load(runtime.clone(), &root, policy(), window, cx).is_err());
-        }
-        assert_eq!(marks.get(), 4, "a failed revision evaluates once, not on every open");
-        assert!(old.describe(window, cx).unwrap().contains("version:1"));
-        std::fs::write(root.join("part.js"), "import { mark } from 'copy'; mark(); export const version = 5;").unwrap();
-        let mut fixed = DescriptionSession::load(runtime.clone(), &root, policy(), window, cx).unwrap();
-        assert!(fixed.describe(window, cx).unwrap().contains("version:5"));
-        assert_eq!(marks.get(), 5);
-        assert!(DescriptionSession::load(runtime.clone(), &root, Policy::new(), window, cx).is_err(),
-            "an ungranted host module must not reuse another policy's linked class");
-    }).unwrap();
+            assert_eq!(marks.get(), 3);
+            std::fs::write(root.join("part.js"), "import { mark } from 'copy'; mark(); throw Error('broken save'); export const version = 4;").unwrap();
+            for _ in 0..20 {
+                assert!(DescriptionSession::load(runtime.clone(), &root, policy(), window, cx).is_err());
+            }
+            assert_eq!(marks.get(), 4, "a failed revision evaluates once, not on every open");
+            assert!(old.describe(window, cx).unwrap().contains("version:1"));
+            std::fs::write(root.join("part.js"), "import { mark } from 'copy'; mark(); export const version = 5;").unwrap();
+            let mut fixed = DescriptionSession::load(runtime.clone(), &root, policy(), window, cx).unwrap();
+            assert!(fixed.describe(window, cx).unwrap().contains("version:5"));
+            assert_eq!(marks.get(), 5);
+            assert!(DescriptionSession::load(runtime.clone(), &root, Policy::new(), window, cx).is_err(), "an ungranted host module must not reuse another policy's linked class");
+        })
+        .unwrap();
     window.update(cx, |_, window, _| window.remove_window()).unwrap();
     cx.run_until_parked();
 }
@@ -552,27 +584,33 @@ fn mod_host_imports_keep_sync_async_and_missing_export_surfaces_distinct(cx: &mu
     let staged = Staged::new();
     let root = staged.0.join("cache");
     std::fs::create_dir_all(&root).unwrap();
-    std::fs::write(root.join("main.js"), r#"
+    std::fs::write(
+        root.join("main.js"),
+        r#"
 import { View, div } from 'gpui-kit';
 import { value } from 'copy';
 export default class Panel extends View {
   init() { this.kind = typeof value(); }
   render() { return div().child('kind:' + this.kind); }
 }
-"#).unwrap();
+"#,
+    )
+    .unwrap();
     let runtime = ShellRuntime::new_isolated().unwrap();
     let window = cx.add_window(|_, _| Empty);
-    window.update(cx, |_, window, cx| {
-        let sync = HostModule::new("copy").function("value", |_| Ok(HostValue::Number(1.0)));
-        let mut a = DescriptionSession::load(runtime.clone(), &root, Policy::new().with_host_module(sync).unwrap(), window, cx).unwrap();
-        assert!(a.describe(window, cx).unwrap().contains("kind:number"));
-        let asynchronous = HostModule::new("copy").async_function("value", |_| Ok(std::future::ready(Ok(HostValue::Null))));
-        let mut b = DescriptionSession::load(runtime.clone(), &root, Policy::new().with_host_module(asynchronous).unwrap(), window, cx).unwrap();
-        assert!(b.describe(window, cx).unwrap().contains("kind:object"));
-        let missing = HostModule::new("copy").function("other", |_| Ok(HostValue::Null));
-        assert!(DescriptionSession::load(runtime.clone(), &root, Policy::new().with_host_module(missing).unwrap(), window, cx).is_err());
-        assert!(a.describe(window, cx).unwrap().contains("kind:number"));
-    }).unwrap();
+    window
+        .update(cx, |_, window, cx| {
+            let sync = HostModule::new("copy").function("value", |_| Ok(HostValue::Number(1.0)));
+            let mut a = DescriptionSession::load(runtime.clone(), &root, Policy::new().with_host_module(sync).unwrap(), window, cx).unwrap();
+            assert!(a.describe(window, cx).unwrap().contains("kind:number"));
+            let asynchronous = HostModule::new("copy").async_function("value", |_| Ok(std::future::ready(Ok(HostValue::Null))));
+            let mut b = DescriptionSession::load(runtime.clone(), &root, Policy::new().with_host_module(asynchronous).unwrap(), window, cx).unwrap();
+            assert!(b.describe(window, cx).unwrap().contains("kind:object"));
+            let missing = HostModule::new("copy").function("other", |_| Ok(HostValue::Null));
+            assert!(DescriptionSession::load(runtime.clone(), &root, Policy::new().with_host_module(missing).unwrap(), window, cx).is_err());
+            assert!(a.describe(window, cx).unwrap().contains("kind:number"));
+        })
+        .unwrap();
     window.update(cx, |_, window, _| window.remove_window()).unwrap();
     cx.run_until_parked();
 }
@@ -584,36 +622,16 @@ impl gpui::Render for Empty {
     }
 }
 
-fn describe(
-    cx: &mut TestAppContext,
-    staged: &Staged,
-    entry: &str,
-    populated: bool,
-    props: Value,
-    update: Value,
-    setup: Option<&str>,
-) -> anyhow::Result<String> {
+fn describe(cx: &mut TestAppContext, staged: &Staged, entry: &str, populated: bool, props: Value, update: Value, setup: Option<&str>) -> anyhow::Result<String> {
     describe_with_values(cx, staged, entry, fixture(populated, props, update), setup)
 }
 
-fn describe_with_values(
-    cx: &mut TestAppContext,
-    staged: &Staged,
-    entry: &str,
-    values: BTreeMap<String, Value>,
-    setup: Option<&str>,
-) -> anyhow::Result<String> {
+fn describe_with_values(cx: &mut TestAppContext, staged: &Staged, entry: &str, values: BTreeMap<String, Value>, setup: Option<&str>) -> anyhow::Result<String> {
     describe_with_effects(cx, staged, entry, values, setup).map(|(tree, _)| tree)
 }
 
 /// The description, and every host effect the mod called, in order.
-fn describe_with_effects(
-    cx: &mut TestAppContext,
-    staged: &Staged,
-    entry: &str,
-    values: BTreeMap<String, Value>,
-    setup: Option<&str>,
-) -> anyhow::Result<(String, Vec<(String, Vec<Value>)>)> {
+fn describe_with_effects(cx: &mut TestAppContext, staged: &Staged, entry: &str, values: BTreeMap<String, Value>, setup: Option<&str>) -> anyhow::Result<(String, Vec<(String, Vec<Value>)>)> {
     describe_with_shared(cx, staged, entry, values, setup).map(|(tree, effects, _)| (tree, effects))
 }
 
@@ -670,16 +688,11 @@ fn shipped_initial_descriptions(cx: &mut TestAppContext) {
             if matches!(entry.as_str(), "mods/sheet-side" | "mods/sheet-tabs") {
                 values.insert("checking".into(), json!(true));
             }
-            describe_with_values(cx, &staged, entry, values, None)
-                .unwrap_or_else(|e| panic!("{entry}/{}: {e:#}", if populated { "populated" } else { "empty" }));
+            describe_with_values(cx, &staged, entry, values, None).unwrap_or_else(|e| panic!("{entry}/{}: {e:#}", if populated { "populated" } else { "empty" }));
             count += 1;
         }
     }
-    eprintln!(
-        "{count} initial-description cases ({} entries, each twice): {:?}",
-        entries.len(),
-        start.elapsed()
-    );
+    eprintln!("{count} initial-description cases ({} entries, each twice): {:?}", entries.len(), start.elapsed());
 }
 
 /// t-rd1ourhx: opening the palette gave every session a color Hayden never picked. Lists
@@ -689,11 +702,7 @@ fn shipped_initial_descriptions(cx: &mut TestAppContext) {
 fn showing_spaces_never_assigns_them_a_color(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();
-    for (entry, props, setup) in [
-        ("frame/palette", props(), Some("this.scope = 'goto'; cx.notify();")),
-        ("frame/palette", props(), None),
-        ("mods/sheet-side", json!({"part":"spaces"}), None),
-    ] {
+    for (entry, props, setup) in [("frame/palette", props(), Some("this.scope = 'goto'; cx.notify();")), ("frame/palette", props(), None), ("mods/sheet-side", json!({"part":"spaces"}), None)] {
         let mut values = fixture(true, props, updates("current", "current"));
         values.insert("checking".into(), json!(true));
         let (tree, _, shared) = describe_with_shared(cx, &staged, entry, values, setup).unwrap();
@@ -744,7 +753,9 @@ fn the_sections_menu_opens_with_no_row_highlighted_and_an_icon_per_section(cx: &
 fn the_machine_picker_shows_the_tabs_machine_scope(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();
-    for (machines, label, checked) in [(json!([]), "All machines", "All machines"), (json!(["remote"]), "remote", "remote"), (json!(["local"]), "This computer", "This computer"), (json!(["remote", "local"]), "2 machines", "")] {
+    for (machines, label, checked) in
+        [(json!([]), "All machines", "All machines"), (json!(["remote"]), "remote", "remote"), (json!(["local"]), "This computer", "This computer"), (json!(["remote", "local"]), "2 machines", "")]
+    {
         let page = json!([{ "id": "code", "layout": "code", "title": "Code", "icon": "code", "active": true, "query": "", "machines": machines, "view": null }]);
         let mut values = fixture(true, json!({"part":"foot"}), updates("current", "current"));
         values.insert("pages".into(), page.clone());
@@ -769,7 +780,10 @@ fn the_page_menu_lists_saved_views_under_their_page(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();
     let mut values = fixture(true, json!({}), updates("current", "current"));
-    values.insert("views".into(), json!({ "code": [{ "id": "watched", "name": "Watched Sessions", "query": "tag:watched" }], "tasks": [{ "id": "orch", "name": "Orchestrator Backlog", "query": "tag:orchestrator" }] }));
+    values.insert(
+        "views".into(),
+        json!({ "code": [{ "id": "watched", "name": "Watched Sessions", "query": "tag:watched" }], "tasks": [{ "id": "orch", "name": "Orchestrator Backlog", "query": "tag:orchestrator" }] }),
+    );
     let tree = describe_with_values(cx, &staged, "mods/page-menu", values, None).unwrap();
     let at = |text: &str| tree.find(&format!("\"{text}\"")).unwrap_or_else(|| panic!("{text} missing: {tree}"));
     assert!(at("Code") < at("Watched Sessions") && at("Watched Sessions") < at("Tasks") && at("Tasks") < at("Orchestrator Backlog"), "{tree}");
@@ -803,7 +817,10 @@ const NOTIFICATIONS_NOW: i64 = 1_768_478_850;
 
 /// A prelude for the notifications mod that makes `new Date()` and `Date.now()` answer `NOTIFICATIONS_NOW`.
 fn pinned_date() -> String {
-    format!("const PinnedDate = Date; globalThis.Date = class extends PinnedDate {{ constructor(...a) {{ super(...(a.length ? a : [{ms}])); }} static now() {{ return {ms}; }} }};\n", ms = NOTIFICATIONS_NOW * 1000)
+    format!(
+        "const PinnedDate = Date; globalThis.Date = class extends PinnedDate {{ constructor(...a) {{ super(...(a.length ? a : [{ms}])); }} static now() {{ return {ms}; }} }};\n",
+        ms = NOTIFICATIONS_NOW * 1000
+    )
 }
 
 /// The daemon's timestamp for `seconds` before `NOTIFICATIONS_NOW`.
@@ -828,10 +845,12 @@ fn the_notifications_popup_groups_rows_by_day_and_counts_them(cx: &mut TestAppCo
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();
     let ago = iso_ago;
-    let row = |id: i64, at: String, level: &str, event: &str, title: &str, read: bool, machine: &str| json!({
-        "id": id, "machine": machine, "at": at, "kind": "agent", "level": level, "event": event,
-        "title": title, "body": format!("{title} body"), "source": "pi", "read_at": read.then_some("2026-01-01T00:00:00.000000000Z"),
-    });
+    let row = |id: i64, at: String, level: &str, event: &str, title: &str, read: bool, machine: &str| {
+        json!({
+            "id": id, "machine": machine, "at": at, "kind": "agent", "level": level, "event": event,
+            "title": title, "body": format!("{title} body"), "source": "pi", "read_at": read.then_some("2026-01-01T00:00:00.000000000Z"),
+        })
+    };
     let rows = json!([
         row(4, ago(60), "needs", "needs_you", "Needs a decision", false, "local"),
         row(3, ago(120), "info", "finished", "Build done", true, "box"),
@@ -928,10 +947,7 @@ fn the_notifications_popup_folds_repeats_of_one_event_on_one_session(cx: &mut Te
 /// Rows about nothing never fold, even with the same title and event.
 #[gpui::test]
 fn the_notifications_popup_keeps_rows_without_a_target_apart(cx: &mut TestAppContext) {
-    let rows = json!([
-        notification_row(2, iso_ago(60), "raised", "Deploy", None, None),
-        notification_row(1, iso_ago(120), "raised", "Deploy", None, None),
-    ]);
+    let rows = json!([notification_row(2, iso_ago(60), "raised", "Deploy", None, None), notification_row(1, iso_ago(120), "raised", "Deploy", None, None),]);
     let tree = describe_notification_rows(cx, rows, 2, json!([]));
     assert_eq!(tree.matches("\"Deploy\"").count(), 2, "{tree}");
     assert!(!tree.contains("\u{d7}"), "{tree}");
@@ -973,9 +989,9 @@ fn a_notification_entry_dismisses_with_its_x_and_opens_from_its_body(cx: &mut Te
     values.insert("notificationRows".into(), json!(rows));
     values.insert("notifications".into(), json!({ "unread": 3, "changed": 1 }));
     let calls = Rc::new(RefCell::new(Calls::default()));
-    ktrlr_shell::policy::set_default(super::with_ui_module(Policy::new())
-        .with_capabilities(Capabilities::new().storage(true).read_roots([staged.0.clone()]))
-        .with_host_module(module(values, calls.clone())).unwrap());
+    ktrlr_shell::policy::set_default(
+        super::with_ui_module(Policy::new()).with_capabilities(Capabilities::new().storage(true).read_roots([staged.0.clone()])).with_host_module(module(values, calls.clone())).unwrap(),
+    );
     let runtime = ShellRuntime::new_isolated().unwrap();
     let window = cx.add_window(|_, _| Empty);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
@@ -1016,9 +1032,9 @@ fn a_toast_dismisses_with_its_x_and_opens_from_its_body(cx: &mut TestAppContext)
         "action": { "name": "agent.focus", "args": { "terminal": "t1" } }, "read": { "ids": [7] } });
     let values = fixture(true, toast, updates("current", "current"));
     let calls = Rc::new(RefCell::new(Calls::default()));
-    ktrlr_shell::policy::set_default(super::with_ui_module(Policy::new())
-        .with_capabilities(Capabilities::new().storage(true).read_roots([staged.0.clone()]))
-        .with_host_module(module(values, calls.clone())).unwrap());
+    ktrlr_shell::policy::set_default(
+        super::with_ui_module(Policy::new()).with_capabilities(Capabilities::new().storage(true).read_roots([staged.0.clone()])).with_host_module(module(values, calls.clone())).unwrap(),
+    );
     let runtime = ShellRuntime::new_isolated().unwrap();
     let window = cx.add_window(|_, _| Empty);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
@@ -1063,10 +1079,8 @@ fn the_notifications_unread_control_is_a_switch(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_finished_notification_names_the_program_and_not_the_body(cx: &mut TestAppContext) {
     let program = json!({"key":"claude", "name":"Claude", "icon":"icons/claude.svg", "tint":true, "tile":null, "color":null, "shell":false, "agent":true});
-    let rows = json!([
-        notification_row(2, iso_ago(60), "finished", "Manager finished", Some("s-1"), Some("t1")),
-        notification_row(1, iso_ago(120), "needs_you", "Approve Bash", Some("s-2"), Some("t2")),
-    ]);
+    let rows =
+        json!([notification_row(2, iso_ago(60), "finished", "Manager finished", Some("s-1"), Some("t1")), notification_row(1, iso_ago(120), "needs_you", "Approve Bash", Some("s-2"), Some("t2")),]);
     let terminals = json!([{"address":"t1","name":"x","program":program}]);
     let tree = describe_notification_rows(cx, rows, 2, terminals);
     assert!(tree.contains("\"Claude\""), "{tree}");
@@ -1088,7 +1102,10 @@ fn the_notifications_popup_shows_relative_times(cx: &mut TestAppContext) {
     assert!(tree.contains("\"now\"") && tree.contains("\"4m\""), "{tree}");
     let yesterday = tree.matches("\"Yesterday\"").count();
     assert_eq!(yesterday, 2, "the day divider and the row time: {tree}");
-    assert!(tree.lines().any(|l| l.trim().starts_with("text \"") && ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"].iter().any(|m| l.contains(&format!("\"{m} ")))), "a short date: {tree}");
+    assert!(
+        tree.lines().any(|l| l.trim().starts_with("text \"") && ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"].iter().any(|m| l.contains(&format!("\"{m} ")))),
+        "a short date: {tree}"
+    );
 }
 
 /// The footer shows only at the 200 row limit.
@@ -1111,17 +1128,17 @@ fn the_notifications_popup_says_when_there_is_nothing(cx: &mut TestAppContext) {
 /// The description after the mod's async loads finished.
 fn describe_loaded(cx: &mut TestAppContext, staged: &Staged, entry: &str, values: BTreeMap<String, Value>) -> String {
     let calls = Rc::new(RefCell::new(Calls::default()));
-    let policy = super::with_ui_module(Policy::new())
-        .with_capabilities(Capabilities::new().storage(true).read_roots([staged.0.clone()]))
-        .with_host_module(module(values, calls)).unwrap();
+    let policy = super::with_ui_module(Policy::new()).with_capabilities(Capabilities::new().storage(true).read_roots([staged.0.clone()])).with_host_module(module(values, calls)).unwrap();
     let runtime = ShellRuntime::new_isolated().unwrap();
     let root = staged.0.join(entry);
     let window = cx.add_window(|_, _| Empty);
-    let mut session = window.update(cx, |_, window, cx| {
-        let mut session = DescriptionSession::load(runtime, root, policy, window, cx).unwrap();
-        session.describe(window, cx).unwrap();
-        session
-    }).unwrap();
+    let mut session = window
+        .update(cx, |_, window, cx| {
+            let mut session = DescriptionSession::load(runtime, root, policy, window, cx).unwrap();
+            session.describe(window, cx).unwrap();
+            session
+        })
+        .unwrap();
     cx.run_until_parked();
     let tree = window.update(cx, |_, window, cx| session.describe(window, cx).unwrap()).unwrap();
     window.update(cx, |_, window, _| window.remove_window()).unwrap();
@@ -1137,7 +1154,10 @@ fn the_view_menu_lists_the_views_and_saves_an_edited_tab(cx: &mut TestAppContext
     let staged = Staged::new();
     for (edited, save) in [(true, true), (false, false)] {
         let mut values = fixture(true, json!({ "tab": "view", "target": { "id": "tasks-1" } }), updates("current", "current"));
-        values.insert("pages".into(), json!([{ "id": "tasks-1", "layout": "tasks", "title": "Backlog", "icon": "tasks", "active": true, "query": "tag:x", "view": { "id": "orch", "name": "Backlog", "edited": edited } }]));
+        values.insert(
+            "pages".into(),
+            json!([{ "id": "tasks-1", "layout": "tasks", "title": "Backlog", "icon": "tasks", "active": true, "query": "tag:x", "view": { "id": "orch", "name": "Backlog", "edited": edited } }]),
+        );
         values.insert("views".into(), json!({ "code": [], "tasks": [{ "id": "orch", "name": "Backlog", "query": "tag:orchestrator" }, { "id": "mine", "name": "Mine", "query": "is:assigned" }] }));
         let tree = describe_with_values(cx, &staged, "mods/menu", values, None).unwrap();
         for item in ["All tasks", "Backlog", "Mine", "Save as view…"] {
@@ -1186,7 +1206,10 @@ fn needs_you_lists_blocked_and_unseen_done_agents_only(cx: &mut TestAppContext) 
     let terminal = |address: &str, parent: Option<&str>, status: &str| json!({"address":address,"name":address,"title":address,"argv":["pi"],"parent":parent,"labels":{},"state":"live","status":status,"report":{"app":"pi"},"program":program,"cwd":"/fixture/project"});
     let run = |cx: &mut TestAppContext, agents: Vec<Value>, terminals: Vec<Value>| {
         let mut values = fixture(true, json!({"part":"agents","filter":"needs-you"}), updates("current", "current"));
-        values.insert("panes".into(), json!(agents.iter().map(|a| json!({"pane":a["pane"],"terminal":a["address"],"tab":a["tab"],"title":a["title"],"program":program,"focused":false,"zoomed":false})).collect::<Vec<_>>()));
+        values.insert(
+            "panes".into(),
+            json!(agents.iter().map(|a| json!({"pane":a["pane"],"terminal":a["address"],"tab":a["tab"],"title":a["title"],"program":program,"focused":false,"zoomed":false})).collect::<Vec<_>>()),
+        );
         values.insert("spaces".into(), json!([{"id":"s1","index":1,"name":"Local","folder":"/fixture/project","machine":null,"branch":null,"active":true,"status":"working","tabs":agents.iter().map(|a| json!({"id":a["tab"],"index":1,"name":a["tab_name"],"named":true,"active":false,"status":a["status"],"panes":1,"zoomed":false})).collect::<Vec<_>>()}]));
         values.insert("agents".into(), json!(agents));
         values.insert("terminals".into(), json!(terminals));
@@ -1196,7 +1219,14 @@ fn needs_you_lists_blocked_and_unseen_done_agents_only(cx: &mut TestAppContext) 
 
     // t5 is working but has a helper that is blocked: the family's state is blocked, so it lists.
     let agents = vec![agent("t1", "blocked", 1), agent("t2", "done", 2), agent("t3", "working", 3), agent("t4", "idle", 4), agent("t5", "working", 5)];
-    let terminals = vec![terminal("t1", None, "blocked"), terminal("t2", None, "done"), terminal("t3", None, "working"), terminal("t4", None, "idle"), terminal("t5", None, "working"), terminal("t6", Some("t5"), "blocked")];
+    let terminals = vec![
+        terminal("t1", None, "blocked"),
+        terminal("t2", None, "done"),
+        terminal("t3", None, "working"),
+        terminal("t4", None, "idle"),
+        terminal("t5", None, "working"),
+        terminal("t6", Some("t5"), "blocked"),
+    ];
     let (tree, effects) = run(cx, agents, terminals);
     for shown in ["Task t1", "Task t2", "Task t5"] {
         assert!(tree.contains(shown), "{shown} missing: {tree}");
@@ -1237,7 +1267,8 @@ fn session_tabs_name_unnamed_terminal_tabs_like_the_sidebar(cx: &mut TestAppCont
     let staged = Staged::new();
     let tab = |id: &str, name: &str, named: bool, label: &str| json!({"id":id,"index":1,"name":name,"label":label,"named":named,"active":id == "tab1","status":null,"panes":1,"zoomed":false,"settled":false,"settled_at":null,"unseen":false,"changed_at":null,"working_since":null});
     let shell = json!({"key":"zsh","name":"zsh","icon":null,"tint":false,"shell":true,"agent":false});
-    let pane = |id: &str, tab: &str, display: &str| json!({"pane":id,"terminal":format!("t-{id}"),"tab":tab,"title":"zsh","name":null,"display":display,"program":shell,"focused":false,"zoomed":false});
+    let pane =
+        |id: &str, tab: &str, display: &str| json!({"pane":id,"terminal":format!("t-{id}"),"tab":tab,"title":"zsh","name":null,"display":display,"program":shell,"focused":false,"zoomed":false});
     let mut values = fixture(true, props(), updates("current", "current"));
     values.insert("spaces".into(), json!([{"id":"terminals","index":1,"name":"~","folder":"","machine":null,"plain":true,"branch":null,"active":true,"status":null,"tabs":[tab("tab1", "shell", false, "api"), tab("tab2", "shell", false, "~"), tab("tab3", "logs", true, "logs")]}]));
     values.insert("panes".into(), json!([pane("p1", "tab1", "api"), pane("p2", "tab2", "~"), pane("p3", "tab3", "web")]));
@@ -1309,11 +1340,8 @@ fn tab_bar_plus_names_the_kind_its_space_makes(cx: &mut TestAppContext) {
     let staged = Staged::new();
     let space = |id: &str, plain: bool, session: bool, new: Value| json!({"id":id,"index":1,"name":"x","folder":"","machine":null,"plain":plain,"session":session,"branch":null,"active":true,"status":null,"tabs":[],"new":new});
     let workflow = json!({"kind":"workflow","title":"Workflow","icon":"flow","command":"workflow.new"});
-    let cases = [
-        (space("workflow:local/w1", true, false, workflow), "New workflow"),
-        (space("terminals", true, false, Value::Null), "New terminal"),
-        (space("s-1", false, true, Value::Null), "New tab"),
-    ];
+    let cases =
+        [(space("workflow:local/w1", true, false, workflow), "New workflow"), (space("terminals", true, false, Value::Null), "New terminal"), (space("s-1", false, true, Value::Null), "New tab")];
     for module in ["mods/session-tabs", "mods/sheet-tabs"] {
         for (space, tip) in &cases {
             let mut values = fixture(true, props(), updates("current", "current"));
@@ -1347,10 +1375,7 @@ fn font_pickers_contain_scroll_on_the_wrapper(cx: &mut TestAppContext) {
     for which in ["font", "ui_font"] {
         let mut p = props();
         p["section"] = json!("look");
-        let tree = describe(
-            cx, &staged, "frame/settings", true, p, updates("current", "current"),
-            Some(&format!("this.picking = '{which}';")),
-        ).unwrap();
+        let tree = describe(cx, &staged, "frame/settings", true, p, updates("current", "current"), Some(&format!("this.picking = '{which}';"))).unwrap();
         let scroll = tree.lines().find(|line| line.contains(&format!("st-fl-{which}"))).unwrap();
         assert!(scroll.contains("overflow_y_scrollbar"), "{tree}");
         assert!(!scroll.contains("on_scroll_wheel"), "the native scroller must receive the event: {tree}");
@@ -1371,7 +1396,9 @@ fn a_mod_hears_a_pinch_only_over_its_element(cx: &mut TestAppContext) {
 
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();
-    std::fs::write(staged.0.join("main.js"), r#"
+    std::fs::write(
+        staged.0.join("main.js"),
+        r#"
 import { View, div } from "gpui-kit";
 import { v_flex } from "gpui-base";
 export default class Demo extends View {
@@ -1385,24 +1412,16 @@ export default class Demo extends View {
       .child(div().child(`log=${this.log.join(" ")}`));
   }
 }
-"#).unwrap();
+"#,
+    )
+    .unwrap();
     let runtime = ShellRuntime::new_isolated().unwrap();
-    let window = cx.add_window(|window, cx| {
-        RootedView(runtime.try_load(&staged.0, window, cx).unwrap())
-    });
+    let window = cx.add_window(|window, cx| RootedView(runtime.try_load(&staged.0, window, cx).unwrap()));
     let mut context = VisualTestContext::from_window(window.into(), cx);
     context.update(|window, cx| window.draw(cx).clear(cx));
-    let view: gpui::Entity<ktrlr_shell::ScriptView> = window
-        .root(&mut context)
-        .unwrap()
-        .read_with(&context, |root, cx| root.0.read(cx).content().clone().downcast().unwrap());
+    let view: gpui::Entity<ktrlr_shell::ScriptView> = window.root(&mut context).unwrap().read_with(&context, |root, cx| root.0.read(cx).content().clone().downcast().unwrap());
 
-    let pinch = |x: f32, delta: f32, phase: TouchPhase, platform: bool| PinchEvent {
-        position: point(px(x), px(20.)),
-        delta,
-        modifiers: Modifiers { platform, ..Modifiers::default() },
-        phase,
-    };
+    let pinch = |x: f32, delta: f32, phase: TouchPhase, platform: bool| PinchEvent { position: point(px(x), px(20.)), delta, modifiers: Modifiers { platform, ..Modifiers::default() }, phase };
     // A hitbox counts as hovered only once the last input is the pointer.
     context.simulate_mouse_move(point(px(20.), px(20.)), None, Modifiers::default());
     context.simulate_event(pinch(20., 0.5, TouchPhase::Moved, true));
@@ -1412,9 +1431,7 @@ export default class Demo extends View {
     context.run_until_parked();
     context.update(|window, cx| window.draw(cx).clear(cx));
 
-    let tree = context.update(|_, cx| {
-        view.read(cx).snapshot().map(ktrlr_shell::RenderSnapshot::debug_tree).unwrap_or_default()
-    });
+    let tree = context.update(|_, cx| view.read(cx).snapshot().map(ktrlr_shell::RenderSnapshot::debug_tree).unwrap_or_default());
     assert!(tree.contains("log=0.5:moved:20:true -0.25:ended:30:false"), "{tree}");
 }
 
@@ -1424,7 +1441,9 @@ fn a_mod_hears_mouse_back_and_forward_buttons(cx: &mut TestAppContext) {
 
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();
-    std::fs::write(staged.0.join("main.js"), r#"
+    std::fs::write(
+        staged.0.join("main.js"),
+        r#"
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Popover } from "gpui-base";
 export default class Demo extends View {
@@ -1470,17 +1489,14 @@ export default class Demo extends View {
       .child(div().child(`log=${this.log.join(" ")}`));
   }
 }
-"#).unwrap();
+"#,
+    )
+    .unwrap();
     let runtime = ShellRuntime::new_isolated().unwrap();
-    let window = cx.add_window(|window, cx| {
-        RootedView(runtime.try_load(&staged.0, window, cx).unwrap())
-    });
+    let window = cx.add_window(|window, cx| RootedView(runtime.try_load(&staged.0, window, cx).unwrap()));
     let mut context = VisualTestContext::from_window(window.into(), cx);
     context.update(|window, cx| window.draw(cx).clear(cx));
-    let view: gpui::Entity<ktrlr_shell::ScriptView> = window
-        .root(&mut context)
-        .unwrap()
-        .read_with(&context, |root, cx| root.0.read(cx).content().clone().downcast().unwrap());
+    let view: gpui::Entity<ktrlr_shell::ScriptView> = window.root(&mut context).unwrap().read_with(&context, |root, cx| root.0.read(cx).content().clone().downcast().unwrap());
 
     let inside = point(px(20.), px(20.));
     let pop_trigger = point(px(140.), px(20.));
@@ -1507,26 +1523,22 @@ export default class Demo extends View {
     context.run_until_parked();
     context.update(|window, cx| window.draw(cx).clear(cx));
 
-    let tree = context.update(|_, cx| {
-        view.read(cx).snapshot().map(ktrlr_shell::RenderSnapshot::debug_tree).unwrap_or_default()
-    });
+    let tree = context.update(|_, cx| view.read(cx).snapshot().map(ktrlr_shell::RenderSnapshot::debug_tree).unwrap_or_default());
     assert!(
-        tree.contains(
-            "log=down:back up:back down:forward up:forward out:back out:forward out:left out:back pop:true"
-        ),
+        tree.contains("log=down:back up:back down:forward up:forward out:back out:forward out:left out:back pop:true"),
         "expected back/forward handlers, on_mouse_down_out buttons, and back-button popover: {tree}"
     );
 }
 
 #[gpui::test]
 fn a_mod_reads_a_text_view_selection_once_it_settles(cx: &mut TestAppContext) {
-    use gpui::{
-        Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, VisualTestContext, point, px,
-    };
+    use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, VisualTestContext, point, px};
 
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();
-    std::fs::write(staged.0.join("main.js"), r#"
+    std::fs::write(
+        staged.0.join("main.js"),
+        r#"
 import { View, div } from "gpui-kit";
 import { TextView, v_flex } from "gpui-base";
 export default class Demo extends View {
@@ -1544,17 +1556,14 @@ export default class Demo extends View {
       .child(div().child(`log=${this.log.join(" ")}`));
   }
 }
-"#).unwrap();
+"#,
+    )
+    .unwrap();
     let runtime = ShellRuntime::new_isolated().unwrap();
-    let window = cx.add_window(|window, cx| {
-        RootedView(runtime.try_load(&staged.0, window, cx).unwrap())
-    });
+    let window = cx.add_window(|window, cx| RootedView(runtime.try_load(&staged.0, window, cx).unwrap()));
     let mut context = VisualTestContext::from_window(window.into(), cx);
     context.update(|window, cx| window.draw(cx).clear(cx));
-    let view: gpui::Entity<ktrlr_shell::ScriptView> = window
-        .root(&mut context)
-        .unwrap()
-        .read_with(&context, |root, cx| root.0.read(cx).content().clone().downcast().unwrap());
+    let view: gpui::Entity<ktrlr_shell::ScriptView> = window.root(&mut context).unwrap().read_with(&context, |root, cx| root.0.read(cx).content().clone().downcast().unwrap());
     let settle = |context: &mut VisualTestContext| {
         context.run_until_parked();
         context.update(|window, cx| window.draw(cx).clear(cx));
@@ -1568,11 +1577,7 @@ export default class Demo extends View {
         settle(context);
     };
 
-    let snapshot = |context: &VisualTestContext| {
-        view.read_with(context, |view, _| {
-            view.snapshot().map(ktrlr_shell::RenderSnapshot::debug_tree).unwrap_or_default()
-        })
-    };
+    let snapshot = |context: &VisualTestContext| view.read_with(context, |view, _| view.snapshot().map(ktrlr_shell::RenderSnapshot::debug_tree).unwrap_or_default());
 
     // A drag reports on release, with offsets into the Markdown it came from.
     context.simulate_mouse_down(point(px(1.), px(8.)), MouseButton::Left, Modifiers::default());
@@ -1582,11 +1587,7 @@ export default class Demo extends View {
     assert!(tree.contains("log=\""), "{tree}");
     context.simulate_mouse_up(point(px(290.), px(8.)), MouseButton::Left, Modifiers::default());
     settle(&mut context);
-    let (copy, select_all) = if cfg!(target_os = "macos") {
-        ("cmd-c", "cmd-a")
-    } else {
-        ("ctrl-c", "ctrl-a")
-    };
+    let (copy, select_all) = if cfg!(target_os = "macos") { ("cmd-c", "cmd-a") } else { ("ctrl-c", "ctrl-a") };
     let copied_text = |context: &mut VisualTestContext| {
         context.simulate_keystrokes(copy);
         context.update(|_, cx| cx.read_from_clipboard().unwrap().text().unwrap())
@@ -1604,10 +1605,7 @@ export default class Demo extends View {
     settle(&mut context);
     let tree = snapshot(&context);
     // The source range ends at the last selected character, before the `**`.
-    assert!(
-        tree.contains("log=😀 héllo wörld:😀 héllo **wörld:at 😀 héllo wörld:😀 héllo **wörld**:- null wörld:wörld:at null\""),
-        "{tree}"
-    );
+    assert!(tree.contains("log=😀 héllo wörld:😀 héllo **wörld:at 😀 héllo wörld:😀 héllo **wörld**:- null wörld:wörld:at null\""), "{tree}");
 }
 
 #[gpui::test]
@@ -1617,7 +1615,9 @@ fn a_mod_can_show_literal_html_in_a_markdown_text_view(cx: &mut TestAppContext) 
 
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();
-    std::fs::write(staged.0.join("main.js"), r#"
+    std::fs::write(
+        staged.0.join("main.js"),
+        r#"
 import { View, div } from "gpui-kit";
 import { TextView, v_flex } from "gpui-base";
 export default class Demo extends View {
@@ -1634,11 +1634,11 @@ export default class Demo extends View {
       .child(text);
   }
 }
-"#).unwrap();
+"#,
+    )
+    .unwrap();
     let runtime = ShellRuntime::new_isolated().unwrap();
-    let window = cx.add_window(|window, cx| {
-        RootedView(runtime.try_load(&staged.0, window, cx).unwrap())
-    });
+    let window = cx.add_window(|window, cx| RootedView(runtime.try_load(&staged.0, window, cx).unwrap()));
     let mut context = VisualTestContext::from_window(window.into(), cx);
     let click = |context: &mut VisualTestContext, y| {
         let position = point(px(8.), px(y));
@@ -1670,7 +1670,9 @@ fn a_mod_highlights_a_markdown_source_range(cx: &mut TestAppContext) {
 
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();
-    std::fs::write(staged.0.join("main.js"), r##"
+    std::fs::write(
+        staged.0.join("main.js"),
+        r##"
 import { View, div } from "gpui-kit";
 import { TextView, v_flex } from "gpui-base";
 export default class Demo extends View {
@@ -1689,20 +1691,18 @@ export default class Demo extends View {
       }));
   }
 }
-"##).unwrap();
+"##,
+    )
+    .unwrap();
     let runtime = ShellRuntime::new_isolated().unwrap();
-    let window = cx.add_window(|window, cx| {
-        RootedView(runtime.try_load(&staged.0, window, cx).unwrap())
-    });
+    let window = cx.add_window(|window, cx| RootedView(runtime.try_load(&staged.0, window, cx).unwrap()));
     let mut context = VisualTestContext::from_window(window.into(), cx);
     let painted = |context: &mut VisualTestContext| {
         context.run_until_parked();
         context.update(|window, cx| {
             window.draw(cx).clear(cx);
             let color: gpui::Background = gpui::rgb(0xbe3784).into();
-            window.painted_quads().into_iter()
-                .filter_map(|quad| (quad.background == color).then_some(quad.bounds))
-                .collect::<Vec<_>>()
+            window.painted_quads().into_iter().filter_map(|quad| (quad.background == color).then_some(quad.bounds)).collect::<Vec<_>>()
         })
     };
     let next = |context: &mut VisualTestContext| {
@@ -1765,7 +1765,21 @@ fn the_session_status_bar_shows_hives_chips_for_a_code_session_only(cx: &mut Tes
 
     let (tree, effects) = bar(session.clone(), json!({}));
     assert_eq!(empty(&effects), Some(json!(false)));
-    for (part, why) in [("feat/x", "the branch"), ("+12", "lines added"), ("−4", "lines removed"), ("status-dirty", "uncommitted mark"), ("status-unpushed", "unpushed mark"), ("#42", "the pull request"), ("git-pull-request-draft.svg", "a draft's icon"), ("x.svg", "failing checks"), ("Draft · Checks fail", "its tooltip"), ("status-copy", "copy link"), ("bug, ui", "the tags"), ("status-host", "the machine badge"), ("lab", "the machine")] {
+    for (part, why) in [
+        ("feat/x", "the branch"),
+        ("+12", "lines added"),
+        ("−4", "lines removed"),
+        ("status-dirty", "uncommitted mark"),
+        ("status-unpushed", "unpushed mark"),
+        ("#42", "the pull request"),
+        ("git-pull-request-draft.svg", "a draft's icon"),
+        ("x.svg", "failing checks"),
+        ("Draft · Checks fail", "its tooltip"),
+        ("status-copy", "copy link"),
+        ("bug, ui", "the tags"),
+        ("status-host", "the machine badge"),
+        ("lab", "the machine"),
+    ] {
         assert!(tree.contains(part), "{why} ({part}): {tree}");
     }
     assert!(!tree.contains("●"), "no round marker: {tree}");
@@ -1776,12 +1790,12 @@ fn the_session_status_bar_shows_hives_chips_for_a_code_session_only(cx: &mut Tes
     clean["pr"] = Value::Null;
     clean["machine"] = Value::Null;
     let (tree, _) = bar(clean, json!({}));
-    assert!(tree.contains("feat/x") && !tree.contains("status-diff") && !tree.contains("status-dirty") && !tree.contains("status-pr") && !tree.contains("status-host"), "a clean local branch with no pull request: {tree}");
+    assert!(
+        tree.contains("feat/x") && !tree.contains("status-diff") && !tree.contains("status-dirty") && !tree.contains("status-pr") && !tree.contains("status-host"),
+        "a clean local branch with no pull request: {tree}"
+    );
 
-    for (space, options, why) in [
-        (json!({"session": false, "git": null, "pr": null, "branch": "main"}), json!({}), "a plain space"),
-        (session, json!({"status_bar": false}), "the option off"),
-    ] {
+    for (space, options, why) in [(json!({"session": false, "git": null, "pr": null, "branch": "main"}), json!({}), "a plain space"), (session, json!({"status_bar": false}), "the option off")] {
         let (_, effects) = bar(space, options);
         assert_eq!(empty(&effects), Some(json!(true)), "{why} hides the block");
     }
@@ -1799,9 +1813,11 @@ fn check_materializes_retained_elements_in_a_rendered_view(cx: &mut TestAppConte
         "div().w(100).h(50).left(10).spring('left')",
         "div().opacity(0.5).transition('opacity', 200)",
     ] {
-        std::fs::write(staged.0.join("main.js"), format!(
-            "import {{ View, div }} from 'gpui-kit'; import {{ v_flex, v_virtual_list }} from 'gpui-base'; export default class Demo extends View {{ render() {{ return {body}; }} }}"
-        )).unwrap();
+        std::fs::write(
+            staged.0.join("main.js"),
+            format!("import {{ View, div }} from 'gpui-kit'; import {{ v_flex, v_virtual_list }} from 'gpui-base'; export default class Demo extends View {{ render() {{ return {body}; }} }}"),
+        )
+        .unwrap();
         let runtime = ShellRuntime::new_isolated().unwrap();
         let window = cx.add_window(|_, _| Empty);
         let description = window.update(cx, |_, window, cx| runtime.check(&staged.0, window, cx)).unwrap().unwrap();
@@ -1851,10 +1867,7 @@ fn rebuilt_machine_offers_connect_only_for_identity_mismatch(cx: &mut TestAppCon
         ("unreachable", "a different core answers there", false),
         ("connected", "a different core answers there (\"new-id\")", false),
     ] {
-        let setup = format!(
-            "this.spaces.machines = [{{name:'cloud', state:{}, why:{}, target:'host'}}]; this.spaces.folded.add('cloud');",
-            json!(state), json!(why)
-        );
+        let setup = format!("this.spaces.machines = [{{name:'cloud', state:{}, why:{}, target:'host'}}]; this.spaces.folded.add('cloud');", json!(state), json!(why));
         let tree = describe(cx, &staged, "mods/sheet-side", false, json!({"part":"spaces"}), updates("current", "current"), Some(&setup)).unwrap();
         assert_eq!(tree.contains("machine-connect-cloud"), offered, "{state}/{why}: {tree}");
         assert_eq!(tree.contains("rebuilt ·"), offered, "{tree}");
@@ -1873,7 +1886,9 @@ fn machine_logout_warning_tracks_current_remote_state(cx: &mut TestAppContext) {
         let tree = describe(cx, &staged, "mods/machine-add", false, props(), updates("current", "current"), Some(&setup)).unwrap();
         assert_eq!(tree.contains("Agents on cloud stop when you disconnect"), state == "false", "{tree}");
         assert_eq!(tree.contains("ma-logout-copy-cloud"), state == "false", "{tree}");
-        if state == "false" { assert!(tree.contains("sudo loginctl enable-linger -- -alice"), "{tree}"); }
+        if state == "false" {
+            assert!(tree.contains("sudo loginctl enable-linger -- -alice"), "{tree}");
+        }
         let setup = format!("this.spaces.machines = [{{name:'cloud', target:'host', state:'connected', keeps_running_after_logout:{state}}}];");
         let tree = describe(cx, &staged, "mods/sheet-side", false, json!({"part":"spaces"}), updates("current", "current"), Some(&setup)).unwrap();
         assert_eq!(tree.contains("machine-logout-cloud"), state == "false", "{tree}");
@@ -1884,10 +1899,8 @@ fn machine_logout_warning_tracks_current_remote_state(cx: &mut TestAppContext) {
 fn machine_picker_keeps_long_lists_scrollable(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();
-    let tree = describe(
-        cx, &staged, "mods/machine-add", false, props(), updates("current", "current"),
-        Some("this.hosts = Array.from({length: 30}, (_, i) => ({alias: `host-${i}`, aliases: []}));"),
-    ).unwrap();
+    let tree = describe(cx, &staged, "mods/machine-add", false, props(), updates("current", "current"), Some("this.hosts = Array.from({length: 30}, (_, i) => ({alias: `host-${i}`, aliases: []}));"))
+        .unwrap();
     let scroll = tree.lines().find(|line| line.contains("ma-hosts")).unwrap();
     assert!(scroll.contains("overflow_y_scroll") && !scroll.contains("overflow_y_scrollbar"), "{tree}");
     assert!(scroll.contains(".min_h[Number(0.0)]"), "{tree}");
@@ -1903,17 +1916,17 @@ fn machine_add_needing_input_keeps_the_picker_and_shows_instructions(cx: &mut Te
     let policy = super::with_ui_module(Policy::new()).with_host_module(module(fixture(false, props(), updates("current", "current")), calls.clone())).unwrap();
     let root = staged.wrapper("mods/machine-add", "this.typed = 'host'; this.add('host', cx);");
     let window = cx.add_window(|_, _| Empty);
-    let mut session = window.update(cx, |_, window, cx| {
-        DescriptionSession::load(ShellRuntime::new_isolated().unwrap(), root, policy, window, cx).unwrap()
-    }).unwrap();
+    let mut session = window.update(cx, |_, window, cx| DescriptionSession::load(ShellRuntime::new_isolated().unwrap(), root, policy, window, cx).unwrap()).unwrap();
     cx.run_until_parked();
-    window.update(cx, |_, window, cx| {
-        let tree = session.describe(window, cx).unwrap();
-        assert!(tree.contains("machine-add"), "{tree}");
-        assert!(tree.contains("ma-message-host"), "{tree}");
-        assert!(tree.contains("hc machine add host"), "{tree}");
-        window.remove_window();
-    }).unwrap();
+    window
+        .update(cx, |_, window, cx| {
+            let tree = session.describe(window, cx).unwrap();
+            assert!(tree.contains("machine-add"), "{tree}");
+            assert!(tree.contains("ma-message-host"), "{tree}");
+            assert!(tree.contains("hc machine add host"), "{tree}");
+            window.remove_window();
+        })
+        .unwrap();
     let calls = calls.borrow();
     assert!(calls.unexpected.is_empty(), "{:?}", calls.unexpected);
     assert!(!calls.effects.iter().any(|(name, _)| name == "openOverlay" || name == "closeOverlay"), "the picker stays open without a setup dialog");
@@ -1935,18 +1948,19 @@ fn palette_lists_the_entries_mods_declare_in_their_mod_json(cx: &mut TestAppCont
     let policy = super::with_ui_module(Policy::new())
         .with_storage_path(staged.0.join("store-palette.json"))
         .with_capabilities(capabilities_at(home, staged.0.clone(), true))
-        .with_host_module(module(values, calls.clone())).unwrap();
+        .with_host_module(module(values, calls.clone()))
+        .unwrap();
     let root = staged.wrapper("frame/palette", "this.query = 'zebra';");
     let window = cx.add_window(|_, _| Empty);
-    let mut session = window.update(cx, |_, window, cx| {
-        DescriptionSession::load(ShellRuntime::new_isolated().unwrap(), root, policy, window, cx).unwrap()
-    }).unwrap();
+    let mut session = window.update(cx, |_, window, cx| DescriptionSession::load(ShellRuntime::new_isolated().unwrap(), root, policy, window, cx).unwrap()).unwrap();
     cx.run_until_parked();
-    window.update(cx, |_, window, cx| {
-        let tree = session.describe(window, cx).unwrap();
-        assert!(tree.contains("Probe entry"), "{tree}");
-        window.remove_window();
-    }).unwrap();
+    window
+        .update(cx, |_, window, cx| {
+            let tree = session.describe(window, cx).unwrap();
+            assert!(tree.contains("Probe entry"), "{tree}");
+            window.remove_window();
+        })
+        .unwrap();
     cx.run_until_parked();
     assert!(calls.borrow().unexpected.is_empty(), "{:?}", calls.borrow().unexpected);
 }
@@ -1979,7 +1993,19 @@ fn settings_alerts_lists_the_notification_choices(cx: &mut TestAppContext) {
         values.insert("window".into(), json!({"platform":platform}));
         let tree = describe_with_values(cx, &staged, "frame/settings", values, Some("this.loaded = true;")).unwrap();
         assert!(tree.contains("Notifications") && tree.contains("Sounds"), "{platform}: {tree}");
-        for id in ["st-n-desktop", "st-n-event-needs_you", "st-n-event-finished", "st-n-event-stopped", "st-n-kind-code", "st-n-kind-chat", "st-n-kind-terminal", "st-n-kind-remote", "st-n-dnd", "st-n-quiet", "st-n-tags"] {
+        for id in [
+            "st-n-desktop",
+            "st-n-event-needs_you",
+            "st-n-event-finished",
+            "st-n-event-stopped",
+            "st-n-kind-code",
+            "st-n-kind-chat",
+            "st-n-kind-terminal",
+            "st-n-kind-remote",
+            "st-n-dnd",
+            "st-n-quiet",
+            "st-n-tags",
+        ] {
             assert!(tree.contains(id), "{platform}: {id} missing: {tree}");
         }
         assert_eq!(tree.contains("st-n-bounce"), platform == "macos", "the Dock only bounces on macOS: {platform}");
@@ -2069,21 +2095,21 @@ fn settings_sections_and_updates(cx: &mut TestAppContext) {
         for core in ["current", "ready", "error", "managed", "updating"] {
             let mut p = props();
             p["section"] = json!("updates");
-            let tree = describe(cx, &staged, "frame/settings", true, p, updates(app, core), None)
-                .unwrap_or_else(|e| panic!("updates/{app}/{core}: {e:#}"));
+            let tree = describe(cx, &staged, "frame/settings", true, p, updates(app, core), None).unwrap_or_else(|e| panic!("updates/{app}/{core}: {e:#}"));
             if app == "current" && core == "current" {
-                assert!(
-                    tree.contains("check-app") && tree.contains("check-core"),
-                    "both update buttons must exist: {tree}"
-                );
+                assert!(tree.contains("check-app") && tree.contains("check-core"), "both update buttons must exist: {tree}");
             }
         }
     }
     for (checking, checked, asked) in [
-        (false, None, false), (false, None, true),
-        (true, None, false), (true, None, true),
-        (true, Some(1700000000u64), false), (true, Some(1700000000), true),
-        (false, Some(1700000000), false), (false, Some(1700000000), true),
+        (false, None, false),
+        (false, None, true),
+        (true, None, false),
+        (true, None, true),
+        (true, Some(1700000000u64), false),
+        (true, Some(1700000000), true),
+        (false, Some(1700000000), false),
+        (false, Some(1700000000), true),
     ] {
         let mut p = props();
         p["section"] = json!("updates");
@@ -2097,14 +2123,26 @@ fn settings_sections_and_updates(cx: &mut TestAppContext) {
         if !checking && checked.is_none() {
             assert!(tree.contains("check-app") && tree.contains("check-core"), "failed checks must remain retryable: {tree}");
         }
-        assert!(tree.contains(if checking { "Checking" } else if succeeded { "Up to date" } else { "Check your connection" }), "check status missing: {tree}");
+        assert!(
+            tree.contains(if checking {
+                "Checking"
+            } else if succeeded {
+                "Up to date"
+            } else {
+                "Check your connection"
+            }),
+            "check status missing: {tree}"
+        );
     }
     eprintln!("27 settings cases, each twice: {:?}", start.elapsed());
 }
 
 #[gpui::test]
 fn animated_images_advance_with_explicit_and_implicit_ids(cx: &mut TestAppContext) {
-    use gpui::{Styled as _, http_client::{AsyncBody, FakeHttpClient, Response}};
+    use gpui::{
+        Styled as _,
+        http_client::{AsyncBody, FakeHttpClient, Response},
+    };
     use image::{Delay, Frame, Rgba, RgbaImage, codecs::gif::GifEncoder};
     use std::{sync::Arc, time::Duration};
 
@@ -2130,7 +2168,10 @@ fn animated_images_advance_with_explicit_and_implicit_ids(cx: &mut TestAppContex
     for explicit in [false, true] {
         let runtime = ShellRuntime::new_isolated().unwrap();
         let url = format!("https://images.example/animation-{explicit}.gif");
-        let source = format!("import {{ View, image }} from 'gpui-kit'; export default class Demo extends View {{ render() {{ return image('{url}'){}.size(20); }} }}", if explicit { ".id('clip')" } else { "" });
+        let source = format!(
+            "import {{ View, image }} from 'gpui-kit'; export default class Demo extends View {{ render() {{ return image('{url}'){}.size(20); }} }}",
+            if explicit { ".id('clip')" } else { "" }
+        );
         std::fs::write(staged.0.join("main.js"), source).unwrap();
         let context = cx.add_empty_window();
         let view = context.update(|window, cx| {
@@ -2162,7 +2203,9 @@ fn animated_images_advance_with_explicit_and_implicit_ids(cx: &mut TestAppContex
             window.activate_window();
         });
         context.run_until_parked();
-        context.update(|window, cx| { window.replace_root(cx, |_, _| AnimationRoot(view.clone())); });
+        context.update(|window, cx| {
+            window.replace_root(cx, |_, _| AnimationRoot(view.clone()));
+        });
         let draw = |context: &mut gpui::VisualTestContext| {
             context.update(|window, cx| {
                 window.simulate_next_frame(cx);
@@ -2183,7 +2226,9 @@ fn animated_images_advance_with_explicit_and_implicit_ids(cx: &mut TestAppContex
         draw(context);
         assert!(context.update(|window, _| window.has_image_frame_atlas_entry(&data, 0)));
         assert!(context.update(|window, _| window.has_image_frame_atlas_entry(&data, 1)));
-        context.update(|window, cx| { window.replace_root(cx, |_, _| Empty); });
+        context.update(|window, cx| {
+            window.replace_root(cx, |_, _| Empty);
+        });
         context.deactivate_window();
     }
 }
@@ -2245,30 +2290,12 @@ fn local_state_and_overlay_initial_descriptions(cx: &mut TestAppContext) {
     let start = Instant::now();
     let staged = Staged::new();
     for page in 1..=5 {
-        let tree = describe(
-            cx,
-            &staged,
-            "frame/welcome",
-            true,
-            props(),
-            updates("current", "current"),
-            Some(&format!("this.page = {page};")),
-        )
-        .unwrap();
+        let tree = describe(cx, &staged, "frame/welcome", true, props(), updates("current", "current"), Some(&format!("this.page = {page};"))).unwrap();
         let expected = ["Which agents do you use?", "Let your agents drive Ktrlr", "Where are your repos?", "What do you want to see?", "Ready"][page - 1];
         assert!(tree.contains(expected), "welcome page {page}: {tree}");
     }
     for query in ["settings", "zzqxjv"] {
-        let tree = describe(
-            cx,
-            &staged,
-            "frame/palette",
-            true,
-            props(),
-            updates("current", "current"),
-            Some(&format!("this.query = {query:?};")),
-        )
-        .unwrap();
+        let tree = describe(cx, &staged, "frame/palette", true, props(), updates("current", "current"), Some(&format!("this.query = {query:?};"))).unwrap();
         // The query sits in a native text field; what the list shows tells it apart.
         // The palette matches letters in order across command descriptions, so the
         // miss query must use letters no description has in that order.
@@ -2281,10 +2308,7 @@ fn local_state_and_overlay_initial_descriptions(cx: &mut TestAppContext) {
         ("mods/menu", json!({"tab":"tab","target":{"id":"tab1","space":"s1"}})),
         ("mods/menu", json!({"tab":"space","target":{"id":"s1"}})),
         ("mods/prompt", json!({"machines":true})),
-        (
-            "mods/toast",
-            json!({"title":"Done","body":"Build complete","level":"success","action":{"name":"app.help"}}),
-        ),
+        ("mods/toast", json!({"title":"Done","body":"Build complete","level":"success","action":{"name":"app.help"}})),
         ("mods/peek", json!({"terminal":"t1"})),
         ("mods/peek", json!({"terminal":"missing"})),
     ];
@@ -2316,11 +2340,7 @@ fn duplicate_element_negative_control(cx: &mut TestAppContext) {
 #[gpui::test]
 fn shipped_layouts_and_keys(cx: &mut gpui::TestAppContext) {
     let staged = Staged::new();
-    let mods: BTreeSet<_> = staged
-        .entries()
-        .into_iter()
-        .filter_map(|p| p.strip_prefix("mods/").map(str::to_owned))
-        .collect();
+    let mods: BTreeSet<_> = staged.entries().into_iter().filter_map(|p| p.strip_prefix("mods/").map(str::to_owned)).collect();
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("defaults/layouts");
     let mut layouts = BTreeSet::new();
     fn references(v: &Value, mods: &BTreeSet<String>) {
@@ -2353,10 +2373,7 @@ fn shipped_layouts_and_keys(cx: &mut gpui::TestAppContext) {
     }
     assert_eq!(layouts, crate::window::shipped_layouts().into_iter().map(str::to_owned).collect());
     let mod_commands = ["ribbon.next"];
-    for text in [
-        include_str!("../../defaults/keys.json"),
-        include_str!("../../defaults/keys.macos.json"),
-    ] {
+    for text in [include_str!("../../defaults/keys.json"), include_str!("../../defaults/keys.macos.json")] {
         cx.read(|cx| crate::keys::parse(text, cx)).unwrap();
         let sections: BTreeMap<String, BTreeMap<String, String>> = serde_json::from_str(text).unwrap();
         for bindings in sections.values() {
@@ -2393,14 +2410,15 @@ fn palette_scrolls_the_selection_into_view(cx: &mut TestAppContext) {
     let tabs: Vec<Value> = (1..=12)
         .map(|i| json!({"id":format!("tab{i}"),"index":i,"name":format!("Task {i}"),"named":true,"active":i==1,"status":"done","panes":1,"zoomed":false,"settled":false,"settled_at":null,"unseen":false,"changed_at":null,"working_since":null}))
         .collect();
-    values.insert("spaces".into(), json!([
-        {"id":"s1","index":1,"name":"Local","title":"Local","folder":"/fixture/project","machine":null,"branch":"main","active":true,"status":"working","tabs":tabs}
-    ]));
+    values.insert(
+        "spaces".into(),
+        json!([
+            {"id":"s1","index":1,"name":"Local","title":"Local","folder":"/fixture/project","machine":null,"branch":"main","active":true,"status":"working","tabs":tabs}
+        ]),
+    );
     // Selecting the last row (with the arrows) must scroll it into the visible list.
     let tree = describe_with_values(cx, &staged, "frame/palette", values, Some("this.scope = 'goto'; this.at = 999; cx.notify();")).unwrap();
-    let top = tree.lines()
-        .find(|l| l.contains("pl-") && l.contains(".top[Number(") && l.contains("bg["))
-        .unwrap_or_else(|| panic!("selected row missing: {tree}"));
+    let top = tree.lines().find(|l| l.contains("pl-") && l.contains(".top[Number(") && l.contains("bg[")).unwrap_or_else(|| panic!("selected row missing: {tree}"));
     let px: f64 = top.split(".top[Number(").nth(1).unwrap().split(")").next().unwrap().parse().unwrap();
     assert!(px <= 9.0 * 40.0 - 40.0, "selected row at {px}px is below the visible list: {tree}");
 }
@@ -2419,9 +2437,12 @@ fn palette_go_to_names_sessions_and_tabs_like_the_tree(cx: &mut TestAppContext) 
         {"id":"hive-y940sb","index":1,"name":"hive-y940sb","title":"Fix the login race","repo":"hay-kot/hive","folder":"/fixture/hive","machine":null,"plain":false,"session":true,"branch":"fix/login","active":true,"status":"working","color":"ansi4","tabs":[tab("tab1", "1", false), tasks]},
         {"id":"terminals","index":2,"name":"~","title":"~","repo":null,"folder":"","machine":null,"plain":true,"session":false,"branch":null,"active":false,"status":"working","color":null,"tabs":[tab("tab3", "logs", true)]}
     ]));
-    values.insert("panes".into(), json!([
-        {"pane":"p1","terminal":"t1","tab":"tab1","title":"Claude Code","program":{"key":"claude","name":"Claude","icon":null,"tint":true,"agent":true}}
-    ]));
+    values.insert(
+        "panes".into(),
+        json!([
+            {"pane":"p1","terminal":"t1","tab":"tab1","title":"Claude Code","program":{"key":"claude","name":"Claude","icon":null,"tint":true,"agent":true}}
+        ]),
+    );
     let tree = describe_with_values(cx, &staged, "frame/palette", values.clone(), Some("this.scope = 'goto'; cx.notify();")).unwrap();
     for want in ["Fix the login race", "hay-kot/hive · fix/login", "\"Claude\"", "\"Tasks\"", "Terminals", "logs", "New session…", "New terminal", "New Tasks tab", "Go to"] {
         assert!(tree.contains(want), "{want} missing: {tree}");
@@ -2449,16 +2470,9 @@ fn settings_machines_shows_wsl_distros_on_windows(cx: &mut TestAppContext) {
     values.get_mut("window").unwrap()["platform"] = json!("windows");
     let calls = Rc::new(RefCell::new(Calls::default()));
     let policy = super::with_ui_module(Policy::new()).with_host_module(module(values, calls.clone())).unwrap();
-    let root = staged.wrapper(
-        "frame/settings",
-        "this.picking = 'wsl'; cx.spawn(async (cx) => { await this.loadWsl(); this.selectWsl('Debian', cx); });",
-    );
+    let root = staged.wrapper("frame/settings", "this.picking = 'wsl'; cx.spawn(async (cx) => { await this.loadWsl(); this.selectWsl('Debian', cx); });");
     let window = cx.add_window(|_, _| Empty);
-    let mut session = window
-        .update(cx, |_, window, cx| {
-            DescriptionSession::load(ShellRuntime::new_isolated().unwrap(), root, policy, window, cx).unwrap()
-        })
-        .unwrap();
+    let mut session = window.update(cx, |_, window, cx| DescriptionSession::load(ShellRuntime::new_isolated().unwrap(), root, policy, window, cx).unwrap()).unwrap();
     cx.run_until_parked();
     let tree = window
         .update(cx, |_, window, cx| {
@@ -2484,11 +2498,7 @@ fn settings_machines_shows_wsl_distros_on_windows(cx: &mut TestAppContext) {
     let policy3 = super::with_ui_module(Policy::new()).with_host_module(module(values3, calls3.clone())).unwrap();
     let root3 = staged.wrapper("frame/settings", "this.picking = 'wsl';");
     let window3 = cx.add_window(|_, _| Empty);
-    let mut session3 = window3
-        .update(cx, |_, window, cx| {
-            DescriptionSession::load(ShellRuntime::new_isolated().unwrap(), root3, policy3, window, cx).unwrap()
-        })
-        .unwrap();
+    let mut session3 = window3.update(cx, |_, window, cx| DescriptionSession::load(ShellRuntime::new_isolated().unwrap(), root3, policy3, window, cx).unwrap()).unwrap();
     cx.run_until_parked();
     let tree3 = window3
         .update(cx, |_, window, cx| {
@@ -2498,10 +2508,7 @@ fn settings_machines_shows_wsl_distros_on_windows(cx: &mut TestAppContext) {
         })
         .unwrap();
     assert!(calls3.borrow().unexpected.is_empty(), "{:?}", calls3.borrow().unexpected);
-    assert!(
-        tree3.contains("Popup \"st-wsl-popover\"") && tree3.contains("@trigger") && tree3.contains("@content"),
-        "dropdown must open in an anchored Popup attached to its trigger button: {tree3}"
-    );
+    assert!(tree3.contains("Popup \"st-wsl-popover\"") && tree3.contains("@trigger") && tree3.contains("@content"), "dropdown must open in an anchored Popup attached to its trigger button: {tree3}");
     assert!(tree3.contains("st-wsl-list"), "dropdown list must render when picking='wsl': {tree3}");
     let list_line = tree3.lines().find(|l| l.contains("st-wsl-list")).unwrap();
     assert!(!list_line.contains(".w_full"), "dropdown popover must not stretch w_full: {list_line}");
@@ -2515,14 +2522,7 @@ fn settings_machines_shows_wsl_distros_on_windows(cx: &mut TestAppContext) {
     p4["section"] = json!("machines");
     let mut values4 = fixture(true, p4, updates("current", "current"));
     values4.get_mut("window").unwrap()["platform"] = json!("windows");
-    let tree4 = describe_with_values(
-        cx,
-        &staged,
-        "frame/settings",
-        values4,
-        Some("this.wslDistros = ['Ubuntu']; this.person.wsl = 'Ubuntu';"),
-    )
-    .unwrap();
+    let tree4 = describe_with_values(cx, &staged, "frame/settings", values4, Some("this.wslDistros = ['Ubuntu']; this.person.wsl = 'Ubuntu';")).unwrap();
     assert!(tree4.contains("Restart to switch to Ubuntu"), "pending distro must be explicit: {tree4}");
     assert!(tree4.contains("st-wsl-button") && tree4.contains("Ubuntu (WSL)"), "selector must show the saved choice: {tree4}");
     assert!(tree4.contains("Connected · hc"), "active connection must remain visible: {tree4}");
@@ -2560,13 +2560,7 @@ fn settings_wsl_distinguishes_active_and_pending_distros(cx: &mut TestAppContext
     values.get_mut("window").unwrap()["platform"] = json!("windows");
     values.get_mut("settings").unwrap()["wsl"] = json!("Ubuntu");
     values.get_mut("updates").unwrap()["core"]["version"] = Value::Null;
-    let tree = describe_with_values(
-        cx,
-        &staged,
-        "frame/settings",
-        values,
-        Some("this.wslDistros = ['Ubuntu', 'Debian']; this.person.wsl = 'Debian';"),
-    ).unwrap();
+    let tree = describe_with_values(cx, &staged, "frame/settings", values, Some("this.wslDistros = ['Ubuntu', 'Debian']; this.person.wsl = 'Debian';")).unwrap();
     assert!(tree.contains("WSL (Ubuntu)"), "active distro remains Ubuntu until restart: {tree}");
     assert!(tree.contains("Restart to switch to Debian"), "pending distro must be explicit even before core version arrives: {tree}");
     assert!(tree.contains("st-wsl-restart"), "restart must not depend on the core version check: {tree}");
@@ -2582,7 +2576,10 @@ fn sidebar_terminal_rows_match_the_pinned_rows(cx: &mut TestAppContext) {
     let pane = |id: &str, display: &str, detail: Option<&str>, focused: bool| json!({"pane":id,"terminal":format!("t-{id}"),"tab":format!("tab-{id}"),"title":"zsh","name":null,"display":display,"detail":detail,"cwd":"/srv/a/very/long/parent/path/api","program":shell,"focused":focused,"zoomed":false});
     let tab = |id: &str| json!({"id":format!("tab-{id}"),"index":1,"name":"shell","named":false,"active":true,"status":null,"panes":1,"zoomed":false});
     let mut values = fixture(true, json!({"part":"terminals"}), updates("current", "current"));
-    values.insert("spaces".into(), json!([{"id":"terminals","index":1,"name":"~","folder":"","machine":null,"plain":true,"session":false,"branch":null,"active":true,"status":null,"tabs":[tab("p1"), tab("p2")]}]));
+    values.insert(
+        "spaces".into(),
+        json!([{"id":"terminals","index":1,"name":"~","folder":"","machine":null,"plain":true,"session":false,"branch":null,"active":true,"status":null,"tabs":[tab("p1"), tab("p2")]}]),
+    );
     values.insert("panes".into(), json!([pane("p1", "api", Some("/srv/a/very/long/parent/path"), true), pane("p2", "~", None, false)]));
     let tree = describe_with_values(cx, &staged, "mods/sheet-side", values, None).unwrap();
     let line = |id: &str| tree.lines().find(|l| l.contains(&format!("\"{id}\""))).unwrap_or_else(|| panic!("{id} missing: {tree}")).to_owned();
@@ -2607,7 +2604,9 @@ fn toast_shows_a_quiet_detail_line_under_the_body(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();
     let mut p = props();
-    p.as_object_mut().unwrap().extend(json!({"title":"ktrlr-gate finished","body":"Fix the sidebar rows","detail":"hay-kot/ktrlr · Claude","level":"info","fitHeight":true}).as_object().unwrap().clone());
+    p.as_object_mut()
+        .unwrap()
+        .extend(json!({"title":"ktrlr-gate finished","body":"Fix the sidebar rows","detail":"hay-kot/ktrlr · Claude","level":"info","fitHeight":true}).as_object().unwrap().clone());
     let tree = describe(cx, &staged, "mods/toast", true, p.clone(), updates("current", "current"), None).unwrap();
     let at = |label: &str| tree.find(label).unwrap_or_else(|| panic!("{label} missing: {tree}"));
     assert!(at("ktrlr-gate finished") < at("Fix the sidebar rows") && at("Fix the sidebar rows") < at("hay-kot/ktrlr · Claude"), "{tree}");
@@ -2624,7 +2623,9 @@ fn a_blocked_toast_has_an_amber_bar_and_every_mark_sits_level_with_the_title(cx:
     let staged = Staged::new();
     let tree = |cx: &mut TestAppContext, level: &str| {
         let mut p = props();
-        p.as_object_mut().unwrap().extend(json!({"title":"ktrlr-gate needs you","body":"approve Bash: rm -rf target","detail":"hay-kot/ktrlr · Claude","level":level,"fitHeight":true}).as_object().unwrap().clone());
+        p.as_object_mut()
+            .unwrap()
+            .extend(json!({"title":"ktrlr-gate needs you","body":"approve Bash: rm -rf target","detail":"hay-kot/ktrlr · Claude","level":level,"fitHeight":true}).as_object().unwrap().clone());
         describe(cx, &staged, "mods/toast", true, p, updates("current", "current"), None).unwrap()
     };
     let attr = |line: &str, name: &str| line.split(&format!(".{name}[Str(\"")).nth(1).and_then(|r| r.split('"').next()).map(str::to_owned);
@@ -2679,7 +2680,10 @@ fn sidebar_empty_hints_take_a_rows_place(cx: &mut TestAppContext) {
         for name in ["mt", "pl", "pr"] {
             assert_eq!(attr(&hint, name), attr(&row, name), "{id} .{name} matches a row: {hint} / {row}");
         }
-        let px = |v: Option<String>| v.and_then(|v| v.trim_start_matches("Number(").trim_end_matches(')').trim_matches(|c| c == '"' || c == 'p' || c == 'x' || c == ')').trim_start_matches("Str(\"").parse::<f32>().ok()).unwrap_or_else(|| panic!("{hint}"));
+        let px = |v: Option<String>| {
+            v.and_then(|v| v.trim_start_matches("Number(").trim_end_matches(')').trim_matches(|c| c == '"' || c == 'p' || c == 'x' || c == ')').trim_start_matches("Str(\"").parse::<f32>().ok())
+                .unwrap_or_else(|| panic!("{hint}"))
+        };
         assert_eq!(2.0 * px(attr(&hint, "py")) + px(attr(&hint, "line_height")), px(attr(&row, "h")), "{id}: one line of it is a row tall: {hint} / {row}");
         assert!(!hint.contains(" .flex"), "{id} wraps, so it is not a flex row: {hint}");
     }
@@ -2712,11 +2716,14 @@ fn machine_update_lists_each_outdated_machine_with_its_version_and_the_hubs(cx: 
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();
     let mut values = fixture(false, props(), updates("current", "current"));
-    values.insert("daemonMachines".into(), json!([
-        {"name": "box", "link": "connected", "version": "0.0.9", "outdated": true},
-        {"name": "cloud", "link": "not_installed", "outdated": true},
-        {"name": "lab", "link": "connected", "version": "0.1.0", "outdated": false},
-    ]));
+    values.insert(
+        "daemonMachines".into(),
+        json!([
+            {"name": "box", "link": "connected", "version": "0.0.9", "outdated": true},
+            {"name": "cloud", "link": "not_installed", "outdated": true},
+            {"name": "lab", "link": "connected", "version": "0.1.0", "outdated": false},
+        ]),
+    );
     let tree = describe_with_values(cx, &staged, "mods/machine-update", values, None).unwrap();
     assert!(tree.contains("mu-row-box") && tree.contains("ktrl 0.0.9 → 0.1.0 · connected"), "{tree}");
     assert!(tree.contains("mu-row-cloud") && tree.contains("not installed → 0.1.0 · ktrl not installed"), "{tree}");
@@ -2734,7 +2741,9 @@ fn a_mod_markdown_code_block_gets_the_apps_copy_button(cx: &mut TestAppContext) 
     cx.update(ktrlr_shell::init);
     cx.update(|cx| ktrlr_shell::set_markdown_host(cx, crate::markdown::body::for_mods));
     let staged = Staged::new();
-    std::fs::write(staged.0.join("main.js"), r##"
+    std::fs::write(
+        staged.0.join("main.js"),
+        r##"
 import { View, div } from "gpui-kit";
 import { TextView } from "gpui-base";
 export default class Demo extends View {
@@ -2742,11 +2751,11 @@ export default class Demo extends View {
     return div().w(400).child(TextView.markdown("text", "Run:\n\n```sh\nktrl task list\n```\n"));
   }
 }
-"##).unwrap();
+"##,
+    )
+    .unwrap();
     let runtime = ShellRuntime::new_isolated().unwrap();
-    let window = cx.add_window(|window, cx| {
-        RootedView(runtime.try_load(&staged.0, window, cx).unwrap())
-    });
+    let window = cx.add_window(|window, cx| RootedView(runtime.try_load(&staged.0, window, cx).unwrap()));
     let mut context = VisualTestContext::from_window(window.into(), cx);
     context.run_until_parked();
     context.update(|window, cx| window.draw(cx).clear(cx));

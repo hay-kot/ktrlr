@@ -1,4 +1,3 @@
-
 mod common;
 
 use std::io::{BufRead, BufReader, Write};
@@ -17,13 +16,7 @@ struct McpSession {
 
 impl McpSession {
     fn spawn(s: &Scratch, args: &[&str]) -> Self {
-        let mut child = s
-            .command(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
+        let mut child = s.command(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
         let stdin = child.stdin.take().unwrap();
         let stdout = child.stdout.take().unwrap();
         // A reader thread lets every read have a deadline.
@@ -35,11 +28,7 @@ impl McpSession {
                 }
             }
         });
-        McpSession {
-            child,
-            stdin,
-            lines,
-        }
+        McpSession { child, stdin, lines }
     }
 
     fn send(&mut self, message: Value) {
@@ -83,10 +72,7 @@ fn tools_round_trip_through_the_daemon() {
     let tools = listed["result"]["tools"].as_array().unwrap();
     assert_eq!(tools.len(), 10);
     assert!(tools.iter().all(|t| t["inputSchema"].is_object()));
-    assert!(
-        !s.dir.path().join("s.sock").exists(),
-        "listing tools does not start the daemon"
-    );
+    assert!(!s.dir.path().join("s.sock").exists(), "listing tools does not start the daemon");
 
     let created = mcp.request(
         3,
@@ -103,11 +89,7 @@ fn tools_round_trip_through_the_daemon() {
     let text: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(text, result["structuredContent"]);
 
-    let missing = mcp.request(
-        4,
-        "tools/call",
-        json!({"name": "task_show", "arguments": {"id": "t-nope"}}),
-    );
+    let missing = mcp.request(4, "tools/call", json!({"name": "task_show", "arguments": {"id": "t-nope"}}));
     assert!(missing.get("error").is_none(), "{missing}");
     assert_eq!(missing["result"]["isError"], json!(true));
     let text = missing["result"]["content"][0]["text"].as_str().unwrap();

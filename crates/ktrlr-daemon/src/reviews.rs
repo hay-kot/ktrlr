@@ -5,7 +5,11 @@ use std::path::Path;
 use std::sync::Arc;
 
 use gitdiff::{Base, FileState, Repo, Row, Side, Target, span_quote};
-use ktrlr_ops::agent::reviews::{CommentInput, DraftKind, MAX_QUOTED_ROWS, NormalizedComment, ReviewClear, ReviewComment, ReviewCommentIn, ReviewSend, ReviewSendIn, ReviewSendOut, ReviewUncomment, ReviewUncommentIn, ReviewClearIn, ReviewClearOut, ReviewDismiss, ReviewDismissIn, ReviewList, ReviewListIn, ReviewListOut, ReviewPut, ReviewPutIn, ReviewReply, ReviewReplyIn, ReviewSeen, ReviewSeenIn, ReviewStateIn, ReviewStateOp, ReviewViewed, ReviewViewedIn, DEFAULT_LIST_LIMIT};
+use ktrlr_ops::agent::reviews::{
+    CommentInput, DEFAULT_LIST_LIMIT, DraftKind, MAX_QUOTED_ROWS, NormalizedComment, ReviewClear, ReviewClearIn, ReviewClearOut, ReviewComment, ReviewCommentIn, ReviewDismiss, ReviewDismissIn,
+    ReviewList, ReviewListIn, ReviewListOut, ReviewPut, ReviewPutIn, ReviewReply, ReviewReplyIn, ReviewSeen, ReviewSeenIn, ReviewSend, ReviewSendIn, ReviewSendOut, ReviewStateIn, ReviewStateOp,
+    ReviewUncomment, ReviewUncommentIn, ReviewViewed, ReviewViewedIn,
+};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_ops::core::terminals::SendText;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
@@ -168,9 +172,10 @@ fn comment(inner: &Arc<Inner>, input: &ReviewCommentIn) -> Result<ReviewState, R
             return Err(RpcError::new(ErrorKind::Conflict, format!("the diff of {path} changed since it was read; read it again and comment on the rows it shows now")));
         }
         if input.kind == DraftKind::Lines {
-            let rows: Vec<Row> = diff.filter(|d| d.state == FileState::Text).map(|d| d.hunks.into_iter().flat_map(|h| h.rows).collect()).ok_or_else(|| {
-                RpcError::new(ErrorKind::Invalid, format!("git shows no text diff for {path}; comment on the whole file with kind file"))
-            })?;
+            let rows: Vec<Row> = diff
+                .filter(|d| d.state == FileState::Text)
+                .map(|d| d.hunks.into_iter().flat_map(|h| h.rows).collect())
+                .ok_or_else(|| RpcError::new(ErrorKind::Invalid, format!("git shows no text diff for {path}; comment on the whole file with kind file")))?;
             let (start, end) = input.span();
             let quote = span_quote(&rows, start, end).ok_or_else(|| RpcError::new(ErrorKind::Invalid, format!("{} of {path} is not a run of rows in the diff", span_label(start, end))))?;
             if quote.matches('\n').count() + 1 > MAX_QUOTED_ROWS {
@@ -295,11 +300,8 @@ fn put(inner: &Arc<Inner>, caller: Option<&Caller>, input: &ReviewPutIn) -> Resu
 
     let comments: Vec<(NormalizedComment, usize)> = input.comments.iter().map(CommentInput::normalized).zip(1..).collect();
     let changed: Vec<&str> = changes.files.iter().map(|f| f.path.as_str()).collect();
-    let mut problems: Vec<String> = comments
-        .iter()
-        .filter(|(c, _)| !changed.contains(&c.path.as_str()))
-        .map(|(c, n)| format!("comment {n} ({}): the file is not in the branch diff against {against}", c.path))
-        .collect();
+    let mut problems: Vec<String> =
+        comments.iter().filter(|(c, _)| !changed.contains(&c.path.as_str())).map(|(c, n)| format!("comment {n} ({}): the file is not in the branch diff against {against}", c.path)).collect();
 
     let mut line_paths: Vec<String> = comments.iter().filter(|(c, _)| c.kind == CommentKind::Lines).map(|(c, _)| c.path.clone()).collect();
     line_paths.sort();
@@ -340,7 +342,17 @@ fn put(inner: &Arc<Inner>, caller: Option<&Caller>, input: &ReviewPutIn) -> Resu
 
     let (agent, author_session) = authorship(inner, caller, input);
     let author = input.author_text().map(str::to_owned).unwrap_or_else(|| if agent.is_empty() { "agent".to_owned() } else { agent.clone() });
-    let new = NewReview { session: session.id.clone(), repo: session.repo.clone(), author, agent, author_session, head: changes.head.clone(), target: changes.resolved.clone(), summary: input.summary_text().to_owned(), comments: stored };
+    let new = NewReview {
+        session: session.id.clone(),
+        repo: session.repo.clone(),
+        author,
+        agent,
+        author_session,
+        head: changes.head.clone(),
+        target: changes.resolved.clone(),
+        summary: input.summary_text().to_owned(),
+        comments: stored,
+    };
     let mut state = inner.state();
     let review = state.reviews.insert_agent_review(new).map_err(review_error)?;
     publish(&mut state, &session.id, Some(&review.id));

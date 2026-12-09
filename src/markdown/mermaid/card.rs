@@ -43,9 +43,7 @@ impl ColumnWidth {
 /// never enlarged. Sizes are in design px (before the UI zoom).
 pub fn fit(diagram: Size<f32>, card: Size<f32>) -> f32 {
     let inside = |side: f32| (side - 2.0 * PADDING).max(1.0);
-    (inside(card.width) / diagram.width)
-        .min(inside(card.height) / diagram.height)
-        .min(1.0)
+    (inside(card.width) / diagram.width).min(inside(card.height) / diagram.height).min(1.0)
 }
 
 /// The card's height for a diagram in a column `width` wide: the fitted diagram plus padding,
@@ -97,10 +95,7 @@ pub fn clamp_pan(pan: Point<f32>, drawn: Size<f32>, card: Size<f32>) -> Point<f3
         let reach = ((drawn - card) / 2.0).max(0.0);
         pan.clamp(-reach, reach)
     };
-    point(
-        axis(pan.x, drawn.width, card.width),
-        axis(pan.y, drawn.height, card.height),
-    )
+    point(axis(pan.x, drawn.width, card.width), axis(pan.y, drawn.height, card.height))
 }
 
 /// Zooming keeps the card's center on the same diagram point.
@@ -152,10 +147,7 @@ impl CardState {
             return;
         };
         let ui_zoom = crate::settings::zoom();
-        let moved = point(
-            f32::from(position.x - last.x) / ui_zoom,
-            f32::from(position.y - last.y) / ui_zoom,
-        );
+        let moved = point(f32::from(position.x - last.x) / ui_zoom, f32::from(position.y - last.y) / ui_zoom);
         let pan = point(self.pan.x + moved.x, self.pan.y + moved.y);
         self.pan = clamp_pan(pan, geometry.drawn(self.zoom), geometry.card);
     }
@@ -202,9 +194,7 @@ impl Sizing {
                 let width = f32::from(column) / ui_zoom;
                 gpui::size(width, diagram.map_or(MIN_HEIGHT, |d| card_height(d, width)))
             }
-            Sizing::Fixed(size) => {
-                gpui::size(f32::from(size.width) / ui_zoom, f32::from(size.height) / ui_zoom)
-            }
+            Sizing::Fixed(size) => gpui::size(f32::from(size.width) / ui_zoom, f32::from(size.height) / ui_zoom),
         }
     }
 }
@@ -223,22 +213,11 @@ pub enum FullScreen {
 
 /// A diagram's card, or the error block when Mermaid refused it. `key` is the fence's source
 /// offset, which keys its state.
-pub fn render(
-    source: &str,
-    key: usize,
-    sizing: Sizing,
-    full_screen: FullScreen,
-    window: &mut Window,
-    cx: &mut App,
-) -> AnyElement {
-    let state = window.use_keyed_state(SharedString::from(format!("mermaid-{key}")), cx, |_, _| {
-        CardState::default()
-    });
+pub fn render(source: &str, key: usize, sizing: Sizing, full_screen: FullScreen, window: &mut Window, cx: &mut App) -> AnyElement {
+    let state = window.use_keyed_state(SharedString::from(format!("mermaid-{key}")), cx, |_, _| CardState::default());
     let (diagram, entry) = Diagrams::get(cx, source, state.entity_id());
     let zoom = crate::settings::zoom();
-    let draw = |shown: Option<Shown>, opacity: f32, card_size: Size<f32>, cx: &App| {
-        card(&state, key, card_size, sizing.margin(), shown, opacity, &full_screen, cx).into_any_element()
-    };
+    let draw = |shown: Option<Shown>, opacity: f32, card_size: Size<f32>, cx: &App| card(&state, key, card_size, sizing.margin(), shown, opacity, &full_screen, cx).into_any_element();
     match entry {
         Entry::Failed(error) => failed(source, &error).into_any_element(),
         Entry::Ready { size, .. } => {
@@ -270,16 +249,7 @@ fn stale(cx: &App, source: &str, current: Key, sizing: Sizing) -> Option<Shown> 
     Some((image, size, fit(size, sizing.card(Some(size)))))
 }
 
-fn card(
-    state: &Entity<CardState>,
-    key: usize,
-    card_size: Size<f32>,
-    margin: f32,
-    diagram: Option<Shown>,
-    opacity: f32,
-    full_screen: &FullScreen,
-    cx: &App,
-) -> Div {
+fn card(state: &Entity<CardState>, key: usize, card_size: Size<f32>, margin: f32, diagram: Option<Shown>, opacity: f32, full_screen: &FullScreen, cx: &App) -> Div {
     let dots = mix(c("chrome"), c("foreground"), 0.12);
     let grid = canvas(
         |_, _, _| (),
@@ -303,10 +273,7 @@ fn card(
         let state = state.read(cx);
         (state.zoom, state.pan, state.dragging.is_some())
     };
-    let geometry = diagram.as_ref().map(|(_, size, fitted)| Geometry {
-        at_100: gpui::size(size.width * fitted, size.height * fitted),
-        card: card_size,
-    });
+    let geometry = diagram.as_ref().map(|(_, size, fitted)| Geometry { at_100: gpui::size(size.width * fitted, size.height * fitted), card: card_size });
     let can_pan = geometry.is_some_and(|geometry| geometry.can_pan(zoom));
     let drawn = diagram.zip(geometry).map(|((image, ..), geometry)| {
         let size = geometry.drawn(zoom);
@@ -318,15 +285,7 @@ fn card(
             .size_full()
             .overflow_hidden()
             .opacity(opacity)
-            .child(
-                img(ImageSource::Render(image))
-                    .debug_selector(|| "mermaid-image".into())
-                    .absolute()
-                    .left(z(left))
-                    .top(z(top))
-                    .w(z(size.width))
-                    .h(z(size.height)),
-            )
+            .child(img(ImageSource::Render(image)).debug_selector(|| "mermaid-image".into()).absolute().left(z(left)).top(z(top)).w(z(size.width)).h(z(size.height)))
     });
     let held = state.clone();
     let moved = state.clone();
@@ -382,19 +341,11 @@ fn element_id(name: &'static str, key: usize) -> ElementId {
 
 /// Zoom out, the percent, zoom in and full screen. Zoom is live when there is a diagram to zoom
 /// and fades at the ends of `STEPS`; full screen fades when there is no pane to show it in.
-fn controls(
-    state: &Entity<CardState>,
-    key: usize,
-    zoom: Zoom,
-    geometry: Option<Geometry>,
-    full_screen: &FullScreen,
-) -> Div {
+fn controls(state: &Entity<CardState>, key: usize, zoom: Zoom, geometry: Option<Geometry>, full_screen: &FullScreen) -> Div {
     let tip = |tip: &'static str| move |_: &mut Window, cx: &mut App| cx.new(|_| ui::Tip(tip.into())).into();
     let off = |button: Stateful<Div>| button.cursor_default().opacity(tokens::fade::DISABLED);
     let step = |id: &'static str, icon: Icon, label: &'static str, target: Option<Zoom>| {
-        let button = ui::icon_button(element_id(id, key), icon, false)
-            .debug_selector(move || id.into())
-            .tooltip(tip(label));
+        let button = ui::icon_button(element_id(id, key), icon, false).debug_selector(move || id.into()).tooltip(tip(label));
         match (target, geometry) {
             (Some(target), Some(geometry)) => {
                 let state = state.clone();
@@ -425,15 +376,12 @@ fn controls(
     let percent = match geometry {
         Some(_) => {
             let state = state.clone();
-            percent
-                .cursor_pointer()
-                .hover(|s| s.bg(c("hover")))
-                .on_click(move |_, _, cx| {
-                    state.update(cx, |state, cx| {
-                        state.reset();
-                        cx.notify();
-                    })
+            percent.cursor_pointer().hover(|s| s.bg(c("hover"))).on_click(move |_, _, cx| {
+                state.update(cx, |state, cx| {
+                    state.reset();
+                    cx.notify();
                 })
+            })
         }
         None => percent.cursor_default().opacity(tokens::fade::DISABLED),
     };
@@ -484,10 +432,7 @@ fn failed(source: &str, error: &RenderError) -> Div {
 }
 
 fn failure_heading(error: &RenderError) -> String {
-    format!(
-        "mermaid: {}",
-        error.to_string().lines().next().unwrap_or("")
-    )
+    format!("mermaid: {}", error.to_string().lines().next().unwrap_or(""))
 }
 
 /// A heading in the danger color above the source with line numbers. `marked` (1-based) is the
@@ -502,55 +447,24 @@ pub fn code_block(heading: &str, source: &str, marked: Option<usize>) -> Div {
             .gap(z(10.0))
             .px(z(10.0))
             .border_l_2()
-            .border_color(if is_marked {
-                danger
-            } else {
-                transparent_black()
-            })
-            .when(is_marked, |d| {
-                d.bg(danger.opacity(0.12))
-                    .debug_selector(|| "mermaid-marked-line".into())
-            })
-            .child(
-                div()
-                    .flex_none()
-                    .w(z(24.0))
-                    .text_align(TextAlign::Right)
-                    .text_color(c("dim"))
-                    .child((n + 1).to_string()),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .whitespace_normal()
-                    .child(text.to_owned()),
-            )
+            .border_color(if is_marked { danger } else { transparent_black() })
+            .when(is_marked, |d| d.bg(danger.opacity(0.12)).debug_selector(|| "mermaid-marked-line".into()))
+            .child(div().flex_none().w(z(24.0)).text_align(TextAlign::Right).text_color(c("dim")).child((n + 1).to_string()))
+            .child(div().flex_1().min_w_0().whitespace_normal().child(text.to_owned()))
     });
-    div()
-        .my(z(6.0))
-        .flex()
-        .flex_col()
-        .gap(z(4.0))
-        .child(
-            div()
-                .text_size(z(tokens::text::DETAIL))
-                .text_color(danger)
-                .child(heading.to_owned()),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .py(z(8.0))
-                .rounded(z(tokens::radius::LG))
-                .overflow_hidden()
-                .bg(c("code"))
-                .text_color(c("code_foreground"))
-                .font_family(mono())
-                .text_size(z(tokens::text::BODY))
-                .children(lines),
-        )
+    div().my(z(6.0)).flex().flex_col().gap(z(4.0)).child(div().text_size(z(tokens::text::DETAIL)).text_color(danger).child(heading.to_owned())).child(
+        div()
+            .flex()
+            .flex_col()
+            .py(z(8.0))
+            .rounded(z(tokens::radius::LG))
+            .overflow_hidden()
+            .bg(c("code"))
+            .text_color(c("code_foreground"))
+            .font_family(mono())
+            .text_size(z(tokens::text::BODY))
+            .children(lines),
+    )
 }
 
 #[cfg(test)]
@@ -559,15 +473,9 @@ mod tests {
     use std::rc::Rc;
 
     use gpui::prelude::*;
-    use gpui::{
-        Context, IntoElement, Modifiers, MouseButton, Render, TestAppContext, VisualTestContext,
-        Window, div, point, px, size,
-    };
+    use gpui::{Context, IntoElement, Modifiers, MouseButton, Render, TestAppContext, VisualTestContext, Window, div, point, px, size};
 
-    use super::{
-        MAX_HEIGHT, MIN_HEIGHT, RenderError, STEPS, Zoom, card_height, clamp_pan, failure_heading, fit,
-        render, zoom_about_center, FullScreen, Sizing,
-    };
+    use super::{FullScreen, MAX_HEIGHT, MIN_HEIGHT, RenderError, STEPS, Sizing, Zoom, card_height, clamp_pan, failure_heading, fit, render, zoom_about_center};
     use crate::settings::z;
 
     #[test]
@@ -598,15 +506,9 @@ mod tests {
 
     #[test]
     fn a_failure_heading_is_the_first_line_of_the_message() {
-        let error = RenderError::Syntax {
-            message: "Parse error on line 2:\n  A -->\n  ^".into(),
-            line: Some(2),
-        };
+        let error = RenderError::Syntax { message: "Parse error on line 2:\n  A -->\n  ^".into(), line: Some(2) };
         assert_eq!(failure_heading(&error), "mermaid: Parse error on line 2:");
-        assert_eq!(
-            failure_heading(&RenderError::Failed("took too long".into())),
-            "mermaid: took too long"
-        );
+        assert_eq!(failure_heading(&RenderError::Failed("took too long".into())), "mermaid: took too long");
     }
 
     #[test]
@@ -656,9 +558,7 @@ mod tests {
 
     impl Render for Probe {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .size_full()
-                .child(render(self.0, 0, Sizing::Column(px(700.0)), self.1.clone(), window, cx))
+            div().size_full().child(render(self.0, 0, Sizing::Column(px(700.0)), self.1.clone(), window, cx))
         }
     }
 
@@ -667,9 +567,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_pending_card_holds_its_least_height_and_the_ready_one_shows_the_diagram(
-        cx: &mut TestAppContext,
-    ) {
+    fn a_pending_card_holds_its_least_height_and_the_ready_one_shows_the_diagram(cx: &mut TestAppContext) {
         use super::super::testing;
         cx.update(ktrlr_shell::init);
         let theme = cx.update(|cx| testing::install(cx, |_| testing::tiny()));
@@ -679,36 +577,16 @@ mod tests {
         cx.run_until_parked();
         draw(cx);
         let card = cx.debug_bounds("mermaid-card").expect("a ready card");
-        assert_eq!(
-            card.size.height,
-            z(card_height(
-                size(200.0, 100.0),
-                f32::from(px(700.0)) / crate::settings::zoom()
-            ))
-        );
+        assert_eq!(card.size.height, z(card_height(size(200.0, 100.0), f32::from(px(700.0)) / crate::settings::zoom())));
         let image = cx.debug_bounds("mermaid-image").expect("the diagram");
-        assert_eq!(
-            (image.size.width, image.size.height),
-            (z(200.0), z(100.0)),
-            "100% never enlarges"
-        );
+        assert_eq!((image.size.width, image.size.height), (z(200.0), z(100.0)), "100% never enlarges");
         assert!(cx.debug_bounds("mermaid-zoom").is_some());
 
         theme.store(1, std::sync::atomic::Ordering::SeqCst);
         probe.update(cx, |_, cx| cx.notify());
         draw(cx);
-        assert_eq!(
-            cx.debug_bounds("mermaid-card")
-                .expect("the card stays")
-                .size
-                .height,
-            card.size.height,
-            "a theme change moves nothing"
-        );
-        assert!(
-            cx.debug_bounds("mermaid-image").is_some(),
-            "the old diagram shows, faded, until the new one lands"
-        );
+        assert_eq!(cx.debug_bounds("mermaid-card").expect("the card stays").size.height, card.size.height, "a theme change moves nothing");
+        assert!(cx.debug_bounds("mermaid-image").is_some(), "the old diagram shows, faded, until the new one lands");
         cx.run_until_parked();
 
         probe.update(cx, |probe, cx| {
@@ -716,15 +594,10 @@ mod tests {
             cx.notify();
         });
         draw(cx);
-        let card = cx
-            .debug_bounds("mermaid-card")
-            .expect("a card while pending");
+        let card = cx.debug_bounds("mermaid-card").expect("a card while pending");
         assert_eq!(card.size.height, z(MIN_HEIGHT));
         assert!(cx.debug_bounds("mermaid-image").is_none());
-        assert!(
-            cx.debug_bounds("mermaid-zoom").is_some(),
-            "the controls show while pending, faded"
-        );
+        assert!(cx.debug_bounds("mermaid-zoom").is_some(), "the controls show while pending, faded");
     }
 
     fn centered(bounds: gpui::Bounds<gpui::Pixels>) -> gpui::Point<gpui::Pixels> {
@@ -750,9 +623,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn plus_zooms_the_diagram_and_the_percent_resets_it_without_moving_the_card(
-        cx: &mut TestAppContext,
-    ) {
+    fn plus_zooms_the_diagram_and_the_percent_resets_it_without_moving_the_card(cx: &mut TestAppContext) {
         let cx = ready_card(cx);
         let card = cx.debug_bounds("mermaid-card").unwrap();
         click(cx, "mermaid-zoom-in");
@@ -830,28 +701,16 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_refused_fence_shows_its_source_with_the_error_line_marked_and_no_card(
-        cx: &mut TestAppContext,
-    ) {
+    fn a_refused_fence_shows_its_source_with_the_error_line_marked_and_no_card(cx: &mut TestAppContext) {
         use super::super::testing;
         cx.update(ktrlr_shell::init);
-        cx.update(|cx| {
-            testing::install(cx, |_| {
-                Err(RenderError::Syntax {
-                    message: "Parse error on line 2".into(),
-                    line: Some(2),
-                })
-            })
-        });
+        cx.update(|cx| testing::install(cx, |_| Err(RenderError::Syntax { message: "Parse error on line 2".into(), line: Some(2) })));
         let (_, cx) = cx.add_window_view(|_, _| Probe("flowchart LR\n  A --> [oops\n  B", FullScreen::Unavailable));
         draw(cx);
         cx.run_until_parked();
         draw(cx);
         assert!(cx.debug_bounds("mermaid-card").is_none());
-        assert!(
-            cx.debug_bounds("mermaid-marked-line").is_some(),
-            "line 2 is marked"
-        );
+        assert!(cx.debug_bounds("mermaid-marked-line").is_some(), "line 2 is marked");
     }
 
     fn counted(cx: &mut TestAppContext, full_screen: impl Fn(Rc<Cell<usize>>) -> FullScreen) -> (Rc<Cell<usize>>, &mut VisualTestContext) {

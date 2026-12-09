@@ -11,20 +11,20 @@ use std::path::Path;
 use std::sync::Arc;
 
 use ::workspaces::template::{self, Template, Vars};
+use ktrlr_kernel::Timestamp;
 use ktrlr_ops::agent::conversation::AgentView;
 use ktrlr_ops::agent::sessions::SessionSpec;
 use ktrlr_ops::agent::workspaces::WorkspaceId;
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
-use ktrlr_kernel::Timestamp;
 use serde_json::Value;
 use sessions::view::{Role, SessionView};
 use sessions::{Kind, Launch, Session, State as SessionState};
 
-use crate::{Inner, pins};
-use crate::errors::session_error;
 use crate::agent_sessions::{self, agent_name, command_argv, live_terminals, login_shell, publish, run_spec, update_record, wrong_state};
 use crate::agent_workspaces::{self, ChatWorkspace};
+use crate::errors::session_error;
+use crate::{Inner, pins};
 
 /// The session prop that says why a start did not resume the conversation.
 pub(crate) const NOTE_PROP: &str = "ktrlr.note";
@@ -33,7 +33,9 @@ pub(crate) const NOTE_PROP: &str = "ktrlr.note";
 fn local_key(inner: &Inner, workspace: &str) -> Result<String, RpcError> {
     let id = WorkspaceId::parse(workspace)?;
     if !id.is_local() {
-        return Err(RpcError::new(ErrorKind::Invalid, format!("this daemon runs chats of {LOCAL}/workspace/<key>, not {workspace:?}")).hint("the hub rewrites an id of another machine before it forwards it"));
+        return Err(
+            RpcError::new(ErrorKind::Invalid, format!("this daemon runs chats of {LOCAL}/workspace/<key>, not {workspace:?}")).hint("the hub rewrites an id of another machine before it forwards it")
+        );
     }
     Ok(agent_workspaces::canonical_key(inner, &id.key))
 }

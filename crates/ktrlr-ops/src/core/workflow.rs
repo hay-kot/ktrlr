@@ -30,13 +30,7 @@ fn check_machine(machine: &Option<String>) -> Result<(), RpcError> {
 /// A workflow is `<machine>/<id>`, as `workflow.list` shows it. The bare `<id>` is the machine that takes the call.
 pub fn check_workflow(workflow: &str) -> Result<(), RpcError> {
     let parts: Vec<&str> = workflow.split('/').collect();
-    if matches!(parts.len(), 1 | 2) && parts.iter().all(|part| !part.is_empty()) {
-        Ok(())
-    } else {
-        Err(invalid(format!(
-            "workflow {workflow:?} is <machine>/<id> or <id>, as workflow.list shows it"
-        )))
-    }
+    if matches!(parts.len(), 1 | 2) && parts.iter().all(|part| !part.is_empty()) { Ok(()) } else { Err(invalid(format!("workflow {workflow:?} is <machine>/<id> or <id>, as workflow.list shows it"))) }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
@@ -433,15 +427,9 @@ impl Validate for WorkflowPreviewIn {
         check_machine(&self.machine)?;
         check_workflow(&self.workflow)?;
         if let Some(input) = &self.input
-            && let Some((node, _)) = input.iter().find(|(_, messages)| {
-                !messages
-                    .as_array()
-                    .is_some_and(|list| list.iter().all(Value::is_object))
-            })
+            && let Some((node, _)) = input.iter().find(|(_, messages)| !messages.as_array().is_some_and(|list| list.iter().all(Value::is_object)))
         {
-            return Err(invalid(format!(
-                "input for {node:?} is a list of message objects"
-            )));
+            return Err(invalid(format!("input for {node:?} is a list of message objects")));
         }
         Ok(())
     }
@@ -523,9 +511,7 @@ impl Validate for WorkflowRefreshIn {
         if let Some(workflow) = &self.workflow {
             check_workflow(workflow)?;
         }
-        self.inbox
-            .as_deref()
-            .map_or(Ok(()), crate::core::inbox::check_inbox)
+        self.inbox.as_deref().map_or(Ok(()), crate::core::inbox::check_inbox)
     }
 }
 

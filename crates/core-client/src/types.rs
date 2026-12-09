@@ -25,16 +25,7 @@ pub struct RunSpec {
 impl RunSpec {
     pub fn new(argv: Vec<String>) -> Self {
         let env = [("TERM", "xterm-256color"), ("COLORTERM", "truecolor"), ("TERM_PROGRAM", "ktrlr")];
-        Self {
-            argv,
-            cwd: None,
-            labels: Labels::new(),
-            env: env.into_iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect(),
-            on: None,
-            size: None,
-            display: Value::Null,
-            keep: true,
-        }
+        Self { argv, cwd: None, labels: Labels::new(), env: env.into_iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect(), on: None, size: None, display: Value::Null, keep: true }
     }
 
     pub(crate) fn params(&self) -> Value {
@@ -167,11 +158,14 @@ mod tests {
         let mut spec = RunSpec::new(vec!["sh".into()]);
         spec.labels.insert("a".into(), "b".into());
         spec.display = json!({"cell": [9, 18]});
-        assert_eq!(spec.params(), json!({
-            "argv": ["sh"], "cwd": null, "labels": {"a": "b"}, "on": null, "keep": true,
-            "env": {"TERM": "xterm-256color", "COLORTERM": "truecolor", "TERM_PROGRAM": "ktrlr"},
-            "display": {"cell": [9, 18]},
-        }));
+        assert_eq!(
+            spec.params(),
+            json!({
+                "argv": ["sh"], "cwd": null, "labels": {"a": "b"}, "on": null, "keep": true,
+                "env": {"TERM": "xterm-256color", "COLORTERM": "truecolor", "TERM_PROGRAM": "ktrlr"},
+                "display": {"cell": [9, 18]},
+            })
+        );
         spec.size = Some((80, 24));
         spec.cwd = Some("/tmp".into());
         spec.on = Some("box".into());

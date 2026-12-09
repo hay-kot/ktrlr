@@ -7,7 +7,10 @@ pub mod secrets;
 mod store;
 
 pub use ktrlr_kernel::Timestamp;
-pub use model::{Approval, ApproverKind, Author, AuthorKind, Change, Cite, Feedback, Link, LinkKind, ListFilter, Listed, Memory, MemoryError, MemoryUpdate, MemoryUse, NewFeedback, NewLink, NewMemory, Retired, Revision, NewUse, UseCounts, UseOp, Usage, Visibility, limits, parse_scope, repo_scope, scope_kind, user_scope, USER_KIND};
+pub use model::{
+    Approval, ApproverKind, Author, AuthorKind, Change, Cite, Feedback, Link, LinkKind, ListFilter, Listed, Memory, MemoryError, MemoryUpdate, MemoryUse, NewFeedback, NewLink, NewMemory, NewUse,
+    Retired, Revision, USER_KIND, Usage, UseCounts, UseOp, Visibility, limits, parse_scope, repo_scope, scope_kind, user_scope,
+};
 pub use store::{MEMORY_PREFIX, MemoryStore, covers};
 
 #[cfg(test)]

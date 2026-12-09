@@ -103,16 +103,15 @@ pub fn wire_curve(from: Point, to: Point) -> [Point; 4] {
 
 /// The node under a world point. Later nodes are drawn over earlier ones, so they win.
 pub fn node_at(nodes: &[(Point, NodeShape)], p: Point) -> Option<usize> {
-    nodes.iter().rposition(|(origin, node)| {
-        p.0 >= origin.0 && p.0 <= origin.0 + NODE_WIDTH && p.1 >= origin.1 && p.1 <= origin.1 + node_height(node.inputs, node.outputs)
-    })
+    nodes.iter().rposition(|(origin, node)| p.0 >= origin.0 && p.0 <= origin.0 + NODE_WIDTH && p.1 >= origin.1 && p.1 <= origin.1 + node_height(node.inputs, node.outputs))
 }
 
 /// The box around some nodes, `(left, top, right, bottom)`.
 pub fn content_bounds(nodes: &[(Point, NodeShape)]) -> Option<(f32, f32, f32, f32)> {
-    nodes.iter().map(|(origin, node)| (origin.0, origin.1, origin.0 + NODE_WIDTH, origin.1 + node_height(node.inputs, node.outputs))).reduce(
-        |a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)),
-    )
+    nodes
+        .iter()
+        .map(|(origin, node)| (origin.0, origin.1, origin.0 + NODE_WIDTH, origin.1 + node_height(node.inputs, node.outputs)))
+        .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
 }
 
 /// Screen = world * zoom + pan, both in design px of the canvas.

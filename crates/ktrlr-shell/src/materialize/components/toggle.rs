@@ -17,32 +17,16 @@ use gpui_base::Toggle;
 
 use crate::{
     engine::ShellRuntime,
-    materialize::{
-        Behavior, Children, StateStyles, dispatch_change, finish, tracked_focus, warn_ignored_key,
-        warn_unhonoured_a11y, with_active_and_focus, with_hover, with_input_handlers,
-    },
+    materialize::{Behavior, Children, StateStyles, dispatch_change, finish, tracked_focus, warn_ignored_key, warn_unhonoured_a11y, with_active_and_focus, with_hover, with_input_handlers},
 };
 
 /// One toggle button. Controlled: `pressed(...)` in, `on_change(...)` out.
-pub(in crate::materialize) fn toggle(
-    runtime: &Rc<ShellRuntime>,
-    id: String,
-    refinement: StyleRefinement,
-    behavior: Behavior,
-    states: StateStyles,
-    children: Children,
-) -> AnyElement {
+pub(in crate::materialize) fn toggle(runtime: &Rc<ShellRuntime>, id: String, refinement: StyleRefinement, behavior: Behavior, states: StateStyles, children: Children) -> AnyElement {
     warn_ignored_key(&behavior, "Toggle");
     // `Toggle::render` announces `Role::Button` itself; the pressed state
     // reaches a screen reader through `pressed`, not through `aria_selected`.
-    warn_unhonoured_a11y(
-        &behavior,
-        "Toggle",
-        &["track_focus", "tab_index", "tab_stop"],
-    );
-    let mut toggle = Toggle::new(SharedString::from(id))
-        .pressed(behavior.pressed)
-        .disabled(behavior.disabled);
+    warn_unhonoured_a11y(&behavior, "Toggle", &["track_focus", "tab_index", "tab_stop"]);
+    let mut toggle = Toggle::new(SharedString::from(id)).pressed(behavior.pressed).disabled(behavior.disabled);
 
     if let Some(focus) = tracked_focus(runtime, &behavior, "Toggle") {
         toggle = toggle.track_focus(&focus);

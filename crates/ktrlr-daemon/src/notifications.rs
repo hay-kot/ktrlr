@@ -6,9 +6,12 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ktrlr_ops::core::notifications::{InputActive, InputActiveIn, InputActiveOut, NotificationList, NotificationListIn, NotificationListOut, NotificationRaise, NotificationRaiseIn, NotificationRead, NotificationReadIn, NotificationReadOut, ReadSelection};
-use ktrlr_proto::{RpcError, Topic};
 use ktrlr_kernel::Timestamp;
+use ktrlr_ops::core::notifications::{
+    InputActive, InputActiveIn, InputActiveOut, NotificationList, NotificationListIn, NotificationListOut, NotificationRaise, NotificationRaiseIn, NotificationRead, NotificationReadIn,
+    NotificationReadOut, ReadSelection,
+};
+use ktrlr_proto::{RpcError, Topic};
 use serde_json::json;
 use sessions::{NewNotification, Notification, NotificationKind, ReadWhich};
 
@@ -74,11 +77,7 @@ fn input_active(inner: &Arc<Inner>, caller: Option<&Caller>, input: InputActiveI
         let mut state = inner.state();
         state.active_apps.insert(input.app.clone(), Timestamp::now());
         let from_another_machine = input.relayed || caller.is_some_and(|c| c.foreign_machine.is_some());
-        if from_another_machine {
-            Vec::new()
-        } else {
-            state.links.entries.iter().filter(|(_, entry)| entry.link == LinkState::Connected).map(|(name, _)| name.clone()).collect()
-        }
+        if from_another_machine { Vec::new() } else { state.links.entries.iter().filter(|(_, entry)| entry.link == LinkState::Connected).map(|(name, _)| name.clone()).collect() }
     };
     if !linked.is_empty() {
         let inner = Arc::clone(inner);

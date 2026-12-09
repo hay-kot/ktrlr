@@ -8,10 +8,7 @@ use crate::*;
 fn store() -> MemoryStore {
     let clock = Arc::new(AtomicI64::new(1_000));
     let ids = Arc::new(AtomicU32::new(0));
-    MemoryStore::open_in_memory()
-        .unwrap()
-        .with_clock(move || Timestamp(clock.fetch_add(1_000, Ordering::SeqCst)))
-        .with_ids(move |prefix| format!("{prefix}{:04}", ids.fetch_add(1, Ordering::SeqCst)))
+    MemoryStore::open_in_memory().unwrap().with_clock(move || Timestamp(clock.fetch_add(1_000, Ordering::SeqCst))).with_ids(move |prefix| format!("{prefix}{:04}", ids.fetch_add(1, Ordering::SeqCst)))
 }
 
 fn human() -> Author {
@@ -329,7 +326,19 @@ fn admits_agrees_with_the_stores_list() {
         let got: Vec<String> = every
             .iter()
             .filter(|m| {
-                filter.admits(&Listed { id: &m.id, scope: &m.scope, kind: &m.kind, status: &m.status, author_kind: m.author.kind, author_user: &m.author.user, visibility: m.visibility, tags: &m.tags, paths: &m.paths, score: m.score, approved: m.approved.is_some() })
+                filter.admits(&Listed {
+                    id: &m.id,
+                    scope: &m.scope,
+                    kind: &m.kind,
+                    status: &m.status,
+                    author_kind: m.author.kind,
+                    author_user: &m.author.user,
+                    visibility: m.visibility,
+                    tags: &m.tags,
+                    paths: &m.paths,
+                    score: m.score,
+                    approved: m.approved.is_some(),
+                })
             })
             .map(|m| m.id.clone())
             .collect();
@@ -407,7 +416,11 @@ fn an_approval_from_before_approver_kinds_reads_back_as_a_person() {
         conn.execute_batch("ALTER TABLE memories ADD COLUMN approved_at INTEGER NOT NULL DEFAULT 0; ALTER TABLE memories ADD COLUMN approved_by TEXT NOT NULL DEFAULT '';").unwrap();
         conn.execute_batch(crate::store::USES).unwrap();
         conn.pragma_update(None, "user_version", 3).unwrap();
-        conn.execute("INSERT INTO memories (id, scope, title, kind, author_kind, created_at, updated_at, approved_at, approved_by) VALUES ('mem-old', 'global', 'Old', 'fact', 'human', 1, 1, 5, 'sam')", []).unwrap();
+        conn.execute(
+            "INSERT INTO memories (id, scope, title, kind, author_kind, created_at, updated_at, approved_at, approved_by) VALUES ('mem-old', 'global', 'Old', 'fact', 'human', 1, 1, 5, 'sam')",
+            [],
+        )
+        .unwrap();
         conn.execute("INSERT INTO memories (id, scope, title, kind, author_kind, created_at, updated_at) VALUES ('mem-plain', 'global', 'Plain', 'fact', 'human', 1, 1)", []).unwrap();
     }
     let store = MemoryStore::open(&path).unwrap();
@@ -488,7 +501,10 @@ fn a_show_by_the_same_session_inside_the_window_counts_once() {
     assert_eq!(s.record_uses(&[used(&memory.id, UseOp::Show, "s-1")], window, 200).unwrap(), [None], "the same session again, inside the window");
     assert!(s.record_uses(&[used(&memory.id, UseOp::Show, "s-2")], window, 200).unwrap()[0].is_some(), "another session counts");
     assert!(s.record_uses(&[used(&memory.id, UseOp::Recall, "s-1")], window, 200).unwrap()[0].is_some(), "a recall always counts");
-    assert!(s.record_uses(&[used(&memory.id, UseOp::Show, "")], window, 200).unwrap()[0].is_some() && s.record_uses(&[used(&memory.id, UseOp::Show, "")], window, 200).unwrap()[0].is_some(), "a caller that is no session cannot be told apart, so each show counts");
+    assert!(
+        s.record_uses(&[used(&memory.id, UseOp::Show, "")], window, 200).unwrap()[0].is_some() && s.record_uses(&[used(&memory.id, UseOp::Show, "")], window, 200).unwrap()[0].is_some(),
+        "a caller that is no session cannot be told apart, so each show counts"
+    );
     assert!(s.record_uses(&[used(&memory.id, UseOp::Show, "s-1")], window, 200).unwrap()[0].is_some(), "after the window it counts again");
     assert_eq!(s.usage(&memory.id).unwrap().uses.show, 5);
 }
@@ -558,4 +574,3 @@ fn pruning_drops_old_rows_and_rows_past_the_cap_and_the_totals_stay() {
     assert_eq!(s.usage(&other.id).unwrap().uses.search, 1, "its count stays");
     assert_eq!(s.prune_uses(Timestamp(newest), std::time::Duration::from_secs(3600), 200).unwrap(), 0, "nothing left to drop");
 }
-

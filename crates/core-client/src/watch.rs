@@ -42,16 +42,34 @@ pub struct Event {
 pub enum EventKind {
     Created(Terminal),
     Restarted(Terminal),
-    Status { status: Option<Status>, records: BTreeMap<String, Status>, reported: bool, status_ms: Option<u64> },
-    Turn { turn: u64 },
-    Title { title: String },
+    Status {
+        status: Option<Status>,
+        records: BTreeMap<String, Status>,
+        reported: bool,
+        status_ms: Option<u64>,
+    },
+    Turn {
+        turn: u64,
+    },
+    Title {
+        title: String,
+    },
     /// `record` is the whole terminal after the change.
-    Labels { labels: Labels, record: Option<Terminal> },
-    Finished { exit_code: Option<i32>, reason: Option<String> },
+    Labels {
+        labels: Labels,
+        record: Option<Terminal>,
+    },
+    Finished {
+        exit_code: Option<i32>,
+        reason: Option<String>,
+    },
     Lost,
     Removed,
     /// `doc`, `size`, `keep`, `foreground` and any kind a newer core adds.
-    Other { kind: String, data: Value },
+    Other {
+        kind: String,
+        data: Value,
+    },
 }
 
 /// One `events.subscribe` channel. It credits the core for every chunk it reads
@@ -198,14 +216,8 @@ fn event_kind(kind: &str, data: &Value) -> EventKind {
         }
         "turn" => EventKind::Turn { turn: data["turn"].as_u64().unwrap_or(0) },
         "title" => EventKind::Title { title: data["title"].as_str().unwrap_or_default().to_owned() },
-        "labels" => EventKind::Labels {
-            labels: serde_json::from_value(data["labels"].clone()).unwrap_or_default(),
-            record: data.get("record").and_then(|r| serde_json::from_value(r.clone()).ok()),
-        },
-        "finished" => EventKind::Finished {
-            exit_code: data["exit_code"].as_i64().and_then(|c| i32::try_from(c).ok()),
-            reason: data["reason"].as_str().map(str::to_owned),
-        },
+        "labels" => EventKind::Labels { labels: serde_json::from_value(data["labels"].clone()).unwrap_or_default(), record: data.get("record").and_then(|r| serde_json::from_value(r.clone()).ok()) },
+        "finished" => EventKind::Finished { exit_code: data["exit_code"].as_i64().and_then(|c| i32::try_from(c).ok()), reason: data["reason"].as_str().map(str::to_owned) },
         "lost" => EventKind::Lost,
         "removed" => EventKind::Removed,
         _ => other(),
@@ -588,11 +600,8 @@ mod tests {
 
     #[test]
     fn a_board_with_several_keys_tracks_terminals_with_any_and_the_first_key_names_the_value() {
-        let labeled = |address: &str, labels: &[(&str, &str)]| Terminal {
-            address: address.into(),
-            labels: labels.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(),
-            ..Default::default()
-        };
+        let labeled =
+            |address: &str, labels: &[(&str, &str)]| Terminal { address: address.into(), labels: labels.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(), ..Default::default() };
         let mut board = StatusBoard::with_keys(&["session", "space"]);
         let changes = board.apply(&Change::Snapshot(vec![
             labeled("t1", &[("session", "s1")]),

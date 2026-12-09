@@ -11,20 +11,20 @@
 //! machine's daemon reaches through links of its own.
 
 mod catalog;
-pub(crate) mod inputs;
 mod conn;
+pub(crate) mod drive_route;
+pub(crate) mod inputs;
 mod install;
 mod link;
+pub(crate) mod memory_route;
+mod plugin_route;
 pub(crate) mod qualify;
 mod relay;
 mod remote;
 mod route;
 mod session_wait;
 mod tasks;
-mod plugin_route;
 mod workspace_route;
-pub(crate) mod drive_route;
-pub(crate) mod memory_route;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -33,21 +33,24 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use ktrlr_ops::core::machines::{LOCAL, LinkState, MachineAdd, MachineAddIn, MachineAddOut, MachineConnect, MachineConnectIn, MachineConnectOut, MachineList, MachineListOut, MachineRemove, MachineRemoveIn, MachineRemoveOut, MachineRename, MachineRenameIn, MachineRenameOut, MachineUpdate, MachineUpdateIn, MachineUpdateOut, MachineView, MachineWhich, MachineWhichIn, MachineWhichOut};
-use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use ktrlr_kernel::Timestamp;
+use ktrlr_ops::core::machines::{
+    LOCAL, LinkState, MachineAdd, MachineAddIn, MachineAddOut, MachineConnect, MachineConnectIn, MachineConnectOut, MachineList, MachineListOut, MachineRemove, MachineRemoveIn, MachineRemoveOut,
+    MachineRename, MachineRenameIn, MachineRenameOut, MachineUpdate, MachineUpdateIn, MachineUpdateOut, MachineView, MachineWhich, MachineWhichIn, MachineWhichOut,
+};
+use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use runs::Links;
 use serde_json::Value;
 
-pub use catalog::{HcMachines, HcOutput, MachineCatalog};
-pub use install::{CoreInstaller, GithubReleases, Installer, ReleaseSource};
-pub(crate) use catalog::{capture_command_capped, capture_command_group, forward_argv};
 use catalog::{CHANGE_TIMEOUT, CoreMachine, hc_error, host_of, transport_argv};
+pub use catalog::{HcMachines, HcOutput, MachineCatalog};
+pub(crate) use catalog::{capture_command_capped, capture_command_group, forward_argv};
 use conn::Conn;
+pub(crate) use drive_route::send_comments as drive_send_comments;
+pub use install::{CoreInstaller, GithubReleases, Installer, ReleaseSource};
 use link::{Progress, Wake};
 pub(crate) use remote::remote_snapshots;
 pub(crate) use route::{Routed, forward, route};
-pub(crate) use drive_route::send_comments as drive_send_comments;
 pub(crate) use session_wait::wait as session_wait;
 
 use crate::config::Config;
@@ -256,7 +259,8 @@ pub(crate) fn ssh_target(inner: &Inner, name: &str) -> Result<String, RpcError> 
     inner.machines.await_first_sync(Duration::from_secs(3));
     let entry = inner.state().links.entries.get(name).cloned().ok_or_else(|| route::not_linked(name))?;
     if entry.via {
-        return Err(RpcError::new(ErrorKind::Invalid, format!("{name} is reached with a command, not ssh, so its ports cannot be forwarded")).hint("add the machine with `hc machine add <user@host>` to reach it over ssh"));
+        return Err(RpcError::new(ErrorKind::Invalid, format!("{name} is reached with a command, not ssh, so its ports cannot be forwarded"))
+            .hint("add the machine with `hc machine add <user@host>` to reach it over ssh"));
     }
     entry.target.ok_or_else(|| RpcError::new(ErrorKind::Unavailable, format!("core has no ssh target for {name} yet")).hint(format!("ktrl machine connect {name} retries now")))
 }
@@ -301,7 +305,19 @@ fn session_warning(name: &str, entry: &Entry) -> Option<String> {
 }
 
 fn local_view(inner: &Inner) -> MachineView {
-    MachineView { name: LOCAL.to_owned(), target: None, link: LinkState::Connected, core_state: None, version: Some(env!("CARGO_PKG_VERSION").to_owned()), core_version: None, machine_id: Some(inner.machines.machine_id.clone()), last_seen: None, error: None, warning: None, outdated: false }
+    MachineView {
+        name: LOCAL.to_owned(),
+        target: None,
+        link: LinkState::Connected,
+        core_state: None,
+        version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+        core_version: None,
+        machine_id: Some(inner.machines.machine_id.clone()),
+        last_seen: None,
+        error: None,
+        warning: None,
+        outdated: false,
+    }
 }
 
 /// The other machines as `machine.list` has them, for the events snapshot.
@@ -612,7 +628,10 @@ fn add(inner: &Arc<Inner>, input: MachineAddIn) -> Result<MachineAddOut, RpcErro
             let same_machine = |m: &&CoreMachine| m.target.as_deref() == Some(target.as_str()) || m.host.as_deref() == Some(host.as_str());
             let session = core_client::pin::SESSION;
             let name = match added {
-                Ok(out) => serde_json::from_str::<serde_json::Value>(out.stdout.trim()).ok().and_then(|v| v["name"].as_str().map(str::to_owned)).or_else(|| listed.iter().find(|m| m.name == wanted).map(|m| m.name.clone())),
+                Ok(out) => serde_json::from_str::<serde_json::Value>(out.stdout.trim())
+                    .ok()
+                    .and_then(|v| v["name"].as_str().map(str::to_owned))
+                    .or_else(|| listed.iter().find(|m| m.name == wanted).map(|m| m.name.clone())),
                 // Core has this machine in ktrl's session already: the rest of the add still has to happen.
                 Err(e) if e.kind() == ErrorKind::Conflict => match listed.iter().filter(same_machine).find(|m| m.session.as_deref() == Some(session)) {
                     Some(m) => {
@@ -798,7 +817,8 @@ fn which(input: MachineWhichIn) -> Result<MachineWhichOut, RpcError> {
     } else {
         let mut command = std::process::Command::new("sh");
         command.args(["-c", WHICH, "sh", &input.command]);
-        let output = catalog::capture_command(command, None, Duration::from_secs(15)).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot run a shell to look for {}: {e}", input.command)))?;
+        let output =
+            catalog::capture_command(command, None, Duration::from_secs(15)).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot run a shell to look for {}: {e}", input.command)))?;
         // Profiles may print; command -v prints last.
         let last = String::from_utf8_lossy(&output.stdout).lines().map(str::trim).filter(|l| !l.is_empty()).last().map(str::to_owned);
         last.filter(|_| output.code == 0)

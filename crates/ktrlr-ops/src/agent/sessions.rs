@@ -38,7 +38,11 @@ pub fn check_item_id(item: &str) -> Result<(), RpcError> {
 
 /// A branch name git takes as one argument: never an option (`-x`), no spaces or control characters, no `..`.
 fn check_branch_name(branch: &str) -> Result<(), RpcError> {
-    let bad = branch.is_empty() || branch.starts_with(['-', '/']) || branch.ends_with(['/', '.']) || branch.contains("..") || branch.chars().any(|c| c.is_whitespace() || c.is_control() || "~^:?*[\\".contains(c));
+    let bad = branch.is_empty()
+        || branch.starts_with(['-', '/'])
+        || branch.ends_with(['/', '.'])
+        || branch.contains("..")
+        || branch.chars().any(|c| c.is_whitespace() || c.is_control() || "~^:?*[\\".contains(c));
     if bad {
         return Err(invalid(format!("branch {branch:?} is not a branch name")));
     }
@@ -136,12 +140,21 @@ impl SessionSpec {
     /// A chat's command, folder and machine come from its workspace, so every field that would set one of them is an error, not a silent drop.
     fn validate_chat(&self, workspace: &str) -> Result<(), RpcError> {
         let id = WorkspaceId::parse(workspace)?;
-        let clashes: Vec<&str> = [("remote", self.remote.is_some()), ("path", self.path.is_some()), ("clone", self.clone.is_some()), ("branch", self.branch.is_some()), ("agent", self.agent.is_some()), ("no_agent", self.no_agent), ("terminal", !self.terminals.is_empty())]
-            .into_iter()
-            .filter_map(|(field, given)| given.then_some(field))
-            .collect();
+        let clashes: Vec<&str> = [
+            ("remote", self.remote.is_some()),
+            ("path", self.path.is_some()),
+            ("clone", self.clone.is_some()),
+            ("branch", self.branch.is_some()),
+            ("agent", self.agent.is_some()),
+            ("no_agent", self.no_agent),
+            ("terminal", !self.terminals.is_empty()),
+        ]
+        .into_iter()
+        .filter_map(|(field, given)| given.then_some(field))
+        .collect();
         if !clashes.is_empty() {
-            return Err(invalid(format!("workspace starts a chat, so it cannot be combined with {}", clashes.join(", "))).hint("the workspace's own command decides the agent, and its folder is the chat's folder"));
+            return Err(invalid(format!("workspace starts a chat, so it cannot be combined with {}", clashes.join(", ")))
+                .hint("the workspace's own command decides the agent, and its folder is the chat's folder"));
         }
         if let Some(machine) = self.machine.as_deref().filter(|m| *m != id.machine) {
             return Err(invalid(format!("machine {machine:?} is not the workspace's machine {:?}", id.machine)).hint("a workspace id names its machine, so leave machine out"));
@@ -236,7 +249,22 @@ impl SessionCreateIn {
             Some(list) => Ok((list.clone(), true)),
             None => {
                 let name = self.name.clone().ok_or_else(|| invalid("give the session's name, or sessions to create several"))?;
-                let single = SessionSpec { name, machine: self.machine.clone(), remote: self.remote.clone(), path: self.path.clone(), clone: self.clone, branch: self.branch.clone(), workspace: self.workspace.clone(), agent: self.agent.clone(), no_agent: self.no_agent, prompt: self.prompt.clone(), terminals: self.terminals.clone(), props: self.props.clone(), tags: self.tags.clone(), source_item: self.source_item.clone() };
+                let single = SessionSpec {
+                    name,
+                    machine: self.machine.clone(),
+                    remote: self.remote.clone(),
+                    path: self.path.clone(),
+                    clone: self.clone,
+                    branch: self.branch.clone(),
+                    workspace: self.workspace.clone(),
+                    agent: self.agent.clone(),
+                    no_agent: self.no_agent,
+                    prompt: self.prompt.clone(),
+                    terminals: self.terminals.clone(),
+                    props: self.props.clone(),
+                    tags: self.tags.clone(),
+                    source_item: self.source_item.clone(),
+                };
                 Ok((vec![single], false))
             }
         }

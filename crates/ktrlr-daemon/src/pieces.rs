@@ -32,7 +32,8 @@ fn rename(inner: &Arc<Inner>, input: &PieceRenameIn) -> Result<PieceRenameOut, R
     if input.kind == PieceKind::Workflow {
         let plugin = |id: &str| id.split_once(':').map(|(plugin, _)| plugin.to_owned());
         if plugin(from).is_none() || plugin(from) != plugin(to) {
-            return Err(RpcError::new(ErrorKind::Invalid, format!("{from:?} to {to:?}: a rename keeps the workflow in its plugin, so both ids are <plugin>:<name> of one plugin")).hint("ktrl workflow to-plugin moves a workflow to another plugin"));
+            return Err(RpcError::new(ErrorKind::Invalid, format!("{from:?} to {to:?}: a rename keeps the workflow in its plugin, so both ids are <plugin>:<name> of one plugin"))
+                .hint("ktrl workflow to-plugin moves a workflow to another plugin"));
         }
         if !workflow::valid_id(to) {
             return Err(RpcError::new(ErrorKind::Invalid, format!("{to:?} is not a workflow id: use letters, digits, '-', '_' and '.' after the plugin")));
@@ -54,7 +55,10 @@ pub(crate) fn move_job_switches(inner: &Arc<Inner>, kind: PieceKind, from: &str,
         PieceKind::Workflow => (job == Piece::Workflow(from).job()).then(|| Piece::Workflow(to).job()),
         PieceKind::Workspace => job.strip_prefix(&format!("schedule:{from}#")).map(|schedule| Piece::Schedule { workspace: to, id: schedule }.job()),
     });
-    moved.map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("the {} is renamed, but its job switches did not move: {}", kind.as_str(), e.message)).hint("its jobs show as new: switch them on again with ktrl plugin job set"))
+    moved.map_err(|e| {
+        RpcError::new(ErrorKind::Unavailable, format!("the {} is renamed, but its job switches did not move: {}", kind.as_str(), e.message))
+            .hint("its jobs show as new: switch them on again with ktrl plugin job set")
+    })
 }
 
 /// The live count of a start node reads its sessions' node prop, and a machine keeps that prop in its own store, which a rename here

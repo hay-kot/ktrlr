@@ -16,8 +16,7 @@ pub use uds_windows::UnixStream as Stream;
 /// client may start one. Windows' AF_UNIX answers a path with no socket file
 /// with WSAENETDOWN (10050), not ENOENT.
 pub(crate) fn no_daemon_at(e: &io::Error) -> bool {
-    matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused)
-        || (cfg!(windows) && e.kind() == io::ErrorKind::NetworkDown)
+    matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) || (cfg!(windows) && e.kind() == io::ErrorKind::NetworkDown)
 }
 
 /// Creates `path` and its parents; on Unix only the user may enter the last one.

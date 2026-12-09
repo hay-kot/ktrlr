@@ -7,6 +7,7 @@
 
 mod actions;
 mod browser;
+mod code;
 mod comments;
 pub mod data;
 mod dialogs;
@@ -17,7 +18,6 @@ mod memories;
 pub mod memory_data;
 mod memory_form;
 mod memory_query;
-mod code;
 mod picture;
 mod search;
 mod upload;
@@ -42,13 +42,13 @@ use gpui_base::TextViewState;
 use ktrlr_shell::action::ShellAction;
 use serde_json::{Value, json};
 
-use crate::settings::{color as c, z};
-use crate::ui::side_width::{Side, SideWidth, Size, Spec};
-use crate::ui::list_nav::{self, ByKeyboard, Nav, nav_key};
-use crate::ui::{self, Icon, MenuEntry, Select, SelectEvent, SelectItem, file_tree, sidebar_icons};
-pub use data::{Backend, DaemonBackend, NoDaemon};
 use crate::daemon::Move;
+use crate::settings::{color as c, z};
+use crate::ui::list_nav::{self, ByKeyboard, Nav, nav_key};
+use crate::ui::side_width::{Side, SideWidth, Size, Spec};
+use crate::ui::{self, Icon, MenuEntry, Select, SelectEvent, SelectItem, file_tree, sidebar_icons};
 use actions::{Action, Facts, Target};
+pub use data::{Backend, DaemonBackend, NoDaemon};
 use data::{Document, Entry, Kind, Moved, Project, Projects, ReadError, WriteError};
 use dialogs::{MoveDialog, NameDialog};
 
@@ -75,21 +75,38 @@ const HEADING: &str = "drive-heading";
 /// What the view tells the window: the document it shows, so a pane keeps it across a restart.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DriveEvent {
-    Opened { project: String, path: Option<String>, title: Option<String> },
+    Opened {
+        project: String,
+        path: Option<String>,
+        title: Option<String>,
+    },
     /// The open document no longer exists: it was deleted, or renamed by something that left no move to follow.
     /// The view has cleared it. The window closes a pane that was made for the document.
-    Gone { project: String, path: String },
+    Gone {
+        project: String,
+        path: String,
+    },
     /// The page took the keyboard (a click in it). AppKit delivers that click to the web view, so
     /// the pane's own mouse listener never sees it.
     Focused,
     /// A diagram card's full-screen button: the window shows diagram `index`, whose text is `source`.
-    ShowDiagram { index: usize, source: String },
+    ShowDiagram {
+        index: usize,
+        source: String,
+    },
     /// The view asks the window to run a command for the person (the delete confirm is the window's).
-    Run { name: &'static str, args: Value },
+    Run {
+        name: &'static str,
+        args: Value,
+    },
     /// A toast built by the view, with actions of its own.
     Toast(Value),
     /// A toast: what a menu pick did, or why it failed.
-    Notice { title: String, body: String, error: bool },
+    Notice {
+        title: String,
+        body: String,
+        error: bool,
+    },
 }
 
 /// The answer to a Drive write command: the op's reply, or its refusal.
@@ -352,10 +369,12 @@ impl DriveView {
             _watch: watch,
         };
         if view.file.is_some() {
-            view._file_lease = Some(cx.spawn(async move |this, cx| loop {
-                cx.background_executor().timer(FILE_LEASE_RENEWAL).await;
-                if this.update(cx, |this, cx| this.watch_file(cx)).is_err() {
-                    break;
+            view._file_lease = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(FILE_LEASE_RENEWAL).await;
+                    if this.update(cx, |this, cx| this.watch_file(cx)).is_err() {
+                        break;
+                    }
                 }
             }));
             view.read_file(window, cx);
@@ -368,7 +387,13 @@ impl DriveView {
         view
     }
 
-    fn load<T: Send + 'static>(&self, window: &Window, cx: &mut Context<Self>, work: impl FnOnce(Arc<dyn Backend>) -> T + Send + 'static, done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static) {
+    fn load<T: Send + 'static>(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(Arc<dyn Backend>) -> T + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         let backend = self.backend.clone();
         let fetch = cx.background_executor().spawn(async move { work(backend) });
         cx.spawn_in(window, async move |this, cx| {
@@ -380,25 +405,30 @@ impl DriveView {
 
     fn load_projects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.seen.0 = crate::daemon::drive_changes(None);
-        self.load(window, cx, |b| b.projects(), |this, result, window, cx| {
-            this.projects = match result {
-                Ok(projects) => Load::Ready(projects),
-                Err(e) => Load::Failed(e.into()),
-            };
-            this.fill_picker(cx);
-            // With no project asked for, the first one opens, so the page never starts empty.
-            if this.project.is_none()
-                && let Load::Ready(p) = &this.projects
-                && let Some(first) = data::grouped(&p.projects).first().map(|p| p.id.clone())
-            {
-                this.open(Some(first), None, window, cx);
-            }
-            // A pane restored with its project opens it before the project list says what scope it has.
-            if this.memories.list_unread() {
-                this.load_memories(window, cx);
-            }
-            cx.notify();
-        });
+        self.load(
+            window,
+            cx,
+            |b| b.projects(),
+            |this, result, window, cx| {
+                this.projects = match result {
+                    Ok(projects) => Load::Ready(projects),
+                    Err(e) => Load::Failed(e.into()),
+                };
+                this.fill_picker(cx);
+                // With no project asked for, the first one opens, so the page never starts empty.
+                if this.project.is_none()
+                    && let Load::Ready(p) = &this.projects
+                    && let Some(first) = data::grouped(&p.projects).first().map(|p| p.id.clone())
+                {
+                    this.open(Some(first), None, window, cx);
+                }
+                // A pane restored with its project opens it before the project list says what scope it has.
+                if this.memories.list_unread() {
+                    this.load_memories(window, cx);
+                }
+                cx.notify();
+            },
+        );
     }
 
     fn fill_picker(&mut self, cx: &mut Context<Self>) {
@@ -460,16 +490,21 @@ impl DriveView {
             self.entries = Load::Loading;
         }
         let asked = project.clone();
-        self.load(window, cx, move |b| b.list(&project), move |this, result, _, cx| {
-            if this.project.as_deref() != Some(&asked) {
-                return;
-            }
-            this.entries = match result {
-                Ok(entries) => Load::Ready(entries),
-                Err(e) => Load::Failed(e.into()),
-            };
-            cx.notify();
-        });
+        self.load(
+            window,
+            cx,
+            move |b| b.list(&project),
+            move |this, result, _, cx| {
+                if this.project.as_deref() != Some(&asked) {
+                    return;
+                }
+                this.entries = match result {
+                    Ok(entries) => Load::Ready(entries),
+                    Err(e) => Load::Failed(e.into()),
+                };
+                cx.notify();
+            },
+        );
     }
 
     /// Opens a document the person or a command picked: it takes the reader back from the Memories page.
@@ -488,31 +523,36 @@ impl DriveView {
         }
         self.path = Some(path.clone());
         let (asked_project, asked_path) = (project.clone(), path.clone());
-        self.load(window, cx, move |b| {
-            // The list runs in the same job, so a document counts as gone only when a read said "not found" and a
-            // list that loaded does not have it: an offline machine fails both and is not read as a delete.
-            match b.read(&project, &path) {
-                Err(ReadError::NotFound(_)) if matches!(b.list(&project), Ok(entries) if entries.iter().all(|e| e.path != path)) => Err(None),
-                other => other.map_err(Some),
-            }
-        }, move |this, result, window, cx| {
-            if this.project.as_deref() != Some(&asked_project) || this.path.as_deref() != Some(&asked_path) {
-                return;
-            }
-            match result {
-                Err(None) => return this.document_gone(asked_project, asked_path, window, cx),
-                Ok(doc) => {
-                    this.show_document(doc, window, cx);
-                    this.sync_comments(window, cx);
+        self.load(
+            window,
+            cx,
+            move |b| {
+                // The list runs in the same job, so a document counts as gone only when a read said "not found" and a
+                // list that loaded does not have it: an offline machine fails both and is not read as a delete.
+                match b.read(&project, &path) {
+                    Err(ReadError::NotFound(_)) if matches!(b.list(&project), Ok(entries) if entries.iter().all(|e| e.path != path)) => Err(None),
+                    other => other.map_err(Some),
                 }
-                Err(Some(e)) => {
-                    this.document = Some(Load::Failed(e.message().to_owned().into()));
-                    this.forget_comments(cx);
+            },
+            move |this, result, window, cx| {
+                if this.project.as_deref() != Some(&asked_project) || this.path.as_deref() != Some(&asked_path) {
+                    return;
                 }
-            }
-            cx.emit(DriveEvent::Opened { project: asked_project, path: Some(asked_path), title: this.title() });
-            cx.notify();
-        });
+                match result {
+                    Err(None) => return this.document_gone(asked_project, asked_path, window, cx),
+                    Ok(doc) => {
+                        this.show_document(doc, window, cx);
+                        this.sync_comments(window, cx);
+                    }
+                    Err(Some(e)) => {
+                        this.document = Some(Load::Failed(e.message().to_owned().into()));
+                        this.forget_comments(cx);
+                    }
+                }
+                cx.emit(DriveEvent::Opened { project: asked_project, path: Some(asked_path), title: this.title() });
+                cx.notify();
+            },
+        );
         cx.notify();
     }
 
@@ -637,7 +677,15 @@ impl DriveView {
         let record = self.project_record(project);
         let machine = record.map_or_else(|| project.split_once('/').map_or(crate::daemon::LOCAL_MACHINE, |(machine, _)| machine).to_owned(), |p| p.machine.clone());
         let link = crate::daemon::with_machines(|m| m.items.get(&machine).cloned());
-        Facts { local: machine == crate::daemon::LOCAL_MACHINE, root: record.and_then(|p| p.root.clone()), offline: offline_text(&machine, link.as_ref()), has_children, markdown: false, shareable: false, machine }
+        Facts {
+            local: machine == crate::daemon::LOCAL_MACHINE,
+            root: record.and_then(|p| p.root.clone()),
+            offline: offline_text(&machine, link.as_ref()),
+            has_children,
+            markdown: false,
+            shareable: false,
+            machine,
+        }
     }
 
     fn target_facts(&self, target: &Target) -> Option<Facts> {
@@ -723,15 +771,8 @@ impl DriveView {
         let entries = self.menu_entries(open)?;
         let after_pick = cx.listener(|this, _: &(), _, cx| this.close_after_pick(cx));
         Some(
-            ui::menu(
-                "drive-menu",
-                open.at,
-                &open.list,
-                entries,
-                cx.listener(|this, id: &SharedString, window, cx| this.pick_menu(id, window, cx)),
-                move |window, cx| after_pick(&(), window, cx),
-            )
-            .into_any_element(),
+            ui::menu("drive-menu", open.at, &open.list, entries, cx.listener(|this, id: &SharedString, window, cx| this.pick_menu(id, window, cx)), move |window, cx| after_pick(&(), window, cx))
+                .into_any_element(),
         )
     }
 
@@ -771,65 +812,80 @@ impl DriveView {
     /// project's machine sends them, so another machine's document copies too.
     pub fn copy_markdown(&mut self, project: String, path: String, window: &mut Window, cx: &mut Context<Self>) {
         let (fetch_project, fetch_path) = (project.clone(), path.clone());
-        self.load(window, cx, move |b| b.file(&fetch_project, &fetch_path), move |this, result, _, cx| {
-            let failed = |this: &Self, why: &str, cx: &mut Context<Self>| this.notice(&format!("Could not copy {path}."), why, true, cx);
-            match result {
-                Ok(file) => match String::from_utf8(file.bytes) {
-                    Ok(text) => {
-                        cx.write_to_clipboard(ClipboardItem::new_string(text));
-                        this.confirm_export(Action::CopyMarkdown, "Copied as Markdown", cx);
-                    }
-                    Err(_) => failed(this, "", cx),
-                },
-                Err(e) => failed(this, &file_error_text(e), cx),
-            }
-        });
+        self.load(
+            window,
+            cx,
+            move |b| b.file(&fetch_project, &fetch_path),
+            move |this, result, _, cx| {
+                let failed = |this: &Self, why: &str, cx: &mut Context<Self>| this.notice(&format!("Could not copy {path}."), why, true, cx);
+                match result {
+                    Ok(file) => match String::from_utf8(file.bytes) {
+                        Ok(text) => {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text));
+                            this.confirm_export(Action::CopyMarkdown, "Copied as Markdown", cx);
+                        }
+                        Err(_) => failed(this, "", cx),
+                    },
+                    Err(e) => failed(this, &file_error_text(e), cx),
+                }
+            },
+        );
     }
 
     /// Copy share link: `cloud.share` pushes the document from its machine through the hub and answers the read
     /// link, which goes on the clipboard. The app never talks to Ktrlr Cloud itself.
     pub fn copy_share_link(&mut self, project: String, path: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.load(window, cx, move |b| b.share(&project, &path), move |this, result, _, cx| match result {
-            Ok(url) => {
-                cx.write_to_clipboard(ClipboardItem::new_string(url));
-                this.confirm_export(Action::CopyShareLink, "Copied the share link", cx);
-            }
-            Err(e) => this.notice("Couldn't share it", &e.message, true, cx),
-        });
+        self.load(
+            window,
+            cx,
+            move |b| b.share(&project, &path),
+            move |this, result, _, cx| match result {
+                Ok(url) => {
+                    cx.write_to_clipboard(ClipboardItem::new_string(url));
+                    this.confirm_export(Action::CopyShareLink, "Copied the share link", cx);
+                }
+                Err(e) => this.notice("Couldn't share it", &e.message, true, cx),
+            },
+        );
     }
 
     /// Save as Markdown: the same bytes, written where the person chooses in the save dialog. The file lands on
     /// this computer, whichever machine the document is on. A cancelled dialog does nothing.
     pub fn save_markdown(&mut self, project: String, path: String, window: &mut Window, cx: &mut Context<Self>) {
         let (fetch_project, fetch_path) = (project, path.clone());
-        self.load(window, cx, move |b| b.file(&fetch_project, &fetch_path), move |this, result, window, cx| {
-            let file = match result {
-                Ok(file) => file,
-                Err(e) => return this.notice(&format!("Could not export {path}."), &file_error_text(e), true, cx),
-            };
-            let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
-            let dir = export::home_dir();
-            let chosen = match this.save_chooser.clone() {
-                Some(choose) => {
-                    let answer = choose(&dir, &name);
-                    this.finish_save(&file.bytes, &dir, &name, &path, Ok(answer), cx);
-                    return;
-                }
-                None => cx.prompt_for_new_path(&dir, Some(&name)),
-            };
-            cx.spawn_in(window, async move |this, cx| {
-                let answer = chosen.await;
-                this.update(cx, |this, cx| {
-                    let answer = match answer {
-                        Ok(answer) => answer.map_err(|e| e.to_string()),
-                        Err(_) => Err("the save dialog closed".to_owned()),
-                    };
-                    this.finish_save(&file.bytes, &dir, &name, &path, answer, cx);
+        self.load(
+            window,
+            cx,
+            move |b| b.file(&fetch_project, &fetch_path),
+            move |this, result, window, cx| {
+                let file = match result {
+                    Ok(file) => file,
+                    Err(e) => return this.notice(&format!("Could not export {path}."), &file_error_text(e), true, cx),
+                };
+                let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
+                let dir = export::home_dir();
+                let chosen = match this.save_chooser.clone() {
+                    Some(choose) => {
+                        let answer = choose(&dir, &name);
+                        this.finish_save(&file.bytes, &dir, &name, &path, Ok(answer), cx);
+                        return;
+                    }
+                    None => cx.prompt_for_new_path(&dir, Some(&name)),
+                };
+                cx.spawn_in(window, async move |this, cx| {
+                    let answer = chosen.await;
+                    this.update(cx, |this, cx| {
+                        let answer = match answer {
+                            Ok(answer) => answer.map_err(|e| e.to_string()),
+                            Err(_) => Err("the save dialog closed".to_owned()),
+                        };
+                        this.finish_save(&file.bytes, &dir, &name, &path, answer, cx);
+                    })
+                    .ok();
                 })
-                .ok();
-            })
-            .detach();
-        });
+                .detach();
+            },
+        );
     }
 
     fn finish_save(&mut self, bytes: &[u8], dir: &std::path::Path, name: &str, path: &str, chosen: Result<Option<std::path::PathBuf>, String>, cx: &mut Context<Self>) {
@@ -967,7 +1023,15 @@ impl DriveView {
     /// Sends `session` the line that points at the document, with no `force`: an agent that is waiting on a
     /// prompt refuses it and `after` gets the daemon's words. A session of another machine than the document's
     /// is refused here, since the path means nothing there.
-    fn send_to_agent(&mut self, project: String, path: String, session: String, window: &mut Window, cx: &mut Context<Self>, after: impl FnOnce(&mut Self, Result<String, String>, &mut Window, &mut Context<Self>) + 'static) {
+    fn send_to_agent(
+        &mut self,
+        project: String,
+        path: String,
+        session: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        after: impl FnOnce(&mut Self, Result<String, String>, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         let (items, _) = self.agent_items();
         let facts = self.facts(&project, false);
         if actions::session_machine(&items, &session) != facts.machine {
@@ -1190,18 +1254,23 @@ impl DriveView {
         }
         let (project, from) = (doc.project.clone(), doc.path.clone());
         let asked = (project.clone(), from.clone());
-        self.load(window, cx, move |b| b.resolve(&project, &from, &names, &paths), move |this, result, _, cx| {
-            if this.path.as_deref() != Some(asked.1.as_str()) || this.project.as_deref() != Some(asked.0.as_str()) {
-                return;
-            }
-            // A failed ask leaves the links as written, not broken: the daemon did not say they point nowhere.
-            let Ok(resolved) = result else { return };
-            this.links.set(resolved.names.into_iter().map(|(name, target)| (doc_links::wiki_url(&name), target)).chain(resolved.paths));
-            if let Some(state) = &this.markdown {
-                state.update(cx, |s, cx| s.invalidate_inline_layout(cx));
-            }
-            cx.notify();
-        });
+        self.load(
+            window,
+            cx,
+            move |b| b.resolve(&project, &from, &names, &paths),
+            move |this, result, _, cx| {
+                if this.path.as_deref() != Some(asked.1.as_str()) || this.project.as_deref() != Some(asked.0.as_str()) {
+                    return;
+                }
+                // A failed ask leaves the links as written, not broken: the daemon did not say they point nowhere.
+                let Ok(resolved) = result else { return };
+                this.links.set(resolved.names.into_iter().map(|(name, target)| (doc_links::wiki_url(&name), target)).chain(resolved.paths));
+                if let Some(state) = &this.markdown {
+                    state.update(cx, |s, cx| s.invalidate_inline_layout(cx));
+                }
+                cx.notify();
+            },
+        );
     }
 
     /// What the reader needs to draw and follow the shown document's links.
@@ -1222,13 +1291,18 @@ impl DriveView {
         if !matches!(self.document, Some(Load::Ready(_))) {
             self.document = Some(Load::Loading);
         }
-        self.load(window, cx, move |b| b.read_file(&machine, &path), |this, result, window, cx| {
-            match result {
-                Ok(doc) => this.show_document(doc, window, cx),
-                Err(e) => this.document = Some(Load::Failed(e.message().to_owned().into())),
-            }
-            cx.notify();
-        });
+        self.load(
+            window,
+            cx,
+            move |b| b.read_file(&machine, &path),
+            |this, result, window, cx| {
+                match result {
+                    Ok(doc) => this.show_document(doc, window, cx),
+                    Err(e) => this.document = Some(Load::Failed(e.message().to_owned().into())),
+                }
+                cx.notify();
+            },
+        );
         cx.notify();
     }
 
@@ -1337,11 +1411,7 @@ impl DriveView {
         let body = self.markdown_body().ok_or("no Markdown document on screen")?;
         let source = match source {
             Some(source) => source,
-            None => fences::mermaid_fences(body)
-                .into_iter()
-                .nth(index)
-                .map(|fence| fence.source)
-                .ok_or_else(|| format!("no diagram {index}"))?,
+            None => fences::mermaid_fences(body).into_iter().nth(index).map(|fence| fence.source).ok_or_else(|| format!("no diagram {index}"))?,
         };
         Ok(serde_json::json!({
             "project": self.project,
@@ -1353,14 +1423,8 @@ impl DriveView {
 
     /// `drive.diagrams`: where each Mermaid fence of the open Markdown document stands, and the SVG
     /// text of every ready one by its index.
-    pub fn diagrams(
-        &self,
-        cx: &mut Context<Self>,
-    ) -> Result<(Value, Vec<(usize, Arc<str>)>), String> {
-        let body = self
-            .markdown_body()
-            .ok_or("no Markdown document on screen")?
-            .to_owned();
+    pub fn diagrams(&self, cx: &mut Context<Self>) -> Result<(Value, Vec<(usize, Arc<str>)>), String> {
+        let body = self.markdown_body().ok_or("no Markdown document on screen")?.to_owned();
         let waiting = cx.entity_id();
         let (mut diagrams, mut svgs) = (Vec::new(), Vec::new());
         for fence in fences::mermaid_fences(&body) {
@@ -1377,10 +1441,7 @@ impl DriveView {
                 mermaid::Entry::Failed(error) => {
                     report["state"] = "failed".into();
                     report["error"] = error.to_string().into();
-                    if let mermaid::RenderError::Syntax {
-                        line: Some(line), ..
-                    } = error
-                    {
+                    if let mermaid::RenderError::Syntax { line: Some(line), .. } = error {
                         report["error_line"] = line.into();
                     }
                 }
@@ -1580,20 +1641,29 @@ impl DriveView {
         div()
             .id("drive-tree")
             .track_focus(&self.tree_focus)
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
-                this.by_keyboard.pointer();
-                window.focus(&this.tree_focus, cx);
-            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.by_keyboard.pointer();
+                    window.focus(&this.tree_focus, cx);
+                }),
+            )
             .flex()
             .flex_col()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .child(self.memories_row(cx))
             .children(self.name_hint(cx))
-            .child(section_heading("drive-recent", "Recent", self.recent_folded, None, cx.listener(|this, _, _, cx| {
-                this.recent_folded = !this.recent_folded;
-                cx.notify();
-            })))
+            .child(section_heading(
+                "drive-recent",
+                "Recent",
+                self.recent_folded,
+                None,
+                cx.listener(|this, _, _, cx| {
+                    this.recent_folded = !this.recent_folded;
+                    cx.notify();
+                }),
+            ))
             .when(!self.recent_folded, |d| d.child(div().py(z(4.0)).children(recent.into_iter().map(|entry| self.render_recent(entry, cx)))))
             .child(files)
             // The rows are children of the scrolling div itself, so the cursor can scroll to one.
@@ -1609,10 +1679,16 @@ impl DriveView {
     /// The Files heading is the project's root: its menu makes a folder at the top.
     fn files_heading(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let more = div().flex_none().debug_selector(|| "drive-files-slot".into()).child(self.more_button("drive-files-more", "files-heading", Target::Root, HEADING, cx)).into_any_element();
-        let heading = section_heading("drive-files", "Files", self.files_folded, Some(more), cx.listener(|this, _, _, cx| {
-            this.files_folded = !this.files_folded;
-            cx.notify();
-        }))
+        let heading = section_heading(
+            "drive-files",
+            "Files",
+            self.files_folded,
+            Some(more),
+            cx.listener(|this, _, _, cx| {
+                this.files_folded = !this.files_folded;
+                cx.notify();
+            }),
+        )
         .group(HEADING)
         .on_mouse_down(MouseButton::Right, self.context_menu(Target::Root, cx));
         match self.project.clone() {
@@ -1713,7 +1789,8 @@ impl DriveView {
             move || format!("drive-row-slot-{path}")
         });
         let more = self.more_button_id(SharedString::from(format!("drive-row-more-{path}")), &format!("row-{path}"), target.clone(), ROW, cx);
-        let row = ui::tree::FILES.row(entry.depth(), dir.then_some(open), file_tree::row_icon(icon), entry.label().to_owned())
+        let row = ui::tree::FILES
+            .row(entry.depth(), dir.then_some(open), file_tree::row_icon(icon), entry.label().to_owned())
             .id(SharedString::from(format!("drive-row-{path}")))
             .group(ROW)
             .debug_selector({
@@ -1782,7 +1859,9 @@ impl DriveView {
             Some(Load::Ready(doc)) => doc,
             other => {
                 let body = match other {
-                    Some(load @ Load::Failed(e)) if self.shown_failure(load).is_some() => ui::failed_note("drive-reader-failed", e.clone(), ui::Place::Pane, Some(retry_button("drive-reader-retry", cx))),
+                    Some(load @ Load::Failed(e)) if self.shown_failure(load).is_some() => {
+                        ui::failed_note("drive-reader-failed", e.clone(), ui::Place::Pane, Some(retry_button("drive-reader-retry", cx)))
+                    }
                     Some(Load::Loading | Load::Failed(_)) => ui::empty_state(ui::load::LOADING, None).into_any_element(),
                     _ => ui::empty_state("No document open", Some("Pick one in the tree to read it here.".into())).into_any_element(),
                 };
@@ -1832,7 +1911,13 @@ impl DriveView {
                 let on_select: reader::OnSelect = Rc::new(move |selection, _, cx| {
                     this.update(cx, |this, cx| this.reader_selected(selection, cx)).ok();
                 });
-                reader::column(state, self.pane_width.clone(), reader::Options { column: self.column_width.clone(), full_screen: Some(full_screen), images: Some(images), on_select: Some(on_select), links: Some(self.link_wiring(cx)) }, cx).into_any_element()
+                reader::column(
+                    state,
+                    self.pane_width.clone(),
+                    reader::Options { column: self.column_width.clone(), full_screen: Some(full_screen), images: Some(images), on_select: Some(on_select), links: Some(self.link_wiring(cx)) },
+                    cx,
+                )
+                .into_any_element()
             }
             _ => div().into_any_element(),
         };
@@ -1911,18 +1996,11 @@ fn header(doc: &Document) -> reader::Header {
 /// offers the system browser instead.
 fn html_source(doc: &Document, code: Option<&Entity<gpui_base::input::EditorState>>) -> AnyElement {
     let copy = doc.clone();
-    let open = div()
-        .id("drive-open-in-browser")
-        .flex_none()
-        .text_color(c("accent"))
-        .cursor_pointer()
-        .hover(|s| s.underline())
-        .child("Open in browser")
-        .on_click(move |_, _, _| {
-            if let Err(e) = browser::open(&copy, &std::env::temp_dir().join("ktrlr-drive")) {
-                tracing::warn!("cannot open {} in the browser: {e}", copy.path);
-            }
-        });
+    let open = div().id("drive-open-in-browser").flex_none().text_color(c("accent")).cursor_pointer().hover(|s| s.underline()).child("Open in browser").on_click(move |_, _, _| {
+        if let Err(e) = browser::open(&copy, &std::env::temp_dir().join("ktrlr-drive")) {
+            tracing::warn!("cannot open {} in the browser: {e}", copy.path);
+        }
+    });
     let note = div()
         .flex()
         .flex_none()
@@ -2055,13 +2133,20 @@ impl Render for DriveView {
             .bg(c("background"))
             .text_color(c("foreground"))
             // A click anywhere in the view gives it the keyboard, which F2 and Esc need; a field the click focused keeps it.
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
-                if !this.focus.contains_focused(window, cx) {
-                    window.focus(&this.focus, cx);
-                }
-            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    if !this.focus.contains_focused(window, cx) {
+                        window.focus(&this.focus, cx);
+                    }
+                }),
+            )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if this.picture_key(&event.keystroke, window, cx) || this.menu_key(&event.keystroke, window, cx) || this.tree_key(&event.keystroke, window, cx) || (this.menu.is_none() && this.memories_key(&event.keystroke, window, cx)) {
+                if this.picture_key(&event.keystroke, window, cx)
+                    || this.menu_key(&event.keystroke, window, cx)
+                    || this.tree_key(&event.keystroke, window, cx)
+                    || (this.menu.is_none() && this.memories_key(&event.keystroke, window, cx))
+                {
                     cx.stop_propagation();
                 }
             }))
@@ -2124,7 +2209,14 @@ mod tests {
 
     impl Backend for Fake {
         fn projects(&self) -> Result<Projects, String> {
-            let project = |id: &str, machine: &str| Project { id: id.into(), machine: machine.into(), kind: if id.ends_with("/shared") { super::data::ProjectKind::Shared } else { super::data::ProjectKind::Repo }, name: id.rsplit("/drive/").next().unwrap().into(), documents: 2, root: None };
+            let project = |id: &str, machine: &str| Project {
+                id: id.into(),
+                machine: machine.into(),
+                kind: if id.ends_with("/shared") { super::data::ProjectKind::Shared } else { super::data::ProjectKind::Repo },
+                name: id.rsplit("/drive/").next().unwrap().into(),
+                documents: 2,
+                root: None,
+            };
             Ok(Projects { projects: vec![project("box/drive/shared", "box"), project("local/drive/hay-kot/ktrlr", "local")], unreachable: vec![] })
         }
 
@@ -2143,7 +2235,16 @@ mod tests {
             } else {
                 Kind::Other
             };
-            Ok(Document { project: project.into(), path: path.into(), kind, title: Some("Runs".into()), front_matter: None, body: self.body.lock().unwrap().clone(), modified: self.modified.lock().unwrap().clone(), pixels: None })
+            Ok(Document {
+                project: project.into(),
+                path: path.into(),
+                kind,
+                title: Some("Runs".into()),
+                front_matter: None,
+                body: self.body.lock().unwrap().clone(),
+                modified: self.modified.lock().unwrap().clone(),
+                pixels: None,
+            })
         }
 
         fn file(&self, project: &str, path: &str) -> Result<FileBytes, FileError> {
@@ -2239,7 +2340,14 @@ mod tests {
 
     impl Backend for PersonalFake {
         fn projects(&self) -> Result<Projects, String> {
-            let personal = |machine: &str| Project { id: format!("{machine}/drive/personal"), machine: machine.into(), kind: super::data::ProjectKind::Personal, name: "personal".into(), documents: 0, root: None };
+            let personal = |machine: &str| Project {
+                id: format!("{machine}/drive/personal"),
+                machine: machine.into(),
+                kind: super::data::ProjectKind::Personal,
+                name: "personal".into(),
+                documents: 0,
+                root: None,
+            };
             Ok(Projects { projects: vec![personal("local"), personal("box")], unreachable: vec![] })
         }
         fn list(&self, _: &str) -> Result<Vec<Entry>, String> {
@@ -2271,7 +2379,10 @@ mod tests {
         }
     }
 
-    fn personal_view(cx: &mut gpui::TestAppContext, configured: bool) -> (Arc<PersonalFake>, gpui::Entity<DriveView>, std::rc::Rc<std::cell::RefCell<Vec<super::DriveEvent>>>, &mut gpui::VisualTestContext) {
+    fn personal_view(
+        cx: &mut gpui::TestAppContext,
+        configured: bool,
+    ) -> (Arc<PersonalFake>, gpui::Entity<DriveView>, std::rc::Rc<std::cell::RefCell<Vec<super::DriveEvent>>>, &mut gpui::VisualTestContext) {
         cx.update(ktrlr_shell::init);
         let fake = Arc::new(PersonalFake { configured, asked: Mutex::new(Vec::new()) });
         let backend: Arc<dyn Backend> = fake.clone();
@@ -2420,7 +2531,17 @@ mod tests {
             if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err("no ktrl daemon answers".into());
             }
-            Ok(Projects { projects: vec![Project { id: "local/drive/hay-kot/ktrlr".into(), machine: "local".into(), kind: super::data::ProjectKind::Repo, name: "hay-kot/ktrlr".into(), documents: 1, root: None }], unreachable: vec![] })
+            Ok(Projects {
+                projects: vec![Project {
+                    id: "local/drive/hay-kot/ktrlr".into(),
+                    machine: "local".into(),
+                    kind: super::data::ProjectKind::Repo,
+                    name: "hay-kot/ktrlr".into(),
+                    documents: 1,
+                    root: None,
+                }],
+                unreachable: vec![],
+            })
         }
 
         fn list(&self, _: &str) -> Result<Vec<Entry>, String> {
@@ -2434,7 +2555,16 @@ mod tests {
             if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err(ReadError::Other("the daemon is starting".into()));
             }
-            Ok(Document { project: project.into(), path: path.into(), kind: Kind::Markdown, title: Some("Plan".into()), front_matter: None, body: "# Plan\n".into(), modified: "2026-12-05T12:00:00Z".into(), pixels: None })
+            Ok(Document {
+                project: project.into(),
+                path: path.into(),
+                kind: Kind::Markdown,
+                title: Some("Plan".into()),
+                front_matter: None,
+                body: "# Plan\n".into(),
+                modified: "2026-12-05T12:00:00Z".into(),
+                pixels: None,
+            })
         }
 
         fn file(&self, _: &str, path: &str) -> Result<FileBytes, FileError> {
@@ -2457,7 +2587,9 @@ mod tests {
             if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err("no ktrl daemon answers".into());
             }
-            Ok(super::memory_data::MemoryList::from_json(&json!({ "memories": [{ "id": "mem-a", "machine": "local", "scope": "repo/hay-kot/ktrlr", "title": "Build through just", "kind": "lesson", "status": "active", "updated_at": "2026-12-05T12:00:00Z" }], "machines": [{ "name": "local", "state": "connected" }] })))
+            Ok(super::memory_data::MemoryList::from_json(
+                &json!({ "memories": [{ "id": "mem-a", "machine": "local", "scope": "repo/hay-kot/ktrlr", "title": "Build through just", "kind": "lesson", "status": "active", "updated_at": "2026-12-05T12:00:00Z" }], "machines": [{ "name": "local", "state": "connected" }] }),
+            ))
         }
     }
 
@@ -2483,7 +2615,8 @@ mod tests {
     #[gpui::test]
     fn a_markdown_image_is_read_beside_its_document_through_the_backend(cx: &mut gpui::TestAppContext) {
         cx.update(ktrlr_shell::init);
-        let fake = Arc::new(Fake { entries: Mutex::new(vec![]), body: Mutex::new("# Plan\n\n![shot](../shots/a.png) ![web](https://example.com/b.png)\n".into()), modified: Mutex::new(String::new()) });
+        let fake =
+            Arc::new(Fake { entries: Mutex::new(vec![]), body: Mutex::new("# Plan\n\n![shot](../shots/a.png) ![web](https://example.com/b.png)\n".into()), modified: Mutex::new(String::new()) });
         let backend: Arc<dyn Backend> = fake.clone();
         let props = json!({ "machine": "box", "file": "/srv/images-test/notes/plan.md" });
         let (_view, cx) = cx.add_window_view(|window, cx| DriveView::new(backend, &props, window, cx));
@@ -2617,7 +2750,10 @@ mod tests {
         assert!(picker.top() < recent.top(), "one header row above the tree");
 
         view.update(cx, |v, cx| {
-            let shown = match &v.projects { super::Load::Ready(p) => p.projects.clone(), _ => vec![] };
+            let shown = match &v.projects {
+                super::Load::Ready(p) => p.projects.clone(),
+                _ => vec![],
+            };
             v.projects = super::Load::Ready(Projects { projects: shown, unreachable: vec![("lab-strip-test".into(), "the transport ended".into())] });
             cx.notify();
         });
@@ -2687,7 +2823,11 @@ mod tests {
     fn an_html_document_gets_one_web_view_until_another_document_replaces_it(cx: &mut gpui::TestAppContext) {
         cx.update(ktrlr_shell::init);
         testing::forget();
-        let fake = Arc::new(Fake { entries: Mutex::new(vec![entry("a.html", Kind::Html), entry("b.html", Kind::Html), entry("c.md", Kind::Markdown)]), body: Mutex::new("<p>hi</p>".into()), modified: Mutex::new("2026-12-05T12:00:00Z".into()) });
+        let fake = Arc::new(Fake {
+            entries: Mutex::new(vec![entry("a.html", Kind::Html), entry("b.html", Kind::Html), entry("c.md", Kind::Markdown)]),
+            body: Mutex::new("<p>hi</p>".into()),
+            modified: Mutex::new("2026-12-05T12:00:00Z".into()),
+        });
         let backend: Arc<dyn Backend> = fake.clone();
         let (view, cx) = cx.add_window_view(|window, cx| {
             let mut view = DriveView::new(backend, &json!({}), window, cx);
@@ -2726,7 +2866,11 @@ mod tests {
     fn a_page_that_asks_for_another_document_opens_it_in_the_pane(cx: &mut gpui::TestAppContext) {
         cx.update(ktrlr_shell::init);
         testing::forget();
-        let fake = Arc::new(Fake { entries: Mutex::new(vec![entry("a.html", Kind::Html), entry("b.md", Kind::Markdown)]), body: Mutex::new("<a href=b.md>b</a>".into()), modified: Mutex::new("2026-12-05T12:00:00Z".into()) });
+        let fake = Arc::new(Fake {
+            entries: Mutex::new(vec![entry("a.html", Kind::Html), entry("b.md", Kind::Markdown)]),
+            body: Mutex::new("<a href=b.md>b</a>".into()),
+            modified: Mutex::new("2026-12-05T12:00:00Z".into()),
+        });
         let backend: Arc<dyn Backend> = fake.clone();
         let (view, cx) = cx.add_window_view(|window, cx| {
             let mut view = DriveView::new(backend, &json!({}), window, cx);
@@ -2848,7 +2992,11 @@ mod tests {
     #[gpui::test]
     fn the_view_opens_the_first_local_project_reads_a_document_and_follows_drive_changed(cx: &mut gpui::TestAppContext) {
         cx.update(ktrlr_shell::init);
-        let fake = Arc::new(Fake { entries: Mutex::new(vec![entry("plans", Kind::Dir), entry("plans/runs.md", Kind::Markdown)]), body: Mutex::new("# Runs\n".into()), modified: Mutex::new("2026-12-05T12:00:00Z".into()) });
+        let fake = Arc::new(Fake {
+            entries: Mutex::new(vec![entry("plans", Kind::Dir), entry("plans/runs.md", Kind::Markdown)]),
+            body: Mutex::new("# Runs\n".into()),
+            modified: Mutex::new("2026-12-05T12:00:00Z".into()),
+        });
         let backend: Arc<dyn Backend> = fake.clone();
         let (view, cx) = cx.add_window_view(|window, cx| DriveView::new(backend, &json!({}), window, cx));
         cx.run_until_parked();
@@ -2877,16 +3025,10 @@ mod tests {
         view.update(cx, |v, _| assert_eq!(v.shown(), (Some("box/drive/shared"), None, vec![]), "another machine's project, and the document closes"));
     }
 
-    const DIAGRAMS: &str = "# Plan\n\n```mermaid\nflowchart LR\n  A-->B\n```\n\ntext\n\n```mermaid\nsequenceDiagram\n  A->>B: hi\n```\n\n```mermaid\nbad flow\n  oops\n```\n\n- item\n\n  ```mermaid\n  graph TD\n  ```\n";
+    const DIAGRAMS: &str =
+        "# Plan\n\n```mermaid\nflowchart LR\n  A-->B\n```\n\ntext\n\n```mermaid\nsequenceDiagram\n  A->>B: hi\n```\n\n```mermaid\nbad flow\n  oops\n```\n\n- item\n\n  ```mermaid\n  graph TD\n  ```\n";
 
-    fn diagram_view(
-        cx: &mut gpui::TestAppContext,
-    ) -> (
-        Arc<Mutex<Vec<String>>>,
-        Arc<std::sync::atomic::AtomicUsize>,
-        gpui::Entity<DriveView>,
-        &mut gpui::VisualTestContext,
-    ) {
+    fn diagram_view(cx: &mut gpui::TestAppContext) -> (Arc<Mutex<Vec<String>>>, Arc<std::sync::atomic::AtomicUsize>, gpui::Entity<DriveView>, &mut gpui::VisualTestContext) {
         use super::mermaid::{RenderError, testing};
         cx.update(ktrlr_shell::init);
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -2894,24 +3036,12 @@ mod tests {
         let theme = cx.update(|cx| {
             testing::install(cx, move |source| {
                 log.lock().unwrap().push(source.to_owned());
-                if source.starts_with("bad") {
-                    Err(RenderError::Syntax {
-                        message: "Parse error on line 2".into(),
-                        line: Some(2),
-                    })
-                } else {
-                    testing::tiny()
-                }
+                if source.starts_with("bad") { Err(RenderError::Syntax { message: "Parse error on line 2".into(), line: Some(2) }) } else { testing::tiny() }
             })
         });
-        let fake = Arc::new(Fake {
-            entries: Mutex::new(vec![entry("plan.md", Kind::Markdown)]),
-            body: Mutex::new(DIAGRAMS.into()),
-            modified: Mutex::new("2026-12-05T12:00:00Z".into()),
-        });
+        let fake = Arc::new(Fake { entries: Mutex::new(vec![entry("plan.md", Kind::Markdown)]), body: Mutex::new(DIAGRAMS.into()), modified: Mutex::new("2026-12-05T12:00:00Z".into()) });
         let backend: Arc<dyn Backend> = fake;
-        let (view, cx) =
-            cx.add_window_view(|window, cx| DriveView::new(backend, &json!({}), window, cx));
+        let (view, cx) = cx.add_window_view(|window, cx| DriveView::new(backend, &json!({}), window, cx));
         cx.run_until_parked();
         view.update_in(cx, |v, window, cx| v.read("plan.md".into(), window, cx));
         cx.run_until_parked();
@@ -2919,56 +3049,28 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_markdown_document_asks_for_each_top_level_mermaid_fence_as_it_loads(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn a_markdown_document_asks_for_each_top_level_mermaid_fence_as_it_loads(cx: &mut gpui::TestAppContext) {
         let (requests, _, _, _) = diagram_view(cx);
         let mut asked = requests.lock().unwrap().clone();
         asked.sort();
-        assert_eq!(
-            asked,
-            [
-                "bad flow\n  oops",
-                "flowchart LR\n  A-->B",
-                "sequenceDiagram\n  A->>B: hi"
-            ],
-            "the fence in a list item is code and is not asked for"
-        );
+        assert_eq!(asked, ["bad flow\n  oops", "flowchart LR\n  A-->B", "sequenceDiagram\n  A->>B: hi"], "the fence in a list item is code and is not asked for");
     }
 
     #[gpui::test]
-    fn the_reader_draws_a_card_for_a_ready_diagram_and_leaves_a_fence_in_a_list_as_code(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn the_reader_draws_a_card_for_a_ready_diagram_and_leaves_a_fence_in_a_list_as_code(cx: &mut gpui::TestAppContext) {
         let (requests, _, _, cx) = diagram_view(cx);
         for _ in 0..3 {
             cx.update(|window, cx| window.draw(cx).clear(cx));
             cx.run_until_parked();
         }
-        assert!(
-            cx.debug_bounds("mermaid-card").is_some(),
-            "a card in the reader"
-        );
-        assert!(
-            cx.debug_bounds("mermaid-zoom")
-                .is_some_and(|b| b.size.width > gpui::px(0.0)),
-            "its percent shows"
-        );
-        assert!(
-            cx.debug_bounds("mermaid-marked-line").is_some(),
-            "the refused fence marks line 2"
-        );
-        assert_eq!(
-            requests.lock().unwrap().len(),
-            3,
-            "drawing asks for nothing more: the list item's fence stays code"
-        );
+        assert!(cx.debug_bounds("mermaid-card").is_some(), "a card in the reader");
+        assert!(cx.debug_bounds("mermaid-zoom").is_some_and(|b| b.size.width > gpui::px(0.0)), "its percent shows");
+        assert!(cx.debug_bounds("mermaid-marked-line").is_some(), "the refused fence marks line 2");
+        assert_eq!(requests.lock().unwrap().len(), 3, "drawing asks for nothing more: the list item's fence stays code");
     }
 
     #[gpui::test]
-    fn dragging_on_a_zoomed_card_pans_it_and_selects_no_document_text(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn dragging_on_a_zoomed_card_pans_it_and_selects_no_document_text(cx: &mut gpui::TestAppContext) {
         use gpui::{Modifiers, MouseButton, point, px};
         let (_, _, view, cx) = diagram_view(cx);
         for _ in 0..3 {
@@ -2994,11 +3096,7 @@ mod tests {
         });
         cx.simulate_mouse_up(start, MouseButton::Left, Modifiers::none());
         assert_eq!(selection, (false, String::new()), "the drag selects no text");
-        assert_ne!(
-            cx.debug_bounds("mermaid-image").expect("the diagram").origin,
-            before.origin,
-            "the diagram moved"
-        );
+        assert_ne!(cx.debug_bounds("mermaid-image").expect("the diagram").origin, before.origin, "the diagram moved");
     }
 
     #[gpui::test]
@@ -3013,49 +3111,28 @@ mod tests {
                 { "index": 2, "line": 15, "state": "failed", "error": "Parse error on line 2", "error_line": 2 },
             ] })
         );
-        assert_eq!(
-            svgs.iter()
-                .map(|(index, svg)| (*index, svg.starts_with("<svg")))
-                .collect::<Vec<_>>(),
-            [(0, true), (1, true)],
-            "a failed one has no SVG"
-        );
+        assert_eq!(svgs.iter().map(|(index, svg)| (*index, svg.starts_with("<svg"))).collect::<Vec<_>>(), [(0, true), (1, true)], "a failed one has no SVG");
 
         theme.store(1, std::sync::atomic::Ordering::SeqCst);
         let (again, _) = view.update(cx, |v, cx| v.diagrams(cx)).unwrap();
-        assert_eq!(
-            again["diagrams"][0]["state"], "pending",
-            "a new theme renders again"
-        );
+        assert_eq!(again["diagrams"][0]["state"], "pending", "a new theme renders again");
     }
 
     #[gpui::test]
     fn drive_diagrams_needs_a_markdown_document(cx: &mut gpui::TestAppContext) {
         cx.update(ktrlr_shell::init);
-        let fake = Arc::new(Fake {
-            entries: Mutex::new(vec![]),
-            body: Mutex::new(String::new()),
-            modified: Mutex::new(String::new()),
-        });
+        let fake = Arc::new(Fake { entries: Mutex::new(vec![]), body: Mutex::new(String::new()), modified: Mutex::new(String::new()) });
         let backend: Arc<dyn Backend> = fake;
-        let (view, cx) =
-            cx.add_window_view(|window, cx| DriveView::new(backend, &json!({}), window, cx));
+        let (view, cx) = cx.add_window_view(|window, cx| DriveView::new(backend, &json!({}), window, cx));
         cx.run_until_parked();
-        assert_eq!(
-            view.update(cx, |v, cx| v.diagrams(cx))
-                .map(|(report, _)| report),
-            Err("no Markdown document on screen".to_owned())
-        );
+        assert_eq!(view.update(cx, |v, cx| v.diagrams(cx)).map(|(report, _)| report), Err("no Markdown document on screen".to_owned()));
     }
 
     #[gpui::test]
     fn a_documents_diagram_gives_the_props_the_full_screen_view_holds(cx: &mut gpui::TestAppContext) {
         let (_, _, view, cx) = diagram_view(cx);
         view.update(cx, |v, _| {
-            assert_eq!(
-                v.diagram_props(1, None),
-                Ok(json!({ "project": v.project, "path": "plan.md", "index": 1, "source": "sequenceDiagram\n  A->>B: hi" }))
-            );
+            assert_eq!(v.diagram_props(1, None), Ok(json!({ "project": v.project, "path": "plan.md", "index": 1, "source": "sequenceDiagram\n  A->>B: hi" })));
             assert_eq!(v.diagram_props(9, None), Err("no diagram 9".to_owned()));
             assert_eq!(v.diagram_props(3, None), Err("no diagram 3".to_owned()), "a fence in a list item is no diagram");
             assert_eq!(v.diagram_props(0, Some("held".into())).unwrap()["source"], "held", "the card's own text wins, with no second lookup");
@@ -3116,7 +3193,10 @@ mod tests {
 
     impl Backend for Shelf {
         fn projects(&self) -> Result<Projects, String> {
-            Ok(Projects { projects: vec![Project { id: LOCAL.into(), machine: "local".into(), kind: super::data::ProjectKind::Repo, name: "hay-kot/ktrlr".into(), documents: 1, root: Some(ROOT.into()) }], unreachable: vec![] })
+            Ok(Projects {
+                projects: vec![Project { id: LOCAL.into(), machine: "local".into(), kind: super::data::ProjectKind::Repo, name: "hay-kot/ktrlr".into(), documents: 1, root: Some(ROOT.into()) }],
+                unreachable: vec![],
+            })
         }
 
         fn list(&self, _: &str) -> Result<Vec<Entry>, String> {
@@ -3131,7 +3211,16 @@ mod tests {
                 return Err(e);
             }
             let kind = if path.ends_with(".html") { Kind::Html } else { Kind::Markdown };
-            Ok(Document { project: project.into(), path: path.into(), kind, title: Some(path.into()), front_matter: None, body: self.body.lock().unwrap().clone().unwrap_or_else(|| "# Plan\n".into()), modified: String::new(), pixels: None })
+            Ok(Document {
+                project: project.into(),
+                path: path.into(),
+                kind,
+                title: Some(path.into()),
+                front_matter: None,
+                body: self.body.lock().unwrap().clone().unwrap_or_else(|| "# Plan\n".into()),
+                modified: String::new(),
+                pixels: None,
+            })
         }
 
         /// `[[b]]` and `b.md` point at plans/b.md; every other link points nowhere.
@@ -3204,7 +3293,15 @@ mod tests {
                 Some(id) => all.draft.iter_mut().filter(|c| c.id == *id).for_each(|c| c.text = comment.text.clone()),
                 None => {
                     let id = format!("local/rc-{}", all.draft.len() + 1);
-                    all.draft.push(super::data::DocComment { id, text: comment.text.clone(), quote: comment.quote.clone(), sent: false, lines: comment.lines, region: comment.region, anchor: comment.anchor.clone() });
+                    all.draft.push(super::data::DocComment {
+                        id,
+                        text: comment.text.clone(),
+                        quote: comment.quote.clone(),
+                        sent: false,
+                        lines: comment.lines,
+                        region: comment.region,
+                        anchor: comment.anchor.clone(),
+                    });
                 }
             }
             Ok(all.clone())
@@ -3352,10 +3449,14 @@ mod tests {
     }
 
     fn gone(events: &Events) -> Vec<(String, String)> {
-        events.borrow().iter().filter_map(|e| match e {
-            super::DriveEvent::Gone { project, path } => Some((project.clone(), path.clone())),
-            _ => None,
-        }).collect()
+        events
+            .borrow()
+            .iter()
+            .filter_map(|e| match e {
+                super::DriveEvent::Gone { project, path } => Some((project.clone(), path.clone())),
+                _ => None,
+            })
+            .collect()
     }
 
     #[gpui::test]
@@ -3498,8 +3599,15 @@ mod tests {
         assert_eq!(drop(cx, "drive-row-notes", vec![dir.join("a.md")]), ["upload notes/a.md 9"]);
         assert_eq!(view.read_with(cx, |v, _| v.path.clone()).as_deref(), Some("notes/a.md"), "one dropped file opens");
 
-        assert_eq!(drop(cx, "drive-row-plans", vec![dir.join("a.md"), dir.join("shots")]), ["mkdir plans/shots", "upload plans/a 2.md 9", "upload plans/shots/s.png 3"], "a taken name gets a number; a folder comes with its files");
-        let said = events.borrow().iter().rev().find_map(|e| match e { super::DriveEvent::Notice { title, error, .. } => Some((title.clone(), *error)), _ => None });
+        assert_eq!(
+            drop(cx, "drive-row-plans", vec![dir.join("a.md"), dir.join("shots")]),
+            ["mkdir plans/shots", "upload plans/a 2.md 9", "upload plans/shots/s.png 3"],
+            "a taken name gets a number; a folder comes with its files"
+        );
+        let said = events.borrow().iter().rev().find_map(|e| match e {
+            super::DriveEvent::Notice { title, error, .. } => Some((title.clone(), *error)),
+            _ => None,
+        });
         assert_eq!(said, Some(("Copied 2 files to plans".to_owned(), false)));
 
         assert_eq!(drop(cx, "drive-files", vec![dir.join("a.md")]), ["upload a.md 9"], "the Files heading is the project's top");
@@ -3532,7 +3640,12 @@ mod tests {
         use super::actions::Target;
         let (_, view, _, cx) = shelved(cx, "plans/a.md", &["plans/", "plans/a.md", "plans/b.md"]);
         draw(cx);
-        for (selector, target) in [("drive-row-plans/b.md", Target::Document("plans/b.md".into())), ("drive-row-plans", Target::Folder("plans".into())), ("drive-recent-plans/b.md", Target::Document("plans/b.md".into())), ("drive-files", Target::Root)] {
+        for (selector, target) in [
+            ("drive-row-plans/b.md", Target::Document("plans/b.md".into())),
+            ("drive-row-plans", Target::Folder("plans".into())),
+            ("drive-recent-plans/b.md", Target::Document("plans/b.md".into())),
+            ("drive-files", Target::Root),
+        ] {
             let at = center_of(cx, selector);
             cx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::none());
             cx.simulate_mouse_up(at, gpui::MouseButton::Right, gpui::Modifiers::none());
@@ -3819,12 +3932,17 @@ mod tests {
             item["repo"] = json!(repo);
             (id, item)
         };
-        running(&view, vec![
-            repo(agent("s-1", "alpha", "local", "", "idle"), "acme/other"),
-            repo(agent("s-2", "ktrlr work", "local", "", "idle"), "hay-kot/ktrlr"),
-            agent("c-1", "Orchestrator", "local", "local/workspace/orc:orchestration", "idle"),
-            agent("c-2", "Reviewer", "local", "local/workspace/orc:orchestration", "idle"),
-        ], false, cx);
+        running(
+            &view,
+            vec![
+                repo(agent("s-1", "alpha", "local", "", "idle"), "acme/other"),
+                repo(agent("s-2", "ktrlr work", "local", "", "idle"), "hay-kot/ktrlr"),
+                agent("c-1", "Orchestrator", "local", "local/workspace/orc:orchestration", "idle"),
+                agent("c-2", "Reviewer", "local", "local/workspace/orc:orchestration", "idle"),
+            ],
+            false,
+            cx,
+        );
         view.update(cx, |v, _| v.set_beside(Some("c-2".into())));
         open_send(&view, cx);
         let dialog = send_dialog(&view, cx);
@@ -3861,17 +3979,35 @@ mod tests {
         let first_row = bounds(cx, format!("drive-send-row-{}", shown[0]));
         for id in &shown {
             let (row, machine, status) = (bounds(cx, format!("drive-send-row-{id}")), bounds(cx, format!("drive-send-machine-{id}")), bounds(cx, format!("drive-send-status-{id}")));
-            assert_eq!((machine.left(), status.left(), status.right()), (bounds(cx, format!("drive-send-machine-{}", shown[0])).left(), bounds(cx, format!("drive-send-status-{}", shown[0])).left(), bounds(cx, format!("drive-send-status-{}", shown[0])).right()), "{id}: the columns do not move with the chip");
+            assert_eq!(
+                (machine.left(), status.left(), status.right()),
+                (
+                    bounds(cx, format!("drive-send-machine-{}", shown[0])).left(),
+                    bounds(cx, format!("drive-send-status-{}", shown[0])).left(),
+                    bounds(cx, format!("drive-send-status-{}", shown[0])).right()
+                ),
+                "{id}: the columns do not move with the chip"
+            );
             assert_eq!((row.left(), row.right()), (first_row.left(), first_row.right()));
             assert_eq!(row.right() - status.right(), gpui::px(crate::ui::tree::LIST.right()), "{id}: the chip ends one inset from the row's edge");
         }
-        assert!((first_row.left() - list.left()).abs() <= gpui::px(1.0) && (list.right() - first_row.right()).abs() <= gpui::px(1.0), "rows, and so the highlight, span the list: {first_row:?} in {list:?}");
+        assert!(
+            (first_row.left() - list.left()).abs() <= gpui::px(1.0) && (list.right() - first_row.right()).abs() <= gpui::px(1.0),
+            "rows, and so the highlight, span the list: {first_row:?} in {list:?}"
+        );
         let dialog = send_dialog(&view, cx);
-        let rows_bottom: Vec<gpui::Pixels> = dialog.read_with(cx, |d, _| d.choices_for_test().iter().map(|c| c.id.clone()).collect::<Vec<_>>()).into_iter().filter_map(|id| cx.debug_bounds(Box::leak(format!("drive-send-row-{id}").into_boxed_str())).map(|b| b.bottom())).collect();
+        let rows_bottom: Vec<gpui::Pixels> = dialog
+            .read_with(cx, |d, _| d.choices_for_test().iter().map(|c| c.id.clone()).collect::<Vec<_>>())
+            .into_iter()
+            .filter_map(|id| cx.debug_bounds(Box::leak(format!("drive-send-row-{id}").into_boxed_str())).map(|b| b.bottom()))
+            .collect();
         let scroller = cx.debug_bounds("drive-send-rows").expect("the rows scroll");
         let inner_bottom = scroller.bottom() - gpui::px(super::dialogs::LIST_PAD_FOR_TEST);
         assert!(rows_bottom.iter().any(|b| (*b - inner_bottom).abs() < gpui::px(0.5)), "a row ends where the list does: {rows_bottom:?}, list inner bottom {inner_bottom:?}");
-        assert!(rows_bottom.iter().all(|b| (*b - inner_bottom).abs() < gpui::px(0.5) || *b < inner_bottom - gpui::px(1.0) || *b >= inner_bottom + gpui::px(ui_row() - 0.5)), "no row is cut in half: {rows_bottom:?}");
+        assert!(
+            rows_bottom.iter().all(|b| (*b - inner_bottom).abs() < gpui::px(0.5) || *b < inner_bottom - gpui::px(1.0) || *b >= inner_bottom + gpui::px(ui_row() - 0.5)),
+            "no row is cut in half: {rows_bottom:?}"
+        );
         let about = cx.debug_bounds("drive-send-about").expect("the line under the rows");
         assert!(about.top() >= scroller.bottom() && about.bottom() <= list.bottom(), "the line sits inside the list, under the rows");
     }
@@ -3879,7 +4015,17 @@ mod tests {
     #[gpui::test]
     fn send_to_agent_lists_sessions_then_chats_fades_blocked_and_other_machine_rows_and_sends_the_path(cx: &mut gpui::TestAppContext) {
         let (shelf, view, events, cx) = shelved(cx, "plans/a.md", &["plans/a.md"]);
-        running(&view, vec![agent("s-1", "build", "local", "", "working"), agent("s-2", "stuck", "local", "", "blocked"), agent("box/s-3", "far", "box", "", "idle"), agent("c-1", "notes", "local", "local/workspace/w", "idle")], true, cx);
+        running(
+            &view,
+            vec![
+                agent("s-1", "build", "local", "", "working"),
+                agent("s-2", "stuck", "local", "", "blocked"),
+                agent("box/s-3", "far", "box", "", "idle"),
+                agent("c-1", "notes", "local", "local/workspace/w", "idle"),
+            ],
+            true,
+            cx,
+        );
         open_send(&view, cx);
         let dialog = send_dialog(&view, cx);
         dialog.read_with(cx, |d, _| {
@@ -4188,7 +4334,14 @@ mod tests {
         assert_eq!(clipboard(cx).as_deref(), Some("before"));
         shelf.files.lock().unwrap().clear();
         pick(&view, super::Action::CopyMarkdown, cx);
-        let errors: Vec<String> = events.borrow().iter().filter_map(|e| match e { super::DriveEvent::Notice { title, error: true, .. } => Some(title.clone()), _ => None }).collect();
+        let errors: Vec<String> = events
+            .borrow()
+            .iter()
+            .filter_map(|e| match e {
+                super::DriveEvent::Notice { title, error: true, .. } => Some(title.clone()),
+                _ => None,
+            })
+            .collect();
         assert_eq!(errors, ["Could not copy plans/a.md.", "Could not copy plans/a.md."]);
     }
 
@@ -4220,7 +4373,12 @@ mod tests {
 
         let asked = Rc::new(std::cell::RefCell::new(Vec::new()));
         let log = asked.clone();
-        view.update(cx, |v, _| v.save_chooser = Some(Rc::new(move |_, name| { log.borrow_mut().push(name.to_owned()); None })));
+        view.update(cx, |v, _| {
+            v.save_chooser = Some(Rc::new(move |_, name| {
+                log.borrow_mut().push(name.to_owned());
+                None
+            }))
+        });
         pick(&view, super::Action::SaveMarkdown, cx);
         assert_eq!(*asked.borrow(), ["a.md"], "the suggested name is the document's");
         assert!(events.borrow().is_empty(), "a cancelled chooser says nothing");
@@ -4293,7 +4451,16 @@ mod tests {
     }
 
     fn hit(path: &str, snippet: &str, ranges: &[(usize, usize)]) -> super::data::Hit {
-        super::data::Hit { project: LOCAL.into(), machine: "local".into(), path: path.into(), kind: Kind::Markdown, title: None, snippet: snippet.into(), ranges: ranges.to_vec(), modified: String::new() }
+        super::data::Hit {
+            project: LOCAL.into(),
+            machine: "local".into(),
+            path: path.into(),
+            kind: Kind::Markdown,
+            title: None,
+            snippet: snippet.into(),
+            ranges: ranges.to_vec(),
+            modified: String::new(),
+        }
     }
 
     /// Types into the search field the way a person does: the field has the keyboard, then each key goes in.
@@ -4393,7 +4560,12 @@ mod tests {
     }
 
     /// A reader on `plans/a.md` with `body` drawn and its comments read.
-    fn commented<'a>(cx: &'a mut gpui::TestAppContext, body: &str, draft: Vec<super::data::DocComment>, sent: Vec<super::data::DocComment>) -> (Arc<Shelf>, gpui::Entity<DriveView>, &'a mut gpui::VisualTestContext) {
+    fn commented<'a>(
+        cx: &'a mut gpui::TestAppContext,
+        body: &str,
+        draft: Vec<super::data::DocComment>,
+        sent: Vec<super::data::DocComment>,
+    ) -> (Arc<Shelf>, gpui::Entity<DriveView>, &'a mut gpui::VisualTestContext) {
         let (shelf, view, _, cx) = shelved(cx, "plans/other.md", &["plans/a.md", "plans/other.md", "plans/b.md"]);
         *shelf.body.lock().unwrap() = Some(body.to_owned());
         *shelf.comments.lock().unwrap() = super::data::DocComments { sent_reviews: usize::from(!sent.is_empty()), draft, sent, cloud: vec![] };
@@ -4419,7 +4591,10 @@ mod tests {
         let title = cx.debug_bounds("drive-doc-title").expect("the header shows the title");
         let reader = super::reader::settings();
         // The header block's bottom padding (`reader::render_header`), then the gap under a block.
-        title.bottom() + crate::settings::z(8.0) + crate::markdown::typography::paragraph_gap(&reader).to_pixels(cx.update(|window, _| window.rem_size())) + crate::settings::z(reader.text_size * reader.line_spacing) * 0.5
+        title.bottom()
+            + crate::settings::z(8.0)
+            + crate::markdown::typography::paragraph_gap(&reader).to_pixels(cx.update(|window, _| window.rem_size()))
+            + crate::settings::z(reader.text_size * reader.line_spacing) * 0.5
     }
 
     /// A real drag over part of the reader's first line, as a person selects.
@@ -4469,7 +4644,11 @@ mod tests {
         type_comment(&view, "Say why", cx);
         view.update_in(cx, |v, window, cx| v.save_comment(window, cx));
         cx.run_until_parked();
-        assert_eq!(*shelf.comment_calls.lock().unwrap(), [r##"comment quote="# Plan\n\nAlpha beta\ngamma delta" lines=Some((1, 4)) text="Say why" id=None"##], "the header block in front of the body is not part of the quote or its lines");
+        assert_eq!(
+            *shelf.comment_calls.lock().unwrap(),
+            [r##"comment quote="# Plan\n\nAlpha beta\ngamma delta" lines=Some((1, 4)) text="Say why" id=None"##],
+            "the header block in front of the body is not part of the quote or its lines"
+        );
         view.read_with(cx, |v, _| assert!(v.comments.composer.is_none() && v.comments.data.draft.len() == 1, "the reply fills the column and closes the composer"));
         draw(cx);
         assert!(cx.debug_bounds("drive-comment-0").is_some());
@@ -4544,7 +4723,8 @@ mod tests {
         testing::forget();
         let (shelf, view, _, cx) = shelved(cx, "plans/other.md", &["plans/other.md", "plans/page.html"]);
         *shelf.body.lock().unwrap() = Some("<section id=pricing><p>Pro plan $20</p></section>".into());
-        *shelf.comments.lock().unwrap() = super::data::DocComments { draft: vec![remark("gone", "text the page lost", false), remark("whole", "", false)], sent: vec![], sent_reviews: 0, cloud: vec![] };
+        *shelf.comments.lock().unwrap() =
+            super::data::DocComments { draft: vec![remark("gone", "text the page lost", false), remark("whole", "", false)], sent: vec![], sent_reviews: 0, cloud: vec![] };
         view.update(cx, |v, _| v.web_factory = testing::factory);
         view.update_in(cx, |v, window, cx| v.read("plans/page.html".into(), window, cx));
         draw(cx);
@@ -4556,7 +4736,15 @@ mod tests {
         draw(cx);
         assert_eq!(shows(&calls), sent, "a frame that changed nothing sends nothing");
 
-        let selection = PageSelection { quote: "Pro plan".into(), prefix: "".into(), suffix: " $20".into(), selector: "#pricing > p".into(), tag: "p".into(), rect: Rect { x: 20.0, y: 30.0, w: 60.0, h: 16.0 }, up: false };
+        let selection = PageSelection {
+            quote: "Pro plan".into(),
+            prefix: "".into(),
+            suffix: " $20".into(),
+            selector: "#pricing > p".into(),
+            tag: "p".into(),
+            rect: Rect { x: 20.0, y: 30.0, w: 60.0, h: 16.0 },
+            up: false,
+        };
         page(PageMessage::Selection(Some(selection)));
         cx.run_until_parked();
         draw(cx);
@@ -4630,7 +4818,15 @@ mod tests {
         assert_eq!(saved.anchor, Some(super::data::PageAnchor { selector: "#pricing > p".into(), tag: "p".into(), prefix: "".into(), suffix: "".into() }));
         assert_eq!(saved.quote, "Pro plan $20");
 
-        let selection = PageSelection { quote: "Pro plan".into(), prefix: "".into(), suffix: " $20".into(), selector: "#pricing > p".into(), tag: "p".into(), rect: Rect { x: 20.0, y: 30.0, w: 60.0, h: 16.0 }, up: false };
+        let selection = PageSelection {
+            quote: "Pro plan".into(),
+            prefix: "".into(),
+            suffix: " $20".into(),
+            selector: "#pricing > p".into(),
+            tag: "p".into(),
+            rect: Rect { x: 20.0, y: 30.0, w: 60.0, h: 16.0 },
+            up: false,
+        };
         page(PageMessage::Selection(Some(selection)));
         cx.run_until_parked();
         draw(cx);
@@ -4656,7 +4852,12 @@ mod tests {
     #[gpui::test]
     fn the_column_lists_cards_in_document_order_and_collects_outdated_ones_under_a_label(cx: &mut gpui::TestAppContext) {
         let body = "# Plan\n\nalpha one\n\nbeta two\n\ngamma three\n";
-        let (_, view, cx) = commented(cx, body, vec![remark("g", "gamma three", false), remark("x", "text that is gone", false), remark("a", "alpha one", false), remark("w", "", false)], vec![remark("b", "beta two", true)]);
+        let (_, view, cx) = commented(
+            cx,
+            body,
+            vec![remark("g", "gamma three", false), remark("x", "text that is gone", false), remark("a", "alpha one", false), remark("w", "", false)],
+            vec![remark("b", "beta two", true)],
+        );
         draw(cx);
         let order: Vec<String> = view.read_with(cx, |v, _| {
             let shown: Vec<&super::data::DocComment> = v.comments.shown().collect();
@@ -4706,7 +4907,14 @@ mod tests {
     fn cloud_threads_show_under_the_draft_with_their_authors(cx: &mut gpui::TestAppContext) {
         let (shelf, view, _, cx) = sendable(cx, false);
         let post = |author: &str, agent: Option<&str>, text: &str| super::data::CloudPost { author: author.into(), agent: agent.map(Into::into), text: text.into(), deleted: false };
-        let open = super::data::CloudThread { thread: "th-1".into(), quote: "alpha one".into(), lines: Some((3, 3)), resolved_by: None, outdated: false, comments: vec![post("bea", None, "Why alpha?"), post("Ada", Some("fix-dates"), "Renamed it.")] };
+        let open = super::data::CloudThread {
+            thread: "th-1".into(),
+            quote: "alpha one".into(),
+            lines: Some((3, 3)),
+            resolved_by: None,
+            outdated: false,
+            comments: vec![post("bea", None, "Why alpha?"), post("Ada", Some("fix-dates"), "Renamed it.")],
+        };
         let resolved = super::data::CloudThread { thread: "th-2".into(), resolved_by: Some("Ada".into()), comments: vec![post("bea", None, "Typo")], ..Default::default() };
         *shelf.comments.lock().unwrap() = super::data::DocComments { cloud: vec![open, resolved], ..Default::default() };
         view.update_in(cx, |v, window, cx| v.read("plans/other.md".into(), window, cx));
@@ -4727,7 +4935,8 @@ mod tests {
         let (shelf, view, _, cx) = sendable(cx, false);
         let post = |author: &str, text: &str| super::data::CloudPost { author: author.into(), agent: None, text: text.into(), deleted: false };
         let open = super::data::CloudThread { thread: "th-1".into(), quote: "alpha".into(), lines: Some((3, 3)), comments: vec![post("bea", "Why alpha?")], ..Default::default() };
-        let resolved = super::data::CloudThread { thread: "th-2".into(), quote: "one".into(), lines: Some((3, 3)), resolved_by: Some("Ada".into()), comments: vec![post("bea", "Typo")], ..Default::default() };
+        let resolved =
+            super::data::CloudThread { thread: "th-2".into(), quote: "one".into(), lines: Some((3, 3)), resolved_by: Some("Ada".into()), comments: vec![post("bea", "Typo")], ..Default::default() };
         *shelf.comments.lock().unwrap() = super::data::DocComments { cloud: vec![open, resolved], ..Default::default() };
         view.update_in(cx, |v, window, cx| v.read("plans/other.md".into(), window, cx));
         cx.run_until_parked();
@@ -4784,7 +4993,11 @@ mod tests {
         let at = center_of(cx, "drive-cloud-resolve-1");
         cx.simulate_click(at, gpui::Modifiers::none());
         cx.run_until_parked();
-        assert_eq!(*shelf.comment_calls.lock().unwrap(), [format!("cloud_resolve {LOCAL} plans/a.md th-1 reopen=false"), format!("cloud_resolve {LOCAL} plans/a.md th-2 reopen=true")], "a resolved thread's link reopens it");
+        assert_eq!(
+            *shelf.comment_calls.lock().unwrap(),
+            [format!("cloud_resolve {LOCAL} plans/a.md th-1 reopen=false"), format!("cloud_resolve {LOCAL} plans/a.md th-2 reopen=true")],
+            "a resolved thread's link reopens it"
+        );
         draw(cx);
         view.read_with(cx, |v, _| {
             assert_eq!(v.comments.data.cloud.iter().map(|t| t.resolved_by.is_some()).collect::<Vec<_>>(), [true, false]);
@@ -4963,7 +5176,14 @@ mod tests {
     }
 
     fn toasts(events: &Events) -> Vec<serde_json::Value> {
-        events.borrow().iter().filter_map(|e| match e { super::DriveEvent::Toast(v) => Some(v.clone()), _ => None }).collect()
+        events
+            .borrow()
+            .iter()
+            .filter_map(|e| match e {
+                super::DriveEvent::Toast(v) => Some(v.clone()),
+                _ => None,
+            })
+            .collect()
     }
 
     /// A reader with one draft comment and three agents, one of them on another machine.
@@ -5177,7 +5397,10 @@ mod tests {
         cx.simulate_mouse_up(grip + gpui::point(gpui::px(-120.0), gpui::px(90.0)), gpui::MouseButton::Left, none);
         draw(cx);
         let moved = cx.debug_bounds("drive-composer").unwrap();
-        assert!((moved.origin.x - composer.origin.x + gpui::px(120.0)).abs() < gpui::px(1.0) && (moved.origin.y - composer.origin.y - gpui::px(90.0)).abs() < gpui::px(1.0), "{composer:?} -> {moved:?}");
+        assert!(
+            (moved.origin.x - composer.origin.x + gpui::px(120.0)).abs() < gpui::px(1.0) && (moved.origin.y - composer.origin.y - gpui::px(90.0)).abs() < gpui::px(1.0),
+            "{composer:?} -> {moved:?}"
+        );
         type_comment(&view, "Why", cx);
         let save = cx.debug_bounds("drive-comment-save").unwrap().center();
         cx.simulate_click(save, none);

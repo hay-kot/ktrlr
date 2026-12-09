@@ -14,10 +14,10 @@ use std::path::Path;
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
+use ktrlr_kernel::Timestamp;
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_ops::{Catalog, Effect};
 use ktrlr_proto::{ErrorKind, RpcError};
-use ktrlr_kernel::Timestamp;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
@@ -37,7 +37,17 @@ const IN_FLIGHT_WAIT: Duration = Duration::from_secs(120);
 /// workspace delete says `not_found`, a workspace create says its folder exists, a schedule's or a workflow node's Run now says `conflict`.
 pub fn takes_key(method: &str) -> bool {
     static WRITES: std::sync::OnceLock<HashSet<&'static str>> = std::sync::OnceLock::new();
-    let writes = WRITES.get_or_init(|| Catalog::all().iter().filter(|op| op.spec.effect == Effect::Write).map(|op| op.spec.name).filter(|name| ["session.", "conversation.", "run.", "task.", "memory.", "kv.", "repo.", "workspace.", "schedule.", "review."].iter().any(|prefix| name.starts_with(prefix)) || ["drive.upload", "drive.mkdir", "drive.move", "drive.delete", "workflow.run"].contains(name)).collect());
+    let writes = WRITES.get_or_init(|| {
+        Catalog::all()
+            .iter()
+            .filter(|op| op.spec.effect == Effect::Write)
+            .map(|op| op.spec.name)
+            .filter(|name| {
+                ["session.", "conversation.", "run.", "task.", "memory.", "kv.", "repo.", "workspace.", "schedule.", "review."].iter().any(|prefix| name.starts_with(prefix))
+                    || ["drive.upload", "drive.mkdir", "drive.move", "drive.delete", "workflow.run"].contains(name)
+            })
+            .collect()
+    });
     writes.contains(method)
 }
 
@@ -103,10 +113,8 @@ impl OpIds {
 
     fn known(&self, key: &str, method: &str, params: &Value) -> Result<Option<Value>, RpcError> {
         let db = lock(&self.db);
-        let found: Option<(String, String, String, i64)> = db
-            .query_row("SELECT method, params, reply, at FROM op_ids WHERE op_id = ?1", params![key], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
-            .optional()
-            .map_err(internal)?;
+        let found: Option<(String, String, String, i64)> =
+            db.query_row("SELECT method, params, reply, at FROM op_ids WHERE op_id = ?1", params![key], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))).optional().map_err(internal)?;
         let Some((kept_method, kept_params, reply, at)) = found else { return Ok(None) };
         if self.expired(at) {
             return Ok(None);
@@ -126,7 +134,12 @@ impl OpIds {
         let db = lock(&self.db);
         let now = Timestamp::now().0;
         let cutoff = now.saturating_sub(i64::try_from(self.retention.as_nanos()).unwrap_or(i64::MAX));
-        let kept = db.execute("DELETE FROM op_ids WHERE at < ?1", params![cutoff]).and_then(|_| db.execute("INSERT OR REPLACE INTO op_ids (op_id, machine, method, params, reply, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![key, LOCAL, method, params.to_string(), reply.to_string(), now]));
+        let kept = db.execute("DELETE FROM op_ids WHERE at < ?1", params![cutoff]).and_then(|_| {
+            db.execute(
+                "INSERT OR REPLACE INTO op_ids (op_id, machine, method, params, reply, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![key, LOCAL, method, params.to_string(), reply.to_string(), now],
+            )
+        });
         if let Err(e) = kept {
             tracing::error!(op_id = key, method, error = %e, "cannot keep an op_id");
         }
@@ -217,10 +230,29 @@ mod tests {
 
     #[test]
     fn writes_of_sessions_runs_and_tasks_take_keys_and_reads_do_not() {
-        assert!(takes_key("task.create") && takes_key("session.update") && takes_key("run.cancel") && takes_key("run.exec") && takes_key("repo.commit") && takes_key("review.put") && takes_key("drive.upload") && takes_key("drive.mkdir") && takes_key("drive.move") && takes_key("drive.delete"));
+        assert!(
+            takes_key("task.create")
+                && takes_key("session.update")
+                && takes_key("run.cancel")
+                && takes_key("run.exec")
+                && takes_key("repo.commit")
+                && takes_key("review.put")
+                && takes_key("drive.upload")
+                && takes_key("drive.mkdir")
+                && takes_key("drive.move")
+                && takes_key("drive.delete")
+        );
         assert!(["workspace.create", "workspace.update", "workspace.delete"].into_iter().all(takes_key));
         assert!(!takes_key("workspace.show") && !takes_key("workspace.list"));
         assert!(["schedule.pause", "schedule.resume", "schedule.run", "workflow.run"].into_iter().all(takes_key) && !takes_key("schedule.list") && !takes_key("workflow.refresh"));
-        assert!(!takes_key("review.list") && !takes_key("task.list") && !takes_key("session.show") && !takes_key("machine.add") && !takes_key("terminal.send") && !takes_key("drive.read") && !takes_key("drive.show"));
+        assert!(
+            !takes_key("review.list")
+                && !takes_key("task.list")
+                && !takes_key("session.show")
+                && !takes_key("machine.add")
+                && !takes_key("terminal.send")
+                && !takes_key("drive.read")
+                && !takes_key("drive.show")
+        );
     }
 }

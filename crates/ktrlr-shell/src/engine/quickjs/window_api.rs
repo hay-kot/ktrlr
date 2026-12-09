@@ -25,56 +25,20 @@ pub(super) fn install(ctx: &Ctx<'_>) -> JsResult<()> {
 
     // The reads. Legal from `render`, because a view that sizes itself from
     // the window has to ask during the pass that draws it.
-    globals.set(
-        "__window_rem_size",
-        Func::from(|ctx: Ctx<'_>| -> JsResult<f32> {
-            read(&ctx, "window.rem_size()", |window| {
-                f32::from(window.rem_size())
-            })
-        }),
-    )?;
-    globals.set(
-        "__window_line_height",
-        Func::from(|ctx: Ctx<'_>| -> JsResult<f32> {
-            read(&ctx, "window.line_height()", |window| {
-                f32::from(window.line_height())
-            })
-        }),
-    )?;
+    globals.set("__window_rem_size", Func::from(|ctx: Ctx<'_>| -> JsResult<f32> { read(&ctx, "window.rem_size()", |window| f32::from(window.rem_size())) }))?;
+    globals.set("__window_line_height", Func::from(|ctx: Ctx<'_>| -> JsResult<f32> { read(&ctx, "window.line_height()", |window| f32::from(window.line_height())) }))?;
     globals.set("__window_viewport_size", Func::from(viewport_size))?;
     globals.set("__window_bounds", Func::from(bounds))?;
     globals.set("__window_mouse_position", Func::from(mouse_position))?;
-    globals.set(
-        "__window_appearance",
-        Func::from(|ctx: Ctx<'_>| -> JsResult<String> {
-            read(&ctx, "window.appearance()", |window| {
-                appearance_name(window.appearance()).to_owned()
-            })
-        }),
-    )?;
+    globals.set("__window_appearance", Func::from(|ctx: Ctx<'_>| -> JsResult<String> { read(&ctx, "window.appearance()", |window| appearance_name(window.appearance()).to_owned()) }))?;
     // Three host functions rather than one answering three flags. An earlier
     // shape returned them together on the theory that they are read together;
     // the prelude then spelled each reader as its own method, so every one of
     // them paid for all three and for the object carrying them. `Window` has
     // three methods, the script has three methods, and now so does this.
-    globals.set(
-        "__window_is_active",
-        Func::from(|ctx: Ctx<'_>| -> JsResult<bool> {
-            read(&ctx, "window.is_window_active()", Window::is_window_active)
-        }),
-    )?;
-    globals.set(
-        "__window_is_fullscreen",
-        Func::from(|ctx: Ctx<'_>| -> JsResult<bool> {
-            read(&ctx, "window.is_fullscreen()", Window::is_fullscreen)
-        }),
-    )?;
-    globals.set(
-        "__window_is_maximized",
-        Func::from(|ctx: Ctx<'_>| -> JsResult<bool> {
-            read(&ctx, "window.is_maximized()", Window::is_maximized)
-        }),
-    )?;
+    globals.set("__window_is_active", Func::from(|ctx: Ctx<'_>| -> JsResult<bool> { read(&ctx, "window.is_window_active()", Window::is_window_active) }))?;
+    globals.set("__window_is_fullscreen", Func::from(|ctx: Ctx<'_>| -> JsResult<bool> { read(&ctx, "window.is_fullscreen()", Window::is_fullscreen) }))?;
+    globals.set("__window_is_maximized", Func::from(|ctx: Ctx<'_>| -> JsResult<bool> { read(&ctx, "window.is_maximized()", Window::is_maximized) }))?;
 
     // The mutations. Refused from `render` for the reason `cx.notify()` is:
     // a frame that changes the window it is drawing into is a frame arguing
@@ -87,70 +51,20 @@ pub(super) fn install(ctx: &Ctx<'_>) -> JsResult<()> {
             })
         }),
     )?;
-    globals.set(
-        "__window_refresh",
-        Func::from(|ctx: Ctx<'_>| -> JsResult<()> {
-            write(&ctx, "window.refresh()", |window, _| window.refresh())
-        }),
-    )?;
-    globals.set(
-        "__window_focus_next",
-        Func::from(|ctx: Ctx<'_>| -> JsResult<()> {
-            write(&ctx, "window.focus_next()", |window, app| {
-                window.focus_next(app)
-            })
-        }),
-    )?;
-    globals.set(
-        "__window_focus_prev",
-        Func::from(|ctx: Ctx<'_>| -> JsResult<()> {
-            write(&ctx, "window.focus_prev()", |window, app| {
-                window.focus_prev(app)
-            })
-        }),
-    )?;
-    globals.set(
-        "__window_activate",
-        Func::from(|ctx: Ctx<'_>| -> JsResult<()> {
-            write(&ctx, "window.activate_window()", |window, _| {
-                window.activate_window()
-            })
-        }),
-    )?;
-    globals.set(
-        "__window_minimize",
-        Func::from(|ctx: Ctx<'_>| -> JsResult<()> {
-            write(&ctx, "window.minimize_window()", |window, _| {
-                window.minimize_window()
-            })
-        }),
-    )?;
-    globals.set(
-        "__window_zoom",
-        Func::from(|ctx: Ctx<'_>| -> JsResult<()> {
-            write(&ctx, "window.zoom_window()", |window, _| {
-                window.zoom_window()
-            })
-        }),
-    )?;
-    globals.set(
-        "__window_toggle_fullscreen",
-        Func::from(|ctx: Ctx<'_>| -> JsResult<()> {
-            write(&ctx, "window.toggle_fullscreen()", |window, _| {
-                window.toggle_fullscreen()
-            })
-        }),
-    )?;
+    globals.set("__window_refresh", Func::from(|ctx: Ctx<'_>| -> JsResult<()> { write(&ctx, "window.refresh()", |window, _| window.refresh()) }))?;
+    globals.set("__window_focus_next", Func::from(|ctx: Ctx<'_>| -> JsResult<()> { write(&ctx, "window.focus_next()", |window, app| window.focus_next(app)) }))?;
+    globals.set("__window_focus_prev", Func::from(|ctx: Ctx<'_>| -> JsResult<()> { write(&ctx, "window.focus_prev()", |window, app| window.focus_prev(app)) }))?;
+    globals.set("__window_activate", Func::from(|ctx: Ctx<'_>| -> JsResult<()> { write(&ctx, "window.activate_window()", |window, _| window.activate_window()) }))?;
+    globals.set("__window_minimize", Func::from(|ctx: Ctx<'_>| -> JsResult<()> { write(&ctx, "window.minimize_window()", |window, _| window.minimize_window()) }))?;
+    globals.set("__window_zoom", Func::from(|ctx: Ctx<'_>| -> JsResult<()> { write(&ctx, "window.zoom_window()", |window, _| window.zoom_window()) }))?;
+    globals.set("__window_toggle_fullscreen", Func::from(|ctx: Ctx<'_>| -> JsResult<()> { write(&ctx, "window.toggle_fullscreen()", |window, _| window.toggle_fullscreen()) }))?;
 
     globals.set("__bind_keys", Func::from(bind_keys))?;
     globals.set(
         "__dispatch_action",
         Func::from(|ctx: Ctx<'_>, action: String| -> JsResult<()> {
             if action.is_empty() {
-                return Err(Exception::throw_type(
-                    &ctx,
-                    "window.dispatch_action(action) expects a non-empty action name",
-                ));
+                return Err(Exception::throw_type(&ctx, "window.dispatch_action(action) expects a non-empty action name"));
             }
             write(&ctx, "window.dispatch_action()", |window, app| {
                 window.dispatch_action(Box::new(ShellAction::new(action)), app);
@@ -194,49 +108,23 @@ fn bind_keys(ctx: Ctx<'_>, bindings: Vec<Object<'_>>) -> JsResult<u32> {
     })?;
     let mut parsed = Vec::with_capacity(bindings.len());
     for (index, binding) in bindings.iter().enumerate() {
-        let keystroke: String = binding.get("keystroke").map_err(|_| {
-            Exception::throw_type(
-                &ctx,
-                &format!("binding {index} needs a `keystroke`, such as \"cmd-s\""),
-            )
-        })?;
-        let action: String = binding.get("action").map_err(|_| {
-            Exception::throw_type(
-                &ctx,
-                &format!("binding {index} needs an `action`, such as \"save\""),
-            )
-        })?;
+        let keystroke: String = binding.get("keystroke").map_err(|_| Exception::throw_type(&ctx, &format!("binding {index} needs a `keystroke`, such as \"cmd-s\"")))?;
+        let action: String = binding.get("action").map_err(|_| Exception::throw_type(&ctx, &format!("binding {index} needs an `action`, such as \"save\"")))?;
         if action.is_empty() {
-            return Err(Exception::throw_type(
-                &ctx,
-                &format!("binding {index} has an empty `action`"),
-            ));
+            return Err(Exception::throw_type(&ctx, &format!("binding {index} has an empty `action`")));
         }
         let context: Option<String> = binding.get("context").ok();
         // `KeyBinding::new` panics on a bad keystroke or a bad predicate, and a
         // script typo must not take the process down, so both are parsed here
         // where the failure is a thrown error naming the entry.
         for source in keystroke.split_whitespace() {
-            gpui::Keystroke::parse_with_os(source, os).map_err(|error| {
-                Exception::throw_type(
-                    &ctx,
-                    &format!("binding {index} has an unparsable keystroke `{source}`: {error:?}"),
-                )
-            })?;
+            gpui::Keystroke::parse_with_os(source, os).map_err(|error| Exception::throw_type(&ctx, &format!("binding {index} has an unparsable keystroke `{source}`: {error:?}")))?;
         }
         if keystroke.split_whitespace().next().is_none() {
-            return Err(Exception::throw_type(
-                &ctx,
-                &format!("binding {index} has an empty `keystroke`"),
-            ));
+            return Err(Exception::throw_type(&ctx, &format!("binding {index} has an empty `keystroke`")));
         }
         if let Some(context) = context.as_deref() {
-            gpui::KeyBindingContextPredicate::parse(context).map_err(|error| {
-                Exception::throw_type(
-                    &ctx,
-                    &format!("binding {index} has an unparsable `context` `{context}`: {error}"),
-                )
-            })?;
+            gpui::KeyBindingContextPredicate::parse(context).map_err(|error| Exception::throw_type(&ctx, &format!("binding {index} has an unparsable `context` `{context}`: {error}")))?;
         }
         parsed.push((keystroke, action, context));
     }
@@ -246,19 +134,8 @@ fn bind_keys(ctx: Ctx<'_>, bindings: Vec<Object<'_>>) -> JsResult<u32> {
         let bindings = parsed
             .into_iter()
             .map(|(keystroke, action, context)| {
-                let context = context.as_deref().map(|context| {
-                    gpui::KeyBindingContextPredicate::parse(context)
-                        .expect("binding contexts were validated before installation")
-                        .into()
-                });
-                gpui::KeyBinding::load_with_dummy_mapper(
-                    &keystroke,
-                    Box::new(ShellAction::new(action)),
-                    context,
-                    false,
-                    None,
-                    app.platform_info().os,
-                )
+                let context = context.as_deref().map(|context| gpui::KeyBindingContextPredicate::parse(context).expect("binding contexts were validated before installation").into());
+                gpui::KeyBinding::load_with_dummy_mapper(&keystroke, Box::new(ShellAction::new(action)), context, false, None, app.platform_info().os)
             })
             .collect::<std::result::Result<Vec<_>, _>>()?;
         app.bind_keys(bindings);
@@ -281,9 +158,7 @@ fn bind_keys(ctx: Ctx<'_>, bindings: Vec<Object<'_>>) -> JsResult<u32> {
 /// both the `Ctx` it takes and the `Object` it answers, and a closure cannot
 /// unify the two.
 fn viewport_size<'js>(ctx: Ctx<'js>) -> JsResult<Object<'js>> {
-    let size = read(&ctx, "window.viewport_size()", |window| {
-        window.viewport_size()
-    })?;
+    let size = read(&ctx, "window.viewport_size()", |window| window.viewport_size())?;
     let object = Object::new(ctx)?;
     object.set("width", f32::from(size.width))?;
     object.set("height", f32::from(size.height))?;
@@ -301,9 +176,7 @@ fn bounds<'js>(ctx: Ctx<'js>) -> JsResult<Object<'js>> {
 }
 
 fn mouse_position<'js>(ctx: Ctx<'js>) -> JsResult<Object<'js>> {
-    let position = read(&ctx, "window.mouse_position()", |window| {
-        window.mouse_position()
-    })?;
+    let position = read(&ctx, "window.mouse_position()", |window| window.mouse_position())?;
     let object = Object::new(ctx)?;
     object.set("x", f32::from(position.x))?;
     object.set("y", f32::from(position.y))?;
@@ -354,12 +227,7 @@ fn write(ctx: &Ctx<'_>, api: &str, body: impl FnOnce(&mut Window, &mut gpui::App
         ));
     }
 
-    scope::with_current(|window, app| body(window, app)).ok_or_else(|| {
-        Exception::throw_type(
-            ctx,
-            &format!("{api} needs a live host call; call it from an event handler or a task"),
-        )
-    })
+    scope::with_current(|window, app| body(window, app)).ok_or_else(|| Exception::throw_type(ctx, &format!("{api} needs a live host call; call it from an event handler or a task")))
 }
 
 #[cfg(test)]
@@ -378,9 +246,6 @@ mod tests {
              what the script draws on"
         );
         assert_eq!(super::appearance_name(WindowAppearance::Dark), "dark");
-        assert_eq!(
-            super::appearance_name(WindowAppearance::VibrantDark),
-            "dark"
-        );
+        assert_eq!(super::appearance_name(WindowAppearance::VibrantDark), "dark");
     }
 }

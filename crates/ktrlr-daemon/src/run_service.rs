@@ -17,12 +17,12 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use ktrlr_kernel::Timestamp;
 use ktrlr_ops::core::runs::{DEFAULT_LIST_LIMIT, DEFAULT_LOG_LIMIT, RunCancel, RunExec, RunExecIn, RunList, RunListOut, RunLogs, RunLogsOut, RunOut, RunRetry, RunShow};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
-use ktrlr_kernel::Timestamp;
-use sessions::ItemKind;
 use runs::{Links, NewLine, Run, RunDetail, RunError, RunFilter, RunStore, Status, Step, StepStatus, Stream};
 use serde_json::Value;
+use sessions::ItemKind;
 
 use crate::{Inner, Router, State, lock};
 
@@ -187,7 +187,19 @@ impl Sink {
 /// Creates the run, already running, and answers `run.created`. The producer then adds steps and ends the run with `finish`.
 pub(crate) fn start(inner: &Arc<Inner>, spec: RunSpec) -> Result<RunHandle, RpcError> {
     let now = Timestamp::now();
-    let run = Run { id: runs::new_id(), machine: sessions::LOCAL_MACHINE.to_owned(), kind: spec.kind, title: spec.title, status: Status::Running, links: spec.links, error: None, created_at: now, started_at: Some(now), ended_at: None, tags: Vec::new() };
+    let run = Run {
+        id: runs::new_id(),
+        machine: sessions::LOCAL_MACHINE.to_owned(),
+        kind: spec.kind,
+        title: spec.title,
+        status: Status::Running,
+        links: spec.links,
+        error: None,
+        created_at: now,
+        started_at: Some(now),
+        ended_at: None,
+        tags: Vec::new(),
+    };
     {
         let mut state = inner.state();
         state.runs.insert_run(&run).map_err(run_error)?;
@@ -225,7 +237,18 @@ impl RunHandle {
         let idx = self.next_step.fetch_add(1, Ordering::SeqCst);
         *lock(&self.last_step) = Some(idx);
         *lock(&self.control.headline) = None;
-        let step = Step { run_id: self.run.id.clone(), idx, title: title.to_owned(), command: None, cwd: None, env: BTreeMap::new(), status: StepStatus::Running, exit_code: None, started_at: Some(Timestamp::now()), ended_at: None };
+        let step = Step {
+            run_id: self.run.id.clone(),
+            idx,
+            title: title.to_owned(),
+            command: None,
+            cwd: None,
+            env: BTreeMap::new(),
+            status: StepStatus::Running,
+            exit_code: None,
+            started_at: Some(Timestamp::now()),
+            ended_at: None,
+        };
         save_step(&self.sink.inner, &step);
         StepHandle { sink: Arc::clone(&self.sink), control: Arc::clone(&self.control), step: Mutex::new(step), ended: AtomicBool::new(false), last_stderr: Mutex::new(None) }
     }
@@ -677,7 +700,14 @@ fn retry(inner: &Arc<Inner>, id: &str) -> Result<RunOut, RpcError> {
 
 pub fn run_handlers(router: &mut Router) {
     router.bind::<RunList>(|ctx, input| {
-        let filter = RunFilter { session: input.session, batch: input.batch, kind: input.kind, status: input.status.map(|s| s.status()), machine: input.machine, limit: Some(input.limit.unwrap_or(DEFAULT_LIST_LIMIT)) };
+        let filter = RunFilter {
+            session: input.session,
+            batch: input.batch,
+            kind: input.kind,
+            status: input.status.map(|s| s.status()),
+            machine: input.machine,
+            limit: Some(input.limit.unwrap_or(DEFAULT_LIST_LIMIT)),
+        };
         let runs = ctx.state.runs.list(&filter).map_err(run_error)?;
         Ok(RunListOut { runs: with_tags(ctx.state, runs), machines: Vec::new() })
     });

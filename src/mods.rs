@@ -17,11 +17,11 @@ use std::time::{Duration, SystemTime};
 include!(concat!(env!("OUT_DIR"), "/default_mods.rs"));
 include!(concat!(env!("OUT_DIR"), "/frame_mods.rs"));
 
-mod spawned;
-#[cfg(test)]
-mod render_tests;
 #[cfg(test)]
 mod lifecycle_tests;
+#[cfg(test)]
+mod render_tests;
+mod spawned;
 
 /// The frame's own mods (welcome, ...): the app's, not the person's. Written
 /// from the binary on every start, so no edit or broken mod can break them.
@@ -40,11 +40,13 @@ fn palette_rows() -> Value {
         Value::Array(
             all.values()
                 .filter(|(_, name, _)| crate::features::mod_enabled(name))
-                .flat_map(|(_, name, rows)| rows.iter().map(move |row| {
-                    let mut row = row.clone();
-                    row["mod"] = json!(name);
-                    row
-                }))
+                .flat_map(|(_, name, rows)| {
+                    rows.iter().map(move |row| {
+                        let mut row = row.clone();
+                        row["mod"] = json!(name);
+                        row
+                    })
+                })
                 .collect(),
         )
     })
@@ -139,9 +141,7 @@ pub fn set_plugin_roots(roots: Vec<PluginRoot>) -> bool {
 /// Asks the daemon for this computer's plugin folders. Blocking: run it off the UI thread. A daemon that does not answer keeps the
 /// folders the app has, so a restart of the daemon does not unload every plugin mod for a moment.
 pub fn fetch_plugin_roots() -> Option<Vec<PluginRoot>> {
-    let reply = crate::daemon::call("plugin.mod_roots", json!({ "machine": "local" }))
-        .map_err(|e| tracing::warn!("cannot list the plugins' mods: {e}"))
-        .ok()?;
+    let reply = crate::daemon::call("plugin.mod_roots", json!({ "machine": "local" })).map_err(|e| tracing::warn!("cannot list the plugins' mods: {e}")).ok()?;
     serde_json::from_value(reply["roots"].clone()).map_err(|e| tracing::warn!("plugin.mod_roots: {e}")).ok()
 }
 
@@ -253,7 +253,9 @@ pub fn adopt_plugin_links(home: &Path, roots: &[PluginRoot]) -> Adopted {
             tracing::warn!("mods/{name} links into plugin {plugin}, but data/{} exists: the link stays", data_name(&new));
             continue;
         }
-        if old_data.exists() && let Err(e) = std::fs::rename(&old_data, &new_data) {
+        if old_data.exists()
+            && let Err(e) = std::fs::rename(&old_data, &new_data)
+        {
             tracing::warn!("cannot move data/{name} to data/{}: {e}", data_name(&new));
             continue;
         }
@@ -269,7 +271,10 @@ pub fn adopt_plugin_links(home: &Path, roots: &[PluginRoot]) -> Adopted {
         let Some(new) = target.file_stem().and_then(|n| n.to_str()).map(|n| format!("{plugin}:{n}")) else { continue };
         let states = home.join("layouts/.state");
         let (old_state, new_state) = (states.join(format!("{name}.json")), states.join(format!("{}.json", new.replace(':', "--"))));
-        if old_state.exists() && !new_state.exists() && let Err(e) = std::fs::rename(&old_state, &new_state) {
+        if old_state.exists()
+            && !new_state.exists()
+            && let Err(e) = std::fs::rename(&old_state, &new_state)
+        {
             tracing::warn!("cannot move the clicks of layout {name}: {e}");
             continue;
         }
@@ -487,8 +492,7 @@ fn edited_note(clone: &str) {
 }
 
 pub(crate) fn available_name(parent: &Path, base: &str, suffix: &str, reserved: impl Fn(&str) -> bool) -> String {
-    (1..).map(|i| if i == 1 { base.to_owned() } else { format!("{base}-{i}") })
-        .find(|name| !reserved(name) && std::fs::symlink_metadata(parent.join(format!("{name}{suffix}"))).is_err()).unwrap()
+    (1..).map(|i| if i == 1 { base.to_owned() } else { format!("{base}-{i}") }).find(|name| !reserved(name) && std::fs::symlink_metadata(parent.join(format!("{name}{suffix}"))).is_err()).unwrap()
 }
 
 /// Installs or updates each shipped mod on its own. A mod that fails keeps its
@@ -511,9 +515,7 @@ fn sync_defaults(mods: &Path, installed_path: &Path, shipped_mods: &[(&str, &[u8
         installed.remove(&name);
     }
     for name in names {
-        let shipped: Files = shipped_mods.iter()
-            .filter_map(|(p, bytes)| Some((p.strip_prefix(&format!("{name}/"))?.to_owned(), fingerprint(bytes))))
-            .collect();
+        let shipped: Files = shipped_mods.iter().filter_map(|(p, bytes)| Some((p.strip_prefix(&format!("{name}/"))?.to_owned(), fingerprint(bytes)))).collect();
         match install_default(mods, name, shipped_mods, &shipped, installed.get(name)) {
             Ok(()) => {
                 installed.insert(name.to_owned(), shipped);
@@ -583,9 +585,7 @@ pub fn sync_layouts(home: &Path, layouts: &[(&str, &str)]) -> std::io::Result<()
                     }
                     Some(was) if !current.matches(was) => {
                         let reserved = crate::settings::saved_layout_names(home);
-                        let clone = available_name(&dir, &format!("{name}-edited"), ".json", |name| {
-                            reserved.as_ref().is_some_and(|names| names.contains(name))
-                        });
+                        let clone = available_name(&dir, &format!("{name}-edited"), ".json", |name| reserved.as_ref().is_some_and(|names| names.contains(name)));
                         copy_layout_state(home, name, &clone)?;
                         std::fs::rename(&path, dir.join(format!("{clone}.json")))?;
                         if let Err(error) = crate::settings::copy_layout_options(home, name, &clone) {
@@ -613,11 +613,7 @@ impl LayoutFingerprint {
     fn matches(&self, installed: &Files) -> bool {
         // 0.1.18 used the sorted hash and preview builds used the ordered
         // hash. Once both are recorded, reordering options counts as an edit.
-        if let Some(ordered) = installed.get("json_ordered") {
-            ordered == &self.ordered
-        } else {
-            installed.get("json").is_some_and(|hash| hash == &self.sorted || hash == &self.ordered)
-        }
+        if let Some(ordered) = installed.get("json_ordered") { ordered == &self.ordered } else { installed.get("json").is_some_and(|hash| hash == &self.sorted || hash == &self.ordered) }
     }
 }
 
@@ -631,10 +627,15 @@ fn layout_fingerprint(text: &str) -> LayoutFingerprint {
     value.sort_all_objects();
     let sorted = fingerprint(value.to_string().as_bytes());
     let ordered = if let Some(options) = options {
-        value["options"] = Value::Object(options.into_iter().map(|(key, mut option)| {
-            option.sort_all_objects();
-            (key, option)
-        }).collect());
+        value["options"] = Value::Object(
+            options
+                .into_iter()
+                .map(|(key, mut option)| {
+                    option.sort_all_objects();
+                    (key, option)
+                })
+                .collect(),
+        );
         fingerprint(value.to_string().as_bytes())
     } else {
         sorted.clone()
@@ -647,13 +648,11 @@ pub fn copy_layout_state(home: &Path, name: &str, to: &str) -> std::io::Result<(
     let from = dir.join(format!("{}.json", data_name(name)));
     match std::fs::copy(&from, dir.join(format!("{to}.json"))) {
         Ok(_) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !from.exists() => {
-            match std::fs::remove_file(dir.join(format!("{to}.json"))) {
-                Ok(()) => Ok(()),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(e) => Err(e),
-            }
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !from.exists() => match std::fs::remove_file(dir.join(format!("{to}.json"))) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        },
         Err(e) => Err(e),
     }
 }
@@ -687,7 +686,8 @@ fn clone_mod_at(mods: &Path, name: &str, to: &str) -> std::io::Result<()> {
                 let bytes = std::fs::read(entry.path())?;
                 std::fs::copy(entry.path(), &dest)?;
                 if let Ok(text) = std::str::from_utf8(&bytes) {
-                    let mut text = text.replace(&format!("mods/{from}/"), &format!("mods/{to}/"))
+                    let mut text = text
+                        .replace(&format!("mods/{from}/"), &format!("mods/{to}/"))
                         .replace(&format!("\"mods/{from}\""), &format!("\"mods/{to}\""))
                         .replace(&format!("'mods/{from}'"), &format!("'mods/{to}'"));
                     for key in ["mod", "\"mod\"", "'mod'"] {
@@ -891,13 +891,7 @@ fn scan_dir(root: &Path, prefix: &str, previous: &BTreeMap<String, Found>) -> BT
             if !has_view && !has_link && link_rules.is_empty() && manifest_error.is_none() {
                 return None;
             }
-            let stamp = std::fs::read_dir(&dir)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .filter_map(|f| f.metadata().ok()?.modified().ok())
-                .max()
-                .unwrap_or(SystemTime::UNIX_EPOCH);
+            let stamp = std::fs::read_dir(&dir).into_iter().flatten().flatten().filter_map(|f| f.metadata().ok()?.modified().ok()).max().unwrap_or(SystemTime::UNIX_EPOCH);
             Some((id, Found { dir, hint, has_view, link_rules, stamp, manifest_error }))
         })
         .collect()
@@ -905,24 +899,44 @@ fn scan_dir(root: &Path, prefix: &str, previous: &BTreeMap<String, Found>) -> BT
 
 /// What mods ask of the window.
 pub enum Request {
-    Run { name: String, args: Value },
-    OpenOverlay { id: String, spec: Value },
+    Run {
+        name: String,
+        args: Value,
+    },
+    OpenOverlay {
+        id: String,
+        spec: Value,
+    },
     /// A mod's `notify`: the window sends it to the daemon's history as `notification.raise` params, and the row comes back as a toast.
-    RaiseNotification { params: Value },
+    RaiseNotification {
+        params: Value,
+    },
     /// `from`: the copy that asked, when the overlay it names is the one it was opened in.
-    CloseOverlay { id: String, from: Option<u64> },
+    CloseOverlay {
+        id: String,
+        from: Option<u64>,
+    },
     /// The OS window's title; `None` restores the default.
     SetWindowTitle(Option<String>),
     /// The app icon's badge (the Dock on macOS); `None` clears it.
     SetBadge(Option<String>),
     /// A copy says whether its block has nothing to show; the window hides the block
     /// when its layout node has `hide_when_empty`.
-    SectionEmpty { copy: u64, empty: bool },
+    SectionEmpty {
+        copy: u64,
+        empty: bool,
+    },
     /// A copy says how tall its block is with every row shown (window px), for auto height.
-    SectionHeight { copy: u64, height: f32 },
+    SectionHeight {
+        copy: u64,
+        height: f32,
+    },
     Refresh,
     /// From `ktrlr do` / `ktrlr status` (control.rs); answer on `reply`.
-    Control { cmd: Value, reply: std::sync::mpsc::Sender<Value> },
+    Control {
+        cmd: Value,
+        reply: std::sync::mpsc::Sender<Value>,
+    },
 }
 
 static REQUESTS: OnceLock<async_channel::Sender<Request>> = OnceLock::new();
@@ -936,7 +950,11 @@ thread_local! {
 pub fn final_cleanup(core: std::sync::Arc<core_client::Core>, deadline: std::time::Instant, body: impl FnOnce()) {
     struct Reset;
     impl Drop for Reset {
-        fn drop(&mut self) { FINAL_KILLS.with_borrow_mut(|slot| { slot.take(); }); }
+        fn drop(&mut self) {
+            FINAL_KILLS.with_borrow_mut(|slot| {
+                slot.take();
+            });
+        }
     }
     FINAL_KILLS.with_borrow_mut(|slot| {
         assert!(slot.is_none(), "nested final cleanup");
@@ -1135,7 +1153,26 @@ pub struct Snapshot {
 impl Default for Snapshot {
     /// Lists start empty, never null, so mods can map over them right away.
     fn default() -> Self {
-        Snapshot { layout: Value::Null, layout_options: json!({}), unavailable_layout_options: json!({}), features: json!([]), spaces: json!([]), machines: json!([]), daemon_machines: json!([]), workspaces: json!([]), notifications: json!({ "unread": 0, "badge": 0, "changed": 0 }), plugins: json!({ "changed": 0 }), agents: json!([]), panes: json!([]), program_backgrounds: HashMap::new(), terminals: json!([]), focused: Value::Null, floats: json!({}), window: Value::Null, updates: Value::Null }
+        Snapshot {
+            layout: Value::Null,
+            layout_options: json!({}),
+            unavailable_layout_options: json!({}),
+            features: json!([]),
+            spaces: json!([]),
+            machines: json!([]),
+            daemon_machines: json!([]),
+            workspaces: json!([]),
+            notifications: json!({ "unread": 0, "badge": 0, "changed": 0 }),
+            plugins: json!({ "changed": 0 }),
+            agents: json!([]),
+            panes: json!([]),
+            program_backgrounds: HashMap::new(),
+            terminals: json!([]),
+            focused: Value::Null,
+            floats: json!({}),
+            window: Value::Null,
+            updates: Value::Null,
+        }
     }
 }
 
@@ -1216,11 +1253,15 @@ pub fn panes_scrolled() {
 }
 
 pub fn track_pane_view(pane: String, view: &gpui::Entity<crate::terminal::TerminalView>) {
-    PANE_VIEWS.with_borrow_mut(|views| { views.insert(pane, view.downgrade()); });
+    PANE_VIEWS.with_borrow_mut(|views| {
+        views.insert(pane, view.downgrade());
+    });
 }
 
 pub fn untrack_pane_view(pane: &str) {
-    PANE_VIEWS.with_borrow_mut(|views| { views.remove(pane); });
+    PANE_VIEWS.with_borrow_mut(|views| {
+        views.remove(pane);
+    });
 }
 
 pub fn publish_program_backgrounds(backgrounds: HashMap<String, crate::vt::Rgb>) -> bool {
@@ -1260,8 +1301,7 @@ pub fn publish_panes(v: Value) -> bool {
 }
 pub fn publish_terminals(mut v: Value) -> bool {
     publish("terminals", |s| {
-        let selections: HashMap<_, _> = s.terminals.as_array().into_iter().flatten()
-            .filter_map(|t| Some((t["address"].as_str()?, t["selection"].clone()))).collect();
+        let selections: HashMap<_, _> = s.terminals.as_array().into_iter().flatten().filter_map(|t| Some((t["address"].as_str()?, t["selection"].clone()))).collect();
         for terminal in v.as_array_mut().into_iter().flatten() {
             terminal["selection"] = terminal["address"].as_str().and_then(|address| selections.get(address)).cloned().unwrap_or(Value::Null);
         }
@@ -1371,8 +1411,7 @@ fn read(reads: &RefCell<LiveReads>, key: &'static str, f: impl FnOnce(&Snapshot)
             PANE_VIEWS.with_borrow(|views| {
                 for pane in panes.as_array_mut().into_iter().flatten() {
                     let id = pane["pane"].as_str().unwrap_or_default();
-                    let view = views.get(&format!("{id}#swap")).and_then(|v| v.upgrade())
-                        .or_else(|| views.get(id).and_then(|v| v.upgrade()));
+                    let view = views.get(&format!("{id}#swap")).and_then(|v| v.upgrade()).or_else(|| views.get(id).and_then(|v| v.upgrade()));
                     if let Some(view) = view {
                         pane["scroll"] = view.read(cx).scroll_metrics().map(|m| m.json()).unwrap_or(Value::Null);
                     }
@@ -1389,32 +1428,37 @@ fn terminal_rows(args: &ktrlr_shell::HostArguments) -> ktrlr_shell::HostResult {
     let count = u64::try_from(args.integer(2)?).map_err(|_| HostError::new("count must be nonnegative"))?;
     let rows = ktrlr_shell::with_current(|window, cx| {
         SNAPSHOT.with_borrow(|snapshot| {
-            let own_pane = snapshot.panes.as_array().into_iter().flatten()
-                .find(|p| p["terminal"].as_str() == Some(terminal)).and_then(|p| p["pane"].as_str());
+            let own_pane = snapshot.panes.as_array().into_iter().flatten().find(|p| p["terminal"].as_str() == Some(terminal)).and_then(|p| p["pane"].as_str());
             PANE_VIEWS.with_borrow(|views| {
-                views.iter().filter_map(|(pane, view)| {
-                    let view = view.upgrade()?;
-                    let view = view.read(cx);
-                    (view.address == terminal).then_some((pane, view))
-                }).max_by_key(|(pane, view)| {
-                    (view.owns_keyboard_focus(window, cx), view.on_screen_this_frame(), own_pane == Some(pane.as_str()))
-                }).map(|(_, view)| view.text_rows(from, count))
+                views
+                    .iter()
+                    .filter_map(|(pane, view)| {
+                        let view = view.upgrade()?;
+                        let view = view.read(cx);
+                        (view.address == terminal).then_some((pane, view))
+                    })
+                    .max_by_key(|(pane, view)| (view.owns_keyboard_focus(window, cx), view.on_screen_this_frame(), own_pane == Some(pane.as_str())))
+                    .map(|(_, view)| view.text_rows(from, count))
             })
         })
-    }).flatten();
+    })
+    .flatten();
 
     let Some(rows) = rows else { return Ok(HostValue::Null) };
-    let rows_value = rows.rows.into_iter().map(|row| HostValue::Object(vec![
-        ("cells".into(), HostValue::Array(row.cells.into_iter().map(|cell| HostValue::Object(vec![
-            ("text".into(), HostValue::Str(cell.text)),
-            ("wide".into(), HostValue::Bool(cell.wide)),
-        ])).collect())),
-        ("wrapped".into(), HostValue::Bool(row.wrapped)),
-    ])).collect();
-    Ok(HostValue::Object(vec![
-        ("total".into(), HostValue::Number(rows.total as f64)),
-        ("rows".into(), HostValue::Array(rows_value)),
-    ]))
+    let rows_value = rows
+        .rows
+        .into_iter()
+        .map(|row| {
+            HostValue::Object(vec![
+                (
+                    "cells".into(),
+                    HostValue::Array(row.cells.into_iter().map(|cell| HostValue::Object(vec![("text".into(), HostValue::Str(cell.text)), ("wide".into(), HostValue::Bool(cell.wide))])).collect()),
+                ),
+                ("wrapped".into(), HostValue::Bool(row.wrapped)),
+            ])
+        })
+        .collect();
+    Ok(HostValue::Object(vec![("total".into(), HostValue::Number(rows.total as f64)), ("rows".into(), HostValue::Array(rows_value))]))
 }
 
 /// `updates()`: read live, and recorded so a `publish_updates` change redraws the mod.
@@ -1429,11 +1473,7 @@ fn reader(reads: Rc<RefCell<LiveReads>>, key: &'static str, f: fn(&Snapshot) -> 
 
 /// Reads in callbacks and child views count too: keep their dependencies until the copy unloads.
 pub fn snapshot_changed(copy: u64) -> bool {
-    LIVE_READS.with_borrow(|copies| {
-        copies.get(&copy).and_then(Weak::upgrade).is_some_and(|reads| {
-            REVISIONS.with_borrow(|r| reads.borrow_mut().changed(r))
-        })
-    })
+    LIVE_READS.with_borrow(|copies| copies.get(&copy).and_then(Weak::upgrade).is_some_and(|reads| REVISIONS.with_borrow(|r| reads.borrow_mut().changed(r))))
 }
 
 /// Delivers `command` to every shown copy of `mod`. Returns whether any listens.
@@ -1549,11 +1589,16 @@ fn exec_env(options: Option<&HostValue>) -> Result<Vec<(String, String)>, HostEr
     let bad = || HostError::new("env must be an object of strings");
     match options.and_then(|o| o.get("env")) {
         None | Some(HostValue::Null) => Ok(Vec::new()),
-        Some(HostValue::Object(map)) => map.iter().map(|(k, v)| {
-            let v = v.as_str().ok_or_else(bad)?;
-            if k.is_empty() || k.contains('=') || k.contains('\0') || v.contains('\0') { return Err(bad()); }
-            Ok((k.clone(), v.to_owned()))
-        }).collect(),
+        Some(HostValue::Object(map)) => map
+            .iter()
+            .map(|(k, v)| {
+                let v = v.as_str().ok_or_else(bad)?;
+                if k.is_empty() || k.contains('=') || k.contains('\0') || v.contains('\0') {
+                    return Err(bad());
+                }
+                Ok((k.clone(), v.to_owned()))
+            })
+            .collect(),
         Some(_) => Err(bad()),
     }
 }
@@ -1629,12 +1674,7 @@ pub(crate) fn run_with(command: &str, args: &[String], opts: ExecOptions) -> Res
     // Only distro listings use wsl.exe's legacy UTF-16 output. Guest programs
     // return their own bytes, including legitimate UTF-8 NULs and CRLFs.
     let wsl_list = wsl_host && args.first().is_some_and(|a| a == "--list" || a == "-l");
-    let mut child = cmd
-        .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("cannot run {command}: {e}"))?;
+    let mut child = cmd.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("cannot run {command}: {e}"))?;
     // Its own thread: a child that writes before it reads would fill its output
     // pipe while we block on a full stdin pipe. A child that exits without
     // reading everything is not an error, so a broken pipe is dropped.
@@ -1723,7 +1763,9 @@ fn known_agents_with(on: Option<String>, list: Vec<Value>, installed: impl Fn(&[
     static SEEN: std::sync::Mutex<Option<InstalledCache>> = std::sync::Mutex::new(None);
     let commands: Vec<String> = list.iter().filter_map(|a| a["run"][0].as_str().map(str::to_owned)).collect();
     let cached = SEEN.lock().ok().and_then(|s| s.as_ref()?.get(&on).filter(|(at, checked, _)| at.elapsed().as_secs() < 60 && checked == &commands).map(|(_, _, v)| v.clone()));
-    let have = if let Some(cached) = cached { cached } else {
+    let have = if let Some(cached) = cached {
+        cached
+    } else {
         let found = installed(&commands, on.as_deref())?;
         if let Ok(mut s) = SEEN.lock() {
             s.get_or_insert_with(std::collections::HashMap::new).insert(on.clone(), (std::time::Instant::now(), commands, found.clone()));
@@ -1801,17 +1843,11 @@ fn windows_preview_path_allowed(path: &str) -> bool {
     true
 }
 
-fn read_remote_with(
-    path: &str,
-    mut run: impl FnMut(&str, &[String]) -> Result<(i32, Vec<u8>, Vec<u8>), String>,
-) -> Result<Option<String>, String> {
+fn read_remote_with(path: &str, mut run: impl FnMut(&str, &[String]) -> Result<(i32, Vec<u8>, Vec<u8>), String>) -> Result<Option<String>, String> {
     let max = crate::mod_files::LIMIT + 1;
     let windows_path = path.replace('/', "\\");
     let mut native = windows_path.as_str();
-    while let Some((_, tail)) = native.split_once("::")
-        .filter(|(provider, _)| provider.eq_ignore_ascii_case("FileSystem")
-            || provider.eq_ignore_ascii_case(r"Microsoft.PowerShell.Core\FileSystem"))
-    {
+    while let Some((_, tail)) = native.split_once("::").filter(|(provider, _)| provider.eq_ignore_ascii_case("FileSystem") || provider.eq_ignore_ascii_case(r"Microsoft.PowerShell.Core\FileSystem")) {
         native = tail;
     }
     let windows_path_allowed = windows_preview_path_allowed(native);
@@ -1838,7 +1874,8 @@ fn read_remote_with(
             return Ok(None);
         }
         let path = crate::programs::powershell_quote(native);
-        let script = format!(r#"
+        let script = format!(
+            r#"
             $path = {path}
             if ($path -match '^[a-z]:\\' -or $path.StartsWith('\\')) {{
                 try {{ $full = [IO.Path]::GetFullPath($path) }} catch {{ exit 1 }}
@@ -1850,7 +1887,8 @@ fn read_remote_with(
             $reader = [IO.BinaryReader]::new($file.OpenRead())
             try {{ $bytes = $reader.ReadBytes({max}); [Console]::OpenStandardOutput().Write($bytes, 0, $bytes.Length) }}
             finally {{ $reader.Dispose() }}
-        "#);
+        "#
+        );
         run("powershell.exe", &["-NoProfile".into(), "-Command".into(), script])?
     } else {
         read?
@@ -1930,7 +1968,9 @@ fn module(inst: Instance, copy: u64) -> HostModule {
     let module = HostModule::new("ktrlr")
         .async_function("exec", |a| {
             let command = a.string(0)?.to_owned();
-            if checking() { tracing::warn!("check: mod exec'd `{command}`; the child runs for real"); }
+            if checking() {
+                tracing::warn!("check: mod exec'd `{command}`; the child runs for real");
+            }
             let options = a.get(2);
             let opts = ExecOptions { stdin: opt_str(options, "stdin"), env: exec_env(options)?, login_env: true, ..ExecOptions::new(opt_str(options, "cwd"), exec_limit(options)?) };
             Ok(exec_future(command, strings(a.get(1)), opt_str(options, "on"), opts))
@@ -1948,13 +1988,20 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             })
         })
         .async_function("writeTextFile", |a| {
-            let expected = a.get(2).and_then(|v| match v { HostValue::Str(s) => Some(s.clone()), _ => None });
+            let expected = a.get(2).and_then(|v| match v {
+                HostValue::Str(s) => Some(s.clone()),
+                _ => None,
+            });
             let path = a.string(0)?.to_owned();
-            if checking() { tracing::warn!("check: mod wrote `{path}`; the write lands for real"); }
+            if checking() {
+                tracing::warn!("check: mod wrote `{path}`; the write lands for real");
+            }
             Ok(crate::mod_files::write_text(path, a.string(1)?.to_owned(), expected))
         })
         .async_function("hc", |a| {
-            if checking() { tracing::warn!("check: mod called hc; it runs for real"); }
+            if checking() {
+                tracing::warn!("check: mod called hc; it runs for real");
+            }
             Ok(exec_future("hc".into(), strings(a.get(0)), None, ExecOptions::new(None, EXEC_LIMIT)))
         })
         .function("checking", |_| Ok(HostValue::Bool(checking())))
@@ -1995,14 +2042,15 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         })
         .async_function("pickFolder", |a| {
             let prompt = a.get(0).map(from_host).and_then(|v| v.get("prompt").and_then(Value::as_str).map(str::to_owned)).unwrap_or_else(|| "Open".into());
-            let picked = ktrlr_shell::with_current_app(|cx| cx.prompt_for_paths(gpui::PathPromptOptions {
-                files: false, directories: true, multiple: false, prompt: Some(prompt.into()),
-            })).ok_or_else(|| HostError::new("no window to pick from"))?;
+            let picked = ktrlr_shell::with_current_app(|cx| cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some(prompt.into()) }))
+                .ok_or_else(|| HostError::new("no window to pick from"))?;
             Ok(async move {
                 let path = picked.await.ok().and_then(Result::ok).flatten().and_then(|p| p.into_iter().next());
                 let Some(path) = path else { return Ok(HostValue::Null) };
                 let (tx, rx) = async_channel::bounded(1);
-                std::thread::spawn(move || { let _ = tx.send_blocking(crate::wsl::linux_path_if_active(&path)); });
+                std::thread::spawn(move || {
+                    let _ = tx.send_blocking(crate::wsl::linux_path_if_active(&path));
+                });
                 let path = rx.recv().await.map_err(|e| HostError::new(e.to_string()))?.map_err(HostError::new)?;
                 Ok(HostValue::Str(path))
             })
@@ -2011,12 +2059,10 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             let options = a.get(0);
             let prompt = opt_str(options, "prompt").unwrap_or_else(|| "Open".into());
             let multiple = options.and_then(|o| o.get("multiple")).and_then(HostValue::as_bool).unwrap_or(false);
-            let picked = ktrlr_shell::with_current_app(|cx| cx.prompt_for_paths(gpui::PathPromptOptions {
-                files: true, directories: false, multiple, prompt: Some(prompt.into()),
-            })).ok_or_else(|| HostError::new("no window to pick from"))?;
+            let picked = ktrlr_shell::with_current_app(|cx| cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple, prompt: Some(prompt.into()) }))
+                .ok_or_else(|| HostError::new("no window to pick from"))?;
             Ok(async move {
-                let paths = picked.await.map_err(|_| HostError::new("the file picker was lost"))?
-                    .map_err(|error| HostError::new(error.to_string()))?;
+                let paths = picked.await.map_err(|_| HostError::new("the file picker was lost"))?.map_err(|error| HostError::new(error.to_string()))?;
                 picked_files(paths)
             })
         })
@@ -2054,7 +2100,9 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .async_function("daemonCall", |a| {
             let method = a.string(0)?.to_owned();
             let input = a.get(1).map(from_host).unwrap_or_else(|| json!({}));
-            if checking() { tracing::warn!("check: mod called the daemon's `{method}`; it runs for real"); }
+            if checking() {
+                tracing::warn!("check: mod called the daemon's `{method}`; it runs for real");
+            }
             Ok(daemon_call_future(method, input))
         })
         .function("agents", reader(reads.clone(), "agents", |s| &s.agents))
@@ -2094,7 +2142,9 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                 if crate::wsl::active().is_some() {
                     return Err(HostError::new("spawn is not supported with WSL yet"));
                 }
-                if checking() { tracing::warn!("check: mod spawned `{command}`; the child runs for real"); }
+                if checking() {
+                    tracing::warn!("check: mod spawned `{command}`; the child runs for real");
+                }
                 let cmd = local_command(PathBuf::from(&command), &strings(a.get(1)), opt_str(options, "cwd"), exec_env(options)?, true);
                 procs.borrow_mut().start(cmd, &command).map(HostValue::Str).map_err(HostError::new)
             }
@@ -2109,8 +2159,12 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                         None => HostValue::Null,
                         Some(o) => {
                             let mut out = HostObject::new().field("stdout", to_host(&json!(o.stdout))).field("stderr", to_host(&json!(o.stderr)));
-                            if o.dropped > 0 { out = out.field("dropped", o.dropped as f64); }
-                            if let Some(code) = o.exit { out = out.field("exit", code as f64); }
+                            if o.dropped > 0 {
+                                out = out.field("dropped", o.dropped as f64);
+                            }
+                            if let Some(code) = o.exit {
+                                out = out.field("exit", code as f64);
+                            }
                             out.into()
                         }
                     })
@@ -2143,7 +2197,11 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                 let rows: Vec<Value> = rows.into_iter().filter(Value::is_object).collect();
                 PALETTE_ROWS.with_borrow_mut(|all| {
                     all.retain(|_, (alive, _, _)| alive.strong_count() > 0);
-                    if rows.is_empty() { all.remove(&copy); } else { all.insert(copy, (alive.clone(), name.clone(), rows)); }
+                    if rows.is_empty() {
+                        all.remove(&copy);
+                    } else {
+                        all.insert(copy, (alive.clone(), name.clone(), rows));
+                    }
                 });
                 Ok(HostValue::Null)
             }
@@ -2310,8 +2368,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .cancellable_async_function("watchFolder", HostValue::Array(vec![]), |a| {
             let path = a.string(0)?.to_owned();
             let executor = if crate::wsl::active().is_some() {
-                Some(ktrlr_shell::with_current_app(|cx| cx.background_executor().clone())
-                    .ok_or_else(|| HostError::new("no app to watch folders"))?)
+                Some(ktrlr_shell::with_current_app(|cx| cx.background_executor().clone()).ok_or_else(|| HostError::new("no app to watch folders"))?)
             } else {
                 None
             };
@@ -2330,9 +2387,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         });
     let module = shared_components(module);
     if settings_frame {
-        module
-            .function("unavailableLayoutOptions", reader(reads, "unavailableLayoutOptions", |s| &s.unavailable_layout_options))
-            .declarations(settings_frame_declarations())
+        module.function("unavailableLayoutOptions", reader(reads, "unavailableLayoutOptions", |s| &s.unavailable_layout_options)).declarations(settings_frame_declarations())
     } else {
         module.declarations(DECLARATIONS)
     }
@@ -2435,14 +2490,7 @@ fn capabilities_at(home: PathBuf, app: PathBuf, read_mods: bool) -> Capabilities
     if read_mods {
         read_roots.push(app.join("mods"));
     }
-    Capabilities::new()
-        .read_roots(read_roots)
-        .write_roots([app])
-        .execute(ExecuteGrant::Unrestricted)
-        .network(NetworkGrant::Unrestricted)
-        .storage(true)
-        .clipboard_read(true)
-        .clipboard_write(true)
+    Capabilities::new().read_roots(read_roots).write_roots([app]).execute(ExecuteGrant::Unrestricted).network(NetworkGrant::Unrestricted).storage(true).clipboard_read(true).clipboard_write(true)
 }
 
 /// Checks exercise shared state in memory, without reading or writing the person's
@@ -2457,11 +2505,7 @@ pub fn install_check_policy() {
 /// What mods may touch, and the `ktrlr` module they import.
 pub fn install_policy() -> async_channel::Receiver<Request> {
     ktrlr_shell::policy::update_default(|p| {
-        with_ui_module(
-            p.with_capabilities(capabilities())
-                .with_host_module(module(Instance { name: String::new(), props: Value::Null }, 0))
-                .expect("ktrlr module is valid"),
-        )
+        with_ui_module(p.with_capabilities(capabilities()).with_host_module(module(Instance { name: String::new(), props: Value::Null }, 0)).expect("ktrlr module is valid"))
     });
     let (tx, rx) = async_channel::unbounded();
     let _ = REQUESTS.set(tx);
@@ -2509,14 +2553,12 @@ fn mod_store_path(home: &Path, inst: &Instance) -> PathBuf {
     home.join("data").join(data_name(&inst.name)).join(file)
 }
 
-pub fn handle_link(
-    name: &str,
-    dir: &Path,
-    click: &Value,
-    window: &mut gpui::Window,
-    cx: &mut App,
-) -> impl std::future::Future<Output = anyhow::Result<String>> + use<> {
-    use std::{future::{Future, poll_fn}, pin::pin, task::Poll};
+pub fn handle_link(name: &str, dir: &Path, click: &Value, window: &mut gpui::Window, cx: &mut App) -> impl std::future::Future<Output = anyhow::Result<String>> + use<> {
+    use std::{
+        future::{Future, poll_fn},
+        pin::pin,
+        task::Poll,
+    };
     let (_, policy) = mod_policy(&Instance { name: name.to_owned(), props: Value::Null });
     let call = ktrlr_shell::ShellRuntime::call_module(dir, "link.js", "handleLink", click, Rc::new(policy), window, cx);
     let timeout = cx.background_executor().timer(Duration::from_secs(30));
@@ -2528,7 +2570,8 @@ pub fn handle_link(
                 return Poll::Ready(result);
             }
             timeout.as_mut().poll(cx).map(|()| Err(anyhow::anyhow!("The link handler did not answer within 30 seconds.")))
-        }).await
+        })
+        .await
     }
 }
 
@@ -2549,10 +2592,11 @@ fn picked_files(paths: Option<Vec<PathBuf>>) -> ktrlr_shell::HostResult {
     let Some(paths) = paths.filter(|paths| !paths.is_empty()) else {
         return Ok(HostValue::Null);
     };
-    paths.into_iter().map(|path| {
-        path.into_os_string().into_string().map(HostValue::Str)
-            .map_err(|_| HostError::new("a selected file path is not valid UTF-8"))
-    }).collect::<Result<Vec<_>, _>>().map(HostValue::Array)
+    paths
+        .into_iter()
+        .map(|path| path.into_os_string().into_string().map(HostValue::Str).map_err(|_| HostError::new("a selected file path is not valid UTF-8")))
+        .collect::<Result<Vec<_>, _>>()
+        .map(HostValue::Array)
 }
 
 #[cfg(test)]
@@ -2643,14 +2687,22 @@ mod tests {
         let error = check_link_mod(&dir).unwrap_err().to_string();
         assert!(error.contains("handleLink"), "{error}");
 
-        std::fs::write(dir.join("implementation.js"), r#"
+        std::fs::write(
+            dir.join("implementation.js"),
+            r#"
             throw new Error("dependency ran");
             export function open() { throw new Error("handler ran"); }
-        "#).unwrap();
-        std::fs::write(&entry, r#"
+        "#,
+        )
+        .unwrap();
+        std::fs::write(
+            &entry,
+            r#"
             throw new Error("module ran");
             export { open as handleLink } from "./implementation.js";
-        "#).unwrap();
+        "#,
+        )
+        .unwrap();
         assert!(check_link_mod(&dir).unwrap());
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -2672,10 +2724,8 @@ mod tests {
         make(&orchestration.join("board"), "board");
         make(&orchestration.join("help"), "theirs");
         std::fs::create_dir_all(orchestration.join(".hidden")).unwrap();
-        let roots = [
-            PluginRoot { plugin: "scratch".into(), mods: Some(scratch.clone()), layouts: None },
-            PluginRoot { plugin: "orchestration".into(), mods: Some(orchestration.clone()), layouts: None },
-        ];
+        let roots =
+            [PluginRoot { plugin: "scratch".into(), mods: Some(scratch.clone()), layouts: None }, PluginRoot { plugin: "orchestration".into(), mods: Some(orchestration.clone()), layouts: None }];
 
         let found = scan_with(&mods, &roots, &BTreeMap::new());
         assert_eq!(found.keys().map(String::as_str).collect::<Vec<_>>(), ["help", "orchestration:board", "orchestration:help", "plain", "scratch:plain"]);
@@ -2703,10 +2753,8 @@ mod tests {
         for dir in [mods.join("help"), mods.join("me"), scratch.join("me"), orchestration.join("probe"), orchestration.join("help")] {
             std::fs::create_dir_all(&dir).unwrap();
         }
-        let roots = [
-            PluginRoot { plugin: "scratch".into(), mods: Some(scratch.clone()), layouts: None },
-            PluginRoot { plugin: "orchestration".into(), mods: Some(orchestration.clone()), layouts: None },
-        ];
+        let roots =
+            [PluginRoot { plugin: "scratch".into(), mods: Some(scratch.clone()), layouts: None }, PluginRoot { plugin: "orchestration".into(), mods: Some(orchestration.clone()), layouts: None }];
         let at = |path: &str| plugin_asset_in(path, &roots, &mods);
         assert_eq!(at("mods/probe/shield.svg"), Some(orchestration.join("probe/shield.svg")), "a bare name only a plugin has: that plugin's");
         assert_eq!(at("mods/orchestration:probe/icons/a.svg"), Some(orchestration.join("probe/icons/a.svg")), "the full name");
@@ -2729,10 +2777,8 @@ mod tests {
             std::fs::create_dir_all(dir).unwrap();
             std::fs::write(dir.join(name), "{}").unwrap();
         }
-        let roots = [
-            PluginRoot { plugin: "scratch".into(), mods: None, layouts: Some(scratch.clone()) },
-            PluginRoot { plugin: "orchestration".into(), mods: None, layouts: Some(orchestration.clone()) },
-        ];
+        let roots =
+            [PluginRoot { plugin: "scratch".into(), mods: None, layouts: Some(scratch.clone()) }, PluginRoot { plugin: "orchestration".into(), mods: None, layouts: Some(orchestration.clone()) }];
         let mut names = plugin_layout_names_in(&roots);
         names.sort();
         assert_eq!(names, ["orchestration:board", "scratch:mine"]);
@@ -2896,15 +2942,8 @@ mod tests {
     #[test]
     fn remote_preview_falls_back_when_the_shell_reader_is_unavailable() {
         let path = r"C:\test/a [b]'é.txt";
-        for shell in [
-            Ok((126, vec![], vec![])),
-            Ok((127, vec![], vec![])),
-            Err("cannot start sh: program not found".into()),
-        ] {
-            let mut commands = [
-                ("sh", shell),
-                ("powershell.exe", Ok((0, b"preview".to_vec(), vec![]))),
-            ].into_iter();
+        for shell in [Ok((126, vec![], vec![])), Ok((127, vec![], vec![])), Err("cannot start sh: program not found".into())] {
+            let mut commands = [("sh", shell), ("powershell.exe", Ok((0, b"preview".to_vec(), vec![])))].into_iter();
             let text = read_remote_with(path, |command, args| {
                 let (expected, result) = commands.next().expect("unexpected remote command");
                 assert_eq!(command, expected);
@@ -2917,7 +2956,8 @@ mod tests {
                     _ => unreachable!(),
                 }
                 result
-            }).unwrap();
+            })
+            .unwrap();
             assert_eq!(text.as_deref(), Some("preview"));
             assert!(commands.next().is_none());
         }
@@ -2949,17 +2989,14 @@ mod tests {
             let path = r"C:\test\don't.md";
             let actual = read_remote_with(path, |command, args| {
                 if command == "sh" {
-                    let output = std::process::Command::new("sh")
-                        .args(args)
-                        .env("OS", os)
-                        .output()
-                        .unwrap();
+                    let output = std::process::Command::new("sh").args(args).env("OS", os).output().unwrap();
                     return Ok((output.status.code().unwrap(), output.stdout, output.stderr));
                 }
                 assert_eq!(command, "powershell.exe");
                 assert!(args[2].contains(r"$path = 'C:\test\don''t.md'"));
                 Ok((0, b"preview".to_vec(), vec![]))
-            }).unwrap();
+            })
+            .unwrap();
             assert_eq!(actual.as_deref(), expected);
         }
     }
@@ -3046,10 +3083,7 @@ mod tests {
         let plain = remote_exec_args("box", "ls", &["-la".into()], &ExecOptions::new(None, Duration::from_secs(30)));
         assert_eq!(plain, ["exec", "--json", "--on", "box", "--timeout", "30", "--", "ls", "-la"]);
         let opts = ExecOptions { stdin: Some("in".into()), env: vec![("A".into(), "1".into()), ("B".into(), "x=y".into())], ..ExecOptions::new(Some("/srv".into()), Duration::from_millis(1500)) };
-        assert_eq!(
-            remote_exec_args("box", "orc", &[], &opts),
-            ["exec", "--json", "--on", "box", "--timeout", "1.5", "--cwd", "/srv", "--env", "A=1", "--env", "B=x=y", "--stdin", "--", "orc"]
-        );
+        assert_eq!(remote_exec_args("box", "orc", &[], &opts), ["exec", "--json", "--on", "box", "--timeout", "1.5", "--cwd", "/srv", "--env", "A=1", "--env", "B=x=y", "--stdin", "--", "orc"]);
     }
 
     #[test]
@@ -3081,7 +3115,9 @@ mod tests {
         if std::env::var_os(CHILD).is_none() {
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "mods::tests::hc_runs_the_core_the_app_uses_even_without_an_hc_link", "--nocapture"])
-                .env(CHILD, "1").output().unwrap();
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
             assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
             return;
         }
@@ -3208,7 +3244,9 @@ mod tests {
             });
             publish_selection("t1", Value::Null);
             SNAPSHOT.with_borrow(|s| assert_eq!(s.terminals[0]["selection"], Value::Null));
-        }).join().unwrap();
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]
@@ -3217,11 +3255,16 @@ mod tests {
             publish_panes(json!([{"pane":"p1"}, {"pane":"p2"}]));
             assert!(publish_pane_program_background("p1", Some(crate::vt::Rgb(24, 87, 149))));
             let panes = read(&RefCell::new(LiveReads::default()), "panes", |s| &s.panes);
-            assert_eq!(panes, to_host(&json!([
-                {"pane":"p1", "program_background":"#185795"},
-                {"pane":"p2", "program_background":null},
-            ])));
-        }).join().unwrap();
+            assert_eq!(
+                panes,
+                to_host(&json!([
+                    {"pane":"p1", "program_background":"#185795"},
+                    {"pane":"p2", "program_background":null},
+                ]))
+            );
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]
@@ -3231,7 +3274,9 @@ mod tests {
             let connected = serde_json::to_value(crate::daemon::Status { state: "connected", version: Some("0.1.0".into()), ..Default::default() }).unwrap();
             publish_updates(starting.clone());
             let reads = Rc::new(RefCell::new(LiveReads::default()));
-            LIVE_READS.with_borrow_mut(|copies| { copies.insert(1, Rc::downgrade(&reads)); });
+            LIVE_READS.with_borrow_mut(|copies| {
+                copies.insert(1, Rc::downgrade(&reads));
+            });
             read_updates(&reads);
             assert!(!publish_updates(starting));
             assert!(!snapshot_changed(1), "the same state redraws nothing");
@@ -3239,14 +3284,18 @@ mod tests {
             assert!(snapshot_changed(1), "a reader of updates() redraws when the daemon connects");
             assert!(!publish_updates(connected));
             assert!(!snapshot_changed(1));
-        }).join().unwrap();
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]
     fn equal_snapshots_do_not_refresh_readers() {
         std::thread::spawn(|| {
             let reads = Rc::new(RefCell::new(LiveReads::default()));
-            LIVE_READS.with_borrow_mut(|copies| { copies.insert(1, Rc::downgrade(&reads)); });
+            LIVE_READS.with_borrow_mut(|copies| {
+                copies.insert(1, Rc::downgrade(&reads));
+            });
             read(&reads, "agents", |s| &s.agents);
             assert!(!snapshot_changed(1));
             assert!(!publish_agents(json!([])));
@@ -3260,7 +3309,9 @@ mod tests {
             assert!(!snapshot_changed(1));
             drop(reads);
             assert!(!snapshot_changed(1));
-        }).join().unwrap();
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]
@@ -3276,7 +3327,9 @@ mod tests {
             let last = module(inst, 102);
             COMMANDS.with_borrow(|commands| assert_eq!(commands.len(), 1));
             drop(last);
-        }).join().unwrap();
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]
@@ -3289,11 +3342,7 @@ mod tests {
         let (first_tx, first) = async_channel::unbounded();
         let (second_tx, second) = async_channel::unbounded();
         let (hidden_tx, hidden) = async_channel::unbounded();
-        COMMANDS.with_borrow_mut(|c| *c = vec![
-            (1, "same-mod".into(), first_tx),
-            (2, "same-mod".into(), second_tx),
-            (3, "same-mod".into(), hidden_tx),
-        ]);
+        COMMANDS.with_borrow_mut(|c| *c = vec![(1, "same-mod".into(), first_tx), (2, "same-mod".into(), second_tx), (3, "same-mod".into(), hidden_tx)]);
         set_shown_copies([1, 2].into());
         assert!(send_command_to(2, "focus"));
         assert_eq!(second.try_recv().unwrap(), "focus");
@@ -3347,7 +3396,9 @@ mod tests {
             std::thread::spawn(move || {
                 while reading.load(std::sync::atomic::Ordering::Relaxed) {
                     match std::fs::read(&path) {
-                        Ok(bytes) => { serde_json::from_slice::<Value>(&bytes).unwrap(); }
+                        Ok(bytes) => {
+                            serde_json::from_slice::<Value>(&bytes).unwrap();
+                        }
                         // Windows refuses to open a file while a rename replaces it. The reader
                         // got no bytes, so that is not a torn snapshot.
                         Err(e) if cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied => {}
@@ -3366,7 +3417,9 @@ mod tests {
             set_shared("final".into(), json!(true));
             finish_shared();
             with_shared(|s| s.values.clone())
-        }).join().unwrap();
+        })
+        .join()
+        .unwrap();
         reading.store(false, std::sync::atomic::Ordering::Relaxed);
         reader.join().unwrap();
         let actual: serde_json::Map<String, Value> = serde_json::from_slice(&std::fs::read(dir.join("shared.json")).unwrap()).unwrap();

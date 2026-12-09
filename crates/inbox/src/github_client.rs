@@ -358,7 +358,6 @@ impl Client {
         }
         lookup
     }
-
 }
 
 /// Sends one request to a host unless it is paused, and reads the answer: the parsed body when it has `data`, whatever errors come
@@ -409,7 +408,8 @@ fn pause_for(wait: Duration, reason: String) -> Pause {
 /// Why GitHub refused a request for its rate, if it did: a 429, a 403 that names the rate (a spent budget, a `Retry-After`, or the
 /// words in its message: the secondary limits), or a GraphQL `RATE_LIMITED` error.
 fn rate_limited(response: &Response, root: Option<&Value>) -> Option<String> {
-    let graphql = root.and_then(|root| root.get("errors")?.as_array()?.iter().find(|error| error["type"] == "RATE_LIMITED")).map(|error| error["message"].as_str().unwrap_or("rate limited").to_owned());
+    let graphql =
+        root.and_then(|root| root.get("errors")?.as_array()?.iter().find(|error| error["type"] == "RATE_LIMITED")).map(|error| error["message"].as_str().unwrap_or("rate limited").to_owned());
     if graphql.is_some() {
         return graphql;
     }
@@ -564,12 +564,10 @@ fn lookup_request(host: Option<&str>, refs: &[&ItemRef]) -> Request {
     let mut variables = Vec::new();
     for (alias, item) in refs.iter().enumerate() {
         declarations.push(format!("$o{alias}: String!, $n{alias}: String!, $i{alias}: Int!"));
-        fields.push_str(&format!("  a{alias}: repository(owner: $o{alias}, name: $n{alias}) {{ issueOrPullRequest(number: $i{alias}) {{ ... on PullRequest {{ state }} ... on Issue {{ state }} }} }}\n"));
-        variables.extend([
-            (format!("o{alias}"), Variable::String(item.owner.clone())),
-            (format!("n{alias}"), Variable::String(item.name.clone())),
-            (format!("i{alias}"), Variable::Int(item.number)),
-        ]);
+        fields.push_str(&format!(
+            "  a{alias}: repository(owner: $o{alias}, name: $n{alias}) {{ issueOrPullRequest(number: $i{alias}) {{ ... on PullRequest {{ state }} ... on Issue {{ state }} }} }}\n"
+        ));
+        variables.extend([(format!("o{alias}"), Variable::String(item.owner.clone())), (format!("n{alias}"), Variable::String(item.name.clone())), (format!("i{alias}"), Variable::Int(item.number))]);
     }
     Request { host: host.map(str::to_owned), document: format!("query({}) {{\n{fields}}}", declarations.join(", ")), variables }
 }
@@ -603,11 +601,7 @@ fn detail_request(host: Option<&str>, item: &ItemRef) -> Request {
     Request {
         host: host.map(str::to_owned),
         document: format!("query($o: String!, $n: String!, $i: Int!) {{\n  repository(owner: $o, name: $n) {{ pullRequest(number: $i) {{ {DETAIL_FIELDS} }} }}\n}}"),
-        variables: vec![
-            ("o".to_owned(), Variable::String(item.owner.clone())),
-            ("n".to_owned(), Variable::String(item.name.clone())),
-            ("i".to_owned(), Variable::Int(item.number)),
-        ],
+        variables: vec![("o".to_owned(), Variable::String(item.owner.clone())), ("n".to_owned(), Variable::String(item.name.clone())), ("i".to_owned(), Variable::Int(item.number))],
     }
 }
 
@@ -867,7 +861,11 @@ mod tests {
 
     #[test]
     fn a_request_becomes_gh_arguments_with_typed_variables() {
-        let request = Request { host: Some("git.example.com".to_owned()), document: "query { x }".to_owned(), variables: vec![("q0".to_owned(), Variable::String("is:pr".to_owned())), ("i0".to_owned(), Variable::Int(7))] };
+        let request = Request {
+            host: Some("git.example.com".to_owned()),
+            document: "query { x }".to_owned(),
+            variables: vec![("q0".to_owned(), Variable::String("is:pr".to_owned())), ("i0".to_owned(), Variable::Int(7))],
+        };
         assert_eq!(request.gh_args(), ["api", "-i", "graphql", "--hostname", "git.example.com", "-f", "query=query { x }", "-f", "q0=is:pr", "-F", "i0=7"]);
         assert_eq!(Request { host: None, ..request }.gh_args()[..4], ["api", "-i", "graphql", "-f"]);
     }
@@ -925,7 +923,9 @@ mod tests {
     fn a_spent_budget_pauses_until_the_reset_and_a_limit_with_no_time_backs_off() {
         let mut client = Client::default();
         let a = key("is:pr", 50);
-        let mut spent = |_: &Request| Ok(http("200 OK", &[("X-Ratelimit-Remaining", "0".to_owned()), ("X-Ratelimit-Reset", in_secs(600))], json!({"errors": [{"type": "RATE_LIMITED", "message": "API rate limit exceeded"}]})));
+        let mut spent = |_: &Request| {
+            Ok(http("200 OK", &[("X-Ratelimit-Remaining", "0".to_owned()), ("X-Ratelimit-Reset", in_secs(600))], json!({"errors": [{"type": "RATE_LIMITED", "message": "API rate limit exceeded"}]})))
+        };
         client.prefetch(&[(a.clone(), Duration::ZERO)], Instant::now(), &mut spent);
         let now = Instant::now();
         assert!(client.answer(&a, Duration::ZERO, now + Duration::from_secs(590)).unwrap_err().contains("API rate limit exceeded"));
@@ -1094,10 +1094,22 @@ mod tests {
         assert_eq!(
             got,
             [
-                ("fail", Failing), ("timeout", Failing), ("cancel", Failing), ("action", Failing), ("startup", Failing), ("ci/bad", Failing), ("ci/err", Failing),
-                ("queued", Pending), ("running", Pending), ("ci/wait", Pending), ("ci/expected", Pending),
-                ("ok", Passing), ("ci/ok", Passing),
-                ("skip", Skipped), ("neutral", Skipped), ("stale", Skipped),
+                ("fail", Failing),
+                ("timeout", Failing),
+                ("cancel", Failing),
+                ("action", Failing),
+                ("startup", Failing),
+                ("ci/bad", Failing),
+                ("ci/err", Failing),
+                ("queued", Pending),
+                ("running", Pending),
+                ("ci/wait", Pending),
+                ("ci/expected", Pending),
+                ("ok", Passing),
+                ("ci/ok", Passing),
+                ("skip", Skipped),
+                ("neutral", Skipped),
+                ("stale", Skipped),
             ]
         );
         assert_eq!(detail.checks[0].url, "https://ci/fail");
@@ -1135,7 +1147,8 @@ mod tests {
     fn a_detail_failure_is_an_error_and_is_not_cached() {
         let mut client = Client::default();
         let now = Instant::now();
-        let missing = json!({"data": {"repository": null}, "errors": [{"type": "NOT_FOUND", "path": ["repository"], "message": "Could not resolve to a Repository with the name 'acme/app'."}]}).to_string();
+        let missing =
+            json!({"data": {"repository": null}, "errors": [{"type": "NOT_FOUND", "path": ["repository"], "message": "Could not resolve to a Repository with the name 'acme/app'."}]}).to_string();
         let error = client.pull_detail(None, &pull(), DETAIL_MAX_AGE, now, &mut |_: &Request| Ok(missing.clone())).unwrap_err();
         assert_eq!(error, "Could not resolve to a Repository with the name 'acme/app'.");
         let error = client.pull_detail(None, &pull(), DETAIL_MAX_AGE, now, &mut |_: &Request| Err("gh: HTTP 401: Bad credentials".to_owned())).unwrap_err();

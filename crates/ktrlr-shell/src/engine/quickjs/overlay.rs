@@ -137,27 +137,23 @@ pub fn install(_ctx: &Ctx<'_>, globals: &Object<'_>) -> JsResult<()> {
     // to unwind to a known level.
     globals.set(
         "__open_dialog",
-        Func::from(
-            |ctx: Ctx<'_>, content: ViewInstance, options: Opt<DialogRequest>| -> JsResult<u32> {
-                guard(&ctx, OPEN_DIALOG)?;
-                let options = options.0.unwrap_or_default().options;
+        Func::from(|ctx: Ctx<'_>, content: ViewInstance, options: Opt<DialogRequest>| -> JsResult<u32> {
+            guard(&ctx, OPEN_DIALOG)?;
+            let options = options.0.unwrap_or_default().options;
 
-                with_root(&ctx, OPEN_DIALOG, |root, window, cx| {
-                    let view = mount(&ctx, content.0, cx)?;
-                    root.open_dialog_with(view, options, window, cx);
-                    Ok(root.dialog_count() as u32)
-                })
-            },
-        ),
+            with_root(&ctx, OPEN_DIALOG, |root, window, cx| {
+                let view = mount(&ctx, content.0, cx)?;
+                root.open_dialog_with(view, options, window, cx);
+                Ok(root.dialog_count() as u32)
+            })
+        }),
     )?;
 
     globals.set(
         "__close_dialog",
         Func::from(|ctx: Ctx<'_>| -> JsResult<bool> {
             guard(&ctx, CLOSE_DIALOG)?;
-            with_root(&ctx, CLOSE_DIALOG, |root, window, cx| {
-                Ok(root.close_dialog(window, cx))
-            })
+            with_root(&ctx, CLOSE_DIALOG, |root, window, cx| Ok(root.close_dialog(window, cx)))
         }),
     )?;
 
@@ -179,57 +175,35 @@ pub fn install(_ctx: &Ctx<'_>, globals: &Object<'_>) -> JsResult<()> {
     // Reading the window is not mutating it, so this one is legal from `render`
     // — a view that draws itself differently while a dialog is up needs to ask
     // during the pass that draws it.
-    globals.set(
-        "__has_active_dialog",
-        Func::from(|ctx: Ctx<'_>| -> JsResult<bool> {
-            with_root(&ctx, "window.has_active_dialog()", |root, _, _| {
-                Ok(root.dialog_count() > 0)
-            })
-        }),
-    )?;
+    globals.set("__has_active_dialog", Func::from(|ctx: Ctx<'_>| -> JsResult<bool> { with_root(&ctx, "window.has_active_dialog()", |root, _, _| Ok(root.dialog_count() > 0)) }))?;
 
     globals.set(
         "__open_sheet",
-        Func::from(
-            |ctx: Ctx<'_>, placement: Option<String>, content: ViewInstance| -> JsResult<()> {
-                let api = if placement.is_some() {
-                    OPEN_SHEET_AT
-                } else {
-                    OPEN_SHEET
-                };
-                guard(&ctx, api)?;
-                let placement = match placement {
-                    Some(name) => parse_placement(&ctx, &name)?,
-                    None => Placement::Right,
-                };
+        Func::from(|ctx: Ctx<'_>, placement: Option<String>, content: ViewInstance| -> JsResult<()> {
+            let api = if placement.is_some() { OPEN_SHEET_AT } else { OPEN_SHEET };
+            guard(&ctx, api)?;
+            let placement = match placement {
+                Some(name) => parse_placement(&ctx, &name)?,
+                None => Placement::Right,
+            };
 
-                with_root(&ctx, api, |root, window, cx| {
-                    let view = mount(&ctx, content.0, cx)?;
-                    root.open_sheet(placement, view, window, cx);
-                    Ok(())
-                })
-            },
-        ),
+            with_root(&ctx, api, |root, window, cx| {
+                let view = mount(&ctx, content.0, cx)?;
+                root.open_sheet(placement, view, window, cx);
+                Ok(())
+            })
+        }),
     )?;
 
     globals.set(
         "__close_sheet",
         Func::from(|ctx: Ctx<'_>| -> JsResult<bool> {
             guard(&ctx, CLOSE_SHEET)?;
-            with_root(&ctx, CLOSE_SHEET, |root, window, cx| {
-                Ok(root.close_sheet(window, cx))
-            })
+            with_root(&ctx, CLOSE_SHEET, |root, window, cx| Ok(root.close_sheet(window, cx)))
         }),
     )?;
 
-    globals.set(
-        "__has_active_sheet",
-        Func::from(|ctx: Ctx<'_>| -> JsResult<bool> {
-            with_root(&ctx, "window.has_active_sheet()", |root, _, _| {
-                Ok(root.sheet().is_some())
-            })
-        }),
-    )?;
+    globals.set("__has_active_sheet", Func::from(|ctx: Ctx<'_>| -> JsResult<bool> { with_root(&ctx, "window.has_active_sheet()", |root, _, _| Ok(root.sheet().is_some())) }))?;
 
     // A toast is data, not a view: no function, no instance, nothing for the
     // script to render. That is why it is the one overlay whose whole content
@@ -249,9 +223,7 @@ pub fn install(_ctx: &Ctx<'_>, globals: &Object<'_>) -> JsResult<()> {
         "__remove_toast",
         Func::from(|ctx: Ctx<'_>, id: String| -> JsResult<bool> {
             guard(&ctx, REMOVE_TOAST)?;
-            with_root(&ctx, REMOVE_TOAST, |root, _, cx| {
-                Ok(root.remove_toast(id, cx))
-            })
+            with_root(&ctx, REMOVE_TOAST, |root, _, cx| Ok(root.remove_toast(id, cx)))
         }),
     )?;
 
@@ -271,36 +243,25 @@ pub fn install(_ctx: &Ctx<'_>, globals: &Object<'_>) -> JsResult<()> {
     // history across a hide and a show. Nothing crosses back but a flag.
     globals.set(
         "__show_fps_monitor",
-        Func::from(
-            |ctx: Ctx<'_>, options: Opt<FpsHudArgument>| -> JsResult<()> {
-                guard(&ctx, SHOW_FPS_MONITOR)?;
-                let request = options.0.map(|argument| argument.0).unwrap_or_default();
-                with_root(&ctx, SHOW_FPS_MONITOR, |root, _, cx| {
-                    root.show_fps_monitor(request, cx);
-                    Ok(())
-                })
-            },
-        ),
+        Func::from(|ctx: Ctx<'_>, options: Opt<FpsHudArgument>| -> JsResult<()> {
+            guard(&ctx, SHOW_FPS_MONITOR)?;
+            let request = options.0.map(|argument| argument.0).unwrap_or_default();
+            with_root(&ctx, SHOW_FPS_MONITOR, |root, _, cx| {
+                root.show_fps_monitor(request, cx);
+                Ok(())
+            })
+        }),
     )?;
 
     globals.set(
         "__hide_fps_monitor",
         Func::from(|ctx: Ctx<'_>| -> JsResult<bool> {
             guard(&ctx, HIDE_FPS_MONITOR)?;
-            with_root(&ctx, HIDE_FPS_MONITOR, |root, _, cx| {
-                Ok(root.hide_fps_monitor(cx))
-            })
+            with_root(&ctx, HIDE_FPS_MONITOR, |root, _, cx| Ok(root.hide_fps_monitor(cx)))
         }),
     )?;
 
-    globals.set(
-        "__fps_monitor_visible",
-        Func::from(|ctx: Ctx<'_>| -> JsResult<bool> {
-            with_root(&ctx, FPS_MONITOR_VISIBLE, |root, _, _| {
-                Ok(root.fps_monitor_visible())
-            })
-        }),
-    )
+    globals.set("__fps_monitor_visible", Func::from(|ctx: Ctx<'_>| -> JsResult<bool> { with_root(&ctx, FPS_MONITOR_VISIBLE, |root, _, _| Ok(root.fps_monitor_visible())) }))
 }
 
 /// Refuses an overlay change that is not being made from an event or a task.
@@ -336,19 +297,9 @@ fn guard(ctx: &Ctx<'_>, api: &str) -> JsResult<()> {
 /// cannot. A window whose root view is not a [`ShellRoot`] is the *host's*
 /// mistake — it opened the window with something else — and the message says so
 /// rather than blaming the script.
-fn with_root<R>(
-    ctx: &Ctx<'_>,
-    api: &str,
-    body: impl FnOnce(&mut ShellRoot, &mut Window, &mut Context<ShellRoot>) -> JsResult<R>,
-) -> JsResult<R> {
-    let Some(reached) = scope::with_current(|window, app| ShellRoot::update(window, app, body))
-    else {
-        return Err(Exception::throw_type(
-            ctx,
-            &format!(
-                "{api} needs a live host call; call it from init(), an event handler or a task"
-            ),
-        ));
+fn with_root<R>(ctx: &Ctx<'_>, api: &str, body: impl FnOnce(&mut ShellRoot, &mut Window, &mut Context<ShellRoot>) -> JsResult<R>) -> JsResult<R> {
+    let Some(reached) = scope::with_current(|window, app| ShellRoot::update(window, app, body)) else {
+        return Err(Exception::throw_type(ctx, &format!("{api} needs a live host call; call it from init(), an event handler or a task")));
     };
 
     reached.unwrap_or_else(|| {
@@ -365,15 +316,10 @@ fn with_root<R>(
 /// Wraps a freshly constructed script instance as a view the root can mount.
 fn mount(ctx: &Ctx<'_>, object: ViewObject, cx: &mut App) -> JsResult<AnyView> {
     let Some(runtime) = scope::current_runtime().or_else(|| ShellRuntime::global(cx)) else {
-        return Err(Exception::throw_type(
-            ctx,
-            "the shell runtime is not installed on this application",
-        ));
+        return Err(Exception::throw_type(ctx, "the shell runtime is not installed on this application"));
     };
     let policy = scope::policy();
-    Ok(cx
-        .new(|_| ScriptView::with_policy(runtime, object, policy))
-        .into())
+    Ok(cx.new(|_| ScriptView::with_policy(runtime, object, policy)).into())
 }
 
 /// A view instance, kept alive across the argument conversion.
@@ -444,35 +390,18 @@ impl<'js> FromJs<'js> for FpsHudArgument {
             return Ok(Self(FpsHudRequest::default()));
         }
         let Some(object) = value.as_object() else {
-            return Err(Exception::throw_type(
-                ctx,
-                &format!(
-                    "{SHOW_FPS_MONITOR} expects an object, such as {{ anchor: \"bottom_left\" }}"
-                ),
-            ));
+            return Err(Exception::throw_type(ctx, &format!("{SHOW_FPS_MONITOR} expects an object, such as {{ anchor: \"bottom_left\" }}")));
         };
         reject_unknown_keys(ctx, object, FPS_HUD_KEYS, SHOW_FPS_MONITOR)?;
 
         let mut request = FpsHudRequest::default();
         if let Some(anchor) = object.get::<_, Option<String>>("anchor")? {
-            request.anchor = anchor_from_name(&anchor).ok_or_else(|| {
-                Exception::throw_type(
-                    ctx,
-                    &format!(
-                        "{SHOW_FPS_MONITOR}: unknown anchor `{anchor}`; expected one of {}",
-                        ANCHOR_NAMES.join(", ")
-                    ),
-                )
-            })?;
+            request.anchor =
+                anchor_from_name(&anchor).ok_or_else(|| Exception::throw_type(ctx, &format!("{SHOW_FPS_MONITOR}: unknown anchor `{anchor}`; expected one of {}", ANCHOR_NAMES.join(", "))))?;
         }
         if let Some(millis) = object.get::<_, Option<f64>>("frame_budget")? {
             if !(millis.is_finite() && millis > 0.) {
-                return Err(Exception::throw_type(
-                    ctx,
-                    &format!(
-                        "{SHOW_FPS_MONITOR}: frame_budget must be a positive number of milliseconds"
-                    ),
-                ));
+                return Err(Exception::throw_type(ctx, &format!("{SHOW_FPS_MONITOR}: frame_budget must be a positive number of milliseconds")));
             }
             request.frame_budget = Some(std::time::Duration::from_secs_f64(millis / 1000.));
         }
@@ -488,18 +417,12 @@ const TOAST_KEYS: &[&str] = &["title", "description", "level", "timeout", "id"];
 impl<'js> FromJs<'js> for ToastArgument {
     fn from_js(ctx: &Ctx<'js>, value: Value<'js>) -> JsResult<Self> {
         let Some(object) = value.as_object() else {
-            return Err(Exception::throw_type(
-                ctx,
-                &format!("{PUSH_TOAST} expects an object, such as {{ title: \"Saved\" }}"),
-            ));
+            return Err(Exception::throw_type(ctx, &format!("{PUSH_TOAST} expects an object, such as {{ title: \"Saved\" }}")));
         };
         reject_unknown_keys(ctx, object, TOAST_KEYS, PUSH_TOAST)?;
 
         let Some(title) = object.get::<_, Option<String>>("title")? else {
-            return Err(Exception::throw_type(
-                ctx,
-                &format!("{PUSH_TOAST} requires a `title`; it is the sentence the user reads"),
-            ));
+            return Err(Exception::throw_type(ctx, &format!("{PUSH_TOAST} requires a `title`; it is the sentence the user reads")));
         };
 
         let mut toast = ToastRequest::new(title);
@@ -530,38 +453,21 @@ impl<'js> FromJs<'js> for ToastArgument {
 /// `None` means "not given": an omitted argument, or an explicit `null` or
 /// `undefined`, all of which mean the defaults. Anything that is not an object
 /// is a mistake worth naming.
-fn options_object<'a, 'js>(
-    ctx: &Ctx<'js>,
-    value: &'a Value<'js>,
-    api: &str,
-) -> JsResult<Option<&'a Object<'js>>> {
+fn options_object<'a, 'js>(ctx: &Ctx<'js>, value: &'a Value<'js>, api: &str) -> JsResult<Option<&'a Object<'js>>> {
     if value.is_undefined() || value.is_null() {
         return Ok(None);
     }
     match value.as_object() {
         Some(object) => Ok(Some(object)),
-        None => Err(Exception::throw_type(
-            ctx,
-            &format!("{api} expects an options object"),
-        )),
+        None => Err(Exception::throw_type(ctx, &format!("{api} expects an options object"))),
     }
 }
 
 /// Every placement a script may name. Also what an unknown one is told to use, so
 /// the message cannot drift from the set.
-const SHEET_PLACEMENTS: [Placement; 4] = [
-    Placement::Left,
-    Placement::Right,
-    Placement::Top,
-    Placement::Bottom,
-];
+const SHEET_PLACEMENTS: [Placement; 4] = [Placement::Left, Placement::Right, Placement::Top, Placement::Bottom];
 
-const TOAST_LEVELS: [ToastLevel; 4] = [
-    ToastLevel::Info,
-    ToastLevel::Success,
-    ToastLevel::Warning,
-    ToastLevel::Error,
-];
+const TOAST_LEVELS: [ToastLevel; 4] = [ToastLevel::Info, ToastLevel::Success, ToastLevel::Warning, ToastLevel::Error];
 
 fn parse_placement(ctx: &Ctx<'_>, name: &str) -> JsResult<Placement> {
     let placement = match name {
@@ -571,15 +477,7 @@ fn parse_placement(ctx: &Ctx<'_>, name: &str) -> JsResult<Placement> {
         "bottom" => Some(Placement::Bottom),
         _ => None,
     };
-    placement.ok_or_else(|| {
-        Exception::throw_type(
-            ctx,
-            &format!(
-                "unknown sheet placement `{name}`; expected {}",
-                listed_by(&SHEET_PLACEMENTS, placement_name)
-            ),
-        )
-    })
+    placement.ok_or_else(|| Exception::throw_type(ctx, &format!("unknown sheet placement `{name}`; expected {}", listed_by(&SHEET_PLACEMENTS, placement_name))))
 }
 
 fn placement_name(placement: Placement) -> &'static str {
@@ -592,36 +490,17 @@ fn placement_name(placement: Placement) -> &'static str {
 }
 
 fn parse_level(ctx: &Ctx<'_>, name: &str) -> JsResult<ToastLevel> {
-    ToastLevel::from_name(name).ok_or_else(|| {
-        Exception::throw_type(
-            ctx,
-            &format!(
-                "unknown toast level `{name}`; expected {}",
-                listed_by(&TOAST_LEVELS, ToastLevel::as_str)
-            ),
-        )
-    })
+    ToastLevel::from_name(name).ok_or_else(|| Exception::throw_type(ctx, &format!("unknown toast level `{name}`; expected {}", listed_by(&TOAST_LEVELS, ToastLevel::as_str))))
 }
 /// Refuses an option the surface does not have, rather than ignoring it.
 ///
 /// A misspelled key that is silently dropped is a setting the author believes
 /// they applied. Naming the valid ones turns the typo into a one-line fix.
-fn reject_unknown_keys(
-    ctx: &Ctx<'_>,
-    object: &Object<'_>,
-    known: &[&str],
-    api: &str,
-) -> JsResult<()> {
+fn reject_unknown_keys(ctx: &Ctx<'_>, object: &Object<'_>, known: &[&str], api: &str) -> JsResult<()> {
     for key in object.keys::<String>() {
         let key = key?;
         if !known.contains(&key.as_str()) {
-            return Err(Exception::throw_type(
-                ctx,
-                &format!(
-                    "unknown option `{key}` for {api}; expected {}",
-                    listed(known)
-                ),
-            ));
+            return Err(Exception::throw_type(ctx, &format!("unknown option `{key}` for {api}; expected {}", listed(known))));
         }
     }
     Ok(())
@@ -676,9 +555,7 @@ mod tests {
         }
     }
 
-    fn shell(
-        cx: &mut TestAppContext,
-    ) -> (Rc<ShellRuntime>, Entity<ShellRoot>, &mut VisualTestContext) {
+    fn shell(cx: &mut TestAppContext) -> (Rc<ShellRuntime>, Entity<ShellRoot>, &mut VisualTestContext) {
         cx.update(crate::init);
 
         let runtime = cx.update(ShellRuntime::new).expect("runtime");
@@ -697,25 +574,14 @@ mod tests {
 
     /// Evaluates `source` with a script-side `cx` belonging to a fresh scope,
     /// which is what an overlay call needs and what the phase check reads.
-    fn eval<T>(
-        runtime: &Rc<ShellRuntime>,
-        cx: &mut VisualTestContext,
-        phase: ScopePhase,
-        source: &str,
-    ) -> anyhow::Result<T>
+    fn eval<T>(runtime: &Rc<ShellRuntime>, cx: &mut VisualTestContext, phase: ScopePhase, source: &str) -> anyhow::Result<T>
     where
         T: for<'js> FromJs<'js> + 'static,
     {
         cx.update(|window, app| {
             let (_guard, generation) = scope::enter_runtime(runtime, window, app, phase, None);
             runtime.with_js(|ctx| {
-                ctx.globals().set(
-                    "cx",
-                    context_object(
-                        ctx,
-                        crate::engine::quickjs::ContextBinding::Call(generation),
-                    )?,
-                )?;
+                ctx.globals().set("cx", context_object(ctx, crate::engine::quickjs::ContextBinding::Call(generation))?)?;
                 ctx.eval::<T, _>(source)
             })
         })
@@ -725,30 +591,17 @@ mod tests {
     fn a_script_opens_a_dialog_on_the_root(cx: &mut TestAppContext) {
         let (runtime, root, cx) = shell(cx);
 
-        let depth: u32 = eval(
-            &runtime,
-            cx,
-            ScopePhase::Event,
-            "window.open_dialog(() => __gpui.text('confirm'))",
-        )
-        .expect("open_dialog");
+        let depth: u32 = eval(&runtime, cx, ScopePhase::Event, "window.open_dialog(() => __gpui.text('confirm'))").expect("open_dialog");
 
         assert_eq!(depth, 1);
         assert_eq!(root.read_with(cx, |root, _| root.dialog_count()), 1);
 
         // A second dialog stacks rather than replacing, and closing reports
         // that it found something to close.
-        let depth: u32 = eval(
-            &runtime,
-            cx,
-            ScopePhase::Event,
-            "window.open_dialog(() => __gpui.text('detail'), { escape_dismissable: false })",
-        )
-        .expect("open_dialog");
+        let depth: u32 = eval(&runtime, cx, ScopePhase::Event, "window.open_dialog(() => __gpui.text('detail'), { escape_dismissable: false })").expect("open_dialog");
         assert_eq!(depth, 2);
 
-        let closed: bool =
-            eval(&runtime, cx, ScopePhase::Event, "window.close_dialog()").expect("close_dialog");
+        let closed: bool = eval(&runtime, cx, ScopePhase::Event, "window.close_dialog()").expect("close_dialog");
         assert!(closed);
         assert_eq!(root.read_with(cx, |root, _| root.dialog_count()), 1);
     }
@@ -765,21 +618,10 @@ mod tests {
             let content = cx.new(|_| Empty).into();
             ShellRoot::new(content, window, cx)
         });
-        eval::<u32>(
-            &isolated,
-            cx,
-            ScopePhase::Event,
-            "window.open_dialog(() => __gpui.text('isolated'))",
-        )
-        .expect("open dialog from isolated runtime");
+        eval::<u32>(&isolated, cx, ScopePhase::Event, "window.open_dialog(() => __gpui.text('isolated'))").expect("open dialog from isolated runtime");
 
         let mounted_runtime = root.read_with(cx, |root, cx| {
-            let view = root
-                .topmost_dialog()
-                .expect("dialog")
-                .clone()
-                .downcast::<ScriptView>()
-                .expect("script dialog");
+            let view = root.topmost_dialog().expect("dialog").clone().downcast::<ScriptView>().expect("script dialog");
             view.read(cx).runtime()
         });
         assert!(Rc::ptr_eq(&mounted_runtime, &isolated));
@@ -789,8 +631,7 @@ mod tests {
     fn closing_a_dialog_reports_when_none_was_open(cx: &mut TestAppContext) {
         let (runtime, root, cx) = shell(cx);
 
-        let closed: bool =
-            eval(&runtime, cx, ScopePhase::Event, "window.close_dialog()").expect("close_dialog");
+        let closed: bool = eval(&runtime, cx, ScopePhase::Event, "window.close_dialog()").expect("close_dialog");
 
         assert!(!closed);
         assert_eq!(root.read_with(cx, |root, _| root.dialog_count()), 0);
@@ -826,13 +667,7 @@ mod tests {
     fn open_sheet_defaults_to_right_placement_from_javascript(cx: &mut TestAppContext) {
         let (runtime, root, cx) = shell(cx);
 
-        eval::<()>(
-            &runtime,
-            cx,
-            ScopePhase::Event,
-            r#"window.open_sheet(() => __gpui.text("filters"))"#,
-        )
-        .expect("window.open_sheet with default placement");
+        eval::<()>(&runtime, cx, ScopePhase::Event, r#"window.open_sheet(() => __gpui.text("filters"))"#).expect("window.open_sheet with default placement");
 
         assert!(root.read_with(cx, |root, _| root.sheet().is_some()));
     }
@@ -841,13 +676,7 @@ mod tests {
     fn an_unknown_sheet_placement_names_the_valid_ones(cx: &mut TestAppContext) {
         let (runtime, root, cx) = shell(cx);
 
-        let error = eval::<()>(
-            &runtime,
-            cx,
-            ScopePhase::Event,
-            r#"window.open_sheet_at("middle", () => __gpui.text("filters"))"#,
-        )
-        .expect_err("an unknown placement must be refused");
+        let error = eval::<()>(&runtime, cx, ScopePhase::Event, r#"window.open_sheet_at("middle", () => __gpui.text("filters"))"#).expect_err("an unknown placement must be refused");
 
         let message = error.to_string();
         assert!(message.contains("middle"), "{message}");
@@ -859,20 +688,11 @@ mod tests {
     fn an_unknown_toast_level_names_the_valid_ones(cx: &mut TestAppContext) {
         let (runtime, root, cx) = shell(cx);
 
-        let error = eval::<()>(
-            &runtime,
-            cx,
-            ScopePhase::Event,
-            r#"window.push_toast({ title: "Gone", level: "fatal" })"#,
-        )
-        .expect_err("an unknown level must be refused");
+        let error = eval::<()>(&runtime, cx, ScopePhase::Event, r#"window.push_toast({ title: "Gone", level: "fatal" })"#).expect_err("an unknown level must be refused");
 
         let message = error.to_string();
         assert!(message.contains("fatal"), "{message}");
-        assert!(
-            message.contains("info, success, warning or error"),
-            "{message}"
-        );
+        assert!(message.contains("info, success, warning or error"), "{message}");
         assert_eq!(root.read_with(cx, |root, _| root.toast_count()), 0);
     }
 
@@ -890,13 +710,7 @@ mod tests {
         .expect("toast");
         assert_eq!(root.read_with(cx, |root, _| root.toast_count()), 1);
 
-        let dismissed: bool = eval(
-            &runtime,
-            cx,
-            ScopePhase::Event,
-            r#"window.remove_toast("save")"#,
-        )
-        .expect("remove_toast");
+        let dismissed: bool = eval(&runtime, cx, ScopePhase::Event, r#"window.remove_toast("save")"#).expect("remove_toast");
         assert!(dismissed);
     }
 
@@ -905,27 +719,18 @@ mod tests {
         let (runtime, root, cx) = shell(cx);
         assert!(!root.read_with(cx, |root, _| root.fps_monitor_visible()));
 
-        eval::<()>(
-            &runtime,
-            cx,
-            ScopePhase::Event,
-            r#"__show_fps_monitor({ anchor: "bottom_left", frame_budget: 8.33 })"#,
-        )
-        .expect("show");
+        eval::<()>(&runtime, cx, ScopePhase::Event, r#"__show_fps_monitor({ anchor: "bottom_left", frame_budget: 8.33 })"#).expect("show");
         assert!(root.read_with(cx, |root, _| root.fps_monitor_visible()));
-        let visible: bool =
-            eval(&runtime, cx, ScopePhase::Event, "__fps_monitor_visible()").expect("visible");
+        let visible: bool = eval(&runtime, cx, ScopePhase::Event, "__fps_monitor_visible()").expect("visible");
         assert!(visible);
 
         // Up means drawn: the root's own layer carries the HUD, not the script's tree.
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
-        let hidden: bool =
-            eval(&runtime, cx, ScopePhase::Event, "__hide_fps_monitor()").expect("hide");
+        let hidden: bool = eval(&runtime, cx, ScopePhase::Event, "__hide_fps_monitor()").expect("hide");
         assert!(hidden);
         assert!(!root.read_with(cx, |root, _| root.fps_monitor_visible()));
-        let hidden_again: bool =
-            eval(&runtime, cx, ScopePhase::Event, "__hide_fps_monitor()").expect("hide again");
+        let hidden_again: bool = eval(&runtime, cx, ScopePhase::Event, "__hide_fps_monitor()").expect("hide again");
         assert!(!hidden_again, "nothing was up to take down");
     }
 
@@ -933,18 +738,9 @@ mod tests {
     fn an_unknown_hud_anchor_names_the_valid_ones(cx: &mut TestAppContext) {
         let (runtime, root, cx) = shell(cx);
 
-        let error = eval::<()>(
-            &runtime,
-            cx,
-            ScopePhase::Event,
-            r#"__show_fps_monitor({ anchor: "middle" })"#,
-        )
-        .expect_err("an unknown anchor must be refused");
+        let error = eval::<()>(&runtime, cx, ScopePhase::Event, r#"__show_fps_monitor({ anchor: "middle" })"#).expect_err("an unknown anchor must be refused");
         let message = error.to_string();
-        assert!(
-            message.contains("middle") && message.contains("bottom_left"),
-            "{message}"
-        );
+        assert!(message.contains("middle") && message.contains("bottom_left"), "{message}");
         assert!(!root.read_with(cx, |root, _| root.fps_monitor_visible()));
     }
 
@@ -955,13 +751,7 @@ mod tests {
     fn overlays_are_refused_during_a_render(cx: &mut TestAppContext) {
         let (runtime, root, cx) = shell(cx);
 
-        let error = eval::<u32>(
-            &runtime,
-            cx,
-            ScopePhase::Render,
-            "window.open_dialog(() => __gpui.text('confirm'))",
-        )
-        .expect_err("a render pass must not open a dialog");
+        let error = eval::<u32>(&runtime, cx, ScopePhase::Render, "window.open_dialog(() => __gpui.text('confirm'))").expect_err("a render pass must not open a dialog");
 
         let message = error.to_string();
         assert!(message.contains("`render` phase"), "{message}");
@@ -974,13 +764,7 @@ mod tests {
     fn a_misspelled_option_is_refused(cx: &mut TestAppContext) {
         let (runtime, _root, cx) = shell(cx);
 
-        let error = eval::<u32>(
-            &runtime,
-            cx,
-            ScopePhase::Event,
-            "window.open_dialog(() => __gpui.text('x'), { escapeDismissable: false })",
-        )
-        .expect_err("an unknown option must be refused");
+        let error = eval::<u32>(&runtime, cx, ScopePhase::Event, "window.open_dialog(() => __gpui.text('x'), { escapeDismissable: false })").expect_err("an unknown option must be refused");
 
         let message = error.to_string();
         assert!(message.contains("escapeDismissable"), "{message}");

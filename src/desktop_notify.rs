@@ -25,13 +25,11 @@ pub fn attention() {
 #[cfg(target_os = "macos")]
 mod imp {
     use block2::RcBlock;
-    use objc2::runtime::Bool;
     use objc2::MainThreadMarker;
+    use objc2::runtime::Bool;
     use objc2_app_kit::{NSApplication, NSRequestUserAttentionType};
     use objc2_foundation::{NSArray, NSBundle, NSError, NSString};
-    use objc2_user_notifications::{
-        UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationRequest, UNUserNotificationCenter,
-    };
+    use objc2_user_notifications::{UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationRequest, UNUserNotificationCenter};
     use std::sync::Once;
 
     static AUTHORIZE: Once = Once::new();
@@ -96,9 +94,7 @@ mod imp {
     // for the same key stacks and `clear` takes nothing back.
     pub fn send(_key: &str, title: &str, body: &str) {
         // The child is reaped on a thread so a slow notification daemon can't stall the UI.
-        match Command::new("notify-send").arg("--app-name=ktrlr").arg("--").arg(title).arg(body)
-            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
-        {
+        match Command::new("notify-send").arg("--app-name=ktrlr").arg("--").arg(title).arg(body).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
             Ok(mut child) => {
                 std::thread::spawn(move || _ = child.wait());
             }

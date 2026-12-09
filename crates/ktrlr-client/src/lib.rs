@@ -84,10 +84,7 @@ fn parse(version: &str) -> Option<(Vec<u64>, bool)> {
         Some((core, _)) => (core, true),
         None => (version, false),
     };
-    let numbers = core
-        .split('.')
-        .map(|n| n.parse().ok())
-        .collect::<Option<Vec<u64>>>()?;
+    let numbers = core.split('.').map(|n| n.parse().ok()).collect::<Option<Vec<u64>>>()?;
     // A release sorts after its pre-releases.
     Some((numbers, !pre))
 }
@@ -117,8 +114,6 @@ mod tests {
         assert!(!is_newer("0.1.1", "0.1.1"));
         assert!(!is_newer("garbage", "0.1.0"));
         assert!(!is_newer("0.1.0", "garbage"));
-        assert!(
-            replaces("garbage") && replaces("0.0.1") && !replaces(VERSION) && !replaces("999.0.0")
-        );
+        assert!(replaces("garbage") && replaces("0.0.1") && !replaces(VERSION) && !replaces("999.0.0"));
     }
 }

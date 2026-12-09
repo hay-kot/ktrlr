@@ -29,23 +29,13 @@ impl GitDependencyStore {
         Self::for_user_with_environment(|variable| std::env::var_os(variable))
     }
 
-    fn for_user_with_environment(
-        environment: impl Fn(&str) -> Option<std::ffi::OsString>,
-    ) -> Result<Self> {
-        let Some((variable, home)) = ["HOME", "USERPROFILE"].into_iter().find_map(|variable| {
-            environment(variable)
-                .filter(|value| !value.is_empty())
-                .map(|value| (variable, PathBuf::from(value)))
-        }) else {
-            bail!(
-                "cannot locate the Git dependency cache: HOME or USERPROFILE must name an absolute user directory"
-            );
+    fn for_user_with_environment(environment: impl Fn(&str) -> Option<std::ffi::OsString>) -> Result<Self> {
+        let Some((variable, home)) = ["HOME", "USERPROFILE"].into_iter().find_map(|variable| environment(variable).filter(|value| !value.is_empty()).map(|value| (variable, PathBuf::from(value))))
+        else {
+            bail!("cannot locate the Git dependency cache: HOME or USERPROFILE must name an absolute user directory");
         };
         if !home.is_absolute() {
-            bail!(
-                "cannot locate the Git dependency cache: {variable} must be an absolute path, got `{}`",
-                home.display()
-            );
+            bail!("cannot locate the Git dependency cache: {variable} must be an absolute path, got `{}`", home.display());
         }
         Ok(Self::new(dependency_cache_root(&home)))
     }
@@ -54,13 +44,8 @@ impl GitDependencyStore {
         Self { root }
     }
 
-    pub(crate) fn materialize(
-        &self,
-        name: &str,
-        dependency: &GitDependency,
-    ) -> Result<MaterializedDependency> {
-        std::fs::create_dir_all(&self.root)
-            .with_context(|| format!("creating Git dependency cache {}", self.root.display()))?;
+    pub(crate) fn materialize(&self, name: &str, dependency: &GitDependency) -> Result<MaterializedDependency> {
+        std::fs::create_dir_all(&self.root).with_context(|| format!("creating Git dependency cache {}", self.root.display()))?;
         let remote_key = digest(&[("git", dependency.git())]);
         let locks = self.root.join("locks");
         let mirrors = self.root.join("mirrors");
@@ -74,10 +59,7 @@ impl GitDependencyStore {
         if !mirror.is_dir() {
             let temporary = temporary_path(&mirrors, &remote_key);
             let mut command = git_command();
-            command
-                .args(["clone", "--mirror", "--"])
-                .arg(dependency.git())
-                .arg(&temporary);
+            command.args(["clone", "--mirror", "--"]).arg(dependency.git()).arg(&temporary);
             if let Err(error) = run_command(name, "clone", command) {
                 let _ = std::fs::remove_dir_all(&temporary);
                 return Err(error);
@@ -94,20 +76,10 @@ impl GitDependencyStore {
 
         let configured = configured_origin(name, &mirror)?;
         if configured != dependency.git() {
-            bail!(
-                "Git dependency `{name}` cache origin is `{}`, expected `{}`; remove {} and retry",
-                configured,
-                dependency.git(),
-                mirror.display()
-            );
+            bail!("Git dependency `{name}` cache origin is `{}`, expected `{}`; remove {} and retry", configured, dependency.git(), mirror.display());
         }
 
-        let reference = match (
-            dependency.uses_package_entry(),
-            dependency.reference(),
-            dependency.branch(),
-            dependency.tag(),
-        ) {
+        let reference = match (dependency.uses_package_entry(), dependency.reference(), dependency.branch(), dependency.tag()) {
             (true, Some(reference), None, None) => reference.to_owned(),
             (true, None, None, None) => "HEAD".to_owned(),
             (false, None, Some(branch), None) => format!("refs/heads/{branch}"),
@@ -124,9 +96,7 @@ impl GitDependencyStore {
         rev_parse.current_dir(&mirror);
         let commit = output_text(name, "resolve fetched commit", rev_parse)?;
         let commit = commit.trim();
-        if !(commit.len() == 40 || commit.len() == 64)
-            || !commit.bytes().all(|byte| byte.is_ascii_hexdigit())
-        {
+        if !(commit.len() == 40 || commit.len() == 64) || !commit.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             bail!("Git dependency `{name}` resolved an invalid commit id `{commit}`");
         }
 
@@ -134,18 +104,13 @@ impl GitDependencyStore {
         if !checkout.join(".git").is_dir() {
             let temporary = temporary_path(&checkouts, commit);
             let mut clone = git_command();
-            clone
-                .args(["clone", "--no-checkout", "--"])
-                .arg(&mirror)
-                .arg(&temporary);
+            clone.args(["clone", "--no-checkout", "--"]).arg(&mirror).arg(&temporary);
             if let Err(error) = run_command(name, "create immutable checkout", clone) {
                 let _ = std::fs::remove_dir_all(&temporary);
                 return Err(error);
             }
             let mut checkout_commit = git_command();
-            checkout_commit
-                .args(["checkout", "--force", "--detach", commit])
-                .current_dir(&temporary);
+            checkout_commit.args(["checkout", "--force", "--detach", commit]).current_dir(&temporary);
             if let Err(error) = run_command(name, "checkout fetched commit", checkout_commit) {
                 let _ = std::fs::remove_dir_all(&temporary);
                 return Err(error);
@@ -160,37 +125,19 @@ impl GitDependencyStore {
             }
         }
 
-        let root = checkout
-            .canonicalize()
-            .with_context(|| format!("resolving dependency checkout {}", checkout.display()))?;
+        let root = checkout.canonicalize().with_context(|| format!("resolving dependency checkout {}", checkout.display()))?;
         let entry_name = dependency_entry_name(name, dependency, &root)?;
-        let entry = root
-            .join(&entry_name)
-            .canonicalize()
-            .with_context(|| format!("Git dependency `{name}` has no entry `{}`", entry_name))?;
+        let entry = root.join(&entry_name).canonicalize().with_context(|| format!("Git dependency `{name}` has no entry `{}`", entry_name))?;
         if !entry.starts_with(&root) || !entry.is_file() {
-            bail!(
-                "Git dependency `{name}` entry `{}` is not a file inside its checkout",
-                entry_name
-            );
+            bail!("Git dependency `{name}` entry `{}` is not a file inside its checkout", entry_name);
         }
 
         Ok(MaterializedDependency { root, entry })
     }
 
     /// Materializes every dependency a manifest declares, in manifest order.
-    pub(crate) fn materialize_all(
-        &self,
-        manifest: &PluginManifest,
-    ) -> Result<BTreeMap<String, MaterializedDependency>> {
-        manifest
-            .dependencies()
-            .iter()
-            .map(|(name, dependency)| {
-                self.materialize(name, dependency)
-                    .map(|materialized| (name.clone(), materialized))
-            })
-            .collect()
+    pub(crate) fn materialize_all(&self, manifest: &PluginManifest) -> Result<BTreeMap<String, MaterializedDependency>> {
+        manifest.dependencies().iter().map(|(name, dependency)| self.materialize(name, dependency).map(|materialized| (name.clone(), materialized))).collect()
     }
 
     /// Points an editor at the packages this application will import.
@@ -215,17 +162,12 @@ impl GitDependencyStore {
     /// into its own cache, or a directory carrying the marker file it writes.
     /// Anything else in `node_modules` belongs to whoever installed it.
     /// Returns the links that were created or repointed.
-    pub(crate) fn link_for_editor(
-        &self,
-        app_root: &Path,
-        dependencies: &BTreeMap<String, MaterializedDependency>,
-    ) -> Result<Vec<PathBuf>> {
+    pub(crate) fn link_for_editor(&self, app_root: &Path, dependencies: &BTreeMap<String, MaterializedDependency>) -> Result<Vec<PathBuf>> {
         let modules = app_root.join(EDITOR_MODULE_DIRECTORY);
         if dependencies.is_empty() && !modules.is_dir() {
             return Ok(Vec::new());
         }
-        std::fs::create_dir_all(&modules)
-            .with_context(|| format!("creating {}", modules.display()))?;
+        std::fs::create_dir_all(&modules).with_context(|| format!("creating {}", modules.display()))?;
 
         let mut linked = Vec::new();
         let mut declared = Vec::new();
@@ -233,8 +175,7 @@ impl GitDependencyStore {
             let link = modules.join(name);
             declared.push(link.clone());
             if let Some(parent) = link.parent() {
-                std::fs::create_dir_all(parent)
-                    .with_context(|| format!("creating {}", parent.display()))?;
+                std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
             }
             if self.relink(&link, name, dependency)? {
                 linked.push(link);
@@ -248,30 +189,21 @@ impl GitDependencyStore {
     fn relink(&self, link: &Path, name: &str, dependency: &MaterializedDependency) -> Result<bool> {
         match std::fs::symlink_metadata(link) {
             Ok(metadata) if metadata.file_type().is_symlink() => {
-                let current = std::fs::read_link(link)
-                    .with_context(|| format!("reading {}", link.display()))?;
+                let current = std::fs::read_link(link).with_context(|| format!("reading {}", link.display()))?;
                 if current == dependency.root {
                     return Ok(false);
                 }
                 if !current.starts_with(&self.root) {
-                    tracing::debug!(
-                        "leaving {} alone: it already points outside the dependency cache",
-                        link.display()
-                    );
+                    tracing::debug!("leaving {} alone: it already points outside the dependency cache", link.display());
                     return Ok(false);
                 }
-                remove_directory_link(link)
-                    .with_context(|| format!("replacing {}", link.display()))?;
+                remove_directory_link(link).with_context(|| format!("replacing {}", link.display()))?;
             }
             Ok(_) if is_editor_link_stub(link) => {
-                std::fs::remove_dir_all(link)
-                    .with_context(|| format!("replacing {}", link.display()))?;
+                std::fs::remove_dir_all(link).with_context(|| format!("replacing {}", link.display()))?;
             }
             Ok(_) => {
-                tracing::debug!(
-                    "leaving {} alone: an installed package already claims that name",
-                    link.display()
-                );
+                tracing::debug!("leaving {} alone: an installed package already claims that name", link.display());
                 return Ok(false);
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -287,9 +219,7 @@ impl GitDependencyStore {
             // absolute path types the same way for a bare import; only a
             // package-subpath import is left unresolved.
             Err(error) => {
-                tracing::debug!(
-                    "linking dependency `{name}` failed ({error}); writing a re-export instead"
-                );
+                tracing::debug!("linking dependency `{name}` failed ({error}); writing a re-export instead");
                 write_editor_link_stub(link, name, dependency)?;
                 Ok(true)
             }
@@ -304,11 +234,7 @@ impl GitDependencyStore {
     fn prune(&self, modules: &Path, declared: &[PathBuf]) {
         let mut pending = vec![(modules.to_path_buf(), 0usize)];
         while let Some((directory, depth)) = pending.pop() {
-            for entry in std::fs::read_dir(&directory)
-                .into_iter()
-                .flatten()
-                .flatten()
-            {
+            for entry in std::fs::read_dir(&directory).into_iter().flatten().flatten() {
                 let path = entry.path();
                 if declared.contains(&path) {
                     continue;
@@ -317,8 +243,7 @@ impl GitDependencyStore {
                     continue;
                 };
                 if file_type.is_symlink() {
-                    if std::fs::read_link(&path).is_ok_and(|target| target.starts_with(&self.root))
-                    {
+                    if std::fs::read_link(&path).is_ok_and(|target| target.starts_with(&self.root)) {
                         let _ = remove_directory_link(&path);
                     }
                 } else if file_type.is_dir() {
@@ -348,11 +273,7 @@ fn is_editor_link_stub(link: &Path) -> bool {
 }
 
 /// Writes the package that stands in for a symlink the platform refused.
-fn write_editor_link_stub(
-    link: &Path,
-    name: &str,
-    dependency: &MaterializedDependency,
-) -> Result<()> {
+fn write_editor_link_stub(link: &Path, name: &str, dependency: &MaterializedDependency) -> Result<()> {
     std::fs::create_dir_all(link).with_context(|| format!("creating {}", link.display()))?;
     let manifest = serde_json::json!({
         "name": name,
@@ -361,14 +282,8 @@ fn write_editor_link_stub(
         "main": "index.js",
     });
     let entry = module_specifier(&dependency.entry);
-    std::fs::write(
-        link.join(EDITOR_LINK_MARKER),
-        format!("{}\n", dependency.root.display()),
-    )?;
-    std::fs::write(
-        link.join("package.json"),
-        format!("{}\n", serde_json::to_string_pretty(&manifest)?),
-    )?;
+    std::fs::write(link.join(EDITOR_LINK_MARKER), format!("{}\n", dependency.root.display()))?;
+    std::fs::write(link.join("package.json"), format!("{}\n", serde_json::to_string_pretty(&manifest)?))?;
     std::fs::write(
         link.join("index.js"),
         format!(
@@ -413,9 +328,7 @@ fn dependency_entry_name(name: &str, dependency: &GitDependency, root: &Path) ->
     let manifest = root.join("package.json");
     let manifest = match manifest.symlink_metadata() {
         Ok(_) => {
-            let manifest = manifest
-                .canonicalize()
-                .with_context(|| format!("resolving package.json for Git dependency `{name}`"))?;
+            let manifest = manifest.canonicalize().with_context(|| format!("resolving package.json for Git dependency `{name}`"))?;
             if !manifest.starts_with(root) || !manifest.is_file() {
                 bail!("Git dependency `{name}` package.json is not a file inside its checkout");
             }
@@ -423,21 +336,15 @@ fn dependency_entry_name(name: &str, dependency: &GitDependency, root: &Path) ->
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => {
-            return Err(error)
-                .with_context(|| format!("inspecting package.json for Git dependency `{name}`"));
+            return Err(error).with_context(|| format!("inspecting package.json for Git dependency `{name}`"));
         }
     };
     let Some(manifest) = manifest else {
         return Ok(default_package_entry());
     };
-    let source = std::fs::read_to_string(&manifest)
-        .with_context(|| format!("reading package.json for Git dependency `{name}`"))?;
-    let value: serde_json::Value = serde_json::from_str(&source).map_err(|error| {
-        anyhow::anyhow!("Git dependency `{name}` package.json must contain valid JSON: {error}")
-    })?;
-    let object = value.as_object().ok_or_else(|| {
-        anyhow::anyhow!("Git dependency `{name}` package.json must contain a JSON object")
-    })?;
+    let source = std::fs::read_to_string(&manifest).with_context(|| format!("reading package.json for Git dependency `{name}`"))?;
+    let value: serde_json::Value = serde_json::from_str(&source).map_err(|error| anyhow::anyhow!("Git dependency `{name}` package.json must contain valid JSON: {error}"))?;
+    let object = value.as_object().ok_or_else(|| anyhow::anyhow!("Git dependency `{name}` package.json must contain a JSON object"))?;
     let entry = match object.get("main") {
         None => default_package_entry(),
         Some(serde_json::Value::String(entry)) => entry.clone(),
@@ -446,16 +353,8 @@ fn dependency_entry_name(name: &str, dependency: &GitDependency, root: &Path) ->
         }
     };
     let path = Path::new(&entry);
-    if entry.is_empty()
-        || path.is_absolute()
-        || path
-            .components()
-            .any(|component| matches!(component, std::path::Component::ParentDir))
-        || entry.contains(['\\', ':'])
-    {
-        bail!(
-            "Git dependency `{name}` package.json `main` `{entry}` must be a path inside its checkout"
-        );
+    if entry.is_empty() || path.is_absolute() || path.components().any(|component| matches!(component, std::path::Component::ParentDir)) || entry.contains(['\\', ':']) {
+        bail!("Git dependency `{name}` package.json `main` `{entry}` must be a path inside its checkout");
     }
     Ok(entry)
 }
@@ -473,69 +372,42 @@ const LOCK_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 
 fn git_command() -> Command {
     let mut command = Command::new("git");
-    command
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GCM_INTERACTIVE", "Never")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    command.env("GIT_TERMINAL_PROMPT", "0").env("GCM_INTERACTIVE", "Never").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     command
 }
 
 fn run_command(name: &str, operation: &str, mut command: Command) -> Result<Output> {
-    let mut child = command
-        .spawn()
-        .with_context(|| format!("starting git to {operation} dependency `{name}`"))?;
-    let status = child
-        .wait_timeout(GIT_TIMEOUT)
-        .with_context(|| format!("waiting for git to {operation} dependency `{name}`"))?;
+    let mut child = command.spawn().with_context(|| format!("starting git to {operation} dependency `{name}`"))?;
+    let status = child.wait_timeout(GIT_TIMEOUT).with_context(|| format!("waiting for git to {operation} dependency `{name}`"))?;
     if status.is_none() {
         let _ = child.kill();
         let _ = child.wait();
-        bail!(
-            "git timed out after {} seconds while trying to {operation} dependency `{name}`",
-            GIT_TIMEOUT.as_secs()
-        );
+        bail!("git timed out after {} seconds while trying to {operation} dependency `{name}`", GIT_TIMEOUT.as_secs());
     }
     let output = child.wait_with_output()?;
     if output.status.success() {
         return Ok(output);
     }
     let detail = String::from_utf8_lossy(&output.stderr);
-    bail!(
-        "could not {operation} Git dependency `{name}`: {}",
-        detail.trim()
-    )
+    bail!("could not {operation} Git dependency `{name}`: {}", detail.trim())
 }
 
 fn output_text(name: &str, operation: &str, command: Command) -> Result<String> {
     let output = run_command(name, operation, command)?;
-    String::from_utf8(output.stdout).with_context(|| {
-        format!("git returned non-UTF-8 output while trying to {operation} `{name}`")
-    })
+    String::from_utf8(output.stdout).with_context(|| format!("git returned non-UTF-8 output while trying to {operation} `{name}`"))
 }
 
 fn configured_origin(name: &str, mirror: &Path) -> Result<String> {
     let mut command = git_command();
-    command
-        .args(["config", "--null", "--get-all", "remote.origin.url"])
-        .current_dir(mirror);
+    command.args(["config", "--null", "--get-all", "remote.origin.url"]).current_dir(mirror);
     let output = run_command(name, "inspect cached origin", command)?;
     let Some(origin) = output.stdout.strip_suffix(&[0]) else {
-        bail!(
-            "Git dependency `{name}` cache origin config is malformed; remove {} and retry",
-            mirror.display()
-        );
+        bail!("Git dependency `{name}` cache origin config is malformed; remove {} and retry", mirror.display());
     };
     if origin.is_empty() || origin.contains(&0) {
-        bail!(
-            "Git dependency `{name}` cache origin config must contain exactly one non-empty URL; remove {} and retry",
-            mirror.display()
-        );
+        bail!("Git dependency `{name}` cache origin config must contain exactly one non-empty URL; remove {} and retry", mirror.display());
     }
-    String::from_utf8(origin.to_vec()).with_context(|| {
-        format!("git returned a non-UTF-8 cached origin URL while inspecting `{name}`")
-    })
+    String::from_utf8(origin.to_vec()).with_context(|| format!("git returned a non-UTF-8 cached origin URL while inspecting `{name}`"))
 }
 
 fn digest(fields: &[(&str, &str)]) -> String {
@@ -551,33 +423,21 @@ fn digest(fields: &[(&str, &str)]) -> String {
 
 fn temporary_path(parent: &Path, label: &str) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(1);
-    parent.join(format!(
-        ".{label}.tmp-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ))
+    parent.join(format!(".{label}.tmp-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)))
 }
 
 struct CacheLock(File);
 
 impl CacheLock {
     fn acquire(path: &Path, name: &str) -> Result<Self> {
-        let file = File::options()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(path)
-            .with_context(|| format!("opening Git dependency cache lock {}", path.display()))?;
+        let file = File::options().create(true).truncate(false).read(true).write(true).open(path).with_context(|| format!("opening Git dependency cache lock {}", path.display()))?;
         let started = Instant::now();
         loop {
             match file.try_lock() {
                 Ok(()) => return Ok(Self(file)),
                 Err(TryLockError::WouldBlock) => {
                     if started.elapsed() >= LOCK_TIMEOUT {
-                        bail!(
-                            "timed out waiting for another process to finish Git dependency `{name}`"
-                        );
+                        bail!("timed out waiting for another process to finish Git dependency `{name}`");
                     }
                     std::thread::sleep(Duration::from_millis(25));
                 }
@@ -597,10 +457,7 @@ impl Drop for CacheLock {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        EDITOR_LINK_MARKER, EDITOR_MODULE_DIRECTORY, GitDependencyStore, MaterializedDependency,
-        dependency_cache_root, digest,
-    };
+    use super::{EDITOR_LINK_MARKER, EDITOR_MODULE_DIRECTORY, GitDependencyStore, MaterializedDependency, dependency_cache_root, digest};
     use crate::plugin::PluginManifest;
     use std::{
         ffi::OsString,
@@ -615,11 +472,7 @@ mod tests {
     static NEXT: AtomicU64 = AtomicU64::new(1);
 
     fn absolute_test_path(parts: &[&str]) -> PathBuf {
-        let mut path = if cfg!(windows) {
-            PathBuf::from(r"C:\")
-        } else {
-            PathBuf::from("/")
-        };
+        let mut path = if cfg!(windows) { PathBuf::from(r"C:\") } else { PathBuf::from("/") };
         for part in parts {
             path.push(part);
         }
@@ -629,10 +482,7 @@ mod tests {
     #[test]
     fn a_user_dependency_cache_lives_in_the_shell_cache() {
         let home = absolute_test_path(&["home", "example"]);
-        assert_eq!(
-            dependency_cache_root(&home),
-            home.join(".gpui-shell").join("cache").join("dependencies")
-        );
+        assert_eq!(dependency_cache_root(&home), home.join(".gpui-shell").join("cache").join("dependencies"));
     }
 
     #[test]
@@ -644,10 +494,7 @@ mod tests {
         })
         .expect("an absolute HOME should select a private cache root");
 
-        assert_eq!(
-            store.root,
-            home.join(".gpui-shell").join("cache").join("dependencies")
-        );
+        assert_eq!(store.root, home.join(".gpui-shell").join("cache").join("dependencies"));
     }
 
     #[test]
@@ -659,10 +506,7 @@ mod tests {
         })
         .expect("an absolute USERPROFILE should select a private cache root");
 
-        assert_eq!(
-            store.root,
-            profile.join(".gpui-shell").join("cache").join("dependencies")
-        );
+        assert_eq!(store.root, profile.join(".gpui-shell").join("cache").join("dependencies"));
     }
 
     #[test]
@@ -675,10 +519,7 @@ mod tests {
         })
         .expect("an empty HOME should allow an absolute USERPROFILE");
 
-        assert_eq!(
-            store.root,
-            profile.join(".gpui-shell").join("cache").join("dependencies")
-        );
+        assert_eq!(store.root, profile.join(".gpui-shell").join("cache").join("dependencies"));
     }
 
     #[test]
@@ -691,10 +532,7 @@ mod tests {
             });
             let error = result.err().expect("a private home directory is required");
 
-            assert!(
-                error.to_string().contains("HOME or USERPROFILE"),
-                "{error:#}"
-            );
+            assert!(error.to_string().contains("HOME or USERPROFILE"), "{error:#}");
         }
     }
 
@@ -706,9 +544,7 @@ mod tests {
             "USERPROFILE" => Some(profile.as_os_str().to_os_string()),
             _ => None,
         });
-        let error = result
-            .err()
-            .expect("a relative HOME must not select a shared working-directory cache");
+        let error = result.err().expect("a relative HOME must not select a shared working-directory cache");
 
         assert!(error.to_string().contains("HOME"), "{error:#}");
         assert!(error.to_string().contains("absolute"), "{error:#}");
@@ -724,24 +560,14 @@ mod tests {
     impl GitFixture {
         fn new() -> Self {
             let unique = NEXT.fetch_add(1, Ordering::Relaxed);
-            let root = std::env::temp_dir().join(format!(
-                "gpui-shell-git-dependency-{}-{unique}",
-                std::process::id()
-            ));
+            let root = std::env::temp_dir().join(format!("gpui-shell-git-dependency-{}-{unique}", std::process::id()));
             let remote = root.join("remote");
             let cache = root.join("cache");
             std::fs::create_dir_all(&remote).expect("fixture directory");
             git(&remote, &["init", "--initial-branch=main"]);
             git(&remote, &["config", "user.name", "gpui-shell test"]);
-            git(
-                &remote,
-                &["config", "user.email", "gpui-shell@example.invalid"],
-            );
-            Self {
-                root,
-                remote,
-                cache,
-            }
+            git(&remote, &["config", "user.email", "gpui-shell@example.invalid"]);
+            Self { root, remote, cache }
         }
 
         fn commit(&self, source: &str, message: &str) {
@@ -769,10 +595,7 @@ mod tests {
                 }}"#,
                 serde_json::to_string(git_url).expect("remote URL as JSON")
             );
-            PluginManifest::parse(&manifest)
-                .expect("fixture manifest")
-                .dependencies()["omarchy-ui"]
-                .clone()
+            PluginManifest::parse(&manifest).expect("fixture manifest").dependencies()["omarchy-ui"].clone()
         }
 
         fn package_dependency(&self, reference: Option<&str>) -> crate::plugin::GitDependency {
@@ -790,10 +613,7 @@ mod tests {
                 }}"#,
                 serde_json::to_string(&source).expect("dependency as JSON")
             );
-            PluginManifest::parse(&manifest)
-                .expect("fixture package dependency")
-                .dependencies()["omarchy-ui"]
-                .clone()
+            PluginManifest::parse(&manifest).expect("fixture package dependency").dependencies()["omarchy-ui"].clone()
         }
 
         fn write(&self, path: &str, source: &str) {
@@ -821,35 +641,14 @@ mod tests {
     }
 
     fn git(directory: &Path, arguments: &[&str]) {
-        let output = Command::new("git")
-            .args(arguments)
-            .current_dir(directory)
-            .output()
-            .expect("git must be installed for the test");
-        assert!(
-            output.status.success(),
-            "git {} failed: {}",
-            arguments.join(" "),
-            String::from_utf8_lossy(&output.stderr)
-        );
+        let output = Command::new("git").args(arguments).current_dir(directory).output().expect("git must be installed for the test");
+        assert!(output.status.success(), "git {} failed: {}", arguments.join(" "), String::from_utf8_lossy(&output.stderr));
     }
 
     fn git_output(directory: &Path, arguments: &[&str]) -> String {
-        let output = Command::new("git")
-            .args(arguments)
-            .current_dir(directory)
-            .output()
-            .expect("git must be installed for the test");
-        assert!(
-            output.status.success(),
-            "git {} failed: {}",
-            arguments.join(" "),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8(output.stdout)
-            .expect("git fixture output should be UTF-8")
-            .trim()
-            .to_owned()
+        let output = Command::new("git").args(arguments).current_dir(directory).output().expect("git must be installed for the test");
+        assert!(output.status.success(), "git {} failed: {}", arguments.join(" "), String::from_utf8_lossy(&output.stderr));
+        String::from_utf8(output.stdout).expect("git fixture output should be UTF-8").trim().to_owned()
     }
 
     #[test]
@@ -861,16 +660,11 @@ mod tests {
         fixture.commit("export const version = 2;", "current");
         let store = GitDependencyStore::new(fixture.cache.clone());
 
-        for (reference, expected) in [
-            (Some("main"), "export const version = 2;"),
-            (Some("v1"), "export const version = 1;"),
-            (Some(tagged_commit.as_str()), "export const version = 1;"),
-            (None, "export const version = 2;"),
-        ] {
+        for (reference, expected) in
+            [(Some("main"), "export const version = 2;"), (Some("v1"), "export const version = 1;"), (Some(tagged_commit.as_str()), "export const version = 1;"), (None, "export const version = 2;")]
+        {
             let dependency = fixture.package_dependency(reference);
-            let package = store
-                .materialize("omarchy-ui", &dependency)
-                .expect("the Git reference should resolve");
+            let package = store.materialize("omarchy-ui", &dependency).expect("the Git reference should resolve");
             assert_eq!(std::fs::read_to_string(package.entry).unwrap(), expected);
         }
     }
@@ -881,35 +675,19 @@ mod tests {
         custom.write("dist/public.js", "export const entry = 'package main';");
         custom.write("package.json", r#"{ "main": "dist/public.js" }"#);
         custom.commit_all("custom package entry");
-        let package = GitDependencyStore::new(custom.cache.clone())
-            .materialize("omarchy-ui", &custom.package_dependency(Some("main")))
-            .expect("package.json main should select the entry");
-        assert_eq!(
-            std::fs::read_to_string(package.entry).unwrap(),
-            "export const entry = 'package main';"
-        );
+        let package = GitDependencyStore::new(custom.cache.clone()).materialize("omarchy-ui", &custom.package_dependency(Some("main"))).expect("package.json main should select the entry");
+        assert_eq!(std::fs::read_to_string(package.entry).unwrap(), "export const entry = 'package main';");
 
         let defaulted = GitFixture::new();
-        defaulted.commit(
-            "export const entry = 'index default';",
-            "default package entry",
-        );
-        let package = GitDependencyStore::new(defaulted.cache.clone())
-            .materialize("omarchy-ui", &defaulted.package_dependency(Some("main")))
-            .expect("a missing package.json should default to index.js");
-        assert_eq!(
-            std::fs::read_to_string(package.entry).unwrap(),
-            "export const entry = 'index default';"
-        );
+        defaulted.commit("export const entry = 'index default';", "default package entry");
+        let package =
+            GitDependencyStore::new(defaulted.cache.clone()).materialize("omarchy-ui", &defaulted.package_dependency(Some("main"))).expect("a missing package.json should default to index.js");
+        assert_eq!(std::fs::read_to_string(package.entry).unwrap(), "export const entry = 'index default';");
     }
 
     #[test]
     fn malformed_or_non_string_package_main_is_rejected() {
-        for (package_json, expected) in [
-            ("{ not JSON", "valid JSON"),
-            (r#"{ "main": 42 }"#, "string"),
-            (r#"{ "main": null }"#, "string"),
-        ] {
+        for (package_json, expected) in [("{ not JSON", "valid JSON"), (r#"{ "main": 42 }"#, "string"), (r#"{ "main": null }"#, "string")] {
             let fixture = GitFixture::new();
             fixture.write("index.js", "export const executed = true;");
             fixture.write("package.json", package_json);
@@ -928,15 +706,11 @@ mod tests {
         for (main, expected) in [("../private.js", "inside"), ("dist", "file")] {
             let fixture = GitFixture::new();
             fixture.write("dist/nested.js", "export const nested = true;");
-            fixture.write(
-                "package.json",
-                &serde_json::json!({ "main": main }).to_string(),
-            );
+            fixture.write("package.json", &serde_json::json!({ "main": main }).to_string());
             fixture.commit_all("unsafe package entry");
 
-            let error = GitDependencyStore::new(fixture.cache.clone())
-                .materialize("omarchy-ui", &fixture.package_dependency(Some("main")))
-                .expect_err("package main must resolve to an in-checkout file");
+            let error =
+                GitDependencyStore::new(fixture.cache.clone()).materialize("omarchy-ui", &fixture.package_dependency(Some("main"))).expect_err("package main must resolve to an in-checkout file");
             assert!(error.to_string().contains(expected), "{error:#}");
         }
     }
@@ -948,27 +722,13 @@ mod tests {
         let dependency = fixture.dependency(r#""branch": "main""#);
         let store = GitDependencyStore::new(fixture.cache.clone());
 
-        let first = store
-            .materialize("omarchy-ui", &dependency)
-            .expect("first checkout");
-        assert_eq!(
-            std::fs::read_to_string(&first.entry).unwrap(),
-            "export const version = 1;"
-        );
+        let first = store.materialize("omarchy-ui", &dependency).expect("first checkout");
+        assert_eq!(std::fs::read_to_string(&first.entry).unwrap(), "export const version = 1;");
 
         fixture.commit("export const version = 2;", "second");
-        let second = store
-            .materialize("omarchy-ui", &dependency)
-            .expect("updated checkout");
-        assert_eq!(
-            std::fs::read_to_string(&second.entry).unwrap(),
-            "export const version = 2;"
-        );
-        assert_eq!(
-            std::fs::read_to_string(&first.entry).unwrap(),
-            "export const version = 1;",
-            "a refresh must not mutate a checkout retained by an older module generation"
-        );
+        let second = store.materialize("omarchy-ui", &dependency).expect("updated checkout");
+        assert_eq!(std::fs::read_to_string(&second.entry).unwrap(), "export const version = 2;");
+        assert_eq!(std::fs::read_to_string(&first.entry).unwrap(), "export const version = 1;", "a refresh must not mutate a checkout retained by an older module generation");
     }
 
     #[test]
@@ -980,13 +740,8 @@ mod tests {
         let dependency = fixture.dependency(r#""tag": "v1""#);
         let store = GitDependencyStore::new(fixture.cache.clone());
 
-        let package = store
-            .materialize("omarchy-ui", &dependency)
-            .expect("tag checkout");
-        assert_eq!(
-            std::fs::read_to_string(&package.entry).unwrap(),
-            "export const version = 1;"
-        );
+        let package = store.materialize("omarchy-ui", &dependency).expect("tag checkout");
+        assert_eq!(std::fs::read_to_string(&package.entry).unwrap(), "export const version = 1;");
     }
 
     #[test]
@@ -1003,22 +758,14 @@ mod tests {
                 let barrier = barrier.clone();
                 std::thread::spawn(move || {
                     barrier.wait();
-                    GitDependencyStore::new(cache)
-                        .materialize("omarchy-ui", &dependency)
-                        .expect("concurrent checkout")
+                    GitDependencyStore::new(cache).materialize("omarchy-ui", &dependency).expect("concurrent checkout")
                 })
             })
             .collect();
-        let packages: Vec<_> = workers
-            .into_iter()
-            .map(|worker| worker.join().expect("materialization worker"))
-            .collect();
+        let packages: Vec<_> = workers.into_iter().map(|worker| worker.join().expect("materialization worker")).collect();
 
         assert_eq!(packages[0].root, packages[1].root);
-        assert_eq!(
-            std::fs::read_to_string(&packages[0].entry).unwrap(),
-            "export const version = 1;"
-        );
+        assert_eq!(std::fs::read_to_string(&packages[0].entry).unwrap(), "export const version = 1;");
     }
 
     #[test]
@@ -1027,20 +774,11 @@ mod tests {
         fixture.commit("export const version = 1;", "first");
         let dependency = fixture.dependency(r#""branch": "main""#);
         let store = GitDependencyStore::new(fixture.cache.clone());
-        store
-            .materialize("omarchy-ui", &dependency)
-            .expect("initial checkout");
-        let mirror = std::fs::read_dir(fixture.cache.join("mirrors"))
-            .expect("mirror directory")
-            .next()
-            .expect("one mirror")
-            .expect("mirror entry")
-            .path();
+        store.materialize("omarchy-ui", &dependency).expect("initial checkout");
+        let mirror = std::fs::read_dir(fixture.cache.join("mirrors")).expect("mirror directory").next().expect("one mirror").expect("mirror entry").path();
         git(&mirror, &["remote", "set-url", "origin", "/wrong/remote"]);
 
-        let error = store
-            .materialize("omarchy-ui", &dependency)
-            .expect_err("a cache may not silently change repository identity");
+        let error = store.materialize("omarchy-ui", &dependency).expect_err("a cache may not silently change repository identity");
         assert!(error.to_string().contains("cache origin"), "{error:#}");
     }
 
@@ -1052,32 +790,15 @@ mod tests {
         let dependency = fixture.dependency_at(raw_origin, r#""branch": "main""#);
         let store = GitDependencyStore::new(fixture.cache.clone());
         let remote_key = digest(&[("git", raw_origin)]);
-        let mirror = fixture
-            .cache
-            .join("mirrors")
-            .join(format!("{remote_key}.git"));
+        let mirror = fixture.cache.join("mirrors").join(format!("{remote_key}.git"));
         std::fs::create_dir_all(mirror.parent().expect("mirror parent")).expect("mirror parent");
-        git(
-            mirror.parent().expect("mirror parent"),
-            &[
-                "clone",
-                "--mirror",
-                "--",
-                fixture.remote.to_str().expect("UTF-8 fixture remote"),
-                mirror.to_str().expect("UTF-8 mirror path"),
-            ],
-        );
+        git(mirror.parent().expect("mirror parent"), &["clone", "--mirror", "--", fixture.remote.to_str().expect("UTF-8 fixture remote"), mirror.to_str().expect("UTF-8 mirror path")]);
         git(&mirror, &["remote", "set-url", "origin", raw_origin]);
         let rewrite_key = format!("url.{}.insteadOf", fixture.remote.display());
         git(&mirror, &["config", &rewrite_key, raw_origin]);
 
-        let package = store
-            .materialize("omarchy-ui", &dependency)
-            .expect("a URL rewrite must not change the configured origin identity");
-        assert_eq!(
-            std::fs::read_to_string(package.entry).unwrap(),
-            "export const version = 1;"
-        );
+        let package = store.materialize("omarchy-ui", &dependency).expect("a URL rewrite must not change the configured origin identity");
+        assert_eq!(std::fs::read_to_string(package.entry).unwrap(), "export const version = 1;");
     }
 
     /// A store, an application, and checkouts under the store's own cache —
@@ -1092,20 +813,12 @@ mod tests {
     impl LinkFixture {
         fn new() -> Self {
             let unique = NEXT.fetch_add(1, Ordering::Relaxed);
-            let root = std::env::temp_dir().join(format!(
-                "gpui-shell-dependency-link-{}-{unique}",
-                std::process::id()
-            ));
+            let root = std::env::temp_dir().join(format!("gpui-shell-dependency-link-{}-{unique}", std::process::id()));
             let cache = root.join("cache");
             let app = root.join("app");
             std::fs::create_dir_all(&app).expect("application directory");
             std::fs::create_dir_all(&cache).expect("cache directory");
-            Self {
-                store: GitDependencyStore::new(cache.clone()),
-                root,
-                app,
-                cache,
-            }
+            Self { store: GitDependencyStore::new(cache.clone()), root, app, cache }
         }
 
         /// A checkout of `name` at `commit`, holding one entry file.
@@ -1122,13 +835,8 @@ mod tests {
         }
 
         fn link_all(&self, dependencies: &[(&str, &MaterializedDependency)]) -> Vec<PathBuf> {
-            let map = dependencies
-                .iter()
-                .map(|(name, dependency)| ((*name).to_owned(), (*dependency).clone()))
-                .collect();
-            self.store
-                .link_for_editor(&self.app, &map)
-                .expect("linking is writable")
+            let map = dependencies.iter().map(|(name, dependency)| ((*name).to_owned(), (*dependency).clone())).collect();
+            self.store.link_for_editor(&self.app, &map).expect("linking is writable")
         }
     }
 
@@ -1147,10 +855,7 @@ mod tests {
 
         let link = fixture.link("omarchy-ui");
         assert_eq!(written, vec![link.clone()]);
-        assert_eq!(
-            std::fs::canonicalize(link.join("index.js")).expect("the link resolves"),
-            std::fs::canonicalize(&dependency.entry).expect("the entry exists")
-        );
+        assert_eq!(std::fs::canonicalize(link.join("index.js")).expect("the link resolves"), std::fs::canonicalize(&dependency.entry).expect("the entry exists"));
     }
 
     #[test]
@@ -1171,10 +876,7 @@ mod tests {
         fixture.link_all(&[("omarchy-ui", &before)]);
         assert_eq!(fixture.link_all(&[("omarchy-ui", &after)]).len(), 1);
 
-        assert_eq!(
-            std::fs::read_link(fixture.link("omarchy-ui")).expect("a link"),
-            after.root
-        );
+        assert_eq!(std::fs::read_link(fixture.link("omarchy-ui")).expect("a link"), after.root);
     }
 
     #[test]
@@ -1200,11 +902,7 @@ mod tests {
 
         assert!(fixture.link_all(&[("omarchy-ui", &dependency)]).is_empty());
 
-        assert!(
-            std::fs::symlink_metadata(&installed)
-                .expect("the installed package survives")
-                .is_dir()
-        );
+        assert!(std::fs::symlink_metadata(&installed).expect("the installed package survives").is_dir());
         assert!(!installed.join(EDITOR_LINK_MARKER).exists());
     }
 
@@ -1215,9 +913,6 @@ mod tests {
 
         fixture.link_all(&[("@omarchy/ui", &dependency)]);
 
-        assert_eq!(
-            std::fs::read_link(fixture.link("@omarchy/ui")).expect("a nested link"),
-            dependency.root
-        );
+        assert_eq!(std::fs::read_link(fixture.link("@omarchy/ui")).expect("a nested link"), dependency.root);
     }
 }

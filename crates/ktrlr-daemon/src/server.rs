@@ -246,7 +246,25 @@ fn hello(inner: &Inner, params: Value) -> Result<(Value, HelloParams), RpcError>
     }
     let mut methods: Vec<String> = DAEMON_METHODS.iter().copied().chain(inner.router.methods()).map(str::to_string).collect();
     methods.sort_unstable();
-    let result = HelloResult { generation: GENERATION, version: env!("CARGO_PKG_VERSION").to_string(), machine_id: inner.machines.machine_id.clone(), methods, features: vec!["events".into(), "inbox".into(), "kv".into(), "memories".into(), "plugins".into(), "reviews".into(), "runs".into(), "sessions".into(), "tags".into(), "tasks".into(), "terminals".into()] };
+    let result = HelloResult {
+        generation: GENERATION,
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        machine_id: inner.machines.machine_id.clone(),
+        methods,
+        features: vec![
+            "events".into(),
+            "inbox".into(),
+            "kv".into(),
+            "memories".into(),
+            "plugins".into(),
+            "reviews".into(),
+            "runs".into(),
+            "sessions".into(),
+            "tags".into(),
+            "tasks".into(),
+            "terminals".into(),
+        ],
+    };
     let result = serde_json::to_value(result).map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string()))?;
     Ok((result, params))
 }
@@ -266,7 +284,10 @@ fn subscribe(inner: &Arc<Inner>, params: Value) -> Outcome {
         Err(error) => return Outcome::Reply(Err(error)),
     };
     let subscription = state.hub.subscribe(params.topics.clone(), inner.options.queue_len);
-    let extra = crate::machines::remote_snapshots(&state, &params.topics).into_iter().map(|(seq, snapshot)| ktrlr_proto::notification("snapshot", serde_json::json!({ "seq": seq, "snapshot": snapshot }))).collect();
+    let extra = crate::machines::remote_snapshots(&state, &params.topics)
+        .into_iter()
+        .map(|(seq, snapshot)| ktrlr_proto::notification("snapshot", serde_json::json!({ "seq": seq, "snapshot": snapshot })))
+        .collect();
     let result = SubscribeResult { seq: subscription.seq, snapshot };
     match serde_json::to_value(result) {
         Ok(reply) => Outcome::Subscribed { reply, extra, subscription, topics: params.topics },

@@ -18,19 +18,10 @@
 use gpui::{AnyElement, SharedString, StyleRefinement};
 use gpui_base::{Progress, ProgressIndicator, ProgressTrack};
 
-use crate::materialize::{
-    Behavior, Children, StateStyles, finish, warn_ignored_key, warn_unhonoured_a11y,
-    with_active_and_focus, with_hover,
-};
+use crate::materialize::{Behavior, Children, StateStyles, finish, warn_ignored_key, warn_unhonoured_a11y, with_active_and_focus, with_hover};
 
 /// The progress root. Its identity comes from `new(id)`, so `id()` is ignored.
-pub(in crate::materialize) fn progress(
-    id: String,
-    refinement: StyleRefinement,
-    behavior: Behavior,
-    states: StateStyles,
-    children: Children,
-) -> AnyElement {
+pub(in crate::materialize) fn progress(id: String, refinement: StyleRefinement, behavior: Behavior, states: StateStyles, children: Children) -> AnyElement {
     warn_ignored_key(&behavior, "Progress");
     warn_unhonoured_a11y(&behavior, "Progress", &[]);
     let mut progress = Progress::new(SharedString::from(id)).indeterminate(behavior.indeterminate);
@@ -49,23 +40,13 @@ pub(in crate::materialize) fn progress(
 }
 
 /// The groove the indicator moves in. Styling is the whole of it.
-pub(in crate::materialize) fn progress_track(
-    refinement: StyleRefinement,
-    behavior: Behavior,
-    states: StateStyles,
-    children: Children,
-) -> AnyElement {
+pub(in crate::materialize) fn progress_track(refinement: StyleRefinement, behavior: Behavior, states: StateStyles, children: Children) -> AnyElement {
     warn_ignored_ops(&behavior, &states, "ProgressTrack");
     finish(ProgressTrack::new(), refinement, children)
 }
 
 /// The filled part. The script sizes it from the same number it gave `value`.
-pub(in crate::materialize) fn progress_indicator(
-    refinement: StyleRefinement,
-    behavior: Behavior,
-    states: StateStyles,
-    children: Children,
-) -> AnyElement {
+pub(in crate::materialize) fn progress_indicator(refinement: StyleRefinement, behavior: Behavior, states: StateStyles, children: Children) -> AnyElement {
     warn_ignored_ops(&behavior, &states, "ProgressIndicator");
     finish(ProgressIndicator::new(), refinement, children)
 }
@@ -81,8 +62,6 @@ fn warn_ignored_ops(behavior: &Behavior, states: &StateStyles, component: &str) 
         );
     }
     if states.hover.is_some() || states.active.is_some() || states.focus.is_some() {
-        tracing::warn!(
-            "state styles on a {component} are ignored; put them on the Progress around it"
-        );
+        tracing::warn!("state styles on a {component} are ignored; put them on the Progress around it");
     }
 }

@@ -10,11 +10,17 @@ use std::collections::{BTreeMap, HashMap};
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum NodeId {
     Machine(Option<String>),
-    Repo { machine: Option<String>, repo: Option<String> },
+    Repo {
+        machine: Option<String>,
+        repo: Option<String>,
+    },
     /// A workspace in the Chats tree: its qualified id (`box/workspace/homelab`), which names the machine.
     Workspace(String),
     Session(String),
-    Terminal { session: String, pane: String },
+    Terminal {
+        session: String,
+        pane: String,
+    },
     /// A heading of another grouping (`Order::Tag`): `tag\0<name>`, `tag\0` for none.
     Group(String),
     /// A pin the app cannot place, by its `kind:id` key.
@@ -324,10 +330,7 @@ pub fn group_slots(rows: &[Row]) -> HashMap<usize, GroupSlot> {
 /// `design-docs/sidebar-hierarchy-v3-2026-12-07.html`, t-5wkczafk): every group but one at the top of the list or right
 /// under its machine's label, where the room would only push it away from what it belongs to.
 pub fn spaced_groups(rows: &[Row]) -> Vec<bool> {
-    rows.iter()
-        .enumerate()
-        .map(|(i, row)| matches!(row.id, NodeId::Repo { .. } | NodeId::Workspace(_)) && i > 0 && !matches!(rows[i - 1].id, NodeId::Machine(_)))
-        .collect()
+    rows.iter().enumerate().map(|(i, row)| matches!(row.id, NodeId::Repo { .. } | NodeId::Workspace(_)) && i > 0 && !matches!(rows[i - 1].id, NodeId::Machine(_))).collect()
 }
 
 /// The order to store after the session at `from` in `shown` is dropped on the row at `at`: it takes that row's place, and the
@@ -709,10 +712,7 @@ impl TreeState {
 
     /// Where the cursor is among `rows`: its node, else the shown session.
     pub fn cursor_at(&self, rows: &[Row]) -> Option<usize> {
-        self.cursor
-            .as_ref()
-            .and_then(|c| rows.iter().position(|r| &r.id == c))
-            .or_else(|| rows.iter().position(|r| r.active && matches!(r.id, NodeId::Session(_))))
+        self.cursor.as_ref().and_then(|c| rows.iter().position(|r| &r.id == c)).or_else(|| rows.iter().position(|r| r.active && matches!(r.id, NodeId::Session(_))))
     }
 
     /// Moves the cursor or changes expand state; Enter opens. `rows` are the
@@ -915,7 +915,6 @@ mod tests {
         assert_eq!(machines, ["This computer", "box"]);
     }
 
-
     fn pin(machine: &str, kind: PinKind, target: &str) -> PinEntry {
         PinEntry { kind, machine: machine.into(), target: target.into() }
     }
@@ -941,7 +940,14 @@ mod tests {
         let shape: Vec<_> = rows.iter().map(|r| (r.label.as_str(), r.machine.as_deref(), r.missing, r.depth)).collect();
         assert_eq!(
             shape,
-            [("s-2 \u{b7} p2", None, false, 0), ("box/s-9", Some("box"), false, 0), ("s-1", None, false, 0), ("box/s-9 \u{b7} server", Some("box"), false, 0), ("lazygit", None, false, 0), ("box/s-gone", Some("box"), true, 0)],
+            [
+                ("s-2 \u{b7} p2", None, false, 0),
+                ("box/s-9", Some("box"), false, 0),
+                ("s-1", None, false, 0),
+                ("box/s-9 \u{b7} server", Some("box"), false, 0),
+                ("lazygit", None, false, 0),
+                ("box/s-gone", Some("box"), true, 0)
+            ],
             "pin order, the machine only for another machine, a terminal as session \u{b7} terminal, a loose terminal by its own name, and a pin with no target kept"
         );
         assert_eq!(rows[2].expanded, Some(false), "a pinned chat starts folded");
@@ -984,7 +990,8 @@ mod tests {
 
     #[test]
     fn group_slots_hold_the_sessions_right_under_a_repo_or_workspace() {
-        let mut list = vec![session("a", None, Some("drag-slots"), vec![term("p1", None), term("p2", None)]), session("b", None, Some("drag-slots"), vec![]), session("c", None, Some("drag-other"), vec![])];
+        let mut list =
+            vec![session("a", None, Some("drag-slots"), vec![term("p1", None), term("p2", None)]), session("b", None, Some("drag-slots"), vec![]), session("c", None, Some("drag-other"), vec![])];
         list[1].stopped = true;
         let rows = TreeState::default().rows(&list);
         let slots = group_slots(&rows);
@@ -1023,30 +1030,16 @@ mod tests {
     fn sample() -> Vec<Session> {
         let mut api = session("api", None, Some("ktrlr"), vec![term("p1", Some("working")), term("p2", None)]);
         api.active = true;
-        vec![
-            api,
-            session("docs", None, Some("ktrlr"), vec![term("p3", Some("blocked"))]),
-            session("notes", None, None, vec![term("p4", None)]),
-            session("hive", None, Some("Hive"), vec![]),
-        ]
+        vec![api, session("docs", None, Some("ktrlr"), vec![term("p3", Some("blocked"))]), session("notes", None, None, vec![term("p4", None)]), session("hive", None, Some("Hive"), vec![])]
     }
 
     #[test]
     fn one_machine_groups_by_repo_with_rolled_up_status() {
         let rows = TreeState::default().rows(&sample());
-        assert_eq!(outline(&rows), [
-            "v Hive",
-            "  hive",
-            "v ktrlr [blocked]",
-            "  v api [working]",
-            "    p1 [working]",
-            "    p2",
-            "  v docs [blocked]",
-            "    p3 [blocked]",
-            "v Other folders",
-            "  v notes",
-            "    p4",
-        ]);
+        assert_eq!(
+            outline(&rows),
+            ["v Hive", "  hive", "v ktrlr [blocked]", "  v api [working]", "    p1 [working]", "    p2", "  v docs [blocked]", "    p3 [blocked]", "v Other folders", "  v notes", "    p4",]
+        );
         assert!(rows[5].last && !rows[4].last, "p2 ends api's terminals, p1 does not");
     }
 
@@ -1189,7 +1182,10 @@ mod tests {
         let mut state = TreeState { cursor: Some(rows[0].id.clone()), ..Default::default() };
         assert_eq!(state.key(NavKey::Enter, &rows), Some(Action::Open(NodeId::Workspace("local/workspace/homelab".into()))));
         assert_eq!(state.key(NavKey::Left, &rows), None);
-        assert!(!outline(&state.workspace_rows(&[chat("fix-dns", None, "local/workspace/homelab")], &[workspace("local/workspace/homelab", "homelab", None)], NOW)).iter().any(|l| l.contains("fix-dns")), "Left folded it");
+        assert!(
+            !outline(&state.workspace_rows(&[chat("fix-dns", None, "local/workspace/homelab")], &[workspace("local/workspace/homelab", "homelab", None)], NOW)).iter().any(|l| l.contains("fix-dns")),
+            "Left folded it"
+        );
     }
 
     #[test]

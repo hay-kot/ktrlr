@@ -29,7 +29,9 @@ pub fn copy_button(key: impl Into<SharedString>, text: SharedString, window: &mu
     let shown = state.read(cx).shown;
     let selector = if shown { format!("copy-{key}-copied") } else { format!("copy-{key}") };
     let glyph = if shown {
-        ui::icon(Icon::Check, 14.0, c("working")).with_animation(SharedString::from(format!("copy-fade-{key}")), Animation::new(Duration::from_millis(140)), |icon, delta| icon.opacity(delta)).into_any_element()
+        ui::icon(Icon::Check, 14.0, c("working"))
+            .with_animation(SharedString::from(format!("copy-fade-{key}")), Animation::new(Duration::from_millis(140)), |icon, delta| icon.opacity(delta))
+            .into_any_element()
     } else {
         ui::icon(Icon::Copy, 14.0, c("muted")).into_any_element()
     };

@@ -156,7 +156,16 @@ pub struct FloatState {
 
 impl NodeState {
     fn is_empty(&self) -> bool {
-        self.size.is_none() && self.hidden.is_none() && self.collapsed.is_none() && self.auto.is_none() && self.active.is_none() && self.background.is_none() && self.font_size.is_none() && self.pane.is_none() && self.end.is_none() && self.order.is_none()
+        self.size.is_none()
+            && self.hidden.is_none()
+            && self.collapsed.is_none()
+            && self.auto.is_none()
+            && self.active.is_none()
+            && self.background.is_none()
+            && self.font_size.is_none()
+            && self.pane.is_none()
+            && self.end.is_none()
+            && self.order.is_none()
     }
 }
 
@@ -236,11 +245,7 @@ impl State {
             }
             for fl in &n.floating {
                 let Some(ff) = f.floating.iter().find(|x| x.id == fl.id) else { continue };
-                let fs = FloatState {
-                    edge: (fl.edge != ff.edge).then_some(fl.edge),
-                    align: (fl.align != ff.align).then_some(fl.align),
-                    hidden: (fl.hidden != ff.hidden).then_some(fl.hidden),
-                };
+                let fs = FloatState { edge: (fl.edge != ff.edge).then_some(fl.edge), align: (fl.align != ff.align).then_some(fl.align), hidden: (fl.hidden != ff.hidden).then_some(fl.hidden) };
                 if !fs.is_empty() {
                     s.floats.insert(fl.id.clone(), fs);
                 }
@@ -318,12 +323,7 @@ impl State {
     pub fn forget_edited(&mut self, old: &Node, new: &Node) {
         // A start or end click is a place among the siblings, like the parent's order: when the
         // file changes the siblings (a new sidebar section), neither holds, and the file's order wins.
-        let regrouped: Vec<String> = new
-            .walk()
-            .into_iter()
-            .filter(|n| old.find(&n.id).is_some_and(|o| child_ids(o) != child_ids(n)))
-            .flat_map(child_ids)
-            .collect();
+        let regrouped: Vec<String> = new.walk().into_iter().filter(|n| old.find(&n.id).is_some_and(|o| child_ids(o) != child_ids(n))).flat_map(child_ids).collect();
         for (id, ns) in self.nodes.iter_mut() {
             let (Some(o), Some(n)) = (old.find(id), new.find(id)) else { continue };
             if regrouped.contains(id) {
@@ -766,5 +766,4 @@ mod tests {
             assert!(out.is_empty(), "{}: nodes without an id: {out:?}", path.display());
         }
     }
-
 }

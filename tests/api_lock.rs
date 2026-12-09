@@ -13,20 +13,15 @@ fn repo_root() -> PathBuf {
 }
 
 fn current_gpui_kit_dts() -> String {
-    ktrlr_shell::type_declarations(&ktrlr_shell::FrozenComponentRegistry::default())
-        .replace("\r\n", "\n")
+    ktrlr_shell::type_declarations(&ktrlr_shell::FrozenComponentRegistry::default()).replace("\r\n", "\n")
 }
 
 fn current_ktrlr_dts() -> String {
-    std::fs::read_to_string(repo_root().join("defaults/ktrlr.d.ts"))
-        .expect("read defaults/ktrlr.d.ts")
-        .replace("\r\n", "\n")
+    std::fs::read_to_string(repo_root().join("defaults/ktrlr.d.ts")).expect("read defaults/ktrlr.d.ts").replace("\r\n", "\n")
 }
 
 fn current_ktrlr_ui_dts() -> String {
-    std::fs::read_to_string(repo_root().join("defaults/ktrlr-ui/ktrlr-ui.d.ts"))
-        .expect("read defaults/ktrlr-ui/ktrlr-ui.d.ts")
-        .replace("\r\n", "\n")
+    std::fs::read_to_string(repo_root().join("defaults/ktrlr-ui/ktrlr-ui.d.ts")).expect("read defaults/ktrlr-ui/ktrlr-ui.d.ts").replace("\r\n", "\n")
 }
 
 /// Strips `//` and `/* ... */` comments outside string/template literals and
@@ -81,31 +76,20 @@ fn strip_comments(source: &str) -> String {
         out.push(ch);
         i += ch.len_utf8();
     }
-    out.lines()
-        .map(str::trim_end)
-        .filter(|line| !line.trim().is_empty())
-        .collect::<Vec<_>>()
-        .join("\n")
+    out.lines().map(str::trim_end).filter(|line| !line.trim().is_empty()).collect::<Vec<_>>().join("\n")
 }
 
 fn write_lf(path: &Path, content: &str) {
-    std::fs::write(path, content.replace("\r\n", "\n"))
-        .unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
+    std::fs::write(path, content.replace("\r\n", "\n")).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
 }
 
 #[test]
 fn api_baseline_matches_generated() {
     let api_dir = repo_root().join("api");
     let mut stale = Vec::new();
-    for (name, current) in [
-        ("gpui-kit.d.ts", current_gpui_kit_dts()),
-        ("ktrlr.d.ts", current_ktrlr_dts()),
-        ("ktrlr-ui.d.ts", current_ktrlr_ui_dts()),
-    ] {
+    for (name, current) in [("gpui-kit.d.ts", current_gpui_kit_dts()), ("ktrlr.d.ts", current_ktrlr_dts()), ("ktrlr-ui.d.ts", current_ktrlr_ui_dts())] {
         let path = api_dir.join(name);
-        let committed = std::fs::read_to_string(&path)
-            .unwrap_or_else(|e| panic!("missing {} ({e}); run `just api-update`", path.display()))
-            .replace("\r\n", "\n");
+        let committed = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("missing {} ({e}); run `just api-update`", path.display())).replace("\r\n", "\n");
         if strip_comments(&committed) != strip_comments(&current) {
             stale.push(name);
         }

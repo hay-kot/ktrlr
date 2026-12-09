@@ -9,9 +9,9 @@ use serde_json::{Value, json};
 
 use super::unread_label;
 use crate::daemon;
-use crate::sessions::filter::{Filter, InboxFacts, Kind};
 use crate::new_session::machine_label;
 use crate::run_view::text;
+use crate::sessions::filter::{Filter, InboxFacts, Kind};
 use crate::settings::{self, color as c, z};
 use crate::ui;
 
@@ -113,7 +113,15 @@ impl Listing {
                 .collect(),
             folders: list("folders")
                 .into_iter()
-                .map(|f| FolderEntry { id: qualified(f, "id").unwrap_or_default(), machine: text(f, "machine").to_owned(), name: text(f, "name").to_owned(), parent: qualified(f, "parent"), position: f["position"].as_i64().unwrap_or(0), collapsed: f["collapsed"].as_bool().unwrap_or(false), tags: tags(f) })
+                .map(|f| FolderEntry {
+                    id: qualified(f, "id").unwrap_or_default(),
+                    machine: text(f, "machine").to_owned(),
+                    name: text(f, "name").to_owned(),
+                    parent: qualified(f, "parent"),
+                    position: f["position"].as_i64().unwrap_or(0),
+                    collapsed: f["collapsed"].as_bool().unwrap_or(false),
+                    tags: tags(f),
+                })
                 .collect(),
         }
     }
@@ -153,10 +161,25 @@ impl Listing {
 #[derive(Clone, Debug, PartialEq)]
 pub enum PanelRow {
     /// `unreachable` dims the heading; the reason is in the connection strip.
-    Machine { name: String, unreachable: bool },
+    Machine {
+        name: String,
+        unreachable: bool,
+    },
     /// `open` is None when the folder shows nothing inside it, else whether its children show.
-    Folder { name: String, id: String, depth: usize, open: Option<bool>, tags: Vec<String> },
-    Inbox { id: String, title: String, unread: u64, depth: usize, tags: Vec<String> },
+    Folder {
+        name: String,
+        id: String,
+        depth: usize,
+        open: Option<bool>,
+        tags: Vec<String>,
+    },
+    Inbox {
+        id: String,
+        title: String,
+        unread: u64,
+        depth: usize,
+        tags: Vec<String>,
+    },
 }
 
 /// The rows top to bottom: per machine its label, then the inboxes with no folder, then each folder with
@@ -212,8 +235,7 @@ impl Tree<'_> {
     /// Whether an inbox that passes sits in `folder` or below it. `depth` stops a loop in the rows.
     fn holds_an_inbox(&self, folder: &str, depth: usize) -> bool {
         depth <= self.folders.len()
-            && (self.inboxes.iter().any(|i| i.folder.as_deref() == Some(folder))
-                || self.folders.iter().any(|f| f.parent.as_deref() == Some(folder) && self.holds_an_inbox(&f.id, depth + 1)))
+            && (self.inboxes.iter().any(|i| i.folder.as_deref() == Some(folder)) || self.folders.iter().any(|f| f.parent.as_deref() == Some(folder) && self.holds_an_inbox(&f.id, depth + 1)))
     }
 
     fn push_level(&self, parent: Option<&str>, depth: usize, out: &mut Vec<PanelRow>) {
@@ -406,10 +428,16 @@ impl Listing {
 }
 
 pub enum PanelEvent {
-    Open { inbox: String },
+    Open {
+        inbox: String,
+    },
     /// The menu of an inbox (`kind` "inbox") or a folder heading ("folder"), by the id `tag.edit` takes. `anchor` is the row's menu
     /// button, which the menu hangs from; None for a right-click, which opens at the pointer.
-    Menu { kind: &'static str, id: String, anchor: Option<Bounds<Pixels>> },
+    Menu {
+        kind: &'static str,
+        id: String,
+        anchor: Option<Bounds<Pixels>>,
+    },
 }
 
 impl EventEmitter<PanelEvent> for InboxPanel {}
@@ -789,10 +817,13 @@ impl InboxPanel {
                             this.set_collapsed(&toggle, open, cx);
                         }
                     }))
-                    .on_mouse_down(MouseButton::Right, cx.listener(move |_, _, _, cx| {
-                        cx.stop_propagation();
-                        cx.emit(PanelEvent::Menu { kind: "folder", id: menu.clone(), anchor: None });
-                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |_, _, _, cx| {
+                            cx.stop_propagation();
+                            cx.emit(PanelEvent::Menu { kind: "folder", id: menu.clone(), anchor: None });
+                        }),
+                    )
                     .child(ui::hidden_on_hover(div().flex_none().child(tag_slot(&tags)), ROW))
                     .child(self.more_button("folder", id, cx));
                 self.draggable(el, DragKind::Folder, &dragged, label, cx).into_any_element()
@@ -805,20 +836,30 @@ impl InboxPanel {
                     .id(SharedString::from(selector.clone()))
                     .debug_selector(move || selector.clone())
                     .cursor_pointer();
-                let el = if selected { ui::quiet_selection(el) } else if cursor { ui::keyboard_focus(el) } else { el.hover(|s| s.bg(c("hover"))) };
+                let el = if selected {
+                    ui::quiet_selection(el)
+                } else if cursor {
+                    ui::keyboard_focus(el)
+                } else {
+                    el.hover(|s| s.bg(c("hover")))
+                };
                 let open = id.clone();
                 let menu = id.clone();
                 let (dragged, label) = (id.clone(), title);
-                let el = el.group(ROW)
+                let el = el
+                    .group(ROW)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.selected = Some(open.clone());
                         cx.emit(PanelEvent::Open { inbox: open.clone() });
                         cx.notify();
                     }))
-                    .on_mouse_down(MouseButton::Right, cx.listener(move |_, _, _, cx| {
-                        cx.stop_propagation();
-                        cx.emit(PanelEvent::Menu { kind: "inbox", id: menu.clone(), anchor: None });
-                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |_, _, _, cx| {
+                            cx.stop_propagation();
+                            cx.emit(PanelEvent::Menu { kind: "inbox", id: menu.clone(), anchor: None });
+                        }),
+                    )
                     .child(ui::hidden_on_hover(
                         div().flex_none().flex().items_center().gap(z(6.0)).child(tag_slot(&tags)).child(div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(unread_label(unread))),
                         ROW,
@@ -961,7 +1002,10 @@ impl Render for InboxPanel {
         let empty = if filtered_out {
             Some("No inbox matches the filter.")
         } else {
-            self.listing.as_ref().is_some_and(|l| l.folders.is_empty() && l.inboxes.is_empty() && l.strip_lines().is_empty()).then_some("No inboxes yet. Make one with ktrl inbox create, then deliver to it from a workflow.")
+            self.listing
+                .as_ref()
+                .is_some_and(|l| l.folders.is_empty() && l.inboxes.is_empty() && l.strip_lines().is_empty())
+                .then_some("No inboxes yet. Make one with ktrl inbox create, then deliver to it from a workflow.")
         };
         let stale = self.error.is_some();
         let lines = self.strip_lines();
@@ -972,15 +1016,28 @@ impl Render for InboxPanel {
             .track_focus(&self.focus)
             .key_context("InboxPanel")
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| this.key(event, cx)))
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
-                this.by_keyboard.pointer();
-                this.focus.focus(window, cx);
-                cx.notify();
-            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.by_keyboard.pointer();
+                    this.focus.focus(window, cx);
+                    cx.notify();
+                }),
+            )
             .size_full()
             .flex()
             .flex_col()
-            .child(div().id("inbox-panel-rows").track_scroll(&self.scroll).flex_1().min_h_0().overflow_y_scroll().pb(z(if empty.is_some() { tokens::size::SECTION_HINT_END } else { tokens::size::SECTION_ROWS_END })).when(stale, |d| d.opacity(tokens::fade::INACTIVE)).children(rows))
+            .child(
+                div()
+                    .id("inbox-panel-rows")
+                    .track_scroll(&self.scroll)
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .pb(z(if empty.is_some() { tokens::size::SECTION_HINT_END } else { tokens::size::SECTION_ROWS_END }))
+                    .when(stale, |d| d.opacity(tokens::fade::INACTIVE))
+                    .children(rows),
+            )
             .when_some(empty, |d, t| d.child(ui::empty_hint(t).debug_selector(|| "inbox-panel-empty".into())))
             .children(ui::connection_strip::strip("inbox-panel-error", lines))
     }
@@ -994,7 +1051,16 @@ mod tests {
     use serde_json::Value;
 
     fn inbox(machine: &str, id: &str, title: &str, folder: Option<&str>, unread: u64, position: i64) -> InboxEntry {
-        InboxEntry { id: format!("{machine}/{id}"), machine: machine.into(), title: title.into(), folder: folder.map(|f| format!("{machine}/{f}")), position, unread, tags: Vec::new(), folder_tags: Vec::new() }
+        InboxEntry {
+            id: format!("{machine}/{id}"),
+            machine: machine.into(),
+            title: title.into(),
+            folder: folder.map(|f| format!("{machine}/{f}")),
+            position,
+            unread,
+            tags: Vec::new(),
+            folder_tags: Vec::new(),
+        }
     }
 
     fn folder(machine: &str, id: &str, name: &str, position: i64) -> FolderEntry {
@@ -1011,7 +1077,12 @@ mod tests {
         Listing {
             machines: vec![machine("local", "connected", None)],
             inboxes: vec![inbox("local", "in-bot", "Renovate", Some("fo-bots"), 1, 0), inbox("local", "in-work", "Work mail", Some("fo-work"), 0, 0)],
-            folders: vec![inside(folder("local", "fo-bots", "Bots", 0), "fo-prs"), folder("local", "fo-work", "Work", 1), inside(folder("local", "fo-prs", "PRs", 2), "fo-work"), folder("local", "fo-later", "Later", 3)],
+            folders: vec![
+                inside(folder("local", "fo-bots", "Bots", 0), "fo-prs"),
+                folder("local", "fo-work", "Work", 1),
+                inside(folder("local", "fo-prs", "PRs", 2), "fo-work"),
+                folder("local", "fo-later", "Later", 3),
+            ],
         }
     }
 
@@ -1080,7 +1151,10 @@ mod tests {
         let reply: Value = serde_json::from_str(r#"{"machines": [], "inboxes": [{"id": "local/in-a", "machine": "local", "title": "A", "folder": "local/fo-prs", "position": 0, "unread": 0, "tags": ["work"], "folder_tags": ["Work", "mail"]}], "folders": [{"id": "local/fo-prs", "machine": "local", "name": "PRs", "position": 0, "tags": ["Work", "mail"]}]}"#).unwrap();
         let listing = Listing::from_reply(&reply);
         assert_eq!(listing.inboxes[0].all_tags(), ["work", "mail"], "its own tags, then its folder's that it does not repeat");
-        assert_eq!(listing.folders, [FolderEntry { id: "local/fo-prs".into(), machine: "local".into(), name: "PRs".into(), parent: None, position: 0, collapsed: false, tags: vec!["Work".into(), "mail".into()] }]);
+        assert_eq!(
+            listing.folders,
+            [FolderEntry { id: "local/fo-prs".into(), machine: "local".into(), name: "PRs".into(), parent: None, position: 0, collapsed: false, tags: vec!["Work".into(), "mail".into()] }]
+        );
         assert_eq!(listing.known_tags(), ["work", "mail"]);
         let shown = rows(&listing, &Filter::default());
         assert!(matches!(&shown[1], PanelRow::Folder { id, tags, .. } if id == "local/fo-prs" && tags.len() == 2), "{shown:?}");
@@ -1248,10 +1322,12 @@ mod tests {
         let mut l = nested();
         folded(&mut l, "local/fo-work");
         assert_eq!(shown(&l, &Filter::default()), ["machine local", "0 folder Work", "0 folder Later"]);
-        let open_of = |l: &Listing, name: &str| rows(l, &Filter::default()).into_iter().find_map(|r| match r {
-            PanelRow::Folder { name: n, open, .. } if n == name => Some(open),
-            _ => None,
-        });
+        let open_of = |l: &Listing, name: &str| {
+            rows(l, &Filter::default()).into_iter().find_map(|r| match r {
+                PanelRow::Folder { name: n, open, .. } if n == name => Some(open),
+                _ => None,
+            })
+        };
         assert_eq!((open_of(&l, "Work"), open_of(&l, "Later")), (Some(Some(false)), Some(None)), "an empty folder has nothing to fold");
         let mut l = nested();
         l.inboxes[0].tags = vec!["bot".into()];
@@ -1383,7 +1459,12 @@ mod tests {
                 inbox("local", "in-c", "C", Some("fo-work"), 0, 2),
                 inbox("box", "in-box", "Box", None, 0, 0),
             ],
-            folders: vec![folder("local", "fo-work", "Work", 0), inside(folder("local", "fo-inner", "Inner", 0), "fo-work"), folder("local", "fo-later", "Later", 1), folder("box", "fo-box", "Boxed", 0)],
+            folders: vec![
+                folder("local", "fo-work", "Work", 0),
+                inside(folder("local", "fo-inner", "Inner", 0), "fo-work"),
+                folder("local", "fo-later", "Later", 1),
+                folder("box", "fo-box", "Boxed", 0),
+            ],
         }
     }
 
@@ -1403,13 +1484,29 @@ mod tests {
     fn an_inbox_lands_before_or_after_an_inbox_in_that_inboxes_folder() {
         let c = held(DragKind::Inbox, "local", "in-c");
         assert_eq!(plan(&c, DragKind::Inbox, "in-a", Zone::Before), Some(("inbox.update", json_of(r#"{"inbox": "local/in-c", "folder": "local/fo-work", "before": "local/in-a"}"#))));
-        assert_eq!(plan(&c, DragKind::Inbox, "in-a", Zone::After), Some(("inbox.update", json_of(r#"{"inbox": "local/in-c", "folder": "local/fo-work", "before": "local/in-b"}"#))), "after names the next sibling");
+        assert_eq!(
+            plan(&c, DragKind::Inbox, "in-a", Zone::After),
+            Some(("inbox.update", json_of(r#"{"inbox": "local/in-c", "folder": "local/fo-work", "before": "local/in-b"}"#))),
+            "after names the next sibling"
+        );
         let a = held(DragKind::Inbox, "local", "in-a");
-        assert_eq!(plan(&a, DragKind::Inbox, "in-c", Zone::After), Some(("inbox.update", json_of(r#"{"inbox": "local/in-a", "folder": "local/fo-work", "before": ""}"#))), "after the last sibling is an empty before");
+        assert_eq!(
+            plan(&a, DragKind::Inbox, "in-c", Zone::After),
+            Some(("inbox.update", json_of(r#"{"inbox": "local/in-a", "folder": "local/fo-work", "before": ""}"#))),
+            "after the last sibling is an empty before"
+        );
         assert_eq!(plan(&a, DragKind::Inbox, "in-b", Zone::After).map(|p| p.1["before"].clone()), Some(json_of(r#""local/in-c""#)));
         let top = held(DragKind::Inbox, "local", "in-top");
-        assert_eq!(plan(&top, DragKind::Inbox, "in-b", Zone::Before), Some(("inbox.update", json_of(r#"{"inbox": "local/in-top", "folder": "local/fo-work", "before": "local/in-b"}"#))), "the folder changes with it");
-        assert_eq!(plan(&c, DragKind::Inbox, "in-top", Zone::After), Some(("inbox.update", json_of(r#"{"inbox": "local/in-c", "folder": "", "before": ""}"#))), "beside a loose inbox it leaves its folder");
+        assert_eq!(
+            plan(&top, DragKind::Inbox, "in-b", Zone::Before),
+            Some(("inbox.update", json_of(r#"{"inbox": "local/in-top", "folder": "local/fo-work", "before": "local/in-b"}"#))),
+            "the folder changes with it"
+        );
+        assert_eq!(
+            plan(&c, DragKind::Inbox, "in-top", Zone::After),
+            Some(("inbox.update", json_of(r#"{"inbox": "local/in-c", "folder": "", "before": ""}"#))),
+            "beside a loose inbox it leaves its folder"
+        );
     }
 
     #[test]
@@ -1427,10 +1524,18 @@ mod tests {
     fn a_folder_lands_beside_a_folder_or_inside_one() {
         let later = held(DragKind::Folder, "local", "fo-later");
         assert_eq!(plan(&later, DragKind::Folder, "fo-work", Zone::Before), Some(("inbox_folder.update", json_of(r#"{"folder": "local/fo-later", "parent": "", "before": "local/fo-work"}"#))));
-        assert_eq!(plan(&later, DragKind::Folder, "fo-inner", Zone::After), Some(("inbox_folder.update", json_of(r#"{"folder": "local/fo-later", "parent": "local/fo-work", "before": ""}"#))), "beside a nested folder it takes that parent");
+        assert_eq!(
+            plan(&later, DragKind::Folder, "fo-inner", Zone::After),
+            Some(("inbox_folder.update", json_of(r#"{"folder": "local/fo-later", "parent": "local/fo-work", "before": ""}"#))),
+            "beside a nested folder it takes that parent"
+        );
         assert_eq!(plan(&later, DragKind::Folder, "fo-work", Zone::Into), Some(("inbox_folder.update", json_of(r#"{"folder": "local/fo-later", "parent": "local/fo-work", "before": ""}"#))));
         let inner = held(DragKind::Folder, "local", "fo-inner");
-        assert_eq!(plan(&inner, DragKind::Folder, "fo-work", Zone::After), Some(("inbox_folder.update", json_of(r#"{"folder": "local/fo-inner", "parent": "", "before": "local/fo-later"}"#))), "after Work, before its next sibling");
+        assert_eq!(
+            plan(&inner, DragKind::Folder, "fo-work", Zone::After),
+            Some(("inbox_folder.update", json_of(r#"{"folder": "local/fo-inner", "parent": "", "before": "local/fo-later"}"#))),
+            "after Work, before its next sibling"
+        );
         assert_eq!(plan(&inner, DragKind::Folder, "fo-later", Zone::After), Some(("inbox_folder.update", json_of(r#"{"folder": "local/fo-inner", "parent": "", "before": ""}"#))));
     }
 
@@ -1467,7 +1572,13 @@ mod tests {
         let c = held(DragKind::Inbox, "local", "in-c");
         let mv = drop_plan(&listing, &c, DragKind::Inbox, "local/in-a", Zone::Before).unwrap();
         listing.apply(&mv);
-        let order: Vec<String> = rows(&listing, &Filter::default()).into_iter().filter_map(|r| match r { PanelRow::Inbox { id, depth: 1, .. } => Some(id), _ => None }).collect();
+        let order: Vec<String> = rows(&listing, &Filter::default())
+            .into_iter()
+            .filter_map(|r| match r {
+                PanelRow::Inbox { id, depth: 1, .. } => Some(id),
+                _ => None,
+            })
+            .collect();
         assert_eq!(order, ["local/in-c", "local/in-a", "local/in-b"]);
         let later = held(DragKind::Folder, "local", "fo-later");
         let into = drop_plan(&listing, &later, DragKind::Folder, "local/fo-work", Zone::Into).unwrap();
@@ -1501,7 +1612,15 @@ mod tests {
         let sent = panel.read_with(visual, |p, _| p.moves_sent.clone());
         assert_eq!(sent, [("inbox.update".to_owned(), json_of(r#"{"inbox": "local/in-c", "folder": "local/fo-work", "before": "local/in-a"}"#))]);
         assert_eq!(panel.read_with(visual, |p, _| p.hover.borrow().clone()), None, "the line goes with the drop");
-        let order = panel.read_with(visual, |p, _| p.rows().iter().filter_map(|r| match r { PanelRow::Inbox { id, depth: 1, .. } => Some(id.clone()), _ => None }).collect::<Vec<_>>());
+        let order = panel.read_with(visual, |p, _| {
+            p.rows()
+                .iter()
+                .filter_map(|r| match r {
+                    PanelRow::Inbox { id, depth: 1, .. } => Some(id.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        });
         assert_eq!(order, ["local/in-c", "local/in-a", "local/in-b"], "the list shows the new order before the daemon answers");
 
         let folder = visual.debug_bounds("inbox-panel-folder-local/fo-later").unwrap();
@@ -1511,6 +1630,10 @@ mod tests {
         visual.simulate_mouse_move(folder.center(), MouseButton::Left, Modifiers::none());
         visual.simulate_mouse_up(folder.center(), MouseButton::Left, Modifiers::none());
         draw(visual);
-        assert_eq!(panel.read_with(visual, |p, _| p.moves_sent.last().cloned()), Some(("inbox.update".to_owned(), json_of(r#"{"inbox": "local/in-top", "folder": "local/fo-later", "before": ""}"#))), "the middle of a folder drops inside it");
+        assert_eq!(
+            panel.read_with(visual, |p, _| p.moves_sent.last().cloned()),
+            Some(("inbox.update".to_owned(), json_of(r#"{"inbox": "local/in-top", "folder": "local/fo-later", "before": ""}"#))),
+            "the middle of a folder drops inside it"
+        );
     }
 }

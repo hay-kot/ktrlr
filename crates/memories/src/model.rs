@@ -371,7 +371,9 @@ impl ListFilter {
             && same(&self.kind, memory.kind)
             && same(&self.status, memory.status)
             && self.author_kind.is_none_or(|kind| kind == memory.author_kind)
-            && tag.is_none_or(|tag| memory.tags.iter().any(|t| t.eq_ignore_ascii_case(tag)) || memory.scope.eq_ignore_ascii_case(tag) || self.tag_repos.iter().any(|r| repo_scope(r).eq_ignore_ascii_case(memory.scope)))
+            && tag.is_none_or(|tag| {
+                memory.tags.iter().any(|t| t.eq_ignore_ascii_case(tag)) || memory.scope.eq_ignore_ascii_case(tag) || self.tag_repos.iter().any(|r| repo_scope(r).eq_ignore_ascii_case(memory.scope))
+            })
             && self.viewer.as_deref().is_none_or(|viewer| memory.visibility == Visibility::Shared || memory.author_user == viewer)
             && self.owner.as_deref().is_none_or(|owner| memory.author_user == owner)
             && self.score_below.is_none_or(|below| memory.score < below)
@@ -543,4 +545,3 @@ pub struct MemoryUse {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub acted: Vec<String>,
 }
-

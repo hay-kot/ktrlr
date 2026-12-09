@@ -148,7 +148,16 @@ impl InboxView {
                 .child(ui::chip(name, Some(Icon::Terminal), Tone::Outline))
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(InboxViewEvent::Command("space.select", json!({ "id": shown })))))
         });
-        Some(div().debug_selector(|| "inbox-linked-sessions".into()).flex().flex_wrap().items_center().gap(z(6.0)).child(div().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child("Sessions")).children(chips))
+        Some(
+            div()
+                .debug_selector(|| "inbox-linked-sessions".into())
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(z(6.0))
+                .child(div().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child("Sessions"))
+                .children(chips),
+        )
     }
 
     pub(super) fn header(&self, item: &Item, source: Option<String>, cx: &mut Context<Self>) -> Div {
@@ -197,7 +206,9 @@ impl InboxView {
         let ci = CiState::parse(text(payload, "ci")).map(|s| mark("inbox-ci", s.icon(), s.token(), s.label()));
         let review = Review::parse(text(payload, "review")).map(|r| mark("inbox-review", r.icon(), r.token(), r.label()));
         let lines = match (payload["additions"].as_u64(), payload["deletions"].as_u64()) {
-            (Some(a), Some(d)) if item.kind == "pr" => Some(div().flex().gap(z(4.0)).font_family(ui::mono()).child(div().text_color(c("git_added")).child(format!("+{a}"))).child(div().text_color(c("git_removed")).child(format!("\u{2212}{d}")))),
+            (Some(a), Some(d)) if item.kind == "pr" => Some(
+                div().flex().gap(z(4.0)).font_family(ui::mono()).child(div().text_color(c("git_added")).child(format!("+{a}"))).child(div().text_color(c("git_removed")).child(format!("\u{2212}{d}"))),
+            ),
             _ => None,
         };
         let branch = text(payload, "branch").to_owned();
@@ -213,7 +224,14 @@ impl InboxView {
             .children(lines)
             .when(!branch.is_empty(), |d| {
                 d.child(
-                    div().flex().min_w_0().items_center().gap(z(4.0)).text_color(c("dim")).child(ui::icon(Icon::GitBranch, sidebar_icons::ROW_ICON, c("dim"))).child(div().truncate().font_family(ui::mono()).child(branch)),
+                    div()
+                        .flex()
+                        .min_w_0()
+                        .items_center()
+                        .gap(z(4.0))
+                        .text_color(c("dim"))
+                        .child(ui::icon(Icon::GitBranch, sidebar_icons::ROW_ICON, c("dim")))
+                        .child(div().truncate().font_family(ui::mono()).child(branch)),
                 )
             })
     }
@@ -227,7 +245,19 @@ mod tests {
 
     #[test]
     fn the_container_line_reads_repo_and_number_as_hive_does() {
-        let item = |payload| Item { id: "x".into(), title: String::new(), url: String::new(), kind: "pr".into(), state: "open".into(), last_event_at: 0, unread: false, archived_at: None, archived_reason: None, tags: Vec::new(), payload };
+        let item = |payload| Item {
+            id: "x".into(),
+            title: String::new(),
+            url: String::new(),
+            kind: "pr".into(),
+            state: "open".into(),
+            last_event_at: 0,
+            unread: false,
+            archived_at: None,
+            archived_reason: None,
+            tags: Vec::new(),
+            payload,
+        };
         assert_eq!(container_line(&item(json!({"repo": "acme/api", "num": 412}))), "acme/api #412");
         assert_eq!(container_line(&item(json!({"repo": "acme/api"}))), "acme/api");
         assert_eq!(container_line(&item(json!({}))), "");

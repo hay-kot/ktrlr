@@ -119,7 +119,17 @@ mod tests {
     use super::*;
 
     fn upload(machine: &str, sha: &str, account: &str) -> Upload {
-        Upload { server: "https://c".into(), machine: machine.into(), project: "shared".into(), path: "plan.md".into(), account: account.into(), document: format!("d-{machine}"), sha256: sha.into(), version: 1, pushed_at: Timestamp(1) }
+        Upload {
+            server: "https://c".into(),
+            machine: machine.into(),
+            project: "shared".into(),
+            path: "plan.md".into(),
+            account: account.into(),
+            document: format!("d-{machine}"),
+            sha256: sha.into(),
+            version: 1,
+            pushed_at: Timestamp(1),
+        }
     }
 
     #[test]

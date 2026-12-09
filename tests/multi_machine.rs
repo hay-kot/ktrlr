@@ -126,7 +126,10 @@ const ADDRESSED: &[(&str, &str)] = &[
     ("cloud.share", "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub pushes the document from there and makes its link itself (Ktrlr Cloud decision 6)"),
     ("cloud.unshare", "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub finds what it pushed from there and revokes the link itself (Ktrlr Cloud decision 6)"),
     ("cloud.delete", "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub finds what it pushed from there and deletes the cloud copy itself (Ktrlr Cloud decision 6)"),
-    ("cloud.pull_comments", "the project id carries the machine (`box/drive/hay-kot/ktrlr`), and without one the hub pulls every document it pushed from every machine; it reads the server itself and stores the threads on each document's machine with drive.cloud_threads (Ktrlr Cloud decision 6)"),
+    (
+        "cloud.pull_comments",
+        "the project id carries the machine (`box/drive/hay-kot/ktrlr`), and without one the hub pulls every document it pushed from every machine; it reads the server itself and stores the threads on each document's machine with drive.cloud_threads (Ktrlr Cloud decision 6)",
+    ),
     ("cloud.reply", "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub posts to the server itself, then stores the threads on that machine (Ktrlr Cloud decision 6)"),
     ("cloud.resolve", "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub resolves on the server itself, then stores the threads on that machine (Ktrlr Cloud decision 6)"),
     ("drive.cloud_threads", "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub routes it"),
@@ -206,10 +209,7 @@ const CHILD_TABLES: &[(&str, &str)] = &[
     ("memory_tags", "a memory's tags"),
     ("memory_use_totals", "how often calls returned a memory"),
     ("memory_uses", "the calls that returned a memory"),
-    (
-        "node_kv",
-        "what a script node of a workflow remembers between calls",
-    ),
+    ("node_kv", "what a script node of a workflow remembers between calls"),
     ("review_comments", "comments of a review"),
     ("shares", "Ktrlr Cloud read links of a document"),
     ("steps", "steps of a run"),
@@ -223,7 +223,10 @@ const CHILD_TABLES: &[(&str, &str)] = &[
 const TABLES_WITHOUT_MACHINE: &[(&str, &str)] = &[
     ("files", "the full-text index of the daemon's own Drive (drive-index.db): derived from its folders, never read by another machine; hits name their machine at the op"),
     ("meta", "the schema and root of that same index file"),
-    ("workflow_scopes", "which of this daemon's own workflows keys its script items as another (inbox.db): workflow files are this machine's, never read by another; the items it keys name their machine"),
+    (
+        "workflow_scopes",
+        "which of this daemon's own workflows keys its script items as another (inbox.db): workflow files are this machine's, never read by another; the items it keys name their machine",
+    ),
     ("accounts", "Ktrlr Cloud's people who sign in to the web app (cloud.db): server records, not a machine's; what they share names its source machine"),
     ("sign_in_codes", "Ktrlr Cloud's pending sign-in codes, keyed by email: server records, not a machine's"),
     ("sign_in_attempts", "Ktrlr Cloud's wrong sign-in code tries, keyed by email and client: server records, not a machine's"),
@@ -290,16 +293,11 @@ fn every_persisted_record_has_a_machine() {
 // ---- 3. The app reaches domain data only through the daemon ------------------
 
 /// Files that run git, with how many calls each may have.
-const GIT_CALLS: &[(&str, usize, &str)] = &[
-    ("src/files.rs", 2, "home-only: watchFolder watches a folder on this computer"),
-    ("src/folder_git.rs", 3, "home-only on Windows: the ktrl daemon does not run there yet; hc-0cr43ytj"),
-];
+const GIT_CALLS: &[(&str, usize, &str)] =
+    &[("src/files.rs", 2, "home-only: watchFolder watches a folder on this computer"), ("src/folder_git.rs", 3, "home-only on Windows: the ktrl daemon does not run there yet; hc-0cr43ytj")];
 
 fn git_calls(text: &str) -> usize {
-    ["Command::new(\"git\")", "command(\"git\"", "\"git\", args", "exec(\"git\""]
-        .iter()
-        .map(|pattern| text.matches(pattern).count())
-        .sum()
+    ["Command::new(\"git\")", "command(\"git\"", "\"git\", args", "exec(\"git\""].iter().map(|pattern| text.matches(pattern).count()).sum()
 }
 
 #[test]
@@ -347,7 +345,10 @@ const DISK_AND_PROCESS: &[(&str, &str)] = &[
     ("src/links.rs", "home-only: opens links on this computer; guarded for remote terminals"),
     ("src/drive_view/export.rs", "home-only: writes the Markdown bytes the daemon sent to a file the person chose in the save dialog on this computer"),
     ("src/drive_view/browser.rs", "home-only: writes a temp copy of a document the daemon sent and opens it in this computer's browser"),
-    ("src/conversation_attachments.rs", "home-only: reads the files a person picked, dropped or pasted on this computer and saves a pasted image in the app's own folder; each file is written on the session's machine through conversation.attach"),
+    (
+        "src/conversation_attachments.rs",
+        "home-only: reads the files a person picked, dropped or pasted on this computer and saves a pasted image in the app's own folder; each file is written on the session's machine through conversation.attach",
+    ),
     ("src/drive_view/upload.rs", "home-only: reads the files a person dropped or pasted on this computer; each is written through drive.mkdir and drive.upload on the project's machine"),
     ("src/macos_check.rs", "home-only: the app's launchd job"),
     ("src/mod_files.rs", "app state: mods' own storage"),

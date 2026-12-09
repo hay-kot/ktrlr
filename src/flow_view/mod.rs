@@ -6,9 +6,9 @@
 //! pans, zooms, selects a node to read its description and settings, and runs `workflow.preview`.
 
 pub mod geometry;
+pub mod graph;
 pub mod panel;
 pub mod preview;
-pub mod graph;
 
 use crate::ui::tokens;
 use std::cell::Cell;
@@ -24,8 +24,8 @@ use crate::ui::mono;
 use crate::ui::side_width::{Side, SideWidth, Size, Spec};
 use crate::ui::{self, Button, ButtonKind, Icon};
 use geometry::{FIT_PADDING, MAX_ZOOM, MIN_ZOOM, NODE_WIDTH, NodeShape, Point, Viewport, ZOOM_STEP};
-use preview::Preview;
 use graph::{Graph, Workflow};
+use preview::Preview;
 
 pub const VIEW: &str = "workflow";
 /// The sidebar section id of the Workflows panel, and the content id its view answers to.
@@ -414,7 +414,15 @@ impl FlowView {
             .child(div().min_w_0().truncate().text_size(z(tokens::text::FIELD)).font_weight(FontWeight::SEMIBOLD).child(title))
             .child(div().flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(machine))
             .child(div().flex_1())
-            .child(self.bar_button("flow-edit", "Open in editor", ButtonKind::Secondary, "Edit the workflow's file in your editor (settings.json editor); the graph follows the file", true, |this, cx| cx.emit(FlowViewEvent::Edit(this.workflow.clone())), cx))
+            .child(self.bar_button(
+                "flow-edit",
+                "Open in editor",
+                ButtonKind::Secondary,
+                "Edit the workflow's file in your editor (settings.json editor); the graph follows the file",
+                true,
+                |this, cx| cx.emit(FlowViewEvent::Edit(this.workflow.clone())),
+                cx,
+            ))
             .child(self.bar_button("flow-preview", "Preview", ButtonKind::Secondary, preview_tip, can_preview, |this, cx| this.run_preview(cx), cx))
             .child(
                 ui::icon_button("flow-panel", Icon::Sidebar, !self.side_width.hidden())
@@ -548,7 +556,13 @@ impl FlowView {
             .rounded(z(NODE_RADIUS * k))
             .bg(if selected { c("row_step") } else { c("raised") })
             .border_1()
-            .border_color(if selected { c("focus") } else if broken { ui::danger() } else { c("border") })
+            .border_color(if selected {
+                c("focus")
+            } else if broken {
+                ui::danger()
+            } else {
+                c("border")
+            })
             .child(
                 div()
                     .size_full()
@@ -601,14 +615,12 @@ impl FlowView {
             .child(div().flex_1())
             .child(
                 // Kept in place and faded while the workflow shows, so the header does not shift.
-                ui::icon_button("flow-side-back", Icon::Close, false)
-                    .when(node.is_none(), |b| b.cursor_default().opacity(0.0))
-                    .when(node.is_some(), |b| {
-                        b.tooltip(|_, cx| cx.new(|_| ui::Tip("Show the workflow".into())).into()).on_click(cx.listener(|this, _, _, cx| {
-                            this.selected = None;
-                            cx.notify();
-                        }))
-                    }),
+                ui::icon_button("flow-side-back", Icon::Close, false).when(node.is_none(), |b| b.cursor_default().opacity(0.0)).when(node.is_some(), |b| {
+                    b.tooltip(|_, cx| cx.new(|_| ui::Tip("Show the workflow".into())).into()).on_click(cx.listener(|this, _, _, cx| {
+                        this.selected = None;
+                        cx.notify();
+                    }))
+                }),
             );
         let description = |id: &'static str, text: Option<&String>, hint: &'static str| match text {
             Some(text) => div().child(crate::markdown::Body::new(id, text.clone())).into_any_element(),
@@ -627,7 +639,9 @@ impl FlowView {
             }
             (None, Some(workflow)) => body
                 .child(description("flow-workflow-description", workflow.description.as_ref(), "This workflow has no description. Add `description:` to its file to say what it is for."))
-                .when(!workflow.path.is_empty(), |d| d.child(section("File").child(div().font_family(mono()).text_size(z(tokens::text::DETAIL)).text_color(c("muted")).whitespace_normal().child(workflow.path.clone())))),
+                .when(!workflow.path.is_empty(), |d| {
+                    d.child(section("File").child(div().font_family(mono()).text_size(z(tokens::text::DETAIL)).text_color(c("muted")).whitespace_normal().child(workflow.path.clone())))
+                }),
             (None, None) => body,
         };
         self.side_width.panel("flow-side-edge", |v: &mut Self| &mut v.side_width, cx).flex().flex_col().bg(c("chrome")).child(header).child(body)
@@ -637,7 +651,21 @@ impl FlowView {
     fn setting(key: &str, value: &Value) -> Div {
         let text = field_text(value);
         let value = if text.contains('\n') {
-            div().id(SharedString::from(format!("flow-setting-{key}"))).max_h(z(SAMPLE_HEIGHT * 2.0)).overflow_y_scroll().px(z(10.0)).py(z(8.0)).rounded(z(tokens::radius::LG)).border_1().border_color(c("border")).bg(c("canvas")).font_family(mono()).text_size(z(tokens::text::DETAIL)).whitespace_normal().child(text).into_any_element()
+            div()
+                .id(SharedString::from(format!("flow-setting-{key}")))
+                .max_h(z(SAMPLE_HEIGHT * 2.0))
+                .overflow_y_scroll()
+                .px(z(10.0))
+                .py(z(8.0))
+                .rounded(z(tokens::radius::LG))
+                .border_1()
+                .border_color(c("border"))
+                .bg(c("canvas"))
+                .font_family(mono())
+                .text_size(z(tokens::text::DETAIL))
+                .whitespace_normal()
+                .child(text)
+                .into_any_element()
         } else {
             div().min_w_0().text_size(z(tokens::text::BODY)).whitespace_normal().child(text).into_any_element()
         };
@@ -648,7 +676,21 @@ impl FlowView {
     fn run_section(run: &preview::NodeRun) -> Div {
         let label = |text: &'static str| div().flex().text_size(z(tokens::text::BODY)).text_color(c("muted")).child(text);
         let block = |id: String, text: String, color: Hsla| {
-            div().id(SharedString::from(id)).max_h(z(SAMPLE_HEIGHT)).overflow_y_scroll().px(z(10.0)).py(z(8.0)).rounded(z(tokens::radius::LG)).border_1().border_color(c("border")).bg(c("canvas")).font_family(mono()).text_size(z(tokens::text::DETAIL)).text_color(color).whitespace_normal().child(text)
+            div()
+                .id(SharedString::from(id))
+                .max_h(z(SAMPLE_HEIGHT))
+                .overflow_y_scroll()
+                .px(z(10.0))
+                .py(z(8.0))
+                .rounded(z(tokens::radius::LG))
+                .border_1()
+                .border_color(c("border"))
+                .bg(c("canvas"))
+                .font_family(mono())
+                .text_size(z(tokens::text::DETAIL))
+                .text_color(color)
+                .whitespace_normal()
+                .child(text)
         };
         let samples = |port: usize, (count, sample): &(usize, Vec<Value>)| {
             let text = if sample.is_empty() { "none".to_owned() } else { serde_json::to_string_pretty(sample).unwrap_or_default() };
@@ -752,14 +794,20 @@ impl Render for FlowView {
                     cx.notify();
                 }
             }))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                this.panning = None;
-                cx.notify();
-            }))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                this.panning = None;
-                cx.notify();
-            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.panning = None;
+                    cx.notify();
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.panning = None;
+                    cx.notify();
+                }),
+            )
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                 this.wheel(event, cx);
                 cx.stop_propagation();

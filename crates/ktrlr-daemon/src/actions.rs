@@ -340,7 +340,14 @@ fn start_shell(inner: &Arc<Inner>, spec: RunSpec, action: &Action, shell: &Shell
     spawned.map(|_| run).map_err(|e| internal("cannot start an action thread", e))
 }
 
-fn start_launch(inner: &Arc<Inner>, spec: RunSpec, launch: &LaunchSession, subject: &Subject, inputs: &std::collections::BTreeMap<String, String>, run_on: Option<String>) -> Result<runs::Run, RpcError> {
+fn start_launch(
+    inner: &Arc<Inner>,
+    spec: RunSpec,
+    launch: &LaunchSession,
+    subject: &Subject,
+    inputs: &std::collections::BTreeMap<String, String>,
+    run_on: Option<String>,
+) -> Result<runs::Run, RpcError> {
     let (root, title, source_item) = match subject {
         Subject::Item(facts) => (json!({ "item": facts.message, "inputs": inputs }), facts.title.as_str(), Some(facts.qualified_id.as_str())),
         Subject::Session(session) => (json!({ "session": session, "inputs": inputs }), session.name.as_str(), None),

@@ -26,36 +26,19 @@
 
 use std::rc::Rc;
 
-use gpui::{
-    AnyElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
-    StyleRefinement, Styled, prelude::FluentBuilder as _,
-};
+use gpui::{AnyElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, prelude::FluentBuilder as _};
 use gpui_base::{Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow};
 
 use crate::{
     engine::ShellRuntime,
-    materialize::{
-        Behavior, Children, StateStyles, dispatch_click, finish, warn_ignored_key,
-        warn_unhonoured_a11y, with_active_and_focus, with_hover,
-    },
+    materialize::{Behavior, Children, StateStyles, dispatch_click, finish, warn_ignored_key, warn_unhonoured_a11y, with_active_and_focus, with_hover},
 };
 
 /// The table root. Its identity comes from `new(id)`, so `id()` is ignored.
-pub(in crate::materialize) fn table(
-    runtime: &Rc<ShellRuntime>,
-    id: String,
-    refinement: StyleRefinement,
-    behavior: Behavior,
-    states: StateStyles,
-    children: Children,
-) -> AnyElement {
+pub(in crate::materialize) fn table(runtime: &Rc<ShellRuntime>, id: String, refinement: StyleRefinement, behavior: Behavior, states: StateStyles, children: Children) -> AnyElement {
     warn_ignored_key(&behavior, "Table");
     warn_unhonoured_a11y(&behavior, "Table", &[]);
-    let mut table = Table::new(SharedString::from(id))
-        .when_some(behavior.row_count, |table, count| table.row_count(count))
-        .when_some(behavior.column_count, |table, count| {
-            table.column_count(count)
-        });
+    let mut table = Table::new(SharedString::from(id)).when_some(behavior.row_count, |table, count| table.row_count(count)).when_some(behavior.column_count, |table, count| table.column_count(count));
     if let Some(label) = behavior.accessibility_label.clone() {
         table = table.accessibility_label(label);
     }
@@ -63,14 +46,7 @@ pub(in crate::materialize) fn table(
 }
 
 /// The header row group.
-pub(in crate::materialize) fn table_header(
-    runtime: &Rc<ShellRuntime>,
-    id: String,
-    refinement: StyleRefinement,
-    behavior: Behavior,
-    states: StateStyles,
-    children: Children,
-) -> AnyElement {
+pub(in crate::materialize) fn table_header(runtime: &Rc<ShellRuntime>, id: String, refinement: StyleRefinement, behavior: Behavior, states: StateStyles, children: Children) -> AnyElement {
     warn_ignored_key(&behavior, "TableHeader");
     warn_unhonoured_a11y(&behavior, "TableHeader", &[]);
     let header = TableHeader::new(SharedString::from(id));
@@ -78,14 +54,7 @@ pub(in crate::materialize) fn table_header(
 }
 
 /// The body row group.
-pub(in crate::materialize) fn table_body(
-    runtime: &Rc<ShellRuntime>,
-    id: String,
-    refinement: StyleRefinement,
-    behavior: Behavior,
-    states: StateStyles,
-    children: Children,
-) -> AnyElement {
+pub(in crate::materialize) fn table_body(runtime: &Rc<ShellRuntime>, id: String, refinement: StyleRefinement, behavior: Behavior, states: StateStyles, children: Children) -> AnyElement {
     warn_ignored_key(&behavior, "TableBody");
     warn_unhonoured_a11y(&behavior, "TableBody", &[]);
     let body = TableBody::new(SharedString::from(id));
@@ -142,14 +111,7 @@ pub(in crate::materialize) fn table_cell(
 
 /// A visual caption container. Base gives it no accessibility relationship to
 /// the table; name the `Table` itself with `accessibility_label(...)`.
-pub(in crate::materialize) fn table_caption(
-    runtime: &Rc<ShellRuntime>,
-    id: String,
-    refinement: StyleRefinement,
-    behavior: Behavior,
-    states: StateStyles,
-    children: Children,
-) -> AnyElement {
+pub(in crate::materialize) fn table_caption(runtime: &Rc<ShellRuntime>, id: String, refinement: StyleRefinement, behavior: Behavior, states: StateStyles, children: Children) -> AnyElement {
     warn_ignored_key(&behavior, "TableCaption");
     warn_unhonoured_a11y(&behavior, "TableCaption", &[]);
     let caption = TableCaption::new(SharedString::from(id));
@@ -168,26 +130,16 @@ pub(in crate::materialize) fn table_caption(
 /// The `disabled` guard mirrors `flex_element` rather than base: no table part
 /// has a disabled state of its own, so `disabled(true)` would otherwise report
 /// a dead control that still answers clicks.
-fn part<E>(
-    runtime: &Rc<ShellRuntime>,
-    element: E,
-    refinement: StyleRefinement,
-    behavior: Behavior,
-    states: StateStyles,
-    children: Children,
-) -> AnyElement
+fn part<E>(runtime: &Rc<ShellRuntime>, element: E, refinement: StyleRefinement, behavior: Behavior, states: StateStyles, children: Children) -> AnyElement
 where
     E: Styled + ParentElement + StatefulInteractiveElement + IntoElement + 'static,
 {
-    let element = element.when_some(
-        behavior.on_click.filter(|_| !behavior.disabled),
-        |element, callback| {
-            let runtime = Rc::downgrade(runtime);
-            element.on_click(move |event, window, cx| {
-                dispatch_click(&runtime, callback, event, window, cx);
-            })
-        },
-    );
+    let element = element.when_some(behavior.on_click.filter(|_| !behavior.disabled), |element, callback| {
+        let runtime = Rc::downgrade(runtime);
+        element.on_click(move |event, window, cx| {
+            dispatch_click(&runtime, callback, event, window, cx);
+        })
+    });
     let element = with_hover(element, &states);
     let element = with_active_and_focus(element, &states);
     finish(element, refinement, children)

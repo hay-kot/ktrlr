@@ -23,28 +23,16 @@ fn write_config(dir: &Path, json: &str) {
 fn get(addr: SocketAddr, path: &str) -> std::io::Result<(u16, String)> {
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5))?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-    write!(
-        stream,
-        "GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
-    )?;
+    write!(stream, "GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n")?;
     let mut raw = String::new();
     stream.read_to_string(&mut raw)?;
-    let status = raw
-        .split(' ')
-        .nth(1)
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0);
-    let body = raw
-        .split_once("\r\n\r\n")
-        .map(|(_, b)| b.to_owned())
-        .unwrap_or_default();
+    let status = raw.split(' ').nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+    let body = raw.split_once("\r\n\r\n").map(|(_, b)| b.to_owned()).unwrap_or_default();
     Ok((status, body))
 }
 
 async fn get_async(addr: SocketAddr, path: &'static str) -> std::io::Result<(u16, String)> {
-    tokio::task::spawn_blocking(move || get(addr, path))
-        .await
-        .unwrap()
+    tokio::task::spawn_blocking(move || get(addr, path)).await.unwrap()
 }
 
 async fn eventually(what: &str, mut check: impl FnMut() -> bool) {
@@ -68,18 +56,12 @@ async fn probes_api_and_web_app_answer() {
 
     let (status, body) = get_async(addr, "/healthz").await.unwrap();
     assert_eq!(status, 200);
-    assert_eq!(
-        serde_json::from_str::<Health>(&body).unwrap(),
-        Health { ok: true }
-    );
+    assert_eq!(serde_json::from_str::<Health>(&body).unwrap(), Health { ok: true });
 
     let (status, body) = get_async(addr, "/version").await.unwrap();
     assert_eq!(status, 200);
     let version: Version = serde_json::from_str(&body).unwrap();
-    assert_eq!(
-        (version.name.as_str(), version.version.as_str()),
-        ("ktrlr-cloud", env!("CARGO_PKG_VERSION"))
-    );
+    assert_eq!((version.name.as_str(), version.version.as_str()), ("ktrlr-cloud", env!("CARGO_PKG_VERSION")));
     assert!(version.schema >= 1);
 
     let (status, body) = get_async(addr, "/api/nothing-here").await.unwrap();
@@ -103,52 +85,23 @@ async fn config_edits_apply_live_and_a_bad_edit_keeps_the_last_good_config() {
     assert_eq!(server.config().public_url, None);
 
     // A good edit applies without a restart.
-    write_config(
-        dir.path(),
-        r#"{"listen": "127.0.0.1:0", "public_url": "https://cloud.example.com"}"#,
-    );
-    eventually("public_url to apply", || {
-        server.config().public_url.as_deref() == Some("https://cloud.example.com")
-    })
-    .await;
-    assert_eq!(
-        server.local_addr(),
-        first,
-        "an edit that keeps listen keeps the socket"
-    );
+    write_config(dir.path(), r#"{"listen": "127.0.0.1:0", "public_url": "https://cloud.example.com"}"#);
+    eventually("public_url to apply", || server.config().public_url.as_deref() == Some("https://cloud.example.com")).await;
+    assert_eq!(server.local_addr(), first, "an edit that keeps listen keeps the socket");
 
     // A bad edit keeps the last good config, says why in cloud.error, and the server keeps serving.
-    write_config(
-        dir.path(),
-        r#"{"listen": "127.0.0.1:0", "public_url": "https://cloud.example.com", "colour": "red"}"#,
-    );
+    write_config(dir.path(), r#"{"listen": "127.0.0.1:0", "public_url": "https://cloud.example.com", "colour": "red"}"#);
     let error_file = dir.path().join(ERROR_FILE);
     eventually("cloud.error", || error_file.is_file()).await;
-    assert!(
-        std::fs::read_to_string(&error_file)
-            .unwrap()
-            .contains("colour")
-    );
-    assert_eq!(
-        server.config().public_url.as_deref(),
-        Some("https://cloud.example.com")
-    );
+    assert!(std::fs::read_to_string(&error_file).unwrap().contains("colour"));
+    assert_eq!(server.config().public_url.as_deref(), Some("https://cloud.example.com"));
     assert_eq!(get_async(first, "/healthz").await.unwrap().0, 200);
 
     // Moving listen moves the server: the new address answers and the old one stops.
-    let free = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
-    write_config(
-        dir.path(),
-        &format!(r#"{{"listen": "{free}", "public_url": "https://cloud.example.com"}}"#),
-    );
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    write_config(dir.path(), &format!(r#"{{"listen": "{free}", "public_url": "https://cloud.example.com"}}"#));
     let mut moved = server.addr_changes();
-    tokio::time::timeout(PATIENCE, moved.wait_for(|a| *a == free))
-        .await
-        .expect("listen to move")
-        .unwrap();
+    tokio::time::timeout(PATIENCE, moved.wait_for(|a| *a == free)).await.expect("listen to move").unwrap();
     eventually("cloud.error to clear", || !error_file.exists()).await;
     assert_eq!(get_async(free, "/healthz").await.unwrap().0, 200);
     let start = Instant::now();
@@ -159,21 +112,11 @@ async fn config_edits_apply_live_and_a_bad_edit_keeps_the_last_good_config() {
 
     // An address the server cannot take is a bad edit too: it stays where it is.
     let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    write_config(
-        dir.path(),
-        &format!(r#"{{"listen": "{}"}}"#, taken.local_addr().unwrap()),
-    );
+    write_config(dir.path(), &format!(r#"{{"listen": "{}"}}"#, taken.local_addr().unwrap()));
     eventually("cloud.error for a taken address", || error_file.is_file()).await;
-    assert!(
-        std::fs::read_to_string(&error_file)
-            .unwrap()
-            .contains("cannot listen")
-    );
+    assert!(std::fs::read_to_string(&error_file).unwrap().contains("cannot listen"));
     assert_eq!(server.local_addr(), free);
-    assert_eq!(
-        server.config().public_url.as_deref(),
-        Some("https://cloud.example.com")
-    );
+    assert_eq!(server.config().public_url.as_deref(), Some("https://cloud.example.com"));
     assert_eq!(get_async(free, "/healthz").await.unwrap().0, 200);
 
     server.stop().await;
@@ -183,10 +126,7 @@ async fn config_edits_apply_live_and_a_bad_edit_keeps_the_last_good_config() {
 async fn a_bad_config_at_start_fails_the_start() {
     let dir = tempfile::tempdir().unwrap();
     write_config(dir.path(), r#"{"listen": "nowhere"}"#);
-    let error = Server::start(dir.path(), None)
-        .await
-        .err()
-        .expect("a bad config must not start");
+    let error = Server::start(dir.path(), None).await.err().expect("a bad config must not start");
     assert!(error.to_string().contains("listen"), "{error}");
 }
 
@@ -197,40 +137,18 @@ async fn accounts_list_prints_every_account() {
     let ada = server.store().create_account("ada@example.com").unwrap();
     let bob = server.store().create_account("bob@example.com").unwrap();
 
-    let cli = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_ktrlr-cloud"))
-            .arg("--data")
-            .arg(dir.path())
-            .args(args)
-            .output()
-            .unwrap()
-    };
+    let cli = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_ktrlr-cloud")).arg("--data").arg(dir.path()).args(args).output().unwrap();
     let out = cli(&["accounts", "list", "--json"]);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(
-        serde_json::from_slice::<Vec<Account>>(&out.stdout).unwrap(),
-        vec![ada.clone(), bob]
-    );
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(serde_json::from_slice::<Vec<Account>>(&out.stdout).unwrap(), vec![ada.clone(), bob]);
 
     let out = cli(&["accounts", "list"]);
     let table = String::from_utf8(out.stdout).unwrap();
-    assert!(
-        table.starts_with("ID") && table.contains(&ada.id) && table.contains("bob@example.com"),
-        "{table}"
-    );
+    assert!(table.starts_with("ID") && table.contains(&ada.id) && table.contains("bob@example.com"), "{table}");
     server.stop().await;
 
     let empty = tempfile::tempdir().unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_ktrlr-cloud"))
-        .arg("--data")
-        .arg(empty.path())
-        .args(["accounts", "list"])
-        .output()
-        .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_ktrlr-cloud")).arg("--data").arg(empty.path()).args(["accounts", "list"]).output().unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("no cloud.db"));
 }
@@ -238,139 +156,53 @@ async fn accounts_list_prints_every_account() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_operator_adds_accounts_and_makes_tokens_without_mail() {
     let dir = tempfile::tempdir().unwrap();
-    write_config(
-        dir.path(),
-        r#"{"listen": "127.0.0.1:0", "policies": [{"name": "team", "matches": ["*@example.com"]}]}"#,
-    );
+    write_config(dir.path(), r#"{"listen": "127.0.0.1:0", "policies": [{"name": "team", "matches": ["*@example.com"]}]}"#);
     let server = Server::start(dir.path(), None).await.unwrap();
-    let cli = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_ktrlr-cloud"))
-            .arg("--data")
-            .arg(dir.path())
-            .args(args)
-            .output()
-            .unwrap()
-    };
+    let cli = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_ktrlr-cloud")).arg("--data").arg(dir.path()).args(args).output().unwrap();
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
 
-    let missing = cli(&[
-        "accounts",
-        "token",
-        "create",
-        "--email",
-        "ada@example.com",
-        "--name",
-        "ci",
-    ]);
+    let missing = cli(&["accounts", "token", "create", "--email", "ada@example.com", "--name", "ci"]);
     assert!(!missing.status.success());
-    assert!(
-        text(&missing.stderr).contains("accounts add"),
-        "{}",
-        text(&missing.stderr)
-    );
+    assert!(text(&missing.stderr).contains("accounts add"), "{}", text(&missing.stderr));
 
     let added = cli(&["accounts", "add", "Ada@Example.com"]);
     assert!(added.status.success(), "{}", text(&added.stderr));
-    let ada = server
-        .store()
-        .account_by_email("ada@example.com")
-        .unwrap()
-        .unwrap();
+    let ada = server.store().account_by_email("ada@example.com").unwrap().unwrap();
     assert_eq!(text(&added.stdout).trim(), ada.id);
     assert!(text(&added.stderr).is_empty(), "a policy admits ada");
     let again = cli(&["accounts", "add", "ada@example.com", "--json"]);
-    assert_eq!(
-        serde_json::from_slice::<Account>(&again.stdout).unwrap(),
-        ada
-    );
+    assert_eq!(serde_json::from_slice::<Account>(&again.stdout).unwrap(), ada);
 
-    let made = cli(&[
-        "accounts",
-        "token",
-        "create",
-        "--email",
-        "ada@example.com",
-        "--name",
-        "ci",
-        "--scope",
-        "push",
-        "--expires",
-        "30d",
-    ]);
+    let made = cli(&["accounts", "token", "create", "--email", "ada@example.com", "--name", "ci", "--scope", "push", "--expires", "30d"]);
     assert!(made.status.success(), "{}", text(&made.stderr));
     let secret = text(&made.stdout).trim().to_owned();
     let principal = server.auth().resolve_token(&secret).unwrap();
     assert_eq!(principal.account.id, ada.id);
     assert_eq!(principal.scope, ktrlr_cloud_server::auth::Scope::Push);
 
-    let json = cli(&[
-        "accounts",
-        "token",
-        "create",
-        "--email",
-        "ada@example.com",
-        "--name",
-        "reader",
-        "--json",
-    ]);
+    let json = cli(&["accounts", "token", "create", "--email", "ada@example.com", "--name", "reader", "--json"]);
     let created: ktrlr_cloud_proto::TokenCreated = serde_json::from_slice(&json.stdout).unwrap();
     assert_eq!(created.token.scope, "read");
-    let expires: jiff::Timestamp = created
-        .token
-        .expires_at
-        .as_deref()
-        .expect("a token expires unless asked not to")
-        .parse()
-        .unwrap();
+    let expires: jiff::Timestamp = created.token.expires_at.as_deref().expect("a token expires unless asked not to").parse().unwrap();
     let days = (expires.as_second() - jiff::Timestamp::now().as_second()) / 86_400;
     assert!((89..=90).contains(&days), "the default is 90 days: {days}");
 
-    let never = cli(&[
-        "accounts",
-        "token",
-        "create",
-        "--email",
-        "ada@example.com",
-        "--name",
-        "forever",
-        "--expires",
-        "never",
-        "--json",
-    ]);
+    let never = cli(&["accounts", "token", "create", "--email", "ada@example.com", "--name", "forever", "--expires", "never", "--json"]);
     assert!(never.status.success(), "{}", text(&never.stderr));
     let never: ktrlr_cloud_proto::TokenCreated = serde_json::from_slice(&never.stdout).unwrap();
     assert_eq!(never.token.expires_at, None);
 
-    for (args, says) in [
-        (&["--scope", "admin"][..], "read or push"),
-        (&["--expires", "2w"][..], "expires_in"),
-    ] {
-        let mut all = vec![
-            "accounts",
-            "token",
-            "create",
-            "--email",
-            "ada@example.com",
-            "--name",
-            "x",
-        ];
+    for (args, says) in [(&["--scope", "admin"][..], "read or push"), (&["--expires", "2w"][..], "expires_in")] {
+        let mut all = vec!["accounts", "token", "create", "--email", "ada@example.com", "--name", "x"];
         all.extend_from_slice(args);
         let refused = cli(&all);
         assert!(!refused.status.success());
-        assert!(
-            text(&refused.stderr).contains(says),
-            "{}",
-            text(&refused.stderr)
-        );
+        assert!(text(&refused.stderr).contains(says), "{}", text(&refused.stderr));
     }
 
     let outsider = cli(&["accounts", "add", "eve@elsewhere.org"]);
     assert!(outsider.status.success());
-    assert!(
-        text(&outsider.stderr).contains("no policy"),
-        "{}",
-        text(&outsider.stderr)
-    );
+    assert!(text(&outsider.stderr).contains("no policy"), "{}", text(&outsider.stderr));
     server.stop().await;
 }
 
@@ -383,19 +215,9 @@ async fn the_operator_disables_enables_and_deletes_accounts() {
     use ktrlr_cloud_server::threads::{Actor, Readers};
 
     let dir = tempfile::tempdir().unwrap();
-    write_config(
-        dir.path(),
-        r#"{"listen": "127.0.0.1:0", "policies": [{"name": "team", "matches": ["*@example.com"]}]}"#,
-    );
+    write_config(dir.path(), r#"{"listen": "127.0.0.1:0", "policies": [{"name": "team", "matches": ["*@example.com"]}]}"#);
     let server = Server::start(dir.path(), None).await.unwrap();
-    let cli = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_ktrlr-cloud"))
-            .arg("--data")
-            .arg(dir.path())
-            .args(args)
-            .output()
-            .unwrap()
-    };
+    let cli = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_ktrlr-cloud")).arg("--data").arg(dir.path()).args(args).output().unwrap();
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
     let store = server.store();
     let push = |account: &str, path: &str, content: &str| {
@@ -417,25 +239,11 @@ async fn the_operator_disables_enables_and_deletes_accounts() {
             .unwrap()
             .document
     };
-    let blob = |content: &str| -> bool {
-        store
-            .with(|c| {
-                c.query_row(
-                    "SELECT COUNT(*) FROM blobs WHERE sha256 = ?1",
-                    [sha256_hex(content.as_bytes())],
-                    |r| r.get::<_, i64>(0),
-                )
-            })
-            .unwrap()
-            == 1
-    };
+    let blob = |content: &str| -> bool { store.with(|c| c.query_row("SELECT COUNT(*) FROM blobs WHERE sha256 = ?1", [sha256_hex(content.as_bytes())], |r| r.get::<_, i64>(0))).unwrap() == 1 };
 
     let ada = store.create_account("ada@example.com").unwrap();
     let bo = store.create_account("bo@example.com").unwrap();
-    let (token, _) = server
-        .auth()
-        .mint_token(&ada.id, "hub", Scope::Push, "")
-        .unwrap();
+    let (token, _) = server.auth().mint_token(&ada.id, "hub", Scope::Push, "").unwrap();
     push(&ada.id, "mine.md", "# only ada");
     push(&ada.id, "same.md", "# both");
     let bos = push(&bo.id, "same.md", "# both");
@@ -443,64 +251,33 @@ async fn the_operator_disables_enables_and_deletes_accounts() {
     store
         .create_thread(
             &doc,
-            &Actor {
-                account_id: ada.id.clone(),
-                token: None,
-            },
-            &ThreadCreate {
-                document_sha256: doc.sha256.clone(),
-                anchor: None,
-                body: "ada was here".into(),
-                agent: None,
-                person: false,
-            },
+            &Actor { account_id: ada.id.clone(), token: None },
+            &ThreadCreate { document_sha256: doc.sha256.clone(), anchor: None, body: "ada was here".into(), agent: None, person: false },
             1,
         )
         .unwrap();
 
     let disabled = cli(&["accounts", "disable", "Ada@example.com"]);
     assert!(disabled.status.success(), "{}", text(&disabled.stderr));
-    assert!(
-        server.auth().resolve_token(&token).is_err(),
-        "refused at once"
-    );
+    assert!(server.auth().resolve_token(&token).is_err(), "refused at once");
     let enabled = cli(&["accounts", "enable", "ada@example.com"]);
     assert!(enabled.status.success(), "{}", text(&enabled.stderr));
     assert!(server.auth().resolve_token(&token).is_ok());
-    assert!(
-        !cli(&["accounts", "disable", "nobody@example.com"])
-            .status
-            .success()
-    );
+    assert!(!cli(&["accounts", "disable", "nobody@example.com"]).status.success());
 
     let unconfirmed = cli(&["accounts", "delete", "ada@example.com"]);
     assert!(!unconfirmed.status.success());
-    assert!(
-        text(&unconfirmed.stderr).contains("--yes"),
-        "{}",
-        text(&unconfirmed.stderr)
-    );
+    assert!(text(&unconfirmed.stderr).contains("--yes"), "{}", text(&unconfirmed.stderr));
     assert!(store.account_by_email("ada@example.com").unwrap().is_some());
 
     let deleted = cli(&["accounts", "delete", "ada@example.com", "--yes"]);
     assert!(deleted.status.success(), "{}", text(&deleted.stderr));
-    assert!(
-        text(&deleted.stdout).contains("2 documents"),
-        "{}",
-        text(&deleted.stdout)
-    );
+    assert!(text(&deleted.stdout).contains("2 documents"), "{}", text(&deleted.stdout));
     assert!(store.account_by_email("ada@example.com").unwrap().is_none());
     assert!(server.auth().resolve_token(&token).is_err());
     assert!(!blob("# only ada"), "content only ada had goes");
     assert!(blob("# both"), "content bo's document names stays");
-    let thread = store
-        .threads(&doc.document_id, &Readers::SignedIn, &PageAt::first(10))
-        .unwrap()
-        .items
-        .remove(0);
-    assert_eq!(
-        thread.author.name, "someone",
-        "ada's comment on bo's document stays"
-    );
+    let thread = store.threads(&doc.document_id, &Readers::SignedIn, &PageAt::first(10)).unwrap().items.remove(0);
+    assert_eq!(thread.author.name, "someone", "ada's comment on bo's document stays");
     server.stop().await;
 }

@@ -11,10 +11,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{any, delete, get, patch, post, put};
 use axum::{Json, Router};
 use ktrlr_cloud_proto::{
-    Account, AccountUpdate, ApiError, ApiToken, Comment, CommentBody, DocumentKind, DocumentList,
-    DocumentPush, DocumentPushed, Health, ProjectList, SearchHit, ShareCreate, ShareList,
-    SharedDocument, SignInStart, SignInVerify, Thread, ThreadCreate, ThreadList, ThreadUpdate,
-    TokenCreate, TokenCreated, Version, Viewer,
+    Account, AccountUpdate, ApiError, ApiToken, Comment, CommentBody, DocumentKind, DocumentList, DocumentPush, DocumentPushed, Health, ProjectList, SearchHit, ShareCreate, ShareList, SharedDocument,
+    SignInStart, SignInVerify, Thread, ThreadCreate, ThreadList, ThreadUpdate, TokenCreate, TokenCreated, Version, Viewer,
 };
 use memory_serve::CacheControl;
 use tokio::sync::watch;
@@ -43,14 +41,10 @@ const PAGE_CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'
 
 /// The app's CSP: [`PAGE_CSP`], plus the usercontent origin as the one place a frame may load from.
 fn page_csp(config: &Config) -> HeaderValue {
-    let frames = config
-        .usercontent_url
-        .as_deref()
-        .map(|url| format!("; frame-src {}", url.trim_end_matches('/')));
+    let frames = config.usercontent_url.as_deref().map(|url| format!("; frame-src {}", url.trim_end_matches('/')));
     match frames {
         // validate() made usercontent_url a plain origin, so this always parses; without it the app frames nothing.
-        Some(frames) => HeaderValue::from_str(&format!("{PAGE_CSP}{frames}"))
-            .unwrap_or(HeaderValue::from_static(PAGE_CSP)),
+        Some(frames) => HeaderValue::from_str(&format!("{PAGE_CSP}{frames}")).unwrap_or(HeaderValue::from_static(PAGE_CSP)),
         None => HeaderValue::from_static(PAGE_CSP),
     }
 }
@@ -119,14 +113,8 @@ pub fn router(state: AppState) -> Router {
         .route("/healthz", get(healthz))
         .route("/version", get(version))
         // An address and a code fit in far less; the default 2 MiB let one request plant a huge limiter key.
-        .route(
-            "/api/v1/auth/code",
-            post(start_code).layer(DefaultBodyLimit::max(AUTH_BODY_BYTES)),
-        )
-        .route(
-            "/api/v1/auth/verify",
-            post(verify_code).layer(DefaultBodyLimit::max(AUTH_BODY_BYTES)),
-        )
+        .route("/api/v1/auth/code", post(start_code).layer(DefaultBodyLimit::max(AUTH_BODY_BYTES)))
+        .route("/api/v1/auth/verify", post(verify_code).layer(DefaultBodyLimit::max(AUTH_BODY_BYTES)))
         .route("/api/v1/auth/sign-out", post(sign_out))
         .route("/api/v1/auth/sign-out-others", post(sign_out_others))
         .route("/api/v1/me", get(me).patch(update_me))
@@ -140,15 +128,9 @@ pub fn router(state: AppState) -> Router {
                 // JSON escapes can grow a document's text; the handler holds it to MAX_CONTENT_BYTES.
                 .layer(DefaultBodyLimit::max(4 * documents::MAX_CONTENT_BYTES)),
         )
-        .route(
-            "/api/v1/documents/{id}",
-            get(get_document).delete(delete_document),
-        )
+        .route("/api/v1/documents/{id}", get(get_document).delete(delete_document))
         .route("/api/v1/projects", get(list_projects))
-        .route(
-            "/api/v1/documents/{id}/share",
-            put(share_document).delete(unshare_document),
-        )
+        .route("/api/v1/documents/{id}/share", put(share_document).delete(unshare_document))
         .route("/api/v1/shares", get(list_shares))
         .route("/api/v1/search", get(search))
         .route("/api/v1/public/{slug}", get(public_document))
@@ -156,77 +138,41 @@ pub fn router(state: AppState) -> Router {
         // (by slug).
         .route("/api/v1/documents/{doc}/events", get(document_events))
         .route("/api/v1/public/{doc}/events", get(document_events))
-        .route(
-            "/api/v1/documents/{doc}/threads",
-            get(list_threads).post(create_thread),
-        )
-        .route(
-            "/api/v1/public/{doc}/threads",
-            get(list_threads).post(create_thread),
-        )
-        .route(
-            "/api/v1/documents/{doc}/threads/{thread}",
-            patch(resolve_thread),
-        )
-        .route(
-            "/api/v1/public/{doc}/threads/{thread}",
-            patch(resolve_thread),
-        )
-        .route(
-            "/api/v1/documents/{doc}/threads/{thread}/comments",
-            post(reply_thread),
-        )
-        .route(
-            "/api/v1/public/{doc}/threads/{thread}/comments",
-            post(reply_thread),
-        )
-        .route(
-            "/api/v1/documents/{doc}/comments/{comment}",
-            patch(edit_comment).delete(delete_comment),
-        )
-        .route(
-            "/api/v1/public/{doc}/comments/{comment}",
-            patch(edit_comment).delete(delete_comment),
-        )
+        .route("/api/v1/documents/{doc}/threads", get(list_threads).post(create_thread))
+        .route("/api/v1/public/{doc}/threads", get(list_threads).post(create_thread))
+        .route("/api/v1/documents/{doc}/threads/{thread}", patch(resolve_thread))
+        .route("/api/v1/public/{doc}/threads/{thread}", patch(resolve_thread))
+        .route("/api/v1/documents/{doc}/threads/{thread}/comments", post(reply_thread))
+        .route("/api/v1/public/{doc}/threads/{thread}/comments", post(reply_thread))
+        .route("/api/v1/documents/{doc}/comments/{comment}", patch(edit_comment).delete(delete_comment))
+        .route("/api/v1/public/{doc}/comments/{comment}", patch(edit_comment).delete(delete_comment))
         // Unknown API paths answer as an API, not with the web app's page.
         .route("/api", any(api_not_found))
         .route("/api/{*rest}", any(api_not_found))
         .with_state(state.clone());
     api.merge(web_app())
         .layer(middleware::from_fn(cross_origin_guard))
-        .layer(middleware::from_fn_with_state(
-            state.clone(),
-            security_headers,
-        ))
+        .layer(middleware::from_fn_with_state(state.clone(), security_headers))
         // Outside the app's own layers: the usercontent host gets none of the app's routes or headers.
         .layer(middleware::from_fn_with_state(state, split_origins))
-        .layer(
-            TraceLayer::new_for_http().make_span_with(|request: &Request| {
-                tracing::debug_span!(
-                    "request",
-                    method = %request.method(),
-                    path = %logged_path(request.uri().path()),
-                )
-            }),
-        )
+        .layer(TraceLayer::new_for_http().make_span_with(|request: &Request| {
+            tracing::debug_span!(
+                "request",
+                method = %request.method(),
+                path = %logged_path(request.uri().path()),
+            )
+        }))
 }
 
 /// The path as the trace log shows it: without a frame URL's token, which opens a document to whoever holds it, and
 /// without the query.
 fn logged_path(path: &str) -> &str {
-    if path.starts_with(usercontent::RAW_PREFIX) {
-        "/raw/<token>"
-    } else {
-        path
-    }
+    if path.starts_with(usercontent::RAW_PREFIX) { "/raw/<token>" } else { path }
 }
 
 /// Sends a request for the usercontent host to [`usercontent::serve`], and every other request to the app.
 async fn split_origins(State(state): State<AppState>, request: Request, next: Next) -> Response {
-    let host = request
-        .headers()
-        .get(header::HOST)
-        .and_then(|h| h.to_str().ok());
+    let host = request.headers().get(header::HOST).and_then(|h| h.to_str().ok());
     if usercontent::is_usercontent_host(&state.config.borrow(), host) {
         return usercontent::serve(state, request).await;
     }
@@ -264,42 +210,18 @@ async fn security_headers(State(state): State<AppState>, request: Request, next:
     let shared = path.starts_with("/s/") || path.starts_with("/api/v1/public/");
     let mut response = next.run(request).await;
     let h = response.headers_mut();
-    h.insert(
-        header::CONTENT_SECURITY_POLICY,
-        page_csp(&state.config.borrow()),
-    );
-    h.insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    );
-    h.insert(
-        header::REFERRER_POLICY,
-        HeaderValue::from_static("no-referrer"),
-    );
+    h.insert(header::CONTENT_SECURITY_POLICY, page_csp(&state.config.borrow()));
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
     // The app uses no camera, microphone, location or the like, so nothing it frames or loads may ask (audit D5).
-    h.insert(
-        "permissions-policy",
-        HeaderValue::from_static(usercontent::PERMISSIONS_POLICY),
-    );
+    h.insert("permissions-policy", HeaderValue::from_static(usercontent::PERMISSIONS_POLICY));
     // Only when people reach the app over https: on plain http the browser ignores it, and on localhost it would
     // pin every other local server to https for a year (audit D1).
-    if state
-        .config
-        .borrow()
-        .public_url
-        .as_deref()
-        .is_some_and(|url| url.starts_with("https://"))
-    {
-        h.insert(
-            header::STRICT_TRANSPORT_SECURITY,
-            HeaderValue::from_static("max-age=31536000"),
-        );
+    if state.config.borrow().public_url.as_deref().is_some_and(|url| url.starts_with("https://")) {
+        h.insert(header::STRICT_TRANSPORT_SECURITY, HeaderValue::from_static("max-age=31536000"));
     }
     if shared {
-        h.insert(
-            "x-robots-tag",
-            HeaderValue::from_static("noindex, nofollow"),
-        );
+        h.insert("x-robots-tag", HeaderValue::from_static("noindex, nofollow"));
     }
     if api {
         // Answers carry secrets and account data; no cache along the way may keep them.
@@ -313,18 +235,11 @@ async fn security_headers(State(state): State<AppState>, request: Request, next:
 /// comes from no browser, and one with an `Authorization` header carries its own proof: a cross-site page cannot
 /// set that header without a CORS preflight, which this server never grants.
 async fn cross_origin_guard(request: Request, next: Next) -> Response {
-    if matches!(
-        *request.method(),
-        Method::GET | Method::HEAD | Method::OPTIONS
-    ) || request.headers().contains_key(header::AUTHORIZATION)
-    {
+    if matches!(*request.method(), Method::GET | Method::HEAD | Method::OPTIONS) || request.headers().contains_key(header::AUTHORIZATION) {
         return next.run(request).await;
     }
     let headers = request.headers();
-    let allowed = match headers
-        .get("sec-fetch-site")
-        .map(|v| v.to_str().unwrap_or(""))
-    {
+    let allowed = match headers.get("sec-fetch-site").map(|v| v.to_str().unwrap_or("")) {
         Some(site) => matches!(site, "same-origin" | "none"),
         None => match headers.get(header::ORIGIN) {
             None => true,
@@ -335,11 +250,7 @@ async fn cross_origin_guard(request: Request, next: Next) -> Response {
             }
         },
     };
-    if allowed {
-        next.run(request).await
-    } else {
-        fail(StatusCode::FORBIDDEN, "cross-origin request refused".into())
-    }
+    if allowed { next.run(request).await } else { fail(StatusCode::FORBIDDEN, "cross-origin request refused".into()) }
 }
 
 /// An `/api` error: its status and the words for `ApiError`.
@@ -351,19 +262,11 @@ pub struct ApiFail {
 
 impl ApiFail {
     fn new(status: StatusCode, message: impl Into<String>) -> Self {
-        ApiFail {
-            status,
-            message: message.into(),
-            retry_after: None,
-        }
+        ApiFail { status, message: message.into(), retry_after: None }
     }
 
     fn limited(retry_after: u64) -> Self {
-        ApiFail {
-            status: StatusCode::TOO_MANY_REQUESTS,
-            message: "too many requests: try again later".into(),
-            retry_after: Some(retry_after),
-        }
+        ApiFail { status: StatusCode::TOO_MANY_REQUESTS, message: "too many requests: try again later".into(), retry_after: Some(retry_after) }
     }
 }
 
@@ -399,9 +302,7 @@ impl IntoResponse for ApiFail {
     fn into_response(self) -> Response {
         let mut response = fail(self.status, self.message);
         if let Some(secs) = self.retry_after {
-            response
-                .headers_mut()
-                .insert(header::RETRY_AFTER, HeaderValue::from(secs));
+            response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(secs));
         }
         response
     }
@@ -414,9 +315,7 @@ fn fail(status: StatusCode, error: String) -> Response {
 type ApiResult<T> = Result<T, ApiFail>;
 
 /// Runs a database call off the async workers.
-async fn blocking<T: Send + 'static>(
-    f: impl FnOnce() -> Result<T, AuthError> + Send + 'static,
-) -> ApiResult<T> {
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, AuthError> + Send + 'static) -> ApiResult<T> {
     match tokio::task::spawn_blocking(f).await {
         Ok(result) => result.map_err(ApiFail::from),
         Err(e) => Err(AuthError::Internal(e.into()).into()),
@@ -439,10 +338,7 @@ impl AppState {
     fn client(&self, peer: SocketAddr, headers: &HeaderMap) -> String {
         // trusted_proxies was checked when the config loaded; a bad value never gets here.
         let proxies = self.config.borrow().proxies().unwrap_or_default();
-        let forwarded = headers
-            .get_all("x-forwarded-for")
-            .iter()
-            .filter_map(|v| v.to_str().ok());
+        let forwarded = headers.get_all("x-forwarded-for").iter().filter_map(|v| v.to_str().ok());
         limit_key(client_ip(peer.ip(), forwarded, &proxies))
     }
 
@@ -451,31 +347,17 @@ impl AppState {
     fn secure_cookie(&self, headers: &HeaderMap) -> bool {
         match &self.config.borrow().public_url {
             Some(url) => url.starts_with("https://"),
-            None => !headers
-                .get(header::HOST)
-                .and_then(|h| h.to_str().ok())
-                .is_some_and(is_loopback_host),
+            None => !headers.get(header::HOST).and_then(|h| h.to_str().ok()).is_some_and(is_loopback_host),
         }
     }
 
     fn cookie_name(&self, headers: &HeaderMap) -> &'static str {
-        if self.secure_cookie(headers) {
-            SESSION_COOKIE
-        } else {
-            LOOPBACK_SESSION_COOKIE
-        }
+        if self.secure_cookie(headers) { SESSION_COOKIE } else { LOOPBACK_SESSION_COOKIE }
     }
 
     fn session_cookie(&self, headers: &HeaderMap, value: &str, max_age_secs: i64) -> HeaderValue {
-        let secure = if self.secure_cookie(headers) {
-            "; Secure"
-        } else {
-            ""
-        };
-        let cookie = format!(
-            "{}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age_secs}{secure}",
-            self.cookie_name(headers)
-        );
+        let secure = if self.secure_cookie(headers) { "; Secure" } else { "" };
+        let cookie = format!("{}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age_secs}{secure}", self.cookie_name(headers));
         HeaderValue::from_str(&cookie).expect("session values are URL-safe base64")
     }
 
@@ -495,17 +377,10 @@ impl AppState {
     async fn principal(&self, headers: &HeaderMap) -> ApiResult<Principal> {
         let auth = self.auth.clone();
         if let Some(value) = headers.get(header::AUTHORIZATION) {
-            let secret = value
-                .to_str()
-                .ok()
-                .and_then(|v| v.strip_prefix("Bearer "))
-                .map(|v| v.trim().to_owned())
-                .ok_or_else(|| ApiFail::new(StatusCode::UNAUTHORIZED, "invalid token"))?;
+            let secret = value.to_str().ok().and_then(|v| v.strip_prefix("Bearer ")).map(|v| v.trim().to_owned()).ok_or_else(|| ApiFail::new(StatusCode::UNAUTHORIZED, "invalid token"))?;
             return blocking(move || auth.resolve_token(&secret)).await;
         }
-        let value = self
-            .session_value(headers)
-            .ok_or_else(|| ApiFail::new(StatusCode::UNAUTHORIZED, "not signed in"))?;
+        let value = self.session_value(headers).ok_or_else(|| ApiFail::new(StatusCode::UNAUTHORIZED, "not signed in"))?;
         blocking(move || auth.resolve_session(&value)).await
     }
 
@@ -514,10 +389,7 @@ impl AppState {
     async fn session_principal(&self, headers: &HeaderMap) -> ApiResult<Principal> {
         let principal = self.principal(headers).await?;
         if principal.via != Via::Session {
-            return Err(ApiFail::new(
-                StatusCode::FORBIDDEN,
-                "sign in on the web to do this: a token cannot",
-            ));
+            return Err(ApiFail::new(StatusCode::FORBIDDEN, "sign in on the web to do this: a token cannot"));
         }
         self.limit(&self.limits.writes_per_account, &principal.account.id)?;
         Ok(principal)
@@ -529,27 +401,18 @@ fn is_loopback_host(host: &str) -> bool {
         Some(v6) => v6.split(']').next().unwrap_or(""),
         None => host.rsplit_once(':').map_or(host, |(name, _)| name),
     };
-    name.eq_ignore_ascii_case("localhost")
-        || name.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+    name.eq_ignore_ascii_case("localhost") || name.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
 /// Always 202 for a well-formed address, so the answer never tells who can sign in. The policy check and the code's
 /// writes run after the answer: an admitted email does more work than an unknown one, and waiting for it would let
 /// the response time tell them apart (audit L12).
-async fn start_code(
-    State(state): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    body: Result<Json<SignInStart>, JsonRejection>,
-) -> ApiResult<StatusCode> {
+async fn start_code(State(state): State<AppState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Result<Json<SignInStart>, JsonRejection>) -> ApiResult<StatusCode> {
     let Json(body) = body?;
     let email = checked_email(&body.email).ok_or_else(crate::auth::not_an_email)?;
     let client = state.client(peer, &headers);
     state.limit(&state.limits.code_per_ip, &client)?;
-    state.limit(
-        &state.limits.code_per_client_email,
-        &format!("{client} {email}"),
-    )?;
+    state.limit(&state.limits.code_per_client_email, &format!("{client} {email}"))?;
     state.limit(&state.limits.code_per_email, &email)?;
     let auth = state.auth.clone();
     tokio::task::spawn_blocking(move || {
@@ -560,20 +423,12 @@ async fn start_code(
     Ok(StatusCode::ACCEPTED)
 }
 
-async fn verify_code(
-    State(state): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    body: Result<Json<SignInVerify>, JsonRejection>,
-) -> ApiResult<Response> {
+async fn verify_code(State(state): State<AppState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Result<Json<SignInVerify>, JsonRejection>) -> ApiResult<Response> {
     let Json(body) = body?;
     let email = checked_email(&body.email).ok_or_else(crate::auth::not_an_email)?;
     let client = state.client(peer, &headers);
     state.limit(&state.limits.verify_per_ip, &client)?;
-    state.limit(
-        &state.limits.verify_per_client_email,
-        &format!("{client} {email}"),
-    )?;
+    state.limit(&state.limits.verify_per_client_email, &format!("{client} {email}"))?;
     state.limit(&state.limits.verify_per_email, &email)?;
     let auth = state.auth.clone();
     let (value, principal) = blocking(move || {
@@ -599,16 +454,10 @@ async fn sign_out(State(state): State<AppState>, headers: HeaderMap) -> ApiResul
 /// The caller's account. For a browser it also renews the cookie, so a session in use keeps living past the
 /// 30 days its first cookie had.
 /// Ends every other browser session of the account, from a signed-in browser only.
-async fn sign_out_others(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> ApiResult<Json<serde_json::Value>> {
+async fn sign_out_others(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Json<serde_json::Value>> {
     let principal = state.session_principal(&headers).await?;
     let Credential::Session(keep) = principal.credential else {
-        return Err(ApiFail::new(
-            StatusCode::FORBIDDEN,
-            "sign in on the web to do this: a token cannot",
-        ));
+        return Err(ApiFail::new(StatusCode::FORBIDDEN, "sign in on the web to do this: a token cannot"));
     };
     let auth = state.auth.clone();
     let ended = blocking(move || auth.sign_out_others(&principal.account.id, &keep)).await?;
@@ -627,78 +476,43 @@ async fn me(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Resp
     Ok(response)
 }
 
-async fn update_me(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    body: Result<Json<AccountUpdate>, JsonRejection>,
-) -> ApiResult<Json<Account>> {
+async fn update_me(State(state): State<AppState>, headers: HeaderMap, body: Result<Json<AccountUpdate>, JsonRejection>) -> ApiResult<Json<Account>> {
     let Json(body) = body?;
     let principal = state.session_principal(&headers).await?;
-    let name = body
-        .display_name
-        .map(|n| n.trim().to_owned())
-        .filter(|n| !n.is_empty());
+    let name = body.display_name.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty());
     if let Some(name) = &name {
         if name.chars().count() > MAX_DISPLAY_NAME {
-            return Err(ApiFail::new(
-                StatusCode::BAD_REQUEST,
-                format!("a display name is at most {MAX_DISPLAY_NAME} characters"),
-            ));
+            return Err(ApiFail::new(StatusCode::BAD_REQUEST, format!("a display name is at most {MAX_DISPLAY_NAME} characters")));
         }
         if name.chars().any(char::is_control) || documents::has_bidi_control(name) {
-            return Err(ApiFail::new(
-                StatusCode::BAD_REQUEST,
-                "a display name is one line of text, with no bidi control characters",
-            ));
+            return Err(ApiFail::new(StatusCode::BAD_REQUEST, "a display name is one line of text, with no bidi control characters"));
         }
     }
     let store = state.store.clone();
     let id = principal.account.id;
-    let account = blocking(move || Ok(store.set_display_name(&id, name.as_deref())?))
-        .await?
-        .ok_or_else(|| ApiFail::new(StatusCode::UNAUTHORIZED, "not signed in"))?;
+    let account = blocking(move || Ok(store.set_display_name(&id, name.as_deref())?)).await?.ok_or_else(|| ApiFail::new(StatusCode::UNAUTHORIZED, "not signed in"))?;
     Ok(Json(account))
 }
 
-async fn list_tokens(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> ApiResult<Json<Vec<ApiToken>>> {
+async fn list_tokens(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Json<Vec<ApiToken>>> {
     let principal = state.principal(&headers).await?;
     if principal.via != Via::Session {
-        return Err(ApiFail::new(
-            StatusCode::FORBIDDEN,
-            "sign in on the web to do this: a token cannot",
-        ));
+        return Err(ApiFail::new(StatusCode::FORBIDDEN, "sign in on the web to do this: a token cannot"));
     }
     let auth = state.auth.clone();
-    Ok(Json(
-        blocking(move || auth.tokens(&principal.account.id)).await?,
-    ))
+    Ok(Json(blocking(move || auth.tokens(&principal.account.id)).await?))
 }
 
-async fn create_token(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    body: Result<Json<TokenCreate>, JsonRejection>,
-) -> ApiResult<(StatusCode, Json<TokenCreated>)> {
+async fn create_token(State(state): State<AppState>, headers: HeaderMap, body: Result<Json<TokenCreate>, JsonRejection>) -> ApiResult<(StatusCode, Json<TokenCreated>)> {
     let Json(body) = body?;
     let principal = state.session_principal(&headers).await?;
-    let scope = Scope::parse(&body.scope)
-        .ok_or_else(|| ApiFail::new(StatusCode::BAD_REQUEST, "scope is read or push"))?;
+    let scope = Scope::parse(&body.scope).ok_or_else(|| ApiFail::new(StatusCode::BAD_REQUEST, "scope is read or push"))?;
     let auth = state.auth.clone();
-    let (secret, token) = blocking(move || {
-        auth.mint_token(&principal.account.id, &body.name, scope, &body.expires_in)
-    })
-    .await?;
+    let (secret, token) = blocking(move || auth.mint_token(&principal.account.id, &body.name, scope, &body.expires_in)).await?;
     Ok((StatusCode::CREATED, Json(TokenCreated { secret, token })))
 }
 
-async fn revoke_token(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-) -> ApiResult<StatusCode> {
+async fn revoke_token(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>) -> ApiResult<StatusCode> {
     let principal = state.session_principal(&headers).await?;
     let auth = state.auth.clone();
     blocking(move || auth.revoke_token(&principal.account.id, &id)).await?;
@@ -707,27 +521,17 @@ async fn revoke_token(
 
 /// A token revokes itself, so a hub that signs out leaves no working copy behind. Any scope may: it gives up only its own
 /// rights. A browser session has no token of its own to revoke here.
-async fn revoke_own_token(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> ApiResult<StatusCode> {
+async fn revoke_own_token(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<StatusCode> {
     let principal = state.principal(&headers).await?;
     let Credential::Token(id) = principal.credential else {
-        return Err(ApiFail::new(
-            StatusCode::BAD_REQUEST,
-            "only a token revokes itself: revoke tokens by id on the account page",
-        ));
+        return Err(ApiFail::new(StatusCode::BAD_REQUEST, "only a token revokes itself: revoke tokens by id on the account page"));
     };
     let auth = state.auth.clone();
     blocking(move || auth.revoke_token(&principal.account.id, &id)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn push_document(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    body: Result<Json<DocumentPush>, JsonRejection>,
-) -> ApiResult<Response> {
+async fn push_document(State(state): State<AppState>, headers: HeaderMap, body: Result<Json<DocumentPush>, JsonRejection>) -> ApiResult<Response> {
     let principal = state.principal(&headers).await?;
     principal.require(Scope::Push)?;
     let Json(push) = body?;
@@ -736,24 +540,15 @@ async fn push_document(
     let store = state.store.clone();
     let account = principal.account.id.clone();
     let quota = state.config.borrow().quota;
-    let pushed =
-        blocking(move || store.push_document(&principal.account.id, &push, &quota)).await?;
+    let pushed = blocking(move || store.push_document(&principal.account.id, &push, &quota)).await?;
     if pushed.changed {
         state.live.send(&pushed.document.id, Change::Document);
     }
     if pushed.threads_moved {
         state.live.send(&pushed.document.id, Change::Threads);
     }
-    let status = if pushed.created {
-        StatusCode::CREATED
-    } else {
-        StatusCode::OK
-    };
-    let body = DocumentPushed {
-        document: pushed.document,
-        account,
-        changed: pushed.changed,
-    };
+    let status = if pushed.created { StatusCode::CREATED } else { StatusCode::OK };
+    let body = DocumentPushed { document: pushed.document, account, changed: pushed.changed };
     Ok((status, Json(body)).into_response())
 }
 
@@ -766,10 +561,7 @@ struct PageParams {
 
 impl PageParams {
     fn at(self, default: usize, max: usize) -> PageAt {
-        PageAt {
-            limit: self.limit.unwrap_or(default).clamp(1, max),
-            after: self.after.filter(|a| !a.is_empty()),
-        }
+        PageAt { limit: self.limit.unwrap_or(default).clamp(1, max), after: self.after.filter(|a| !a.is_empty()) }
     }
 }
 
@@ -790,11 +582,7 @@ struct SourceParams {
 
 impl SourceParams {
     fn filter(self) -> SourceFilter {
-        SourceFilter {
-            machine: self.machine.filter(|m| !m.is_empty()),
-            project: self.project.filter(|p| !p.is_empty()),
-            path: self.path.filter(|p| !p.is_empty()),
-        }
+        SourceFilter { machine: self.machine.filter(|m| !m.is_empty()), project: self.project.filter(|p| !p.is_empty()), path: self.path.filter(|p| !p.is_empty()) }
     }
 }
 
@@ -810,48 +598,27 @@ const PROJECTS_PAGE: (usize, usize) = (100, 200);
 const SHARES_PAGE: (usize, usize) = (100, 200);
 const THREADS_PAGE: (usize, usize) = (50, 100);
 
-async fn list_documents(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    params: PageQuery,
-    source: SourceQuery,
-) -> ApiResult<Json<DocumentList>> {
+async fn list_documents(State(state): State<AppState>, headers: HeaderMap, params: PageQuery, source: SourceQuery) -> ApiResult<Json<DocumentList>> {
     let principal = state.principal(&headers).await?;
     let page = page_at(params, DOCUMENTS_PAGE.0, DOCUMENTS_PAGE.1)?;
     let filter = source_filter(source)?;
     let store = state.store.clone();
     let now = state.now();
-    let listed =
-        blocking(move || store.listed_documents(&principal.account.id, &filter, now, &page))
-            .await?;
-    Ok(Json(DocumentList {
-        documents: listed.items,
-        next: listed.next,
-    }))
+    let listed = blocking(move || store.listed_documents(&principal.account.id, &filter, now, &page)).await?;
+    Ok(Json(DocumentList { documents: listed.items, next: listed.next }))
 }
 
-async fn list_projects(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    params: PageQuery,
-) -> ApiResult<Json<ProjectList>> {
+async fn list_projects(State(state): State<AppState>, headers: HeaderMap, params: PageQuery) -> ApiResult<Json<ProjectList>> {
     let principal = state.principal(&headers).await?;
     let page = page_at(params, PROJECTS_PAGE.0, PROJECTS_PAGE.1)?;
     let store = state.store.clone();
     let now = state.now();
     let listed = blocking(move || store.projects(&principal.account.id, now, &page)).await?;
-    Ok(Json(ProjectList {
-        projects: listed.items,
-        next: listed.next,
-    }))
+    Ok(Json(ProjectList { projects: listed.items, next: listed.next }))
 }
 
 /// Another account's document answers like a missing one, so an id says nothing about who owns it.
-async fn get_document(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-) -> ApiResult<Response> {
+async fn get_document(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>) -> ApiResult<Response> {
     let principal = state.principal(&headers).await?;
     let store = state.store.clone();
     let account_id = principal.account.id.clone();
@@ -860,28 +627,15 @@ async fn get_document(
         return Err(AuthError::NotFound("no such document".into()).into());
     };
     if body.document.kind == DocumentKind::Html {
-        body.frame_url = state.frame_url(
-            FrameFor::Owner {
-                account_id: principal.account.id.clone(),
-                document_id: body.document.id.clone(),
-                credential: principal.credential.clone(),
-            },
-            &body.document.sha256,
-        );
+        body.frame_url =
+            state.frame_url(FrameFor::Owner { account_id: principal.account.id.clone(), document_id: body.document.id.clone(), credential: principal.credential.clone() }, &body.document.sha256);
     }
     let mut response = Json(body).into_response();
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     Ok(response)
 }
 
-async fn share_document(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-    body: Result<Json<ShareCreate>, JsonRejection>,
-) -> ApiResult<Response> {
+async fn share_document(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>, body: Result<Json<ShareCreate>, JsonRejection>) -> ApiResult<Response> {
     let principal = state.principal(&headers).await?;
     principal.require(Scope::Push)?;
     let Json(body) = body?;
@@ -889,25 +643,15 @@ async fn share_document(
     let now = state.now();
     let expires_at = shares::expiry(&body.expires_in, now)?;
     let store = state.store.clone();
-    let shared =
-        blocking(move || Ok(store.share_document(&principal.account.id, &id, expires_at, now)?))
-            .await?;
+    let shared = blocking(move || Ok(store.share_document(&principal.account.id, &id, expires_at, now)?)).await?;
     let Some((share, created)) = shared else {
         return Err(AuthError::NotFound("no such document".into()).into());
     };
-    let status = if created {
-        StatusCode::CREATED
-    } else {
-        StatusCode::OK
-    };
+    let status = if created { StatusCode::CREATED } else { StatusCode::OK };
     Ok((status, Json(share)).into_response())
 }
 
-async fn unshare_document(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-) -> ApiResult<StatusCode> {
+async fn unshare_document(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>) -> ApiResult<StatusCode> {
     let principal = state.principal(&headers).await?;
     principal.require(Scope::Push)?;
     state.limit(&state.limits.writes_per_account, &principal.account.id)?;
@@ -924,11 +668,7 @@ async fn unshare_document(
 /// Removes the document from the cloud: its link, threads, comments and search row go with it, and every open
 /// stream on it closes. The file on the machine that pushed it stays; the next push uploads it again. Another
 /// account's id answers 404, as a missing one does.
-async fn delete_document(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-) -> ApiResult<StatusCode> {
+async fn delete_document(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>) -> ApiResult<StatusCode> {
     let principal = state.principal(&headers).await?;
     principal.require(Scope::Push)?;
     state.limit(&state.limits.writes_per_account, &principal.account.id)?;
@@ -942,20 +682,13 @@ async fn delete_document(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn list_shares(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    params: PageQuery,
-) -> ApiResult<Json<ShareList>> {
+async fn list_shares(State(state): State<AppState>, headers: HeaderMap, params: PageQuery) -> ApiResult<Json<ShareList>> {
     let principal = state.principal(&headers).await?;
     let page = page_at(params, SHARES_PAGE.0, SHARES_PAGE.1)?;
     let store = state.store.clone();
     let now = state.now();
     let listed = blocking(move || store.shares(&principal.account.id, now, &page)).await?;
-    Ok(Json(ShareList {
-        shares: listed.items,
-        next: listed.next,
-    }))
+    Ok(Json(ShareList { shares: listed.items, next: listed.next }))
 }
 
 #[derive(serde::Deserialize)]
@@ -973,44 +706,26 @@ async fn search(
     params: Result<Query<SearchParams>, axum::extract::rejection::QueryRejection>,
     source: SourceQuery,
 ) -> ApiResult<Response> {
-    state.limit(
-        &state.limits.reads_per_client,
-        &state.client(peer, &headers),
-    )?;
+    state.limit(&state.limits.reads_per_client, &state.client(peer, &headers))?;
     let principal = state.principal(&headers).await?;
     state.limit(&state.limits.searches_per_account, &principal.account.id)?;
     let Query(params) = params.map_err(|e| ApiFail::new(StatusCode::BAD_REQUEST, e.body_text()))?;
     if params.q.len() > MAX_QUERY {
-        return Err(ApiFail::new(
-            StatusCode::BAD_REQUEST,
-            format!("q is at most {MAX_QUERY} bytes"),
-        ));
+        return Err(ApiFail::new(StatusCode::BAD_REQUEST, format!("q is at most {MAX_QUERY} bytes")));
     }
     let filter = source_filter(source)?;
     let store = state.store.clone();
     let limit = params.limit.unwrap_or(DEFAULT_LIMIT);
-    let hits: Vec<SearchHit> =
-        blocking(move || Ok(store.search(&principal.account.id, &params.q, &filter, limit)?))
-            .await?;
+    let hits: Vec<SearchHit> = blocking(move || Ok(store.search(&principal.account.id, &params.q, &filter, limit)?)).await?;
     let mut response = Json(hits).into_response();
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     Ok(response)
 }
 
 /// No sign-in. A slug nobody made, an expired or revoked link, and a link whose owner no policy admits any more
 /// all give the same 404, so the answer never tells a guesser which slugs once existed.
-async fn public_document(
-    State(state): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    Path(slug): Path<String>,
-) -> ApiResult<Json<SharedDocument>> {
-    state.limit(
-        &state.limits.reads_per_client,
-        &state.client(peer, &headers),
-    )?;
+async fn public_document(State(state): State<AppState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Path(slug): Path<String>) -> ApiResult<Json<SharedDocument>> {
+    state.limit(&state.limits.reads_per_client, &state.client(peer, &headers))?;
     let store = state.store.clone();
     let auth = state.auth.clone();
     let now = state.now();
@@ -1022,8 +737,7 @@ async fn public_document(
         Ok(auth.admits_owner(&read.account_id)?.map(|_| read.document))
     })
     .await?;
-    let mut document =
-        read.ok_or_else(|| ApiFail::new(StatusCode::NOT_FOUND, shares::NOT_FOUND))?;
+    let mut document = read.ok_or_else(|| ApiFail::new(StatusCode::NOT_FOUND, shares::NOT_FOUND))?;
     if document.kind == DocumentKind::Html {
         document.frame_url = state.frame_url(FrameFor::Link { slug }, &document.sha256);
     }
@@ -1032,12 +746,7 @@ async fn public_document(
 
 /// The document a thread route names: by id for its owner, or by slug for anyone the link reaches. A link that does
 /// not open answers like every other dead link.
-async fn thread_doc(
-    state: &AppState,
-    route: &MatchedPath,
-    doc: String,
-    principal: Option<&Principal>,
-) -> ApiResult<Doc> {
+async fn thread_doc(state: &AppState, route: &MatchedPath, doc: String, principal: Option<&Principal>) -> ApiResult<Doc> {
     let store = state.store.clone();
     if route.as_str().starts_with("/api/v1/public/") {
         let auth = state.auth.clone();
@@ -1051,21 +760,13 @@ async fn thread_doc(
         .await?;
         return found.ok_or_else(|| ApiFail::new(StatusCode::NOT_FOUND, shares::NOT_FOUND));
     }
-    let principal =
-        principal.ok_or_else(|| ApiFail::new(StatusCode::UNAUTHORIZED, "not signed in"))?;
+    let principal = principal.ok_or_else(|| ApiFail::new(StatusCode::UNAUTHORIZED, "not signed in"))?;
     let account = principal.account.id.clone();
-    blocking(move || Ok(store.owned_doc(&account, &doc)?))
-        .await?
-        .ok_or_else(|| AuthError::NotFound("no such document".into()).into())
+    blocking(move || Ok(store.owned_doc(&account, &doc)?)).await?.ok_or_else(|| AuthError::NotFound("no such document".into()).into())
 }
 
 /// A comment writer: signed in with push scope, within the comment budget, on a document it can reach.
-async fn thread_writer(
-    state: &AppState,
-    headers: &HeaderMap,
-    route: &MatchedPath,
-    doc: String,
-) -> ApiResult<(Doc, Actor)> {
+async fn thread_writer(state: &AppState, headers: &HeaderMap, route: &MatchedPath, doc: String) -> ApiResult<(Doc, Actor)> {
     let principal = state.principal(headers).await?;
     let actor = Actor::writer(&principal)?;
     state.limit(&state.limits.comments_per_account, &actor.account_id)?;
@@ -1079,29 +780,17 @@ const STREAM_RECHECK: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// A stream of signals for one document: `hello` first, then `threads` or `document` when one changed, and `closed`
 /// when the link went, access ended or the server stops. Each names what to read again; none carries data.
-async fn document_events(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    route: MatchedPath,
-    Path(doc): Path<String>,
-) -> ApiResult<Response> {
+async fn document_events(State(state): State<AppState>, headers: HeaderMap, ConnectInfo(peer): ConnectInfo<SocketAddr>, route: MatchedPath, Path(doc): Path<String>) -> ApiResult<Response> {
     use axum::response::sse::{Event, KeepAlive, Sse};
 
-    state.limit(
-        &state.limits.reads_per_client,
-        &state.client(peer, &headers),
-    )?;
+    state.limit(&state.limits.reads_per_client, &state.client(peer, &headers))?;
     let principal = state.principal(&headers).await.ok();
     let reached = thread_doc(&state, &route, doc.clone(), principal.as_ref()).await?;
     let key = match &principal {
         Some(p) => p.account.id.clone(),
         None => state.client(peer, &headers),
     };
-    let mut feed = state
-        .live
-        .subscribe(&key, &reached.document_id)
-        .ok_or_else(|| ApiFail::limited(30))?;
+    let mut feed = state.live.subscribe(&key, &reached.document_id).ok_or_else(|| ApiFail::limited(30))?;
     let link = route.as_str().starts_with("/api/v1/public/");
     let signal = |name: &str| Event::default().event(name).data("{}");
     let (tx, mut rx) = tokio::sync::mpsc::channel::<Event>(8);
@@ -1139,17 +828,10 @@ async fn document_events(
             }
         }
     });
-    let events = futures_util::stream::poll_fn(move |cx| {
-        rx.poll_recv(cx)
-            .map(|e| e.map(Ok::<_, std::convert::Infallible>))
-    });
-    let mut response = Sse::new(events)
-        .keep_alive(KeepAlive::new().interval(std::time::Duration::from_secs(25)))
-        .into_response();
+    let events = futures_util::stream::poll_fn(move |cx| rx.poll_recv(cx).map(|e| e.map(Ok::<_, std::convert::Infallible>)));
+    let mut response = Sse::new(events).keep_alive(KeepAlive::new().interval(std::time::Duration::from_secs(25))).into_response();
     // A buffering proxy would hold the signals back until the stream ends.
-    response
-        .headers_mut()
-        .insert("x-accel-buffering", HeaderValue::from_static("no"));
+    response.headers_mut().insert("x-accel-buffering", HeaderValue::from_static("no"));
     Ok(response)
 }
 
@@ -1163,37 +845,19 @@ async fn list_threads(
     Path(doc): Path<String>,
     params: PageQuery,
 ) -> ApiResult<Json<ThreadList>> {
-    state.limit(
-        &state.limits.reads_per_client,
-        &state.client(peer, &headers),
-    )?;
+    state.limit(&state.limits.reads_per_client, &state.client(peer, &headers))?;
     let page = page_at(params, THREADS_PAGE.0, THREADS_PAGE.1)?;
     let principal = state.principal(&headers).await.ok();
     let doc = thread_doc(&state, &route, doc, principal.as_ref()).await?;
-    let viewer = principal
-        .as_ref()
-        .map(|p| Viewer {
-            account: Some(p.account.id.clone()),
-            is_owner: p.account.id == doc.owner_id,
-            can_comment: p.require(Scope::Push).is_ok(),
-        })
-        .unwrap_or_default();
+    let viewer = principal.as_ref().map(|p| Viewer { account: Some(p.account.id.clone()), is_owner: p.account.id == doc.owner_id, can_comment: p.require(Scope::Push).is_ok() }).unwrap_or_default();
     let store = state.store.clone();
     let readers = match principal {
         Some(_) => Readers::SignedIn,
-        None => Readers::Anonymous {
-            owner_id: doc.owner_id.clone(),
-            document_id: doc.document_id.clone(),
-        },
+        None => Readers::Anonymous { owner_id: doc.owner_id.clone(), document_id: doc.document_id.clone() },
     };
     let document_id = doc.document_id.clone();
     let listed = blocking(move || store.threads(&document_id, &readers, &page)).await?;
-    Ok(Json(ThreadList {
-        document_sha256: doc.sha256,
-        viewer,
-        threads: listed.items,
-        next: listed.next,
-    }))
+    Ok(Json(ThreadList { document_sha256: doc.sha256, viewer, threads: listed.items, next: listed.next }))
 }
 
 async fn create_thread(
@@ -1245,8 +909,7 @@ async fn resolve_thread(
     let store = state.store.clone();
     let now = state.now();
     let document_id = doc.document_id.clone();
-    let thread =
-        blocking(move || store.set_resolved(&doc, &thread, &actor, body.resolved, now)).await?;
+    let thread = blocking(move || store.set_resolved(&doc, &thread, &actor, body.resolved, now)).await?;
     state.live.send(&document_id, Change::Threads);
     Ok(Json(thread))
 }
@@ -1263,18 +926,12 @@ async fn edit_comment(
     let store = state.store.clone();
     let now = state.now();
     let document_id = doc.document_id.clone();
-    let comment =
-        blocking(move || store.edit_comment(&doc, &comment, &actor, &body.body, now)).await?;
+    let comment = blocking(move || store.edit_comment(&doc, &comment, &actor, &body.body, now)).await?;
     state.live.send(&document_id, Change::Threads);
     Ok(Json(comment))
 }
 
-async fn delete_comment(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    route: MatchedPath,
-    Path((doc, comment)): Path<(String, String)>,
-) -> ApiResult<StatusCode> {
+async fn delete_comment(State(state): State<AppState>, headers: HeaderMap, route: MatchedPath, Path((doc, comment)): Path<(String, String)>) -> ApiResult<StatusCode> {
     let (doc, actor) = thread_writer(&state, &headers, &route, doc).await?;
     let store = state.store.clone();
     let now = state.now();
@@ -1296,11 +953,7 @@ async fn healthz(State(state): State<AppState>) -> Response {
 }
 
 async fn version() -> Json<Version> {
-    Json(Version {
-        name: "ktrlr-cloud".into(),
-        version: env!("CARGO_PKG_VERSION").into(),
-        schema: store::schema_version(),
-    })
+    Json(Version { name: "ktrlr-cloud".into(), version: env!("CARGO_PKG_VERSION").into(), schema: store::schema_version() })
 }
 
 async fn api_not_found() -> Response {
@@ -1319,21 +972,10 @@ mod tests {
 
     #[test]
     fn loopback_hosts() {
-        for host in [
-            "localhost",
-            "localhost:8080",
-            "127.0.0.1:9",
-            "[::1]:80",
-            "[::1]",
-        ] {
+        for host in ["localhost", "localhost:8080", "127.0.0.1:9", "[::1]:80", "[::1]"] {
             assert!(is_loopback_host(host), "{host}");
         }
-        for host in [
-            "cloud.example.com",
-            "10.0.0.1:80",
-            "localhost.evil.com",
-            "[fd00::1]:80",
-        ] {
+        for host in ["cloud.example.com", "10.0.0.1:80", "localhost.evil.com", "[fd00::1]:80"] {
             assert!(!is_loopback_host(host), "{host}");
         }
     }

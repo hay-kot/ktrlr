@@ -13,9 +13,7 @@ pub fn read(pid: u64) -> Option<PathBuf> {
     let mut info = std::mem::MaybeUninit::<libc::proc_vnodepathinfo>::zeroed();
     let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as i32;
     // The kernel writes a fixed-size record; reject failed or partial reads.
-    let read = unsafe {
-        libc::proc_pidinfo(pid, libc::PROC_PIDVNODEPATHINFO, 0, info.as_mut_ptr().cast(), size)
-    };
+    let read = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDVNODEPATHINFO, 0, info.as_mut_ptr().cast(), size) };
     if read != size {
         return None;
     }
@@ -41,12 +39,7 @@ mod tests {
 
     #[test]
     fn follows_a_running_process_between_folders() {
-        let mut child = Command::new("/bin/sh")
-            .args(["-c", "while IFS= read -r dir; do cd \"$dir\" || exit; printf 'ready\\n'; done"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
+        let mut child = Command::new("/bin/sh").args(["-c", "while IFS= read -r dir; do cd \"$dir\" || exit; printf 'ready\\n'; done"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let mut input = child.stdin.take().unwrap();
         let mut output = BufReader::new(child.stdout.take().unwrap());
         let mut observed = Vec::new();

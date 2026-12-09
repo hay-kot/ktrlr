@@ -64,9 +64,7 @@ fn parse_for_os(text: &str, os: &str) -> Vec<Note> {
     // Indented lines after an item belong to it; a blank line between them is kept once one follows.
     let mut in_item = false;
     let mut blank = false;
-    let applies = |platforms: &str| {
-        platforms.trim().is_empty() || platforms.split_whitespace().any(|platform| platform == os)
-    };
+    let applies = |platforms: &str| platforms.trim().is_empty() || platforms.split_whitespace().any(|platform| platform == os);
     let mut lines = text.lines().peekable();
     while let Some(raw) = lines.next() {
         let line = raw.trim();
@@ -106,17 +104,18 @@ fn parse_for_os(text: &str, os: &str) -> Vec<Note> {
                 fixed = false;
                 section.clear();
             } else if let Some(url) = line.strip_prefix("![").and_then(|s| s.split_once("](")).and_then(|(_, s)| s.strip_suffix(')')) {
-                if item_visible && url.starts_with("https://") && let Some(item) = note.items.last_mut() {
+                if item_visible
+                    && url.starts_with("https://")
+                    && let Some(item) = note.items.last_mut()
+                {
                     item.media.push(Media { path: url.into(), ..Media::default() });
                 }
             } else if let Some(text) = line.strip_prefix("- ") {
                 in_item = true;
-                item_visible = lines.peek()
-                    .map(|line| line.trim())
-                    .and_then(|line| line.strip_prefix("<!-- only "))
-                    .and_then(|line| line.strip_suffix("-->"))
-                    .is_none_or(applies);
-                if !item_visible { continue; }
+                item_visible = lines.peek().map(|line| line.trim()).and_then(|line| line.strip_prefix("<!-- only ")).and_then(|line| line.strip_suffix("-->")).is_none_or(applies);
+                if !item_visible {
+                    continue;
+                }
                 let (marker, text) = marker(text);
                 note.items.push(Item { area: area.clone(), section: section.clone(), markdown: text.into(), marker, fixed, ..Item::default() });
             }
@@ -160,10 +159,7 @@ impl Launch {
             // Since the last version that ran; with nothing new, this version's own notes.
             None => (self.previous.as_deref().filter(|v| crate::update::newer(&self.running, v)), self.running.as_str()),
         };
-        notes.iter().filter(|n| {
-            !crate::update::newer(&n.version, upper)
-                && lower.map_or(n.version == upper, |lower| crate::update::newer(&n.version, lower))
-        }).cloned().collect()
+        notes.iter().filter(|n| !crate::update::newer(&n.version, upper) && lower.map_or(n.version == upper, |lower| crate::update::newer(&n.version, lower))).cloned().collect()
     }
 }
 
@@ -183,15 +179,21 @@ fn save(record: &Record) {
         std::fs::write(&temp, bytes)?;
         std::fs::rename(temp, file)
     });
-    if let Err(e) = result { tracing::warn!("update notes state: {e}"); }
+    if let Err(e) = result {
+        tracing::warn!("update notes state: {e}");
+    }
 }
 
 /// Called once the live window has connected and synchronized successfully.
 pub fn started(first_install: bool) {
     // Test windows aren't launches: a spotlight release would open What's new over every one.
-    if cfg!(test) { return; }
+    if cfg!(test) {
+        return;
+    }
     let mut launch = LAUNCH.lock().unwrap();
-    if launch.is_some() { return; }
+    if launch.is_some() {
+        return;
+    }
     let record = std::fs::read(path("update-notes.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let state = Launch::new(record, env!("CARGO_PKG_VERSION"), first_install);
     save(&state.record);
@@ -201,7 +203,9 @@ pub fn started(first_install: bool) {
 
 pub fn cache(text: &str) {
     let notes = parse(text);
-    if notes.is_empty() { return; }
+    if notes.is_empty() {
+        return;
+    }
     *FETCHED.lock().unwrap() = Some(notes.clone());
     std::thread::spawn(move || fetch_media(&notes));
     if let Err(e) = std::fs::write(path("update-notes-cache.md"), text) {
@@ -215,20 +219,27 @@ pub fn has(version: &str) -> bool {
 
 fn all() -> Vec<Note> {
     let mut notes = parse(include_str!("../CHANGELOG.md"));
-    let fetched = FETCHED.lock().unwrap().get_or_insert_with(|| {
-        std::fs::read_to_string(path("update-notes-cache.md")).map(|s| parse(&s)).unwrap_or_default()
-    }).clone();
+    let fetched = FETCHED.lock().unwrap().get_or_insert_with(|| std::fs::read_to_string(path("update-notes-cache.md")).map(|s| parse(&s)).unwrap_or_default()).clone();
     // The running binary's curated notes win over cached copies of its releases.
     for note in fetched {
-        if !notes.iter().any(|n| n.version == note.version) { notes.push(note); }
+        if !notes.iter().any(|n| n.version == note.version) {
+            notes.push(note);
+        }
     }
-    notes.sort_by(|a, b| if crate::update::newer(&a.version, &b.version) { std::cmp::Ordering::Less } else if crate::update::newer(&b.version, &a.version) { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Equal });
+    notes.sort_by(|a, b| {
+        if crate::update::newer(&a.version, &b.version) {
+            std::cmp::Ordering::Less
+        } else if crate::update::newer(&b.version, &a.version) {
+            std::cmp::Ordering::Greater
+        } else {
+            std::cmp::Ordering::Equal
+        }
+    });
     notes
 }
 
 fn media_path(url: &str) -> std::path::PathBuf {
-    let preview = std::env::var_os("KTRLR_NOTES_MEDIA_DIR").is_some()
-        && local_media_path(url, std::path::Path::new("")).is_some();
+    let preview = std::env::var_os("KTRLR_NOTES_MEDIA_DIR").is_some() && local_media_path(url, std::path::Path::new("")).is_some();
     path(if preview { "update-notes-preview" } else { "update-notes-media" }).join(crate::update::sha256(url.as_bytes()))
 }
 
@@ -259,20 +270,27 @@ fn preview_media(url: &str) -> bool {
 
 fn fetch_media(notes: &[Note]) {
     let dir = path("update-notes-media");
-    if std::fs::create_dir_all(&dir).is_err() { return; }
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
     for media in notes.iter().flat_map(|n| &n.items).flat_map(|item| &item.media) {
         let url = &media.path;
-        if preview_media(url) { continue; }
+        if preview_media(url) {
+            continue;
+        }
         let file = media_path(url);
-        if file.is_file() { continue; }
+        if file.is_file() {
+            continue;
+        }
         // The same URL may be in both the startup and newly fetched feed.
         let temp = file.with_extension(format!("{:?}.new", std::thread::current().id()));
         let result = crate::spawn::command(crate::update::system("curl"))
             .args(["-fsSL", "--max-time", "30", "--max-filesize", "16777216", "-o"])
-            .arg(&temp).arg(url).stdin(std::process::Stdio::null()).output();
-        if result.is_ok_and(|out| out.status.success())
-            && std::fs::rename(&temp, &file).is_ok()
-        {
+            .arg(&temp)
+            .arg(url)
+            .stdin(std::process::Stdio::null())
+            .output();
+        if result.is_ok_and(|out| out.status.success()) && std::fs::rename(&temp, &file).is_ok() {
             MEDIA.lock().unwrap().0.remove(&file);
         }
         let _ = std::fs::remove_file(temp);
@@ -281,7 +299,9 @@ fn fetch_media(notes: &[Note]) {
 
 fn cached_media(file: &std::path::Path, root: &std::path::Path) -> Option<Media> {
     let (width, height) = image::ImageReader::open(file).ok()?.with_guessed_format().ok()?.into_dimensions().ok()?;
-    if width == 0 || height == 0 { return None; }
+    if width == 0 || height == 0 {
+        return None;
+    }
     Some(Media { path: file.strip_prefix(root).ok()?.to_string_lossy().into_owned(), width, height })
 }
 
@@ -314,32 +334,35 @@ pub struct FeedNote {
 }
 
 fn marked(notes: Vec<Note>, running: &str) -> Vec<FeedNote> {
-    notes.into_iter().map(|note| {
-        let state = if note.version == running {
-            Some("installed")
-        } else if crate::update::newer(&note.version, running) {
-            Some("newer")
-        } else {
-            None
-        };
-        FeedNote { note, state }
-    }).collect()
+    notes
+        .into_iter()
+        .map(|note| {
+            let state = if note.version == running {
+                Some("installed")
+            } else if crate::update::newer(&note.version, running) {
+                Some("newer")
+            } else {
+                None
+            };
+            FeedNote { note, state }
+        })
+        .collect()
 }
 
 /// Keeps the media already on disk, as local paths; the rest is still downloading or failed.
 fn with_media(mut notes: Vec<Note>) -> Vec<Note> {
     for note in &mut notes {
         for item in &mut note.items {
-            item.media = item.media.iter().filter_map(|media| {
-                let preview = preview_media(&media.path);
-                let file = media_path(&media.path);
-                let root = crate::mods::app_dir();
-                if preview {
-                    cached_media(&file, &root)
-                } else {
-                    MEDIA.lock().unwrap().get(&file, &root)
-                }
-            }).collect();
+            item.media = item
+                .media
+                .iter()
+                .filter_map(|media| {
+                    let preview = preview_media(&media.path);
+                    let file = media_path(&media.path);
+                    let root = crate::mods::app_dir();
+                    if preview { cached_media(&file, &root) } else { MEDIA.lock().unwrap().get(&file, &root) }
+                })
+                .collect();
         }
     }
     notes
@@ -494,7 +517,13 @@ mod tests {
     fn local_media_is_limited_to_canonical_media_urls() {
         let dir = std::path::Path::new("/var/tmp/media");
         assert_eq!(local_media_path("https://media.example.com/0.1.4/peek.webp", dir), Some(dir.join("0.1.4/peek.webp")));
-        for url in ["http://media.example.com/0.1.4/peek.webp", "https://media.example.com/../peek.webp", "https://media.example.com/0.1.4/a/b.webp", "https://media.example.com/0.1.4/%2e%2e", "https://media.example.com/0.1.4/a.webp?query"] {
+        for url in [
+            "http://media.example.com/0.1.4/peek.webp",
+            "https://media.example.com/../peek.webp",
+            "https://media.example.com/0.1.4/a/b.webp",
+            "https://media.example.com/0.1.4/%2e%2e",
+            "https://media.example.com/0.1.4/a.webp?query",
+        ] {
             assert!(local_media_path(url, dir).is_none());
         }
     }
@@ -530,7 +559,9 @@ mod tests {
 
     #[test]
     fn sections_and_item_media() {
-        let notes = parse("## [1.8.0] - 2026-10-23\n### New\n- **A headline.** Its detail.\n![demo](https://example.com/demo.png)\n- **Another headline.** More detail.\n![bad](http://example.com/no.png)\n### Fixed\n- A short fix.\n## [1.7.0] - 2026-10-22\n- Plain item.\n");
+        let notes = parse(
+            "## [1.8.0] - 2026-10-23\n### New\n- **A headline.** Its detail.\n![demo](https://example.com/demo.png)\n- **Another headline.** More detail.\n![bad](http://example.com/no.png)\n### Fixed\n- A short fix.\n## [1.7.0] - 2026-10-22\n- Plain item.\n",
+        );
         assert_eq!(notes[0].items.iter().map(|i| i.section.as_str()).collect::<Vec<_>>(), ["New", "New", "Fixes"], "Fixed reads as Fixes");
         assert_eq!(notes[1].items[0].section, "");
         let items = &notes[0].items;

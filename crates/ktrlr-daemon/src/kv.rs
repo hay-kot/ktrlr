@@ -5,10 +5,10 @@
 use std::path::Path;
 use std::time::Duration;
 
+use ktrlr_kernel::Timestamp;
 use ktrlr_ops::core::kv::{DEFAULT_LIST_LIMIT, KvDelete, KvEntry, KvGet, KvList, KvListOut, KvSet};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
-use ktrlr_kernel::Timestamp;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
@@ -61,7 +61,11 @@ impl KvStore {
             .optional()
             .map_err(store_error)?;
         let (value, version, updated_at) = match found {
-            Some((text, version, at)) => (text.map_or(Ok(Value::Null), |t| serde_json::from_str(&t)).map_err(|e| RpcError::new(ErrorKind::Internal, format!("kv store holds bad JSON: {e}")))?, version as u64, Some(Timestamp(at))),
+            Some((text, version, at)) => (
+                text.map_or(Ok(Value::Null), |t| serde_json::from_str(&t)).map_err(|e| RpcError::new(ErrorKind::Internal, format!("kv store holds bad JSON: {e}")))?,
+                version as u64,
+                Some(Timestamp(at)),
+            ),
             None => (Value::Null, 0, None),
         };
         Ok(KvEntry { machine: LOCAL.to_owned(), ns: ns.to_owned(), key: key.to_owned(), value, version, updated_at })
@@ -98,10 +102,7 @@ impl KvStore {
 
     pub fn list(&self, ns: &str, prefix: Option<&str>, limit: usize) -> Result<KvListOut, RpcError> {
         let pattern = format!("{}%", prefix.unwrap_or_default().replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
-        let mut stmt = self
-            .conn
-            .prepare("SELECT key FROM kv WHERE machine = ? AND ns = ? AND value IS NOT NULL AND key LIKE ? ESCAPE '\\' ORDER BY key LIMIT ?")
-            .map_err(store_error)?;
+        let mut stmt = self.conn.prepare("SELECT key FROM kv WHERE machine = ? AND ns = ? AND value IS NOT NULL AND key LIKE ? ESCAPE '\\' ORDER BY key LIMIT ?").map_err(store_error)?;
         let keys: Vec<String> = stmt.query_map(params![LOCAL, ns, pattern, limit as i64 + 1], |row| row.get(0)).map_err(store_error)?.collect::<Result<_, _>>().map_err(store_error)?;
         let more = keys.len() > limit;
         let entries = keys.iter().take(limit).map(|key| Self::row(&self.conn, ns, key)).collect::<Result<_, _>>()?;

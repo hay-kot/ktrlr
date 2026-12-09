@@ -69,11 +69,7 @@ impl Field {
 enum Node {
     Text(String),
     Field { field: Field, quoted: bool },
-    If {
-        cond: Field,
-        then: Vec<Node>,
-        otherwise: Vec<Node>,
-    },
+    If { cond: Field, then: Vec<Node>, otherwise: Vec<Node> },
 }
 
 /// A parsed command template.
@@ -107,12 +103,7 @@ fn is_space(c: char) -> bool {
 /// manifest can break a long invocation across lines. It runs on the source,
 /// never on rendered output, so a newline inside a quoted value survives.
 fn join_lines(command: &str) -> String {
-    command
-        .split('\n')
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
+    command.split('\n').map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
 enum Item {
@@ -164,11 +155,7 @@ fn lex(src: &str) -> Result<Vec<Item>, Error> {
 }
 
 fn push_text(items: &mut Vec<Item>, text: &str, trim_start: bool) {
-    let text = if trim_start {
-        text.trim_start_matches(is_space)
-    } else {
-        text
-    };
+    let text = if trim_start { text.trim_start_matches(is_space) } else { text };
     if !text.is_empty() {
         items.push(Item::Text(text.to_owned()));
     }
@@ -176,11 +163,7 @@ fn push_text(items: &mut Vec<Item>, text: &str, trim_start: bool) {
 
 enum Frame {
     Root,
-    If {
-        cond: Field,
-        then: Vec<Node>,
-        in_else: bool,
-    },
+    If { cond: Field, then: Vec<Node>, in_else: bool },
 }
 
 struct Parser {
@@ -189,11 +172,7 @@ struct Parser {
 
 impl Parser {
     fn push(&mut self, node: Node) {
-        self.frames
-            .last_mut()
-            .expect("the root frame is never popped")
-            .1
-            .push(node);
+        self.frames.last_mut().expect("the root frame is never popped").1.push(node);
     }
 
     fn action(&mut self, body: &str) -> Result<(), Error> {
@@ -207,36 +186,15 @@ impl Parser {
                     return Err(unsupported(format!("condition {:?}", body)));
                 };
                 let cond = Field::parse(operand)?;
-                self.frames.push((
-                    Frame::If {
-                        cond,
-                        then: Vec::new(),
-                        in_else: false,
-                    },
-                    Vec::new(),
-                ));
+                self.frames.push((Frame::If { cond, then: Vec::new(), in_else: false }, Vec::new()));
             }
             "else" => {
                 if words.len() != 1 {
                     return Err(unsupported(format!("construct {:?}", body)));
                 }
-                let (frame, nodes) = self
-                    .frames
-                    .pop()
-                    .expect("the root frame is never popped");
+                let (frame, nodes) = self.frames.pop().expect("the root frame is never popped");
                 match frame {
-                    Frame::If {
-                        cond,
-                        in_else: false,
-                        ..
-                    } => self.frames.push((
-                        Frame::If {
-                            cond,
-                            then: nodes,
-                            in_else: true,
-                        },
-                        Vec::new(),
-                    )),
+                    Frame::If { cond, in_else: false, .. } => self.frames.push((Frame::If { cond, then: nodes, in_else: true }, Vec::new())),
                     Frame::If { .. } => return Err(syntax("unexpected {{else}} in if")),
                     Frame::Root => return Err(syntax("unexpected {{else}}")),
                 }
@@ -248,28 +206,12 @@ impl Parser {
                 if self.frames.len() == 1 {
                     return Err(syntax("unexpected {{end}}"));
                 }
-                let (frame, nodes) = self
-                    .frames
-                    .pop()
-                    .expect("the root frame is never popped");
-                let Frame::If {
-                    cond,
-                    then,
-                    in_else,
-                } = frame
-                else {
+                let (frame, nodes) = self.frames.pop().expect("the root frame is never popped");
+                let Frame::If { cond, then, in_else } = frame else {
                     unreachable!("only the root frame is not an if");
                 };
-                let (then, otherwise) = if in_else {
-                    (then, nodes)
-                } else {
-                    (nodes, Vec::new())
-                };
-                self.push(Node::If {
-                    cond,
-                    then,
-                    otherwise,
-                });
+                let (then, otherwise) = if in_else { (then, nodes) } else { (nodes, Vec::new()) };
+                self.push(Node::If { cond, then, otherwise });
             }
             "shq" => {
                 let [_, operand] = words[..] else {
@@ -278,18 +220,13 @@ impl Parser {
                 self.push(quoted_field(operand)?);
             }
             word if word.starts_with('.') => match words[1..] {
-                [] => self.push(Node::Field {
-                    field: Field::parse(word)?,
-                    quoted: false,
-                }),
+                [] => self.push(Node::Field { field: Field::parse(word)?, quoted: false }),
                 ["|", "shq"] => self.push(quoted_field(word)?),
                 _ => return Err(unsupported(format!("pipeline {:?}", body))),
             },
             word => {
                 let name = word.trim_start_matches(['/', '*']);
-                let what = if matches!(name, "range" | "with" | "define" | "template" | "block"
-                    | "break" | "continue")
-                {
+                let what = if matches!(name, "range" | "with" | "define" | "template" | "block" | "break" | "continue") {
                     format!("action {name:?}")
                 } else if word.starts_with("/*") {
                     "comment".to_owned()
@@ -310,18 +247,13 @@ fn quoted_field(operand: &str) -> Result<Node, Error> {
     if field == Field::Resume {
         return Err(syntax("shq needs a string, but .Resume is a bool"));
     }
-    Ok(Node::Field {
-        field,
-        quoted: true,
-    })
+    Ok(Node::Field { field, quoted: true })
 }
 
 /// Parses `src` after folding it onto one line, as Hive does.
 pub fn parse(src: &str) -> Result<Template, Error> {
     let items = lex(&join_lines(src))?;
-    let mut parser = Parser {
-        frames: vec![(Frame::Root, Vec::new())],
-    };
+    let mut parser = Parser { frames: vec![(Frame::Root, Vec::new())] };
     for item in items {
         match item {
             Item::Text(text) => parser.push(Node::Text(text)),
@@ -332,10 +264,7 @@ pub fn parse(src: &str) -> Result<Template, Error> {
         return Err(syntax("unexpected EOF: missing {{end}}"));
     }
     let (_, nodes) = parser.frames.pop().expect("the root frame is present");
-    Ok(Template {
-        source: src.to_owned(),
-        nodes,
-    })
+    Ok(Template { source: src.to_owned(), nodes })
 }
 
 fn render_nodes(nodes: &[Node], vars: &Vars, out: &mut String) {
@@ -350,11 +279,7 @@ fn render_nodes(nodes: &[Node], vars: &Vars, out: &mut String) {
                     out.push_str(&text);
                 }
             }
-            Node::If {
-                cond,
-                then,
-                otherwise,
-            } => {
+            Node::If { cond, then, otherwise } => {
                 let branch = if cond.truthy(vars) { then } else { otherwise };
                 render_nodes(branch, vars, out);
             }
@@ -374,12 +299,7 @@ impl Template {
     }
 
     fn probe_vars(session_id: &'static str) -> Vars<'static> {
-        Vars {
-            dir: PROBE_DIR,
-            mcp_config: PROBE_MCP_CONFIG,
-            session_id,
-            ..Vars::default()
-        }
+        Vars { dir: PROBE_DIR, mcp_config: PROBE_MCP_CONFIG, session_id, ..Vars::default() }
     }
 
     /// Whether a launch can differ between a fresh start and a resume. It
@@ -391,10 +311,7 @@ impl Template {
         const PROBE_ID: &str = "resume-probe";
         let fresh_vars = Self::probe_vars(PROBE_ID);
         let fresh = self.render(&fresh_vars);
-        let resumed = self.render(&Vars {
-            resume: true,
-            ..fresh_vars
-        });
+        let resumed = self.render(&Vars { resume: true, ..fresh_vars });
         if fresh == resumed {
             return agent_reopens_by_session_id(&self.source) && fresh.contains(PROBE_ID);
         }
@@ -408,10 +325,7 @@ impl Template {
         const PROBE: &str = "prompt-probe'; exit 91\nsecond line";
         let bare_vars = Self::probe_vars("probe-session");
         let bare = self.render(&bare_vars);
-        let prompted = self.render(&Vars {
-            prompt: PROBE,
-            ..bare_vars
-        });
+        let prompted = self.render(&Vars { prompt: PROBE, ..bare_vars });
         bare != prompted && prompted.contains(&shq(PROBE))
     }
 
@@ -443,11 +357,7 @@ macro_rules! prompt_tail {
 
 macro_rules! claude_tail {
     () => {
-        concat!(
-            " --strict-mcp-config --mcp-config {{ .MCPConfig | shq }}",
-            " {{ if .Resume }}--resume{{ else }}--session-id{{ end }} {{ .SessionID }}",
-            prompt_tail!()
-        )
+        concat!(" --strict-mcp-config --mcp-config {{ .MCPConfig | shq }}", " {{ if .Resume }}--resume{{ else }}--session-id{{ end }} {{ .SessionID }}", prompt_tail!())
     };
 }
 
@@ -458,47 +368,13 @@ macro_rules! pi_tail {
 }
 
 static PRESETS: [Preset; 7] = [
-    Preset {
-        id: "claude-ask",
-        label: "Ask",
-        command: concat!("claude", claude_tail!()),
-    },
-    Preset {
-        id: "claude-auto",
-        label: "Auto",
-        command: concat!("claude --permission-mode acceptEdits", claude_tail!()),
-    },
-    Preset {
-        id: "claude-full",
-        label: "Full",
-        command: concat!("claude --dangerously-skip-permissions", claude_tail!()),
-    },
-    Preset {
-        id: "codex-ask",
-        label: "Ask",
-        command: concat!("codex", prompt_tail!()),
-    },
-    Preset {
-        id: "codex-auto",
-        label: "Auto",
-        command: concat!(
-            "codex --ask-for-approval on-request --sandbox workspace-write",
-            prompt_tail!()
-        ),
-    },
-    Preset {
-        id: "codex-full",
-        label: "Full",
-        command: concat!(
-            "codex --dangerously-bypass-approvals-and-sandbox",
-            prompt_tail!()
-        ),
-    },
-    Preset {
-        id: "pi",
-        label: "pi",
-        command: concat!("pi", pi_tail!()),
-    },
+    Preset { id: "claude-ask", label: "Ask", command: concat!("claude", claude_tail!()) },
+    Preset { id: "claude-auto", label: "Auto", command: concat!("claude --permission-mode acceptEdits", claude_tail!()) },
+    Preset { id: "claude-full", label: "Full", command: concat!("claude --dangerously-skip-permissions", claude_tail!()) },
+    Preset { id: "codex-ask", label: "Ask", command: concat!("codex", prompt_tail!()) },
+    Preset { id: "codex-auto", label: "Auto", command: concat!("codex --ask-for-approval on-request --sandbox workspace-write", prompt_tail!()) },
+    Preset { id: "codex-full", label: "Full", command: concat!("codex --dangerously-bypass-approvals-and-sandbox", prompt_tail!()) },
+    Preset { id: "pi", label: "pi", command: concat!("pi", pi_tail!()) },
 ];
 
 /// The shipped presets, in Hive's order. "Custom" is the editor's own entry.
@@ -513,13 +389,7 @@ mod tests {
     const HAYDEN: &str = "claude --dangerously-skip-permissions --strict-mcp-config --mcp-config {{ .MCPConfig | shq }} {{ if .Resume }}--resume{{ else }}--session-id{{ end }} {{ .SessionID }} {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}";
 
     fn vars<'a>(resume: bool, prompt: &'a str) -> Vars<'a> {
-        Vars {
-            dir: "/w/home lab",
-            mcp_config: "/w/home lab/.mcp.json",
-            session_id: "abc-123",
-            resume,
-            prompt,
-        }
+        Vars { dir: "/w/home lab", mcp_config: "/w/home lab/.mcp.json", session_id: "abc-123", resume, prompt }
     }
 
     fn render(src: &str, resume: bool, prompt: &str) -> String {
@@ -546,14 +416,8 @@ mod tests {
         let by_id = |id: &str| presets().iter().find(|p| p.id == id).unwrap().command;
         assert_eq!(by_id("claude-ask"), HAYDEN.replace(" --dangerously-skip-permissions", ""));
         assert_eq!(by_id("claude-full"), HAYDEN);
-        assert_eq!(
-            by_id("codex-ask"),
-            "codex {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}"
-        );
-        assert_eq!(
-            by_id("pi"),
-            "pi --approve --session-id {{ .SessionID }} {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}"
-        );
+        assert_eq!(by_id("codex-ask"), "codex {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}");
+        assert_eq!(by_id("pi"), "pi --approve --session-id {{ .SessionID }} {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}");
     }
 
     #[test]
@@ -612,10 +476,7 @@ mod tests {
 
     #[test]
     fn plain_fields_render_and_resume_prints_like_go() {
-        assert_eq!(
-            render("{{ .Dir }}|{{ .SessionID }}|{{ .Resume }}|{{ .Dir | shq }}", false, ""),
-            "/w/home lab|abc-123|false|'/w/home lab'"
-        );
+        assert_eq!(render("{{ .Dir }}|{{ .SessionID }}|{{ .Resume }}|{{ .Dir | shq }}", false, ""), "/w/home lab|abc-123|false|'/w/home lab'");
     }
 
     #[test]
@@ -623,10 +484,7 @@ mod tests {
         assert_eq!(render("a  {{- .SessionID -}}  b", false, ""), "aabc-123b");
         assert_eq!(render("a {{- .SessionID }} b", false, ""), "aabc-123 b");
         assert_eq!(render("a {{ .SessionID -}} b", false, ""), "a abc-123b");
-        assert_eq!(
-            render("x {{- if .Resume -}} y {{- else -}} n {{- end -}} z", false, ""),
-            "xnz"
-        );
+        assert_eq!(render("x {{- if .Resume -}} y {{- else -}} n {{- end -}} z", false, ""), "xnz");
     }
 
     #[test]
@@ -656,24 +514,13 @@ mod tests {
             ("{{ else if .Resume }}", "construct"),
         ] {
             let message = rejection(src);
-            assert!(
-                message.contains("unsupported") && message.contains(needle),
-                "{src}: {message}"
-            );
+            assert!(message.contains("unsupported") && message.contains(needle), "{src}: {message}");
         }
     }
 
     #[test]
     fn broken_structure_is_a_syntax_error() {
-        for src in [
-            "{{ if .Resume }}x",
-            "x{{ end }}",
-            "{{ else }}",
-            "{{ if .Resume }}a{{ else }}b{{ else }}c{{ end }}",
-            "{{ .Dir",
-            "{{ }}",
-            "{{ .Resume | shq }}",
-        ] {
+        for src in ["{{ if .Resume }}x", "x{{ end }}", "{{ else }}", "{{ if .Resume }}a{{ else }}b{{ else }}c{{ end }}", "{{ .Dir", "{{ }}", "{{ .Resume | shq }}"] {
             assert!(parse(src).is_err(), "{src}");
         }
     }

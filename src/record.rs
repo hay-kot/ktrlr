@@ -36,11 +36,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         [seconds, out] => (seconds, out.as_str()),
         _ => return Err(usage.into()),
     };
-    let seconds: f64 = seconds
-        .parse()
-        .ok()
-        .filter(|s: &f64| *s > 0.0 && *s <= MAX_SECONDS)
-        .ok_or(format!("seconds must be a number above 0 and at most {MAX_SECONDS}"))?;
+    let seconds: f64 = seconds.parse().ok().filter(|s: &f64| *s > 0.0 && *s <= MAX_SECONDS).ok_or(format!("seconds must be a number above 0 and at most {MAX_SECONDS}"))?;
     let out = PathBuf::from(out);
     if out.extension().is_none_or(|ext| !ext.eq_ignore_ascii_case("mp4")) {
         return Err("video path must end in .mp4".into());
@@ -80,8 +76,16 @@ fn ffmpeg_args(pattern: &Path, fps: u32, out: &Path) -> Vec<String> {
     args.extend(
         [
             // libx264 with yuv420p needs even dimensions.
-            "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-movflags", "+faststart",
+            "-vf",
+            "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "20",
+            "-movflags",
+            "+faststart",
         ]
         .map(String::from),
     );
@@ -90,15 +94,8 @@ fn ffmpeg_args(pattern: &Path, fps: u32, out: &Path) -> Vec<String> {
 }
 
 fn ffmpeg_run(ffmpeg: &Path, args: &[String]) -> Result<(), String> {
-    let output = std::process::Command::new(ffmpeg)
-        .args(args)
-        .output()
-        .map_err(|e| format!("cannot run {}: {e}", ffmpeg.display()))?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(format!("ffmpeg failed: {}", String::from_utf8_lossy(&output.stderr).trim()))
-    }
+    let output = std::process::Command::new(ffmpeg).args(args).output().map_err(|e| format!("cannot run {}: {e}", ffmpeg.display()))?;
+    if output.status.success() { Ok(()) } else { Err(format!("ffmpeg failed: {}", String::from_utf8_lossy(&output.stderr).trim())) }
 }
 
 fn shot(path: &Path) -> Result<(), String> {
@@ -137,8 +134,7 @@ fn record(opts: &Options, ffmpeg: &Path) -> Result<(), String> {
         let taken_at: Vec<Duration> = frames.iter().map(|(_, at)| *at).collect();
         for (slot, frame) in frames_for_slots(&taken_at, opts.fps, Duration::from_secs_f64(opts.seconds)).into_iter().enumerate() {
             let link = dir.join(format!("slot-{slot:05}.png"));
-            std::fs::hard_link(&frames[frame].0, &link).or_else(|_| std::fs::copy(&frames[frame].0, &link).map(drop))
-                .map_err(|e| format!("cannot write {}: {e}", link.display()))?;
+            std::fs::hard_link(&frames[frame].0, &link).or_else(|_| std::fs::copy(&frames[frame].0, &link).map(drop)).map_err(|e| format!("cannot write {}: {e}", link.display()))?;
         }
         // ffmpeg reads `%` in the folder as part of the sequence pattern.
         let pattern = PathBuf::from(dir.display().to_string().replace('%', "%%")).join("slot-%05d.png");

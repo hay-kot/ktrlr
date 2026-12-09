@@ -91,11 +91,7 @@ pub(crate) fn machine(written: Option<String>) -> Result<Option<String>, String>
 /// nothing to dedupe it on.
 pub fn candidates<'a>(messages: &'a [serde_json::Value], started: &std::collections::HashSet<String>) -> Vec<(String, &'a serde_json::Value)> {
     let mut seen = std::collections::HashSet::new();
-    messages
-        .iter()
-        .filter_map(|message| crate::notify::occurrence(message).map(|(id, _)| (id, message)))
-        .filter(|(id, _)| !started.contains(id) && seen.insert(id.clone()))
-        .collect()
+    messages.iter().filter_map(|message| crate::notify::occurrence(message).map(|(id, _)| (id, message))).filter(|(id, _)| !started.contains(id) && seen.insert(id.clone())).collect()
 }
 
 #[cfg(test)]

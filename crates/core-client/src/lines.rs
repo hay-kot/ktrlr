@@ -27,9 +27,17 @@ impl LineBuffer {
 
 /// What a decoded line says (`schema/README.md`, Events).
 pub enum Notice<'a> {
-    Event { seq: Option<u64>, kind: &'a str, terminal: &'a Value, data: &'a Value },
+    Event {
+        seq: Option<u64>,
+        kind: &'a str,
+        terminal: &'a Value,
+        data: &'a Value,
+    },
     /// Events were dropped: `terminals` is a fresh snapshot.
-    Missed { seq: Option<u64>, terminals: &'a Value },
+    Missed {
+        seq: Option<u64>,
+        terminals: &'a Value,
+    },
 }
 
 pub fn notice(line: &Value) -> Option<Notice<'_>> {

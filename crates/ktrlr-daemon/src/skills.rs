@@ -61,7 +61,10 @@ fn mcp_skill(catalog: &Catalog) -> RenderedSkill {
     for op in catalog.iter() {
         by_toolset.entry(op.spec.toolset).or_default().push(op);
     }
-    let mut body = frontmatter("ktrlr-mcp", "Drive ktrlr's daemon through the ktrl MCP server: tasks, sessions and chats, runs, terminals, machines and agent workspaces on this machine and the machines it links to.");
+    let mut body = frontmatter(
+        "ktrlr-mcp",
+        "Drive ktrlr's daemon through the ktrl MCP server: tasks, sessions and chats, runs, terminals, machines and agent workspaces on this machine and the machines it links to.",
+    );
     body.push_str("# The ktrl MCP server\n\n");
     body.push_str("The `ktrl` MCP server (`ktrl mcp`) serves every op of the ktrl daemon as a tool, named for the op with `_` for `.` (`task.create` is `task_create`; Claude shows it as `mcp__ktrl__task_create`, and as `mcp__plugin_ktrlr_ktrl__task_create` in a session that ktrlr wired). Each tool's description and input schema are the reference; this is the map. The same ops are on the command line as `ktrl <noun> <verb>` (`ktrl task create --help`).\n\n");
     body.push_str("- Ops take `machine` (default this one) or a machine-qualified id (`box/t-1a2b`); lists merge every machine.\n");
@@ -93,18 +96,25 @@ const CONFIG_SKILLS: &[(&str, &str, &[&str])] = &[
     (
         "ktrlr-setup",
         "Set up and change the ktrlr app: its config home and files, settings.json (the person: zoom, fonts, theme, sounds), features.json (pages, the conversation view, chats), programs.json, herdr-core, and how to edit safely and check the window.",
-        &["Two programs", "What you can and can't do", "Changing things safely", "Seeing the window", "The files", "The person: `settings.json`", "Features: `features.json`", "Programs: `programs.json`", "herdr-core (`hc`)", "Keep in mind"],
+        &[
+            "Two programs",
+            "What you can and can't do",
+            "Changing things safely",
+            "Seeing the window",
+            "The files",
+            "The person: `settings.json`",
+            "Features: `features.json`",
+            "Programs: `programs.json`",
+            "herdr-core (`hc`)",
+            "Keep in mind",
+        ],
     ),
     (
         "ktrlr-layouts",
         "Change how the ktrlr window looks and is arranged: spaces, tabs and terminals, layouts/*.json, blocks, pages, themes and colors, fonts, pane frames and floating blocks.",
         &["The model: spaces, tabs, terminals", "Layouts: `layouts/<name>.json`"],
     ),
-    (
-        "ktrlr-keys",
-        "Rebind keys in ktrlr's keys.json and look up the app commands a key, menu, palette row or mod can run.",
-        &["Keys: `keys.json`", "Commands"],
-    ),
+    ("ktrlr-keys", "Rebind keys in ktrlr's keys.json and look up the app commands a key, menu, palette row or mod can run.", &["Keys: `keys.json`", "Commands"]),
     (
         "ktrlr-mods",
         "Write and fix ktrlr mods: panels, views, status pills and link handlers in JavaScript on gpui-kit, in the config home or inside a plugin, with the ktrlr module (ktrlr.d.ts), mod.json, and `ktrlr check` before you finish.",

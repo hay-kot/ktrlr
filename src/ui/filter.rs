@@ -18,9 +18,9 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_base::input::{InputEvent, InputState};
 
+use super::mono;
 use super::select::{fuzzy_score, popover_chrome, row, search_row};
 use super::{Icon, MenuAt, icon, input_style, popover, warm};
-use super::mono;
 use crate::settings::{color as c, z};
 
 const WIDTH: f32 = 280.0;
@@ -74,7 +74,11 @@ fn order(values: &[FilterValue], pinned: &[bool]) -> Vec<usize> {
 enum Row {
     Field(usize),
     /// `qualified`: shown as "Field: value", from a search on level one.
-    Value { field: usize, value: usize, qualified: bool },
+    Value {
+        field: usize,
+        value: usize,
+        qualified: bool,
+    },
 }
 
 type Pinned = HashSet<(SharedString, SharedString)>;
@@ -326,7 +330,12 @@ pub fn checkbox(checked: bool) -> Div {
 fn row_element(menu: &Entity<FilterMenu>, id: &SharedString, index: usize, view: &RowView, at: bool) -> Stateful<Div> {
     let (target, row_kind) = (menu.clone(), view.row);
     let selector = format!("{id}-row-{index}");
-    let frame = row((id.clone(), index), at, true).w_full().h(z(ROW_HEIGHT)).cursor_pointer().debug_selector(move || selector).on_click(move |_, window, cx| target.update(cx, |this, cx| this.activate(row_kind, window, cx)));
+    let frame = row((id.clone(), index), at, true)
+        .w_full()
+        .h(z(ROW_HEIGHT))
+        .cursor_pointer()
+        .debug_selector(move || selector)
+        .on_click(move |_, window, cx| target.update(cx, |this, cx| this.activate(row_kind, window, cx)));
     let label = |text: &SharedString| div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(z(tokens::text::FIELD)).text_color(c("foreground")).child(text.clone());
     match &view.look {
         Look::Field { icon: glyph, label: text, hint } => frame
@@ -361,7 +370,11 @@ impl Render for FilterMenu {
         .track_scroll(&self.scroll)
         .w_full()
         .h((z(ROW_HEIGHT) * count as f32).min(z(ROWS_MAX)));
-        let body = if count == 0 { div().px(z(10.0)).py(z(12.0)).text_size(z(tokens::text::BODY)).text_color(c("dim")).child("No matches").into_any_element() } else { div().p(z(6.0)).child(list).into_any_element() };
+        let body = if count == 0 {
+            div().px(z(10.0)).py(z(12.0)).text_size(z(tokens::text::BODY)).text_color(c("dim")).child("No matches").into_any_element()
+        } else {
+            div().p(z(6.0)).child(list).into_any_element()
+        };
         let header = self.level.as_ref().and_then(|key| self.fields.iter().find(|f| &f.key == key)).map(|field| {
             let back = menu.clone();
             div()
