@@ -312,6 +312,12 @@ impl Tabs {
         Some(id)
     }
 
+    /// The ids of the tabs `close_others` (all but `id`) or `close_right` (those after it) closes, in bar order.
+    pub fn others(&self, id: &str, right_only: bool) -> Result<Vec<String>, String> {
+        let at = self.open.iter().position(|t| t.id == id).ok_or_else(|| format!("no page {id:?}"))?;
+        Ok(self.open.iter().enumerate().filter(|(i, _)| *i != at && (!right_only || *i > at)).map(|(_, t)| t.id.clone()).collect())
+    }
+
     /// Opens a new tab of a view's kind showing that view, after the active tab's kind's last tab.
     pub fn open_view(&mut self, kind: &str, view: &crate::views::View, kinds: &[Kind]) -> Result<String, String> {
         let k = kinds.iter().find(|k| k.layout == kind).ok_or_else(|| format!("no page kind {kind:?} is on"))?;
@@ -542,6 +548,31 @@ mod tests {
 
     fn kinds() -> [Kind; 3] {
         [kind("code", true), kind("tasks", false), kind("inbox", true)]
+    }
+
+    #[test]
+    fn close_others_and_close_right_name_the_tabs_they_close_and_a_closed_tab_reopens_in_its_place() {
+        let k = kinds();
+        let mut t = Tabs::default();
+        t.sync(&k);
+        t.open("tasks", &k);
+        t.open("tasks", &k);
+        t.open("inbox", &k);
+        assert_eq!(ids(&t), ["code", "tasks-1", "tasks-2", "inbox"]);
+        assert_eq!(t.others("tasks-1", false).unwrap(), ["code", "tasks-2", "inbox"]);
+        assert_eq!(t.others("tasks-1", true).unwrap(), ["tasks-2", "inbox"]);
+        assert!(t.others("inbox", true).unwrap().is_empty());
+        assert!(t.others("gone", false).is_err());
+
+        let closed = t.get("tasks-2").unwrap().clone();
+        t.close("tasks-2", &k).unwrap();
+        t.open("tasks", &k);
+        assert_eq!(t.reopen(closed, 2, &k).as_deref(), Some("tasks-3"), "its id was taken again, so it gets a new one");
+        assert_eq!(ids(&t), ["code", "tasks-1", "tasks-3", "inbox", "tasks-2"]);
+        assert_eq!(t.active.as_deref(), Some("tasks-3"));
+        let inbox = t.get("inbox").unwrap().clone();
+        assert_eq!(t.reopen(inbox, 0, &k).as_deref(), Some("inbox"), "a single kind's open tab is shown, not doubled");
+        assert_eq!(t.open.len(), 5);
     }
 
     #[test]

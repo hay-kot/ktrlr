@@ -468,6 +468,13 @@ pub const COMMANDS: &[Command] = &[
         "Make a tab in a space (default: the selected one; name default: none, so it's called by its number) with a terminal in folder (default: the focused terminal's), optionally an agent (argv) and its first message (task) or a launcher from settings.json (`launcher`: its id); or with a mod as its only pane (`mod`, its `props`: a file, a board), or a view (`view`: a kind from viewKinds() such as tasks, in the spaces its `where` names; `props` default to the space's machine and, in a session, its repo as `scope`). It is shown at once; focus false adds it last in its space and keeps the shown space and the target space's selected tab. machine without space puts it in that machine's plain terminals space (empty or local: this computer's `terminals`, else `<machine>/terminals`), which holds terminals no session owns and is made with its first tab. With no space open, it goes to the plain terminals space of the machine the shown Code tab is scoped to (this computer's when it names none or several).",
     ),
     cmd("tab.close", &[opt("id"), opt("confirmed")], "Close a tab and end its terminals. tab.reopen brings it back."),
+    cmd("tab.close_others", &[opt("id")], "Close every other tab of a tab's space (default: the selected tab), as tab.close does each one; tab.reopen brings them back one by one."),
+    cmd("tab.close_right", &[opt("id")], "Close the tabs after a tab in its space (default: the selected tab), as tab.close does each one."),
+    cmd(
+        "tab.duplicate",
+        &[opt("id")],
+        "Copy a tab (default: the selected one) right after it, with its splits and views. Terminals start new in the copy, as tab.reopen starts them: a session's agent, shell or launch terminal (a second agent beside the first), a plain one as a shell in its folder.",
+    ),
     cmd(
         "tab.reopen",
         &[],
@@ -657,6 +664,8 @@ pub const COMMANDS: &[Command] = &[
     ),
     cmd("saved_view.delete", &[req("kind"), req("id")], "Delete a saved view. Its tabs stay open with their queries and go back to their page's own title."),
     cmd("page.close", &[req("id")], "Close a page tab. Any page closes; closing the last one leaves Code."),
+    cmd("page.close_others", &[opt("id")], "Close every other page tab (default: the shown one) and show it; tab.reopen brings them back one by one."),
+    cmd("page.close_right", &[opt("id")], "Close the page tabs after one (default: the shown one)."),
     cmd(
         "tasks.open",
         &[opt("id"), opt("view"), opt("query"), opt("group"), opt("show_empty")],

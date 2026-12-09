@@ -1,4 +1,4 @@
-//! Reopening what a person closed (`tab.reopen`): the window records a tab, a page tab or a stopped session as it
+//! Reopening what a person closed (`tab.reopen`), and `tab.duplicate`, which rebuilds a live tab the same way: the window records a tab, a page tab or a stopped session as it
 //! closes (`crate::closed_tabs`), and brings the newest back. A closed terminal is gone, so a reopened tab starts new
 //! ones in their places: a session's through `session.open` by name, a plain one as a fresh shell in its folder.
 
@@ -201,6 +201,15 @@ impl AppWindow {
         self.model.move_tab(&tab_id, at + 1);
         self.model.select_tab(&tab_id);
         Ok(json!({ "space": space.id, "tab": tab_id }))
+    }
+
+    /// `tab.duplicate`: a copy of a live tab right after it, rebuilt as a reopened tab is, so its terminals start new.
+    pub(super) fn duplicate_tab(&mut self, id: &str, window: &Window) -> Result<Value, String> {
+        let space = self.model.space_of(id).filter(|s| !s.is_window_space()).ok_or_else(|| format!("no tab {id:?} to duplicate"))?;
+        let at = space.tabs.iter().position(|t| t.id == id).ok_or_else(|| format!("no tab {id:?}"))?;
+        let tab = &space.tabs[at];
+        let copy = self.closed_tab(space, at + 1, &tab.name, tab.root.clone());
+        self.reopen_tab(copy, window)
     }
 
     /// A session's terminal again, by name; a launch terminal the session no longer has starts as a shell.

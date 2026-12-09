@@ -14,6 +14,16 @@ const RADIUS = shell().radius;
 const MENU_ROW = shell().row.menu;
 const FADE = shell().fade;
 
+// Close other tabs and Close tabs to the right, faded when there is nothing to close.
+function closeMany(command, ids, at, id) {
+  const others = ids.length > 1 ? false : "It is the only tab";
+  const right = at >= 0 && at < ids.length - 1 ? false : "No tabs to its right";
+  return [
+    ["Close other tabs", `${command}_others`, { id }, false, others],
+    ["Close tabs to the right", `${command}_right`, { id }, false, right],
+  ];
+}
+
 // The app keeps the count of closed tabs tab.reopen can bring back (src/closed_tabs.rs).
 function reopenItem() {
   return ["Reopen closed tab", "tab.reopen", {}, false, Number(shared("tabs.closed") ?? 0) > 0 ? false : "Nothing was closed"];
@@ -88,6 +98,7 @@ function items(p) {
         ...(pages().find((pg) => pg.id === tg.id)?.view ? [["Icon…", "saved_view.icon", { id: tg.id }]] : []),
         ...(tg.single ? [] : [["Duplicate", "page.duplicate", { id: tg.id }]]),
         ["Close", "page.close", { id: tg.id }],
+        ...closeMany("page.close", pages().map((pg) => pg.id), pages().findIndex((pg) => pg.id === tg.id), tg.id),
         reopenItem(),
       ];
     case "view": {
@@ -115,11 +126,14 @@ function items(p) {
     case "tab": {
       // A tab holding one terminal pins that terminal; a split tab has no single one to name.
       const held = panes().filter((pane) => pane.tab === tg.id && pane.terminal);
+      const siblings = (spaces().find((s) => (s.tabs ?? []).some((c) => c.id === tg.id))?.tabs ?? []).map((c) => c.id);
       return [
         ["Rename", "tab.rename", { id: tg.id }],
         ...(held.length === 1 ? [pinItem(held[0].terminal)] : []),
         ["New tab", "tab.new", { space: tg.space }],
+        ["Duplicate tab", "tab.duplicate", { id: tg.id }],
         ["Close", "tab.close", { id: tg.id }],
+        ...closeMany("tab.close", siblings, siblings.indexOf(tg.id), tg.id),
         reopenItem(),
       ];
     }

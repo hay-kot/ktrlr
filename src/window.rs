@@ -6891,6 +6891,9 @@ impl AppWindow {
                 | "space.move"
                 | "tab.new"
                 | "tab.close"
+                | "tab.close_others"
+                | "tab.close_right"
+                | "tab.duplicate"
                 | "tab.rename"
                 | "tab.move"
                 | "tab.join"
@@ -8318,6 +8321,23 @@ impl AppWindow {
                 self.close_terminals(addrs, cx);
                 self.end_conversations(extras, window, cx);
             }
+            "tab.close_others" | "tab.close_right" => {
+                let Some(id) = Self::owned(a, "id").or(active_ctx) else { return self.fail("no tab") };
+                let Some(space) = self.model.space_of(&id).filter(|s| s.tab(&id).is_some()) else { return self.fail(format!("no tab {id:?}")) };
+                let at = space.tabs.iter().position(|t| t.id == id).unwrap_or(0);
+                let doomed: Vec<String> = space.tabs.iter().enumerate().filter(|(i, _)| *i != at && (name == "tab.close_others" || *i > at)).map(|(_, t)| t.id.clone()).collect();
+                self.model.select_tab(&id);
+                // Right to left, so tab.reopen, newest first, puts each back at its own index.
+                for tab in doomed.into_iter().rev() {
+                    self.dispatch("tab.close", &json!({ "id": tab }), person, window, cx);
+                }
+            }
+            "tab.duplicate" => {
+                let Some(id) = Self::owned(a, "id").or(active_ctx) else { return self.fail("no tab to duplicate") };
+                let r = self.duplicate_tab(&id, window);
+                self.answer(r);
+                self.sync_pane_views(window, cx);
+            }
             "tab.reopen" => {
                 let r = self.reopen_closed(window, cx);
                 self.answer(r);
@@ -9090,6 +9110,21 @@ impl AppWindow {
                     return self.fail(e);
                 }
                 crate::pages::save(&tabs);
+                return;
+            }
+            "page.close_others" | "page.close_right" => {
+                let kinds = crate::pages::kinds();
+                let tabs = crate::pages::load(&kinds);
+                let Some(id) = Self::owned(a, "id").or_else(|| tabs.active.clone()) else { return self.fail("no page") };
+                let doomed = match tabs.others(&id, name == "page.close_right") {
+                    Ok(doomed) => doomed,
+                    Err(e) => return self.fail(e),
+                };
+                self.dispatch("page.select", &json!({ "id": id }), person, window, cx);
+                // Right to left, so tab.reopen puts each back at its own index.
+                for page in doomed.into_iter().rev() {
+                    self.dispatch("page.close", &json!({ "id": page }), person, window, cx);
+                }
                 return;
             }
             "page.open" | "page.select" | "page.close" | "saved_view.open" => {
@@ -14854,6 +14889,55 @@ mod tests {
             let tabs = crate::pages::load(&crate::pages::kinds());
             let page = reply["page"].as_str().expect("the page tab is back");
             assert_eq!((tabs.open.iter().position(|t| t.id == page), tabs.get(page).and_then(|t| t.name.as_deref())), (Some(1), Some("mine")));
+        });
+    }
+
+    #[test]
+    fn tab_menu_actions_close_others_close_right_and_duplicate() {
+        in_own_process("tab_menu_actions");
+    }
+
+    /// t-x1cunfd1: Close other tabs and Close tabs to the right close through tab.close, so tab.reopen brings each
+    /// back in its place; Duplicate tab copies a tab after it with new terminals.
+    #[gpui::test]
+    fn tab_menu_actions(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("tab_menu_actions") {
+            return;
+        }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "repo": "a/app",
+            "terminals": [{"name": "shell", "role": "shell", "address": "t1"}, {"name": "shell-2", "role": "shell", "address": "t2"}, {"name": "shell-3", "role": "shell", "address": "t3"}, {"name": "claude", "role": "agent", "address": "t4", "slot": "main"}]})]);
+        view.update_in(cx, |this, window, cx| {
+            this.documents.entry(String::new()).or_default().available = true;
+            this.model.add_space("s-1", "app", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
+            for (id, pane, t) in [("b", "pb", "t2"), ("c", "pc", "t3"), ("d", "pd", "t4")] {
+                this.model.space_mut("s-1").unwrap().tabs.push(crate::model::Tab::new(id, id, pane, t));
+            }
+            this.sync(window, cx);
+            let ids = |this: &super::AppWindow| this.model.space("s-1").unwrap().tabs.iter().map(|t| t.id.clone()).collect::<Vec<_>>();
+
+            this.run_as("tab.close_right", json!({ "id": "b" }), false, window, cx);
+            assert_eq!(ids(this), ["a", "b"]);
+            this.run_as("tab.close_others", json!({ "id": "b" }), false, window, cx);
+            assert_eq!(ids(this), ["b"]);
+            assert_eq!(this.model.closed.len(), 3);
+            for _ in 0..3 {
+                assert!(this.run_as("tab.reopen", json!({}), false, window, cx).get("error").is_none());
+            }
+            let names: Vec<String> = this.model.space("s-1").unwrap().tabs.iter().map(|t| t.name.clone()).collect();
+            assert_eq!(names, ["", "b", "c", "d"], "each tab is back in its place");
+
+            super::SESSION_OPENS.with_borrow_mut(Vec::clear);
+            let reply = this.run_as("tab.duplicate", json!({ "id": "b" }), false, window, cx);
+            let copy = reply["tab"].as_str().expect("a copy").to_owned();
+            let tabs = &this.model.space("s-1").unwrap().tabs;
+            assert_eq!(tabs.iter().position(|t| t.id == copy), Some(2), "right after its source");
+            assert_eq!(tabs[2].name, "b");
+            let opened = super::SESSION_OPENS.with_borrow(Clone::clone);
+            assert_eq!(opened.iter().map(|o| o["terminal"].as_str().unwrap()).collect::<Vec<_>>(), ["shell"], "a new shell, not the source's");
+            assert!(this.model.tab("b").is_some(), "the source stays");
         });
     }
 

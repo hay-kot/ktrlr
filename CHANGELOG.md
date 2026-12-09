@@ -6,6 +6,7 @@
 
 #### Features
 
+- The tab and page tab right-click menus add Close other tabs, Close tabs to the right and Duplicate tab (page tabs had Duplicate already). Each closed tab can come back with Reopen closed tab. A duplicated tab gets its splits and views, and new terminals: a session's agent opens as a second agent. Rows that have nothing to act on stay in place, faded.
 - `pane.menu {pane?}` opens a pane's right-click menu from a key, the palette or a script.
 
 #### Improvements

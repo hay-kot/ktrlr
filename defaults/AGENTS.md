@@ -1420,7 +1420,10 @@ The main ones:
   or stopped session or chat, newest first, through the last 20, which survive a
   restart; its views come back as they were and new terminals start where the
   ended ones were: a session's agent, shell or launch terminal, a plain one as a
-  shell in its folder),
+  shell in its folder), `tab.close_others {id?}` and `tab.close_right {id?}`
+  (close the space's other tabs, or those after it, each as `tab.close` does),
+  `tab.duplicate {id?}` (a copy after it with its splits and views; its
+  terminals start new, a session's agent as a second agent),
   `tab.rename {id?, name}` ("": its number again), `tab.move {id?, index | by}` (by: places left (-) or right (+), skipping settled tabs as `tab.next` does, wrapping), `tab.join {id, target, edge?}` (the whole tab's splits go beside pane `target` of another tab in its space, on edge left/right/top/bottom, default right; the emptied tab closes, terminals keep running), `pane.detach {pane?}` (a pane out of its split into a tab of its own, after its tab), `tab.drag {id}` (for tab bar mods: hands a tab pulled off the bar to the window while the button is held; the shown tab shows its neighbor to drop beside),
   `tab.select {index | id}`, `tab.next`, `tab.prev`,
   `tab.settle {id?}`, `tab.unsettle {id?}` (index, next and prev
@@ -2294,7 +2297,9 @@ when the feature is on again; only closing a tab removes it.
   it, or Rename in its right-click menu, edits it in place); an empty name
   gives it its page's own name back. Names are kept with the open tabs.
 - Code opens as many tabs as you like (the page menu's Code opens another,
-  `page.duplicate {"id"?: ...}` copies one with its name and filter). Each
+  `page.duplicate {"id"?: ...}` copies one with its name and filter;
+  `page.close_others {"id"?: ...}` and `page.close_right {"id"?: ...}` close
+  the rest or those after it, and `tab.reopen` brings each back). Each
   tab keeps a filter for its sidebar, in the tasks search grammar:
   `page.filter {"id"?: ..., "filter": "machine:box repo:hay-kot/hive tag:watched status:active kind:session"}`
   (`machine:local` is this computer, `-` negates, other words match an
