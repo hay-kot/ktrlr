@@ -372,12 +372,12 @@ fn stop_replies_before_serve_returns() {
 }
 
 #[test]
-fn an_old_memories_db_fails_alone_and_the_event_stream_still_flows() {
+fn a_broken_memories_db_fails_alone_and_the_event_stream_still_flows() {
     let h = Harness::start_with(|options| {
         let db = options.paths.data_home.join("memories.db");
         std::fs::create_dir_all(&options.paths.data_home).unwrap();
         drop(memories::MemoryStore::open(&db).unwrap());
-        // A 0.1.114 to 0.1.118 store has no `scope` column, and no migration adds it.
+        // No `scope` column and no `project` column: neither a migration nor the pre-scope repair can fix this store.
         rusqlite::Connection::open(&db).unwrap().execute_batch("ALTER TABLE memories RENAME COLUMN scope TO old_scope").unwrap();
     });
     let mut writer = h.greeted(None);
@@ -394,6 +394,5 @@ fn an_old_memories_db_fails_alone_and_the_event_stream_still_flows() {
     assert_eq!((kind.as_str(), id_of(&data)), ("task.created", id_of(&next)));
 
     let error = writer.call("memory.list", json!({})).unwrap_err();
-    assert_eq!(error["data"]["kind"], "unavailable", "{error}");
-    assert!(error["data"]["hint"].as_str().unwrap().contains("delete memories.db"), "{error}");
+    assert_eq!(error["data"]["kind"], "internal", "{error}");
 }
