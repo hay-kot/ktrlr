@@ -56,7 +56,7 @@ for notice in LICENSE THIRD-PARTY-NOTICES; do
   [[ -s $notice ]] || { echo "package: $notice is missing or empty" >&2; exit 1; }
 done
 # Only release builds update themselves (src/update.rs).
-KTRLR_APP_RELEASE=1 cargo build --release --locked -p ktrlr -p ktrl ${triple:+--target "$triple"}
+KTRLR_APP_RELEASE=1 just cargo build --release --locked -p ktrlr -p ktrl ${triple:+--target "$triple"}
 
 if [[ $os == linux ]]; then export TMPDIR=${TMPDIR:-/var/tmp}; fi
 work=$(mktemp -d)

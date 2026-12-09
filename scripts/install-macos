@@ -3,7 +3,7 @@ set -euo pipefail
 
 [[ $(uname -s) == Darwin ]] || { echo 'This installer requires macOS.' >&2; exit 1; }
 cd "$(dirname "$0")/.."
-cargo build --release --locked -p ktrlr -p ktrl
+just cargo build --release --locked -p ktrlr -p ktrl
 
 app="$HOME/Applications/Ktrlr.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$HOME/.local/bin"

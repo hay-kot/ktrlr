@@ -46,7 +46,7 @@ fi
 # Refresh explicitly from the app's versions, then resolve the base-only test crates.
 if [ "${1:-}" = "--update-lock" ]; then
   cp "$root/Cargo.lock" "$ws/Cargo.lock"
-  cargo update --workspace --manifest-path "$manifest"
+  just cargo update --workspace --manifest-path "$manifest"
   cp "$ws/Cargo.lock" "$lockfile"
   exit 0
 fi
@@ -57,7 +57,7 @@ if [ "${1:-}" = "--prepare" ]; then
   exit 0
 fi
 
-exec cargo test --locked \
+exec just cargo test --locked \
   --manifest-path "$manifest" \
   --target-dir "$target_dir" \
   "${extra[@]}" \

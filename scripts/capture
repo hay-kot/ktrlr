@@ -122,7 +122,7 @@ check_app() {
 start_scratch() {
   mkdir -p "$KTRLR_APP_HOME"
   # ktrl too: the app starts the daemon with the ktrl beside it.
-  (cd "$checkout" && cargo build --locked -q -p ktrlr -p ktrl 2>"$root/build.log") || { cat "$root/build.log" >&2; return 1; }
+  (cd "$checkout" && just cargo build --locked -q -p ktrlr -p ktrl 2>"$root/build.log") || { cat "$root/build.log" >&2; return 1; }
   # Only the app gets these: a changed XDG_STATE_HOME makes cargo rerun build scripts.
   # The scratch core's state (machines, terminals) stays with the scratch home.
   # A release KTRLR_APP_BIN does not tie its daemon to itself; down stops it.

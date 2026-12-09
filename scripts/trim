@@ -20,10 +20,10 @@ cd "$(dirname "$0")/.."
 [[ -d target ]] || { echo "trim: no target/ yet"; exit 0; }
 before=$(du -sh target | cut -f1)
 
-members=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[].name' | grep -vx ghostty-sys)
+members=$(just cargo metadata --no-deps --format-version 1 | jq -r '.packages[].name' | grep -vx ghostty-sys)
 args=()
 for member in $members; do args+=(-p "$member"); done
-cargo clean --quiet "${args[@]}"
+just cargo clean --quiet "${args[@]}"
 
 # cargo clean -p leaves older hashes in cargo's per-package build directories.
 for profile_dir in target/*/; do

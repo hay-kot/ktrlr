@@ -25,6 +25,7 @@ env:
   RUST_TOOLCHAIN: 1.95.0
   # In the cache key: ghostty-sys can't tell when Zig changes.
   ZIG_VERSION: 0.16.0
+  JUST_VERSION: 1.59.0
   # File/line backtraces without full debug info: smaller target, faster cache.
   CARGO_PROFILE_DEV_DEBUG: "1"
   CARGO_PROFILE_TEST_DEBUG: "1"
@@ -79,6 +80,16 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: ${{ env.ZIG_VERSION }}
+      - name: just
+        # scripts/test-base runs cargo as `just cargo` (scripts/cargo-calls.test.ts). Only Linux runs it.
+        if: runner.os == 'Linux'
+        run: |
+          name="just-$JUST_VERSION-x86_64-unknown-linux-musl"
+          curl -fsSL --retry 3 "https://github.com/casey/just/releases/download/$JUST_VERSION/$name.tar.gz" -o "$RUNNER_TEMP/just.tar.gz"
+          echo "409044617b6f06517c1035e55ca38c8c856ff8b650e41bc2aa1ef82d5903a23e  $RUNNER_TEMP/just.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/just"
+          tar -xzf "$RUNNER_TEMP/just.tar.gz" -C "$RUNNER_TEMP/just" just
+          echo "$RUNNER_TEMP/just" >> "$GITHUB_PATH"
       # The whole target/: rust-cache drops the vendored crates.
       # Keyed by what the dependencies build from, so a source-only push
       # restores an exact hit and saves nothing (no cache per commit).

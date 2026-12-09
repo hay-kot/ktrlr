@@ -45,7 +45,7 @@ if ($env:OS -ne "Windows_NT") { throw "This installer requires Windows." }
 
 Push-Location "$PSScriptRoot\.."
 try {
-    cargo build --release --locked --target-dir target
+    just cargo build --release --locked --target-dir target
     if ($LASTEXITCODE) { throw "Ktrlr build failed (exit $LASTEXITCODE)." }
     $dir = Join-Path $env:LOCALAPPDATA "Programs\ktrlr"
     Install-KtrlrAppFiles "target\release\ktrlr.exe" "assets\icons\ktrlr.svg" $dir

@@ -61,6 +61,7 @@ concurrency:
 env:
   RUST_TOOLCHAIN: 1.95.0
   ZIG_VERSION: 0.16.0
+  JUST_VERSION: 1.59.0
   REF: ${{ github.event.release.tag_name || inputs.ref }}
   CARGO_INCREMENTAL: "0"
 
@@ -111,8 +112,8 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          - { arch: x86_64, runner: ubuntu-22.04, zig_sha256: 70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00 }
-          - { arch: aarch64, runner: ubuntu-22.04-arm, zig_sha256: ea4b09bfb22ec6f6c6ceac57ab63efb6b46e17ab08d21f69f3a48b38e1534f17 }
+          - { arch: x86_64, runner: ubuntu-22.04, zig_sha256: 70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00, just_sha256: 409044617b6f06517c1035e55ca38c8c856ff8b650e41bc2aa1ef82d5903a23e }
+          - { arch: aarch64, runner: ubuntu-22.04-arm, zig_sha256: ea4b09bfb22ec6f6c6ceac57ab63efb6b46e17ab08d21f69f3a48b38e1534f17, just_sha256: 23871b1702bfd550fb5f901778fd4290ecf2ee034a45a889fbe96d89b188086d }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 75
     steps:
@@ -133,6 +134,15 @@ jobs:
         run: |
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
           rustup default "$RUST_TOOLCHAIN"
+      - name: just
+        # scripts/ run cargo as `just cargo` (scripts/cargo-calls.test.ts).
+        run: |
+          name="just-$JUST_VERSION-${{ matrix.arch }}-unknown-linux-musl"
+          curl -fsSL --retry 3 "https://github.com/casey/just/releases/download/$JUST_VERSION/$name.tar.gz" -o "$RUNNER_TEMP/just.tar.gz"
+          echo "${{ matrix.just_sha256 }}  $RUNNER_TEMP/just.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/just"
+          tar -xzf "$RUNNER_TEMP/just.tar.gz" -C "$RUNNER_TEMP/just" just
+          echo "$RUNNER_TEMP/just" >> "$GITHUB_PATH"
       - name: Zig
         # ghostty-sys builds only with this Zig (mise.toml).
         run: |

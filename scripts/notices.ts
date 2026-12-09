@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 process.chdir(resolve(import.meta.dir, ".."));
 
 const metadata = Bun.spawnSync([
-  "cargo", "metadata", "--no-deps", "--format-version", "1", "--locked",
+  "just", "cargo", "metadata", "--no-deps", "--format-version", "1", "--locked",
 ]);
 if (metadata.exitCode !== 0) throw new Error(metadata.stderr.toString());
 const workspace = JSON.parse(metadata.stdout.toString());

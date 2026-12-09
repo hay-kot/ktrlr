@@ -71,7 +71,7 @@ stop_window() {
 }
 
 start_window() {
-  (cd "$here/.." && cargo build --locked -p ktrlr -p ktrl)
+  (cd "$here/.." && just cargo build --locked -p ktrlr -p ktrl)
   start_display
   mkdir -p "$KTRLR_APP_HOME" "$root/bin"
   if [[ -n ${KTRLR_APP_SANDBOX_USER_HOME:-} ]]; then mkdir -p "$KTRLR_APP_SANDBOX_USER_HOME"; fi

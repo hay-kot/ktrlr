@@ -38,7 +38,14 @@ git-setup:
 [windows]
 git-setup:
 
-# Any cargo command under the build caps: `just cargo test -p ktrlr-daemon`.
+# Any cargo command under the build caps: `just cargo test -p ktrlr-daemon`. Scripts in scripts/ call cargo only this way
+# (scripts/cargo-calls.test.ts). On unix each argument reaches cargo as given: {{args}} would split one that holds a space.
+[unix]
+[positional-arguments]
+cargo *args: git-setup
+    {{cargo}} "$@"
+
+[windows]
 cargo *args: git-setup
     {{cargo}} {{args}}
 

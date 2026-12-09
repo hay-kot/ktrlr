@@ -23,7 +23,7 @@ class DistributionTests(unittest.TestCase):
         self.bin = Path(self.work.name)
         self.stub("uname", 'case "$1" in -s) echo "$TEST_OS";; -m) echo "$TEST_ARCH";; esac')
         self.stub("curl", 'echo "unexpected download" >&2; exit 97')
-        self.stub("cargo", 'echo "unexpected build" >&2; exit 97')
+        self.stub("just", 'echo "unexpected build" >&2; exit 97')
         self.stub("sysctl", 'exit 1')
 
     def stub(self, name, body):
@@ -273,7 +273,7 @@ case $url in */latest.json) cp "{manifest}" "$out" ;; release) cp "{archive}" "$
         release.mkdir(parents=True)
         for name in ("ktrlr", "ktrlr.exe", "ktrl", "ktrl.exe"):
             (release / name).write_bytes(b"test binary")
-        self.stub("cargo", "exit 0")
+        self.stub("just", "exit 0")
         for os_name, arch, target, prefix, ktrl in (
             ("Linux", "x86_64", "linux-x86_64", "ktrlr", "ktrlr/ktrl"),
             ("Darwin", "arm64", "macos-aarch64", "Ktrlr.app/Contents/Resources", "Ktrlr.app/Contents/MacOS/ktrl"),
@@ -294,7 +294,7 @@ case $url in */latest.json) cp "{manifest}" "$out" ;; release) cp "{archive}" "$
                             archive.extractfile("ktrlr/icons/16x16/apps/ktrlr.png").read(),
                             (ROOT / "assets/icons/hicolor/16x16/apps/ktrlr.png").read_bytes(),
                         )
-        self.stub("cargo", 'echo "unexpected build" >&2; exit 97')
+        self.stub("just", 'echo "unexpected build" >&2; exit 97')
         for name in ("LICENSE", "THIRD-PARTY-NOTICES"):
             notice = checkout / name
             original = notice.read_bytes()
