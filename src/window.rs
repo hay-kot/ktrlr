@@ -8479,6 +8479,15 @@ impl AppWindow {
                 }
                 self.open_menu("pane", target, at, window, cx);
             }
+            "tab.menu" => {
+                let Some(id) = Self::owned(a, "id").or(active_ctx) else { return self.fail("no tab") };
+                let Some(space) = self.model.space_of(&id).filter(|s| !s.is_window_space()) else { return self.fail(format!("no tab {id:?}")) };
+                let focused = space.tabs.iter().find(|t| t.id == id).and_then(|t| t.focused.clone());
+                // The tab bar is a mod, so the app has no bounds for the tab itself: the menu opens on its focused pane.
+                let at = focused.and_then(|pane| self.bounds.borrow().get(&pane).map(|b| b.origin + point(px(24.0), px(24.0))));
+                let target = json!({ "id": id, "space": space.id });
+                self.open_menu("tab", target, at, window, cx);
+            }
             "pane.zoom" => {
                 if let Some(pane) = Self::owned(a, "pane").or_else(|| self.model.focused_pane()) {
                     self.model.toggle_zoom(&pane);
@@ -14911,7 +14920,7 @@ mod tests {
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "repo": "a/app",
-            "terminals": [{"name": "shell", "role": "shell", "address": "t1"}, {"name": "shell-2", "role": "shell", "address": "t2"}, {"name": "shell-3", "role": "shell", "address": "t3"}, {"name": "claude", "role": "agent", "address": "t4", "slot": "main"}]})]);
+            "terminals": [{"name": "shell", "role": "shell", "address": "t1"}, {"name": "shell-2", "role": "shell", "address": "t2"}, {"name": "shell-3", "role": "shell", "address": "t3"}, {"name": "claude", "role": "agent", "address": "t4", "slot": "main"}], "agent_session_id": "c-main"})]);
         view.update_in(cx, |this, window, cx| {
             this.documents.entry(String::new()).or_default().available = true;
             this.model.add_space("s-1", "app", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
@@ -14921,6 +14930,15 @@ mod tests {
             this.sync(window, cx);
             let ids = |this: &super::AppWindow| this.model.space("s-1").unwrap().tabs.iter().map(|t| t.id.clone()).collect::<Vec<_>>();
 
+            super::SESSION_OPENS.with_borrow_mut(Vec::clear);
+            let copy = this.run_as("tab.duplicate", json!({ "id": "d" }), false, window, cx)["tab"].as_str().expect("a copy").to_owned();
+            let twin = super::SESSION_OPENS.with_borrow(|o| o.iter().find(|o| o["terminal"] == "agent").cloned()).expect("a second agent");
+            assert!(twin.get("resume").is_none(), "a copy's agent starts its own conversation, its source's still runs: {twin}");
+            this.run_as("tab.close", json!({ "id": copy, "confirmed": true }), false, window, cx);
+            this.model.closed.clear();
+            assert_eq!(ids(this), ["a", "b", "c", "d"]);
+
+            super::SESSION_OPENS.with_borrow_mut(Vec::clear);
             this.run_as("tab.close_right", json!({ "id": "b" }), false, window, cx);
             assert_eq!(ids(this), ["a", "b"]);
             this.run_as("tab.close_others", json!({ "id": "b" }), false, window, cx);
@@ -14931,6 +14949,8 @@ mod tests {
             }
             let names: Vec<String> = this.model.space("s-1").unwrap().tabs.iter().map(|t| t.name.clone()).collect();
             assert_eq!(names, ["", "b", "c", "d"], "each tab is back in its place");
+            let agent = super::SESSION_OPENS.with_borrow(|o| o.iter().find(|o| o["terminal"] == "agent").cloned()).expect("the agent started again");
+            assert_eq!(agent["resume"], "c-main", "the main agent continues the session's conversation: {agent}");
 
             super::SESSION_OPENS.with_borrow_mut(Vec::clear);
             let reply = this.run_as("tab.duplicate", json!({ "id": "b" }), false, window, cx);
@@ -14942,6 +14962,16 @@ mod tests {
             assert_eq!(opened.iter().map(|o| o["terminal"].as_str().unwrap()).collect::<Vec<_>>(), ["shell"], "a new shell, not the source's");
             assert!(this.model.tab("b").is_some(), "the source stays");
         });
+
+        let menu = view.update_in(cx, |this, window, cx| {
+            assert!(this.run_as("tab.menu", json!({ "id": "nope" }), false, window, cx).get("error").is_some());
+            let id = this.model.space("s-1").unwrap().tabs[0].id.clone();
+            this.run_as("tab.menu", json!({ "id": id }), false, window, cx);
+            id
+        });
+        cx.run_until_parked();
+        let props = view.update(cx, |this, _| this.overlays.last().and_then(|o| this.copies.get(&o.slot)).map(|c| c.inst.props.clone())).expect("tab.menu opens a menu");
+        assert_eq!((&props["tab"], &props["target"]), (&json!("tab"), &json!({ "id": menu, "space": "s-1" })), "the tab menu, for that tab");
     }
 
     #[test]

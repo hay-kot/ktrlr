@@ -529,6 +529,11 @@ pub const COMMANDS: &[Command] = &[
     cmd("tab.next", &[], "Show the next tab."),
     cmd("tab.prev", &[], "Show the previous tab."),
     cmd("pane.zoom", &[opt("pane")], "Show only this pane of its tab, or all again."),
+    cmd(
+        "tab.menu",
+        &[opt("id")],
+        "Open a tab's right-click menu (default: the selected tab) on its focused pane: Rename, Pin, New tab, Duplicate tab, Close, Close other tabs, Close tabs to the right, Reopen closed tab.",
+    ),
     cmd("pane.menu", &[opt("pane")], "Open a pane's right-click menu (default: the focused pane) near its top left corner: Edit, the splits, Zoom, Pin, Close pane."),
     cmd("pane.rename", &[opt("pane"), opt("name")], "Name a pane (default: the focused one; asks the person when no name; an empty name: unnamed again)."),
     cmd("pane.focus", &[opt("pane"), opt("terminal")], "Focus a pane (or the pane showing a terminal)."),
