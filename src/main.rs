@@ -63,6 +63,7 @@ mod process_cwd;
 mod programs;
 mod record;
 mod remote_shell;
+mod renames;
 mod run_view;
 mod runs_view;
 mod session_risk;

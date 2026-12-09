@@ -649,6 +649,19 @@ pub enum Axis {
     Column,
 }
 
+/// A layout file's text as a [`Node`], with a note for each old word the file still uses, which the reader is to report.
+/// The file is not rewritten: a layout in the app home was already rewritten on start, so this finds old words only in one
+/// outside it (a plugin's). `label` names the file in the notes.
+pub fn parse_file(label: &str, text: &str) -> Result<(Node, Vec<String>), String> {
+    let mut value: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let notes = crate::renames::migrate_layout_in_memory(&mut value).into_iter().map(|note| format!("{label}: {note}")).collect();
+    match serde_json::from_value::<Node>(value) {
+        Ok(node) => Ok((node, notes)),
+        // A parse of the text names the line and column; a parse of the value does not.
+        Err(error) => Err(serde_json::from_str::<Node>(text).err().unwrap_or(error).to_string()),
+    }
+}
+
 impl Node {
     pub fn new(id: impl Into<String>, kind: Kind) -> Node {
         Node {

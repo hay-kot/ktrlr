@@ -105,7 +105,7 @@ impl CommandBinding {
         }
         let name = self.value.get("command").and_then(Value::as_str).ok_or("key binding command must be a string")?;
         let name = current(name);
-        let command = crate::commands::find(&name).ok_or_else(|| format!("unknown key binding command {name:?}"))?;
+        let command = crate::commands::find(&name).ok_or_else(|| crate::renames::command_is_now(&name).unwrap_or_else(|| format!("unknown key binding command {name:?}")))?;
         let args = self.value.get("args").cloned().unwrap_or_else(|| json!({}));
         if !args.is_object() {
             return Err(format!("{name}: key binding args must be an object"));

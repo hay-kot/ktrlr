@@ -467,7 +467,7 @@ fn clone_layout(home: &std::path::Path, name: &str, to: &str) -> std::io::Result
         Err(error) => return Err(error),
     };
     let source = mods::plugin_layout_file(name).unwrap_or_else(|| dir.join(format!("{name}.json")));
-    let mut node: Node = serde_json::from_str(&std::fs::read_to_string(source)?)?;
+    let (mut node, _) = crate::layout::parse_file(name, &std::fs::read_to_string(source)?).map_err(std::io::Error::other)?;
     node.cloned_from = Some(crate::layout::ClonedFrom { name: name.into(), version: env!("CARGO_PKG_VERSION").into() });
     let text = layout_sync::text_of(&node);
     use std::io::Write;
@@ -1191,6 +1191,9 @@ impl AppWindow {
         settings::install_themes();
         crate::programs::install_icons();
         install_layouts();
+        for changed in crate::renames::migrate_home(&mods::app_dir()) {
+            tracing::info!("rewrote old names: {changed}");
+        }
         let missing = w.load_initial_layout(window, cx);
         #[cfg(target_os = "macos")]
         crate::macos::refresh_menus(cx);
@@ -1908,15 +1911,15 @@ impl AppWindow {
         // now and never written to (nor its clicks) until it's fixed.
         self.layout_file_ok = true;
         let mut chrome = match std::fs::read_to_string(layout_path(name)) {
-            Ok(text) => match serde_json::from_str::<Node>(&text) {
-                Ok(n) => {
+            Ok(text) => match crate::layout::parse_file(&layout_path(name).display().to_string(), &text) {
+                Ok((n, renamed)) => {
                     self.written_layout = text;
                     from_file = true;
-                    self.report_skipped_layout_options(&n);
+                    self.report_skipped_layout_options(&n, &renamed);
                     n
                 }
                 Err(e) => {
-                    self.report_layout(&e.to_string());
+                    self.report_layout(&e);
                     self.layout_file_ok = false;
                     default_layout(name)
                 }
@@ -1949,13 +1952,19 @@ impl AppWindow {
         mods::set_shared("layout".into(), json!(name));
     }
 
-    fn report_skipped_layout_options(&self, layout: &Node) {
+    /// Writes `layout.error` for what the layout file leaves out: options it can't use, and old words in a layout
+    /// outside the app home, which still load (`renamed`, one note each).
+    fn report_skipped_layout_options(&self, layout: &Node, renamed: &[String]) {
         let path = file("layout.error");
         let skipped: Vec<_> = layout.skipped_options().collect();
-        if skipped.is_empty() {
+        let mut lines: Vec<String> = renamed.to_vec();
+        if !skipped.is_empty() {
+            lines.push(format!("layouts/{}.json: {}", self.layout_name, skipped.join("; ")));
+        }
+        if lines.is_empty() {
             let _ = std::fs::remove_file(path);
         } else {
-            let message = format!("layouts/{}.json: {}\n", self.layout_name, skipped.join("; "));
+            let message = lines.join("\n") + "\n";
             tracing::warn!("{}", message.trim_end());
             let _ = std::fs::write(path, message);
         }
@@ -3722,8 +3731,8 @@ impl AppWindow {
             return;
         }
         self.failed_link_enrollments.clear();
-        match serde_json::from_str::<Node>(&text) {
-            Ok(mut n) => {
+        match crate::layout::parse_file(&layout_path(&self.layout_name).display().to_string(), &text) {
+            Ok((mut n, renamed)) => {
                 self.written_layout = text;
                 let was_broken = !self.layout_file_ok;
                 self.layout_file_ok = true;
@@ -3747,14 +3756,14 @@ impl AppWindow {
                 self.picked_theme = state.theme.clone();
                 state.apply(self.chrome_mut());
                 self.write_state(&state);
-                self.report_skipped_layout_options(&self.chrome);
+                self.report_skipped_layout_options(&self.chrome, &renamed);
                 self.apply_look(window, cx);
                 self.sync(window, cx);
             }
             Err(e) => {
                 self.written_layout = text;
                 self.layout_file_ok = false;
-                self.report_layout(&e.to_string());
+                self.report_layout(&e);
             }
         }
     }
@@ -4227,7 +4236,11 @@ impl AppWindow {
 
         // A write can fail or lose to an external edit. Remove any unsaved
         // additions and retry those IDs when the layout changes or reopens.
-        let persisted = std::fs::read_to_string(layout_path(&self.layout_name)).ok().and_then(|text| serde_json::from_str::<Node>(&text).ok()).map(|layout| layout.link_handlers).unwrap_or_default();
+        let persisted = std::fs::read_to_string(layout_path(&self.layout_name))
+            .ok()
+            .and_then(|text| crate::layout::parse_file(&self.layout_name, &text).ok())
+            .map(|(layout, _)| layout.link_handlers)
+            .unwrap_or_default();
         self.chrome.link_handlers.retain(|id| !added.contains(id) || persisted.contains(id));
         let seen_before = self.seen.len();
         for id in pending {
@@ -6656,6 +6669,9 @@ impl AppWindow {
                 return json!({ "ok": true });
             }
             tracing::warn!("unknown command {name:?}");
+            if let Some(now) = crate::renames::command_is_now(name) {
+                return json!({ "error": now });
+            }
             return json!({ "error": format!("unknown command {name:?}: see `ktrlr commands`; a mod's are <mod>.<command> and need the mod loaded") });
         };
         if let Err(error) = crate::commands::validate_args(command, &args) {
@@ -8596,7 +8612,7 @@ impl AppWindow {
                     self.written_layout = text;
                     self.layout_file_ok = true;
                     self.reset_divider_interaction();
-                    self.report_skipped_layout_options(&n);
+                    self.report_skipped_layout_options(&n, &[]);
                     self.file_chrome = n.clone();
                     *self.chrome_mut() = n;
                     self.picked_theme = None;
