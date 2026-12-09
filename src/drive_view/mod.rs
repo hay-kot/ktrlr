@@ -23,6 +23,7 @@ mod search;
 mod upload;
 pub mod web;
 mod words;
+mod zoom;
 
 pub(crate) use actions::{Suggest, agent_choices};
 pub(crate) use dialogs::{DialogEvent, SendToAgentDialog};
