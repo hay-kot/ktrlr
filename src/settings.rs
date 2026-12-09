@@ -1707,18 +1707,30 @@ pub const DEFAULT_UI_FONT: &str = "Inter";
 #[cfg(test)]
 mod tests {
     #[test]
-    fn terminal_ligatures_default_off_and_can_be_enabled() {
+    fn switch_settings_default_flip_survive_a_save_and_take_only_true_or_false() {
         use super::*;
-        let person: Person = serde_json::from_str("{}").unwrap();
-        assert!(!Settings::compose(&person, &crate::layout::Look::default(), true).font_ligatures);
-        assert!(!Settings::default().font_ligatures);
-        let person: Person = serde_json::from_str(r#"{"font_ligatures":true}"#).unwrap();
-        let saved = serde_json::to_string(&person).unwrap();
-        let restored: Person = serde_json::from_str(&saved).unwrap();
-        assert!(Settings::compose(&restored, &crate::layout::Look::default(), true).font_ligatures);
-        assert!(serde_json::from_str::<Person>(r#"{"font_ligatures":"yes"}"#).is_err());
+        let look = crate::layout::Look::default();
+        type Field = fn(&Settings) -> bool;
+        let switches: [(&str, bool, Field); 5] = [
+            ("font_ligatures", false, |s| s.font_ligatures),
+            ("terminal_rtl", false, |s| s.terminal_rtl),
+            ("clipboard_write", true, |s| s.clipboard_write),
+            ("copy_on_select", true, |s| s.copy_on_select),
+            ("machine_update_prompt", true, |s| s.machine_update_prompt),
+        ];
+        for (key, default, field) in switches {
+            let unset: Person = serde_json::from_str("{}").unwrap();
+            assert_eq!(field(&Settings::compose(&unset, &look, true)), default, "{key}");
+            assert_eq!(field(&Settings::default()), default, "{key}");
+            let flipped: Person = serde_json::from_str(&format!(r#"{{"{key}":{}}}"#, !default)).unwrap();
+            assert_eq!(serde_json::to_value(&flipped).unwrap()[key], !default, "{key}");
+            let restored: Person = serde_json::from_str(&serde_json::to_string(&flipped).unwrap()).unwrap();
+            assert_eq!(field(&Settings::compose(&restored, &look, true)), !default, "{key} survives a save");
+            assert!(serde_json::from_str::<Person>(&format!(r#"{{"{key}":"yes"}}"#)).is_err(), "{key}");
+        }
+        let unset: Person = serde_json::from_str("{}").unwrap();
+        assert!(serde_json::to_value(&unset).unwrap().get("machine_update_prompt").is_none(), "an unset prompt switch is not written");
     }
-
     use super::*;
 
     #[test]
@@ -1741,18 +1753,6 @@ mod tests {
 
         let rewritten = person_text(&both, r#"{"sounds":{"done":"/m/done.wav","blocked":"/m/ask.wav"}}"#).unwrap();
         assert!(!rewritten.contains("blocked") && rewritten.contains("/m/ask.wav"), "{rewritten}");
-    }
-
-    #[test]
-    fn terminal_rtl_defaults_off_and_can_be_enabled() {
-        let person: Person = serde_json::from_str("{}").unwrap();
-        assert!(!Settings::compose(&person, &crate::layout::Look::default(), true).terminal_rtl);
-        assert!(!Settings::default().terminal_rtl);
-        let person: Person = serde_json::from_str(r#"{"terminal_rtl":true}"#).unwrap();
-        let saved = serde_json::to_string(&person).unwrap();
-        let restored: Person = serde_json::from_str(&saved).unwrap();
-        assert!(Settings::compose(&restored, &crate::layout::Look::default(), true).terminal_rtl);
-        assert!(serde_json::from_str::<Person>(r#"{"terminal_rtl":"yes"}"#).is_err());
     }
 
     #[test]
@@ -2003,35 +2003,6 @@ mod tests {
             assert_eq!(serde_json::to_value(person).unwrap()["minimum_contrast"], serde_json::json!(ratio));
             assert_eq!(settings.problems().is_empty(), (1.0..=21.0).contains(&ratio));
         }
-    }
-
-    #[test]
-    fn program_clipboard_writes_default_on_and_can_be_disabled() {
-        let default: Person = serde_json::from_str("{}").unwrap();
-        assert!(default.clipboard_write);
-        let off: Person = serde_json::from_str(r#"{"clipboard_write":false}"#).unwrap();
-        assert!(!Settings::compose(&off, &crate::layout::Look::default(), true).clipboard_write);
-        assert_eq!(serde_json::to_value(off).unwrap()["clipboard_write"], false);
-    }
-
-    #[test]
-    fn copy_on_select_defaults_on_and_can_be_disabled() {
-        let default: Person = serde_json::from_str("{}").unwrap();
-        assert!(default.copy_on_select);
-        assert!(Settings::default().copy_on_select);
-        let off: Person = serde_json::from_str(r#"{"copy_on_select":false}"#).unwrap();
-        assert!(!Settings::compose(&off, &crate::layout::Look::default(), true).copy_on_select);
-        assert_eq!(serde_json::to_value(off).unwrap()["copy_on_select"], false);
-    }
-
-    #[test]
-    fn machine_update_prompt_defaults_on_and_can_be_turned_off() {
-        let default: Person = serde_json::from_str("{}").unwrap();
-        assert!(default.machine_update_prompt && Settings::default().machine_update_prompt);
-        assert!(serde_json::to_value(&default).unwrap().get("machine_update_prompt").is_none());
-        let off: Person = serde_json::from_str(r#"{"machine_update_prompt":false}"#).unwrap();
-        assert!(!Settings::compose(&off, &crate::layout::Look::default(), true).machine_update_prompt);
-        assert_eq!(serde_json::to_value(off).unwrap()["machine_update_prompt"], false);
     }
 
     #[test]
