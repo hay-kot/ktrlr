@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::SessionError;
-use crate::git::{GitRunner, default_branch, git, origin};
+use crate::git::{GitRunner, default_branch, git, origin, refresh_index};
 use crate::remote;
 
 /// The shared clone of `remote` under `repos`: `.base/<host>/<path>`.
@@ -67,14 +67,18 @@ pub fn ensure_base(runner: &dyn GitRunner, base: &Path, remote: &str) -> Result<
 /// Adds a worktree at `path` on the new branch `branch`, from origin's `start`.
 pub fn add(runner: &dyn GitRunner, base: &Path, path: &Path, branch: &str, start: &str) -> Result<(), SessionError> {
     git(runner, Some(base), &["worktree", "prune"])?;
-    git(runner, Some(base), &["worktree", "add", "-b", branch, &path.to_string_lossy(), &format!("origin/{start}")]).map(drop)
+    git(runner, Some(base), &["worktree", "add", "-b", branch, &path.to_string_lossy(), &format!("origin/{start}")])?;
+    refresh_index(runner, path);
+    Ok(())
 }
 
 /// Adds a worktree at `path` on the remote's own `branch`, tracking `origin/<branch>`. -B because the bare
 /// shared clone copied the remote's branches as its own heads, so a local `branch` usually exists already.
 pub fn add_existing(runner: &dyn GitRunner, base: &Path, path: &Path, branch: &str) -> Result<(), SessionError> {
     git(runner, Some(base), &["worktree", "prune"])?;
-    git(runner, Some(base), &["worktree", "add", "--track", "-B", branch, &path.to_string_lossy(), &format!("origin/{branch}")]).map(drop)
+    git(runner, Some(base), &["worktree", "add", "--track", "-B", branch, &path.to_string_lossy(), &format!("origin/{branch}")])?;
+    refresh_index(runner, path);
+    Ok(())
 }
 
 /// Removes the worktree at `path` and deletes `branch`, unpushed commits
@@ -120,6 +124,32 @@ mod tests {
         let bare = root.join("origin.git");
         git(&SYSTEM, None, &["clone", "-q", "--bare", &seed.to_string_lossy(), &bare.to_string_lossy()]).unwrap();
         bare.to_string_lossy().into_owned()
+    }
+
+    /// Runs git as `SYSTEM` does and keeps each call's folder and arguments.
+    struct Recording(Mutex<Vec<(Option<PathBuf>, Vec<String>)>>);
+
+    impl GitRunner for Recording {
+        fn run(&self, dir: Option<&Path>, args: &[&str]) -> Result<String, SessionError> {
+            self.0.lock().unwrap().push((dir.map(Path::to_path_buf), args.iter().map(|a| (*a).to_owned()).collect()));
+            SYSTEM.run(dir, args)
+        }
+    }
+
+    #[test]
+    fn a_new_clone_or_worktree_refreshes_its_index_once() {
+        let root = tempfile::tempdir().unwrap();
+        let remote = origin_repo(root.path());
+        let refresh = || vec!["update-index".to_owned(), "-q".to_owned(), "--refresh".to_owned()];
+        let calls = Recording(Mutex::new(Vec::new()));
+        let clone = root.path().join("clone");
+        crate::git::clone(&calls, &remote, &clone).unwrap();
+        let base = root.path().join("base");
+        let default = ensure_base(&calls, &base, &remote).unwrap();
+        let tree = root.path().join("tree");
+        add(&calls, &base, &tree, "feat/x", &default).unwrap();
+        let refreshed: Vec<_> = calls.0.lock().unwrap().iter().filter(|(_, args)| *args == refresh()).map(|(dir, _)| dir.clone()).collect();
+        assert_eq!(refreshed, [Some(clone), Some(tree)]);
     }
 
     #[test]

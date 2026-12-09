@@ -70,7 +70,18 @@ pub fn clone(runner: &dyn GitRunner, remote: &str, dest: &Path) -> Result<(), Se
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent).map_err(|e| SessionError::Git(format!("cannot create {}: {e}", parent.display())))?;
     }
-    git(runner, None, &["clone", "--", remote, &dest.to_string_lossy()]).map(drop)
+    git(runner, None, &["clone", "--", remote, &dest.to_string_lossy()])?;
+    refresh_index(runner, dest);
+    Ok(())
+}
+
+/// Brings a new checkout's index up to date with its files. A checkout writes its files and its index in the same
+/// moment, so git must hash every file again on each `git status` until something writes the index back. The status
+/// poll never does (`--no-optional-locks`): a ktrlr checkout of 2,473 files took 243 ms per status that way and 7 ms
+/// after one refresh. Done once, before the agent starts, when nothing else holds `index.lock`. Best effort: a checkout
+/// git cannot refresh still works, only slower.
+pub(crate) fn refresh_index(runner: &dyn GitRunner, path: &Path) {
+    let _ = git(runner, Some(path), &["update-index", "-q", "--refresh"]);
 }
 
 pub fn pull(runner: &dyn GitRunner, path: &Path) -> Result<(), SessionError> {
