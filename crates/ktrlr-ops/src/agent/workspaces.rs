@@ -17,9 +17,9 @@ const TOOLSET: &str = "workspaces";
 /// The word between the machine and the key in a workspace id.
 const KIND: &str = "workspace";
 
-/// A workspace's address: `<machine>/workspace/<key>`. The key is the folder
-/// name under the machine's root, or for an external workspace the absolute
-/// path of its folder. The key is everything after `workspace/`, so a path
+/// A workspace's address: `<machine>/workspace/<key>`. The key is
+/// `<plugin>:<name>`, or for an external workspace the absolute path of its
+/// folder. The key is everything after `workspace/`, so a path
 /// keeps its slashes and the id splits back the same way (`box/workspace//srv/gtm`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceId {
@@ -73,7 +73,7 @@ pub struct WorkspaceRow {
     /// `<machine>/workspace/<key>`.
     pub id: String,
     pub machine: String,
-    /// The folder name under the root, `<plugin>:<name>` of a plugin's workspace (bare for the default plugin), or the absolute path
+    /// `<plugin>:<name>` of a plugin's workspace, or the absolute path
     /// of an external workspace.
     pub key: String,
     pub name: String,
@@ -131,7 +131,7 @@ impl Op for WorkspaceList {
         layer: Layer::Agent,
         toolset: TOOLSET,
         summary: "List agent workspaces with their command, MCP servers, skills and schedules",
-        guidance: "Answer with the workspaces under each machine's agent_workspaces root (daemon.json), plus the workspaces of the plugins enabled there (keyed <plugin>:<name>). \
+        guidance: "Answer with the workspaces of the plugins enabled on each machine (keyed <plugin>:<name>) and the external ones they list by path. \
                    A folder with a broken manifest is listed with problems that say why. \
                    The id is <machine>/workspace/<key>; give it to the other workspace ops. \
                    The list merges every linked machine. machines says how each answered: a machine that is offline answers from the hub's last copy with stale true and as_of. machine narrows the list to one machine.",
@@ -280,10 +280,10 @@ pub struct WorkspaceCreateIn {
     #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = LOCAL)]
     pub machine: String,
-    /// The folder name under the machine's workspace root. One plain name: no slash, no leading dot.
+    /// The folder name under the plugin's `workspaces/` folder. One plain name: no slash, no leading dot.
     #[arg(index = 1)]
     pub dir: String,
-    /// The plugin to make it in: one of the machine's own plugins (`plugin.list`). The folder is `<plugin folder>/workspaces/<dir>` and the key `<plugin>:<dir>`. Without it the workspace goes loose in the workspace root.
+    /// The plugin to make it in: one of the machine's own plugins (`plugin.list`). The folder is `<plugin folder>/workspaces/<dir>` and the key `<plugin>:<dir>`. Required: without it the call fails with kind invalid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub plugin: Option<String>,
@@ -332,8 +332,8 @@ impl Op for WorkspaceCreate {
         layer: Layer::Agent,
         toolset: TOOLSET,
         summary: "Create an agent workspace on a machine",
-        guidance: "Make the folder dir under that machine's workspace root, write its agent-workspace.yaml (version 6) and an AGENTS.md that holds the name, then generate its agent files. \
-                   Fails with kind invalid, and writes nothing, when the folder exists, when dir is not one plain name, or when the manifest is invalid (the command template, a schedule). The message names the problem. \
+        guidance: "Make the folder dir in the workspaces/ folder of plugin, one of that machine's own plugins, write its agent-workspace.yaml (version 6) and an AGENTS.md that holds the name, then generate its agent files. \
+                   Fails with kind invalid, and writes nothing, when the folder exists, when dir is not one plain name, when plugin is missing, does not load or is not in the machine's own collection, or when the manifest is invalid (the command template, a schedule). The message names the problem. \
                    Answer with the workspace as workspace.list shows it.",
     };
     type In = WorkspaceCreateIn;
