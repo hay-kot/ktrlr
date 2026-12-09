@@ -362,10 +362,12 @@ pub(crate) fn plan(inner: &Inner) -> Plan {
     for (stem, file) in &loose_workflows {
         loose.push(LooseMove::Workflow { stem: stem.clone(), file: file.clone(), name: free_name(&mut held_workflows, stem) });
     }
-    for name in &root_mcps {
+    // The root library stays as it was until the run ends, so an entry copied on an earlier pass is still there: it is not loose.
+    let copied = |kind: &str, name: &str| done_before.as_ref().is_some_and(|out| out.loose.iter().any(|m| m.kind == kind && m.from == name));
+    for name in root_mcps.iter().filter(|name| !copied("mcp", name)) {
         loose.push(LooseMove::Mcp { name: name.clone(), to: free_name(&mut held_mcps, name) });
     }
-    for name in &root_packages {
+    for name in root_packages.iter().filter(|name| !copied("skill-package", name)) {
         loose.push(LooseMove::Package { name: name.clone(), to: free_name(&mut held_packages, name) });
     }
     for (name, dir) in &shared_skills {
@@ -745,7 +747,7 @@ fn move_loose(inner: &Arc<Inner>, target: &Taker, piece: &LooseMove, plan: &Plan
         }
         LooseMove::Mcp { name, to } => {
             let definition = yaml_entry(&root.join(MCP_LIBRARY), "servers", name).map_err(unavailable)?;
-            add_yaml_entry(&target.folder.join(PLUGIN_MANIFEST), "mcps", to, definition, None).map_err(unavailable)
+            add_yaml_entry(&target.folder.join(PLUGIN_MANIFEST), "mcps", to, definition, Some("schema: 1\n")).map_err(unavailable)
         }
         LooseMove::Package { name, to } => {
             let definition = yaml_entry(&root.join(SKILL_LIBRARY), "packages", name).map_err(unavailable)?;
@@ -967,5 +969,51 @@ mod tests {
         let (mods, layouts) = personal_mods(home.path());
         assert_eq!(mods.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["menu-edited", "plain"]);
         assert_eq!(layouts.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["board"]);
+    }
+
+    fn chat_in(workspace: &str, state: State) -> sessions::Session {
+        sessions::Session {
+            id: "s-chat".into(), machine: LOCAL.into(), name: "Cleanup".into(), slug: "cleanup".into(), remote: String::new(), repo: String::new(), path: String::new(), owned: false,
+            state, launch: Default::default(), props: Default::default(), tags: Vec::new(), created_at: ktrlr_kernel::Timestamp(1), updated_at: ktrlr_kernel::Timestamp(1),
+            kind: Kind::Chat, workspace: Some(workspace.to_owned()), agent_session_id: None, source_item: None, token_hash: None,
+        }
+    }
+
+    /// 0.1.183 looped here: a root MCP server or skill package is copied, not moved, so while a running chat holds a root workspace
+    /// every reload found it loose again and added it under the next `-root-N` name, and that write set off the next reload.
+    #[test]
+    fn a_run_that_waits_on_a_live_chat_copies_root_packages_and_servers_once() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = ktrlr_proto::Paths::under(home.path());
+        let root = paths.config_home.join("workspaces");
+        std::fs::create_dir_all(root.join("ktrlr")).unwrap();
+        std::fs::write(root.join("ktrlr").join(::workspaces::store::MANIFEST_FILE), "version: 6\nname: K\ncommand: claude\n").unwrap();
+        std::fs::write(root.join(SKILL_LIBRARY), "version: 1\npackages:\n  tools:\n    include: [tool-*]\n").unwrap();
+        std::fs::write(root.join(MCP_LIBRARY), "version: 1\nservers:\n  tool:\n    command: npx\n").unwrap();
+        std::fs::create_dir_all(&paths.data_home).unwrap();
+        sessions::SessionStore::open(&paths.data_home.join("sessions.db")).unwrap().save(&chat_in("ktrlr", State::Active)).unwrap();
+
+        let daemon = crate::Daemon::open_for_test(home.path());
+        let inner = &daemon.inner;
+        let target = progress(inner).expect("the run waits on the chat").target;
+        let folder = with_registry(inner, |registry| registry.plugin(&target).map(|p| p.folder.clone())).unwrap();
+        let read = || (std::fs::read_to_string(folder.join(SKILL_LIBRARY)).unwrap(), std::fs::read_to_string(folder.join(PLUGIN_MANIFEST)).unwrap());
+        let first = read();
+        assert_eq!(yaml_keys(&folder.join(SKILL_LIBRARY), "packages").unwrap(), ["tools"], "{first:?}");
+        assert_eq!(yaml_keys(&folder.join(PLUGIN_MANIFEST), "mcps").unwrap(), ["tool"], "{first:?}");
+
+        for _ in 0..5 {
+            assert!(!apply(inner).unwrap(), "a pass that only waits on the chat moves nothing and asks for no reload");
+            assert_eq!(read(), first, "the target's files stay the same while the chat runs");
+        }
+        let loose = progress(inner).unwrap().loose;
+        assert_eq!(loose.iter().filter(|m| m.kind == "skill-package" || m.kind == "mcp").count(), 2, "{loose:?}");
+        assert!(root.join("ktrlr").is_dir(), "the workspace waits for its chat");
+
+        inner.state().sessions.save(&chat_in("ktrlr", State::Stopped)).unwrap();
+        assert!(apply(inner).unwrap());
+        let out = done(inner).expect("the run finishes once the chat ends");
+        assert!(out.loose.iter().any(|m| m.kind == "workspace" && m.from == "ktrlr"), "{out:?}");
+        assert_eq!(read().0, first.0, "finishing adds no package");
     }
 }

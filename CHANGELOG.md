@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Plugins
+
+#### Fixes
+
+- While a running chat holds a workspace in the old workspace root, the plugin migration no longer adds the root's skill packages and MCP servers to your plugin again on every reload as `<name>-root`, `<name>-root-2` and so on. It copies each one once, and a root MCP server now also moves into a plugin that has no `plugin.yaml` yet.
+
 ## [0.1.183] - 2026-12-09
 
 ### Sessions
