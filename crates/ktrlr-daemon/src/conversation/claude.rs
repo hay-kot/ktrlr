@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use ktrlr_ops::agent::conversation::{CommandChoice, EventKind, HarnessEvent, ImageRef, Item, ItemKind, ModeInfo, ModelChoice, ToolCall, ToolKind, ToolStatus};
+use ktrlr_ops::agent::conversation::{CommandChoice, EventKind, HarnessEvent, ImageRef, Item, ItemKind, ModeInfo, ModelChoice, TodoStatus, TodoStep, ToolCall, ToolKind, ToolStatus};
 use ktrlr_proto::RpcError;
 use serde_json::{Value, json};
 
@@ -837,6 +837,24 @@ impl AgentAdapter for Adapter {
             "skill" => ToolKind::Skill,
             _ => return None,
         })
+    }
+
+    fn todos(&self, name: &str, input: &Value) -> Vec<TodoStep> {
+        if !name.eq_ignore_ascii_case("todowrite") {
+            return Vec::new();
+        }
+        let steps = input["todos"].as_array().map(Vec::as_slice).unwrap_or_default();
+        steps
+            .iter()
+            .map(|step| TodoStep {
+                text: step["content"].as_str().unwrap_or_default().to_owned(),
+                status: match step["status"].as_str() {
+                    Some("completed") => TodoStatus::Completed,
+                    Some("in_progress") => TodoStatus::InProgress,
+                    _ => TodoStatus::Pending,
+                },
+            })
+            .collect()
     }
 
     fn store(&self, inner: &Inner) -> Option<Box<dyn TranscriptStore>> {

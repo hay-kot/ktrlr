@@ -215,6 +215,22 @@ pub enum ToolKind {
     Skill,
 }
 
+/// Where a step of an agent's todo list stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TodoStatus {
+    Pending,
+    InProgress,
+    Completed,
+}
+
+/// One step of an agent's todo list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TodoStep {
+    pub text: String,
+    pub status: TodoStatus,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ToolCall {
     /// The agent's tool name (`Bash`, `Edit`, `Read`, an MCP tool's full name).
@@ -232,6 +248,10 @@ pub struct ToolCall {
     /// ones) and from a daemon older than the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<ToolKind>,
+    /// The agent's todo list as of this call. The daemon sets it for a `todo` kind call and leaves it empty for any
+    /// other, so a view needs no knowledge of an agent's own tool input.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub todos: Vec<TodoStep>,
 }
 
 /// One entry of a conversation. Its id is stable: an update replaces the entry with the same id.

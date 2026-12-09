@@ -3204,6 +3204,31 @@
             ],
             "type": "object"
           },
+          "TodoStatus": {
+            "description": "Where a step of an agent's todo list stands.",
+            "enum": [
+              "pending",
+              "in_progress",
+              "completed"
+            ],
+            "type": "string"
+          },
+          "TodoStep": {
+            "description": "One step of an agent's todo list.",
+            "properties": {
+              "status": {
+                "$ref": "#/$defs/TodoStatus"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "status"
+            ],
+            "type": "object"
+          },
           "ToolCall": {
             "properties": {
               "input": {
@@ -3237,6 +3262,13 @@
               },
               "status": {
                 "$ref": "#/$defs/ToolStatus"
+              },
+              "todos": {
+                "description": "The agent's todo list as of this call. The daemon sets it for a `todo` kind call and leaves it empty for any\nother, so a view needs no knowledge of an agent's own tool input.",
+                "items": {
+                  "$ref": "#/$defs/TodoStep"
+                },
+                "type": "array"
               }
             },
             "required": [
@@ -3846,6 +3878,31 @@
             ],
             "type": "object"
           },
+          "TodoStatus": {
+            "description": "Where a step of an agent's todo list stands.",
+            "enum": [
+              "pending",
+              "in_progress",
+              "completed"
+            ],
+            "type": "string"
+          },
+          "TodoStep": {
+            "description": "One step of an agent's todo list.",
+            "properties": {
+              "status": {
+                "$ref": "#/$defs/TodoStatus"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "status"
+            ],
+            "type": "object"
+          },
           "ToolCall": {
             "properties": {
               "input": {
@@ -3879,6 +3936,13 @@
               },
               "status": {
                 "$ref": "#/$defs/ToolStatus"
+              },
+              "todos": {
+                "description": "The agent's todo list as of this call. The daemon sets it for a `todo` kind call and leaves it empty for any\nother, so a view needs no knowledge of an agent's own tool input.",
+                "items": {
+                  "$ref": "#/$defs/TodoStep"
+                },
+                "type": "array"
               }
             },
             "required": [
@@ -4574,6 +4638,31 @@
             ],
             "type": "object"
           },
+          "TodoStatus": {
+            "description": "Where a step of an agent's todo list stands.",
+            "enum": [
+              "pending",
+              "in_progress",
+              "completed"
+            ],
+            "type": "string"
+          },
+          "TodoStep": {
+            "description": "One step of an agent's todo list.",
+            "properties": {
+              "status": {
+                "$ref": "#/$defs/TodoStatus"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "status"
+            ],
+            "type": "object"
+          },
           "ToolCall": {
             "properties": {
               "input": {
@@ -4607,6 +4696,13 @@
               },
               "status": {
                 "$ref": "#/$defs/ToolStatus"
+              },
+              "todos": {
+                "description": "The agent's todo list as of this call. The daemon sets it for a `todo` kind call and leaves it empty for any\nother, so a view needs no knowledge of an agent's own tool input.",
+                "items": {
+                  "$ref": "#/$defs/TodoStep"
+                },
+                "type": "array"
               }
             },
             "required": [
@@ -5157,6 +5253,31 @@
             ],
             "type": "object"
           },
+          "TodoStatus": {
+            "description": "Where a step of an agent's todo list stands.",
+            "enum": [
+              "pending",
+              "in_progress",
+              "completed"
+            ],
+            "type": "string"
+          },
+          "TodoStep": {
+            "description": "One step of an agent's todo list.",
+            "properties": {
+              "status": {
+                "$ref": "#/$defs/TodoStatus"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "status"
+            ],
+            "type": "object"
+          },
           "ToolCall": {
             "properties": {
               "input": {
@@ -5190,6 +5311,13 @@
               },
               "status": {
                 "$ref": "#/$defs/ToolStatus"
+              },
+              "todos": {
+                "description": "The agent's todo list as of this call. The daemon sets it for a `todo` kind call and leaves it empty for any\nother, so a view needs no knowledge of an agent's own tool input.",
+                "items": {
+                  "$ref": "#/$defs/TodoStep"
+                },
+                "type": "array"
               }
             },
             "required": [
@@ -5749,6 +5877,31 @@
             ],
             "type": "object"
           },
+          "TodoStatus": {
+            "description": "Where a step of an agent's todo list stands.",
+            "enum": [
+              "pending",
+              "in_progress",
+              "completed"
+            ],
+            "type": "string"
+          },
+          "TodoStep": {
+            "description": "One step of an agent's todo list.",
+            "properties": {
+              "status": {
+                "$ref": "#/$defs/TodoStatus"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "status"
+            ],
+            "type": "object"
+          },
           "ToolCall": {
             "properties": {
               "input": {
@@ -5782,6 +5935,13 @@
               },
               "status": {
                 "$ref": "#/$defs/ToolStatus"
+              },
+              "todos": {
+                "description": "The agent's todo list as of this call. The daemon sets it for a `todo` kind call and leaves it empty for any\nother, so a view needs no knowledge of an agent's own tool input.",
+                "items": {
+                  "$ref": "#/$defs/TodoStep"
+                },
+                "type": "array"
               }
             },
             "required": [
@@ -6339,6 +6499,31 @@
             ],
             "type": "object"
           },
+          "TodoStatus": {
+            "description": "Where a step of an agent's todo list stands.",
+            "enum": [
+              "pending",
+              "in_progress",
+              "completed"
+            ],
+            "type": "string"
+          },
+          "TodoStep": {
+            "description": "One step of an agent's todo list.",
+            "properties": {
+              "status": {
+                "$ref": "#/$defs/TodoStatus"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "status"
+            ],
+            "type": "object"
+          },
           "ToolCall": {
             "properties": {
               "input": {
@@ -6372,6 +6557,13 @@
               },
               "status": {
                 "$ref": "#/$defs/ToolStatus"
+              },
+              "todos": {
+                "description": "The agent's todo list as of this call. The daemon sets it for a `todo` kind call and leaves it empty for any\nother, so a view needs no knowledge of an agent's own tool input.",
+                "items": {
+                  "$ref": "#/$defs/TodoStep"
+                },
+                "type": "array"
               }
             },
             "required": [
@@ -6917,6 +7109,31 @@
             ],
             "type": "object"
           },
+          "TodoStatus": {
+            "description": "Where a step of an agent's todo list stands.",
+            "enum": [
+              "pending",
+              "in_progress",
+              "completed"
+            ],
+            "type": "string"
+          },
+          "TodoStep": {
+            "description": "One step of an agent's todo list.",
+            "properties": {
+              "status": {
+                "$ref": "#/$defs/TodoStatus"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "status"
+            ],
+            "type": "object"
+          },
           "ToolCall": {
             "properties": {
               "input": {
@@ -6950,6 +7167,13 @@
               },
               "status": {
                 "$ref": "#/$defs/ToolStatus"
+              },
+              "todos": {
+                "description": "The agent's todo list as of this call. The daemon sets it for a `todo` kind call and leaves it empty for any\nother, so a view needs no knowledge of an agent's own tool input.",
+                "items": {
+                  "$ref": "#/$defs/TodoStep"
+                },
+                "type": "array"
               }
             },
             "required": [
@@ -7521,6 +7745,31 @@
             ],
             "type": "object"
           },
+          "TodoStatus": {
+            "description": "Where a step of an agent's todo list stands.",
+            "enum": [
+              "pending",
+              "in_progress",
+              "completed"
+            ],
+            "type": "string"
+          },
+          "TodoStep": {
+            "description": "One step of an agent's todo list.",
+            "properties": {
+              "status": {
+                "$ref": "#/$defs/TodoStatus"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "status"
+            ],
+            "type": "object"
+          },
           "ToolCall": {
             "properties": {
               "input": {
@@ -7554,6 +7803,13 @@
               },
               "status": {
                 "$ref": "#/$defs/ToolStatus"
+              },
+              "todos": {
+                "description": "The agent's todo list as of this call. The daemon sets it for a `todo` kind call and leaves it empty for any\nother, so a view needs no knowledge of an agent's own tool input.",
+                "items": {
+                  "$ref": "#/$defs/TodoStep"
+                },
+                "type": "array"
               }
             },
             "required": [

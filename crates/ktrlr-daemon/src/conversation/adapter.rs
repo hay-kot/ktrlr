@@ -12,7 +12,7 @@ use super::attachments::Attachments;
 use super::store::TranscriptStore;
 use super::{ModelNews, Settings, Signal, Slot, Transcript};
 use crate::Inner;
-use ktrlr_ops::agent::conversation::{Item, ItemKind, ModeInfo, ToolKind, ToolStatus};
+use ktrlr_ops::agent::conversation::{Item, ItemKind, ModeInfo, TodoStep, ToolKind, ToolStatus};
 
 /// An agent CLI's side of the conversation view that needs no running process. An agent that lacks a feature keeps
 /// the default, which says so (pi has no modes).
@@ -23,6 +23,12 @@ pub(crate) trait AgentAdapter: Sync {
     /// What the tool `name` does, as ktrlr groups tools for display. Case does not matter. None for a tool it does
     /// not group.
     fn tool_kind(&self, name: &str) -> Option<ToolKind>;
+
+    /// The todo list a call of the tool `name` with `input` carries. An agent whose todo list is not a tool call
+    /// (codex reports plans as notices) has none.
+    fn todos(&self, _name: &str, _input: &Value) -> Vec<TodoStep> {
+        Vec::new()
+    }
 
     /// Commands only the agent's own terminal runs, by name and description: `/` lists them with kind `terminal`, and
     /// picking one switches to the terminal and sends it there.
@@ -176,11 +182,12 @@ pub(super) fn item(id: impl Into<String>, kind: ItemKind) -> Item {
     Item { id: id.into(), kind, text: String::new(), tool: None, streaming: false, started_at: None, ended_at: None, event: None, images: Vec::new(), parent: None }
 }
 
-/// Sets the kind of `item`'s tool call from the agent's own tool names. Run wherever a fold or a history load has
-/// built or changed an item, so the fold code needs no kind of its own.
+/// Sets the kind and the todo list of `item`'s tool call from the agent's own tool names and input. Run wherever a
+/// fold or a history load has built or changed an item, so the fold code needs neither.
 pub(super) fn set_tool_kind(adapter: &dyn AgentAdapter, item: &mut Item) {
     if let Some(tool) = item.tool.as_mut() {
         tool.kind = adapter.tool_kind(&tool.name);
+        tool.todos = adapter.todos(&tool.name, &tool.input);
     }
 }
 
@@ -339,6 +346,29 @@ mod tests {
             assert_eq!(agent.adapter().tool_kind("mcp__fs__read"), None);
             assert_eq!(agent.adapter().tool_kind("ViewImage"), None);
         }
+    }
+
+    #[test]
+    fn claude_todo_input_becomes_steps_and_nothing_else_has_any() {
+        use ktrlr_ops::agent::conversation::TodoStatus::{Completed, InProgress, Pending};
+        let input = serde_json::json!({"todos":[
+            {"content":"Read","status":"completed","activeForm":"Reading"},
+            {"content":"Write","status":"in_progress","activeForm":"Writing"},
+            {"content":"Test","status":"pending","activeForm":"Testing"},
+            {"content":"Ship","status":"???","activeForm":"Shipping"},
+        ]});
+        let steps = Agent::Claude.adapter().todos("TodoWrite", &input);
+        let shown: Vec<_> = steps.iter().map(|s| (s.text.as_str(), s.status)).collect();
+        assert_eq!(shown, [("Read", Completed), ("Write", InProgress), ("Test", Pending), ("Ship", Pending)]);
+        assert!(Agent::Claude.adapter().todos("Bash", &input).is_empty());
+        assert!(Agent::Codex.adapter().todos("TodoWrite", &input).is_empty());
+        assert!(Agent::Pi.adapter().todos("TodoWrite", &input).is_empty());
+
+        let mut transcript = Transcript::default();
+        crate::conversation::claude::Fold::default()
+            .apply(&mut transcript, &serde_json::json!({"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"TodoWrite","input":input}]}}));
+        set_tool_kind(Agent::Claude.adapter(), &mut transcript.items[0]);
+        assert_eq!(transcript.items[0].tool.as_ref().unwrap().todos.len(), 4);
     }
 
     #[test]

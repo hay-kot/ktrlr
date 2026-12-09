@@ -695,6 +695,7 @@ fn put(items: &mut Transcript, item: &Value, live: bool) -> Option<String> {
                 status: tool_status(item["status"].as_str().unwrap_or_default(), failed),
                 request: None,
                 kind: None,
+                todos: Vec::new(),
             };
             (ItemKind::Tool, String::new(), Some(call))
         }
@@ -711,6 +712,7 @@ fn put(items: &mut Transcript, item: &Value, live: bool) -> Option<String> {
                 status: tool_status(item["status"].as_str().unwrap_or_default(), false),
                 request: None,
                 kind: None,
+                todos: Vec::new(),
             };
             (ItemKind::Tool, String::new(), Some(call))
         }
@@ -731,6 +733,7 @@ fn put(items: &mut Transcript, item: &Value, live: bool) -> Option<String> {
                 status: tool_status(item["status"].as_str().unwrap_or_default(), item["success"] == false),
                 request: None,
                 kind: None,
+                todos: Vec::new(),
             };
             (ItemKind::Tool, String::new(), Some(call))
         }

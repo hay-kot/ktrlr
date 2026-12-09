@@ -2982,7 +2982,7 @@ impl Render for ConversationView {
             .absolute()
             .size_full();
             let column = div().relative().flex().flex_col().flex_1().min_w_0().h_full().child(measure_room).child(body).children(error).child(composer_area);
-            root.child(div().flex().flex_1().min_h_0().child(column).child(rail::panel(&self.rail, cx)))
+            root.child(div().flex().flex_1().min_h_0().child(column).child(rail::panel(&self.rail, self.plan_steps(), cx)))
                 .when(self.rail.resizing(), |d| d.child(SideWidth::drag_listener(|v: &mut Self| &mut v.rail, cx)))
         } else {
             root.child(body).children(error).child(composer_area)
