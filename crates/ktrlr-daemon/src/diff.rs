@@ -106,8 +106,7 @@ fn branch_prefix(inner: &Arc<Inner>, id: &str) -> Option<String> {
 }
 
 /// Refuses to switch a checkout with changed tracked files to another branch rather than carry them there or stash them
-/// (Hayden's call on t-bqnmu7rf is pending; refusing loses nothing). A new branch takes them along: it starts at HEAD,
-/// so nothing moves.
+/// (Hayden, t-bqnmu7rf: refusing loses nothing). A new branch takes them along: it starts at HEAD, so nothing moves.
 fn switch_branch(inner: &Arc<Inner>, reference: &str, branch: &str, create: bool) -> Result<BranchSwitchOut, RpcError> {
     let (id, dir) = readable(inner, reference)?;
     if create {
