@@ -1910,7 +1910,9 @@ resumes it with `session/load`, whose replay replaces the items shown before.
 not `complete`, since only the agent's process replays its earlier turns. `agent_wiring.<agent>.mcp`
 in `daemon.json` gives an ACP agent ktrl's MCP server in the conversation view
 only: their CLIs take no server from flags. Only one of the two runs at
-a time.
+a time. An ACP agent that wants a login stops with
+an error that says to switch to its terminal and log in there; ktrlr sends
+no credentials. Then send the message again.
 
 Terminals are the default for every agent. Each machine turns the conversation
 view on per agent program: Settings > Agents, `ktrl agent view <agent>

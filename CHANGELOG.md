@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Improvements
+
+- A gemini, copilot or opencode conversation that needs a login now says so: switch to the agent's terminal, log in there with the agent's own command, and send again. Replies from opencode that come as separate messages now show as separate messages instead of one.
+
 ## [0.1.200] - 2026-12-09
 
 ### Inbox

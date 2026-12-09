@@ -10489,6 +10489,72 @@ fn an_acp_agent_runs_in_the_conversation_view_and_asks_through_conversation_answ
     assert!(lines.contains(r#""method":"session/prompt""#) && lines.contains(r#""optionId":"ok""#), "{lines}");
 }
 
+/// The program's path on PATH, for the tests against real agents.
+fn on_path(program: &str) -> Option<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?).map(|dir| dir.join(program)).find(|path| path.is_file())
+}
+
+/// A real ACP agent, run by hand: `just cargo test -p ktrlr-daemon --test sessions acp_real -- --ignored`. It skips
+/// when `program` is not on PATH. The agent runs under this machine's own login and config, as in its terminal: one
+/// that asks for a login must say to log in there, one that is logged in answers a prompt with no tools.
+fn acp_real(program: &str) {
+    let Some(path) = on_path(program) else {
+        eprintln!("{program} is not on PATH: skipped");
+        return;
+    };
+    let slow = Duration::from_secs(180);
+    let until = |conn: &mut Conn, session: &str, pick: &dyn Fn(&Value) -> bool| {
+        let deadline = Instant::now() + slow;
+        loop {
+            let view = conn.call("conversation.show", json!({"session": session})).unwrap();
+            if pick(&view) {
+                return view;
+            }
+            assert!(Instant::now() < deadline, "{program} never got there: {view}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let h = Harness::start();
+    let mut conn = h.conn();
+    conversation_views_on(&mut conn);
+    let id = create_id(&mut conn, json!({"name": format!("real-{program}"), "path": h.folder(program), "agent": path.to_string_lossy()}));
+    let switched = conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    assert_eq!(switched["agent"], program, "{switched}");
+
+    let opened = until(&mut conn, &id, &|v| v["agent_session_id"].is_string() || v["error"].is_string());
+    if let Some(error) = opened["error"].as_str() {
+        assert!(error.contains("needs a login: switch to its terminal"), "{program} failed to start for another reason: {opened}");
+        eprintln!("{program} needs a login, so no prompt: {error}");
+        return;
+    }
+    assert!(opened["models"].as_array().is_some_and(|m| !m.is_empty()) || opened["modes"].as_array().is_some_and(|m| !m.is_empty()), "{program} offers a model or a mode: {opened}");
+
+    conn.call("conversation.send", json!({"session": id, "text": "Reply with the single word pong. Use no tools."})).unwrap();
+    let done = until(&mut conn, &id, &|v| v["status"] == "idle" && v["items"].as_array().unwrap().iter().any(|i| i["kind"] == "assistant"));
+    assert_eq!(done["error"], Value::Null, "{done}");
+    let said: String = done["items"].as_array().unwrap().iter().filter(|i| i["kind"] == "assistant").filter_map(|i| i["text"].as_str()).collect();
+    assert!(said.to_lowercase().contains("pong"), "{program} said {said:?}");
+    assert!(done["items"].as_array().unwrap().iter().all(|i| i["streaming"] != true), "the turn ended: {done}");
+}
+
+#[test]
+#[ignore = "runs a real agent: by hand, with the agent installed"]
+fn acp_real_opencode() {
+    acp_real("opencode");
+}
+
+#[test]
+#[ignore = "runs a real agent: by hand, with the agent installed"]
+fn acp_real_gemini() {
+    acp_real("gemini");
+}
+
+#[test]
+#[ignore = "runs a real agent: by hand, with the agent installed"]
+fn acp_real_copilot() {
+    acp_real("copilot");
+}
+
 #[test]
 fn an_acp_agent_offers_its_own_modes_models_and_commands_and_gets_ktrls_mcp_server() {
     use std::os::unix::fs::PermissionsExt;

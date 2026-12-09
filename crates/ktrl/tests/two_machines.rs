@@ -5003,17 +5003,22 @@ struct Conversations {
 impl Conversations {
     /// Both sessions are active claude sessions in their terminal view, and the hub is linked.
     fn new() -> Conversations {
+        Conversations::with_agent("claude", STUB_CLAUDE)
+    }
+
+    /// Like `new`, with `program` (a stub script named after the agent) as the agent of both sessions.
+    fn with_agent(program: &str, stub: &str) -> Conversations {
         let machines = Machines::new();
         let folder = common::folder("ktrl-folder-");
         let path = common::canonical(&folder.path()).to_string_lossy().into_owned();
         for scratch in [&machines.local, &machines.remote] {
             std::fs::create_dir_all(scratch.path("agent")).unwrap();
-            scratch.write_executable("agent/claude", STUB_CLAUDE);
+            scratch.write_executable(&format!("agent/{program}"), stub);
             scratch.write_file("allow-run", "");
-            scratch.seed_agent_session(SAME_ID, SAME_NAME, &path, &scratch.path("agent/claude").to_string_lossy(), State::Active);
+            scratch.seed_agent_session(SAME_ID, SAME_NAME, &path, &scratch.path(&format!("agent/{program}")).to_string_lossy(), State::Active);
         }
         machines.link(json!({}));
-        let on = machines.local.json(&["agent", "view", "claude", "conversation", "--machine", REMOTE]);
+        let on = machines.local.json(&["agent", "view", program, "conversation", "--machine", REMOTE]);
         assert_eq!(on["machine"], REMOTE, "{on}");
         Conversations { f: Fixture { machines, folder } }
     }
@@ -5115,6 +5120,66 @@ fn two_machines_conversation_answer() {
 
     let unknown = c.f.machines.local.run(&["conversation", "answer", &Fixture::qualified(), "r9", "--allow"]);
     assert_eq!(unknown.status.code(), Some(3), "the remote's own not_found comes back: {}", stderr(&unknown));
+}
+
+/// A fake ACP agent: answers the handshake, and each prompt with a thought, a message and one tool call that asks for
+/// permission. It logs its arguments to `$0.args` and every line it reads to `$0.lines` before it answers.
+const STUB_ACP: &str = r#"#!/bin/sh
+printf '%s\n' "$*" >> "$0.args"
+send() { printf '%s\n' "$1"; }
+update() { send "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"acp-s1\",\"update\":$1}}"; }
+prompt=""
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$0.lines"
+  case "$line" in
+    *'"method":"initialize"'*)
+      if [ -e "$0.load" ]; then load=true; else load=false; fi
+      send "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":$load}}}" ;;
+    *'"method":"session/load"'*)
+      id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+      update '{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"make a file"}}'
+      update '{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"made it earlier"}}'
+      send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{}}" ;;
+    *'"method":"session/new"'*)
+      send '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"acp-s1","modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"},{"id":"yolo","name":"YOLO","description":"Runs every tool"}]},"configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"fast","options":[{"value":"fast","name":"Fast"},{"value":"smart","name":"Smart"}]}]}}'
+      update '{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"compress","description":"Compress the context"}]}' ;;
+    *'"method":"session/set_mode"'*)
+      id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+      send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{}}" ;;
+    *'"method":"session/set_config_option"'*)
+      id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+      send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"configOptions\":[{\"id\":\"model\",\"name\":\"Model\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":\"smart\",\"options\":[{\"value\":\"fast\",\"name\":\"Fast\"},{\"value\":\"smart\",\"name\":\"Smart\"}]}]}}" ;;
+    *'"method":"session/prompt"'*)
+      prompt=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+      update '{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Planning"}}'
+      update '{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"On it"}}'
+      update '{"sessionUpdate":"tool_call","toolCallId":"c1","title":"touch a","kind":"execute","status":"pending","rawInput":{"command":"touch a"}}'
+      send '{"jsonrpc":"2.0","id":100,"method":"session/request_permission","params":{"sessionId":"acp-s1","toolCall":{"toolCallId":"c1"},"options":[{"optionId":"ok","name":"Allow","kind":"allow_once"},{"optionId":"no","name":"Reject","kind":"reject_once"}]}}' ;;
+    *'"id":100'*'"optionId":"ok"'*)
+      update '{"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"made a"}}]}'
+      update '{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"done"}}'
+      send "{\"jsonrpc\":\"2.0\",\"id\":$prompt,\"result\":{\"stopReason\":\"end_turn\"}}" ;;
+  esac
+done
+"#;
+
+#[cfg(unix)]
+#[test]
+fn two_machines_conversation_acp_agent() {
+    let c = Conversations::with_agent("gemini", STUB_ACP);
+    let asking = c.ask();
+    assert_eq!((asking["agent"].as_str(), asking["machine"].as_str()), (Some("gemini"), Some(REMOTE)), "{asking}");
+
+    c.ktrl("answer", &[&Fixture::qualified(), "100", "--allow"]);
+    let done = c.until(|v| v["status"] == "idle" && v["items"].as_array().unwrap().iter().any(|i| i["kind"] == "assistant" && i["text"] == "done"));
+    assert_eq!((done["agent"].as_str(), done["machine"].as_str()), (Some("gemini"), Some(REMOTE)), "{done}");
+
+    let remote = &c.f.machines.remote;
+    let lines = std::fs::read_to_string(remote.path("agent/gemini.lines")).unwrap();
+    assert!(lines.contains(r#""method":"session/prompt""#) && lines.contains(r#""optionId":"ok""#), "{lines}");
+    let args = std::fs::read_to_string(remote.path("agent/gemini.args")).unwrap();
+    assert!(args.starts_with("--acp"), "{args}");
+    assert!(!c.f.machines.local.path("agent/gemini.lines").exists(), "the local machine ran the agent");
 }
 
 #[cfg(unix)]

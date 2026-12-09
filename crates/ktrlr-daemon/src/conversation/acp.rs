@@ -22,6 +22,9 @@ use ktrlr_ops::agent::conversation::{CommandChoice, Item, ItemKind, ModeInfo, Mo
 /// The protocol version the fold speaks.
 const PROTOCOL_VERSION: u64 = 1;
 
+/// ACP's `auth_required` error code: the agent needs a login before it opens a session or answers a prompt.
+const AUTH_REQUIRED: i64 = -32000;
+
 /// One ACP agent program: how its CLI enters ACP mode and how its terminal resumes a conversation.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Program {
@@ -165,6 +168,13 @@ impl AgentAdapter for Program {
 /// The tool name of the plan item: ACP's plan is no tool call, but the app draws a Todo tool as a checklist.
 const PLAN_TOOL: &str = "plan";
 
+/// The text item the next chunk of its kind and message grows.
+struct Open {
+    kind: ItemKind,
+    id: String,
+    message: Option<String>,
+}
+
 /// What a reply of ours answers.
 enum Pending {
     Initialize,
@@ -215,10 +225,13 @@ pub(crate) struct Fold {
     /// Messages sent before the session exists, or while its history still replays.
     queued: Vec<(String, Attachments)>,
     loading: bool,
-    /// Numbers the text items: v1 chunks carry no message id, so a run of chunks of one kind is one item.
+    /// Numbers the text items. v1 chunks need carry no message id, so a run of chunks of one kind is one item, unless
+    /// the agent names the message (opencode does) and the name changes.
     turn: u64,
     pieces: u64,
-    open: Option<(ItemKind, String)>,
+    open: Option<Open>,
+    /// How the agent says to log in, from `initialize`'s `authMethods`, for an `auth_required` error.
+    login: Option<String>,
     /// The plan item of the turn it belongs to.
     plan: Option<(u64, String)>,
     /// The permission requests the agent waits on, by tool: an interrupt answers them `cancelled`.
@@ -244,6 +257,7 @@ impl Fold {
             turn: 0,
             pieces: 0,
             open: None,
+            login: None,
             plan: None,
             asking: HashMap::new(),
             wanted: Wanted::default(),
@@ -359,10 +373,11 @@ impl Fold {
     fn reply(&mut self, items: &mut Transcript, id: &Value, record: &Value) -> (Vec<String>, Signal, Vec<Value>) {
         let Some(pending) = id.as_u64().and_then(|id| self.pending.remove(&id)) else { return (Vec::new(), Signal::None, Vec::new()) };
         let result = &record["result"];
-        let error = record.get("error").map(|e| e["message"].as_str().unwrap_or("the agent refused the request").to_owned());
+        let error = record.get("error").map(|e| self.refusal(e));
         match (pending, error) {
             (Pending::Initialize, Some(error)) | (Pending::New, Some(error)) => (Vec::new(), Signal::TurnDone { error: Some(error) }, Vec::new()),
             (Pending::Initialize, None) => {
+                self.login = result["authMethods"].as_array().into_iter().flatten().find_map(|m| m["description"].as_str()).map(str::to_owned);
                 let can_load = result["agentCapabilities"]["loadSession"] == true;
                 match self.resume.clone() {
                     Some(session) if can_load => {
@@ -430,6 +445,17 @@ impl Fold {
         }
     }
 
+    /// The agent's error as the view shows it. A login is the terminal's to do: ktrlr sends no credentials, so the
+    /// agent's own login flow runs where the person can answer it.
+    fn refusal(&self, error: &Value) -> String {
+        let message = error["message"].as_str().unwrap_or("the agent refused the request");
+        if error["code"].as_i64() != Some(AUTH_REQUIRED) {
+            return message.to_owned();
+        }
+        let how = self.login.as_deref().map(|how| format!(" ({})", how.trim_end_matches('.'))).unwrap_or_default();
+        format!("{} needs a login: switch to its terminal and log in there{how}, then send again.", self.agent)
+    }
+
     /// The one line a resumed conversation shows when the agent cannot replay it.
     fn note(&mut self, items: &mut Transcript) -> String {
         let id = "acp-no-history".to_owned();
@@ -463,9 +489,9 @@ impl Fold {
 
     fn update(&mut self, items: &mut Transcript, update: &Value) -> Vec<String> {
         match update["sessionUpdate"].as_str() {
-            Some("agent_message_chunk") => self.grow(items, ItemKind::Assistant, &update["content"]),
-            Some("agent_thought_chunk") => self.grow(items, ItemKind::Thinking, &update["content"]),
-            Some("user_message_chunk") => self.grow(items, ItemKind::User, &update["content"]),
+            Some("agent_message_chunk") => self.grow(items, ItemKind::Assistant, update),
+            Some("agent_thought_chunk") => self.grow(items, ItemKind::Thinking, update),
+            Some("user_message_chunk") => self.grow(items, ItemKind::User, update),
             Some("current_mode_update") => {
                 if let Some(mode) = update["currentModeId"].as_str() {
                     self.mode_is(mode);
@@ -540,14 +566,17 @@ impl Fold {
         }
     }
 
-    /// A chunk joins the open item of its kind, or starts the next one.
-    fn grow(&mut self, items: &mut Transcript, kind: ItemKind, content: &Value) -> Vec<String> {
+    /// A chunk joins the open item of its kind and message, or starts the next one. A chunk without a message id
+    /// joins whatever its kind has open.
+    fn grow(&mut self, items: &mut Transcript, kind: ItemKind, update: &Value) -> Vec<String> {
+        let content = &update["content"];
         let Some(text) = content["text"].as_str().filter(|_| content["type"] == "text") else { return Vec::new() };
+        let message = update["messageId"].as_str();
         let id = match &self.open {
-            Some((open, id)) if *open == kind => id.clone(),
+            Some(open) if open.kind == kind && !matches!((open.message.as_deref(), message), (Some(a), Some(b)) if a != b) => open.id.clone(),
             _ => {
                 let id = self.fresh_id(items);
-                self.open = Some((kind, id.clone()));
+                self.open = Some(Open { kind, id: id.clone(), message: message.map(str::to_owned) });
                 id
             }
         };
@@ -743,6 +772,40 @@ mod tests {
         );
         let (_, signal, _) = run(&mut fold, &mut items, json!({ "id": 3, "result": { "stopReason": "end_turn" } }));
         assert_eq!(signal, Signal::TurnDone { error: None });
+    }
+
+    #[test]
+    fn a_new_message_id_starts_a_new_item_and_chunks_without_one_join_their_kind() {
+        let (mut fold, mut items) = opened();
+        fold.send("go", &Attachments::default());
+        let chunk = |message: Option<&str>, text: &str| {
+            let mut update = json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": text } });
+            if let Some(message) = message {
+                update["messageId"] = json!(message);
+            }
+            update
+        };
+        for record in [chunk(Some("m1"), "One"), chunk(Some("m1"), "."), chunk(Some("m2"), "Two"), chunk(None, "!")] {
+            run(&mut fold, &mut items, self::update(record));
+        }
+        let shown: Vec<&str> = items.items.iter().map(|i| i.text.as_str()).collect();
+        assert_eq!(shown, ["One.", "Two!"]);
+    }
+
+    #[test]
+    fn an_auth_error_says_to_log_in_in_the_terminal_with_the_agents_own_hint() {
+        let mut fold = Fold::new("opencode", None, "/w");
+        let mut items = Transcript::default();
+        fold.start();
+        let methods = json!([{ "id": "opencode-login", "name": "Login", "description": "Run `opencode auth login` in the terminal" }]);
+        run(&mut fold, &mut items, json!({ "id": 1, "result": { "agentCapabilities": {}, "authMethods": methods } }));
+        let (_, signal, _) = run(&mut fold, &mut items, json!({ "id": 2, "error": { "code": -32000, "message": "Authentication required" } }));
+        assert_eq!(signal, Signal::TurnDone { error: Some("opencode needs a login: switch to its terminal and log in there (Run `opencode auth login` in the terminal), then send again.".into()) });
+
+        let (mut fold, mut items) = opened();
+        fold.send("go", &Attachments::default());
+        let (_, signal, _) = run(&mut fold, &mut items, json!({ "id": 3, "error": { "code": -32000, "message": "Authentication required" } }));
+        assert_eq!(signal, Signal::TurnDone { error: Some("gemini needs a login: switch to its terminal and log in there, then send again.".into()) });
     }
 
     #[test]
