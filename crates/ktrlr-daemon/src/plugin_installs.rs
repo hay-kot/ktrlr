@@ -92,6 +92,31 @@ fn label(install: &Install) -> Option<String> {
     install.version.clone().or_else(|| install.commit.as_deref().map(|commit| commit.chars().take(10).collect()))
 }
 
+/// One plugin's install, update or removal, for its log lines. A fetch error quotes the source as the person gave it, and a git URL
+/// can carry credentials, so a line names the source by its key and puts the key in the error's place of the source.
+struct Trail<'a> {
+    plugin: &'a str,
+    source: &'a str,
+    key: &'a str,
+}
+
+impl Trail<'_> {
+    fn redact(&self, message: &str) -> String {
+        if self.source.is_empty() { message.to_owned() } else { message.replace(self.source, self.key) }
+    }
+
+    fn failed(&self, step: &str, error: &str) {
+        tracing::warn!(plugin = self.plugin, source = self.key, step, "plugin {step} failed: {}", self.redact(error));
+    }
+
+    fn check<T>(&self, step: &str, result: Result<T, RpcError>) -> Result<T, RpcError> {
+        if let Err(e) = &result {
+            self.failed(step, &e.message);
+        }
+        result
+    }
+}
+
 // ---- Sources ------------------------------------------------------------------------------------------------------------------
 
 /// A source as the person named it, resolved on this machine.
@@ -342,8 +367,9 @@ fn install(inner: &Arc<Inner>, input: &InstallIn) -> Result<InstallOut, RpcError
         let row = install_now(inner, &spec, &id, &resolved)?;
         return Ok(InstallOut { machine: LOCAL.to_owned(), plugin: id, row: Some(row), needs_trust: None });
     }
+    let trail = Trail { plugin: &id, source: &resolved.source, key: &resolved.key };
     let probe = scratch(inner)?.join(format!("probe-{id}-{}", unique()));
-    let fetched = fetch::fetch(&resolved.location, &spec.plugin, &spec.want, &probe, &scratch(inner)?, &home()).map_err(unavailable);
+    let fetched = trail.check("fetch", fetch::fetch(&resolved.location, &spec.plugin, &spec.want, &probe, &scratch(inner)?, &home()).map_err(unavailable));
     let refused = too_new(&probe);
     let adds = adds_of(&probe);
     let _ = std::fs::remove_dir_all(&probe);
@@ -359,6 +385,7 @@ fn install(inner: &Arc<Inner>, input: &InstallIn) -> Result<InstallOut, RpcError
         requested_at: now(),
     };
     with_db(inner, |db| db.put_pending(&pending)).map_err(db_error)?;
+    tracing::info!(plugin = %id, source = %resolved.key, "plugin install waits for the person to trust its source");
     let request = TrustRequest { source: resolved.source, source_key: resolved.key, collection: fetched.collection, adds };
     Ok(InstallOut { machine: LOCAL.to_owned(), plugin: id, row: None, needs_trust: Some(request) })
 }
@@ -376,8 +403,9 @@ fn spec_suffix(want: &Want) -> String {
 fn install_now(inner: &Arc<Inner>, spec: &Spec, id: &str, resolved: &Resolved) -> Result<PluginRow, RpcError> {
     let root = installed_dir(inner);
     std::fs::create_dir_all(&root).map_err(|e| unavailable(format!("cannot make {}: {e}", root.display())))?;
+    let trail = Trail { plugin: id, source: &resolved.source, key: &resolved.key };
     let staging = root.join(format!(".staging-{id}-{}", unique()));
-    let fetched = fetch::fetch(&resolved.location, &spec.plugin, &spec.want, &staging, &scratch(inner)?, &home()).map_err(unavailable)?;
+    let fetched = trail.check("fetch", fetch::fetch(&resolved.location, &spec.plugin, &spec.want, &staging, &scratch(inner)?, &home()).map_err(unavailable))?;
     if let Err(e) = too_new(&staging) {
         let _ = std::fs::remove_dir_all(&staging);
         return Err(e);
@@ -388,7 +416,7 @@ fn install_now(inner: &Arc<Inner>, spec: &Spec, id: &str, resolved: &Resolved) -
     } else {
         folder.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::rename(&staging, &folder)).map_err(|e| unavailable(format!("cannot put the copy at {}: {e}", folder.display())))
     };
-    if let Err(e) = placed {
+    if let Err(e) = trail.check("install", placed) {
         let _ = std::fs::remove_dir_all(&staging);
         return Err(e);
     }
@@ -415,11 +443,13 @@ fn install_now(inner: &Arc<Inner>, spec: &Spec, id: &str, resolved: &Resolved) -
     };
     if let Err(e) = with_db(inner, |db| db.put_install(&install)) {
         let _ = std::fs::remove_dir_all(&folder);
-        return Err(db_error(e));
+        return trail.check("install", Err(db_error(e)));
     }
+    tracing::info!(plugin = id, source = %resolved.key, version = label(&install).as_deref(), "plugin installed");
     let switched = crate::plugins::write_switch(inner, id, true);
     settle(inner);
     crate::jobs::switch_on_jobs_of(inner, id);
+    let switched = trail.check("switch-on", switched);
     switched.map_err(|e| e.hint(format!("the plugin is installed but not switched on: ktrl plugin enable {id}")))?;
     row_of(inner, id)
 }
@@ -593,8 +623,9 @@ fn update(inner: &Arc<Inner>, input: &UpdateIn) -> Result<UpdateOut, RpcError> {
     if !live.is_empty() && !input.stop {
         handle_live_chats(inner, &id, "update", false)?;
     }
+    let trail = Trail { plugin: &id, source: &install.source, key: &install.source_key };
     let staging = copy.with_file_name(format!(".staging-{id}-{}", unique()));
-    let fetched = fetch::fetch(&location, &install.plugin, &want, &staging, &scratch(inner)?, &home()).map_err(unavailable)?;
+    let fetched = trail.check("fetch", fetch::fetch(&location, &install.plugin, &want, &staging, &scratch(inner)?, &home()).map_err(unavailable))?;
     if let Err(e) = too_new(&staging) {
         let _ = std::fs::remove_dir_all(&staging);
         return Err(e.hint(format!("the installed copy stays as it is; update ktrlr, or pick an older version with ktrl plugin update {id} --version <version>")));
@@ -606,14 +637,14 @@ fn update(inner: &Arc<Inner>, input: &UpdateIn) -> Result<UpdateOut, RpcError> {
         let had_copy = copy.is_dir();
         if had_copy && let Err(e) = std::fs::rename(&copy, &old) {
             let _ = std::fs::remove_dir_all(&staging);
-            return Err(unavailable(format!("cannot move the old copy aside: {e}")));
+            return trail.check("update", Err(unavailable(format!("cannot move the old copy aside: {e}"))));
         }
         if let Err(e) = std::fs::rename(&staging, &copy) {
             let _ = std::fs::remove_dir_all(&staging);
-            if had_copy {
-                let _ = std::fs::rename(&old, &copy);
+            if had_copy && let Err(back) = std::fs::rename(&old, &copy) {
+                trail.failed("rollback", &format!("cannot put the old copy back from {} to {}: {back}", old.display(), copy.display()));
             }
-            return Err(unavailable(format!("cannot put the new copy at {}: {e}", copy.display())));
+            return trail.check("update", Err(unavailable(format!("cannot put the new copy at {}: {e}", copy.display()))));
         }
         let _ = std::fs::remove_dir_all(&old);
     } else {
@@ -632,7 +663,8 @@ fn update(inner: &Arc<Inner>, input: &UpdateIn) -> Result<UpdateOut, RpcError> {
         updated_at: now(),
         ..install.clone()
     };
-    with_db(inner, |db| db.put_install(&updated)).map_err(db_error)?;
+    trail.check("update", with_db(inner, |db| db.put_install(&updated)).map_err(db_error))?;
+    tracing::info!(plugin = %id, source = %install.source_key, from = label(&install).as_deref(), to = label(&updated).as_deref(), changed, stopped_chats = stopped.len(), "plugin updated");
     settle(inner);
     crate::jobs::switch_on_jobs_of(inner, &id);
     Ok(UpdateOut { plugin: row_of(inner, &id)?, from: label(&install), to: label(&updated), changed, stopped })
@@ -663,16 +695,21 @@ fn remove(inner: &Arc<Inner>, input: &RemoveIn) -> Result<RemoveOut, RpcError> {
     let install = installed(inner, input.plugin.trim())?;
     let id = install.id.clone();
     let stopped = handle_live_chats(inner, &id, "remove it", input.stop)?;
+    let trail = Trail { plugin: &id, source: &install.source, key: &install.source_key };
     let copy = PathBuf::from(&install.path);
     if copy.exists() {
-        std::fs::remove_dir_all(&copy).map_err(|e| unavailable(format!("cannot delete {}: {e}", copy.display())))?;
+        trail.check("remove", std::fs::remove_dir_all(&copy).map_err(|e| unavailable(format!("cannot delete {}: {e}", copy.display()))))?;
     }
-    with_db(inner, |db| db.remove_install(&id)).map_err(db_error)?;
+    trail.check("remove", with_db(inner, |db| db.remove_install(&id)).map_err(db_error))?;
+    tracing::info!(plugin = %id, source = %install.source_key, purge = input.purge, stopped_chats = stopped.len(), "plugin removed");
     let forgot = crate::plugins::forget_plugin(inner, &id);
     if input.purge {
         let state = crate::plugin_bindings::state_folder(inner, &id);
         if state.exists() {
-            std::fs::remove_dir_all(&state).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("the plugin is removed, but its state at {} could not be deleted: {e}", state.display())))?;
+            trail.check(
+                "purge",
+                std::fs::remove_dir_all(&state).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("the plugin is removed, but its state at {} could not be deleted: {e}", state.display()))),
+            )?;
         }
     }
     settle(inner);
@@ -684,6 +721,14 @@ fn remove(inner: &Arc<Inner>, input: &RemoveIn) -> Result<RemoveOut, RpcError> {
 mod tests {
 
     use super::*;
+
+    #[test]
+    fn a_plugin_log_line_names_the_source_by_its_key_and_not_as_given() {
+        let trail = Trail { plugin: "graveyard", source: "https://me:tok3n@example.com/hay-kot/plugins.git", key: "example.com/hay-kot/plugins" };
+        let said = trail.redact("git took more than 60 s to fetch main from https://me:tok3n@example.com/hay-kot/plugins.git");
+        assert_eq!(said, "git took more than 60 s to fetch main from example.com/hay-kot/plugins");
+        assert!(!said.contains("tok3n"));
+    }
 
     #[test]
     fn what_a_plugin_adds_lists_its_workspaces_workflows_servers_mods_skills_and_bin() {
