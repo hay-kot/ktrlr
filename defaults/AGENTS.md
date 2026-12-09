@@ -3379,7 +3379,10 @@ unavailable (exit 5) with the reason and both paths.
   machine; `origin/x` switches to a local `x` that tracks it. It refuses a
   checkout with changed tracked files (untracked files go along; with
   `--create` the new branch takes the changes along) and a branch another
-  worktree has checked out.
+  worktree has checked out. `ktrl branch push <session>` pushes the branch to
+  its upstream, or to the same name on origin, which becomes its upstream,
+  with that machine's git credentials. It never forces: a remote with commits
+  the branch lacks refuses it, so catch up first.
 - A session's agent in the conversation view (experimental, claude, codex and
   pi sessions and chats; see "The conversation view"): `ktrl conversation
   switch <session> conversation|terminal [--force]` moves the agent between its
@@ -3470,6 +3473,8 @@ unavailable (exit 5) with the reason and both paths.
   the checkout on the session's machine (`origin/x` makes a local `x` that tracks it); it refuses
   to leave uncommitted changes for another branch, and `--create` starts a branch at HEAD that
   takes them along. A worktree session's delete still removes only the branch it was made on.
+  `ktrl branch push <session>` pushes the branch (never with force) and answers its `upstream`
+  and how many commits it `pushed`; a refused push is a conflict.
 - `ktrl review put` stores a review of a session's branch diff for the person to read and act
   on. Every put adds a review: a later one never replaces an earlier
   one, so put the whole review once. It reviews the calling session (an agent in its own

@@ -377,6 +377,24 @@ fn two_machines_branch_switch() {
 }
 
 #[test]
+fn two_machines_branch_push() {
+    let f = Fixture::new(State::Active, State::Active);
+    init_repository(f.folder.path());
+    let refused = f.machines.local.run(&["branch", "push", &Fixture::qualified()]);
+    assert!(!refused.status.success() && String::from_utf8_lossy(&refused.stderr).contains("no origin"), "the remote machine's checkout has no origin yet");
+
+    let origin = tempfile::tempdir().unwrap();
+    assert!(Command::new("git").args(["init", "-q", "--bare"]).arg(origin.path()).status().unwrap().success());
+    assert!(Command::new("git").arg("-C").arg(f.folder.path()).args(["remote", "add", "origin"]).arg(origin.path()).status().unwrap().success());
+    let there = f.machines.local.json(&["branch", "push", &Fixture::qualified()]);
+    assert_eq!(
+        (there["machine"].as_str(), there["session"].as_str(), there["upstream"].as_str(), there["pushed"].as_u64()),
+        (Some(REMOTE), Some("box/s-same0001"), Some("origin/main"), Some(1)),
+        "{there}"
+    );
+}
+
+#[test]
 fn two_machines_diff_locate() {
     let f = Fixture::new(State::Active, State::Active);
     std::fs::write(f.folder.path().join("a.txt"), "a\n").unwrap();

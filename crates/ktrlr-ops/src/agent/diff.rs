@@ -377,6 +377,51 @@ impl Op for BranchSwitch {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct BranchPushIn {
+    /// The session's id (`box/s-1a2b` for another machine's), or an active or stopped session's name or slug.
+    #[arg(index = 1)]
+    pub session: String,
+}
+
+impl Validate for BranchPushIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        need_session(&self.session)
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct BranchPushOut {
+    pub machine: String,
+    pub session: String,
+    /// The branch pushed.
+    pub branch: String,
+    /// The remote branch it went to (`origin/feat/x`), now the branch's upstream.
+    pub upstream: String,
+    /// Commits the remote had on no branch before the push.
+    pub pushed: u32,
+}
+
+pub struct BranchPush;
+
+impl Op for BranchPush {
+    const SPEC: Spec = Spec {
+        name: "branch.push",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Push a session's branch to its remote",
+        guidance: "Runs git push in the session's checkout, on its machine, with that machine's git credentials: the branch \
+                   goes to its upstream, or to a branch of the same name on origin that becomes its upstream. It never \
+                   forces. A remote with commits the branch lacks refuses it (conflict): catch up first. A detached HEAD, \
+                   a chat or a checkout without origin is invalid. A push that runs past 120 s is stopped and fails, and the \
+                   remote may have the commits then: the session's git status shows which. When the machine is offline, \
+                   nothing changed.",
+    };
+    type In = BranchPushIn;
+    type Out = BranchPushOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct DiffLocateIn {
     /// The session's id (`box/s-1a2b` for another machine's), or an active or stopped session's name or slug.
     #[arg(index = 1)]

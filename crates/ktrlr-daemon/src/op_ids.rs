@@ -32,7 +32,7 @@ const MAX_LEN: usize = 128;
 /// How long a repeat waits for the first call with the same key to finish.
 const IN_FLIGHT_WAIT: Duration = Duration::from_secs(120);
 
-/// The ops that carry keys: the writes that session, run, task, kv, repo, review, workspace and schedule routing forwards, and
+/// The ops that carry keys: the writes that session, run, task, kv, repo, review, workspace, schedule and branch routing forwards, and
 /// the Drive file writes. Without the key a retry of a write whose reply was lost reports a false error: a Drive or
 /// workspace delete says `not_found`, a workspace create says its folder exists, a schedule's or a workflow node's Run now says `conflict`.
 pub fn takes_key(method: &str) -> bool {
@@ -43,7 +43,7 @@ pub fn takes_key(method: &str) -> bool {
             .filter(|op| op.spec.effect == Effect::Write)
             .map(|op| op.spec.name)
             .filter(|name| {
-                ["session.", "conversation.", "run.", "task.", "memory.", "kv.", "repo.", "workspace.", "schedule.", "review."].iter().any(|prefix| name.starts_with(prefix))
+                ["session.", "conversation.", "run.", "task.", "memory.", "kv.", "repo.", "workspace.", "schedule.", "review.", "branch."].iter().any(|prefix| name.starts_with(prefix))
                     || ["drive.upload", "drive.mkdir", "drive.move", "drive.delete", "workflow.run"].contains(name)
             })
             .collect()

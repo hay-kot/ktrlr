@@ -11,6 +11,7 @@
 - A claude plan in a conversation is now a Plan card: the plan in Markdown, then Approve, Approve and accept edits, or Keep planning with a note for the agent. `conversation.answer` takes a `mode` to approve and change the permission mode in one step.
 - In a conversation, `/` also lists the agent's commands that only its terminal runs, such as `/login`, `/config` and `/mcp`, tagged Terminal. Picking one, or sending it as the whole message, switches the pane to the agent's terminal and runs it there once the agent is ready.
 - An action in `actions.yml` can show in the session status bar as its icon alone, with the label as its tooltip: set `statusbar: {label: false}`.
+- [CLI only] `ktrl branch push <session>` pushes a session's branch on its own machine, to its upstream or to the same name on origin. It never forces.
 - [Backend only] A session's `git` now says how far its branch is behind and ahead of origin's default branch, and names the next git step: commit, catch up, push or up to date.
 
 #### Improvements

@@ -50,6 +50,7 @@ const BY_SESSION: &[&str] = &[
     "diff.locate",
     "branch.list",
     "branch.switch",
+    "branch.push",
     "conversation.show",
     "conversation.switch",
     "conversation.send",
@@ -293,6 +294,9 @@ fn hc_wait(params: &Value) -> Duration {
 fn send_wait(method: &str, params: &Value) -> Duration {
     if method == "terminal.hc" {
         return hc_wait(params);
+    }
+    if method == "branch.push" {
+        return sessions::git::PUSH_TIMEOUT;
     }
     if matches!(method, "ask.create" | "ask.wait") {
         return Duration::from_secs_f64(params["wait"].as_f64().unwrap_or(ktrlr_ops::agent::asks::DEFAULT_WAIT_S).clamp(0.0, ktrlr_ops::agent::asks::MAX_WAIT_S));

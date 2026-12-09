@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use gitdiff::{GitError, Repo};
 use ktrlr_ops::agent::diff::{
-    BranchList, BranchListOut, BranchSwitch, BranchSwitchOut, DiffBranches, DiffBranchesOut, DiffChanges, DiffChangesOut, DiffContext, DiffContextOut, DiffFiles, DiffFilesOut, DiffLocate,
-    DiffLocateOut, MAX_BRANCHES,
+    BranchList, BranchListOut, BranchPush, BranchPushOut, BranchSwitch, BranchSwitchOut, DiffBranches, DiffBranchesOut, DiffChanges, DiffChangesOut, DiffContext, DiffContextOut, DiffFiles,
+    DiffFilesOut, DiffLocate, DiffLocateOut, MAX_BRANCHES,
 };
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
@@ -56,6 +56,7 @@ pub fn diff_handlers(router: &mut Router) {
         Ok(BranchListOut { machine: LOCAL.to_owned(), session, current: found.current, head: found.head, dirty: found.changed, local: found.local, remote: found.remote, prefix })
     });
     router.bind_free::<BranchSwitch>(|inner, _, input| switch_branch(inner, &input.session, input.branch.trim(), input.create));
+    router.bind_free::<BranchPush>(|inner, _, input| push_branch(inner, &input.session));
     router.bind_free::<DiffLocate>(|inner, _, input| {
         let (session, dir) = readable(inner, &input.session)?;
         let file = locate(&dir, &input.path)?;
@@ -120,6 +121,20 @@ fn switch_branch(inner: &Arc<Inner>, reference: &str, branch: &str, create: bool
     let now_on = sessions::git::switch(&sessions::git::SYSTEM, &dir, branch, create).map_err(conflict)?;
     refresh_git_status(inner);
     Ok(BranchSwitchOut { machine: LOCAL.to_owned(), session: id, branch: now_on })
+}
+
+fn push_branch(inner: &Arc<Inner>, reference: &str) -> Result<BranchPushOut, RpcError> {
+    use sessions::git::PushError;
+    let (id, dir) = readable(inner, reference)?;
+    let pushed = sessions::git::push(&dir).map_err(|e| match e {
+        PushError::Detached | PushError::NoRemote => RpcError::new(ErrorKind::Invalid, e.to_string()),
+        PushError::Rejected => RpcError::new(ErrorKind::Conflict, e.to_string()).hint("catch up with the remote first, then push again"),
+        PushError::TimedOut => RpcError::new(ErrorKind::Unavailable, e.to_string()).hint("the session's git status shows whether the commits reached it"),
+        PushError::Failed(why) => RpcError::new(ErrorKind::Conflict, format!("git push failed: {why}")),
+    });
+    refresh_git_status(inner);
+    let pushed = pushed?;
+    Ok(BranchPushOut { machine: LOCAL.to_owned(), session: id, branch: pushed.branch, upstream: pushed.upstream, pushed: pushed.commits })
 }
 
 /// Saves the branch a daemon-made worktree was made on before its first switch, so a later delete removes that branch and

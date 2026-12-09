@@ -1680,6 +1680,62 @@
     },
     {
       "effect": "write",
+      "guidance": "Runs git push in the session's checkout, on its machine, with that machine's git credentials: the branch goes to its upstream, or to a branch of the same name on origin that becomes its upstream. It never forces. A remote with commits the branch lacks refuses it (conflict): catch up first. A detached HEAD, a chat or a checkout without origin is invalid. A push that runs past 120 s is stopped and fails, and the remote may have the commits then: the session's git status shows which. When the machine is offline, nothing changed.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "session": {
+            "description": "The session's id (`box/s-1a2b` for another machine's), or an active or stopped session's name or slug.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session"
+        ],
+        "title": "BranchPushIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "branch.push",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "branch": {
+            "description": "The branch pushed.",
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "pushed": {
+            "description": "Commits the remote had on no branch before the push.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session": {
+            "type": "string"
+          },
+          "upstream": {
+            "description": "The remote branch it went to (`origin/feat/x`), now the branch's upstream.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "session",
+          "branch",
+          "upstream",
+          "pushed"
+        ],
+        "title": "BranchPushOut",
+        "type": "object"
+      },
+      "summary": "Push a session's branch to its remote",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "write",
       "guidance": "Runs git switch in the session's checkout, on its machine. It refuses to leave a checkout with uncommitted changes for another branch (commit or stash them first) and a branch that another worktree has checked out. With create, the new branch starts at HEAD and takes uncommitted changes along.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",

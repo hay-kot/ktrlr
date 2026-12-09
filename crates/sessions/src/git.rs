@@ -361,6 +361,82 @@ pub fn branches(path: &Path) -> Result<Branches, SessionError> {
     Ok(Branches { current: branch(path), head, changed, local, remote })
 }
 
+/// How long a push may run. It talks to the remote over the network and may run a pre-push hook.
+pub const PUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// What `push` sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pushed {
+    pub branch: String,
+    /// The remote ref it went to, as `origin/feat/x`.
+    pub upstream: String,
+    /// Commits the remote had on no branch before the push.
+    pub commits: u32,
+}
+
+/// Why `push` sent nothing, or could not tell.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum PushError {
+    #[error("the checkout is on no branch (detached HEAD), so there is nothing to push")]
+    Detached,
+    #[error("the checkout has no origin remote to push to")]
+    NoRemote,
+    /// The remote has commits the branch lacks.
+    #[error("the remote refused the push: it has commits this branch lacks")]
+    Rejected,
+    /// git was killed at `PUSH_TIMEOUT`: the remote may or may not have the commits now.
+    #[error("the push did not finish in {}s; the remote may or may not have the commits", PUSH_TIMEOUT.as_secs())]
+    TimedOut,
+    #[error("{0}")]
+    Failed(String),
+}
+
+/// Pushes the checked-out branch to its upstream, or to a branch of the same name on origin that becomes its upstream.
+/// It never forces, so it never drops a commit on the remote.
+pub fn push(path: &Path) -> Result<Pushed, PushError> {
+    let branch = branch(path).ok_or(PushError::Detached)?;
+    let config = |key: String| {
+        let out = Git::new().dir(path).run(&["config", "--get", key.as_str()]).ok()?;
+        let value = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        (out.success && !value.is_empty()).then_some(value)
+    };
+    let tracked = config(format!("branch.{branch}.remote")).zip(config(format!("branch.{branch}.merge")).and_then(|merge| merge.strip_prefix("refs/heads/").map(str::to_owned)));
+    let (remote, target, sets_upstream) = match tracked {
+        Some((remote, target)) if remote != "." => (remote, target, false),
+        _ => {
+            config("remote.origin.url".to_owned()).ok_or(PushError::NoRemote)?;
+            ("origin".to_owned(), branch.clone(), true)
+        }
+    };
+    let commits = Git::new()
+        .dir(path)
+        .run(&["rev-list", "--count", "HEAD", "--not", &format!("--remotes={remote}")])
+        .ok()
+        .filter(|out| out.success)
+        .and_then(|out| String::from_utf8_lossy(&out.stdout).trim().parse().ok())
+        .unwrap_or(0);
+    let refspec = format!("HEAD:refs/heads/{target}");
+    let mut args = vec!["push", "--porcelain"];
+    if sets_upstream {
+        args.push("--set-upstream");
+    }
+    args.extend(["--end-of-options", remote.as_str(), refspec.as_str()]);
+    let out = Git::new().dir(path).timeout(PUSH_TIMEOUT).stderr_cap(4096).stdout_cap(4096).run(&args).map_err(|e| match e {
+        gitdiff::GitError::Timeout => PushError::TimedOut,
+        e => PushError::Failed(e.to_string()),
+    })?;
+    if !out.success {
+        // --porcelain marks a refused ref with `!` on stdout: "!\tHEAD:refs/heads/x\t[rejected] (fetch first)".
+        let report = String::from_utf8_lossy(&out.stdout);
+        if report.lines().any(|line| line.starts_with('!') && line.contains("[rejected]")) {
+            return Err(PushError::Rejected);
+        }
+        let why = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+        return Err(PushError::Failed(if why.is_empty() { report.trim().to_owned() } else { why }));
+    }
+    Ok(Pushed { branch, upstream: format!("{remote}/{target}"), commits })
+}
+
 /// Switches the checkout at `path` to `branch` and answers the branch it is on after. A remote branch (`origin/x`) with no
 /// local branch of its name gets one that tracks it. With `create`, `branch` is a new branch at HEAD.
 pub fn switch(runner: &dyn GitRunner, path: &Path, branch: &str, create: bool) -> Result<String, SessionError> {
@@ -618,6 +694,37 @@ mod tests {
         commit(local.path(), "one");
         let alone = status(local.path()).unwrap();
         assert_eq!((alone.base, alone.next), (None, Some(NextStep::UpToDate)), "a checkout without origin has nothing to push to or catch up with");
+    }
+
+    #[test]
+    fn push_sets_an_upstream_once_never_forces_and_says_why_it_sent_nothing() {
+        let (root, bare, checkout) = origin_and_clone();
+        let commit = |dir: &Path, message: &str| run(dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", message]);
+        run(&checkout, &["switch", "-q", "-c", "feat/x"]);
+        commit(&checkout, "one");
+        commit(&checkout, "two");
+        assert_eq!(push(&checkout).unwrap(), Pushed { branch: "feat/x".into(), upstream: "origin/feat/x".into(), commits: 2 });
+        assert_eq!(status(&checkout).unwrap().ahead, Some(0), "the push set the upstream");
+
+        commit(&checkout, "three");
+        assert_eq!(push(&checkout).unwrap().commits, 1);
+
+        let other = root.path().join("other");
+        clone(&SYSTEM, &bare.to_string_lossy(), &other).unwrap();
+        run(&other, &["switch", "-q", "feat/x"]);
+        commit(&other, "theirs");
+        run(&other, &["push", "-q", "origin", "feat/x"]);
+        commit(&checkout, "four");
+        assert_eq!(push(&checkout), Err(PushError::Rejected));
+        let remote_tip = |dir: &Path| String::from_utf8(Command::new("git").arg("-C").arg(dir).args(["rev-parse", "feat/x"]).output().unwrap().stdout).unwrap();
+        assert_eq!(remote_tip(&bare), remote_tip(&other), "the refused push left the remote's commit in place");
+
+        run(&checkout, &["switch", "-q", "--detach"]);
+        assert_eq!(push(&checkout), Err(PushError::Detached));
+        let alone = tempfile::tempdir().unwrap();
+        run(alone.path(), &["init", "-q", "-b", "main"]);
+        commit(alone.path(), "one");
+        assert_eq!(push(alone.path()), Err(PushError::NoRemote));
     }
 
     #[test]
