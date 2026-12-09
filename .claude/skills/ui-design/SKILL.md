@@ -15,7 +15,7 @@ How to use it: find the pattern your change touches, use its component, and run 
 
 A control that can't act right now stays where it is, faded and disabled, with a tooltip that says why. Removing it moves everything next to it, which Hayden finds distracting.
 
-- Page bar sidebar button: `defaults/mods/page-bar/main.js` (`sidebarButton`). On a page without a sidebar it is `button(..., false).opacity(0.4)` with the tooltip "This page has no sidebar", and it keeps the side of the last page that had one (`page-bar.sidebar-side` in shared state).
+- Page bar sidebar button: `defaults/mods/page-bar/main.js` (`sidebarButton`). On a page without a sidebar it is `button(..., false).opacity(0.4)` with the tooltip "This page has no sidebar", and it keeps the side of the last page that had one (`page-bar.sidebar-side` in shared state). The button is the page's one sidebar button: it folds a layout's `sidebar` node, or the sidebar a view draws itself (Drive's tree) which the page answers through `pageSidebar()`; a view draws no sidebar button of its own (Hayden, audit item 12).
 - Back and forward in the same bar disable in place (`button(..., enabled)`).
 - Hover never moves anything: a hidden control keeps its place with opacity (`ui::hover_only`, `ui::hidden_on_hover`).
 - Only hide something when it can never apply on this machine or platform (the window caption buttons on macOS).

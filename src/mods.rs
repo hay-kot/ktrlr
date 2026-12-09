@@ -1124,6 +1124,7 @@ thread_local! {
 pub struct Snapshot {
     pub layout: Value,
     pub layout_options: Value,
+    page_sidebar: Value,
     unavailable_layout_options: Value,
     features: Value,
     pub spaces: Value,
@@ -1156,6 +1157,7 @@ impl Default for Snapshot {
         Snapshot {
             layout: Value::Null,
             layout_options: json!({}),
+            page_sidebar: Value::Null,
             unavailable_layout_options: json!({}),
             features: json!([]),
             spaces: json!([]),
@@ -1202,6 +1204,10 @@ pub fn publish_layout(layout: &Node) -> bool {
         // Object equality ignores the order that Settings shows.
         old != snapshot.layout || keys(&old).ne(keys(&snapshot.layout))
     })
+}
+/// The shown page's own foldable sidebar, `{ hidden }`, or null when the page has none of its own.
+pub fn publish_page_sidebar(v: Value) -> bool {
+    publish("pageSidebar", |s| (std::mem::replace(&mut s.page_sidebar, v.clone()), v))
 }
 pub fn publish_layout_options(v: Value) -> bool {
     publish("layoutOptions", |s| (std::mem::replace(&mut s.layout_options, v.clone()), v))
@@ -2228,6 +2234,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .function("terminalRows", terminal_rows)
         .function("focused", reader(reads.clone(), "focused", |s| &s.focused))
         .function("layout", reader(reads.clone(), "layout", |s| &s.layout))
+        .function("pageSidebar", reader(reads.clone(), "pageSidebar", |s| &s.page_sidebar))
         .function("layoutOptions", reader(reads.clone(), "layoutOptions", |s| &s.layout_options))
         .function("layouts", |_| Ok(to_host(&json!(crate::window::layout_names()))))
         .function("features", reader(reads.clone(), "features", |s| &s.features))

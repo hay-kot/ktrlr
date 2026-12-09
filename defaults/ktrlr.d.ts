@@ -520,6 +520,12 @@ export function focused(): ({ space: string; tab: string; pane: string | null; t
  *  The outside color must match the tab block's opaque solid background. */
 export function layout(): unknown;
 
+/** The shown page's own foldable sidebar, for a page whose view draws it and has
+ *  no layout node `sidebar` (Drive): `{ hidden }`. Null when the page has none of
+ *  its own. `run("layout.toggle", { id: "sidebar" })` folds it, as it does a
+ *  layout's sidebar node. Live, without reloading the mod. */
+export function pageSidebar(): { hidden: boolean } | null;
+
 /** The active layout's declared defaults with valid choices from settings.json
  *  applied. Only declared keys of supported kinds are returned.
  *  Live, without reloading the mod. */

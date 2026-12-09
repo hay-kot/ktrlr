@@ -2239,6 +2239,9 @@ when the feature is on again; only closing a tab removes it.
   `layout.flip {"id": "sidebar"}`) to move it to the other side. Each page
   keeps its own size, side and hidden state, as clicks, not file edits. On a
   page without a sidebar the button stays where it was, faded and disabled.
+  The Drive page has no layout `sidebar` node: its view draws the tree, and the
+  same button (and `layout.toggle {"id": "sidebar"}`) folds it. A mod asks a
+  page for such a sidebar with `pageSidebar()`, which gives `{ hidden }` or null.
 - The sidebar's sections (the titled children of `sidebar-lists`: Pinned, Sessions,
   Terminals, Agents, ...) show and hide from the Sections menu (the layers
   button at the top of the sidebar, or right-click a section header). Drag a header to put the

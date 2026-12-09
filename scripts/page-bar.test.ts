@@ -45,7 +45,7 @@ class FakeInput {
   blur() { if (this.focused) { this.focused = false; this.handlers.blur?.({}, cx); } }
 }
 
-async function pageBar(tabs: Record<string, unknown>[], store: Record<string, unknown> = {}, win: Record<string, unknown> = { platform: "linux" }) {
+async function pageBar(tabs: Record<string, unknown>[], store: Record<string, unknown> = {}, win: Record<string, unknown> = { platform: "linux" }, page: { layout?: unknown; sidebar?: { hidden: boolean } | null } = {}) {
   const ran: unknown[] = [];
   const opened: unknown[] = [];
   // nextCommand() as the host delivers "page-bar.<command>": one waiter at a time.
@@ -59,7 +59,7 @@ async function pageBar(tabs: Record<string, unknown>[], store: Record<string, un
   const values: Record<string, unknown> = {
     View: class {}, div: element, svg: element, h_flex: element, Rename, findNode,
     Reorder: class { plan() { return null; } tab(el: Element) { return el; } held() { return false; } down() {} move() {} up() {} },
-    pages: () => tabs, layout: () => ({ id: "root", children: [] }), shared: (k: string) => store[k] ?? null, setShared: (k: string, v: unknown) => { store[k] = v; },
+    pages: () => tabs, layout: () => page.layout ?? { id: "root", children: [] }, pageSidebar: () => page.sidebar ?? null, shared: (k: string) => store[k] ?? null, setShared: (k: string, v: unknown) => { store[k] = v; },
     nextCommand, run: (...args: unknown[]) => ran.push(args), openOverlay: (spec: unknown) => opened.push(spec), theme: () => ({}), shell: () => shellStub(), window: () => win, settings: () => ({ zoom: 1 }),
     notifications: () => ({ unread: 0, changed: 0 }), BarButton: { new: element },
   };
@@ -133,4 +133,27 @@ test("a right-click opens the tab's menu, whose Rename edits the tab in place", 
   expect(store["page-bar.rename"]).toBe(null);
   expect(FakeInput.last.focused).toBe(true);
   expect(FakeInput.last.text).toBe("Tasks");
+});
+
+test("the sidebar button folds a layout's sidebar node, or the page's own sidebar, and is faded on a page with none", async () => {
+  const click = (bar: Awaited<ReturnType<typeof pageBar>>) => (bar.render().findById("page-sidebar")!.calls.on_click[0] as (e: unknown, cx: unknown) => void)({}, cx);
+  const tip = (bar: Awaited<ReturnType<typeof pageBar>>) => bar.render().findById("page-sidebar")!.calls.tooltip[0];
+
+  const node = await pageBar(tabs, {}, undefined, { layout: { id: "root", children: [{ id: "page", children: [{ id: "sidebar", hidden: false }] }] } });
+  expect(tip(node)).toBe("Hide sidebar");
+  click(node);
+  expect(node.ran).toEqual([["layout.toggle", { id: "sidebar" }]]);
+
+  const own = await pageBar(tabs, {}, undefined, { sidebar: { hidden: false } });
+  expect(tip(own)).toBe("Hide sidebar");
+  click(own);
+  expect(own.ran).toEqual([["layout.toggle", { id: "sidebar" }]]);
+  const folded = await pageBar(tabs, {}, undefined, { sidebar: { hidden: true } });
+  expect(tip(folded)).toBe("Show sidebar");
+
+  const none = await pageBar(tabs);
+  expect(tip(none)).toBe("This page has no sidebar");
+  expect(none.render().findById("page-sidebar")!.calls.opacity[0]).toBe(0.4);
+  click(none);
+  expect(none.ran).toEqual([]);
 });

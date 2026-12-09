@@ -155,6 +155,7 @@ fn fixture(populated: bool, props: Value, update: Value) -> BTreeMap<String, Val
         ("focused".into(), Value::Null),
         ("layout".into(), serde_json::from_str(include_str!("../../defaults/layouts/main.json")).unwrap()),
         ("layoutOptions".into(), json!({})),
+        ("pageSidebar".into(), json!(null)),
         ("layouts".into(), json!(crate::window::shipped_layouts())),
         ("features".into(), crate::features::snapshot()),
         ("featureEnabled".into(), json!(true)),

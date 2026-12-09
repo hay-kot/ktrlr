@@ -132,6 +132,7 @@ import {
   focused,
   layout,
   layoutOptions,
+  pageSidebar,
   layouts,
   features,
   featureEnabled,
@@ -479,6 +480,7 @@ export default class KitchenSink extends View {
     void focused();
     void layout();
     void layoutOptions();
+    void pageSidebar();
     void layouts();
     void features();
     void featureEnabled("tasks");

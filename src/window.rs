@@ -939,6 +939,9 @@ pub struct AppWindow {
     tree_rows: crate::ui::Anchors,
 }
 
+/// The layout node id the page bar's sidebar button folds; a page whose view draws its own sidebar answers to it too.
+const PAGE_SIDEBAR: &str = "sidebar";
+
 /// The id `drive.diagram` gives the Drive page's view in its overlay id: it is no pane.
 const DRIVE_PAGE: &str = "page";
 
@@ -4258,7 +4261,7 @@ impl AppWindow {
                 self.apply_look(window, cx);
             }
         }
-        let changed = self.publish_layout_options() | mods::publish_layout(&self.chrome);
+        let changed = self.publish_layout_options() | mods::publish_layout(&self.chrome) | self.publish_page_sidebar(cx);
         if changed {
             self.refresh_snapshot_mods(cx);
         }
@@ -4743,6 +4746,21 @@ impl AppWindow {
     fn program(&self, addr: &str) -> Value {
         let rec = self.live.get(addr).and_then(Value::as_object);
         program_of(rec.and_then(|r| r.get("report")).unwrap_or(&Value::Null), rec.and_then(running_argv))
+    }
+
+    /// The shown page's view that draws its own sidebar, when the page's layout has no `sidebar` node. Only Drive does.
+    fn page_sidebar_view(&self) -> Option<Entity<crate::drive_view::DriveView>> {
+        let shown = self.shown_chrome();
+        if shown.find(PAGE_SIDEBAR).is_some() {
+            return None;
+        }
+        let shows_drive = shown.visible_blocks().iter().any(|n| matches!(n.content(), Some(Content::View { view, .. }) if view == crate::drive_view::VIEW));
+        self.drive_page.as_ref().filter(|_| shows_drive).map(|(view, _)| view.clone())
+    }
+
+    fn publish_page_sidebar(&self, cx: &App) -> bool {
+        let hidden = self.page_sidebar_view().map(|view| view.read(cx).tree_hidden());
+        mods::publish_page_sidebar(hidden.map_or(Value::Null, |hidden| json!({ "hidden": hidden })))
     }
 
     fn publish_layout_options(&self) -> bool {
@@ -8582,6 +8600,16 @@ impl AppWindow {
                 }
                 Err(e) => return self.fail(format!("layout: {e}")),
             },
+            "layout.toggle" | "layout.show" | "layout.hide" if Self::arg(a, "id") == Some(PAGE_SIDEBAR) && self.page_sidebar_view().is_some() => {
+                let to = match name {
+                    "layout.toggle" => None,
+                    "layout.show" => Some(false),
+                    _ => Some(true),
+                };
+                if let Some(view) = self.page_sidebar_view() {
+                    view.update(cx, |v, cx| v.fold_tree(to, cx));
+                }
+            }
             "layout.toggle" | "layout.show" | "layout.hide" => {
                 let id = Self::arg(a, "id").unwrap_or_default();
                 if let Some(mod_name) = self.option_projection.as_ref().and_then(|p| p.missing_mod(id)) {

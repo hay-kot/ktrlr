@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Drive
+
+#### Improvements
+
+- The sidebar button in the page bar now folds Drive's file tree, in the same place as on every other page. The extra button in Drive's top bar is gone.
+
 ### Platforms
 
 #### Features

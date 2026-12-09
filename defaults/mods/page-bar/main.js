@@ -8,7 +8,7 @@
 // the page its own name back.
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { pages, layout, notifications, shared, setShared, run, openOverlay, theme, shell, window, settings, nextCommand, BarButton } from "ktrlr";
+import { pages, layout, pageSidebar, notifications, shared, setShared, run, openOverlay, theme, shell, window, settings, nextCommand, BarButton } from "ktrlr";
 import { Reorder, Rename, findNode } from "ktrlr-ui";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
@@ -137,8 +137,11 @@ export default class PageBar extends View {
       sidebarRight = page.length > 1 && page[page.length - 1]?.id === "sidebar";
       if (sidebarRight !== (shared(SIDEBAR_SIDE) === "right")) setShared(SIDEBAR_SIDE, sidebarRight ? "right" : "left");
     }
-    const sidebarButton = () => sidebar
-      ? button("page-sidebar", "mods/page-bar/sidebar.svg", sidebar.hidden ? "Show sidebar" : "Hide sidebar", () => run("layout.toggle", { id: "sidebar" }))
+    // A page's view can draw its own sidebar (Drive's tree), which the layout has no node for.
+    const own = sidebar ? null : pageSidebar();
+    const folded = sidebar ? sidebar.hidden : own?.hidden;
+    const sidebarButton = () => sidebar || own
+      ? button("page-sidebar", "mods/page-bar/sidebar.svg", folded ? "Show sidebar" : "Hide sidebar", () => run("layout.toggle", { id: "sidebar" }))
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "page-menu", kind: "popup", width: 220, props: { sidebar: true } }); })
       : button("page-sidebar", "mods/page-bar/sidebar.svg", "This page has no sidebar", () => {}, false).opacity(0.4);
     // A dev build says so, and whose: the installed app and a session's build otherwise look the same.
