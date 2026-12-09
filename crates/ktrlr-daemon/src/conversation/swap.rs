@@ -1,7 +1,7 @@
 //! `session.switch`: a session's main agent becomes another agent, with its conversation. The daemon on the session's
-//! machine reads the conversation from the old agent's own transcript, writes it as the new agent's transcript under
-//! a new conversation id, ends the old agent and starts the new one in the same place (terminal or conversation view)
-//! on that id. The old transcript stays where it is.
+//! machine reads the conversation from the old agent's own transcript file (codex's too, never its process), writes
+//! it as the new agent's transcript under a new conversation id, ends the old agent and starts the new one in the same
+//! place (terminal or conversation view) on that id. The old transcript stays where it is.
 
 use ktrlr_ops::agent::sessions::{SessionSwitchIn, SwitchHow};
 use sessions::view::SessionView;
@@ -16,7 +16,7 @@ pub(crate) fn switch_agent(inner: &Arc<Inner>, input: SessionSwitchIn) -> Result
     let session = resolve(&inner.state(), &input.session)?;
     let invalid = |message: String| RpcError::new(ErrorKind::Invalid, message);
     if input.how.unwrap_or(SwitchHow::Transcript) == SwitchHow::Handoff {
-        return Err(invalid("handoff comes in a later version".to_owned()).hint("use how transcript, which works between claude and pi"));
+        return Err(invalid("handoff comes in a later version".to_owned()).hint("use how transcript, which works between claude, codex and pi"));
     }
     if session.kind == Kind::Chat {
         return Err(invalid(format!("session {} is a chat, which runs its workspace's agent command: switching its agent does not apply", session.id)));
@@ -36,11 +36,11 @@ pub(crate) fn switch_agent(inner: &Arc<Inner>, input: SessionSwitchIn) -> Result
     if from.as_str() == to.as_str() {
         return Err(invalid(format!("session {} runs {} already", session.id, from.as_str())));
     }
-    if from.adapter().history_from_process() || !from.adapter().reads_history() {
+    if !from.adapter().reads_history() {
         return Err(invalid(format!("{} keeps its conversation in its own process, which a transcript switch cannot read yet", from.as_str())).hint("a later version adds it"));
     }
     if !to.adapter().writes_history() {
-        return Err(invalid(format!("{} has no transcript writer yet", to.as_str())).hint("how transcript works between claude and pi"));
+        return Err(invalid(format!("{} has no transcript writer yet", to.as_str())).hint("how transcript works between claude, codex and pi"));
     }
     let view = AgentView::of(&slot.session.props);
     if !input.force {
@@ -55,14 +55,14 @@ pub(crate) fn switch_agent(inner: &Arc<Inner>, input: SessionSwitchIn) -> Result
     };
     let source = Slot { session: Session { agent_session_id: Some(id), ..slot.session.clone() }, key: slot.key.clone(), command: slot.command.clone() };
     let mut history =
-        from.adapter().read_history(inner, &source).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot read {}'s conversation of session {}: {e}", from.as_str(), session.id)))?;
+        from.adapter().read_file_history(inner, &source).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot read {}'s conversation of session {}: {e}", from.as_str(), session.id)))?;
     history.items.iter_mut().for_each(|item| adapter::set_tool_kind(from.adapter(), item));
     if history.items.is_empty() {
         return Err(RpcError::new(ErrorKind::Conflict, format!("{} holds no conversation of session {} yet", from.as_str(), session.id)).hint("send it a message first"));
     }
     let new_id = to
         .adapter()
-        .write_history(inner, &history.items, Path::new(&session.path))
+        .write_history(inner, &history.items, Path::new(&session.path), from)
         .map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot write {}'s conversation for session {}: {e}", to.as_str(), session.id)).hint("nothing changed"))?;
 
     // From here the old agent ends. A failure puts the record back, so the session still names the agent it had.

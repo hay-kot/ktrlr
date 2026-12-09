@@ -20,6 +20,7 @@ pub(crate) mod group;
 pub(crate) mod images;
 pub(crate) mod pi;
 pub(crate) mod read;
+pub(crate) mod rollout;
 pub(crate) mod skills;
 pub(crate) mod store;
 pub(crate) mod swap;

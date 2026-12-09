@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use super::adapter::{self, AgentAdapter, Fold as FoldApi, MAX_OUTPUT, clip, item, settle};
 use super::attachments::Attachments;
 use super::store::{HistoryMeta, TranscriptStore};
-use super::{Inner, ModelNews, Settings, Signal, Slot, Transcript, skills};
+use super::{Agent, Inner, ModelNews, Settings, Signal, Slot, Transcript, skills};
 
 /// The flag that puts pi in its structured mode.
 pub(crate) const STRUCTURED_FLAGS: &str = "--mode rpc";
@@ -516,12 +516,15 @@ impl FoldApi for Fold {
 /// The pi session format the writer follows is version 3, as pi 1.7.0 writes it.
 const SESSION_VERSION: u64 = 3;
 
-/// What a carried assistant message names as its source: the claude turns it came from. pi reads a message from
+/// What a carried assistant message names as its source: the turns of the agent it came from. pi reads a message from
 /// another provider as foreign, so it rewrites thinking and tool ids for its own model. pi never sends an earlier
-/// message's model anywhere.
-const CARRIED_API: &str = "anthropic-messages";
-const CARRIED_PROVIDER: &str = "anthropic";
-const CARRIED_MODEL: &str = "claude-haiku-4-5";
+/// message's model anywhere. The labels are ones pi writes itself: its `anthropic` and `openai-codex` providers.
+fn carried_label(source: Agent) -> [&'static str; 3] {
+    match source {
+        Agent::Codex => ["openai-codex-responses", "openai-codex", "gpt-5.6-luna"],
+        _ => ["anthropic-messages", "anthropic", "claude-haiku-4-5"],
+    }
+}
 
 /// Writes `items` as a new pi session in `folder` (pi's session folder for the working folder `cwd`) and answers its
 /// id. The messages form one branch: each entry names the one before as its parent.
@@ -529,7 +532,7 @@ const CARRIED_MODEL: &str = "claude-haiku-4-5";
 /// pi resumes with the model the session last names, so the carried messages' claude label would send it to a
 /// provider it may not be logged in to. A closing `model_change` to `model`, pi's own default, makes it resume there
 /// (pi 1.7.0, tested live); with no default known the labels go, and pi warns once and takes its default.
-pub(crate) fn write_transcript(folder: &Path, cwd: &str, items: &[Item], model: Option<(String, String)>) -> Result<String, String> {
+pub(crate) fn write_transcript(folder: &Path, cwd: &str, items: &[Item], model: Option<(String, String)>, source: Agent) -> Result<String, String> {
     let steps = super::write::steps(items);
     let started = super::write::now_ms() - steps.len() as i64 - 2;
     let id = super::write::uuid_v7(started);
@@ -541,7 +544,7 @@ pub(crate) fn write_transcript(folder: &Path, cwd: &str, items: &[Item], model: 
         pending: Vec::new(),
         names: std::collections::HashMap::new(),
         records: vec![header],
-        labelled: model.is_some(),
+        label: model.is_some().then(|| carried_label(source)),
     };
     for step in &steps {
         writer.step(step);
@@ -565,8 +568,9 @@ struct EntryWriter {
     /// Each call's pi tool name, which its result repeats.
     names: std::collections::HashMap<String, String>,
     records: Vec<Value>,
-    /// Whether carried assistant messages name their claude source; see `write_transcript`.
-    labelled: bool,
+    /// The api, provider and model carried assistant messages name; none when pi has no model of its own to resume on
+    /// (see `write_transcript`).
+    label: Option<[&'static str; 3]>,
 }
 
 impl EntryWriter {
@@ -600,17 +604,17 @@ impl EntryWriter {
         let content = std::mem::take(&mut self.pending);
         let stop = if content.last().is_some_and(|block| block["type"] == "toolCall") { "toolUse" } else { "stop" };
         let cost = json!({ "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0 });
-        let labelled = self.labelled;
+        let label = self.label;
         self.message(|at| {
             let mut message = json!({
                 "role": "assistant", "content": content,
                 "usage": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 0, "cost": cost },
                 "stopReason": stop, "timestamp": at,
             });
-            if labelled {
-                message["api"] = json!(CARRIED_API);
-                message["provider"] = json!(CARRIED_PROVIDER);
-                message["model"] = json!(CARRIED_MODEL);
+            if let Some([api, provider, model]) = label {
+                message["api"] = json!(api);
+                message["provider"] = json!(provider);
+                message["model"] = json!(model);
             }
             message
         });
@@ -690,10 +694,10 @@ impl AgentAdapter for Adapter {
         true
     }
 
-    fn write_history(&self, inner: &Arc<Inner>, items: &[Item], cwd: &Path) -> Result<String, String> {
+    fn write_history(&self, inner: &Arc<Inner>, items: &[Item], cwd: &Path, source: Agent) -> Result<String, String> {
         let folder = self.store(inner).and_then(|store| store.folder(cwd)).ok_or("pi's session folder is not known on this machine")?;
         let real = dunce::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
-        write_transcript(&folder, &real.to_string_lossy(), items, agent_dir_from_env().as_deref().and_then(configured_model))
+        write_transcript(&folder, &real.to_string_lossy(), items, agent_dir_from_env().as_deref().and_then(configured_model), source)
     }
 
     fn read_history(&self, inner: &Arc<Inner>, slot: &Slot) -> Result<Transcript, String> {

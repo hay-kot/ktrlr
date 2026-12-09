@@ -8,7 +8,7 @@
 
 - A reopened agent tab continues the agent's conversation instead of starting a new one, when the agent's transcript of it exists and no other running agent of the session has it. A duplicated tab's agent still starts a new conversation. `ktrl session open <id> agent --resume <conversation id>` does the same from the command line.
 - `tab.menu {id?}` opens a tab's right-click menu from a key, the palette or a script, as `pane.menu` does for a pane.
-- [CLI only] `ktrl session switch <session> --to <agent>` moves a coding session between claude and pi and keeps its conversation: the text and every tool call and result are written into the new agent's own transcript, and the old transcript stays. Thinking does not carry over.
+- [CLI only] `ktrl session switch <session> --to <agent>` moves a coding session between claude, codex and pi and keeps its conversation: the text and every tool call and result are written into the new agent's own transcript, and the old transcript stays. Thinking does not carry over.
 
 #### Improvements
 

@@ -815,7 +815,7 @@ impl Op for SessionSwitch {
                    The session then names the target as its agent and holds the new id. The old transcript file stays where it is, untouched. \
                    Text, tool calls and their results carry over, with each tool's name and arguments mapped to the target's. Thinking, notices, harness events, images and a subagent's own steps do not. \
                    The target starts on its own default mode, model and effort. \
-                   how transcript (the default) works between claude and pi. how handoff is not built yet and fails with kind invalid, as does a target without a transcript writer or a source whose history only its own process holds (codex, ACP agents). \
+                   how transcript (the default) works between claude, codex and pi. how handoff is not built yet and fails with kind invalid, as does an ACP agent on either end. \
                    A chat, a session that is not active, and one with no conversation yet fail. A working agent fails with kind conflict unless force. \
                    Answers the session as session.show gives it.",
     };

@@ -933,7 +933,7 @@ impl AgentAdapter for Adapter {
         true
     }
 
-    fn write_history(&self, inner: &Arc<Inner>, items: &[Item], cwd: &Path) -> Result<String, String> {
+    fn write_history(&self, inner: &Arc<Inner>, items: &[Item], cwd: &Path, _source: Agent) -> Result<String, String> {
         let folder = self.store(inner).and_then(|store| store.folder(cwd)).ok_or("claude's config folder is not known on this machine")?;
         let real = dunce::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
         write_transcript(&folder, &real.to_string_lossy(), items)

@@ -2163,9 +2163,11 @@ new agent. The old agent's transcript file stays where it is. Text, tool calls
 and their results carry over, each tool under the new agent's name and
 arguments. Thinking, notices, harness events, images and a subagent's own steps
 do not, and the new agent starts on its own default mode, model and effort.
-`how` transcript works between claude and pi; `handoff` is not built and is
-refused, as is codex or an ACP agent on either end. A chat, a session with no
-conversation yet and a working agent (without `force`) are refused with the
+`how` transcript works between claude, codex and pi; `handoff` is not built and
+is refused, as is an ACP agent on either end. codex reads and writes its own
+rollout file under `~/.codex/sessions`, where a read or an edit becomes a shell
+`cat -n` or an `apply_patch` call, as codex itself works. A chat, a session with
+no conversation yet and a working agent (without `force`) are refused with the
 reason.
 
 ### Chats

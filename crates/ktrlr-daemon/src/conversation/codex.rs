@@ -556,10 +556,30 @@ impl AgentAdapter for Adapter {
         super::codex_history(inner, &slot.session, &slot.command)
     }
 
+    fn read_file_history(&self, inner: &Arc<Inner>, slot: &Slot) -> Result<Transcript, String> {
+        let session = &slot.session;
+        let Some(file) = session.agent_session_id.as_deref().zip(self.store(inner)).and_then(|(id, store)| store.file(&session.path, id)) else { return Ok(Transcript::default()) };
+        let Some(text) = super::store::read_transcript(&session.id, self.name(), &file) else { return Err(format!("cannot read {}", file.display())) };
+        let (transcript, dropped) = super::rollout::read_rollout(&text);
+        super::store::log_dropped(&session.id, self.name(), &file, dropped);
+        Ok(transcript)
+    }
+
+    fn writes_history(&self) -> bool {
+        true
+    }
+
+    fn write_history(&self, inner: &Arc<Inner>, items: &[Item], cwd: &Path, _source: Agent) -> Result<String, String> {
+        let home = inner.options.codex_home.clone().or_else(home_from_env).ok_or("codex's home folder is not known on this machine")?;
+        let real = dunce::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
+        super::rollout::write_rollout(&home, &real.to_string_lossy(), items, super::write::now_ms(), &jiff::tz::TimeZone::system())
+    }
+
     fn tool_kind(&self, name: &str) -> Option<ToolKind> {
         Some(match name.to_ascii_lowercase().as_str() {
             "shell" | "commandexecution" | "exec_command" | "local_shell" => ToolKind::Shell,
             "read_file" => ToolKind::Read,
+            "write" => ToolKind::Write,
             "edit" => ToolKind::Edit,
             "websearch" | "webfetch" => ToolKind::Web,
             PLAN_TOOL => ToolKind::Todo,

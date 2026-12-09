@@ -148,6 +148,7 @@ impl Scratch {
             .env("CLAUDE_CONFIG_DIR", root.join("claude"))
             // Likewise pi's sessions, which a session switch writes.
             .env("PI_CODING_AGENT_DIR", root.join("pi"))
+            .env("CODEX_HOME", root.join("codex"))
             // A test run that is killed skips Drop; the daemon then stops on its own.
             .env("KTRLR_DAEMON_EXIT_WITH", std::process::id().to_string())
             .env_remove("XDG_RUNTIME_DIR")

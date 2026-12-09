@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::attachments::Attachments;
 use super::store::TranscriptStore;
-use super::{ModelNews, Settings, Signal, Slot, Transcript};
+use super::{Agent, ModelNews, Settings, Signal, Slot, Transcript};
 use crate::Inner;
 use ktrlr_ops::agent::conversation::{Item, ItemKind, ModeInfo, TodoStatus, TodoStep, ToolKind, ToolStatus};
 
@@ -124,6 +124,13 @@ pub(crate) trait AgentAdapter: Sync {
     /// session holds no conversation the agent has kept.
     fn read_history(&self, inner: &Arc<Inner>, slot: &Slot) -> Result<Transcript, String>;
 
+    /// The turns of `slot`'s conversation as its transcript file holds them, for a read that must not start the
+    /// agent's process (`session.switch`). The same as `read_history` for an agent that reads its history from a
+    /// file; codex's `read_history` asks its process instead.
+    fn read_file_history(&self, inner: &Arc<Inner>, slot: &Slot) -> Result<Transcript, String> {
+        self.read_history(inner, slot)
+    }
+
     /// Whether `write_history` works: the agent keeps its conversation in a file ktrlr can write.
     fn writes_history(&self) -> bool {
         false
@@ -131,8 +138,9 @@ pub(crate) trait AgentAdapter: Sync {
 
     /// Writes `items` as a new conversation of the agent under the working folder `cwd`, in the agent's own
     /// transcript format, and answers the id it resumes by. The conversation is the items' text and tool calls with
-    /// their results; thinking, notices and harness events are left out. The file lands whole or not at all.
-    fn write_history(&self, _inner: &Arc<Inner>, _items: &[Item], _cwd: &std::path::Path) -> Result<String, String> {
+    /// their results; thinking, notices and harness events are left out. `source` is the agent the items came from,
+    /// for the labels a writer puts on carried messages. The file lands whole or not at all.
+    fn write_history(&self, _inner: &Arc<Inner>, _items: &[Item], _cwd: &std::path::Path, _source: Agent) -> Result<String, String> {
         Err(format!("{} has no transcript writer", self.name()))
     }
 

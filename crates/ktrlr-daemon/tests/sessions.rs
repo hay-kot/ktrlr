@@ -9537,7 +9537,7 @@ fn session_switch_refuses_what_it_cannot_carry_and_changes_nothing() {
 
     let handoff = claude_to(&pi.to_string_lossy(), json!("handoff")).unwrap_err();
     assert_eq!((kind(&handoff), handoff["message"].as_str().is_some_and(|m| m.contains("later version"))), ("invalid", true), "{handoff}");
-    assert_eq!(kind(&claude_to("codex", Value::Null).unwrap_err()), "invalid", "codex has no writer yet");
+    assert_eq!(kind(&claude_to("codex", Value::Null).unwrap_err()), "conflict", "codex has a writer, and the session has no conversation yet");
     assert_eq!(kind(&claude_to("gemini", Value::Null).unwrap_err()), "invalid", "an ACP agent has no transcript to write");
     assert_eq!(kind(&claude_to("nothing-like-an-agent", Value::Null).unwrap_err()), "invalid");
     assert_eq!(kind(&claude_to(&claude.to_string_lossy(), Value::Null).unwrap_err()), "invalid", "it runs claude already");
@@ -9551,6 +9551,123 @@ fn session_switch_refuses_what_it_cannot_carry_and_changes_nothing() {
 
     let unknown = conn.call("session.switch", json!({"session": "no-such-session", "to": "pi"})).unwrap_err();
     assert_eq!(kind(&unknown), "not_found");
+}
+
+/// A codex app server that opens whatever thread it is asked to resume, with no turns of its own, and records every
+/// request it gets. A thread it does not know starts as `th-new`.
+const STUB_CODEX_RESUME: &str = r#"#!/bin/sh
+printf '%s\n' "$*" >> "$0.args"
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$0.requests"
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*) printf '{"id":%s,"result":{}}\n' "$id" ;;
+    *'"method":"thread/resume"'*)
+      thread=$(printf '%s' "$line" | sed -n 's/.*"threadId":"\([^"]*\)".*/\1/p')
+      printf '{"id":%s,"result":{"thread":{"id":"%s","turns":[]}}}\n' "$id" "$thread" ;;
+    *'"method":"thread/start"'*) printf '{"id":%s,"result":{"thread":{"id":"th-new","turns":[]}}}\n' "$id" ;;
+    *'"method":"thread/turns/list"'*) printf '{"id":%s,"result":{"data":[],"nextCursor":null}}\n' "$id" ;;
+  esac
+done
+"#;
+
+/// The codex rollout files of the harness whose name ends in `-<id>.jsonl`.
+fn codex_rollout(h: &Harness, id: &str) -> Option<PathBuf> {
+    let level = |dir: PathBuf| std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
+    let root = h.paths.data_home.join("codex/sessions");
+    level(root).into_iter().flat_map(level).flat_map(level).flat_map(level).find(|p| p.to_string_lossy().ends_with(&format!("-{id}.jsonl")))
+}
+
+#[test]
+fn session_switch_moves_a_conversation_view_session_from_claude_to_codex_and_back_through_codexs_rollout() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("swap-codex");
+    let bin = h.dir.path().join("bin");
+    let claude = stub_agent(&bin, "claude", STUB_CLAUDE);
+    let codex = stub_agent(&bin, "codex", STUB_CODEX_RESUME);
+    let id = create_id(&mut conn, json!({"name": "swap-codex", "path": folder, "agent": claude.to_string_lossy()}));
+    let started = conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    let claude_id = started["agent_session_id"].as_str().unwrap().to_owned();
+    let claude_file = claude_project(&h, &folder).join(format!("{claude_id}.jsonl"));
+    std::fs::write(&claude_file, claude_conversation(&claude_id, &folder)).unwrap();
+    let before = std::fs::read(&claude_file).unwrap();
+
+    let switched = conn.call("session.switch", json!({"session": id, "to": codex.to_string_lossy()})).unwrap();
+    let thread = switched["agent_session_id"].as_str().unwrap().to_owned();
+    assert_eq!(switched["launch"]["agent"], codex.to_string_lossy().as_ref(), "{switched}");
+    assert_eq!(switched["props"]["ktrlr.view"], "conversation", "it stays in the view it was in");
+    let rollout = codex_rollout(&h, &thread).expect("codex's rollout file exists");
+    let text = std::fs::read_to_string(&rollout).unwrap();
+    assert!(text.contains("KIWI-3") && text.contains("*** Add File:") && text.contains("Wrote it.") && text.contains("\"user_message\""), "{text}");
+    assert_eq!(std::fs::read(&claude_file).unwrap(), before, "the old transcript is untouched");
+
+    let resumed = args_until(&bin.join("codex.requests"), |r| r.contains("thread/resume"));
+    assert!(resumed.contains(&format!("\"threadId\":\"{thread}\"")), "codex's app server resumes the written thread: {resumed}");
+    conversation_until(&mut conn, &id, |v| v["agent"] == "codex" && v["agent_session_id"] == thread.as_str());
+
+    let back = conn.call("session.switch", json!({"session": id, "to": claude.to_string_lossy()})).unwrap();
+    let again = back["agent_session_id"].as_str().unwrap().to_owned();
+    assert!(again != thread && again != claude_id, "{back}");
+    let args = args_until(&bin.join("claude.args"), |a| a.contains(&format!("--resume {again}")));
+    assert!(args.contains("--resume"), "{args}");
+    let seen = conversation_until(&mut conn, &id, |v| v["agent"] == "claude" && v["items"].as_array().is_some_and(|items| items.len() == 3));
+    assert_eq!(seen["items"][1]["tool"]["name"], "Write", "the patch comes back as claude's Write: {seen}");
+    assert_eq!(seen["items"][1]["tool"]["input"]["content"], "KIWI-3\n");
+    assert_eq!(std::fs::read_to_string(&rollout).unwrap(), text, "codex's rollout is untouched too");
+}
+
+#[test]
+fn session_switch_moves_a_terminal_view_session_to_codex_and_starts_codex_resumed_on_the_written_thread() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("swap-codex-terminal");
+    let bin = h.dir.path().join("bin");
+    let claude = stub_agent(&bin, "claude", STUB_CLAUDE);
+    let codex = stub_agent(&bin, "codex", STUB_CODEX_RESUME);
+    let id = create_id(&mut conn, json!({"name": "swap-codex-terminal", "path": folder, "agent": claude.to_string_lossy()}));
+    let claude_id = "11111111-2222-4333-8444-555555555555";
+    std::fs::write(claude_project(&h, &folder).join(format!("{claude_id}.jsonl")), claude_conversation(claude_id, &folder)).unwrap();
+
+    let switched = conn.call("session.switch", json!({"session": id, "to": codex.to_string_lossy()})).unwrap();
+    let thread = switched["agent_session_id"].as_str().unwrap().to_owned();
+    assert!(codex_rollout(&h, &thread).is_some());
+    let agents: Vec<Terminal> = h.fake.terminals().into_iter().filter(|t| t.labels["ktrlr.role"] == "agent").collect();
+    assert_eq!(agents.len(), 1, "the old agent's terminal is gone: {agents:?}");
+    assert_eq!(agents[0].labels["ktrlr.terminal"], "codex");
+    assert!(agents[0].argv.iter().any(|a| a.contains(&format!("resume {thread}"))), "{:?}", agents[0].argv);
+    assert_eq!(switched["props"].get("ktrlr.view"), None, "it stays in its terminal");
+}
+
+#[test]
+fn session_switch_reads_a_codex_sessions_rollout_without_starting_its_app_server() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("swap-from-codex");
+    let bin = h.dir.path().join("bin");
+    let pi = stub_agent(&bin, "pi", STUB_PI);
+    let codex = stub_agent(&bin, "codex", STUB_CODEX_RESUME);
+    let id = create_id(&mut conn, json!({"name": "swap-from-codex", "path": folder, "agent": codex.to_string_lossy()}));
+    let thread = "019e0000-0000-7000-8000-000000000001";
+    let day = h.paths.data_home.join("codex/sessions/2026/12/09");
+    std::fs::create_dir_all(&day).unwrap();
+    let records = [
+        json!({"type": "session_meta", "payload": {"id": thread, "cwd": folder}}),
+        json!({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "<environment_context>\n  <cwd>x</cwd>\n</environment_context>"}]}}),
+        json!({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "write the codeword FIG-9 to notes.txt"}]}}),
+        json!({"type": "response_item", "payload": {"type": "reasoning", "summary": [], "encrypted_content": "zz"}}),
+        json!({"type": "response_item", "payload": {"type": "custom_tool_call", "call_id": "call_1", "name": "exec", "input": "text(await tools.apply_patch(\"*** Begin Patch\\n*** Add File: notes.txt\\n+FIG-9\\n*** End Patch\"));\n"}}),
+        json!({"type": "response_item", "payload": {"type": "custom_tool_call_output", "call_id": "call_1", "output": [{"type": "input_text", "text": "Script completed"}]}}),
+        json!({"type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Wrote it."}]}}),
+    ];
+    std::fs::write(day.join(format!("rollout-2026-12-09T10-00-00-{thread}.jsonl")), records.iter().map(|r| format!("{r}\n")).collect::<String>()).unwrap();
+    // The session holds no id for the thread: the switch finds the newest rollout of the folder.
+    let switched = conn.call("session.switch", json!({"session": id, "to": pi.to_string_lossy()})).unwrap();
+    let pi_id = switched["agent_session_id"].as_str().unwrap().to_owned();
+    let text = std::fs::read_to_string(pi_session_file(&h, &pi_id).expect("pi's session file exists")).unwrap();
+    assert!(text.contains("FIG-9") && text.contains("\"toolName\":\"write\"") && text.contains("Wrote it.") && !text.contains("environment_context"), "{text}");
+    assert!(!text.contains("anthropic"), "carried turns are not labelled as claude's: {text}");
+    assert!(std::fs::read_to_string(bin.join("codex.args")).is_err(), "the switch read the rollout and did not start codex");
 }
 
 fn conn_call(conn: &mut Conn, session: &str, to: &str, how: Value) -> Result<Value, Value> {

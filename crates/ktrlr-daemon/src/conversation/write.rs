@@ -368,7 +368,7 @@ mod round_trip {
     }
 
     fn write_pi(items: &[Item], folder: &Path) -> (String, String) {
-        let id = pi::write_transcript(folder, CWD, items, None).unwrap();
+        let id = pi::write_transcript(folder, CWD, items, None, Agent::Claude).unwrap();
         let file = std::fs::read_dir(folder).unwrap().map(|e| e.unwrap().path()).find(|p| p.to_string_lossy().ends_with(&format!("_{id}.jsonl"))).expect("a file named for the id");
         (id, std::fs::read_to_string(file).unwrap())
     }
@@ -378,7 +378,7 @@ mod round_trip {
         let records = |text: &str| text.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).collect::<Vec<_>>();
         let assistants = |all: &[Value]| all.iter().filter(|r| r["message"]["role"] == "assistant").cloned().collect::<Vec<_>>();
         let dir = tempfile::tempdir().unwrap();
-        let id = pi::write_transcript(dir.path(), CWD, &conversation(), Some(("openai-codex".into(), "gpt-5.6-luna".into()))).unwrap();
+        let id = pi::write_transcript(dir.path(), CWD, &conversation(), Some(("openai-codex".into(), "gpt-5.6-luna".into())), Agent::Claude).unwrap();
         let file = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().path()).find(|p| p.to_string_lossy().ends_with(&format!("_{id}.jsonl"))).unwrap();
         let all = records(&std::fs::read_to_string(file).unwrap());
         let last = all.last().unwrap();
@@ -565,7 +565,7 @@ mod round_trip {
         std::fs::write(&blocker, "x").unwrap();
         let error = claude::write_transcript(&blocker.join("projects"), CWD, &conversation()).unwrap_err();
         assert!(error.contains("cannot make"), "{error}");
-        assert!(pi::write_transcript(&blocker.join("sessions"), CWD, &conversation(), None).is_err());
+        assert!(pi::write_transcript(&blocker.join("sessions"), CWD, &conversation(), None, Agent::Claude).is_err());
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 }
