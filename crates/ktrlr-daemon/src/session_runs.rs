@@ -59,7 +59,7 @@ impl GitRunner for StepGit<'_> {
     }
 }
 
-fn cancelled() -> RpcError {
+pub(crate) fn cancelled() -> RpcError {
     RpcError::new(ErrorKind::Conflict, "the run was cancelled")
 }
 

@@ -55,7 +55,7 @@ pub(crate) use session_wait::wait as session_wait;
 
 use crate::config::Config;
 use crate::run_service::{RunHandle, RunSpec, start};
-use crate::session_runs::in_step;
+use crate::session_runs::{cancelled, in_step};
 use crate::{Inner, Router, State, lock};
 
 const ADD_KIND: &str = "machine.add";
@@ -492,10 +492,6 @@ fn settle_timeout(inner: &Inner) -> Duration {
 
 fn view_of(inner: &Inner, name: &str) -> Result<MachineView, RpcError> {
     inner.state().links.entries.get(name).map(|e| view(name, e)).ok_or_else(|| route::not_linked(name))
-}
-
-fn cancelled() -> RpcError {
-    RpcError::new(ErrorKind::Conflict, "the run was cancelled")
 }
 
 /// Runs `work` as the body of a run on its own thread. The receiver answers once the run has ended.
