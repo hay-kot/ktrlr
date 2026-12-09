@@ -17,6 +17,8 @@ const RADIUS = shell().radius;
 
 // `ui::section_header`'s band (`tokens::size::SECTION_HEADER`), so both sidebars' headers are one height.
 const HEADER_HEIGHT = shell().row.sectionHeader;
+// Keep equal to `SECTION_COUNT_SLOT` in src/ui/tokens.rs.
+const COUNT_SLOT = 20;
 
 export default class SheetSide extends View {
   init(_props, cx) {
@@ -104,10 +106,12 @@ export default class SheetSide extends View {
       .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openSectionsMenu(section); })
       .when(Boolean(section), el => el.cursor_pointer().on_click(() => toggleCollapsed(section)))
       .child(h_flex().flex_1().min_w(0).child(title))
-      .child(h_flex().items_center().gap(2).children(buttons)
-        .child(h_flex().items_center().gap(8).ml(8)
-          .when(count > 0, el => el.child(div().text_color(t.dim).child(String(count))))
-          .when(Boolean(section), el => el.child(icon(folded ? "chevron-right" : "chevron-down", CHEVRON).text_color(t.dim)))));
+      .child(h_flex().flex_none().items_center().gap(2).children(buttons))
+      .child(h_flex().flex_none().items_center().gap(8).ml(8)
+          .child(h_flex().w(COUNT_SLOT).flex_none().justify_end()
+            .when(count > 0, el => el.child(div().text_color(t.dim).child(String(count)))))
+          .child(div().w(CHEVRON).flex_none()
+            .when(Boolean(section), el => el.child(icon(folded ? "chevron-right" : "chevron-down", CHEVRON).text_color(t.dim)))));
   }
 
   footer(t, narrow) {

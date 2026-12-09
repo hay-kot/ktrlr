@@ -1883,15 +1883,20 @@ fn glyph(data: &'static [u8], size: f32, color: Hsla) -> Svg {
     svg().data(data).size(z(size)).flex_none().text_color(color)
 }
 
+/// A terminal row's mark in a `TERMINAL_MARK_BOX` box, so an agent's icon and a shell's `>_` start their labels at one x.
+fn terminal_mark(icon: Option<&(String, bool)>) -> AnyElement {
+    let mark = match icon {
+        Some((path, tint)) => ui::program_mark(path, *tint, sidebar_icons::ROW_ICON, c("foreground")),
+        None => div().font_family(settings::get().font_family.clone()).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(">_").into_any_element(),
+    };
+    div().w(z(tokens::size::TERMINAL_MARK_BOX)).flex_none().flex().items_center().justify_center().debug_selector(|| "terminal-mark-box".to_owned()).child(mark).into_any_element()
+}
+
 /// Working spins; blocked asks; done and idle are a check (brighter while unseen).
 /// A terminal row's connector, icon, label and status, shared by the row and its
 /// drag preview so the row in hand looks like the row.
 fn terminal_row_body<E: ParentElement + Styled>(el: E, row: &Row, label: AnyElement, closes: bool) -> E {
-    let mono = settings::get().font_family.clone();
-    let mark = match &row.icon {
-        Some((path, tint)) => ui::program_mark(path, *tint, sidebar_icons::ROW_ICON, c("foreground")),
-        None => div().w(z(16.0)).flex_none().font_family(mono).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(">_").into_any_element(),
-    };
+    let mark = terminal_mark(row.icon.as_ref());
     // A pinned terminal stands alone: it has no session row to hang its connector from.
     let (el, lead) = if row.depth > 0 {
         let key = row.id.key();
@@ -1972,8 +1977,34 @@ fn hidden_on_hover_slot(slot: impl IntoElement, group: &'static str) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::drive_open_args;
+    use super::{drive_open_args, terminal_mark};
+    use gpui::{IntoElement, Render, TestAppContext, Window, div, prelude::*};
     use serde_json::json;
+
+    struct Marks;
+
+    impl Render for Marks {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let agent = ("icons/claude.svg".to_owned(), false);
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .child(div().debug_selector(|| "agent".to_owned()).child(terminal_mark(Some(&agent))))
+                .child(div().debug_selector(|| "shell".to_owned()).child(terminal_mark(None)))
+        }
+    }
+
+    #[gpui::test]
+    fn an_agent_mark_and_a_shell_mark_sit_in_one_box_width(cx: &mut TestAppContext) {
+        let (_marks, cx) = cx.add_window_view(|_, _| Marks);
+        cx.run_until_parked();
+        let width = crate::settings::z(crate::ui::tokens::size::TERMINAL_MARK_BOX);
+        let agent = cx.debug_bounds("agent").expect("agent row drawn");
+        let shell = cx.debug_bounds("shell").expect("shell row drawn");
+        assert_eq!(agent.size.width, width);
+        assert_eq!(shell.size.width, width);
+    }
 
     #[test]
     fn a_tagged_drive_document_opens_in_its_project_and_a_folder_opens_the_project() {

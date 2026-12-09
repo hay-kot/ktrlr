@@ -158,12 +158,20 @@ pub fn mono() -> SharedString {
 }
 
 /// A sidebar section's header band (Hive's sidebar): the title, the section's `actions`, then its
-/// count and the fold chevron at the far right. The band is `tokens::size::SECTION_HEADER` tall, in
+/// count and the fold chevron at the far right. The count and the chevron have fixed slots, so the
+/// last action (the +) sits at one x in every header, with or without a count; extra buttons go to its left. The band is `tokens::size::SECTION_HEADER` tall, in
 /// `section_header` over a `border` line. sheet-side's `heading` draws the same in a mod. Clicks,
 /// right-click and drag belong to the caller.
 pub fn section_header(id: impl Into<ElementId>, title: impl Into<SharedString>, actions: Vec<AnyElement>, count: Option<usize>, folded: bool) -> Stateful<Div> {
     let chevron = icon(if folded { Icon::ChevronRight } else { Icon::ChevronDown }, sidebar_icons::CHEVRON, c("dim"));
-    let count = div().when_some(count.filter(|n| *n > 0), |d, n| d.text_color(c("dim")).child(n.to_string()));
+    let count = div()
+        .w(z(tokens::size::SECTION_COUNT_SLOT))
+        .flex_none()
+        .flex()
+        .justify_end()
+        .debug_selector(|| "section-count-slot".to_owned())
+        .when_some(count.filter(|n| *n > 0), |d, n| d.text_color(c("dim")).child(n.to_string()));
+    let chevron = div().w(z(sidebar_icons::CHEVRON)).flex_none().debug_selector(|| "section-chevron-slot".to_owned()).child(chevron);
     div()
         .id(id.into())
         .h(z(tokens::size::SECTION_HEADER))
@@ -420,4 +428,37 @@ fn left_bar(row: Stateful<Div>, bar: Hsla, tint: Hsla) -> Stateful<Div> {
 /// space either way, so the row does not shift.
 pub fn hover_only<E: InteractiveElement + Styled>(element: E, group: &'static str) -> E {
     element.opacity(0.0).group_hover(group, |s| s.opacity(1.0))
+}
+
+#[cfg(test)]
+mod section_header_tests {
+    use super::section_header;
+    use gpui::{IntoElement, Render, TestAppContext, Window, div, prelude::*};
+
+    struct Headers;
+
+    impl Render for Headers {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let plus = |id: &'static str| div().id(id).debug_selector(move || id.to_owned()).w(gpui::px(22.0)).h(gpui::px(22.0)).into_any_element();
+            let extra = |id: &'static str| div().id(id).debug_selector(move || id.to_owned()).w(gpui::px(22.0)).h(gpui::px(22.0)).into_any_element();
+            div()
+                .w(gpui::px(300.0))
+                .flex()
+                .flex_col()
+                .child(section_header("h-none", "Terminals", vec![plus("plus-none")], None, false))
+                .child(section_header("h-three", "Sessions", vec![extra("extra-three"), plus("plus-three")], Some(3), false))
+                .child(section_header("h-many", "Chats", vec![extra("extra-many"), plus("plus-many")], Some(42), true))
+        }
+    }
+
+    #[gpui::test]
+    fn the_plus_sits_at_one_x_in_every_header_and_extra_buttons_stay_left_of_it(cx: &mut TestAppContext) {
+        let (_headers, cx) = cx.add_window_view(|_, _| Headers);
+        cx.run_until_parked();
+        let mut right = |id: &'static str| cx.debug_bounds(id).unwrap_or_else(|| panic!("{id} drawn")).right();
+        assert_eq!(right("plus-none"), right("plus-three"));
+        assert_eq!(right("plus-three"), right("plus-many"));
+        let plus_left = cx.debug_bounds("plus-three").unwrap().left();
+        assert!(cx.debug_bounds("extra-three").unwrap().right() <= plus_left);
+    }
 }

@@ -114,6 +114,10 @@ pub mod size {
 
     /// A sidebar section's header band (`ui::section_header`, sheet-side's `HEADER_HEIGHT`).
     pub const SECTION_HEADER: f32 = 34.0;
+    /// The slot for a section header's count, right-aligned: two digits. It stays when there is no count.
+    pub const SECTION_COUNT_SLOT: f32 = 20.0;
+    /// The box a terminal row's mark sits in, a shell's `>_` or an agent's icon, so labels line up.
+    pub const TERMINAL_MARK_BOX: f32 = 16.0;
     /// A flat list's row with one line (the tasks list).
     pub const LIST_ROW: f32 = 38.0;
     /// A flat list's row with a title and a second line (Runs, the Inbox list).
