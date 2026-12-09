@@ -43,7 +43,7 @@ pub enum Content {
         props: Value,
     },
     /// A place mods fill: every mod whose `mod.json` names this slot shows here
-    /// side by side, each its own `slot_size` wide (`"status"`: the title bar's
+    /// side by side, each its own `slot_size` wide (`"bar"`: the page bar's
     /// right end). Expanded when the layout is shown, never written back.
     Slot {
         slot: String,
@@ -1150,12 +1150,12 @@ mod tests {
         let tree: Node = serde_json::from_value(serde_json::json!({
             "id": "top", "type": "row", "children": [
                 { "id": "bar", "type": "block", "size": { "weight": 1 }, "content": { "mod": "page-bar" } },
-                { "id": "status", "type": "block", "content": { "slot": "status" } }
+                { "id": "status", "type": "block", "content": { "slot": "bar" } }
             ]
         }))
         .unwrap();
-        assert!(matches!(tree.find("status").unwrap().content(), Some(Content::Slot { slot }) if slot == "status"));
-        let filled = tree.expand_slots(&|slot| if slot == "status" { vec![("approvals".into(), 40.0), ("docker".into(), 36.0)] } else { vec![] }).unwrap();
+        assert!(matches!(tree.find("status").unwrap().content(), Some(Content::Slot { slot }) if slot == "bar"));
+        let filled = tree.expand_slots(&|slot| if slot == "bar" { vec![("approvals".into(), 40.0), ("docker".into(), 36.0)] } else { vec![] }).unwrap();
         let status = filled.find("status").unwrap();
         assert_eq!(status.size, Some(Size::Px { px: 76.0 }));
         assert!(!status.hidden);
@@ -1164,8 +1164,8 @@ mod tests {
         assert_eq!(
             kids,
             [
-                ("status-approvals".to_owned(), Some(Content::Mod { name: "approvals".into(), props: serde_json::json!({"slot":"status"}) }), Some(Size::Px { px: 40.0 })),
-                ("status-docker".to_owned(), Some(Content::Mod { name: "docker".into(), props: serde_json::json!({"slot":"status"}) }), Some(Size::Px { px: 36.0 })),
+                ("status-approvals".to_owned(), Some(Content::Mod { name: "approvals".into(), props: serde_json::json!({"slot": "bar"}) }), Some(Size::Px { px: 40.0 })),
+                ("status-docker".to_owned(), Some(Content::Mod { name: "docker".into(), props: serde_json::json!({"slot": "bar"}) }), Some(Size::Px { px: 36.0 })),
             ]
         );
         assert!(tree.expand_slots(&|_| vec![]).unwrap().find("status").unwrap().hidden, "nothing fills it");

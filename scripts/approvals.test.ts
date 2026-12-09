@@ -151,7 +151,7 @@ async function mod(slot: boolean, orc: (args: string[]) => { code: number; stdou
     exec: async (cmd: string, args: string[]) => { execs.push([cmd, ...args]); return orc(args); },
     readTextFile: async () => JSON.stringify({ orc: "/ws/bin/orc" }), modDir: () => "/app/mods/approvals", home: () => "/home/me",
     notify: (n: unknown) => notified.push(n), openPath: (p: string) => ran.push(["openPath", p]),
-    props: () => (slot ? { slot: "status" } : {}), run: (...a: unknown[]) => ran.push(a),
+    props: () => (slot ? { slot: "bar" } : {}), run: (...a: unknown[]) => ran.push(a),
     shared: (k: string) => shared[k] ?? null, setShared: (k: string, v: unknown) => { shared[k] = v; }, theme: () => ({}),
     localStorage: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v) },
     ...data,

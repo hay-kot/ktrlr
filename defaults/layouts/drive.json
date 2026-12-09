@@ -39,7 +39,7 @@
           "id": "status",
           "type": "block",
           "content": {
-            "slot": "status"
+            "slot": "bar"
           }
         }
       ]

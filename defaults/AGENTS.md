@@ -328,11 +328,14 @@ A layout is a tree of nodes. Four types:
   with `props: {part: "terminals"}` lists the terminals of every other space
   (`spaces()[i].session` false: the plain terminals space, and spaces that
   `space.new` made) under Terminals, with a + for a new one.
-  `{ "slot": "status" }` is a place mods fill: every mod whose mod.json says
-  `"slot": "status"` shows there side by side, by name, each `slot_size` px wide
+  `{ "slot": "bar" }` is a place mods fill: every mod whose mod.json says
+  `"slot": "bar"` shows there side by side, by name, each `slot_size` px wide
   (default 40), and the block is as wide as they are together (hidden when none
   does). Code, Tasks, Runs and Drive have one at the right end of the page
-  bar (`topbar` is a row of `page-tabs` and `status`).
+  bar (`topbar` is a row of `page-tabs` and `status`). The slot was named
+  `status` before: a layout or mod.json that still says so is rewritten on
+  start (a plugin's is read as `bar` and its problems say so), but a mod's
+  JS that compares `props().slot` to `"status"` must now compare to `"bar"`.
 - `row` / `column`: children side by side / stacked.
 - `stack`: shows one child (`"active": "<child id>"`), with an optional
   `"header"` (a mod that draws tabs, or `"tabs"` for a plain built-in strip).
@@ -2526,9 +2529,9 @@ has 123 programs (agents, editors, runtimes, tools, databases, infra);
   never by building a path from `icon`. `ktrlr check` warns about a view
   whose icon resolves nowhere.
 
-- `"slot": "status"` in `mod.json` (with `"slot_size": <px>`, default 40) shows
-  the mod in every layout's status slot, the right end of the page bar: a pill
-  with a count. Its props are `{ "slot": "status" }`. A copy
+- `"slot": "bar"` in `mod.json` (with `"slot_size": <px>`, default 40) shows
+  the mod in every layout's bar slot, the right end of the page bar: a pill
+  with a count. Its props are `{ "slot": "bar" }`. A copy
   runs while its page shows and starts again on another page, so keep what
   must survive (ids already announced) in `localStorage`, and paint the last
   known value at once. Keep its width fixed and never return nothing: with

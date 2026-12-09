@@ -134,7 +134,7 @@
   },
   "$id": "https://raw.githubusercontent.com/hay-kot/ktrlr/main/api/schemas/mod.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "A mod.json: where a mod first docks, its view kinds, pages, status slot, link handlers and overlay. Keys the app does not know are ignored.",
+  "description": "A mod.json: where a mod first docks, its view kinds, pages, page bar slot, link handlers and overlay. Keys the app does not know are ignored.",
   "properties": {
     "$schema": {
       "description": "The schema an editor checks this file against.",
@@ -205,7 +205,7 @@
       ]
     },
     "slot": {
-      "description": "The layout slot it fills (`\"status\"`: the page bar's right end, as a pill), wherever a layout has one.",
+      "description": "The layout slot it fills (`\"bar\"`: the page bar's right end, as a pill), wherever a layout has one.",
       "type": [
         "string",
         "null"

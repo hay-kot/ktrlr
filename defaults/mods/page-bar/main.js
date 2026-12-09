@@ -149,7 +149,7 @@ export default class PageBar extends View {
       .border_1().border_color(t.blocked).text_color(t.blocked).text_size(TEXT.detail).max_w(260).truncate()
       .tooltip(`Dev build${d.session ? ` from ${d.session}` : ""}${d.commit ? ` at ${d.commit}` : ""}`)
       .child(d.label);
-    // The bar's one counted button (BarButton): a mod's counted button in the status slot looks the same.
+    // The bar's one counted button (BarButton): a mod's counted button in the bar slot looks the same.
     // The unread rows the notification settings let through; 0 with notifications.badge off.
     const unread = notifications().badge;
     const bell = () => div().id("page-bell").flex_none()

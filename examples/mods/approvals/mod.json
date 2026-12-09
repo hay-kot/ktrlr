@@ -1,6 +1,6 @@
 {
   "place": "none",
-  "slot": "status",
+  "slot": "bar",
   "slot_size": 60,
   "focusable": true,
   "overlay": { "kind": "popup", "width": 560, "height": 520 },

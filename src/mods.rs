@@ -788,7 +788,7 @@ pub struct Hint {
     /// The pages it ships and the group each lists under (`pageKinds()`).
     #[serde(default)]
     pub pages: Vec<crate::features::ModPage>,
-    /// The layout slot it fills (`"status"`: the page bar's right end, as a pill), wherever a layout has one.
+    /// The layout slot it fills (`"bar"`: the page bar's right end, as a pill), wherever a layout has one.
     #[serde(default)]
     pub slot: Option<String>,
     /// Its width in that slot, in px. Default 40.
@@ -826,6 +826,8 @@ pub struct Found {
     pub link_rules: Rc<[links::Rule]>,
     pub stamp: SystemTime,
     pub manifest_error: Option<String>,
+    /// Old words the mod.json still uses. The file is not written (a plugin's is not ours), so the mod loads as if it said the new word and these name the file and what to change.
+    pub renamed: Vec<String>,
 }
 
 /// `ktrlr check`'s warnings about a mod folder's mod.json `views`: each kind whose icon draws the plain page because
@@ -841,6 +843,14 @@ pub fn view_icon_warnings(dir: &Path) -> Vec<String> {
             icon => format!("view {:?} icon {icon:?} is not {icon}.svg in the mod's folder, a page-bar icon or an icons/ui icon: it shows the plain page icon", v.kind),
         })
         .collect()
+}
+
+/// A mod.json's `Hint`, read as if it used the current words, and a note for each old word it still uses. A file that does
+/// not parse gives the default hint and no note.
+fn read_hint(source: &str, path: &Path) -> (Hint, Vec<String>) {
+    let Ok(mut manifest) = serde_json::from_str::<Value>(source) else { return (Hint::default(), Vec::new()) };
+    let renamed = crate::renames::migrate_manifest_in_memory(&mut manifest).into_iter().map(|note| format!("{}: {note}", path.display())).collect();
+    (serde_json::from_value(manifest).unwrap_or_default(), renamed)
 }
 
 /// Every mod folder: `mods/`, then each enabled plugin's as `<plugin>:<name>`, then the frame's own.
@@ -878,7 +888,10 @@ fn scan_dir(root: &Path, prefix: &str, previous: &BTreeMap<String, Found>) -> BT
                 return None;
             }
             let source = std::fs::read_to_string(manifest_path);
-            let hint = source.as_ref().ok().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
+            let (hint, renamed) = source.as_ref().ok().map(|s| read_hint(s, &dir.join("mod.json"))).unwrap_or_default();
+            if !renamed.is_empty() && previous.get(&id).is_none_or(|old| old.renamed != renamed) {
+                tracing::warn!("{}", renamed.join("; "));
+            }
             let previous_rules = previous.get(&id).filter(|old| old.dir == dir).map(|old| &old.link_rules);
             let link_manifest = (has_link && !has_view) || previous_rules.is_some_and(|rules| !rules.is_empty());
             let (link_rules, manifest_error) = match parse_link_rules(&source, link_manifest) {
@@ -892,7 +905,7 @@ fn scan_dir(root: &Path, prefix: &str, previous: &BTreeMap<String, Found>) -> BT
                 return None;
             }
             let stamp = std::fs::read_dir(&dir).into_iter().flatten().flatten().filter_map(|f| f.metadata().ok()?.modified().ok()).max().unwrap_or(SystemTime::UNIX_EPOCH);
-            Some((id, Found { dir, hint, has_view, link_rules, stamp, manifest_error }))
+            Some((id, Found { dir, hint, has_view, link_rules, stamp, manifest_error, renamed }))
         })
         .collect()
 }
@@ -2881,6 +2894,28 @@ mod tests {
         let inst = |name: &str| Instance { name: name.into(), props: Value::Null };
         assert_eq!(mod_store_path(home, &inst("orchestration:board")), home.join("data/orchestration--board/store.json"));
         assert_eq!(mod_store_path(home, &inst("board")), home.join("data/board/store.json"));
+    }
+
+    #[test]
+    fn a_plugin_mod_that_still_says_the_status_slot_fills_the_bar_slot_and_names_the_file() {
+        let root = std::env::temp_dir().join(format!("ktrlr-slot-rename-{}", std::process::id()));
+        let dir = root.join("approvals");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("main.js"), "export default class {}").unwrap();
+        // The orchestration plugin's manifest, as it is.
+        let text = "{\n  \"place\": \"none\",\n  \"slot\": \"status\",\n  \"slot_size\": 60,\n  \"focusable\": true,\n  \"overlay\": { \"kind\": \"popup\", \"width\": 560, \"height\": 520 }\n}";
+        std::fs::write(dir.join("mod.json"), text).unwrap();
+
+        let found = scan_dir(&root, "orc:", &BTreeMap::new());
+        let approvals = &found["orc:approvals"];
+        assert_eq!(approvals.hint.slot.as_deref(), Some("bar"));
+        assert_eq!(approvals.hint.slot_size, Some(60.0));
+        assert_eq!(approvals.renamed, [format!("{}: \"status\" is now \"bar\"", dir.join("mod.json").display())]);
+        assert_eq!(std::fs::read_to_string(dir.join("mod.json")).unwrap(), text, "a plugin's file is never written");
+
+        std::fs::write(dir.join("mod.json"), text.replace("status", "bar")).unwrap();
+        assert!(scan_dir(&root, "orc:", &found)["orc:approvals"].renamed.is_empty());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

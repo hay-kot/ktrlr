@@ -1,5 +1,5 @@
 // Approvals: the orchestrator's pending questions, answered from ktrlr. One
-// mod, two copies: in the page bar's status slot it is a pill with the count
+// mod, two copies: in the page bar slot it is a pill with the count
 // that polls orc and toasts each new request once; opened (a click on the
 // pill, or the palette) it is the list where you approve, deny, pick an answer
 // or reply with a note. orc owns every approval; this only runs its CLI.
@@ -21,7 +21,7 @@ async function orcClient() {
 
 export default class Approvals extends View {
   init(_props, cx) {
-    this.inSlot = props()?.slot === "status";
+    this.inSlot = props()?.slot === "bar";
     this.orc = null;
     this.error = null;
     this.loading = false;

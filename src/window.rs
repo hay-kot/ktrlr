@@ -10202,6 +10202,7 @@ impl AppWindow {
                 .filter_map(|w| std::fs::read_to_string(file(&format!("{w}.error"))).ok())
                 .chain(self.copies.values().filter_map(|c| Some(format!("mod {}: {}", c.inst.name, c.error.as_ref()?))))
                 .chain(self.folders.iter().filter_map(|(id, f)| Some(format!("mod {id}: {}", f.manifest_error.as_ref()?))))
+                .chain(self.folders.iter().flat_map(|(id, f)| f.renamed.iter().map(move |note| format!("mod {id}: {note}"))))
                 .chain(self.link_errors.iter().map(|(id, err)| format!("mod {id}: link.js: {err}")))
                 .chain(self.documents.iter().filter_map(|(m, s)| s.error.as_ref().map(|e| format!("layout {}: {e}", if m.is_empty() { "local" } else { m }))))
                 .collect();
@@ -19260,8 +19261,8 @@ export default class Section extends View {
         in_own_process("status_slot");
     }
 
-    /// hc-nodhzioi: `{ "slot": "status" }` in a layout shows each mod whose mod.json
-    /// says `"slot": "status"`, at its `slot_size`, with props `{ slot }`; a slot
+    /// hc-nodhzioi: `{ "slot": "bar" }` in a layout shows each mod whose mod.json
+    /// says `"slot": "bar"`, at its `slot_size`, with props `{ slot }`; a slot
     /// nothing fills takes no room, and a mod whose feature is off leaves it.
     #[gpui::test]
     fn status_slot(cx: &mut gpui::TestAppContext) {
@@ -19284,7 +19285,7 @@ export default class Pill extends View {
             "children":[
                 {"id":"topbar","type":"row","size":{"px":40},"children":[
                     {"id":"title","type":"block","size":{"weight":1},"content":{"terminal":"none"}},
-                    {"id":"status","type":"block","content":{"slot":"status"}}
+                    {"id":"status","type":"block","content":{"slot": "bar"}}
                 ]},
                 {"id":"page","type":"block","content":{"terminal":"none"}}
             ]
@@ -19305,7 +19306,7 @@ export default class Pill extends View {
         assert!(matches!(view.update(cx, |this, _| this.chrome.find("status").unwrap().content().cloned()), Some(crate::layout::Content::Slot { .. })), "the layout keeps its slot");
 
         let pill = crate::mods::mods_dir().join("pill");
-        std::fs::write(pill.join("mod.json"), r#"{ "place": "none", "slot": "status", "slot_size": 52, "feature": "tasks" }"#).unwrap();
+        std::fs::write(pill.join("mod.json"), r#"{ "place": "none", "slot": "bar", "slot_size": 52, "feature": "tasks" }"#).unwrap();
         view.update_in(cx, |this, window, cx| {
             this.sync_folders(window, cx);
             this.sync(window, cx);
@@ -19315,7 +19316,7 @@ export default class Pill extends View {
         assert!(!filled.hidden);
         assert_eq!(filled.size, Some(crate::layout::Size::Px { px: 52.0 }));
         assert_eq!(copies, ["status-pill"]);
-        assert_eq!(crate::mods::shared("pill.props"), Some(json!({"slot":"status"})));
+        assert_eq!(crate::mods::shared("pill.props"), Some(json!({"slot": "bar"})));
 
         std::fs::write(crate::features::path(), r#"{ "tasks": false }"#).unwrap();
         view.update_in(cx, |this, window, cx| {
@@ -19417,14 +19418,14 @@ export default class Pill extends View {
             "children":[
                 {"id":"topbar","type":"row","size":{"px":40},"children":[
                     {"id":"title","type":"block","size":{"weight":1},"content":{"terminal":"none"}},
-                    {"id":"status","type":"block","content":{"slot":"status"}}
+                    {"id":"status","type":"block","content":{"slot": "bar"}}
                 ]},
                 {"id":"page","type":"block","content":{"terminal":"none"}}
             ]
         });
         let (view, cx) = open_window(cx, "pill", script, layout);
         let mods = crate::mods::mods_dir();
-        std::fs::write(mods.join("pill/mod.json"), r#"{ "place": "none", "slot": "status", "slot_size": 44, "overlay": { "kind": "popup", "width": 300, "height": 400 } }"#).unwrap();
+        std::fs::write(mods.join("pill/mod.json"), r#"{ "place": "none", "slot": "bar", "slot_size": 44, "overlay": { "kind": "popup", "width": 300, "height": 400 } }"#).unwrap();
         std::fs::create_dir_all(mods.join("plain")).unwrap();
         std::fs::write(mods.join("plain/main.js"), script).unwrap();
         std::fs::write(mods.join("plain/mod.json"), r#"{ "place": "none", "overlay": { "kind": "popup", "width": 300, "height": 400 } }"#).unwrap();

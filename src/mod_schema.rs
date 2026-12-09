@@ -63,7 +63,7 @@ pub fn mod_schema() -> Value {
     let object = schema.as_object_mut().expect("a root schema is an object");
     object.insert("$id".into(), json!(format!("https://raw.githubusercontent.com/hay-kot/ktrlr/main/api/schemas/{FILE}")));
     object.insert("title".into(), json!("ktrlr mod"));
-    object.insert("description".into(), json!("A mod.json: where a mod first docks, its view kinds, pages, status slot, link handlers and overlay. Keys the app does not know are ignored."));
+    object.insert("description".into(), json!("A mod.json: where a mod first docks, its view kinds, pages, page bar slot, link handlers and overlay. Keys the app does not know are ignored."));
     schema
 }
 
@@ -92,7 +92,7 @@ mod tests {
 
     #[test]
     fn a_mod_json_the_guide_shows_reads_as_the_schema_says() {
-        let text = r#"{ "place": "right", "size": 320, "slot": "status", "views": [{ "kind": "notes", "title": "Notes", "icon": "code", "where": ["sessions"] }], "pages": [{ "layout": "board", "group": "Work" }], "link_handlers": [{ "kind": "file", "pattern": "(?i)\\.png$" }], "overlay": { "kind": "popup", "width": 300, "height": 400 } }"#;
+        let text = r#"{ "place": "right", "size": 320, "slot": "bar", "views": [{ "kind": "notes", "title": "Notes", "icon": "code", "where": ["sessions"] }], "pages": [{ "layout": "board", "group": "Work" }], "link_handlers": [{ "kind": "file", "pattern": "(?i)\\.png$" }], "overlay": { "kind": "popup", "width": 300, "height": 400 } }"#;
         let hint: crate::mods::Hint = serde_json::from_str(text).unwrap();
         assert_eq!((hint.views.len(), hint.pages.len()), (1, 1));
         let schema = mod_schema();
