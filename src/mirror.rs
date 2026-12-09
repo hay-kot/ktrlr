@@ -47,6 +47,8 @@ pub struct View {
     spaces: BTreeMap<String, Option<String>>,
     tabs: BTreeMap<String, TabView>,
     recent: Vec<Recent>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    closed: Vec<crate::closed_tabs::Closed>,
     attention: BTreeMap<String, Seen>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     last_plugin: BTreeMap<String, String>,
@@ -232,6 +234,7 @@ impl View {
         Self {
             active: model.active.clone(),
             recent: model.recent.clone(),
+            closed: model.closed.clone(),
             spaces: model.spaces.iter().map(|s| (s.id.clone(), s.active.clone())).collect(),
             tabs: model.tabs().map(|t| (t.id.clone(), TabView { focused: t.focused.clone(), before: t.before.clone(), zoomed: t.zoomed.clone(), settled: t.settled, unseen: t.unseen })).collect(),
             attention: model.agents.iter().map(|(a, s)| (a.clone(), Seen { word: s.word.clone(), seen: s.seen })).collect(),
@@ -287,6 +290,7 @@ impl View {
         merged.last_plugin.extend(self.last_plugin.iter().filter(|(m, _)| m.as_str() == key).map(|(m, p)| (m.clone(), p.clone())));
         if machine.is_none() {
             merged.recent = self.recent.clone();
+            merged.closed = self.closed.clone();
         }
         merged.apply(model);
         for (address, seen) in &self.attention {
@@ -327,6 +331,7 @@ impl View {
         }
         model.active = self.active.clone().filter(|id| model.space(id).is_some()).or_else(|| model.spaces.first().map(|s| s.id.clone()));
         model.recent = self.recent.clone();
+        model.closed = self.closed.clone();
         model.last_plugin = self.last_plugin.clone();
         model.migrated.extend(self.migrated.iter().cloned());
         for (a, s) in &self.attention {
@@ -343,6 +348,19 @@ mod tests {
         let mut m = Model::default();
         m.add_space("s", "work", "/work", Tab::new("t", "task", "p", "t1"));
         m
+    }
+
+    #[test]
+    fn the_closed_tabs_history_survives_a_restart_and_an_old_view_has_none() {
+        use crate::closed_tabs::Closed;
+        let mut m = model();
+        crate::closed_tabs::push(&mut m.closed, Closed::Session { id: "s-1".into() });
+        let text = serde_json::to_string(&View::capture(&m)).unwrap();
+        let mut fresh = model();
+        serde_json::from_str::<View>(&text).unwrap().apply(&mut fresh);
+        assert_eq!(fresh.closed, m.closed);
+        let old = r#"{"active":null,"spaces":{},"tabs":{},"recent":[],"attention":{}}"#;
+        assert!(serde_json::from_str::<View>(old).unwrap().closed.is_empty());
     }
     #[test]
     fn focus_zoom_and_settle_are_private() {

@@ -1,6 +1,6 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { agents, closeOverlay, daemonCall, keys, machines, pages, props, run, spaces, window, shell, SectionLabel } from "ktrlr";
+import { agents, closeOverlay, daemonCall, keys, machines, pages, props, run, shared, spaces, window, shell, SectionLabel } from "ktrlr";
 import { formatShortcut } from "ktrlr-ui";
 import { coreMachines, PALETTE, markFill } from "./spaces.js";
 import { canAuto, groupedSections, isAuto, moveSection, moveTarget, sidebarSections, toggleAuto, toggleSection } from "./sections.js";
@@ -148,7 +148,15 @@ export class SidebarMenu {
         : { label: "Pin", icon: "pin", action: () => { closeOverlay(props().overlay); run("pin.add", { session: id }); } }] : []),
       ...this.actionItems(),
       ...lifecycleItems(this.sessionState(), command, this.options.chat === true, this.refuses()),
+      this.reopenItem(),
     ];
+  }
+
+  // The app's browser-style undo for a close (tab.reopen), faded while nothing was closed.
+  reopenItem() {
+    const hint = formatShortcut(keys().find(b => b.section === "global" && b.action === "tab.reopen")?.keys, window()?.platform === "macos");
+    const disabled = Number(shared("tabs.closed") ?? 0) > 0 ? undefined : "Nothing was closed";
+    return { label: "Reopen closed tab", icon: "rotate-ccw", hint, separated: true, disabled, action: () => { closeOverlay(props().overlay); run("tab.reopen"); } };
   }
 
   // Commands the app lists itself (a workspace row's menu): label, icon, command and args come in the options.
@@ -188,7 +196,7 @@ export class SidebarMenu {
       .map(([by, label, glyph]) => [moveTarget(sections, id, by), label, glyph])
       .filter(([to]) => id && to !== null)
       .map(([to, label, glyph], i) => ({ label, icon: glyph, separated: i === 0 && auto.length === 0, action: () => { moveSection(id, to); closeOverlay(props().overlay); } }));
-    return [...items, ...auto, ...moves];
+    return [...items, ...auto, ...moves, this.reopenItem()];
   }
 
   chooseColor(token) {

@@ -11,6 +11,7 @@ mod ask_card;
 mod badge;
 mod bench;
 mod build_info;
+mod closed_tabs;
 mod commands;
 mod confirm;
 mod control;

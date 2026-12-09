@@ -15,6 +15,7 @@ mod movable;
 mod pane_drag;
 mod pane_size;
 mod plugin_move;
+mod reopen;
 mod row_window;
 mod section_drag;
 mod section_ops;
@@ -3851,6 +3852,8 @@ impl AppWindow {
     }
 
     fn save_view(&mut self) {
+        // The menus fade Reopen closed tab by it; the history itself stays in view.json.
+        mods::set_shared("tabs.closed".into(), json!(self.model.closed.len()));
         let mut view = crate::mirror::View::capture(&self.model);
         if let Some(saved) = &self.initial_view {
             view.preserve_unloaded(saved, |machine| self.documents.get(machine.unwrap_or("")).is_some_and(|s| s.document.is_some()));
@@ -6995,6 +6998,9 @@ impl AppWindow {
                 if name == "session.start" {
                     let _ = this.update(cx, |this, _| this.pending_space = Some((id.clone(), std::time::Instant::now())));
                 }
+                if name == "session.stop" {
+                    let _ = this.update(cx, |this, _| this.record_stopped_session(&id));
+                }
                 // The daemon's event normally retires the entry first; this keeps a lost event from hiding the row for good.
                 cx.background_executor().timer(Duration::from_secs(5)).await;
                 let _ = this.update(cx, |this, cx| {
@@ -7697,6 +7703,7 @@ impl AppWindow {
                     self.ask(&title, &detail, "Close", "space.close", json!({ "id": id, "confirmed": true }), window, cx);
                     return;
                 }
+                self.record_closed_space(&id);
                 let addrs = self.model.remove_space(&id);
                 self.close_terminals(addrs, cx);
             }
@@ -8295,9 +8302,14 @@ impl AppWindow {
                     return self.dispatch("space.close", &args, person, window, cx);
                 }
                 let extras = self.model.tab(&id).map(|t| extra_conversations(t.root.panes())).unwrap_or_default();
+                self.record_closed_tab(&id);
                 let (addrs, _) = self.model.remove_tab(&id);
                 self.close_terminals(addrs, cx);
                 self.end_conversations(extras, window, cx);
+            }
+            "tab.reopen" => {
+                let r = self.reopen_closed(window, cx);
+                self.answer(r);
             }
             "tab.rename" => {
                 let Some(id) = Self::owned(a, "id").or(active_ctx) else { return self.fail("no tab to rename") };
@@ -8416,6 +8428,7 @@ impl AppWindow {
                 }
                 let addr = self.model.address_of(&pane);
                 let extras = c.root.find(&pane).map(|n| extra_conversations([n])).unwrap_or_default();
+                self.record_closed_pane(&pane);
                 self.model.remove_pane(&pane);
                 self.close_terminals(addr.into_iter().collect(), cx);
                 self.end_conversations(extras, window, cx);
@@ -9097,6 +9110,10 @@ impl AppWindow {
                     _ => {
                         let id = Self::arg(a, "id").unwrap_or_default();
                         let key = tabs.get(id).map(tab_state_key);
+                        if let Some(at) = tabs.open.iter().position(|t| t.id == id) {
+                            let tab = tabs.open[at].clone();
+                            self.record_closed_page(&tab, at);
+                        }
                         match tabs.close(id, &kinds) {
                             Ok(next) => {
                                 self.model.remove_space(&model::page_space(id));
@@ -14711,6 +14728,91 @@ mod tests {
             this.run("app.welcome", json!({}), window, cx);
             this.run("overlay.close", json!({}), window, cx);
             assert!(names(this).is_empty(), "no id closes the newest window when nothing holds the keyboard");
+        });
+    }
+
+    #[test]
+    fn a_closed_tab_reopens_in_its_place() {
+        in_own_process("reopen_closed_tab");
+    }
+
+    /// t-x1cunfd1: tab.reopen brings back, newest first, a session's split tab (its views as they were, its agent and
+    /// shell started again through session.open), a plain tab whose terminal can't start (its view alone), and a page tab.
+    #[gpui::test]
+    fn reopen_closed_tab(cx: &mut gpui::TestAppContext) {
+        use crate::layout::{Axis, Content, Node};
+        use serde_json::json;
+        if !running_alone("reopen_closed_tab") {
+            return;
+        }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "repo": "a/app",
+            "terminals": [{"name": "claude", "role": "agent", "address": "t1", "slot": "main"}, {"name": "shell-2", "role": "shell", "address": "t2"}]})]);
+        let diff = Content::View { view: crate::diff_view::VIEW.into(), props: json!({ "session": "s-1" }) };
+        view.update_in(cx, |this, window, cx| {
+            this.documents.entry(String::new()).or_default().available = true;
+            this.model.add_space("s-1", "app", "/r/app", crate::model::Tab::new("first", "", "p0", "t0"));
+            let split = Node::container(
+                "work",
+                Axis::Row,
+                vec![Node::block("pa", Content::Terminal { terminal: "t1".into() }), Node::block("pd", diff.clone()), Node::block("pb", Content::Terminal { terminal: "t2".into() })],
+            );
+            this.model.space_mut("s-1").unwrap().tabs.push(crate::model::Tab {
+                id: "work".into(),
+                name: "review".into(),
+                root: split,
+                focused: Some("pa".into()),
+                before: vec![],
+                zoomed: None,
+                settled: None,
+                unseen: false,
+                rest: Default::default(),
+            });
+            this.model.add_space("p1", "scratch", "/tmp", crate::model::Tab::new("b", "", "pb2", "t3"));
+            this.model.space_mut("p1").unwrap().tabs.push(crate::model::Tab::with_pane("c", "notes", Node::block("pc", diff.clone())));
+            this.model.tab_mut("c").unwrap().root.split("pc", Axis::Row, Node::block("pt", Content::Terminal { terminal: "t4".into() }), "sc".into());
+            this.sync(window, cx);
+            assert!(this.run_as("tab.reopen", json!({}), false, window, cx)["error"].is_string(), "nothing was closed yet");
+
+            this.run_as("tab.close", json!({ "id": "work" }), false, window, cx);
+            this.run_as("tab.close", json!({ "id": "c" }), false, window, cx);
+            assert_eq!(this.model.closed.len(), 2);
+            assert_eq!(crate::mods::shared("tabs.closed"), Some(json!(2)), "the menus read the count");
+
+            let reply = this.run_as("tab.reopen", json!({}), false, window, cx);
+            let tab = reply["tab"].as_str().expect("the plain tab is back").to_owned();
+            let space = this.model.space("p1").unwrap();
+            assert_eq!(space.tabs.iter().position(|t| t.id == tab), Some(1), "in its old place");
+            let back = space.tab(&tab).unwrap();
+            assert_eq!(back.name, "notes");
+            assert_eq!(back.root.panes().iter().filter_map(|n| n.content()).collect::<Vec<_>>(), [&diff], "the terminal could not start, so its view comes back alone");
+
+            let reply = this.run_as("tab.reopen", json!({}), false, window, cx);
+            let tab = reply["tab"].as_str().expect("the session tab is back").to_owned();
+            let space = this.model.space("s-1").unwrap();
+            assert_eq!(space.tabs.iter().position(|t| t.id == tab), Some(1));
+            let back = space.tab(&tab).unwrap();
+            assert_eq!(back.name, "review");
+            let contents: Vec<&Content> = back.root.panes().iter().filter_map(|n| n.content()).collect();
+            assert_eq!(contents.len(), 3);
+            assert_eq!(contents[1], &diff, "the view keeps its props and place");
+            assert!(back.root.panes().iter().all(|n| !["pa", "pd", "pb"].contains(&n.id.as_str())), "new pane ids");
+            let opened = super::SESSION_OPENS.with_borrow(Clone::clone);
+            let asked: Vec<(&str, &str)> = opened.iter().map(|o| (o["terminal"].as_str().unwrap(), o["tab"].as_str().unwrap())).collect();
+            assert_eq!(asked, [("agent", tab.as_str()), ("shell", tab.as_str())], "the agent and a shell start again in the session, in the new tab");
+            assert!(this.model.closed.is_empty());
+            assert!(this.run_as("tab.reopen", json!({}), false, window, cx)["error"].is_string());
+
+            let first = crate::pages::load(&crate::pages::kinds()).active.expect("a Code tab");
+            let copy = this.run_as("page.duplicate", json!({ "id": first }), false, window, cx)["id"].as_str().expect("a copy").to_owned();
+            this.run_as("page.rename", json!({ "id": copy, "name": "mine" }), false, window, cx);
+            this.run_as("page.close", json!({ "id": copy }), false, window, cx);
+            assert!(crate::pages::load(&crate::pages::kinds()).get(&copy).is_none());
+            let reply = this.run_as("tab.reopen", json!({}), false, window, cx);
+            let tabs = crate::pages::load(&crate::pages::kinds());
+            let page = reply["page"].as_str().expect("the page tab is back");
+            assert_eq!((tabs.open.iter().position(|t| t.id == page), tabs.get(page).and_then(|t| t.name.as_deref())), (Some(1), Some("mine")));
         });
     }
 

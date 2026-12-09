@@ -14,7 +14,7 @@ async function paneItems(pane: string, panes: Pane[], conversationOn: boolean) {
     View: class {}, div: () => ({}), svg: () => ({}), shell: () => shellStub(), v_flex: () => ({}), h_flex: () => ({}),
     run() {}, props: () => target, closeOverlay() {}, theme: () => ({}), keys: () => [], window: () => null,
     terminals: () => [{ address: "t1", labels: {} }], spaces: () => [{ id: "s-1", tabs: [{ id: "tab1" }] }],
-    panes: () => panes, viewKinds: () => [], setShared() {}, pages: () => [], views: () => ({}),
+    panes: () => panes, viewKinds: () => [], setShared() {}, shared: () => null, pages: () => [], views: () => ({}),
     features: () => [{ id: "conversation", enabled: conversationOn }], formatShortcut: (await loadUi()).formatShortcut,
   };
   const { items } = new Function(...Object.keys(bindings), `${source}\nreturn { items };`)(...Object.values(bindings));

@@ -467,7 +467,12 @@ pub const COMMANDS: &[Command] = &[
         &[opt("name"), opt("space"), opt("machine"), opt("folder"), opt("argv"), opt("launcher"), opt("task"), opt("mod"), opt("view"), opt("props"), opt("focus")],
         "Make a tab in a space (default: the selected one; name default: none, so it's called by its number) with a terminal in folder (default: the focused terminal's), optionally an agent (argv) and its first message (task) or a launcher from settings.json (`launcher`: its id); or with a mod as its only pane (`mod`, its `props`: a file, a board), or a view (`view`: a kind from viewKinds() such as tasks, in the spaces its `where` names; `props` default to the space's machine and, in a session, its repo as `scope`). It is shown at once; focus false adds it last in its space and keeps the shown space and the target space's selected tab. machine without space puts it in that machine's plain terminals space (empty or local: this computer's `terminals`, else `<machine>/terminals`), which holds terminals no session owns and is made with its first tab. With no space open, it goes to the plain terminals space of the machine the shown Code tab is scoped to (this computer's when it names none or several).",
     ),
-    cmd("tab.close", &[opt("id"), opt("confirmed")], "Close a tab and end its terminals."),
+    cmd("tab.close", &[opt("id"), opt("confirmed")], "Close a tab and end its terminals. tab.reopen brings it back."),
+    cmd(
+        "tab.reopen",
+        &[],
+        "Reopen the last closed tab, as a browser does: a session's or terminals' tab (or one closed pane of a split) in its place with its splits and views, a top-bar page tab, or a session or chat that was stopped (session.start). A closed terminal ended, so new ones start in its place: a session's agent, shell or launch terminal again, a plain terminal as a shell in its folder. Each call goes one further back through the last 20, which survive a restart; one that can't come back (its session is gone) is skipped.",
+    ),
     cmd("tab.rename", &[opt("id"), opt("name")], "Rename a tab (asks the person when no name; an empty name: called by its number again)."),
     cmd("tab.move", &[opt("id"), opt("index"), opt("by")], "Move a tab (the active one if no id) to a position in its space (1 = first), or `by` places left (-) or right (+), wrapping."),
     cmd(

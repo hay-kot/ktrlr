@@ -294,6 +294,24 @@ impl Tabs {
         Ok(was_active.then(|| self.active.clone()).flatten())
     }
 
+    /// Puts a closed tab back at `at` and makes it active. A single kind's tab that is open again already is shown; a
+    /// tab whose id another took since gets a new one. Answers the tab's id, None when its kind is not offered.
+    pub fn reopen(&mut self, mut tab: PageTab, at: usize, kinds: &[Kind]) -> Option<String> {
+        let k = kinds.iter().find(|k| k.layout == tab.kind)?;
+        if k.single && self.get(&k.layout).is_some() {
+            self.active = Some(k.layout.clone());
+            return self.active.clone();
+        }
+        if self.open.iter().chain(self.parked.iter().map(|p| &p.tab)).any(|t| t.id == tab.id) {
+            tab.id = self.new_id(k);
+        }
+        tab.space = None;
+        let id = tab.id.clone();
+        self.open.insert(at.min(self.open.len()), tab);
+        self.active = Some(id.clone());
+        Some(id)
+    }
+
     /// Opens a new tab of a view's kind showing that view, after the active tab's kind's last tab.
     pub fn open_view(&mut self, kind: &str, view: &crate::views::View, kinds: &[Kind]) -> Result<String, String> {
         let k = kinds.iter().find(|k| k.layout == kind).ok_or_else(|| format!("no page kind {kind:?} is on"))?;

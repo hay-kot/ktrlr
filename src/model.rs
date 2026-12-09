@@ -180,6 +180,8 @@ pub struct Model {
     /// The selected space.
     pub active: Option<String>,
     pub recent: Vec<Recent>,
+    /// What `tab.reopen` brings back, newest first (`closed_tabs`). Kept in view.json.
+    pub closed: Vec<crate::closed_tabs::Closed>,
     /// The plugin the New workspace and New workflow dialogs last made something in, by machine. Kept in view.json.
     pub last_plugin: BTreeMap<String, String>,
     /// The machines whose drop-default id map the app has applied to its own state. Kept in view.json.

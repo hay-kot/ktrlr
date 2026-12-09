@@ -382,6 +382,7 @@ const DISK_AND_PROCESS: &[(&str, &str)] = &[
     ("src/window.rs", "app state: layouts"),
     ("src/window/layout_facts.rs", "app state: layout files, parsed once per version"),
     ("src/window/movable.rs", "app state: movable window state"),
+    ("src/window/reopen.rs", "app state: a closed page tab's layout clicks, kept for tab.reopen"),
     ("src/wsl.rs", "home-only: the Windows host"),
 ];
 

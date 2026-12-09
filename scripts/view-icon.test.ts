@@ -12,7 +12,7 @@ async function menuItems(target: { tab: string; target: Record<string, unknown> 
   const bindings: Record<string, unknown> = {
     View: class {}, div: () => ({}), svg: () => ({}), shell: () => shellStub(), v_flex: () => ({}), h_flex: () => ({}),
     run() {}, props: () => target, closeOverlay() {}, theme: () => ({}), keys: () => [], window: () => null,
-    terminals: () => [], spaces: () => [], panes: () => [], viewKinds: () => [], setShared() {},
+    terminals: () => [], spaces: () => [], panes: () => [], viewKinds: () => [], setShared() {}, shared: () => null,
     pages: () => pages, views: () => views, formatShortcut: (await loadUi()).formatShortcut,
   };
   const { items, menuIcon } = new Function(...Object.keys(bindings), `${text}\nreturn { items, menuIcon };`)(...Object.values(bindings));

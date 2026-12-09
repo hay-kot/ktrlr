@@ -1,16 +1,23 @@
 // Context menus (Ktrlr's items). Opened as a popup with
 // props { tab: "pane" | "tab" | "space" | "page" | "view" | "icon" | "global", target }.
-// ↑/↓ move, Enter runs, Esc closes. An item is [label, command, args, checked?].
+// ↑/↓ move, Enter runs, Esc closes. An item is [label, command, args, checked?, disabled?]: a disabled item stays
+// in place, faded, with its reason as the tooltip.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, props, closeOverlay, theme, keys, window, terminals, spaces, panes, viewKinds, setShared, pages, views, shell, features } from "ktrlr";
+import { run, props, closeOverlay, theme, keys, window, terminals, spaces, panes, viewKinds, setShared, shared, pages, views, shell, features } from "ktrlr";
 import { formatShortcut } from "ktrlr-ui";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
 const RADIUS = shell().radius;
 const MENU_ROW = shell().row.menu;
+const FADE = shell().fade;
+
+// The app keeps the count of closed tabs tab.reopen can bring back (src/closed_tabs.rs).
+function reopenItem() {
+  return ["Reopen closed tab", "tab.reopen", {}, false, Number(shared("tabs.closed") ?? 0) > 0 ? false : "Nothing was closed"];
+}
 
 // The space a pane is in.
 function spaceOf(pane) {
@@ -81,6 +88,7 @@ function items(p) {
         ...(pages().find((pg) => pg.id === tg.id)?.view ? [["Icon…", "saved_view.icon", { id: tg.id }]] : []),
         ...(tg.single ? [] : [["Duplicate", "page.duplicate", { id: tg.id }]]),
         ["Close", "page.close", { id: tg.id }],
+        reopenItem(),
       ];
     case "view": {
       // A Code or Tasks tab's switcher: put a saved view in the tab, or save the tab's query.
@@ -112,6 +120,7 @@ function items(p) {
         ...(held.length === 1 ? [pinItem(held[0].terminal)] : []),
         ["New tab", "tab.new", { space: tg.space }],
         ["Close", "tab.close", { id: tg.id }],
+        reopenItem(),
       ];
     }
     case "space":
@@ -134,7 +143,7 @@ function items(p) {
 
 function menuIcon(command, args) {
   if (command === "saved_view.icon" && typeof args?.icon === "string") return `mods/page-bar/${args.icon}.svg`;
-  const name = command === "pin.add" ? "pin" : command === "pin.remove" ? "pin-off" : command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" ? "square" : command === "page.filter" ? "search" : command === "page.duplicate" ? "layers" : command === "saved_view.apply" ? "search" : command === "saved_view.save" ? (args?.new ? "plus" : "square-pen") : command === "saved_view.revert" ? "rotate-ccw" : command === "saved_view.icon" ? (args && "icon" in args ? "rotate-ccw" : "layers") : "terminal";
+  const name = command === "tab.reopen" ? "rotate-ccw" : command.endsWith("close_others") || command.endsWith("close_right") ? "x" : command === "tab.duplicate" ? "layers" : command === "pin.add" ? "pin" : command === "pin.remove" ? "pin-off" : command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" ? "square" : command === "page.filter" ? "search" : command === "page.duplicate" ? "layers" : command === "saved_view.apply" ? "search" : command === "saved_view.save" ? (args?.new ? "plus" : "square-pen") : command === "saved_view.revert" ? "rotate-ccw" : command === "saved_view.icon" ? (args && "icon" in args ? "rotate-ccw" : "layers") : "terminal";
   return `icons/ui/${name}.svg`;
 }
 
@@ -155,7 +164,7 @@ export default class Menu extends View {
 
   choose(i, cx) {
     const it = items(props())[i];
-    if (!it) return;
+    if (!it || it[4]) return;
     closeOverlay(props()?.overlay);
     // The page bar edits the tab's name in place.
     if (it[1] === "page-bar.rename") { setShared("page-bar.rename", it[2].id); run("page-bar.rename"); }
@@ -187,7 +196,7 @@ export default class Menu extends View {
       .children(
         list.map((it, i) =>
           v_flex()
-            .when(i > 0 && (it[1].endsWith(".close") || it[1] === "app.help" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme") || (it[1].startsWith("saved_view.") && list[i - 1][1] === "saved_view.apply" && it[1] !== "saved_view.apply")), el => el.child(div().mx(7).my(4).h(1).bg(t.border)))
+            .when(i > 0 && (it[1].endsWith(".close") || it[1] === "tab.reopen" || it[1] === "app.help" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme") || (it[1].startsWith("saved_view.") && list[i - 1][1] === "saved_view.apply" && it[1] !== "saved_view.apply")), el => el.child(div().mx(7).my(4).h(1).bg(t.border)))
             .child(h_flex()
             .id(`mi-${i}`)
             .h(MENU_ROW)
@@ -198,8 +207,8 @@ export default class Menu extends View {
             .justify_between()
             .text_color(t.foreground)
             .when(i === this.at, (el) => el.bg(t.selected))
-            .hover((s) => s.bg(t.hover))
-            .on_click((_e, cx) => this.choose(i, cx))
+            .when(!it[4], (el) => el.hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.choose(i, cx)))
+            .when(Boolean(it[4]), (el) => el.opacity(FADE.disabled).tooltip(it[4]))
             .child(svg(menuIcon(it[1], it[2])).size(14).flex_none().text_color(t.muted))
             .child(div().flex_1().min_w(0).truncate().child(it[0]))
             .when(it[3] === true, (el) => el.child(svg("icons/ui/check.svg").size(13).flex_none().text_color(t.accent)))

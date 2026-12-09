@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Features
+
+- Reopen closed tab, as in a browser: Cmd+Shift+T on macOS, and in the right-click menu of the tab bar, the page tabs and the sidebar's sections and session rows. It brings back the last closed tab with its splits and views, a closed pane of a split, a page tab with its name and filter, or a session or chat that was stopped, newest first through the last 20, which survive a restart. Closed terminals start again in their places: a session's agent, shell or launch terminal, a plain terminal as a shell in its folder.
+
 ## [0.1.207] - 2026-12-09
 
 ### Sessions
