@@ -78,9 +78,17 @@ impl Asset for DocImage {
 
     fn load(at: ImageAt, _: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
         async move {
-            let file = at.backend.file(&at.project, &at.path).map_err(|e| SharedString::from(format!("{}: {e:?}", at.path)))?;
-            let format = ImageFormat::from_mime_type(&file.mime).ok_or_else(|| SharedString::from(format!("{} is not an image ({})", at.path, file.mime)))?;
-            Ok(Arc::new(Image::from_bytes(format, file.bytes)))
+            let image = at.backend.file(&at.project, &at.path).map_err(|e| format!("{e:?}")).and_then(|file| match ImageFormat::from_mime_type(&file.mime) {
+                Some(format) => Ok(Image::from_bytes(format, file.bytes)),
+                None => Err(format!("not an image ({})", file.mime)),
+            });
+            match image {
+                Ok(image) => Ok(Arc::new(image)),
+                Err(e) => {
+                    tracing::warn!(project = %at.project, path = %at.path, "cannot show a Drive image: {e}");
+                    Err(SharedString::from(format!("{}: {e}", at.path)))
+                }
+            }
         }
     }
 }

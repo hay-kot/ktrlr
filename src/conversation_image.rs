@@ -37,8 +37,11 @@ pub fn load(session: &str, terminal: Option<&str>, image: &str) -> Result<Arc<Re
     if let Some(terminal) = terminal {
         params["terminal"] = json!(terminal);
     }
-    let reply = crate::daemon::call("conversation.image", params).map_err(|e| e.message)?;
-    decode(&reply)
+    let result = crate::daemon::call("conversation.image", params).map_err(|e| e.message).and_then(|reply| decode(&reply));
+    if let Err(e) = &result {
+        tracing::warn!(session, image, "cannot show a conversation image: {e}");
+    }
+    result
 }
 
 /// `conversation.image`'s answer as an image gpui draws.

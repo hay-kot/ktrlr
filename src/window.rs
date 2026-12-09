@@ -6511,8 +6511,8 @@ impl AppWindow {
     /// The toast for a failed action. Its title never names the op (people
     /// don't know `pane.split`); the error says what went wrong. `name` is for the log.
     fn command_error(&mut self, name: &str, error: &str, window: &mut Window, cx: &mut Context<Self>) {
-        tracing::warn!("{name}: {error}");
-        self.notice_error("Couldn't do that", error, window, cx);
+        tracing::warn!(command = name, "{error}");
+        self.open_error_toast("Couldn't do that", error, window, cx);
     }
 
     /// Closes the toasts whose time is up. A toast nobody can see (the window
@@ -6574,8 +6574,18 @@ impl AppWindow {
         self.open_overlay(mods::new_overlay_id(), spec, window, cx);
     }
 
-    /// The same error again (a key held down or pressed over and over) keeps one toast up for longer instead of stacking another.
+    /// Shows an error toast and logs it: what a person was told is in the log when they report it. A repeat of an open
+    /// toast is not logged again.
     fn notice_error(&mut self, title: &str, body: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.overlays.iter().any(|o| o.id == error_toast_id(title, body)) {
+            tracing::warn!(toast = title, "{body}");
+        }
+        self.open_error_toast(title, body, window, cx);
+    }
+
+    /// An error toast. The same error again (a key held down or pressed over and over) keeps one toast up for longer
+    /// instead of stacking another.
+    fn open_error_toast(&mut self, title: &str, body: &str, window: &mut Window, cx: &mut Context<Self>) {
         let id = error_toast_id(title, body);
         if let Some(open) = self.overlays.iter_mut().find(|o| o.id == id) {
             open.expires = Some(Instant::now() + ERROR_TOAST_TIME);
@@ -9331,6 +9341,7 @@ impl AppWindow {
     }
 
     fn error_notice(&mut self, title: &str, body: &str, window: &mut Window, cx: &mut Context<Self>) {
+        tracing::warn!(toast = title, "{body}");
         let spec = json!({"kind":"toast", "notification":{"title":title, "body":body, "level":"error"}});
         self.open_overlay(mods::new_overlay_id(), spec, window, cx);
     }
