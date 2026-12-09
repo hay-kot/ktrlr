@@ -42,6 +42,7 @@ mod op_ids;
 mod paths;
 mod notifications;
 mod pins;
+mod private_data;
 mod repo_changes;
 mod repo_folders;
 mod repo_info;
@@ -446,6 +447,7 @@ impl Daemon {
         agent_alerts::start(&inner);
         cloud_news::start(&inner);
         memories::start_use_retention(&inner);
+        private_data::lock_down(&inner.options.paths.data_home)?;
         Ok(Daemon { inner })
     }
 
@@ -511,4 +513,25 @@ pub(crate) fn call_here(inner: &Arc<Inner>, caller: Option<&Caller>, method: &st
     let mut state = inner.state();
     let mut ctx = Ctx { caller, state: &mut state };
     inner.router.call(&mut ctx, method, params)
+}
+
+#[cfg(test)]
+mod private_data_tests {
+    use super::Daemon;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_daemons_data_home_and_databases_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = Daemon::open_for_test(dir.path());
+        let data = &daemon.inner.options.paths.data_home;
+        let mode = |name: &str| std::fs::metadata(data.join(name)).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(""), 0o700);
+        for name in ["ktrlr.db", "sessions.db", "inbox.db", "kv.db", "memories.db"] {
+            assert_eq!(mode(name), 0o600, "{name}");
+        }
+        let wal: Vec<_> = std::fs::read_dir(data).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with("-wal")).collect();
+        assert!(wal.iter().all(|e| e.metadata().unwrap().permissions().mode() & 0o077 == 0), "every -wal is private");
+    }
 }

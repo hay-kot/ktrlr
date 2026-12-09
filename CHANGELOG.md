@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Platforms
+
+#### Fixes
+
+- The daemon's data folder (`~/.local/share/ktrlr`) is now private to you: each start sets it to 0700 and its databases, logs and backups to 0600. Before, other users on the machine could read tasks, memories, the inbox and session history.
+
 ## [0.1.185] - 2026-12-09
 
 ### Chats

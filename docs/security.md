@@ -43,8 +43,9 @@ The daemon keeps its data in a second folder: `~/.local/share/ktrlr` by default.
 It holds SQLite databases for sessions and chats (`ktrlr.db`), the inbox, memories, runs, reviews, plugins, Ktrlr Cloud uploads and the Drive search index, plus `daemon.log`.
 It also holds repository clones (`repos`), files attached in the conversation view (`attachments`), and installed plugins and their state.
 The pinned herdr-core always unpacks to `~/.local/share/ktrlr/core`, wherever the data folder is.
-The databases hold prompts, comments, memories and task text in plain form, and the files are created with your default permissions (usually readable by other users on the machine).
-The `run` folder, which holds the daemon's socket unless `XDG_RUNTIME_DIR` is set, is private to you.
+The databases hold prompts, comments, memories and task text in plain form, so the folder is private to you.
+At each start the daemon sets it to mode 0700 and the files directly in it to 0600 (on macOS and Linux; Windows keeps a profile's files private by default).
+That includes the databases' `-wal` and `-shm` files, backups, `daemon.log` and `machine_id`.
 Removing this folder erases that history, and at the default place the unpacked core too, which the app unpacks again on its next start. It does not touch the app home.
 
 The app exposes a local control socket in its home so agents can inspect and drive the window.
