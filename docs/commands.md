@@ -696,7 +696,7 @@ Open a workflow as a tab: the workflow view, a graph of the workflow's nodes (so
 
 ## `workflow.new`
 
-Make an empty workflow (`workflow.create` of the daemon) on machine (default: this one), in the machine's own plugin named by plugin (default: none, loose), and open it as `workflow.open` does. title names it (default: "New workflow"). A person's call without machine, title or plugin opens a dialog with a name field, a machine picker when the app knows other machines (this computer first; a machine that is not connected is listed faded) and a Plugin picker (that machine's own plugins, No plugin, New plugin...; it starts on the plugin last used on that machine). The + button of the Workflows section does the same. Needs the inbox feature.
+Make an empty workflow (`workflow.create` of the daemon) on machine (default: this one), in the machine's own plugin named by plugin (an agent's call without one gets the daemon's refusal), and open it as `workflow.open` does. title names it (default: "New workflow"). A person's call without machine, title or plugin opens a dialog with a name field, a machine picker when the app knows other machines (this computer first; a machine that is not connected is listed faded) and a Plugin picker (that machine's own plugins and New plugin...; it starts on the plugin last used on that machine, else its only one, and Create waits for a plugin). The + button of the Workflows section does the same. Needs the inbox feature.
 
 | Argument | Required |
 |---|---|
