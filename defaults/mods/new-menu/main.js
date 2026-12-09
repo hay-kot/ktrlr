@@ -16,7 +16,7 @@ function shortcut(name) {
   return formatShortcut(k?.keys, window()?.platform === "macos");
 }
 
-// What goes in a new pane: the + menu opens it as a tab, a pane header's split
+// What goes in a new pane: the new-tab menu opens it as a tab, a pane header's split
 // icon in a session (props.split = { pane, direction }) puts it beside that
 // pane. One list for both: a new one of the space's own kind (a workflow's
 // space: a workflow; tabs only), Terminal, the session's own agent (a session

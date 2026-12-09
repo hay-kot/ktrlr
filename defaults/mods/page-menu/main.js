@@ -1,4 +1,4 @@
-// The page bar's + menu: every page there is (pageKinds()), under its group
+// The page menu: every page there is (pageKinds()), under its group
 // (Work, Docs, Activity, ..., Mods: the order pageKinds() gives), each followed
 // by its saved views (views()) on a tree guide, so the bar shows only what the person opened,
 // then Settings, and turning on more pages. With

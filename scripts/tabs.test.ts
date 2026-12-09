@@ -111,7 +111,7 @@ test("each wheel notch switches one tab", () => {
 
 const claude = { program: { name: "Claude Code", key: "claude", agent: true }, title: "my-task" };
 
-test("opening an agent from the + menu starts the tab unnamed, so its label can follow the agent", async () => {
+test("opening an agent from the new-tab menu starts the tab unnamed, so its label can follow the agent", async () => {
   const menuSource = await readFile(new URL("../defaults/mods/new-menu/main.js", import.meta.url), "utf8");
   const launches: { name?: string; space: string; argv: string[] }[] = [];
   const { formatShortcut } = await loadUi();

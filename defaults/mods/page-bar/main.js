@@ -3,7 +3,7 @@
 // shown, a tab per open page (pages()), and + right after the last tab, which
 // opens the page menu, as the terminal tabs' + does. The bell at the right
 // opens the notification history and counts the unread rows. Every page tab closes
-// (its X, middle-click) like a session tab; the + menu opens any page again.
+// (its X, middle-click) like a session tab; the page menu opens any page again.
 // A double-click or the tab's menu renames it in place; an empty name gives
 // the page its own name back.
 import { View, div, svg } from "gpui-kit";

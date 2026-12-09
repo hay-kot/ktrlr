@@ -773,7 +773,7 @@ fn the_machine_picker_shows_the_tabs_machine_scope(cx: &mut TestAppContext) {
     }
 }
 
-/// hc-bsqvyci8, hc-ql3lreiy: the + menu lists each page's saved views under it. t-nw9jcpju: a view hangs
+/// hc-bsqvyci8, hc-ql3lreiy: the page menu lists each page's saved views under it. t-nw9jcpju: a view hangs
 /// on a tree guide in the icon column, not a second indented icon, and its query is a tooltip, not text.
 #[gpui::test]
 fn the_page_menu_lists_saved_views_under_their_page(cx: &mut TestAppContext) {

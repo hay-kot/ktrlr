@@ -46,7 +46,7 @@ export default class SessionTabs extends View {
       const shown = c.active;
       const ink = shown ? t.foreground : t.muted;
       const editing = this.rename.editing(c.id);
-      // A tab that is one view pane (Tasks) goes by the view, as the + menu names it.
+      // A tab that is one view pane (Tasks) goes by the view, as the new-tab menu names it.
       const name = c.view && !c.named ? c.view.title : c.label;
       return this.reorder.tab(h_flex().id(`stab-${c.id}`), c.id, plan)
         .h(shell().tab.height).pl(10).pr(6).gap(7).flex_none().items_center().rounded(shell().tab.radius).text_size(TEXT.body)

@@ -290,7 +290,7 @@ function places() {
 // This computer's workspaces first, then each machine's, by name.
 const chatWorkspaces = () => workspaces().slice().sort((a, b) => (a.machine === "local" ? 0 : 1) - (b.machine === "local" ? 0 : 1) || a.machine.localeCompare(b.machine) || a.name.localeCompare(b.name));
 
-// New work, named as the + menu names it: in the shown session or terminals.
+// New work, named as the new-tab menu names it: in the shown session or terminals.
 function newWork() {
   const here = spaces().find((w) => w.active);
   const remote = machines().filter((m) => m.name && m.layout === "ready").map((m) => m.name);

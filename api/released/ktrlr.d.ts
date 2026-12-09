@@ -564,7 +564,7 @@ export function views(): { code: SavedView[]; tasks: SavedView[] };
 /** The kinds of page there are now, grouped (each names its `group`): Work
  *  (Code, Tasks), Docs (Drive), Activity (Inbox, Runs), then the groups mods
  *  declare, then Mods; each enabled feature's and each layout's whose root has
- *  `"page": { title, icon, single? }`. Every page list (the + menu, the palette)
+ *  `"page": { title, icon, single? }`. Every page list (the page menu, the palette)
  *  shows them in this order. */
 export function pageKinds(): PageKind[];
 

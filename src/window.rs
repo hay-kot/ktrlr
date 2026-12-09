@@ -8943,7 +8943,7 @@ impl AppWindow {
                 // Save as from a menu: ask for the name first.
                 if person && new && name.is_none() {
                     let spec = json!({ "mod": "prompt", "kind": "dialog", "width": 380,
-                        "props": { "title": "save view as", "value": "", "hint": "the name in the + menu and the tab", "command": { "name": "view.save", "args": { "id": page, "new": true } } } });
+                        "props": { "title": "save view as", "value": "", "hint": "the name in the page menu and the tab", "command": { "name": "view.save", "args": { "id": page, "new": true } } } });
                     self.open_overlay("rename".into(), spec, window, cx);
                     return;
                 }
@@ -14151,7 +14151,7 @@ mod tests {
         assert_eq!(panes(cx), [vec!["pb".to_owned(), "pa".to_owned()]], "the shown tab joined a, on its left");
 
         // A view tab, from the background, beside the terminal.
-        // As the + menu opens one in a session (a view pane in a tab of its own); Runs needs no daemon here.
+        // As the new-tab menu opens one in a session (a view pane in a tab of its own); Runs needs no daemon here.
         view.update_in(cx, |this, window, cx| {
             use crate::layout::{Content, Kind, Node};
             let pane = Node::new("pv", Kind::Block { content: Content::View { view: crate::run_view::VIEW.into(), props: json!({}) } });

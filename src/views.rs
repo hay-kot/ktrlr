@@ -1,5 +1,5 @@
 //! Saved views (settings.json `views`): a name for a page tab's query, per kind
-//! of page. The + menu opens one as its own tab, and a tab's switcher puts one
+//! of page. The page menu opens one as its own tab, and a tab's switcher puts one
 //! in place (`.hive/designs/saved-views.html`). A view is the person's
 //! preference, so it lives with the other settings and reloads live; the tab
 //! keeps its own copy of the query, and the view only labels it.

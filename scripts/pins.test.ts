@@ -71,7 +71,7 @@ test("the menu has no Show in Code, and a plain space has no Pin", async () => {
   expect(pinItem(plain.items)).toBeUndefined();
 });
 
-test("a code session's menu has no Open diff: the + menu, status bar and palette open it", async () => {
+test("a code session's menu has no Open diff: the new-tab menu, status bar and palette open it", async () => {
   const { items } = await sessionMenu({ space: "s-1", state: "active", chat: false });
   expect(items.map(i => i.label)).not.toContain("Open diff");
 });

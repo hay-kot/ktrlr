@@ -1,7 +1,7 @@
 //! The page tabs across the top of the window. A kind of page (features.rs
 //! `pages`: Code, Tasks, a layout of your own) is a layout; a tab is one open
 //! page of a kind. The bar shows only what the person opened: a new window
-//! has Code, the + menu opens any kind, and every tab closes. A single kind
+//! has Code, the page menu opens any kind, and every tab closes. A single kind
 //! (Inbox, Runs) has at most one tab; others (Code, Tasks) open a new tab each time,
 //! so two Tasks tabs keep their own view state. The bar never ends empty:
 //! closing the last tab leaves Code.

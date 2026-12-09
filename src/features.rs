@@ -64,14 +64,14 @@ pub struct Adds {
     pub views: Vec<SessionView>,
 }
 
-/// A kind of view a pane can show (the + menu's Views group): from the
+/// A kind of view a pane can show (the new-tab menu's Views group): from the
 /// registry, drawn in Rust, or from a mod's mod.json `views`, drawn by it.
 #[derive(Clone, Debug, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SessionView {
     /// The kind's name, as `tab.new {"view": ...}` and `viewKinds()` name it. A name the app already has stays the app's.
     pub kind: String,
-    /// The title the + menu, the split chooser and the pane header show.
+    /// The title the new-tab menu, the split chooser and the pane header show.
     pub title: String,
     /// An icon name the tab bar knows (`mods/page-bar/<icon>.svg`).
     #[serde(default)]
@@ -92,7 +92,7 @@ pub struct SessionView {
     /// The spaces it belongs in: `code` (code sessions), `chats` (chat sessions), `sessions`
     /// (both), `terminals` (every other space: the plain terminals and spaces no session owns).
     /// Empty: all of them. `commands`: no space lists it; only its own commands open it (the
-    /// workspace editor needs a workspace or a create flow, so a bare one from the + menu would
+    /// workspace editor needs a workspace or a create flow, so a bare one from the new-tab menu would
     /// be empty). `sessions` predates `code` and `chats` and is part of the mod contract.
     #[serde(default, rename = "where", skip_serializing_if = "Vec::is_empty")]
     #[schemars(
@@ -371,7 +371,7 @@ pub fn set_mod_views(mut views: Vec<SessionView>) -> bool {
 pub struct ModPage {
     /// The layout the page opens: a `layouts/<name>.json` with `page`, of the mod's plugin or the config home.
     pub layout: String,
-    /// The group the + menu and the palette list it under: Work, Docs, Activity, or a new name. None: Mods.
+    /// The group the page menu and the palette list it under: Work, Docs, Activity, or a new name. None: Mods.
     #[serde(default)]
     pub group: Option<String>,
 }

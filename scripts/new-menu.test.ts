@@ -171,7 +171,7 @@ test("a + on a session with no terminals yet opens in that session, not the show
   expect(menu.runs).toEqual([["tab.new", { space: "s9" }], ["tab.new", { space: "s9", argv: ["claude"] }]]);
 });
 
-test("in the plain terminals space the + menu offers only a terminal", async () => {
+test("in the plain terminals space the new-tab menu offers only a terminal", async () => {
   const menu = await newMenu({}, true);
   const text = textOf(menu.tree);
   expect(menu.find("terminal")).toBeTruthy();
@@ -181,7 +181,7 @@ test("in the plain terminals space the + menu offers only a terminal", async () 
   expect(text).not.toContain("Lazygit");
 });
 
-test("in a workflow's space the + menu leads with a new workflow, then a terminal", async () => {
+test("in a workflow's space the new-tab menu leads with a new workflow, then a terminal", async () => {
   const menu = await newMenu({ space: "s1" }, true, { kind: "workflow", title: "Workflow", icon: "flow", command: "workflow.new" });
   expect(menu.highlighted()).toEqual(["new-workflow"]);
   menu.key("enter");

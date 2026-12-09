@@ -521,7 +521,7 @@ Start an ended run again (a failed session create repeats itself on the same ses
 
 ## `drive.open`
 
-Show the Drive page: a project picker over every machine's Drive projects (grouped Repos, Workspaces, Shared, Personal), the project's folders and documents, and the open document. project (an id from drive.projects, like local/drive/hay-kot/ktrlr) shows that project; path opens that document in it; pick: true opens the project picker for the person to choose. memories: true shows the project's Memories page in the reader's place (the memories of its scope, retired ones faded, a filter over them, New memory in its top bar, and Edit, Approve, Retire or Restore, Delete, Move or copy, Accurate or Wrong with a note, and its History with Restore before this on the selected one), and memory (an id from memory.list, like local/mem-1a2b3c4d) selects one there. A Drive pane in a tab (the + menu) reads the same way and keeps its document across restarts.
+Show the Drive page: a project picker over every machine's Drive projects (grouped Repos, Workspaces, Shared, Personal), the project's folders and documents, and the open document. project (an id from drive.projects, like local/drive/hay-kot/ktrlr) shows that project; path opens that document in it; pick: true opens the project picker for the person to choose. memories: true shows the project's Memories page in the reader's place (the memories of its scope, retired ones faded, a filter over them, New memory in its top bar, and Edit, Approve, Retire or Restore, Delete, Move or copy, Accurate or Wrong with a note, and its History with Restore before this on the selected one), and memory (an id from memory.list, like local/mem-1a2b3c4d) selects one there. A Drive pane in a tab (the new-tab menu) reads the same way and keeps its document across restarts.
 
 | Argument | Required |
 |---|---|
@@ -1626,7 +1626,7 @@ Turn a feature (sessions, chats, tasks, runs, drive, inbox, conversation) on or 
 
 ## `page.open`
 
-Show a page of a kind (pageKinds(): code, tasks, ...): the active tab when it is that kind, else its first tab, else a new one. new: true opens another tab of a kind that allows several (the + menu).
+Show a page of a kind (pageKinds(): code, tasks, ...): the active tab when it is that kind, else its first tab, else a new one. new: true opens another tab of a kind that allows several (the page menu).
 
 | Argument | Required |
 |---|---|

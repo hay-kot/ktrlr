@@ -13,7 +13,7 @@
       "description": "A page a mod ships (`\"pages\"` in mod.json): its layout, and the group the page lists show it in (a built-in one or a new name; none: Mods).",
       "properties": {
         "group": {
-          "description": "The group the + menu and the palette list it under: Work, Docs, Activity, or a new name. None: Mods.",
+          "description": "The group the page menu and the palette list it under: Work, Docs, Activity, or a new name. None: Mods.",
           "type": [
             "string",
             "null"
@@ -91,7 +91,7 @@
     },
     "SessionView": {
       "additionalProperties": false,
-      "description": "A kind of view a pane can show (the + menu's Views group): from the registry, drawn in Rust, or from a mod's mod.json `views`, drawn by it.",
+      "description": "A kind of view a pane can show (the new-tab menu's Views group): from the registry, drawn in Rust, or from a mod's mod.json `views`, drawn by it.",
       "properties": {
         "icon": {
           "default": "",
@@ -114,7 +114,7 @@
           "type": "boolean"
         },
         "title": {
-          "description": "The title the + menu, the split chooser and the pane header show.",
+          "description": "The title the new-tab menu, the split chooser and the pane header show.",
           "type": "string"
         },
         "where": {
