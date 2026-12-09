@@ -105,6 +105,7 @@ pub struct MemoryStore {
 
 impl MemoryStore {
     pub fn open(path: &Path) -> Result<Self, MemoryError> {
+        crate::pre_scope::repair(path)?;
         let conn = ktrlr_kernel::db::open(path, MIGRATIONS)?;
         Ok(MemoryStore { conn, clock: Box::new(Timestamp::now), ids: Box::new(ktrlr_kernel::random_id) })
     }

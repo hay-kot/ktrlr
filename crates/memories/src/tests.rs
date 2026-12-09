@@ -586,3 +586,121 @@ fn the_store_opens_through_the_shared_path_with_foreign_keys_on() {
     drop(store);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// The memories schema that releases v0.1.113 to v0.1.118 wrote, from 3328cda5: `project` and `repo` where `scope` is now.
+const PRE_SCOPE_SCHEMA: &str = "
+CREATE TABLE memories (
+  id TEXT PRIMARY KEY, machine TEXT NOT NULL DEFAULT 'local',
+  project TEXT NOT NULL DEFAULT '', repo TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active',
+  author_kind TEXT NOT NULL CHECK (author_kind IN ('human','agent')),
+  author_agent TEXT NOT NULL DEFAULT '', author_session TEXT NOT NULL DEFAULT '', author_user TEXT NOT NULL DEFAULT '',
+  props TEXT NOT NULL DEFAULT '{}',
+  retired_at INTEGER NOT NULL DEFAULT 0, retired_by TEXT NOT NULL DEFAULT '', retired_reason TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+CREATE INDEX memories_repo ON memories(repo, status) WHERE repo != '';
+CREATE INDEX memories_project ON memories(project, status) WHERE project != '';
+CREATE TABLE memory_paths (
+  memory_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE, glob TEXT NOT NULL, position INTEGER NOT NULL,
+  PRIMARY KEY (memory_id, glob));
+CREATE TABLE memory_tags (
+  memory_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE, tag TEXT NOT NULL, position INTEGER NOT NULL,
+  PRIMARY KEY (memory_id, tag));
+CREATE INDEX memory_tags_tag ON memory_tags(tag COLLATE NOCASE);
+CREATE TABLE memory_cites (
+  memory_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE, path TEXT NOT NULL, quote TEXT NOT NULL, position INTEGER NOT NULL);
+CREATE INDEX memory_cites_memory ON memory_cites(memory_id);
+CREATE TABLE memory_links (
+  id TEXT PRIMARY KEY, memory_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+  rel TEXT NOT NULL, kind TEXT NOT NULL, target TEXT NOT NULL, path TEXT NOT NULL DEFAULT '',
+  by TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL);
+CREATE INDEX memory_links_memory ON memory_links(memory_id);
+CREATE INDEX memory_links_target ON memory_links(target);
+CREATE TABLE memory_feedback (
+  id TEXT PRIMARY KEY, memory_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+  verdict TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', by_kind TEXT NOT NULL, by TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL);
+CREATE INDEX memory_feedback_memory ON memory_feedback(memory_id);
+CREATE TABLE memory_revisions (
+  memory_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE, rev INTEGER NOT NULL,
+  by TEXT NOT NULL DEFAULT '', before TEXT NOT NULL, created_at INTEGER NOT NULL,
+  PRIMARY KEY (memory_id, rev));
+CREATE VIRTUAL TABLE memory_fts USING fts5(id UNINDEXED, title, body);
+";
+const PRE_SCOPE_VISIBILITY: &str = "ALTER TABLE memories ADD COLUMN visibility TEXT NOT NULL DEFAULT 'shared' CHECK (visibility IN ('shared','private'));";
+
+/// A pre-scope memories.db with three memories (one per scope source), a tag and a feedback row, then `later` run on
+/// top at `version`.
+fn pre_scope_db(name: &str, later: &[&str], version: u32) -> (std::path::PathBuf, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("ktrlr-memories-pre-scope-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("memories.db");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(PRE_SCOPE_SCHEMA).unwrap();
+    for sql in later {
+        conn.execute_batch(sql).unwrap();
+    }
+    conn.execute_batch(
+        "INSERT INTO memories (id, project, repo, title, body, kind, author_kind, author_user, created_at, updated_at)
+           VALUES ('mem-repo', '', 'hay-kot/ktrlr', 'Relay path', 'Absolute.', 'hazard', 'human', 'hayden', 1, 1),
+                  ('mem-project', 'remote', '', 'Project note', '', 'fact', 'agent', '', 2, 2),
+                  ('mem-global', '', '', 'Everywhere', '', 'fact', 'human', '', 3, 3);
+         INSERT INTO memory_fts (id, title, body) VALUES ('mem-repo', 'Relay path', 'Absolute.');
+         INSERT INTO memory_tags (memory_id, tag, position) VALUES ('mem-repo', 'relay', 0);
+         INSERT INTO memory_feedback (id, memory_id, verdict, by_kind, by, created_at) VALUES ('mf-old', 'mem-repo', 'accurate', 'human', 'hayden', 4);",
+    )
+    .unwrap();
+    conn.pragma_update(None, "user_version", version).unwrap();
+    (dir, path)
+}
+
+fn assert_pre_scope_db_upgraded(dir: &std::path::Path, path: &std::path::Path) {
+    let mut store = MemoryStore::open(path).unwrap();
+    let repo = store.get("mem-repo").unwrap();
+    assert_eq!((repo.scope.as_str(), repo.tags.as_slice(), repo.visibility), ("repo/hay-kot/ktrlr", &["relay".to_owned()][..], Visibility::Shared));
+    assert_eq!(store.get("mem-project").unwrap().scope, "project/remote");
+    assert_eq!(store.get("mem-global").unwrap().scope, "global");
+    assert_eq!(store.feedback("mem-repo").unwrap().len(), 1);
+    let found = store.search("relay", &ListFilter::default()).unwrap();
+    assert_eq!(found.iter().map(|(m, _)| m.id.as_str()).collect::<Vec<_>>(), ["mem-repo"]);
+
+    assert!(store.approve("mem-repo", "hayden", ApproverKind::Person, true).unwrap().0.approved.is_some());
+    let used = NewUse { memory_id: "mem-repo".into(), op: UseOp::Recall, session: String::new(), repo: String::new(), workspace: String::new(), context: json!({}) };
+    store.record_uses(&[used], std::time::Duration::from_secs(60), 10).unwrap();
+    assert_eq!(store.uses("mem-repo", 10, None).unwrap().len(), 1);
+    drop(store);
+
+    let backups: Vec<String> = std::fs::read_dir(dir.join("backups")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert!(backups.iter().any(|b| b.ends_with("-pre-scope-memories.db")), "{backups:?}");
+    MemoryStore::open(path).expect("a second open finds nothing to repair");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_pre_scope_database_from_v0_1_117_upgrades_with_its_memories() {
+    let (dir, path) = pre_scope_db("v2", &[PRE_SCOPE_VISIBILITY], 2);
+    assert_pre_scope_db_upgraded(&dir, &path);
+}
+
+#[test]
+fn a_pre_scope_database_from_v0_1_113_upgrades_without_a_visibility_column() {
+    let (dir, path) = pre_scope_db("v1", &[], 1);
+    assert_pre_scope_db_upgraded(&dir, &path);
+}
+
+#[test]
+fn a_pre_scope_database_that_later_builds_half_migrated_upgrades() {
+    let (dir, path) = pre_scope_db("v3", &[PRE_SCOPE_VISIBILITY, crate::store::USES], 3);
+    assert_pre_scope_db_upgraded(&dir, &path);
+}
+
+#[test]
+fn a_pre_scope_database_that_later_builds_fully_migrated_upgrades() {
+    let approval = "ALTER TABLE memories ADD COLUMN approved_at INTEGER NOT NULL DEFAULT 0; ALTER TABLE memories ADD COLUMN approved_by TEXT NOT NULL DEFAULT '';";
+    let rest = "ALTER TABLE memories ADD COLUMN approved_kind TEXT NOT NULL DEFAULT '';
+                ALTER TABLE memory_feedback ADD COLUMN use_id TEXT NOT NULL DEFAULT '';
+                CREATE INDEX memory_feedback_use ON memory_feedback(use_id) WHERE use_id != '';";
+    let (dir, path) = pre_scope_db("v5", &[approval, crate::store::USES, rest], 5);
+    assert_pre_scope_db_upgraded(&dir, &path);
+}

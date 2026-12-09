@@ -106,23 +106,9 @@ impl StoreError for MemoryError {
                 StoreFailure::Rpc(RpcError::new(ErrorKind::Invalid, error.to_string()).hint("leave the secret out: describe where it lives, or link a Drive document that names it"))
             }
             error @ MemoryError::Open(_) => StoreFailure::Unavailable(error.to_string()),
-            MemoryError::Db(cause) if stale_memory_schema(&cause) => {
-                tracing::error!(error = %cause, "memories.db does not match this build");
-                StoreFailure::Rpc(
-                    RpcError::new(ErrorKind::Unavailable, "memories.db is from an older ktrlr build: delete memories.db from ktrlr's data folder and restart")
-                        .hint("stop ktrlr, delete memories.db from its data folder, and start it again"),
-                )
-            }
             MemoryError::Db(cause) => StoreFailure::Db(cause),
         }
     }
-}
-
-/// A store whose tables lack what this build reads: a memories.db from 0.1.114 to 0.1.118, before the schema settled.
-/// Hayden's rule is no migration for it, so the person deletes the file.
-fn stale_memory_schema(cause: &rusqlite::Error) -> bool {
-    let text = cause.to_string();
-    text.contains("no such column") || text.contains("no such table")
 }
 
 impl StoreError for InboxError {
@@ -165,8 +151,5 @@ mod tests {
     fn store_specific_cases_keep_their_hints() {
         let missing = store_error(InboxError::NotFound("no item".into()));
         assert_eq!((missing.kind(), missing.data.hint.as_str()), (ErrorKind::NotFound, "inbox.list shows the inboxes and folders"));
-        let stale = store_error(MemoryError::Db(sql_failure("no such column: scope")));
-        assert_eq!(stale.kind(), ErrorKind::Unavailable);
-        assert!(stale.message.contains("memories.db is from an older ktrlr build"), "{}", stale.message);
     }
 }

@@ -31,7 +31,7 @@ pub fn open(path: &Path, migrations: &[&str]) -> Result<Connection, OpenError> {
         return Err(OpenError::TooNew { found, known });
     }
     if found > 0 && found < known {
-        back_up(path, found, known)?;
+        back_up(path, &format!("migrate-{}-v{found}-v{known}", file_name(path)))?;
     }
     conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))?;
     configure(conn, migrations)
@@ -59,17 +59,21 @@ fn user_version(conn: &Connection) -> rusqlite::Result<u32> {
     conn.pragma_query_value(None, "user_version", |row| row.get(0))
 }
 
-/// `backups/<time>-migrate-<file>-v<from>-v<to>/<file>` in the database's folder, where the daemon's rename backups go too.
-fn backup_path(path: &Path, from: u32, to: u32) -> PathBuf {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "database".to_owned());
-    let stamp = jiff::Timestamp::now().strftime("%Y%m%dT%H%M%S%.3fZ");
-    let folder = path.parent().unwrap_or(Path::new(".")).join("backups").join(format!("{stamp}-migrate-{name}-v{from}-v{to}"));
-    folder.join(name)
+fn file_name(path: &Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "database".to_owned())
 }
 
-/// `VACUUM INTO` writes one consistent snapshot, also of a WAL database that another connection writes.
-fn back_up(path: &Path, from: u32, to: u32) -> Result<(), OpenError> {
-    let target = backup_path(path, from, to);
+/// `backups/<time>-<why>/<file>` in the database's folder, where the daemon's rename backups go too.
+fn backup_path(path: &Path, why: &str) -> PathBuf {
+    let stamp = jiff::Timestamp::now().strftime("%Y%m%dT%H%M%S%.3fZ");
+    let folder = path.parent().unwrap_or(Path::new(".")).join("backups").join(format!("{stamp}-{why}"));
+    folder.join(file_name(path))
+}
+
+/// Copies the database to `backups/<time>-<why>/<file>` beside it, for a store that rewrites it outside the migration
+/// loop. `VACUUM INTO` writes one consistent snapshot, also of a WAL database that another connection writes.
+pub fn back_up(path: &Path, why: &str) -> Result<(), OpenError> {
+    let target = backup_path(path, why);
     let failed = |e: &dyn std::fmt::Display| OpenError::Backup(format!("{}: {e}", target.display()));
     std::fs::create_dir_all(target.parent().unwrap_or(Path::new("."))).map_err(|e| failed(&e))?;
     let source = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e| failed(&e))?;

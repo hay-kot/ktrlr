@@ -3,6 +3,7 @@
 //! routes and merges across machines.
 
 mod model;
+mod pre_scope;
 pub mod secrets;
 mod store;
 
