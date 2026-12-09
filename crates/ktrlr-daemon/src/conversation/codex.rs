@@ -505,7 +505,7 @@ impl FoldApi for Fold {
         Vec::new()
     }
 
-    fn answer(&self, _request: &str, held: &Value, allow: bool, _message: Option<&str>, answers: Option<&BTreeMap<String, Vec<String>>>) -> Value {
+    fn answer(&self, _request: &str, held: &Value, allow: bool, _message: Option<&str>, answers: Option<&BTreeMap<String, Vec<String>>>, _mode: Option<&str>) -> Value {
         if held["questions"] == true { answer_questions(&held["id"], answers) } else { answer(&held["id"], allow) }
     }
 

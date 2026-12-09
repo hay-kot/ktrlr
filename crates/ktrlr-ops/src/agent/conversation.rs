@@ -502,6 +502,11 @@ pub struct ConversationAnswerIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long, value_name = "JSON", value_parser = parse_answers)]
     pub answers: Option<BTreeMap<String, Vec<String>>>,
+    /// A permission mode the agent takes with the allow, such as acceptEdits for a plan approved with edits accepted.
+    /// claude only; the session keeps it as conversation.mode does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub mode: Option<String>,
 }
 
 fn parse_answers(text: &str) -> Result<BTreeMap<String, Vec<String>>, String> {

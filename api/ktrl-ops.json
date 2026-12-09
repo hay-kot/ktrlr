@@ -1793,6 +1793,13 @@
               "null"
             ]
           },
+          "mode": {
+            "description": "A permission mode the agent takes with the allow, such as acceptEdits for a plan approved with edits accepted.\nclaude only; the session keeps it as conversation.mode does.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "request": {
             "description": "The tool call's `request`, from its item.",
             "type": "string"

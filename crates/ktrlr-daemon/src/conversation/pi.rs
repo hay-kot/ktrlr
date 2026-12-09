@@ -490,7 +490,7 @@ impl FoldApi for Fold {
     }
 
     /// pi never asks, so nothing is held to answer; the runtime refuses an answer before it gets here.
-    fn answer(&self, _request: &str, _held: &Value, _allow: bool, _message: Option<&str>, _answers: Option<&BTreeMap<String, Vec<String>>>) -> Value {
+    fn answer(&self, _request: &str, _held: &Value, _allow: bool, _message: Option<&str>, _answers: Option<&BTreeMap<String, Vec<String>>>, _mode: Option<&str>) -> Value {
         Value::Null
     }
 

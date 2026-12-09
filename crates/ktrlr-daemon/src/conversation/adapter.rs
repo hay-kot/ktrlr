@@ -128,8 +128,9 @@ pub(crate) trait Fold: Send {
     /// The records that send the person's text.
     fn send(&mut self, text: &str, attachments: &Attachments) -> Vec<Value>;
 
-    /// The record that answers the approval `request`. `held` is what `held_for` kept for it.
-    fn answer(&self, request: &str, held: &Value, allow: bool, message: Option<&str>, answers: Option<&BTreeMap<String, Vec<String>>>) -> Value;
+    /// The record that answers the approval `request`. `held` is what `held_for` kept for it. `mode` is a permission mode
+    /// the agent takes with the allow; only an agent that `sets_mode_live` is given one.
+    fn answer(&self, request: &str, held: &Value, allow: bool, message: Option<&str>, answers: Option<&BTreeMap<String, Vec<String>>>, mode: Option<&str>) -> Value;
 
     /// The record that interrupts the running turn, if one can be.
     fn interrupt(&mut self) -> Option<Value>;

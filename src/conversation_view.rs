@@ -132,6 +132,8 @@ pub struct ConversationView {
     picked: std::collections::HashMap<String, std::collections::HashMap<String, Vec<String>>>,
     /// Each open question's "Other" field, by request and question id.
     others: std::collections::HashMap<(String, String), Entity<InputState>>,
+    /// The note field of each open plan card, by request: what Keep planning tells the agent.
+    plan_notes: std::collections::HashMap<String, Entity<InputState>>,
     /// Lays out only the items in view, so a long conversation costs what the pane shows. It follows the end while
     /// the person has not scrolled up.
     list: ListState,
@@ -738,6 +740,7 @@ impl ConversationView {
             open: HashSet::new(),
             picked: std::collections::HashMap::new(),
             others: std::collections::HashMap::new(),
+            plan_notes: std::collections::HashMap::new(),
             list,
             seen_revision: 0,
             seen_items: Vec::new(),
@@ -1605,6 +1608,92 @@ impl ConversationView {
         .into_any_element()
     }
 
+    /// The plan an agent asks to leave plan mode with (claude's ExitPlanMode), as a card: the plan in Markdown, then
+    /// Approve, Approve and accept edits, or Keep planning with a note for the agent. Once answered the buttons give way
+    /// to one dim line that says which.
+    fn plan_card(&mut self, id: &str, plan: &str, asking: Option<String>, tool: &Value, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let body = crate::markdown::Body::new(format!("conversation-plan-{id}"), plan.to_owned()).long_form(crate::markdown::reader::settings_for(crate::markdown::reader::Surface::Conversation));
+        let card = div()
+            .flex()
+            .flex_col()
+            .gap(z(space::CARD))
+            .p(z(space::CARD))
+            .rounded(z(tokens::radius::XL))
+            .border_1()
+            .border_color(c("border"))
+            .bg(c("row_step"))
+            .child(div().flex().child(ui::chip("Plan", None, ui::Tone::Neutral)))
+            .child(body);
+        let Some(request) = asking else {
+            let outcome = match tool["status"].as_str() {
+                Some("denied") => "Kept planning",
+                Some("running" | "done") => "Approved",
+                _ => "Waiting for the agent",
+            };
+            return card.child(div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(outcome)).into_any_element();
+        };
+        let note = self.plan_note_field(&request, window, cx);
+        let (approve, accept, keep) = (request.clone(), request.clone(), request);
+        card.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(z(space::ROW))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h(z(tokens::size::LIST_ROW))
+                        .flex()
+                        .items_center()
+                        .px(z(8.0))
+                        .rounded(z(tokens::radius::MD))
+                        .border_1()
+                        .border_color(c("border"))
+                        .bg(c("canvas"))
+                        .text_size(z(tokens::text::BODY))
+                        .child(Input::new(&note)),
+                )
+                .child(
+                    Button::new(SharedString::from(format!("conversation-plan-keep-{id}")), "Keep planning", ButtonKind::Secondary)
+                        .compact()
+                        .on_click(cx.listener(move |this, _, _, cx| this.keep_planning(&keep, cx))),
+                )
+                .child(Button::new(SharedString::from(format!("conversation-plan-accept-{id}")), "Approve, accept edits", ButtonKind::Secondary).compact().on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.plan_notes.remove(&accept);
+                        this.call("conversation.answer", plan_answer(&accept, PlanAnswer::AcceptEdits, ""), cx);
+                    },
+                )))
+                .child(Button::new(SharedString::from(format!("conversation-plan-approve-{id}")), "Approve", ButtonKind::Primary).compact().on_click(cx.listener(move |this, _, _, cx| {
+                    this.plan_notes.remove(&approve);
+                    this.call("conversation.answer", plan_answer(&approve, PlanAnswer::Approve, ""), cx);
+                }))),
+        )
+        .into_any_element()
+    }
+
+    fn plan_note_field(&mut self, request: &str, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        if let Some(field) = self.plan_notes.get(request) {
+            return field.clone();
+        }
+        let field = cx.new(|cx| InputState::new(window, cx).placeholder("What to change in the plan"));
+        let request = request.to_owned();
+        self.plan_notes.insert(request.clone(), field.clone());
+        cx.subscribe(&field, move |this, _, event: &InputEvent, cx| {
+            if let InputEvent::PressEnter { .. } = event {
+                this.keep_planning(&request, cx);
+            }
+        })
+        .detach();
+        field
+    }
+
+    fn keep_planning(&mut self, request: &str, cx: &mut Context<Self>) {
+        let note = self.plan_notes.remove(request).map(|field| field.read(cx).value().trim().to_owned()).unwrap_or_default();
+        self.call("conversation.answer", plan_answer(request, PlanAnswer::KeepPlanning, &note), cx);
+    }
+
     fn pick(&mut self, item: &str, request: &str, question: &str, label: &str, multi: bool, cx: &mut Context<Self>) {
         let picked = self.picked.entry(request.to_owned()).or_default().entry(question.to_owned()).or_default();
         let had = picked.iter().any(|l| l == label);
@@ -1693,6 +1782,9 @@ impl ConversationView {
             .child(div().flex_1().min_w_0().truncate().font_family(mono()).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(hint))
             .child(div().flex_none().child(mark));
         let asking = (status == "asking").then(|| tool["request"].as_str().map(str::to_owned)).flatten();
+        if let Some(plan) = plan_of(tool) {
+            return self.plan_card(id, plan, asking, tool, window, cx);
+        }
         let questions = questions_of(tool);
         if !questions.is_empty() {
             return self.question_card(id, &questions, asking, tool, window, cx);
@@ -2492,6 +2584,31 @@ struct QuestionOption {
     description: String,
 }
 
+/// The plan of claude's ExitPlanMode call, the one tool that asks to leave plan mode.
+fn plan_of(tool: &Value) -> Option<&str> {
+    (tool["name"] == "ExitPlanMode").then(|| tool["input"]["plan"].as_str()).flatten()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlanAnswer {
+    Approve,
+    AcceptEdits,
+    KeepPlanning,
+}
+
+/// The `conversation.answer` params for a plan card's button. Keep planning declines with the person's note, or a
+/// plain request to keep planning, as claude's own prompt does.
+fn plan_answer(request: &str, answer: PlanAnswer, note: &str) -> Value {
+    match answer {
+        PlanAnswer::Approve => json!({ "request": request, "allow": true }),
+        PlanAnswer::AcceptEdits => json!({ "request": request, "allow": true, "mode": "acceptEdits" }),
+        PlanAnswer::KeepPlanning => {
+            let message = if note.is_empty() { "The person wants to keep planning.".to_owned() } else { format!("The person wants to keep planning: {note}") };
+            json!({ "request": request, "allow": false, "message": message })
+        }
+    }
+}
+
 fn questions_of(tool: &Value) -> Vec<Question> {
     let codex = tool["name"] == "request_user_input";
     if !(codex || tool["name"] == "AskUserQuestion") {
@@ -2831,9 +2948,9 @@ impl Render for ConversationView {
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
     use super::{
-        ChipMenu, Question, QuestionOption, RunLine, Segment, ToolKind, bubble_segments, edit_counts, edit_files, feed_scrollbar, gap_before, interrupts_on, is_backspace, is_paste, is_shift_tab,
-        jumps_on, known_mode_info, markdown_to_plain, menu_entries, mode_entries, mode_info, model_entries, model_label, next_mode, questions_of, run_bounds, run_overview, shorten_cd, skill_loaded,
-        skill_text, summarize_run, tool_header, tool_summary, words_width, writable,
+        ChipMenu, PlanAnswer, Question, QuestionOption, RunLine, Segment, ToolKind, bubble_segments, edit_counts, edit_files, feed_scrollbar, gap_before, interrupts_on, is_backspace, is_paste,
+        is_shift_tab, jumps_on, known_mode_info, markdown_to_plain, menu_entries, mode_entries, mode_info, model_entries, model_label, next_mode, plan_answer, plan_of, questions_of, run_bounds,
+        run_overview, shorten_cd, skill_loaded, skill_text, summarize_run, tool_header, tool_summary, words_width, writable,
     };
     use gpui::Keystroke;
     use serde_json::json;
@@ -2982,6 +3099,17 @@ mod tests {
         assert_eq!(gap_before(Some("assistant"), "tool", false), super::space::BLOCK);
         assert_eq!(gap_before(Some("tool"), "tool", true), super::space::TIGHT);
         assert_eq!(gap_before(None, "user", false), super::space::TOP);
+    }
+
+    #[test]
+    fn a_plan_card_reads_exit_plan_mode_and_each_button_answers_its_way() {
+        let tool = json!({"name": "ExitPlanMode", "input": {"plan": "1. Add the table"}});
+        assert_eq!(plan_of(&tool), Some("1. Add the table"));
+        assert_eq!(plan_of(&json!({"name": "Write", "input": {"plan": "x"}})), None);
+        assert_eq!(plan_answer("r1", PlanAnswer::Approve, ""), json!({"request": "r1", "allow": true}));
+        assert_eq!(plan_answer("r1", PlanAnswer::AcceptEdits, ""), json!({"request": "r1", "allow": true, "mode": "acceptEdits"}));
+        assert_eq!(plan_answer("r1", PlanAnswer::KeepPlanning, "split step 1")["message"], "The person wants to keep planning: split step 1");
+        assert_eq!(plan_answer("r1", PlanAnswer::KeepPlanning, "")["allow"], false);
     }
 
     #[test]

@@ -1393,6 +1393,17 @@ fn sent_to(state: &State, key: &ConvKey) -> SentOut {
 fn answer(inner: &Arc<Inner>, input: ConversationAnswerIn) -> Result<ConversationView, RpcError> {
     let (slot, agent) = conversation_session(inner, &input.session, input.terminal.as_deref())?;
     let session = &slot.session;
+    if let Some(mode) = &input.mode {
+        if !agent.adapter().sets_mode_live() {
+            return Err(RpcError::new(ErrorKind::Invalid, format!("{} takes no mode with an answer", agent.as_str())).hint("set it with conversation.mode after the answer"));
+        }
+        if !agent.adapter().modes().contains(&mode.as_str()) {
+            return Err(RpcError::new(ErrorKind::Invalid, format!("{} has no mode {mode}", agent.as_str())).hint(format!("one of: {}", agent.adapter().modes().join(", "))));
+        }
+        if !(input.allow || input.answers.is_some()) {
+            return Err(RpcError::new(ErrorKind::Invalid, "mode goes with allow"));
+        }
+    }
     let (stdin, record) = {
         let mut state = inner.state();
         let conversation = entry(&mut state, &slot.key, agent);
@@ -1403,7 +1414,7 @@ fn answer(inner: &Arc<Inner>, input: ConversationAnswerIn) -> Result<Conversatio
             return Err(RpcError::new(ErrorKind::Conflict, format!("the agent of session {} is not running", session.id)));
         };
         let allow = input.allow || input.answers.is_some();
-        let record = driver.answer(&input.request, &held, allow, input.message.as_deref(), input.answers.as_ref());
+        let record = driver.answer(&input.request, &held, allow, input.message.as_deref(), input.answers.as_ref(), input.mode.as_deref());
         let changed = conversation.transcript.items.iter_mut().find(|i| i.tool.as_ref().is_some_and(|t| t.request.as_deref() == Some(input.request.as_str()))).map(|item| {
             let tool = item.tool.as_mut().expect("found by its tool");
             tool.request = None;
@@ -1420,6 +1431,13 @@ fn answer(inner: &Arc<Inner>, input: ConversationAnswerIn) -> Result<Conversatio
         (stdin, record)
     };
     write_record(&stdin, &record)?;
+    if let Some(mode) = input.mode {
+        update_slot(inner, &slot.key, move |props, _| drop(props.insert(MODE_PROP.to_owned(), Value::String(mode))))?;
+        let session = as_slot(&resolve(&inner.state(), &session.id)?, &slot.key);
+        let mut state = inner.state();
+        publish_changed(&mut state, &slot.key);
+        return Ok(view_of(&state, &slot.key, &session, agent.as_str(), false));
+    }
     Ok(view_of(&inner.state(), &slot.key, session, agent.as_str(), false))
 }
 

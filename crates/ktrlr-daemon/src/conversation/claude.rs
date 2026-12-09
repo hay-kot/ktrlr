@@ -173,9 +173,10 @@ pub(crate) fn interrupt(request_id: &str) -> Value {
 }
 
 /// `answers` fill AskUserQuestion's input the way claude's own prompt does: each question's text to its labels,
-/// joined with ", ".
-pub(crate) fn answer(request_id: &str, input: &Value, allow: bool, message: Option<&str>, answers: Option<&std::collections::BTreeMap<String, Vec<String>>>) -> Value {
-    let response = if let Some(answers) = answers {
+/// joined with ", ". `mode` goes with an allow as claude's own plan approval sends it ("Yes, and auto-accept edits"):
+/// a `setMode` permission update, so the mode changes with the allow and no later record races it.
+pub(crate) fn answer(request_id: &str, input: &Value, allow: bool, message: Option<&str>, answers: Option<&std::collections::BTreeMap<String, Vec<String>>>, mode: Option<&str>) -> Value {
+    let mut response = if let Some(answers) = answers {
         let mut input = input.clone();
         input["answers"] = answers.iter().map(|(question, picked)| (question.clone(), Value::String(picked.join(", ")))).collect::<serde_json::Map<_, _>>().into();
         json!({ "behavior": "allow", "updatedInput": input })
@@ -184,6 +185,9 @@ pub(crate) fn answer(request_id: &str, input: &Value, allow: bool, message: Opti
     } else {
         json!({ "behavior": "deny", "message": message.filter(|m| !m.trim().is_empty()).unwrap_or("The person declined this tool call.") })
     };
+    if let Some(mode) = mode.filter(|_| response["behavior"] == "allow") {
+        response["updatedPermissions"] = json!([{ "type": "setMode", "mode": mode, "destination": "session" }]);
+    }
     json!({ "type": "control_response", "response": { "subtype": "success", "request_id": request_id, "response": response } })
 }
 
@@ -930,8 +934,8 @@ impl FoldApi for Fold {
         vec![user_message(text, attachments)]
     }
 
-    fn answer(&self, request: &str, held: &Value, allow: bool, message: Option<&str>, answers: Option<&BTreeMap<String, Vec<String>>>) -> Value {
-        answer(request, held, allow, message, answers)
+    fn answer(&self, request: &str, held: &Value, allow: bool, message: Option<&str>, answers: Option<&BTreeMap<String, Vec<String>>>, mode: Option<&str>) -> Value {
+        answer(request, held, allow, message, answers, mode)
     }
 
     fn interrupt(&mut self) -> Option<Value> {
@@ -1170,13 +1174,24 @@ mod tests {
     }
 
     #[test]
+    fn a_plan_approved_with_a_mode_sets_it_with_the_allow_and_a_decline_never_does() {
+        let plan = json!({"plan": "1. Add the table"});
+        let approved = answer("r1", &plan, true, None, None, Some("acceptEdits"));
+        let response = &approved["response"]["response"];
+        assert_eq!((response["behavior"].as_str(), response["updatedInput"].clone()), (Some("allow"), plan.clone()));
+        assert_eq!(response["updatedPermissions"], json!([{"type": "setMode", "mode": "acceptEdits", "destination": "session"}]));
+        let kept = answer("r1", &plan, false, Some("Split step 1"), None, Some("acceptEdits"));
+        assert_eq!((kept["response"]["response"]["message"].as_str(), kept["response"]["response"].get("updatedPermissions")), (Some("Split step 1"), None));
+    }
+
+    #[test]
     fn an_interrupt_is_an_event_and_answers_fill_ask_user_question() {
         let (items, _) = fold(&[json!({"type": "user", "uuid": "u1", "message": {"role": "user", "content": "[Request interrupted by user]"}})]);
         let item = items.get("u1").expect("the interrupt is kept");
         assert_eq!(item.event.as_ref().map(|e| e.kind), Some(EventKind::Interrupted));
         let input = json!({"questions": [{"question": "Which database?", "options": [{"label": "Postgres"}, {"label": "SQLite"}], "multiSelect": true}]});
         let answers = [("Which database?".to_owned(), vec!["Postgres".to_owned(), "SQLite".to_owned()])].into();
-        let record = answer("r1", &input, false, None, Some(&answers));
+        let record = answer("r1", &input, false, None, Some(&answers), None);
         assert_eq!(record["response"]["response"]["behavior"], "allow", "an answer lets the question tool finish");
         assert_eq!(record["response"]["response"]["updatedInput"]["answers"], json!({"Which database?": "Postgres, SQLite"}));
         assert_eq!(record["response"]["response"]["updatedInput"]["questions"], input["questions"]);

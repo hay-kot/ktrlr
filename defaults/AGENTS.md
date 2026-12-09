@@ -2031,6 +2031,11 @@ doesn't show.
   `{"Which database?": ["Postgres"]}`. pi has no question tool; its extension
   prompts are still declined. An interrupted turn ends with an "Interrupted"
   divider (an `event` item of kind `interrupted`).
+- claude's plan (ExitPlanMode, when plan mode ends) is a Plan card: the plan
+  in Markdown, a note field, Keep planning (declines with the note), Approve,
+  accept edits, and Approve. From a script: `conversation.answer {session,
+  request, allow: true, mode: "acceptEdits"}` approves and sets the mode in
+  one step.
 - A claude subagent (Task or Agent tool) is one card in its run; its own
   records carry `parent` (the call's id) and show under that card when it is
   open. While subagents work, the run line reads "Waiting on N subagents".
