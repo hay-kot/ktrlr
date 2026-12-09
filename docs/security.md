@@ -54,7 +54,7 @@ Remote connections use SSH through the core.
 
 ## Updates and signing
 
-Installed releases check the Ktrlr release service, download an update, and check its SHA-256 checksum against the release manifest before unpacking it.
+Installed releases check ktrlr's GitHub releases, download an update, and check its SHA-256 checksum against the release manifest before unpacking it.
 The app switches to the downloaded version on quit. Source builds do not update themselves.
 The core follows the app: each release pins one herdr-core, and the first start after an app update brings the core to that pin.
 
@@ -84,6 +84,6 @@ The server is the one at the address you gave; [Deploying Ktrlr Cloud](cloud-dep
 
 ## Usage data
 
-ktrlr collects no usage data and has no analytics or telemetry. Its only contact with herdr is the download of the pinned herdr-core from releases.herdr.dev. The app's update checks read ktrlr's GitHub releases, and mods can make their own network requests.
+ktrlr collects no usage data and has no analytics or telemetry. Its only contact with herdr is the download of the pinned herdr-core from releases.herdr.dev (on WSL, through core's own `install.sh` from there). The app's update checks read ktrlr's GitHub releases, and mods can make their own network requests.
 
 [Back to Ktrlr](../README.md)

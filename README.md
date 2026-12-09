@@ -79,7 +79,7 @@ A coding session is for work in a repo. A **chat** runs an agent in an **agent w
 Use one to build an agent scoped to one job, such as a GTM assistant with your positioning docs and a browser instead of your build tools.
 Schedules start a workspace's chat on a cron, on the machine that holds it.
 
-The Chats page lists workspaces and their chats on every machine.
+The Chats section of the Code sidebar lists workspaces and their chats on every machine.
 Each daemon ships a **Ktrlr** workspace: its chat has the `ktrl` tools and knows how ktrlr is configured, so it can help you set things up and create new workspaces.
 
 ## Make it yours
