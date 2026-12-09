@@ -1401,8 +1401,8 @@ The main ones:
   (personal tree edits; on shipped layouts only click/look fields change),
   `layout.reset {name?}` (reset a shipped layout and its clicks),
   `layout.clone {name, as?}` (duplicate, then switch; default `<name>-copy`).
-- App: `mod.clone {name, as?}` (duplicate; default `<name>-copy`), `mod.open {name}` (again: closes it), `overlay.close {id?}`, `app.help` (again: closes it), `app.palette {scope?}` (again: closes it; `scope`: `all`, `goto`, `actions`, `mods` or `keys`), `app.settings {section?, anchor?, machine?}`
-  (sections: `setup` (the default), `look`, `features`, `machines`, `alerts`, `updates`, `privacy`, and `keyboard` on macOS; Setup runs the daemon's `setup.check` for this computer and each connected machine, shows every check with a fix button where one applies, and can show the welcome again (a `daemon.json` edit the daemon refuses raises one toast that opens Setup); Machines lists the daemon's ssh machines with the state of its link to each, and retries, updates, renames and removes them; Config lists, for this computer or a connected machine, every file, folder, binary and database its daemon uses (`daemon.paths`), with size or Missing, Copy path and, for this computer, Reveal; settings edit the same files you do).
+- App: `mod.clone {name, as?}` (duplicate; default `<name>-copy`), `mod.open {name}` (again: closes it), `overlay.close {id?}`, `app.help` (again: closes it), `app.palette {scope?}` (again: closes it; `scope`: `all`, `goto`, `actions`, `mods` or `keys`), `app.settings {section?, anchor?, machine?, source?}`
+  (sections: `setup` (the default), `look`, `features`, `drive`, `plugins`, `plugins:browse`, `plugin:<id>`, `machines`, `alerts`, `updates`, `privacy`, `config`, and `keyboard` on macOS; on a plugin page `anchor` scrolls to a section and `machine` picks the machine shown, and on `plugins:browse` `source` reads that source; Setup runs the daemon's `setup.check` for this computer and each connected machine, shows every check with a fix button where one applies, and can show the welcome again (a `daemon.json` edit the daemon refuses raises one toast that opens Setup); Machines lists the daemon's ssh machines with the state of its link to each, and retries, updates, renames and removes them; Config (`config`, titled Paths) lists, for this computer or a connected machine, every file, folder, binary and database its daemon uses (`daemon.paths`), with size or Missing, Copy path and, for this computer, Reveal; settings edit the same files you do).
   `machine.remove {machine, confirmed?}` removes a machine the daemon links to: it closes the link and herdr-core forgets the machine, and its terminals and data stay there. A person confirms first unless `confirmed` is true. Adding, retrying, updating and renaming are the daemon's `machine.add|connect|update|rename` ops (`ktrl machine ...`).
 - Tasks (the tasks feature): `tasks.open {id?, view?, query?}` shows the tasks view, switching to the `tasks` layout when no block shows it, selects the task, picks `list` or `board`, and puts `query` in the search box. A layout shows the view anywhere with a block `{ "view": "tasks" }`. The view has a list (epics with their tasks under them) and a board (a column per status); its search box takes `repo:owner/name` (`repo:a/b,c/d` for any of several), `status:open,in_progress`, `machine:box,local` (`local` is this computer), `type:epic|task`, `tag:a,b` (any) or `tag:a+b` (all), `is:blocked`, `is:assigned|unassigned`, `session:<id>` (tasks assigned to that session, `box/<id>` for another machine's), `is:archived` (archived tasks are left out of the list, the board and the counts unless the query asks for them; the Filter menu's Archived field adds it), a leading `-` to negate, and plain words for the title or id. The Filter button (or `F` in the view) opens a two-level menu that edits the same text: pick a field, tick values, and the query text changes with it (the text is the only place filters show; the X in the box clears it). The box colors known keys and underlines unknown ones, and completes keys and values as you type (Tab or Enter takes one, Esc closes the list). `tasks.open` with a query leaves the caret after it. `tasks.filter {field?, open?}` opens that menu (at `status`, `type`, `assignee`, `blocked`, `repo`, `machine` or `tag` when given; `open: false` closes it). With more than one machine known (a linked machine, or a task from another), the Filter menu gets a Machine field and each row, card and the detail header names the task's machine ("This computer" for local); with one machine none of that shows. Tasks of another machine have ids like `box/t-1a2b`, and a task of an offline machine shows dimmed from the hub's copy, with its status, done, assign, comment and create-child controls faded and the reason as the tooltip. The new-task field gets a machine select beside it (default this computer; a machine that is not connected is listed but cannot be picked); a task selected makes the new one its child and the select shows the parent's machine, which it cannot change. `N` in the view puts the keyboard in the new-task field. The field reads `repo:owner/name` and `tag:a,b` anywhere in the text (`Fix login repo:acme/app tag:ui`); without a typed repo the task takes its parent's repo, else the one repo the search narrows to (`repo:acme/app`), else none. The Assign menu lists only sessions on the task's machine. A task with a session shows a chip with the session's name and what its agent does (working, needs you, done, idle, or the session's state when it is not active), live from the daemon; a click shows the session (`space.select`). A session the app cannot see (its machine offline, a deleted session) shows its id, outlined. `tasks.delete {id, confirmed?}` deletes a task with its comments and blocker links; a person confirms first unless `confirmed` is true, and a task with tasks under it is refused. `tasks.detail {open?}` closes the detail panel or reopens it on the task it closed on (no `open` flips it); in the view, Esc, the panel's X, a second click on the selected task or a click on empty list space close it too.
 - Features: `feature.set {id, enabled}` turns a feature on or off in `features.json`. `feature.used {id}` says you used a feature: when it is off, the person is asked once per run whether to turn it on. Use it after you use a feature the person may not see, never to turn one on yourself.
@@ -1644,8 +1644,10 @@ What's about the user, never a look:
   version and presented spotlights; `update-notes-cache.md` caches remote
   notes; `update-notes-media/` caches HTTPS images (including animated WebP clips),
   referenced below its item in the changelog as `![label](https://...)`.
-  Each version groups its bullets under `###` headings (`### Features`,
-  `### Fixes`, `### Improvements`; `### Fixed` counts as Fixes). A
+  Each version groups its bullets under `###` area headings (Sessions, Drive,
+  Plugins, ...) and `####` kind headings under them (`#### Features`,
+  `#### Fixes`, `#### Improvements`; `#### Fixed` counts as Fixes). Releases
+  before v0.1.176 have the kind as a `###` heading with no area. A
   `- **Headline.** detail` bullet is a highlight; other bullets are plain items.
   Notes expose `items` with `headline`, `detail`, `fixed`, and cached `media`
   objects (`path`, pixel `width`, pixel `height`). Highlights use matching cards:
@@ -2637,7 +2639,7 @@ keyboard with `focus()` and give it back with `blur()`. Ktrlr then hands the
 keyboard to the dialog or pane, and the field stays usable. `release()` frees
 the state. Text: `TextView.markdown(id, text)` renders Markdown as task
 comments do: highlighted code blocks with a copy button, `[[wikilinks]]`,
-`mermaid` diagrams and the `hive-tree`, `hive-forge` and `hive-calls` fences.
+`mermaid` diagrams and the `ktrlr-tree`, `ktrlr-forge` and `ktrlr-calls` fences (`hive-*` also works).
 `.raw_html(false)` shows embedded HTML tags and blocks as literal text.
 Markdown autolinks stay clickable. With
 `.selectable(true)`, `.on_selection_change((s, cx) => …)` gets a settled
@@ -3524,6 +3526,9 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   with `--force` and is never touched. Use it as a rule's setup command
   (`"setup": ["ktrl drive init"]`) to give every session a `.hive` link. On Windows the link is
   a folder symlink, which needs Developer Mode on.
+  `ktrl drive upload <id> <path> --data <base64>` writes a new file (up to
+  8 MiB) into a folder that exists (`drive mkdir` makes one); it never
+  replaces a file or folder already at the path.
   `ktrl drive comments <id> [path]` reads the comments a person wrote on
   Markdown documents, kept as reviews on the document's machine: with a path,
   that document's unsent `draft` and its sent `reviews`; without, every
@@ -4668,7 +4673,7 @@ use as a release.
   group (Yours or Collection, Installed, Built-in), with a dot per machine (on, off as
   a ring, a problem) and a click to its page. Jobs by machine: every job with a switch
   per machine. Sources: collections and install sources, and where each is trusted.
-  It reads and opens, and does not add collections yet. A plugin's page shows one
+  Its Add collection... button adds a collection (below), and Browse sources opens `plugins:browse`. A plugin's page shows one
   machine at a time (a picker of the machines that have it; it opens on the first one
   with a problem, else this computer): its problems, its switch there and where it is
   on elsewhere, Inputs (Edit, a switch for a bool, Use default), Inboxes and
@@ -4677,7 +4682,7 @@ use as a release.
   source (its folder; an installed plugin's source, Version picker of the source's
   tags, Update and Remove: Remove always asks, Update and a version pick ask when they
   would stop live chats). `app.settings {"section": "plugin:<id>"}` opens a plugin's
-  page; `anchor` (`problems`, `machine`, `inputs`, `bindings`, `jobs`, `source`) scrolls
+  page; `anchor` (`problems`, `machine`, `inputs`, `bindings`, `jobs`, `adds`, `source`) scrolls
   that section to the top and marks it for a moment, and `machine` picks the machine
   the page shows. The short form `app.settings:plugin:<id>#<anchor>@<machine>` is what
   a problem's `settings` field gives. A plugin problem that appears on any machine while
@@ -4695,7 +4700,7 @@ use as a release.
   and a folder on it that holds a `ktrlr-plugins.yaml` (Choose... opens the folder picker,
   this computer only), and calls `plugin_collection.add`; a refusal stays in the form.
   Each problem on the page links to its section, and Needs you's Open goes
-  there. Installing itself stays in `ktrl plugin install`. `plugin.changed {machine}` on the `plugins` topic says a list
+  there. `ktrl plugin install` does the same from the shell. `plugin.changed {machine}` on the `plugins` topic says a list
   changed; read it again. A page mod gets the same news as the `plugins().changed`
   counter.
 - **Installed plugins** are read-only copies of one plugin folder from a git

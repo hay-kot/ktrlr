@@ -939,7 +939,7 @@ Open Edit for an inbox or a folder: its name and its tags in one dialog. The nam
 
 ## `workflow.edit`
 
-Open Edit for a workflow: its title in one dialog (workflows have no tags yet), saved with `workflow.rename` of the daemon: the file's `name:` changes, its comments and every other line stay, and its id never changes. workflow is `<machine>/<id>` or a bare `<id>` for this machine. The Edit... entry of a row's menu in the Workflows section does the same. Needs the inbox feature.
+Open Edit for a workflow: its title in one dialog (its tags go through `tag.edit`), saved with `workflow.rename` of the daemon: the file's `name:` changes, its comments and every other line stay, and its id never changes. workflow is `<machine>/<id>` or a bare `<id>` for this machine. The Edit... entry of a row's menu in the Workflows section does the same. Needs the inbox feature.
 
 | Argument | Required |
 |---|---|
@@ -1597,7 +1597,7 @@ Toggle the command palette: every command and place by name, with its key; calli
 
 ## `app.settings`
 
-Open Settings (default: setup). Sections are setup, look, keyboard (macOS only), features, drive, plugins (All plugins: what needs you on every machine, each plugin with a dot per machine, jobs by machine, sources), plugins:browse (Browse sources: read a source's index on a machine and install from it through the trust flow; machine picks where installs go and source reads that source at once), plugin:<id> (one plugin's page: its switch, inputs, inboxes, jobs and source per machine), machines, alerts, updates, privacy and config (titled Paths: every file, folder, binary and database each machine's daemon uses, from daemon.paths). On a plugin page, anchor scrolls to a section and marks it (problems, machine, inputs, bindings, jobs, source) and machine picks the machine shown; the short form is app.settings:plugin:<id>#<anchor>@<machine>, as a plugin problem's settings field gives it. An unknown plugin opens All plugins, an unknown anchor the top of the page and an unknown machine the usual pick.
+Open Settings (default: setup). Sections are setup, look, keyboard (macOS only), features, drive, plugins (All plugins: what needs you on every machine, each plugin with a dot per machine, jobs by machine, sources), plugins:browse (Browse sources: read a source's index on a machine and install from it through the trust flow; machine picks where installs go and source reads that source at once), plugin:<id> (one plugin's page: its switch, inputs, inboxes, jobs and source per machine), machines, alerts, updates, privacy and config (titled Paths: every file, folder, binary and database each machine's daemon uses, from daemon.paths). On a plugin page, anchor scrolls to a section and marks it (problems, machine, inputs, bindings, jobs, adds, source) and machine picks the machine shown; the short form is app.settings:plugin:<id>#<anchor>@<machine>, as a plugin problem's settings field gives it. An unknown plugin opens All plugins, an unknown anchor the top of the page and an unknown machine the usual pick.
 
 | Argument | Required |
 |---|---|
