@@ -1,6 +1,7 @@
 //! One toast per plugin problem that appears while the app runs, with an action that opens the plugin's Settings page at the
 //! section that fixes it, on the problem's machine. The daemon names that section; the app maps nothing itself.
 
+use crate::run_view::text_owned;
 use std::collections::BTreeSet;
 
 use serde_json::{Value, json};
@@ -46,19 +47,15 @@ impl Seen {
     }
 }
 
-fn text(value: &Value) -> String {
-    value.as_str().unwrap_or_default().to_owned()
-}
-
 fn key(row: &Value, problem: &Value) -> Key {
-    (text(&row["machine"]), text(&row["name"]), text(&problem["kind"]), text(&problem["piece"]), text(&problem["message"]))
+    (text_owned(row, "machine"), text_owned(row, "name"), text_owned(problem, "kind"), text_owned(problem, "piece"), text_owned(problem, "message"))
 }
 
 fn toast(row: &Value, problem: &Value) -> Value {
-    let (machine, plugin) = (text(&row["machine"]), text(&row["name"]));
+    let (machine, plugin) = (text_owned(row, "machine"), text_owned(row, "name"));
     let label = row["title"].as_str().map_or_else(|| plugin.clone(), str::to_owned);
     let title = if machine == "local" { format!("{label} has a problem") } else { format!("{label} has a problem on {machine}") };
-    let message = text(&problem["message"]);
+    let message = text_owned(problem, "message");
     let body = match problem["piece"].as_str() {
         Some(piece) => format!("{piece}: {message}"),
         None => message,

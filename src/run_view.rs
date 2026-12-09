@@ -51,6 +51,10 @@ pub fn text<'a>(item: &'a Value, key: &str) -> &'a str {
     item[key].as_str().unwrap_or_default()
 }
 
+pub fn text_owned(item: &Value, key: &str) -> String {
+    text(item, key).to_owned()
+}
+
 /// A step starts open when it is running or failed.
 fn open_by_default(status: &str) -> bool {
     matches!(status, "running" | "queued" | "failed")

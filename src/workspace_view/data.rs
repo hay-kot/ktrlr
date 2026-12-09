@@ -2,6 +2,7 @@
 //! blocks, so the view runs them on the background executor; tests supply
 //! their own `Backend`.
 
+use crate::run_view::text_owned;
 use std::collections::BTreeSet;
 
 use serde_json::{Value, json};
@@ -78,24 +79,20 @@ fn strings(v: &Value, key: &str) -> Vec<String> {
     v[key].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
 }
 
-fn text(v: &Value, key: &str) -> String {
-    v[key].as_str().unwrap_or_default().to_owned()
-}
-
 impl Detail {
     /// `None` without an id and a machine: guessing `local` would edit another machine's folder.
     pub fn from_json(v: &Value) -> Option<Detail> {
         Some(Detail {
             id: v["id"].as_str().filter(|i| !i.is_empty())?.to_owned(),
             machine: v["machine"].as_str().filter(|m| !m.is_empty())?.to_owned(),
-            name: text(v, "name"),
+            name: text_owned(v, "name"),
             external: v["external"] == true,
-            path: text(v, "path"),
-            command: text(v, "command"),
+            path: text_owned(v, "path"),
+            command: text_owned(v, "command"),
             mcps: strings(v, "mcps"),
             skills: strings(v, "skills"),
             problems: strings(v, "problems"),
-            context: text(v, "context"),
+            context: text_owned(v, "context"),
             missing_mcps: strings(v, "missing_mcps"),
             missing_packages: strings(v, "missing_packages"),
             schedules: v["schedules"].as_array().into_iter().flatten().filter_map(ScheduleSpec::from_json).collect(),
@@ -141,16 +138,16 @@ impl Schedule {
     pub fn from_json(v: &Value) -> Option<Schedule> {
         let id = v["id"].as_str().filter(|i| !i.is_empty())?.to_owned();
         let last = v["last"].as_object().and_then(|_| {
-            Some(LastFire { at: v["last"]["at"].as_str()?.to_owned(), status: text(&v["last"], "status"), error: v["last"]["error"].as_str().filter(|e| !e.is_empty()).map(str::to_owned) })
+            Some(LastFire { at: v["last"]["at"].as_str()?.to_owned(), status: text_owned(&v["last"], "status"), error: v["last"]["error"].as_str().filter(|e| !e.is_empty()).map(str::to_owned) })
         });
         Some(Schedule {
             workspace: v["workspace"].as_str().filter(|w| !w.is_empty())?.to_owned(),
             name: v["name"].as_str().filter(|n| !n.is_empty()).map_or_else(|| id.clone(), str::to_owned),
             id,
-            cron: text(v, "cron"),
+            cron: text_owned(v, "cron"),
             paused: v["paused"] == true,
             disabled: v["disabled"] == true,
-            job: text(v, "job"),
+            job: text_owned(v, "job"),
             on: v["on"] == true,
             new: v["new"] == true,
             stopped: v["stopped"].as_str().filter(|s| !s.is_empty()).map(str::to_owned),
@@ -192,9 +189,9 @@ impl Library {
     pub fn from_json(v: &Value) -> Library {
         let rows = |key: &str| v[key].as_array().cloned().unwrap_or_default();
         Library {
-            mcps: rows("mcps").iter().map(|m| McpOption { id: text(m, "id"), transport: text(m, "transport"), shipped: m["shipped"] == true }).filter(|m| !m.id.is_empty()).collect(),
-            packages: rows("packages").iter().map(|p| PackageOption { name: text(p, "name"), skills: strings(p, "skills") }).filter(|p| !p.name.is_empty()).collect(),
-            presets: rows("presets").iter().map(|p| Preset { id: text(p, "id"), label: text(p, "label"), command: text(p, "command") }).filter(|p| !p.id.is_empty()).collect(),
+            mcps: rows("mcps").iter().map(|m| McpOption { id: text_owned(m, "id"), transport: text_owned(m, "transport"), shipped: m["shipped"] == true }).filter(|m| !m.id.is_empty()).collect(),
+            packages: rows("packages").iter().map(|p| PackageOption { name: text_owned(p, "name"), skills: strings(p, "skills") }).filter(|p| !p.name.is_empty()).collect(),
+            presets: rows("presets").iter().map(|p| Preset { id: text_owned(p, "id"), label: text_owned(p, "label"), command: text_owned(p, "command") }).filter(|p| !p.id.is_empty()).collect(),
         }
     }
 }

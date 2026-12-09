@@ -4,6 +4,7 @@
 //! mode (`conversation.*` ops); this view only draws what the daemon holds and sends what the person writes.
 //! The pane's right-click menu switches it with the agent's terminal in place (`conversation.switch`).
 
+use crate::run_view::text_owned;
 use std::collections::HashSet;
 use std::ops::Range;
 
@@ -166,10 +167,6 @@ pub struct ConversationView {
     _watch: Task<()>,
     _composer: Subscription,
     _keys: Subscription,
-}
-
-fn text(item: &Value, key: &str) -> String {
-    item[key].as_str().unwrap_or_default().to_owned()
 }
 
 /// What a tool row says after the tool's name: the command, path or pattern it was given.
@@ -621,7 +618,7 @@ fn todo_section(input: &Value) -> Div {
             Some("in_progress") => (Icon::StatusInProgress, c("foreground")),
             _ => (Icon::StatusOpen, c("dim")),
         };
-        div().flex().items_center().gap(z(space::ROW)).text_color(tone).child(ui::icon(icon, sidebar_icons::ROW_ICON, tone)).child(div().min_w_0().child(text(&todo, "content")))
+        div().flex().items_center().gap(z(space::ROW)).text_color(tone).child(ui::icon(icon, sidebar_icons::ROW_ICON, tone)).child(div().min_w_0().child(text_owned(&todo, "content")))
     });
     div().flex().flex_col().gap(z(space::TIGHT)).p(z(space::ROW)).children(rows)
 }
@@ -864,7 +861,7 @@ impl ConversationView {
     /// size, rather than adding a badge.
     fn run_line(&self, run_items: &[Value], open: bool, cx: &mut Context<Self>) -> AnyElement {
         let line = summarize_run(run_items);
-        let first_id = text(&run_items[0], "id");
+        let first_id = text_owned(&run_items[0], "id");
         let toggle_id = first_id.clone();
         div()
             .id(SharedString::from(format!("conversation-run-{first_id}")))
@@ -1145,11 +1142,11 @@ impl ConversationView {
     }
 
     fn render_item(&mut self, item: &Value, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let id = text(item, "id");
+        let id = text_owned(item, "id");
         let images = item["images"].as_array().cloned().unwrap_or_default();
         match item["kind"].as_str().unwrap_or_default() {
             "user" => {
-                let segments = bubble_segments(&text(item, "text"));
+                let segments = bubble_segments(&text_owned(item, "text"));
                 div()
                     .flex()
                     .flex_col()
@@ -1160,9 +1157,9 @@ impl ConversationView {
                     .into_any_element()
             }
             "event" => self.render_event(&id, item, cx),
-            "assistant" => self.render_reply(&id, text(item, "text"), window, cx),
+            "assistant" => self.render_reply(&id, text_owned(item, "text"), window, cx),
             "thinking" | "tool" => self.render_card(item, window, cx),
-            _ => div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(text(item, "text")).into_any_element(),
+            _ => div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(text_owned(item, "text")).into_any_element(),
         }
     }
 
@@ -1296,7 +1293,7 @@ impl ConversationView {
         let (command, args) = typed.split_once(char::is_whitespace).map_or((typed, ""), |(c, a)| (c, a.trim()));
         let name = command.trim_start_matches('/');
         let description = self.skill_description(name).unwrap_or_default();
-        let markdown = text(item, "text");
+        let markdown = text_owned(item, "text");
         let opens = !markdown.trim().is_empty();
         let open = opens && self.open.contains(id);
         let toggle_id = id.to_owned();
@@ -1379,7 +1376,7 @@ impl ConversationView {
                     .child(ui::icon(icon, sidebar_icons::ROW_ICON, tone))
                     .child(div().flex_1().min_w_0().truncate().text_size(z(tokens::text::DETAIL)).text_color(tone).child(event["summary"].as_str().unwrap_or_default().to_owned())),
             )
-            .when(open, |d| d.child(div().pl(z(RUN_INSET)).child(code_block(&text(item, "text")))))
+            .when(open, |d| d.child(div().pl(z(RUN_INSET)).child(code_block(&text_owned(item, "text")))))
             .when(!images.is_empty(), |d| d.child(div().pl(z(RUN_INSET)).child(self.thumbnails(id, &images, cx))))
             .into_any_element()
     }
@@ -1417,7 +1414,7 @@ impl ConversationView {
     /// One image at a glance, with its name; a click opens it full size. An image the daemon cannot read is a chip
     /// that names its path on hover.
     fn thumbnail(&mut self, owner: &str, n: usize, image: &Value, cx: &mut Context<Self>) -> AnyElement {
-        let name = text(image, "name");
+        let name = text_owned(image, "name");
         let path = image["path"].as_str().map(str::to_owned);
         let tip: SharedString = path.clone().unwrap_or_else(|| name.clone()).into();
         let element_id = SharedString::from(format!("conversation-image-{owner}-{n}"));
@@ -1425,7 +1422,7 @@ impl ConversationView {
             return div().id(element_id).tooltip(move |_, cx| cx.new(|_| ui::Tip(tip.clone())).into()).child(ui::chip("Image not available", Some(Icon::Image), ui::Tone::Neutral)).into_any_element();
         }
         let props = crate::conversation_image::props(&self.session, self.terminal.as_deref(), image);
-        let loaded = self.image(&text(image, "id"), cx);
+        let loaded = self.image(&text_owned(image, "id"), cx);
         div()
             .id(element_id)
             .flex()
@@ -1455,7 +1452,7 @@ impl ConversationView {
 
     /// One card of a run: a tool call or the agent's thinking. A thinking card opens to its text, dim.
     fn render_card(&mut self, item: &Value, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let id = text(item, "id");
+        let id = text_owned(item, "id");
         let images = item["images"].as_array().cloned().unwrap_or_default();
         if item["kind"] == "thinking" {
             return self.render_thought(&id, item, cx);
@@ -1476,7 +1473,7 @@ impl ConversationView {
             (false, None) => "Thought".to_owned(),
             (true, _) => "Thinking".to_owned(),
         };
-        let thought = text(item, "text");
+        let thought = text_owned(item, "text");
         let toggle_id = id.to_owned();
         div()
             .flex()

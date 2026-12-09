@@ -4,6 +4,7 @@
 //! shared project's belong to their machine (`global` is everything on that machine). The
 //! personal project names no scope: it lists the person's own memories, every scope, every machine.
 
+use crate::run_view::text_owned;
 use serde_json::{Value, json};
 
 use super::data::{Project, ProjectKind};
@@ -96,24 +97,24 @@ impl MemoryList {
             .into_iter()
             .flatten()
             .filter_map(|m| {
-                let machine = text(m, "machine");
+                let machine = text_owned(m, "machine");
                 Some(MemoryRow {
                     id: m["id"].as_str().filter(|s| !s.is_empty())?.to_owned(),
                     stale: stale(&machine),
                     machine,
-                    scope: text(m, "scope"),
-                    title: text(m, "title"),
-                    kind: text(m, "kind"),
+                    scope: text_owned(m, "scope"),
+                    title: text_owned(m, "title"),
+                    kind: text_owned(m, "kind"),
                     author: author(m["author_kind"].as_str().unwrap_or_default(), "", m["user"].as_str().unwrap_or_default()),
                     score: m["score"].as_i64().unwrap_or_default(),
-                    updated_at: text(m, "updated_at"),
-                    status: text(m, "status"),
+                    updated_at: text_owned(m, "updated_at"),
+                    status: text_owned(m, "status"),
                     approved: m["approved"].as_bool().unwrap_or(false),
                     author_kind: if m["author_kind"] == "agent" { "agent" } else { "person" }.to_owned(),
                     private: m["visibility"] == "private",
                     tags: m["tags"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_owned)).collect(),
                     cites_stale: m["stale"] == true,
-                    last_used: m["last_recalled_at"].as_str().map_or_else(|| text(m, "updated_at"), str::to_owned),
+                    last_used: m["last_recalled_at"].as_str().map_or_else(|| text_owned(m, "updated_at"), str::to_owned),
                 })
             })
             .collect();
@@ -183,10 +184,10 @@ impl UseRow {
             .into_iter()
             .flatten()
             .map(|u| UseRow {
-                op: text(u, "op"),
-                session: text(u, "session"),
-                place: Some(text(u, "repo")).filter(|r| !r.is_empty()).unwrap_or_else(|| text(u, "workspace")),
-                at: text(u, "created_at"),
+                op: text_owned(u, "op"),
+                session: text_owned(u, "session"),
+                place: Some(text_owned(u, "repo")).filter(|r| !r.is_empty()).unwrap_or_else(|| text_owned(u, "workspace")),
+                at: text_owned(u, "created_at"),
                 acted: u["acted"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect(),
             })
             .collect()
@@ -224,7 +225,13 @@ impl RevisionRow {
                 let mut changed: Vec<String> = before.keys().map(|k| field_word(k).to_owned()).collect();
                 changed.sort();
                 changed.dedup();
-                Some(RevisionRow { rev: r["rev"].as_u64()?, by: text(r, "by"), at: text(r, "created_at"), changed, old_title: before.get("title").and_then(Value::as_str).map(str::to_owned) })
+                Some(RevisionRow {
+                    rev: r["rev"].as_u64()?,
+                    by: text_owned(r, "by"),
+                    at: text_owned(r, "created_at"),
+                    changed,
+                    old_title: before.get("title").and_then(Value::as_str).map(str::to_owned),
+                })
             })
             .collect();
         rows.sort_by(|a, b| b.rev.cmp(&a.rev));
@@ -292,18 +299,18 @@ impl MemoryDetail {
         let list = |key: &str| m[key].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
         Some(MemoryDetail {
             id: m["id"].as_str().filter(|s| !s.is_empty())?.to_owned(),
-            machine: text(m, "machine"),
-            scope: text(m, "scope"),
-            title: text(m, "title"),
-            kind: text(m, "kind"),
-            status: text(m, "status"),
+            machine: text_owned(m, "machine"),
+            scope: text_owned(m, "scope"),
+            title: text_owned(m, "title"),
+            kind: text_owned(m, "kind"),
+            status: text_owned(m, "status"),
             author: author(a["kind"].as_str().unwrap_or_default(), a["agent"].as_str().unwrap_or_default(), a["user"].as_str().unwrap_or_default()),
             score: m["score"].as_i64().unwrap_or_default(),
-            updated_at: text(m, "updated_at"),
+            updated_at: text_owned(m, "updated_at"),
             tags: list("tags"),
             paths: list("paths"),
-            body: text(m, "body"),
-            approved_by: m["approved"].is_object().then(|| text(&m["approved"], "by")),
+            body: text_owned(m, "body"),
+            approved_by: m["approved"].is_object().then(|| text_owned(&m["approved"], "by")),
             approved_by_agent: m["approved"]["kind"] == "agent",
             retired_reason: m["retired"]["reason"].as_str().map(str::to_owned),
             feedback: reply["feedback"]
@@ -311,14 +318,14 @@ impl MemoryDetail {
                 .into_iter()
                 .flatten()
                 .map(|f| FeedbackRow {
-                    verdict: text(f, "verdict"),
-                    note: text(f, "note"),
+                    verdict: text_owned(f, "verdict"),
+                    note: text_owned(f, "note"),
                     by: author(f["by_kind"].as_str().unwrap_or_default(), "", f["by"].as_str().unwrap_or_default()),
-                    at: text(f, "created_at"),
+                    at: text_owned(f, "created_at"),
                 })
                 .collect(),
             revisions: reply["revisions"].as_u64().unwrap_or_default() as usize,
-            cites: m["cites"].as_array().into_iter().flatten().map(|c| format!("{}:{}", text(c, "path"), text(c, "quote"))).collect(),
+            cites: m["cites"].as_array().into_iter().flatten().map(|c| format!("{}:{}", text_owned(c, "path"), text_owned(c, "quote"))).collect(),
             stale: reply["stale"] == true,
             recalled_count: reply["recalled_count"].as_u64().unwrap_or_default(),
             last_recalled_at: reply["last_recalled_at"].as_str().map(str::to_owned),
@@ -562,10 +569,6 @@ pub fn edit_params(was: &MemoryDetail, draft: &MemoryDraft) -> Result<Option<Val
     }
     params.insert("id".into(), json!(was.id));
     Ok(Some(Value::Object(params)))
-}
-
-fn text(v: &Value, key: &str) -> String {
-    v[key].as_str().unwrap_or_default().to_owned()
 }
 
 /// Who wrote a memory, in words: the person, or the agent and the person it works for.
