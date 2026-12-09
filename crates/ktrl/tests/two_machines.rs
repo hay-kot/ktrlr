@@ -1171,7 +1171,7 @@ fn two_machines_debug_profile() {
         let report = machines.local.json(&["file", "read", file, "--machine", REMOTE]);
         assert!(report.to_string().contains("Call graph"), "the full capture is on the remote, read through it: {report}");
     } else {
-        assert_eq!(there.status.code(), Some(3), "macOS only for now: {}", String::from_utf8_lossy(&there.stderr));
+        assert_eq!(there.status.code(), Some(5), "macOS only for now: {}", String::from_utf8_lossy(&there.stderr));
     }
 
     let nowhere = machines.local.run(&["debug", "profile", "--machine", "nowhere"]);

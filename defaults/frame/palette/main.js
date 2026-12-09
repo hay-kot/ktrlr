@@ -325,8 +325,27 @@ const SCOPES = [
   { id: "keys", label: "Keys", prefix: "?" },
 ];
 
+// The global bindings by action text and by the entry id of a JSON action, each with its place in the list,
+// read once per render: the Keys scope asks for every entry, and parsing each binding per entry overran the
+// render budget on a slow machine.
+function keyIndex(bound) {
+  const byAction = new Map();
+  const byId = new Map();
+  bound.forEach(({ section, keys, action }, at) => {
+    if (section !== "global") return;
+    if (!byAction.has(action)) byAction.set(action, { at, keys });
+    if (!action.startsWith("{")) return;
+    try {
+      const { command, args = {} } = JSON.parse(action);
+      const id = entryId(command, args);
+      if (!byId.has(id)) byId.set(id, { at, keys, command });
+    } catch {}
+  });
+  return { byAction, byId };
+}
+
 // The global key whose action runs the same command and arguments.
-function keyOf(e, bound) {
+function keyOf(e, { byAction, byId }) {
   const [first, ...other] = Object.keys(e.args);
   const value = e.args[first];
   let want = first === undefined ? e.name : null;
@@ -337,17 +356,11 @@ function keyOf(e, bound) {
       : first === e.modArgs?.[0]?.name && typeof value === "string";
     if (!e.modArgs || (!other.length && shorthand)) want = `${e.name}:${value}`;
   }
-  for (const { section, keys, action } of bound) {
-    if (section !== "global") continue;
-    if (action === want) return keys;
-    if (e.modArgs && action.startsWith("{")) {
-      try {
-        const { command, args = {} } = JSON.parse(action);
-        if (command === e.name && entryId(command, args) === e.id) return keys;
-      } catch {}
-    }
-  }
-  return null;
+  const named = want === null ? undefined : byAction.get(want);
+  const json = e.modArgs ? byId.get(e.id) : undefined;
+  const found = json?.command === e.name ? json : undefined;
+  const earliest = [named, found].filter(Boolean).sort((a, b) => a.at - b.at)[0];
+  return earliest?.keys ?? null;
 }
 
 // Fuzzy score of `q` in `text`, with the matched positions; null: no match.
@@ -452,7 +465,7 @@ export default class Palette extends View {
   }
 
   // The rows to show: grouped when empty, ranked while typing.
-  rows(bound = keys()) {
+  rows(bound = keyIndex(keys())) {
     const all = this.pool(bound);
     const q = this.query.trim().toLowerCase().replace(/\s+/g, "");
     if (!q) {
@@ -521,7 +534,7 @@ export default class Palette extends View {
 
   render() {
     const t = theme();
-    const bound = keys();
+    const bound = keyIndex(keys());
     const rows = this.rows(bound);
     this.at = Math.min(this.at, Math.max(0, rows.length - 1));
     // One continuous strip: each row (and the group title before it) at a

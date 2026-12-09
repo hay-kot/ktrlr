@@ -1097,6 +1097,8 @@ mod tests {
         let (root, bare, checkout) = origin_and_clone();
         run(&checkout, &["config", "user.name", "t"]);
         run(&checkout, &["config", "user.email", "t@t"]);
+        // A Windows runner's git sets core.autocrlf, which would check a file out with other line ends than the test wrote.
+        run(&checkout, &["config", "core.autocrlf", "false"]);
         let other = root.path().join("other");
         clone(&SYSTEM, &bare.to_string_lossy(), &other).unwrap();
         (root, bare, checkout, other)

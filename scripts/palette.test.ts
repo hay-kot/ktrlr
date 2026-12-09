@@ -74,7 +74,7 @@ const body = source
   .replace("export async function paletteMods", "async function paletteMods");
 const { formatShortcut } = await loadUi();
 Object.assign(values, { formatShortcut });
-const { Palette, modPalettes, paletteMods, keyOf } = new Function(...Object.keys(values), `${body}\nreturn { Palette, modPalettes, paletteMods, keyOf };`)(...Object.values(values));
+const { Palette, modPalettes, paletteMods, keyOf, keyIndex } = new Function(...Object.keys(values), `${body}\nreturn { Palette, modPalettes, paletteMods, keyOf, keyIndex };`)(...Object.values(values));
 function find(root: Element, id: string): Element | undefined {
   if (root?.calls?.id?.[0] === id) return root;
   for (const child of root?.nodes ?? []) {
@@ -281,10 +281,10 @@ test("the palette deduplicates equivalent arguments and shows the binding for th
   });
   expect(rest).toEqual([]);
   expect(first).toMatchObject({ title: "Show left", group: "Mod" });
-  expect(keyOf(first, [
+  expect(keyOf(first, keyIndex([
     { section: "global", keys: "f6", action: "layout.resize:left" },
     { section: "global", keys: "f7", action: '{"args":{"px":250,"id":"left"},"command":"layout.resize"}' },
-  ])).toBe("f7");
+  ]))).toBe("f7");
 });
 
 function palette(scope = "all") {
