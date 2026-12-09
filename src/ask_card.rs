@@ -155,7 +155,7 @@ impl AskCards {
             .border_1()
             .border_color(c("border"))
             // Over a terminal the card needs a fill the screen cannot show through.
-            .bg(if self.shape == Shape::Oldest { c("raised") } else { c("row_step") })
+            .bg(if self.shape == Shape::Oldest { c("popover") } else { c("row_step") })
             .child(
                 div()
                     .flex()
