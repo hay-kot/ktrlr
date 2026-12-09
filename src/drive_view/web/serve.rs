@@ -34,7 +34,7 @@ pub fn document_path(url: &str) -> Option<String> {
     }
     let rest = rest.split(['?', '#']).next().unwrap_or_default();
     let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
-    request_path(host, &decode(path)?).ok()
+    request_path(host, &crate::links::decode_file_url_path(path)?).ok()
 }
 
 /// The project path for a request's `host` and decoded `path`, or the status that refuses it.
@@ -122,23 +122,6 @@ fn encode_segment(segment: &str) -> String {
         }
     }
     out
-}
-
-fn decode(text: &str) -> Option<String> {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            let hex = text.get(i + 1..i + 3)?;
-            out.push(u8::from_str_radix(hex, 16).ok()?);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8(out).ok()
 }
 
 #[cfg(test)]

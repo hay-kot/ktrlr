@@ -278,7 +278,7 @@ fn handler_file_uri(link: &str) -> Option<(&str, &str)> {
     Some(if let Some(rest) = rest.strip_prefix("//").or_else(|| rest.strip_prefix(r"\\")) { rest.split_at(rest.find(['/', '\\']).unwrap_or(rest.len())) } else { ("", rest) })
 }
 
-fn decode_file_url_path(path: &str) -> Option<String> {
+pub(crate) fn decode_file_url_path(path: &str) -> Option<String> {
     let mut bytes = Vec::with_capacity(path.len());
     let mut i = 0;
     while i < path.len() {
