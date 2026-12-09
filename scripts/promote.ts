@@ -8,7 +8,8 @@
 // It builds nothing: stable points at the same release, the same bytes dev got. It refuses a
 // version that is not newer than the current stable (no downgrade, #199) and a release whose
 // assets do not match its latest.json. --dry-run reads and checks everything and writes nothing.
-// Manifests are unsigned for now (#199).
+// Manifests are unsigned for now (#199). It also uploads stable-<version>.md, the dev notes the
+// stable covers merged into one entry (`changelog.ts stable`, section 9).
 //
 // Environment: REPO (owner/name, default hay-kot/ktrlr).
 
@@ -16,6 +17,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import { stableNotes, stableRange } from "./changelog.ts";
 
 export type Manifest = Record<string, any> & { version: string; targets: Record<string, { url: string; sha256: string }> };
 export type HistoryEntry = { version: string; promoted: string; manifest: Manifest };
@@ -291,8 +293,13 @@ export function promote(options: Options, io: Io): Manifest {
     );
     const promoted = io.now().toISOString();
     const manifest = stableManifest(latest, view.publishedAt, promoted, known, stable?.withdrawn ?? []);
+    // The notes come from the tag's CHANGELOG.md: every dev entry the stable covers is in it.
+    const changelog = show(tag, "CHANGELOG.md");
+    if (!changelog) throw new Error(`${tag} has no CHANGELOG.md`);
+    const notes = stableNotes(changelog, version, stableRange(tags, last, version), promoted.slice(0, 10), manifest.known_issues, last);
     if (options.dryRun) {
       io.log(`dry run: assets checked, nothing written. stable.json would be:\n${JSON.stringify({ ...manifest, channel: "stable" })}`);
+      io.log(`stable-${version}.md would be:\n${notes}`);
       return manifest;
     }
     if (!options.yes && !io.confirm(`Promote ${version} to stable?`)) throw new Error("stopped: nothing written");
@@ -300,6 +307,9 @@ export function promote(options: Options, io: Io): Manifest {
     const file = join(work, "promoted.json");
     writeFileSync(file, JSON.stringify(manifest));
     must(io, [io.script, "stable", file], "scripts/channel-publish stable");
+    const notesFile = join(work, `stable-${version}.md`);
+    writeFileSync(notesFile, notes);
+    must(io, ["gh", "release", "upload", "channels", notesFile, "--clobber", "-R", repo], `upload stable-${version}.md`);
     const historyFile = join(work, "stable-history.json");
     writeFileSync(historyFile, JSON.stringify([...history, { version, promoted, manifest: { ...manifest, channel: "stable" } }]));
     must(io, ["gh", "release", "upload", "channels", historyFile, "--clobber", "-R", repo], "upload stable-history.json");

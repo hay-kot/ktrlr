@@ -90,6 +90,7 @@ function world(versions: string[]) {
     };
     releases[`v${v}`] = { publishedAt: "2026-12-06T10:00:00Z", assets: { ...files, "latest.json": JSON.stringify(latest) } };
   }
+  const changelog = ["# Changelog", "", ...[...versions].reverse().flatMap((v) => [`## [${v}] - 2026-12-06`, "", "### Drive", "", "#### Fixes", "", `- Fixed in ${v}.`, ""])].join("\n");
   const calls: string[] = [];
   const tasks: Task[] = [task("t-known", ["regression", "affects:0.1.200"])];
   const io: Io = {
@@ -123,7 +124,7 @@ function world(versions: string[]) {
       }
       if (tool === "git" && a === "fetch") return { code: 0, out: "" };
       if (tool === "git" && a === "tag") return { code: 0, out: versions.map((v) => `v${v}`).join("\n") };
-      if (tool === "git" && a === "show") return b.endsWith("core-pin") ? { code: 0, out: "0.1.23\n" } : { code: 0, out: "" };
+      if (tool === "git" && a === "show") return b.endsWith("core-pin") ? { code: 0, out: "0.1.23\n" } : b.endsWith("CHANGELOG.md") ? { code: 0, out: changelog } : { code: 0, out: "" };
       if (tool === "ktrl" && b === "list") return { code: 0, out: JSON.stringify({ tasks }) };
       if (tool === "ktrl" && b === "show") return { code: 0, out: JSON.stringify({ task: tasks.find((t) => t.id.endsWith(tag)) }) };
       return { code: 2, out: `unexpected ${cmd.join(" ")}` };
@@ -157,6 +158,28 @@ describe("promote", () => {
     expect(stable.known_issues).toEqual([{ task: "t-known", title: "title of t-known" }]);
     expect(w.history().map((h: any) => h.version)).toEqual(["0.1.200"]);
     expect(w.releases["v0.1.200"].title).toBe("ktrlr 0.1.200 (stable)");
+  });
+
+  test("a promotion uploads the stable notes: the dev entries since the last stable, merged, with known issues", () => {
+    const w = world(["0.1.198", "0.1.199", "0.1.200"]);
+    promote(options("0.1.198"), w.io);
+    expect(w.releases.channels.assets["stable-0.1.198.md"], "the first stable covers itself").toContain("<!-- stable first: 0.1.198 -->");
+    promote(options("0.1.200", { known: ["t-known"] }), w.io);
+    const notes = w.releases.channels.assets["stable-0.1.200.md"];
+    expect(notes.startsWith("## [0.1.200] - 2026-12-09\n")).toBe(true);
+    expect(notes).toContain("<!-- stable since 0.1.198: 0.1.199 0.1.200 -->");
+    expect(notes).toContain("### Known issues\n\n- title of t-known (t-known)");
+    expect(notes).toContain("- Fixed in 0.1.200.\n- Fixed in 0.1.199.");
+    expect(notes).not.toContain("Fixed in 0.1.198");
+  });
+
+  test("a dry run shows the stable notes and uploads nothing", () => {
+    const w = world(["0.1.200"]);
+    const logged: string[] = [];
+    w.io.log = (line) => logged.push(line);
+    promote(options("0.1.200", { dryRun: true }), w.io);
+    expect(logged.join("\n")).toContain("stable-0.1.200.md would be:\n## [0.1.200]");
+    expect(w.releases.channels.assets["stable-0.1.200.md"]).toBeUndefined();
   });
 
   test("stable never moves back, and the same version is refused", () => {

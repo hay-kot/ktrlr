@@ -7,6 +7,9 @@
 //   bun scripts/changelog.ts check [rev]                   exit 1 when a released entry drifted at rev,
 //                                                          or [Unreleased] breaks the area and kind shape
 //   bun scripts/changelog.ts shape <version>               exit 1 when that entry breaks it (scripts/release)
+//   bun scripts/changelog.ts stable <last stable|-> <version> [stable.json]
+//                                                          print the stable notes (stableNotes): every dev
+//                                                          entry after <last> up to <version>, merged
 
 import { readFileSync, writeFileSync } from "node:fs";
 
@@ -237,6 +240,83 @@ function check(rev: string): number {
   return moved.length || problems.length ? 1 : 0;
 }
 
+export type KnownIssue = { task: string; title: string };
+
+/**
+ * A stable release's notes (t-2jq773p0, release channels doc section 9): every dev entry in
+ * `versions` merged into one entry for `version`, by area and then kind in the AREAS and KINDS
+ * order, the newest version's lines first. "Known issues" from stable.json come first. The
+ * entry keeps the `## [version] - date` shape of a release's changelog.md, so the app's notes
+ * parser (`update_notes::parse`) reads it as one release. A comment names the dev versions it
+ * covers, for the What's New disclosure (slice 6).
+ *
+ * An item is its `- ` line with what belongs to it: indented lines, its `<!-- only -->` comment
+ * and its media. Entries from before v0.1.176 have kinds with no area; their lines go under
+ * "Other". A version with no entry adds nothing.
+ */
+export function stableNotes(text: string, version: string, versions: string[], date: string, known: KnownIssue[] = [], last?: string): string {
+  const entries = sections(text);
+  const order = [...versions].sort((a, b) => (newer(a, b) ? (a === b ? 0 : -1) : 1));
+  const areas = new Map<string, Map<string, string[][]>>();
+  const spotlights = new Set<string>();
+  for (const v of order) {
+    let area = "Other";
+    let kind = "";
+    let item: string[] | null = null;
+    const lines = (entries.get(v) ?? "").split("\n");
+    lines.forEach((line, i) => {
+      const next = lines.slice(i + 1).find(l => l.trim() !== "") ?? "";
+      if (line.startsWith("<!-- spotlight")) {
+        spotlights.add(line.trim());
+      } else if (line.startsWith("### ") && next.startsWith("#### ")) {
+        area = line.slice(4).trim();
+        item = null;
+      } else if (line.startsWith("### ") || line.startsWith("#### ")) {
+        kind = line.replace(/^#+ /, "").trim();
+        if (line.startsWith("### ")) area = "Other";
+        item = null;
+      } else if (line.startsWith("- ")) {
+        item = [line];
+        const kinds = areas.get(area) ?? areas.set(area, new Map()).get(area)!;
+        (kinds.get(kind) ?? kinds.set(kind, []).get(kind)!).push(item);
+      } else if (item && line.trim() !== "") {
+        item.push(line);
+      } else if (item && line.trim() === "" && /^\s/.test(next)) {
+        item.push("");
+      }
+    });
+  }
+  const rank = (list: string[]) => (name: string) => (list.includes(name) ? list.indexOf(name) : list.length);
+  const byRank = (list: string[]) => (a: string, b: string) => rank(list)(a) - rank(list)(b);
+  const out = [`## [${version}] - ${date}`, ""];
+  out.push(`<!-- stable ${last ? `since ${last}` : "first"}: ${[...order].reverse().join(" ")} -->`, "");
+  for (const spotlight of spotlights) out.push(spotlight);
+  if (spotlights.size) out.push("");
+  if (known.length) {
+    out.push("### Known issues", "");
+    for (const issue of known) out.push(`- ${issue.title} (${issue.task})`);
+    out.push("");
+  }
+  for (const area of [...areas.keys()].sort(byRank(AREAS))) {
+    out.push(`### ${area}`, "");
+    const kinds = areas.get(area)!;
+    for (const kind of [...kinds.keys()].sort(byRank(KINDS))) {
+      out.push(`#### ${kind}`, "");
+      for (const item of kinds.get(kind)!) out.push(...item);
+      out.push("");
+    }
+  }
+  return `${out.join("\n").trimEnd()}\n`;
+}
+
+/** The dev versions a stable after `last` covers, from the tags; the first stable covers itself. */
+export function stableRange(tags: string[], last: string | undefined, version: string): string[] {
+  if (!last) return [version];
+  return tags
+    .map(t => t.replace(/^v/, ""))
+    .filter(v => /^\d+\.\d+\.\d+$/.test(v) && newer(version, v) && !newer(last, v));
+}
+
 if (import.meta.main) {
   const [command, ...args] = process.argv.slice(2);
   if (command === "merge" && args.length === 3) process.exit(merge(args[0], args[1], args[2]));
@@ -246,6 +326,14 @@ if (import.meta.main) {
     if (problems.length) console.error(shapeMessage(problems, args[0]));
     process.exit(problems.length ? 1 : 0);
   }
-  console.error("usage: bun scripts/changelog.ts merge <base> <ours> <theirs> | check [rev] | shape <version>");
+  if (command === "stable" && (args.length === 2 || args.length === 3)) {
+    const [last, version, manifest] = args;
+    const stable = manifest ? JSON.parse(readFileSync(manifest, "utf8")) : {};
+    const tags = (git(".", "tag", "--list", "v*") ?? "").split("\n").filter(Boolean);
+    const date = (stable.promoted ?? new Date().toISOString()).slice(0, 10);
+    process.stdout.write(stableNotes(readFileSync("CHANGELOG.md", "utf8"), version, stableRange(tags, last === "-" ? undefined : last, version), date, stable.known_issues ?? [], last === "-" ? undefined : last));
+    process.exit(0);
+  }
+  console.error("usage: bun scripts/changelog.ts merge <base> <ours> <theirs> | check [rev] | shape <version> | stable <last stable|-> <version> [stable.json]");
   process.exit(2);
 }

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AREAS, CHECKED_FROM, drifted, driftMessage, git, keepNewLinesUnreleased, releasedEntry, sections, shapeProblems } from "./changelog.ts";
+import { AREAS, CHECKED_FROM, drifted, driftMessage, git, keepNewLinesUnreleased, releasedEntry, sections, shapeProblems, stableNotes, stableRange } from "./changelog.ts";
 
 // A rebase over a release commit moves a session's new line into the version
 // that was just cut. The gate moved such lines back to [Unreleased] five times
@@ -180,4 +180,106 @@ test("[Unreleased] takes only known ### areas and #### kinds, with every line un
 test("the [Unreleased] lines in CHANGELOG.md sit under a known area and kind", () => {
   const problems = shapeProblems(readFileSync(`${root}CHANGELOG.md`, "utf8"));
   expect(problems, `areas: ${AREAS.join(", ")}`).toEqual([]);
+});
+
+const DEV = `# changelog
+
+## [Unreleased]
+
+### Drive
+
+#### Fixes
+
+- not released yet
+
+## [0.1.212] - 2026-12-12
+
+### Sessions
+
+#### Fixes
+
+- A tab no longer closes twice.
+
+### Drive
+
+#### Features
+
+- Drive search finds tags.
+  <!-- only macos -->
+  ![search](https://example.com/search.png)
+
+## [0.1.211] - 2026-12-11
+
+### Drive
+
+#### Fixes
+
+- Folders with a space open again.
+
+#### Features
+
+- [CLI only] \`ktrl drive find\`.
+
+  A second paragraph under it.
+
+## [0.1.210] - 2026-12-10
+
+### Drive
+
+#### Features
+
+- Already stable.
+`;
+
+test("stable notes merge the dev entries since the last stable by area then kind, newest first, with known issues on top", () => {
+  const notes = stableNotes(DEV, "0.1.212", ["0.1.211", "0.1.212"], "2026-12-13", [{ task: "t-abc", title: "Drive search misses folders with a space." }], "0.1.210");
+  expect(notes).toBe(`## [0.1.212] - 2026-12-13
+
+<!-- stable since 0.1.210: 0.1.211 0.1.212 -->
+
+### Known issues
+
+- Drive search misses folders with a space. (t-abc)
+
+### Sessions
+
+#### Fixes
+
+- A tab no longer closes twice.
+
+### Drive
+
+#### Features
+
+- Drive search finds tags.
+  <!-- only macos -->
+  ![search](https://example.com/search.png)
+- [CLI only] \`ktrl drive find\`.
+
+  A second paragraph under it.
+
+#### Fixes
+
+- Folders with a space open again.
+`);
+  expect(notes, "no line from the last stable or from [Unreleased]").not.toMatch(/Already stable|not released/);
+});
+
+test("stable notes keep the shape a release's changelog.md has, so the app reads them as one release", () => {
+  const notes = stableNotes(DEV, "0.1.212", ["0.1.212", "0.1.211"], "2026-12-13");
+  expect(notes.startsWith("## [0.1.212] - 2026-12-13\n")).toBe(true);
+  expect(notes).not.toContain("Known issues");
+  expect(shapeProblems(notes.replace("## [0.1.212] - 2026-12-13", "## [Unreleased]"))).toEqual([]);
+});
+
+test("a stable covers the dev versions after the last stable; the first stable covers itself", () => {
+  const tags = ["v0.1.209", "v0.1.210", "v0.1.211", "v0.1.212", "v0.1.213", "v0.2.0-rc.1"];
+  expect(stableRange(tags, "0.1.210", "0.1.212")).toEqual(["0.1.211", "0.1.212"]);
+  expect(stableRange(tags, undefined, "0.1.212")).toEqual(["0.1.212"]);
+  expect(stableNotes(DEV, "0.1.212", ["0.1.212"], "2026-12-13")).toContain("<!-- stable first: 0.1.212 -->");
+});
+
+test("flat entries from before areas go under Other", () => {
+  const flat = "## [0.1.100] - x\n\n### Fixes\n\n- old fix\n";
+  expect(stableNotes(flat, "0.1.100", ["0.1.100"], "d")).toContain("### Other\n\n#### Fixes\n\n- old fix");
 });
