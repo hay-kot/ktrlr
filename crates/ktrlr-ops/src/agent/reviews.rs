@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::diff::{DiffTargetIn, need_session};
 use crate::core::machines::MachineStatus;
+use crate::core::runs::check_limit;
 use crate::{Effect, Layer, Op, Spec, Validate};
 
 pub const TOOLSET: &str = "reviews";
@@ -232,10 +233,7 @@ impl Validate for ReviewListIn {
         if self.session.is_some() && self.machine.is_some() {
             return Err(invalid("a session names its machine: leave machine out"));
         }
-        match self.limit {
-            Some(n) if n == 0 || n > MAX_LIST_LIMIT => Err(invalid(format!("limit is between 1 and {MAX_LIST_LIMIT}"))),
-            _ => Ok(()),
-        }
+        check_limit(self.limit, MAX_LIST_LIMIT)
     }
 }
 

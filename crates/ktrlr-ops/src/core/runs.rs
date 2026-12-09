@@ -73,7 +73,7 @@ impl Validate for RunListIn {
     }
 }
 
-fn check_limit(limit: Option<usize>, max: usize) -> Result<(), RpcError> {
+pub(crate) fn check_limit(limit: Option<usize>, max: usize) -> Result<(), RpcError> {
     match limit {
         Some(n) if n == 0 || n > max => Err(invalid(format!("limit is between 1 and {max}"))),
         _ => Ok(()),

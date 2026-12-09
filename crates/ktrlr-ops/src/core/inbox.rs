@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::core::machines::MachineStatus;
+use crate::core::runs::check_limit;
 use crate::{Effect, Layer, Op, Spec, Validate};
 
 const TOOLSET: &str = "inbox";
@@ -468,10 +469,7 @@ impl Validate for InboxItemListIn {
     fn validate(&self) -> Result<(), RpcError> {
         check_inbox(&self.inbox)?;
         check_machine(&self.machine)?;
-        match self.limit {
-            Some(n) if n == 0 || n > MAX_ITEM_LIMIT => Err(invalid(format!("limit is between 1 and {MAX_ITEM_LIMIT}"))),
-            _ => Ok(()),
-        }
+        check_limit(self.limit, MAX_ITEM_LIMIT)
     }
 }
 
