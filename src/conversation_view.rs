@@ -631,16 +631,10 @@ fn copy_section(key: String, shown: String, copy: String, window: &mut Window, c
     div().relative().p(z(space::ROW)).pr(z(36.0)).child(shown).child(div().absolute().top(z(4.0)).right(z(4.0)).child(ui::copy_button::copy_button(key, copy.into(), window, cx)))
 }
 
-fn todo_section(input: &Value) -> Div {
-    let rows = input["todos"].as_array().cloned().unwrap_or_default().into_iter().map(|todo| {
-        let (icon, tone) = match todo["status"].as_str() {
-            Some("completed") => (Icon::Check, c("dim")),
-            Some("in_progress") => (Icon::StatusInProgress, c("foreground")),
-            _ => (Icon::StatusOpen, c("dim")),
-        };
-        div().flex().items_center().gap(z(space::ROW)).text_color(tone).child(ui::icon(icon, sidebar_icons::ROW_ICON, tone)).child(div().min_w_0().child(text_owned(&todo, "content")))
-    });
-    div().flex().flex_col().gap(z(space::TIGHT)).p(z(space::ROW)).children(rows)
+/// The todo list the daemon read from the call (`tool.todos`), drawn as the rail's Plan draws it.
+fn todo_section(tool: &Value) -> Div {
+    let steps = rail::steps_of(tool["todos"].as_array().map(Vec::as_slice).unwrap_or_default());
+    div().flex().flex_col().gap(z(space::TIGHT)).p(z(space::ROW)).children(steps.iter().map(rail::plan_row))
 }
 
 /// An unknown tool's input as rows: strings raw, anything nested as pretty JSON.
@@ -1889,7 +1883,7 @@ impl ConversationView {
                 frame = frame.child(div().px(z(8.0)).pt(z(space::ROW)).text_color(c("dim")).child("Created")).child(self.diff_section(id, &created, cx));
             }
             ToolKind::Todo => {
-                frame = frame.child(todo_section(input));
+                frame = frame.child(todo_section(tool));
                 if !output.is_empty() && tool["status"] == "failed" {
                     frame = frame.child(self.output_section(id, output, window, cx).border_t_1().border_color(c("border")));
                 }

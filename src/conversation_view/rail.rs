@@ -5,7 +5,6 @@ use serde_json::Value;
 
 use super::session_info::{Run, Subagent, how_it_went};
 use super::{ConversationView, ConversationViewEvent, space};
-use crate::conversation_attachments::short_name;
 use crate::daemon;
 use crate::diff_view::data::{Changes, Target};
 use crate::settings::{color as c, z};
@@ -31,7 +30,12 @@ impl PlanStep {
 /// calls say nothing about the plan now. A subagent keeps a todo list of its own, which is not the conversation's plan.
 pub(super) fn latest_plan(items: &[Value]) -> Vec<PlanStep> {
     let todos = items.iter().rev().filter(|item| !super::is_subagents(item)).filter_map(|item| item["tool"]["todos"].as_array()).find(|todos| !todos.is_empty());
-    todos.into_iter().flatten().map(|step| PlanStep { text: step["text"].as_str().unwrap_or_default().to_owned(), status: step["status"].as_str().unwrap_or("pending").to_owned() }).collect()
+    todos.map(|todos| steps_of(todos)).unwrap_or_default()
+}
+
+/// A tool call's `todos` as the daemon wrote them (`text`, `status`).
+pub(super) fn steps_of(todos: &[Value]) -> Vec<PlanStep> {
+    todos.iter().map(|step| PlanStep { text: step["text"].as_str().unwrap_or_default().to_owned(), status: step["status"].as_str().unwrap_or("pending").to_owned() }).collect()
 }
 
 /// What an empty Plan section says: the agent may still send a plan, or it never does (the daemon's `no_plan`).
@@ -130,9 +134,6 @@ impl ConversationView {
     }
 }
 
-/// The most characters of a path a row shows; a longer path is cut in the middle so the file name stays.
-const PATH_CHARS: usize = 30;
-
 const SPEC: Spec = Spec { key: "conversation.rail", side: Side::Right, default: Size::Px(super::tier::RAIL_DEFAULT), min: 220.0, max_share: 0.4 };
 
 pub(super) fn width() -> SideWidth {
@@ -199,7 +200,8 @@ fn change_row(ix: usize, row: &ChangeRow, cx: &mut Context<ConversationView>) ->
         .tooltip(ui::tip(full))
         .on_click(cx.listener(|_, _, _, cx| cx.emit(ConversationViewEvent::OpenDiff)))
         .child(div().flex_none().font_family(mono()).text_color(tone).child(row.change.letter()))
-        .child(div().flex_1().min_w_0().whitespace_nowrap().text_color(c("foreground")).child(short_name(&row.path, PATH_CHARS)))
+        // The cut follows the rail's width and drops the start, so the file name stays.
+        .child(div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis_start().text_color(c("foreground")).child(row.path.clone()))
         .children(counts)
         .into_any_element()
 }
@@ -230,7 +232,7 @@ fn subagent_row(ix: usize, agent: &Subagent, cx: &mut Context<ConversationView>)
         .into_any_element()
 }
 
-fn plan_row(step: &PlanStep) -> AnyElement {
+pub(super) fn plan_row(step: &PlanStep) -> AnyElement {
     let (icon, tone) = match step.status.as_str() {
         "completed" => (Icon::Check, c("dim")),
         "in_progress" => (Icon::StatusInProgress, c("foreground")),
@@ -243,7 +245,7 @@ fn plan_row(step: &PlanStep) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    use super::{ChangeList, latest_plan, needs_read, plan_empty_hint, settle};
+    use super::{ChangeList, latest_plan, needs_read, plan_empty_hint, settle, steps_of};
     use crate::diff_view::data::{ChangedFile, Changes};
     use crate::status::FileChange;
     use crate::ui::Load;
@@ -291,6 +293,14 @@ mod tests {
 
     fn call(id: &str, todos: serde_json::Value) -> serde_json::Value {
         json!({"id": id, "kind": "tool", "tool": {"name": "TodoWrite", "todos": todos}})
+    }
+
+    /// The feed's todo card and the rail read the same daemon field, never an agent's own input.
+    #[test]
+    fn steps_come_from_the_daemons_todos_and_a_missing_status_is_pending() {
+        let tool = json!({"name": "TodoWrite", "input": {"todos": [{"content": "agent's own shape"}]}, "todos": [{"text": "Read", "status": "completed"}, {"text": "Write"}]});
+        let steps = steps_of(tool["todos"].as_array().unwrap());
+        assert_eq!(steps.iter().map(|s| (s.text.as_str(), s.status.as_str())).collect::<Vec<_>>(), [("Read", "completed"), ("Write", "pending")]);
     }
 
     #[test]

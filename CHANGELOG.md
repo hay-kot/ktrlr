@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Improvements
+
+- In the conversation rail, a long path in Changes is cut to the rail's width and keeps its file name, instead of a fixed length. The todo card in the conversation draws the same list as the rail's Plan.
+
 ## [0.1.203] - 2026-12-09
 
 ### Sessions
