@@ -6489,9 +6489,6 @@ impl AppWindow {
     }
 
     fn answer(&mut self, r: Result<Value, String>) {
-        if let Err(e) = &r {
-            tracing::warn!("{e}");
-        }
         self.reply = Some(r.unwrap_or_else(|e| json!({ "error": e })));
     }
 
@@ -6700,7 +6697,12 @@ impl AppWindow {
         self.reply = None;
         self.dispatch(name, &args, person, window, cx);
         self.flush_documents(false, window, cx);
-        self.reply.take().unwrap_or_else(|| json!({ "ok": true }))
+        let reply = self.reply.take().unwrap_or_else(|| json!({ "ok": true }));
+        // A person's failed command is logged with its toast (`command_error`).
+        if !person && let Some(error) = reply.get("error").and_then(Value::as_str) {
+            tracing::warn!(command = name, "command failed: {error}");
+        }
+        reply
     }
 
     /// Sends `session.update` for a daemon session off the UI thread. The

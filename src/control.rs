@@ -43,15 +43,36 @@ fn serve(stream: UnixStream, tx: async_channel::Sender<Request>) {
     }
     let reply = match serde_json::from_str::<Value>(&line) {
         Ok(cmd) => {
+            let name = request_name(&cmd);
             let slow = cmd.get("shot").is_some() || cmd.get("do").and_then(Value::as_str).is_some_and(crate::commands::replies_later);
             let timeout = Duration::from_secs(if slow { 30 } else { 5 });
             let (reply_tx, reply_rx) = std::sync::mpsc::channel();
             let _ = tx.send_blocking(Request::Control { cmd, reply: reply_tx });
-            reply_rx.recv_timeout(timeout).unwrap_or_else(|_| json!({ "error": "the window did not answer" }))
+            match reply_rx.recv_timeout(timeout) {
+                Ok(reply) => {
+                    // A failed command is warned where it ran (`run_as`); a refusal here is the caller's to read.
+                    if let Some(error) = reply.get("error").and_then(Value::as_str) {
+                        tracing::debug!(command = %name, "ktrlr do failed: {error}");
+                    }
+                    reply
+                }
+                Err(_) => {
+                    tracing::warn!(command = %name, timeout_s = timeout.as_secs(), "ktrlr do: the window did not answer");
+                    json!({ "error": "the window did not answer" })
+                }
+            }
         }
-        Err(e) => json!({ "error": format!("bad request: {e}") }),
+        Err(e) => {
+            tracing::warn!("ktrlr do: bad request: {e}");
+            json!({ "error": format!("bad request: {e}") })
+        }
     };
     let _ = (&stream).write_all(format!("{reply}\n").as_bytes());
+}
+
+/// What a control request asks for, for its log line: the command of a `do`, else its first key (`shot`, `dialog`, ...).
+fn request_name(cmd: &Value) -> String {
+    cmd.get("do").and_then(Value::as_str).map(str::to_owned).or_else(|| cmd.as_object().and_then(|o| o.keys().next().cloned())).unwrap_or_default()
 }
 
 /// One Ktrlr per home: a second launch brings the running window to the
@@ -234,6 +255,13 @@ pub fn fail(message: &str) -> i32 {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_control_request_is_named_by_its_command_or_first_key() {
+        assert_eq!(request_name(&json!({ "do": "pane.split", "args": { "dir": "right" } })), "pane.split");
+        assert_eq!(request_name(&json!({ "shot": "/tmp/a.png" })), "shot");
+        assert_eq!(request_name(&json!([])), "");
+    }
 
     #[test]
     fn flag_values_that_parse_as_json_are_json() {
