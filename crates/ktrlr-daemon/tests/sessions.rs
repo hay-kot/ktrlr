@@ -9453,14 +9453,14 @@ fn an_extra_agent_terminal_has_its_own_conversation_that_survives_a_daemon_resta
     assert!(agent(&h, "claude-2").is_none(), "its terminal closed");
     assert_eq!(conn.call("session.show", json!({"session": id})).unwrap()["props"].get("conversations"), None);
 
-    // A stop ends every extra: the next start brings back only the main agent.
+    // A stop ends every extra: the next start brings back only the main agent, in the view it was stopped in.
     conn.call("session.open", json!({"session": id, "terminal": "agent"})).unwrap();
     let name = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent").unwrap().labels["ktrlr.terminal"].clone();
     conn.call("conversation.switch", json!({"session": id, "view": "conversation", "terminal": name})).unwrap();
     assert!(conn.call("session.show", json!({"session": id})).unwrap()["props"]["conversations"].get(&name).is_some());
     conn.call("session.stop", json!({"session": id})).unwrap();
     let props = conn.call("session.show", json!({"session": id})).unwrap()["props"].clone();
-    assert_eq!((props.get("conversations"), props.get("ktrlr.view")), (None, None), "{props}");
+    assert_eq!((props.get("conversations"), props["ktrlr.view"].as_str()), (None, Some("conversation")), "{props}");
 }
 
 /// A `claude` with an `asyncRewake` Stop hook, as claude 2.1.339 streams it with `--include-hook-events`: it answers
@@ -10069,6 +10069,45 @@ fn stopping_a_session_ends_each_agents_conversation_process_and_what_it_started(
         wait_until(&format!("the tool {name} started to end"), || !runs(&tool));
         std::fs::remove_file(bin.join(format!("{name}.tool"))).unwrap();
     }
+}
+
+#[test]
+fn a_stopped_session_starts_its_conversation_view_agent_again_resuming_its_conversation() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("resume");
+    let bin = h.dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let claude = bin.join("claude");
+    std::fs::write(&claude, STUB_CLAUDE).unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let id = create(&mut conn, json!({"name": "resume", "path": folder, "agent": claude.to_string_lossy()})).unwrap()["id"].as_str().unwrap().to_owned();
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "make a file"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    conn.call("conversation.answer", json!({"session": id, "request": "r1", "allow": true})).unwrap();
+    let done = conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    let agent_session_id = done["agent_session_id"].as_str().unwrap().to_owned();
+    let project = h.paths.data_home.join("claude/projects").join(folder.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "-"));
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join(format!("{agent_session_id}.jsonl")), "").unwrap();
+    let launches = || std::fs::read_to_string(bin.join("claude.args")).unwrap().lines().map(str::to_owned).collect::<Vec<_>>();
+    let before = launches().len();
+
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    let stopped = conn.call("conversation.show", json!({"session": id})).unwrap();
+    assert_eq!((stopped["view"].as_str(), stopped["status"].as_str()), (Some("conversation"), Some("stopped")), "the session stays in the conversation view: {stopped}");
+    assert!(stopped["items"].as_array().unwrap().iter().any(|i| i["text"] == "make a file"), "a stopped conversation keeps its items: {stopped}");
+    assert_eq!(launches().len(), before, "a look at a stopped session starts no agent");
+
+    let started = conn.call("session.start", json!({"session": id})).unwrap();
+    assert_eq!(started["state"], "active", "{started}");
+    assert!(h.fake.terminals().iter().all(|t| t.labels["ktrlr.role"] != "agent"), "the agent comes back in its conversation, not a terminal");
+    wait_until("the agent to start again", || launches().len() > before);
+    assert!(launches().last().unwrap().contains(&format!("--resume {agent_session_id}")), "{:?}", launches());
+    let resumed = conversation_until(&mut conn, &id, |v| v["status"] != "stopped");
+    assert!(resumed["items"].as_array().unwrap().iter().any(|i| i["text"] == "make a file"), "{resumed}");
 }
 
 #[test]

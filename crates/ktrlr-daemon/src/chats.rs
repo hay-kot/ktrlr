@@ -11,6 +11,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use ::workspaces::template::{self, Template, Vars};
+use ktrlr_ops::agent::conversation::AgentView;
 use ktrlr_ops::agent::sessions::SessionSpec;
 use ktrlr_ops::agent::workspaces::WorkspaceId;
 use ktrlr_ops::core::machines::LOCAL;
@@ -158,15 +159,23 @@ pub(crate) fn start(inner: &Arc<Inner>, session: &Session) -> Result<SessionView
         }
     };
     trust_folder(inner, &command, &dir);
-    let terminal = run_spec(inner, &active.session, Some(&token), &agent_name(&command), Role::Agent, command_argv(&login_shell(), &line));
-    if let Err(e) = inner.terminals.run(&terminal) {
-        agent_sessions::mark(inner, &active.session, SessionState::Stopped);
-        return Err(e);
+    // A chat in the conversation view resumes as the daemon's own process, not in a terminal.
+    let in_view = AgentView::of(&active.session.props) == AgentView::Conversation;
+    if !in_view {
+        let terminal = run_spec(inner, &active.session, Some(&token), &agent_name(&command), Role::Agent, command_argv(&login_shell(), &line));
+        if let Err(e) = inner.terminals.run(&terminal) {
+            agent_sessions::mark(inner, &active.session, SessionState::Stopped);
+            return Err(e);
+        }
     }
     let terminals = live_terminals(inner, &active.session);
-    let mut state = inner.state();
-    state.live.terminals.insert(active.session.id.clone(), terminals);
-    Ok(publish(&mut state, &active.session, "session.updated"))
+    let view = {
+        let mut state = inner.state();
+        state.live.terminals.insert(active.session.id.clone(), terminals);
+        publish(&mut state, &active.session, "session.updated")
+    };
+    crate::conversation::resume(inner, &active.session);
+    Ok(view)
 }
 
 /// Ends a chat's terminals and forgets its record. The workspace folder is never touched.

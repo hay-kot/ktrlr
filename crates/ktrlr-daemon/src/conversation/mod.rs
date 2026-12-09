@@ -907,9 +907,26 @@ fn show(inner: &Arc<Inner>, reference: &str, terminal: Option<&str>) -> Result<C
     let agent = Agent::of(&command);
     let slot = slot(inner, &session, terminal, command)?;
     if let Some(agent) = agent.filter(|_| AgentView::of(&slot.session.props) == AgentView::Conversation) {
-        load(inner, &slot, agent)?;
+        // A stopped session's agent starts with the session, not with a look at it: the view shows its history.
+        if session.state == SessionState::Active {
+            load(inner, &slot, agent)?;
+        } else if !agent.adapter().history_from_process() {
+            read_history(inner, &slot, agent);
+        }
     }
     Ok(view_of(&inner.state(), &slot.key, &slot.session, agent.map_or("", Agent::as_str), true))
+}
+
+/// Starts a started session's main agent again when it is in the conversation view, resuming its conversation, as a
+/// start does for an agent in its terminal.
+pub(crate) fn resume(inner: &Arc<Inner>, session: &Session) {
+    if AgentView::of(&session.props) != AgentView::Conversation {
+        return;
+    }
+    match show(inner, &session.id, None) {
+        Ok(view) => inner.state().hub.publish(Topic::Sessions, "conversation.changed", serde_json::to_value(view).expect("a view is JSON")),
+        Err(e) => tracing::warn!(session = %session.id, "cannot resume the conversation: {}", e.message),
+    }
 }
 
 /// Whether a turn runs, so stopping the process would cut it off. A starting process has no turn: the view starts one

@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use core_client::types::{Labels, RunSpec, Terminal};
 use core_client::watch::{Change, StatusBoard};
-use ktrlr_ops::agent::conversation::{AgentView, CONVERSATIONS_PROP, VIEW_PROP};
+use ktrlr_ops::agent::conversation::{AgentView, CONVERSATIONS_PROP};
 use ktrlr_ops::agent::repos::{RepoCommit, RepoDiff, RepoInfo, RepoList, RepoListOut, RepoStatus};
 use ktrlr_ops::agent::workspaces::WorkspaceId;
 use ktrlr_ops::core::machines::LOCAL;
@@ -653,7 +653,8 @@ pub(crate) fn spawn_terminals(inner: &Arc<Inner>, session: &Session, prompt: Opt
     };
     let shell = login_shell();
     let mut specs = Vec::new();
-    if let Some(agent) = &session.launch.agent {
+    // An agent in the conversation view runs as the daemon's own process (`conversation::resume`), not in a terminal.
+    if let Some(agent) = session.launch.agent.as_ref().filter(|_| AgentView::of(&session.props) != AgentView::Conversation) {
         let wired = wired_agent(inner, agent, log);
         specs.push(run_spec(inner, session, Some(&token), &agent_name(agent), Role::Agent, agent_argv(&shell, &wired, prompt)));
     }
@@ -865,10 +866,9 @@ fn stop(inner: &Arc<Inner>, reference: &str) -> Result<SessionView, RpcError> {
     }
     kill_terminals(inner, &session)?;
     crate::conversation::stop_session(inner, &session.id);
-    // A stopped session starts again in its terminal: the conversation view's process ended with the stop. Extra
-    // agents are not launch terminals, so their conversations end with it.
+    // A start brings back the main agent in the view it was stopped in, as it brings back its terminal. Extra agents
+    // are not launch terminals, so their conversations end with the stop.
     let mut session = session;
-    session.props.remove(VIEW_PROP);
     session.props.remove(CONVERSATIONS_PROP);
     Ok(mark(inner, &session, SessionState::Stopped))
 }
@@ -917,7 +917,9 @@ fn start(inner: &Arc<Inner>, reference: &str) -> Result<SessionView, RpcError> {
     }
     mark(inner, &session, SessionState::Active);
     let active = Session { state: SessionState::Active, ..session };
-    start_terminals(inner, &active, None)
+    let view = start_terminals(inner, &active, None);
+    crate::conversation::resume(inner, &active);
+    view
 }
 
 /// `wanted`, or `wanted-2`, `wanted-3`... when a terminal of the session already has the name, or an agent in the

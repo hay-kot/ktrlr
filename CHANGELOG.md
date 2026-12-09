@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Fixes
+
+- Starting a stopped session brings its agent back in the Conversation View, resuming the same conversation, instead of switching it to a terminal. The view keeps showing the conversation while the session is stopped.
+
 ## [0.1.189] - 2026-12-09
 
 ### Drive
