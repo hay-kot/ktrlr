@@ -8,12 +8,12 @@ const RADIUS = shell().radius;
 
 // The shown session's status bar under its panes, ported from Hive's
 // TerminalPaneColumn footer and SessionStatusChips.vue: the host for a session
-// on another machine, the branch, the +/- line diff, uncommitted and unpushed
-// marks, the pull request with its checks, and the session's tags. A click on
-// the branch opens the branch picker (branch-picker), one on the diff and its
-// marks opens the session's diff. At the right, the statusbar actions of
-// actions.yml on the session's machine. The branch chip also says the session's
-// next git step (the daemon's git.next); the steps themselves live in the picker.
+// on another machine, the branch with its due git step, the +/- line diff,
+// the pull request with its checks, and the session's tags. A click on
+// the branch opens the branch picker (branch-picker), one on the diff opens
+// the session's diff. At the right, the statusbar actions of
+// actions.yml on the session's machine. The branch chip shows the session's
+// next git step (the daemon's git.next) as an icon and a count; the steps themselves live in the picker.
 
 // The widest a branch name gets in the bar: a longer one is cut with an ellipsis and shows whole in its tooltip.
 const BRANCH_MAX = 180;
@@ -46,18 +46,26 @@ function hostBadge(t, machine) {
 // counts; an older daemon sends only `ahead`.
 const toPush = (git) => git?.unpushed ?? (git?.ahead || git?.ahead_base || 0);
 
-// The words after the branch for the step git.next says is due.
-// Null when nothing is due, and for a daemon that sends no next: that is unknown, not up to date.
-function gitPhrase(git) {
-  const count = (key) => (git?.[key] > 0 ? git[key] : null);
-  const counted = (n, phrase) => (n ? `${n} ${phrase}` : phrase);
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+// The step git.next says is due, as the branch item draws it: an icon, the count (null: none to show) and the words its
+// tooltip says. Null when nothing is due, and for a daemon that sends no next: that is unknown, not up to date.
+function gitStep(git) {
   switch (git?.next) {
     case "commit":
-      return "uncommitted";
-    case "push":
-      return counted(toPush(git) || null, "to push");
-    case "catch_up":
-      return count("behind") ? counted(count("behind"), "behind origin") : counted(count("behind_base"), `behind ${git.base || "main"}`);
+      return { icon: icon("git-commit"), count: git.dirty || null, tip: git.dirty ? `${plural(git.dirty, "uncommitted file")}` : "Uncommitted changes" };
+    case "push": {
+      const n = toPush(git) || null;
+      // No upstream: the branch is not on origin, so the push publishes it.
+      if (git.ahead == null) return { icon: icon("arrow-up-new"), count: n, tip: n ? `${plural(n, "commit")}, not on origin yet` : "Not on origin yet" };
+      return { icon: "icons/ui/arrow-up.svg", count: n, tip: n ? `${plural(n, "commit")} to push` : "Commits to push" };
+    }
+    case "catch_up": {
+      const upstream = git.behind > 0;
+      const n = upstream ? git.behind : git.behind_base || null;
+      const from = upstream ? "origin" : git.base || "main";
+      return { icon: "icons/ui/arrow-down.svg", count: n, tip: n ? `${n} behind ${from}` : `Behind ${from}` };
+    }
     default:
       return null;
   }
@@ -66,14 +74,18 @@ function gitPhrase(git) {
 function branchChip(t, space) {
   // The only item that shrinks, so a narrow pane cuts the branch and keeps the rest whole.
   const branch = space.branch ?? "detached";
-  const phrase = gitPhrase(space.git);
+  const step = gitStep(space.git);
+  const state = step ? step.tip : space.git?.next === "up_to_date" ? "Up to date" : null;
   return h_flex().id("status-branch").min_w(0).h(24).px(6).gap(4).items_center().rounded(RADIUS.sm).cursor_pointer().text_color(t.muted)
     .hover((s) => s.bg(t.hover))
-    .tooltip(phrase ? `${branch}: ${phrase}. Open to switch branch or take the step.` : `${branch}: switch or create a branch`)
+    .tooltip(state ? `${branch}: ${state}. Open to switch branch${step ? " or take the step" : ""}.` : `${branch}: switch or create a branch`)
     .on_click(() => openOverlay({ mod: "branch-picker", kind: "popup", props: { session: space.id } }))
     .child(svg(icon("git-branch")).size(12).flex_none().text_color(t.dim))
     .child(div().id("status-branch-name").min_w(0).max_w(BRANCH_MAX).truncate().font_family(mono()).child(branch))
-    .when(Boolean(phrase), (el) => el.child(div().id("status-branch-step").flex_none().text_color(t.accent).child(phrase)));
+    .when(Boolean(step), (el) => el.child(h_flex().id("status-branch-step").flex_none().gap(2).items_center().text_color(t.accent).font_family(mono())
+      .tooltip(step.tip)
+      .child(svg(step.icon).size(12).flex_none())
+      .when(step.count != null, (el) => el.child(String(step.count)))));
 }
 
 function diffChip(t, git) {
@@ -81,11 +93,6 @@ function diffChip(t, git) {
     .tooltip("Lines changed against the default branch. Click to open the diff.")
     .child(div().text_color(git.additions ? t.git_added : t.dim).child(`+${git.additions}`))
     .child(div().text_color(git.deletions ? t.git_removed : t.dim).child(`−${git.deletions}`));
-}
-
-function mark(t, id, name, color, tip) {
-  return div().id(id).flex_none().size(24).flex().items_center().justify_center().text_color(color)
-    .tooltip(tip).child(svg(icon(name)).size(14));
 }
 
 function prIcon(pr) {
@@ -211,7 +218,6 @@ export default class SessionStatus extends View {
     const git = space.git;
     const pr = space.pr;
     const showDiff = Boolean(git && (git.additions || git.deletions));
-    const gitGroup = Boolean(showDiff || git?.dirty || git?.ahead);
     const tags = space.tags ?? [];
     const actions = this.actions[machineOf(space)] ?? [];
     return h_flex().id("session-status").size_full().min_w(0).px(6).pb(2).gap(4).items_center().overflow_hidden()
@@ -219,14 +225,12 @@ export default class SessionStatus extends View {
       .child(h_flex().flex_1().min_w(0).items_center().overflow_hidden()
         .when(Boolean(space.machine), (el) => el.child(hostBadge(t, space.machine)))
         .when(Boolean(git) || Boolean(space.branch), (el) => el.child(branchChip(t, space)))
-        .when(gitGroup, (el) => el.child(h_flex().id("status-git").flex_none().gap(4).items_center().rounded(RADIUS.sm).cursor_pointer()
+        .when(showDiff, (el) => el.child(h_flex().id("status-git").flex_none().gap(4).items_center().rounded(RADIUS.sm).cursor_pointer()
           .hover((s) => s.bg(t.hover))
           .on_click(() => run("diff.open", { session: space.id }))
-          .when(showDiff, (el) => el.child(diffChip(t, git)))
-          .when(Boolean(git?.dirty), (el) => el.child(mark(t, "status-dirty", "file-diff", t.blocked, "Uncommitted changes in this checkout")))
-          .when(Boolean(git?.ahead), (el) => el.child(mark(t, "status-unpushed", "upload", t.muted, "Commits on this branch that the remote does not have")))))
+          .child(diffChip(t, git))))
         .when(Boolean(pr), (el) => el.child(h_flex().flex_none().items_center()
-          .when(gitGroup || Boolean(git) || Boolean(space.branch), (el) => el.child(rule(t)))
+          .when(Boolean(git) || Boolean(space.branch), (el) => el.child(rule(t)))
           .child(h_flex().flex_none().gap(4).items_center()
             .child(this.prChip(t, pr))
             .when(Boolean(space.repo), (el) => el.child(this.copyButton(t, pr, space.repo.split("/").pop()))))))

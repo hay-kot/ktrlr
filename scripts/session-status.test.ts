@@ -23,17 +23,17 @@ class Element {
 async function statusBar() {
   const ran: unknown[] = [];
   const source = await readFile(new URL("../defaults/mods/session-status/main.js", import.meta.url), "utf8");
-  const text = source.replace(/^import .*;\n/gm, "").replace("export default class SessionStatus", "class SessionStatus") + "\nreturn { SessionStatus, diffChip, gitPhrase, branchChip };";
+  const text = source.replace(/^import .*;\n/gm, "").replace("export default class SessionStatus", "class SessionStatus") + "\nreturn { SessionStatus, diffChip, gitStep, branchChip };";
   const element = (path?: string) => new Element(path);
   const values: Record<string, unknown> = {
     View: class {}, div: element, svg: element, h_flex: element,
     daemonCall: async () => ({ ok: false }), spaces: () => [], machines: () => [], run: (...args: unknown[]) => ran.push(args),
     theme: () => ({}), layoutOptions: () => ({}), setSectionEmpty() {}, settings: () => ({}), shell: () => shellStub(), openOverlay() {},
   };
-  const { SessionStatus, diffChip, gitPhrase, branchChip } = new Function(...Object.keys(values), text)(...Object.values(values));
+  const { SessionStatus, diffChip, gitStep, branchChip } = new Function(...Object.keys(values), text)(...Object.values(values));
   const button = (action: Record<string, unknown>) =>
     SessionStatus.prototype.actionButton.call({}, {}, { id: "local/s-1" }, { type: "shell", inputs: [], icon: null, statusbar_label: true, ...action }) as Element;
-  return { ran, button, diffChip, gitPhrase, branchChip };
+  return { ran, button, diffChip, gitStep, branchChip };
 }
 
 const glyph = (button: Element) => (button.nodes[0] as Element).calls.path[0];
@@ -69,25 +69,29 @@ test("the status bar's git group draws a zero count dim and a real count in its 
   expect(colors({ additions: 3, deletions: 1 })).toEqual(["green", "red"]);
 });
 
-test("the branch item words the due step: uncommitted, N to push, N behind origin or the base", async () => {
-  const { gitPhrase } = await statusBar();
-  expect(gitPhrase({ next: "commit", dirty: 3 })).toBe("uncommitted");
-  expect(gitPhrase({ next: "push", ahead: 3 })).toBe("3 to push");
-  expect(gitPhrase({ next: "push", ahead: null, ahead_base: 4 })).toBe("4 to push");
-  expect(gitPhrase({ next: "push", ahead: 0, ahead_base: 4 })).toBe("4 to push");
-  expect(gitPhrase({ next: "push", ahead: 0, ahead_base: 0 })).toBe("to push");
+test("the branch item shows the due step as an icon and a count, and its tooltip names the step", async () => {
+  const { gitStep } = await statusBar();
+  const step = (git: unknown) => {
+    const found = gitStep(git);
+    return found && [found.icon.split("/").pop(), found.count, found.tip];
+  };
+  expect(step({ next: "commit", dirty: 3 })).toEqual(["git-commit.svg", 3, "3 uncommitted files"]);
+  expect(step({ next: "commit", dirty: 1 })).toEqual(["git-commit.svg", 1, "1 uncommitted file"]);
+  expect(step({ next: "push", ahead: 1 })).toEqual(["arrow-up.svg", 1, "1 commit to push"]);
+  expect(step({ next: "push", ahead: 0, ahead_base: 4 })).toEqual(["arrow-up.svg", 4, "4 commits to push"]);
+  expect(step({ next: "push", ahead: 0, ahead_base: 0 })).toEqual(["arrow-up.svg", null, "Commits to push"]);
   // What a push sends, not what the upstream lacks: main merged in after a push is on origin already.
-  expect(gitPhrase({ next: "push", ahead: 2948, unpushed: 1 })).toBe("1 to push");
-  expect(gitPhrase({ next: "push", ahead: 2948, unpushed: 0 })).toBe("to push");
-  expect(gitPhrase({ next: "catch_up", behind_base: 2, base: "main" })).toBe("2 behind main");
-  expect(gitPhrase({ next: "catch_up", behind: 1, behind_base: 5, base: "trunk" })).toBe("1 behind origin");
-  expect(gitPhrase({ next: "catch_up", behind: 0, behind_base: 5, base: "trunk" })).toBe("5 behind trunk");
-  expect(gitPhrase({ next: "catch_up", behind_base: 5 })).toBe("5 behind main");
-  expect(gitPhrase({ next: "catch_up", behind: 0, behind_base: 0, base: "main" })).toBe("behind main");
-  expect(gitPhrase({ next: "up_to_date" })).toBeNull();
-  expect(gitPhrase({ dirty: 4, ahead: 2 })).toBeNull();
-  expect(gitPhrase({ next: "later" })).toBeNull();
-  expect(gitPhrase(null)).toBeNull();
+  expect(step({ next: "push", ahead: 2948, unpushed: 1 })).toEqual(["arrow-up.svg", 1, "1 commit to push"]);
+  expect(step({ next: "push", ahead: 2948, unpushed: 0 })).toEqual(["arrow-up.svg", null, "Commits to push"]);
+  expect(step({ next: "push", ahead: null, ahead_base: 2, unpushed: 2 })).toEqual(["arrow-up-new.svg", 2, "2 commits, not on origin yet"]);
+  expect(step({ next: "catch_up", behind_base: 12, base: "main" })).toEqual(["arrow-down.svg", 12, "12 behind main"]);
+  expect(step({ next: "catch_up", behind: 1, behind_base: 5, base: "trunk" })).toEqual(["arrow-down.svg", 1, "1 behind origin"]);
+  expect(step({ next: "catch_up", behind: 0, behind_base: 5, base: "trunk" })).toEqual(["arrow-down.svg", 5, "5 behind trunk"]);
+  expect(step({ next: "catch_up", behind: 0, behind_base: 0, base: "main" })).toEqual(["arrow-down.svg", null, "Behind main"]);
+  expect(step({ next: "up_to_date" })).toBeNull();
+  expect(step({ dirty: 4, ahead: 2 })).toBeNull();
+  expect(step({ next: "later" })).toBeNull();
+  expect(step(null)).toBeNull();
 });
 
 test("the branch item keeps a long branch to a capped width and carries the whole name as its tooltip", async () => {
@@ -100,8 +104,10 @@ test("the branch item keeps a long branch to a capped width and carries the whol
   expect(label.calls.max_w).toEqual([180]);
   expect(label.calls.truncate).toBeDefined();
   expect(label.nodes).toEqual([name]);
-  expect(step.nodes).toEqual(["2 to push"]);
+  expect(step.nodes[1]).toBe("2");
+  expect(step.calls.tooltip).toEqual(["2 commits to push"]);
   expect(step.calls.flex_none).toBeDefined();
   const quiet = branchChip({}, { id: "local/s-1", branch: "main", git: { next: "up_to_date" } }) as Element;
   expect(quiet.nodes).toHaveLength(2);
+  expect(quiet.calls.tooltip[0]).toBe("main: Up to date. Open to switch branch.");
 });

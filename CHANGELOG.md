@@ -15,6 +15,10 @@
 - The first frame comes about 10 ms sooner when the app starts: mods no longer build their editor type declarations again for each mod.
 - The first launch after an app update no longer restarts herdr-core when the update keeps the same core version. Before, every update cut every terminal off for 1 to 6 seconds right after launch, and then drew each one again from blank.
 
+#### Improvements
+
+- The status bar's branch item shows the git step that is due as an icon and a count, with a tooltip that names it: uncommitted files, commits to push, a branch not on origin yet, or commits behind. The separate push and uncommitted icons beside it are gone.
+
 #### Fixes
 
 - The status bar and the branch selector now count only the commits a push sends. Before, a branch that took in main after it was pushed showed every merged main commit as "to push", for example "2948 to push" for a branch with one new commit. Each session's `git` record has a new `unpushed` count.

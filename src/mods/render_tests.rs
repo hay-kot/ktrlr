@@ -1748,7 +1748,7 @@ fn the_session_status_bar_shows_hives_chips_for_a_code_session_only(cx: &mut Tes
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();
     let pr = json!({"number": 42, "url": "https://github.com/o/r/pull/42", "state": "open", "draft": true, "checks": "failing", "title": "Fix it", "additions": 5, "deletions": 1});
-    let git = json!({"dirty": 3, "ahead": 2, "behind": null, "additions": 12, "deletions": 4});
+    let git = json!({"dirty": 3, "ahead": 2, "behind": null, "additions": 12, "deletions": 4, "next": "commit"});
     let mut bar = |space: Value, options: Value| {
         let mut values = fixture(true, props(), updates("current", "current"));
         let shown = &mut values.get_mut("spaces").unwrap()[0];
@@ -1767,8 +1767,9 @@ fn the_session_status_bar_shows_hives_chips_for_a_code_session_only(cx: &mut Tes
         ("feat/x", "the branch"),
         ("+12", "lines added"),
         ("−4", "lines removed"),
-        ("status-dirty", "uncommitted mark"),
-        ("status-unpushed", "unpushed mark"),
+        ("status-branch-step", "the due step"),
+        ("git-commit.svg", "uncommitted is the due step"),
+        ("3 uncommitted files", "its tooltip"),
         ("#42", "the pull request"),
         ("git-pull-request-draft.svg", "a draft's icon"),
         ("x.svg", "failing checks"),
@@ -1781,7 +1782,8 @@ fn the_session_status_bar_shows_hives_chips_for_a_code_session_only(cx: &mut Tes
         assert!(tree.contains(part), "{why} ({part}): {tree}");
     }
     assert!(!tree.contains("●"), "no round marker: {tree}");
-    assert!(tree.contains("status-git") && tree.contains("Click to open the diff"), "the branch and its marks are one target that opens the diff: {tree}");
+    assert!(tree.contains("status-git") && tree.contains("Click to open the diff"), "the diff is one target that opens the diff: {tree}");
+    assert!(!tree.contains("status-dirty") && !tree.contains("status-unpushed"), "no separate git marks beside the step: {tree}");
 
     let mut clean = session.clone();
     clean["git"] = json!({"dirty": 0, "ahead": 0, "behind": 0, "additions": 0, "deletions": 0});
@@ -1789,7 +1791,7 @@ fn the_session_status_bar_shows_hives_chips_for_a_code_session_only(cx: &mut Tes
     clean["machine"] = Value::Null;
     let (tree, _) = bar(clean, json!({}));
     assert!(
-        tree.contains("feat/x") && !tree.contains("status-diff") && !tree.contains("status-dirty") && !tree.contains("status-pr") && !tree.contains("status-host"),
+        tree.contains("feat/x") && !tree.contains("status-diff") && !tree.contains("status-branch-step") && !tree.contains("status-pr") && !tree.contains("status-host"),
         "a clean local branch with no pull request: {tree}"
     );
 
