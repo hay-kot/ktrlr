@@ -1,5 +1,6 @@
 //! The rail beside a wide conversation: the plan, the changes and the subagents at a glance.
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use serde_json::Value;
 
@@ -140,7 +141,23 @@ pub(super) fn width() -> SideWidth {
     SideWidth::load(SPEC)
 }
 
-pub(super) fn panel(side: &SideWidth, steps: Vec<PlanStep>, plan_empty: String, files: &Load<ChangeList>, agents: Vec<Subagent>, cx: &mut Context<ConversationView>) -> Stateful<Div> {
+/// The key of the Changes list's scroll among the view's capped boxes.
+pub(super) const CHANGES_SCROLL: &str = "rail-changes";
+/// Changed files the rail lists before its list scrolls and offers the diff view (Hayden, t-faevrb1p: a long list
+/// pushed Subagents out of the rail).
+const CHANGES_SHOWN: usize = 10;
+/// `CHANGES_SHOWN` rows of `change_row`, about 27 pt each.
+pub(super) const CHANGES_CAP: f32 = 270.0;
+
+pub(super) fn panel(
+    side: &SideWidth,
+    steps: Vec<PlanStep>,
+    plan_empty: String,
+    files: &Load<ChangeList>,
+    scroll: &ScrollHandle,
+    agents: Vec<Subagent>,
+    cx: &mut Context<ConversationView>,
+) -> Stateful<Div> {
     side.panel("conversation-rail-edge", |v: &mut ConversationView| &mut v.rail, cx).id("conversation-rail").debug_selector(|| "conversation-rail".into()).overflow_y_scroll().child(
         div()
             .flex()
@@ -149,7 +166,7 @@ pub(super) fn panel(side: &SideWidth, steps: Vec<PlanStep>, plan_empty: String, 
             .px(z(space::BLOCK))
             .py(z(space::BLOCK))
             .child(plan(steps.iter().map(plan_row).collect(), plan_empty))
-            .child(changes(files, cx))
+            .child(changes(files, scroll, cx))
             .child(subagents(agents, cx)),
     )
 }
@@ -163,18 +180,36 @@ fn plan(rows: Vec<AnyElement>, empty: String) -> Div {
     section("Plan", rows, empty)
 }
 
-fn changes(files: &Load<ChangeList>, cx: &mut Context<ConversationView>) -> Div {
+fn changes(files: &Load<ChangeList>, scroll: &ScrollHandle, cx: &mut Context<ConversationView>) -> Div {
     let body = match files {
         Load::Ready(list) if list.unavailable.is_some() => ui::empty_hint(list.unavailable.clone().filter(|why| !why.is_empty()).unwrap_or_else(|| "No checkout".into())).into_any_element(),
         _ => match ui::load_note("conversation-changes-note", files, |list| list.rows.is_empty(), "No changes", Place::List) {
             Some(note) => note,
             None => match files {
-                Load::Ready(list) => div().flex().flex_col().children(list.rows.iter().enumerate().map(|(ix, row)| change_row(ix, row, cx))).into_any_element(),
+                Load::Ready(list) => {
+                    let rows = div().flex().flex_col().children(list.rows.iter().enumerate().map(|(ix, row)| change_row(ix, row, cx)));
+                    let more = list.rows.len() > CHANGES_SHOWN;
+                    div().flex().flex_col().child(super::capped_to(CHANGES_CAP, CHANGES_SCROLL, scroll, rows)).when(more, |d| d.child(open_all(list.rows.len(), cx))).into_any_element()
+                }
                 _ => div().into_any_element(),
             },
         },
     };
     div().flex().flex_col().child(ui::section_label("Changes")).child(body)
+}
+
+/// Under a list longer than the rail shows: the count and the way to the diff view, where every file has room.
+fn open_all(files: usize, cx: &mut Context<ConversationView>) -> impl IntoElement {
+    div()
+        .id("conversation-changes-open-all")
+        .debug_selector(|| "conversation-changes-open-all".into())
+        .pt(z(space::TIGHT))
+        .text_size(z(tokens::text::DETAIL))
+        .text_color(c("muted"))
+        .cursor_pointer()
+        .hover(|s| s.text_color(c("foreground")))
+        .on_click(cx.listener(|_, _, _, cx| cx.emit(ConversationViewEvent::OpenDiff)))
+        .child(format!("{files} files \u{b7} Open in diff view"))
 }
 
 fn change_row(ix: usize, row: &ChangeRow, cx: &mut Context<ConversationView>) -> AnyElement {

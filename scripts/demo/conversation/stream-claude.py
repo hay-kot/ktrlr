@@ -18,6 +18,9 @@ A message that contains "plan" gets a turn that first writes a todo list (a Todo
 one subagent (a Task call), each with its result, then answers. The conversation rail's Plan and
 Subagents sections draw from them.
 
+A message that contains "long" gets a turn whose Bash output and new file run to hundreds of lines,
+so the cards show their clipped previews and their capped scroll boxes.
+
 DEMO_STREAM_SPEED scales every delay (default 1; 0.2 for a quick run).
 """
 import json
@@ -147,6 +150,18 @@ def tool_call(session_id, message, name, tool_input, result, pause):
     out({"type": "user", "session_id": session_id, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tool, "content": result, "is_error": False}]}})
 
 
+LONG_OUTPUT = "\n".join(f"  ok {n:3} - login limiter case {n}" for n in range(1, 181)) + "\n\n180 passed in 4.2s"
+LONG_FILE = "\n".join([f"export const LIMIT_{n} = {{ path: '/api/v1/route-{n}', perMinute: {5 + n % 7} }};" for n in range(1, 121)])
+LONG_ANSWER = "All 180 limiter cases pass, and src/limits.ts lists a limit for every API route.".split(" ")
+
+
+def long_turn(session_id):
+    message = f"msg_{uuid.uuid4().hex[:12]}"
+    tool_call(session_id, message, "Bash", {"command": "npm test -- limiter", "description": "Run the limiter tests"}, LONG_OUTPUT, 1.0)
+    tool_call(session_id, message, "Write", {"file_path": "src/limits.ts", "content": LONG_FILE}, "File created successfully at: src/limits.ts", 0.5)
+    answer_with(session_id, LONG_ANSWER)
+
+
 def plan_turn(session_id):
     message = f"msg_{uuid.uuid4().hex[:12]}"
     event({"type": "message_start", "message": {"id": message}})
@@ -222,6 +237,8 @@ def main():
                 answer_with(session_id, NOTES)
             elif "skill" in content.lower():
                 skill_turn(session_id)
+            elif "long" in content.lower():
+                long_turn(session_id)
             elif "plan" in content.lower():
                 plan_turn(session_id)
             elif "ask" in content.lower():

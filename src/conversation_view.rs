@@ -112,6 +112,11 @@ fn gap_before(prev: Option<&str>, kind: &str, same_run: bool) -> f32 {
 /// Lines of a tool's output shown before "Show all", and of a diff or a new file shown in a card.
 const CLIPPED_LINES: usize = 10;
 const PREVIEW_LINES: usize = 12;
+/// The most an opened output, diff or pasted text takes in the feed before it scrolls in its card: about 24 lines of
+/// `text::DETAIL` mono (Hayden, t-faevrb1p: long Bash output and diffs took over the screen).
+const CARD_CAP: f32 = 400.0;
+/// The room a capped box keeps at its right for its scroll bar.
+const CAP_BAR_ROOM: f32 = 12.0;
 /// The hover group of an assistant reply, whose copy buttons show only while it is hovered.
 const REPLY_GROUP: &str = "conversation-reply";
 
@@ -131,6 +136,8 @@ pub struct ConversationView {
     files_asked: u64,
     /// Tool rows the person opened.
     open: HashSet<String>,
+    /// The scroll of each capped card, by its key: a card keeps its place while the feed draws it again.
+    scrolls: std::cell::RefCell<std::collections::HashMap<String, ScrollHandle>>,
     /// Picks on open question cards: request, then question id, then the picked labels.
     picked: std::collections::HashMap<String, std::collections::HashMap<String, Vec<String>>>,
     /// Each open question's "Other" field, by request and question id.
@@ -628,7 +635,25 @@ fn tool_frame() -> Div {
 
 /// A section of a tool frame with a copy button in its corner.
 fn copy_section(key: String, shown: String, copy: String, window: &mut Window, cx: &mut App) -> Div {
-    div().relative().p(z(space::ROW)).pr(z(36.0)).child(shown).child(div().absolute().top(z(4.0)).right(z(4.0)).child(ui::copy_button::copy_button(key, copy.into(), window, cx)))
+    div().relative().p(z(space::ROW)).pr(z(36.0)).child(shown).child(copy_corner(key, copy, window, cx))
+}
+
+fn copy_corner(key: String, copy: String, window: &mut Window, cx: &mut App) -> Div {
+    div().absolute().top(z(4.0)).right(z(4.0)).child(ui::copy_button::copy_button(key, copy.into(), window, cx))
+}
+
+/// `content` at most `CARD_CAP` tall, scrolling inside with the feed's scroll bar, so one long card never fills the pane.
+/// A card shorter than the cap draws as it is, with no bar.
+fn capped(key: &str, scroll: &ScrollHandle, content: impl IntoElement) -> Div {
+    capped_to(CARD_CAP, key, scroll, content)
+}
+
+fn capped_to(cap: f32, key: &str, scroll: &ScrollHandle, content: impl IntoElement) -> Div {
+    let selector = format!("conversation-cap-{key}");
+    // The bar draws over the box's right edge: the content keeps that room, so the bar never covers a line's end.
+    let body = div().id(SharedString::from(selector.clone())).debug_selector(move || selector).max_h(z(cap)).overflow_y_scroll().track_scroll(scroll).child(div().pr(z(CAP_BAR_ROOM)).child(content));
+    let bar = gpui_base::Scrollbar::vertical(scroll).id(SharedString::from(format!("conversation-cap-bar-{key}"))).mode(gpui_base::ScrollbarMode::Always);
+    div().relative().child(body).child(div().absolute().inset_0().child(bar))
 }
 
 /// The todo list the daemon read from the call (`tool.todos`), drawn as the rail's Plan draws it.
@@ -772,6 +797,7 @@ impl ConversationView {
             completion_closed: None,
             files_asked: 0,
             open: HashSet::new(),
+            scrolls: Default::default(),
             picked: std::collections::HashMap::new(),
             others: std::collections::HashMap::new(),
             plan_notes: std::collections::HashMap::new(),
@@ -1187,6 +1213,11 @@ impl ConversationView {
     }
 
     /// Opens or closes the part `key` of item `id` (a tool row, an event, a paste) and remeasures that item's row.
+    /// The scroll of the capped card `key`, made on its first draw.
+    fn scroll(&self, key: &str) -> ScrollHandle {
+        self.scrolls.borrow_mut().entry(key.to_owned()).or_default().clone()
+    }
+
     fn toggle(&mut self, id: &str, key: &str, cx: &mut Context<Self>) {
         if !self.open.remove(key) {
             self.open.insert(key.to_owned());
@@ -1310,7 +1341,7 @@ impl ConversationView {
                                 .child(ui::icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, sidebar_icons::CHEVRON, c("dim")))
                                 .child(format!("Pasted text \u{b7} {lines} {}", if lines == 1 { "line" } else { "lines" })),
                         )
-                        .when(open, |d| d.child(code_block(&pasted)))
+                        .when(open, |d| d.child(code_block(&key, &self.scroll(&key), &pasted)))
                         .into_any_element()
                 }
             })
@@ -1433,7 +1464,7 @@ impl ConversationView {
                     .child(ui::icon(icon, sidebar_icons::ROW_ICON, tone))
                     .child(div().flex_1().min_w_0().truncate().text_size(z(tokens::text::DETAIL)).text_color(tone).child(event["summary"].as_str().unwrap_or_default().to_owned())),
             )
-            .when(open, |d| d.child(div().pl(z(RUN_INSET)).child(code_block(&text_owned(item, "text")))))
+            .when(open, |d| d.child(div().pl(z(RUN_INSET)).child(code_block(id, &self.scroll(id), &text_owned(item, "text")))))
             .when(!images.is_empty(), |d| d.child(div().pl(z(RUN_INSET)).child(self.thumbnails(id, &images, cx))))
             .into_any_element()
     }
@@ -1901,7 +1932,8 @@ impl ConversationView {
             ToolKind::Other => {
                 let rows = input_rows(input);
                 if !rows.is_empty() {
-                    frame = frame.child(div().flex().flex_col().gap(z(space::TIGHT)).p(z(space::ROW)).children(rows));
+                    let key = format!("{id}\u{0}input");
+                    frame = frame.child(capped(&key, &self.scroll(&key), div().flex().flex_col().gap(z(space::TIGHT)).p(z(space::ROW)).children(rows)));
                 }
                 if !output.is_empty() {
                     frame = frame.child(self.output_section(id, output, window, cx).border_t_1().border_color(c("border")));
@@ -1912,10 +1944,14 @@ impl ConversationView {
     }
 
     /// The changed lines of each file, at most `PREVIEW_LINES` in all, as the diff view draws them. A path heads each file
-    /// when there are several. A session with a checkout offers its diff view for the rest.
+    /// when there are several. "Show all" opens the rest in the card, which scrolls past `CARD_CAP`, and a session with a
+    /// checkout offers its diff view too.
     fn diff_section(&self, id: &str, files: &[(String, Vec<Line>)], cx: &mut Context<Self>) -> Div {
         let several = files.len() > 1;
-        let mut room = PREVIEW_LINES;
+        let all_key = format!("{id}\u{0}diff");
+        let all = self.open.contains(&all_key);
+        let total: usize = files.iter().map(|(_, lines)| lines.iter().filter(|l| matches!(l, Line::Row(_))).count()).sum();
+        let mut room = if all { usize::MAX } else { PREVIEW_LINES };
         let mut hidden = 0;
         let mut section = div().flex().flex_col().py(z(space::TIGHT));
         for (path, lines) in files {
@@ -1940,10 +1976,12 @@ impl ConversationView {
             }
             section = section.child(inline_diff::element(path, &shown));
         }
+        let section = if all { div().child(capped(&all_key, &self.scroll(&all_key), section)) } else { section };
         let has_checkout = daemon::with_sessions(|d| d.items.get(&self.session).is_some_and(|s| s["kind"] == "code"));
-        if hidden == 0 && !has_checkout {
+        if hidden == 0 && !all && !has_checkout {
             return section;
         }
+        let (item_id, toggle_key) = (id.to_owned(), all_key.clone());
         let footer = div()
             .flex()
             .items_center()
@@ -1951,7 +1989,21 @@ impl ConversationView {
             .px(z(8.0))
             .pt(z(space::TIGHT))
             .text_size(z(tokens::text::DETAIL))
-            .when(hidden > 0, |d| d.child(div().text_color(c("dim")).child(format!("{hidden} more lines"))))
+            .when(hidden > 0 || all, |d| {
+                d.child(
+                    div()
+                        .id(SharedString::from(format!("conversation-diff-all-{id}")))
+                        .debug_selector({
+                            let selector = format!("conversation-diff-all-{id}");
+                            move || selector
+                        })
+                        .text_color(c("dim"))
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(c("foreground")))
+                        .on_click(cx.listener(move |this, _, _, cx| this.toggle(&item_id, &toggle_key, cx)))
+                        .child(if all { "Show less".to_owned() } else { format!("Show all {total} lines") }),
+                )
+            })
             .when(has_checkout, |d| {
                 d.child(
                     div()
@@ -1973,7 +2025,13 @@ impl ConversationView {
         let (shown, total) = clip_lines(output, if all { usize::MAX } else { CLIPPED_LINES });
         let item_id = id.to_owned();
         let toggle_key = key.clone();
-        copy_section(format!("{id}-out"), shown, output.to_owned(), window, cx).when(total > CLIPPED_LINES, |d| {
+        let section = if all {
+            let text = div().p(z(space::ROW)).pr(z(36.0)).child(shown);
+            div().relative().child(capped(&format!("{id}-out"), &self.scroll(&key), text)).child(copy_corner(format!("{id}-out"), output.to_owned(), window, cx))
+        } else {
+            copy_section(format!("{id}-out"), shown, output.to_owned(), window, cx)
+        };
+        section.when(total > CLIPPED_LINES, |d| {
             d.child(
                 div()
                     .id(SharedString::from(format!("conversation-all-{id}")))
@@ -2590,16 +2648,15 @@ fn without_image_tokens(text: &str) -> String {
     out
 }
 
-/// Raw text in a code block, at most `OUTPUT_LINES` lines.
-fn code_block(raw: &str) -> impl IntoElement {
+/// Raw text in a code block, at most `OUTPUT_LINES` lines, scrolling in the block past `CARD_CAP`.
+fn code_block(key: &str, scroll: &ScrollHandle, raw: &str) -> impl IntoElement {
     let lines: Vec<&str> = raw.lines().collect();
     let hidden = lines.len().saturating_sub(OUTPUT_LINES);
     let shown = lines[..lines.len() - hidden].join("\n");
     div()
         .flex()
         .flex_col()
-        .gap(z(space::STACK))
-        .p(z(space::ROW))
+        .overflow_hidden()
         .rounded(z(tokens::radius::MD))
         .border_1()
         .border_color(c("border"))
@@ -2607,8 +2664,8 @@ fn code_block(raw: &str) -> impl IntoElement {
         .text_color(c("code_foreground"))
         .font_family(mono())
         .text_size(z(tokens::text::DETAIL))
-        .child(div().child(shown))
-        .when(hidden > 0, |d| d.child(div().text_color(c("dim")).child(format!("{hidden} more lines"))))
+        .child(capped(key, scroll, div().p(z(space::ROW)).child(shown)))
+        .when(hidden > 0, |d| d.child(div().px(z(space::ROW)).pb(z(space::ROW)).text_color(c("dim")).child(format!("{hidden} more lines"))))
 }
 
 fn turn_clock(id: impl Into<ElementId>, started_at: u64) -> impl IntoElement {
@@ -3007,8 +3064,16 @@ impl Render for ConversationView {
             .absolute()
             .size_full();
             let column = div().relative().flex().flex_col().flex_1().min_w_0().h_full().child(measure_room).child(body).children(error).child(composer_area);
-            root.child(div().flex().flex_1().min_h_0().child(column).child(rail::panel(&self.rail, self.plan_steps(), self.plan_empty(), &self.changes, self.subagents(), cx)))
-                .when(self.rail.resizing(), |d| d.child(SideWidth::drag_listener(|v: &mut Self| &mut v.rail, cx)))
+            root.child(div().flex().flex_1().min_h_0().child(column).child(rail::panel(
+                &self.rail,
+                self.plan_steps(),
+                self.plan_empty(),
+                &self.changes,
+                &self.scroll(rail::CHANGES_SCROLL),
+                self.subagents(),
+                cx,
+            )))
+            .when(self.rail.resizing(), |d| d.child(SideWidth::drag_listener(|v: &mut Self| &mut v.rail, cx)))
         } else {
             root.child(body).children(error).child(composer_area)
         };
@@ -3601,6 +3666,106 @@ mod tests {
             use gpui::{ParentElement as _, Styled as _};
             gpui::div().w(gpui::px(self.1)).h(gpui::px(600.0)).child(self.0.clone())
         }
+    }
+
+    fn open_card(view: &gpui::Entity<super::ConversationView>, cx: &mut gpui::VisualTestContext, id: &str, all: &str) {
+        view.update(cx, |view, cx| {
+            view.open.extend([super::run_key(id), id.to_owned(), all.to_owned()]);
+            view.sync_list();
+            view.list.remeasure();
+            cx.notify();
+        });
+        redraw(cx);
+    }
+
+    /// t-faevrb1p: a long Bash output opened in full scrolls inside its card at `CARD_CAP`, so the card never takes the
+    /// pane, and closed it shows its first lines with no scroll box.
+    #[gpui::test]
+    fn a_long_output_opened_in_full_scrolls_in_its_capped_card(cx: &mut gpui::TestAppContext) {
+        use crate::daemon;
+        use gpui::AppContext as _;
+        cx.update(gpui_base::init);
+        let session = "s-cap-output-test";
+        let output = (1..=300).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
+        let bash = json!({"id": "b1", "kind": "tool", "tool": {"name": "Bash", "kind": "shell", "status": "done", "input": {"command": "cargo test"}, "output": output}});
+        daemon::set_conversation(session, None, json!({"view": "conversation", "agent": "claude", "status": "idle", "items": [{"id": "u1", "kind": "user", "text": "Run it"}, bash]}));
+        let (pane, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| super::ConversationView::from_props(&json!({"session": session}), window, cx));
+            Pane(view)
+        });
+        let view = pane.read_with(cx, |p, _| p.0.clone());
+        open_card(&view, cx, "b1", "b1");
+        assert!(cx.debug_bounds("conversation-cap-b1-out").is_none(), "the first lines show without a scroll box");
+
+        open_card(&view, cx, "b1", "b1\u{0}all");
+        let card = cx.debug_bounds("conversation-cap-b1-out").expect("the whole output in its capped box");
+        assert!(f32::from(card.size.height) <= super::CARD_CAP + 0.5, "the card stops at the cap: {card:?}");
+        let scrolls = view.read_with(cx, |view, _| view.scroll("b1\u{0}all").max_offset().y);
+        assert!(scrolls > gpui::px(0.0), "the rest of the output scrolls in the card");
+    }
+
+    /// t-faevrb1p: a new file's card shows its first lines, and "Show all" opens the rest in a box capped at `CARD_CAP`.
+    #[gpui::test]
+    fn a_long_diff_opened_in_full_scrolls_in_its_capped_card(cx: &mut gpui::TestAppContext) {
+        use crate::daemon;
+        use gpui::AppContext as _;
+        cx.update(gpui_base::init);
+        let session = "s-cap-diff-test";
+        let content = (1..=200).map(|n| format!("let v{n} = {n};")).collect::<Vec<_>>().join("\n");
+        let write = json!({"id": "w1", "kind": "tool", "tool": {"name": "Write", "kind": "write", "status": "done", "input": {"file_path": "src/big.rs", "content": content}}});
+        daemon::set_conversation(session, None, json!({"view": "conversation", "agent": "claude", "status": "idle", "items": [{"id": "u1", "kind": "user", "text": "Write it"}, write]}));
+        let (pane, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| super::ConversationView::from_props(&json!({"session": session}), window, cx));
+            Pane(view)
+        });
+        let view = pane.read_with(cx, |p, _| p.0.clone());
+        open_card(&view, cx, "w1", "w1");
+        assert!(cx.debug_bounds("conversation-diff-all-w1").is_some(), "a clipped diff offers Show all");
+        assert!(cx.debug_bounds("conversation-cap-w1\u{0}diff").is_none(), "the preview has no scroll box");
+
+        open_card(&view, cx, "w1", "w1\u{0}diff");
+        let card = cx.debug_bounds("conversation-cap-w1\u{0}diff").expect("the whole diff in its capped box");
+        assert!(f32::from(card.size.height) <= super::CARD_CAP + 0.5, "the card stops at the cap: {card:?}");
+        let scrolls = view.read_with(cx, |view, _| view.scroll("w1\u{0}diff").max_offset().y);
+        assert!(scrolls > gpui::px(0.0), "the rest of the file scrolls in the card");
+    }
+
+    /// t-faevrb1p: the rail's Changes list scrolls past ten files and offers the diff view, so Subagents stays in reach.
+    #[gpui::test]
+    fn a_long_changes_list_scrolls_in_the_rail_and_offers_the_diff_view(cx: &mut gpui::TestAppContext) {
+        use crate::daemon;
+        use crate::diff_view::data::{ChangedFile, Changes};
+        use gpui::AppContext as _;
+        cx.update(gpui_base::init);
+        let session = "s-cap-rail-test";
+        daemon::set_conversation(session, None, json!({"view": "conversation", "agent": "claude", "status": "idle", "items": [{"id": "u1", "kind": "user", "text": "Hi"}]}));
+        let (pane, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| super::ConversationView::from_props(&json!({"session": session}), window, cx));
+            SizedPane(view, 1400.0)
+        });
+        let view = pane.read_with(cx, |p, _| p.0.clone());
+        let list = |n: usize| {
+            let files = (0..n).map(|i| ChangedFile { path: format!("src/file_{i}.rs"), old_path: None, status: "modified".into(), additions: 1, deletions: 1, binary: false }).collect();
+            super::rail::ChangeList::from_changes(&Changes { files, ..Changes::default() })
+        };
+        let show = |cx: &mut gpui::VisualTestContext, n: usize| {
+            view.update(cx, |view, cx| {
+                view.changes = crate::ui::Load::Ready(list(n));
+                cx.notify();
+            });
+            redraw(cx);
+            redraw(cx);
+        };
+        show(cx, 3);
+        assert!(cx.debug_bounds("conversation-rail").is_some(), "the rail drawn at a wide pane");
+        assert!(cx.debug_bounds("conversation-changes-open-all").is_none(), "a short list needs no way out");
+
+        show(cx, 30);
+        let list_box = cx.debug_bounds("conversation-cap-rail-changes").expect("the changes in their capped box");
+        assert!(f32::from(list_box.size.height) <= super::rail::CHANGES_CAP + 0.5, "the list stops at the cap: {list_box:?}");
+        assert!(cx.debug_bounds("conversation-changes-open-all").is_some(), "a long list offers the diff view");
+        let scrolls = view.read_with(cx, |view, _| view.scroll(super::rail::CHANGES_SCROLL).max_offset().y);
+        assert!(scrolls > gpui::px(0.0), "the other files scroll in the list");
     }
 
     /// The rail is drawn from the wide point up, and the button that hides it keeps its place at every width.
