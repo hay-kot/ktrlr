@@ -119,6 +119,7 @@ Every feature is multi-machine from the start (`.hive/design-docs/ktrlr-architec
 - Every record and id names its machine (`box/t7`, `box/session/<id>`), even while `local` is the only one.
 - Lists merge every machine with a machine label or group, and create flows ask which machine (default local).
 - Code that assumes the app and the daemon share a disk, or that there is one daemon, is a bug: fix it when you find it.
+- What an agent (claude, codex, pi) can do is the daemon's to say: the app shows the flags and lists it is sent and does not branch on agent names. `the_app_names_agent_programs_only_where_listed` in `tests/architecture.rs` holds the remaining exceptions.
 
 Read `.claude/skills/multi-machine/SKILL.md` before you add or change an op, a record, an event, a config key, a path, a process spawn, a create flow or a view of domain data. It is the rule as a checklist, with ktrlr examples and the mistakes Hive made. `tests/multi_machine.rs` checks the mechanical parts (every op takes a machine, every table has one, the app reaches domain data only through the daemon), and the gate reviews each new commit against the checklist before it releases.
 
