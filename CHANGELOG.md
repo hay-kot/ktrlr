@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Fixes
+
+- After Claude reads a large image, the conversation view no longer shows Claude's own note about the image's size as a message from you.
+
 ## [0.1.182] - 2026-12-09
 
 ### Sessions

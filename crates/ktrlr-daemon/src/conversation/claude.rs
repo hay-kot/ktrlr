@@ -455,7 +455,9 @@ impl Fold {
 
 fn user(items: &mut Transcript, record: &Value) -> Vec<String> {
     let content = &record["message"]["content"];
-    if record["isMeta"] == true {
+    // Harness text, not the person's: claude marks it `isMeta` in its file and `isSynthetic` in the stream, as with the
+    // note it adds after reading an image it shrank ("[Image: original 3200x600, displayed at 2576x483. ...]").
+    if record["isMeta"] == true || record["isSynthetic"] == true {
         return meta(items, record, content);
     }
     let mut changed = Vec::new();
@@ -900,6 +902,22 @@ mod tests {
         let (items, _) = fold(&[init, said("m1", "ok"), hook("h1"), feedback, said("m2", "BANANA"), result("BANANA")]);
         let events: Vec<_> = items.items.iter().filter(|i| i.kind == ItemKind::Event).map(|i| i.id.as_str()).collect();
         assert_eq!(events, ["u2"], "a hook inside the turn shows once, from claude's own feedback record");
+    }
+
+    /// t-7vt5xrsz: the lines as claude 2.1 writes them after a Read of an image it shrank, from the stream and from its file.
+    #[test]
+    fn the_note_claude_adds_to_a_shrunk_image_is_not_the_persons_message() {
+        let note = "[Image: original 3200x600, displayed at 2576x483. Multiply coordinates by 1.24 to map to original image.]";
+        let call = json!({"type": "assistant", "message": {"id": "m1", "role": "assistant", "content": [{"type": "tool_use", "id": "toolu_r", "name": "Read", "input": {"file_path": "/w/wide.png"}}]}});
+        let image = json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="}});
+        let result = json!({"type": "user", "uuid": "r1", "parent_tool_use_id": null, "message": {"role": "user", "content": [{"tool_use_id": "toolu_r", "type": "tool_result", "content": [image]}]}});
+        let stream = json!({"type": "user", "parent_tool_use_id": null, "uuid": "n1", "isSynthetic": true, "message": {"role": "user", "content": [{"type": "text", "text": note}]}});
+        let file = json!({"type": "user", "uuid": "n2", "parentUuid": "r1", "isMeta": true, "promptId": "p1", "message": {"role": "user", "content": note}});
+        for line in [stream, file] {
+            let (items, _) = fold(&[call.clone(), result.clone(), line.clone()]);
+            let kinds: Vec<_> = items.items.iter().map(|i| (i.id.as_str(), i.kind)).collect();
+            assert_eq!(kinds, [("toolu_r", ItemKind::Tool)], "{line}");
+        }
     }
 
     #[test]
