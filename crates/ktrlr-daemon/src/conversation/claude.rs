@@ -790,13 +790,13 @@ impl AgentAdapter for Adapter {
         let session = &slot.session;
         if let (Some(id), Some(store)) = (&session.agent_session_id, self.store(inner))
             && let Some(file) = store.file(&session.path, id)
-            && let Ok(text) = std::fs::read_to_string(&file)
+            && let Some(text) = super::store::read_transcript(&session.id, self.name(), &file)
         {
+            let (records, dropped) = super::store::json_lines(&text);
+            super::store::log_dropped(&session.id, self.name(), &file, dropped);
             let mut fold = Fold::default();
-            for line in text.lines() {
-                if let Ok(record) = serde_json::from_str::<Value>(line) {
-                    fold.apply(&mut transcript, &record);
-                }
+            for record in &records {
+                fold.apply(&mut transcript, record);
             }
             transcript.items.iter_mut().for_each(adapter::settle);
         }

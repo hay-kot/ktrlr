@@ -1624,10 +1624,18 @@ fn read_stderr(stderr: impl Read, tail: &Mutex<String>) {
 }
 
 fn read_stdout(inner: &Arc<Inner>, key: &ConvKey, generation: u64, stdout: impl Read, child: &Mutex<Child>, tail: &Mutex<String>) {
+    let mut dropped = 0usize;
     for line in BufReader::new(stdout).lines() {
         let Ok(line) = line else { break };
-        let Ok(record) = serde_json::from_str::<Value>(&line) else { continue };
+        let Ok(record) = serde_json::from_str::<Value>(&line) else {
+            dropped += usize::from(!line.trim().is_empty());
+            continue;
+        };
         apply(inner, key, generation, &record);
+    }
+    // By count only: a line the agent printed is the conversation's, and may quote the person's files.
+    if dropped > 0 {
+        tracing::info!(conversation = %key.address(), dropped, "the agent printed lines on stdout that are not JSON records");
     }
     let status = lock(child).wait();
     let pid = lock(child).id();

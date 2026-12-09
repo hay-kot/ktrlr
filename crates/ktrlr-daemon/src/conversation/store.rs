@@ -14,6 +14,33 @@ pub(crate) struct HistoryMeta {
 }
 
 /// One agent's conversation files under one config folder. `cwd` is a session's working folder as text.
+/// The text of a transcript file for a history read. A file that cannot be read logs why, with its path; the text never
+/// reaches the log, because it is the conversation.
+pub(crate) fn read_transcript(session: &str, agent: &str, file: &std::path::Path) -> Option<String> {
+    match std::fs::read_to_string(file) {
+        Ok(text) => Some(text),
+        Err(e) => {
+            tracing::warn!(session, agent, file = %file.display(), "cannot read the agent's transcript: {e}");
+            None
+        }
+    }
+}
+
+/// The JSON records of a JSONL transcript, and the number of lines that do not parse (blank lines aside). The count is for
+/// the log; the lines never are, because they hold the conversation.
+pub(crate) fn json_lines(text: &str) -> (Vec<serde_json::Value>, usize) {
+    let mut dropped = 0;
+    let records = text.lines().filter(|line| !line.trim().is_empty()).filter_map(|line| serde_json::from_str(line).map_err(|_| dropped += 1).ok()).collect();
+    (records, dropped)
+}
+
+/// Logs a history read that dropped lines, by count. A line still being written when the read ran also counts.
+pub(crate) fn log_dropped(session: &str, agent: &str, file: &std::path::Path, dropped: usize) {
+    if dropped > 0 {
+        tracing::info!(session, agent, file = %file.display(), dropped, "transcript lines that do not parse were left out of the history");
+    }
+}
+
 pub(crate) trait TranscriptStore {
     /// Whether the agent keeps conversation `id`, so a new process can resume it. Without a `cwd` the whole store is
     /// probed. True where the store cannot tell, since a wrong "absent" abandons a real conversation without a word.
@@ -40,4 +67,16 @@ pub(crate) trait TranscriptStore {
 pub(super) fn find_by_suffix(mut files: impl Iterator<Item = PathBuf>, id: &str) -> Option<PathBuf> {
     let suffix = format!("-{id}.jsonl");
     files.find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().ends_with(&suffix)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::json_lines;
+
+    #[test]
+    fn a_transcript_line_that_does_not_parse_is_counted_and_left_out() {
+        let (records, dropped) = json_lines("{\"type\":\"user\"}\n\n{\"type\":\"assist\n{\"type\":\"assistant\"}\n");
+        assert_eq!(records.len(), 2);
+        assert_eq!(dropped, 1, "a blank line is not a dropped one");
+    }
 }

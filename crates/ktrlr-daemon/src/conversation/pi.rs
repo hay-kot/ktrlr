@@ -202,13 +202,17 @@ impl TranscriptStore for Store {
     }
 }
 
+#[cfg(test)]
+fn load(text: &str) -> Transcript {
+    load_entries(super::store::json_lines(text).0)
+}
+
 /// The conversation in a session file: the messages on the branch that ends at the last entry, as items.
 ///
 /// A session file is a tree (`docs/session-format.md`): each entry names its parent, and `/tree` moves to another
 /// branch by appending under an earlier entry. The last entry is where pi continues, so its line of parents is what
 /// the agent remembers. A move with `/tree` that appended nothing yet still reads as the branch before it.
-pub(crate) fn load(text: &str) -> Transcript {
-    let entries: Vec<Value> = text.lines().filter_map(|line| serde_json::from_str(line).ok()).collect();
+fn load_entries(entries: Vec<Value>) -> Transcript {
     let by_id: std::collections::HashMap<&str, &Value> = entries.iter().filter_map(|e| Some((e["id"].as_str()?, e))).collect();
     let mut branch = Vec::new();
     let mut at = entries.iter().rev().find(|e| e["type"] != "session" && e["id"].is_string());
@@ -511,9 +515,11 @@ impl AgentAdapter for Adapter {
         let session = &slot.session;
         if let (Some(id), Some(store)) = (&session.agent_session_id, self.store(inner))
             && let Some(file) = store.file(&session.path, id)
-            && let Ok(text) = std::fs::read_to_string(&file)
+            && let Some(text) = super::store::read_transcript(&session.id, self.name(), &file)
         {
-            return Ok(load(&text));
+            let (entries, dropped) = super::store::json_lines(&text);
+            super::store::log_dropped(&session.id, self.name(), &file, dropped);
+            return Ok(load_entries(entries));
         }
         Ok(Transcript::default())
     }
