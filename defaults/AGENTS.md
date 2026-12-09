@@ -1906,7 +1906,9 @@ doesn't show.
   risky one. claude changes mode at once, also mid-turn; codex takes the new
   preset when its process starts again, so an idle one restarts on the next
   message and a working one refuses. pi has no modes and no chip.
-  `conversation.show` answers `mode` and `modes`; `conversation.mode
+  `conversation.show` answers `mode`, `modes` and `mode_info` (per mode its
+  `value`, `label`, `hint`, whether Shift+Tab `cycles` through it and
+  whether it is `risky`); `conversation.mode
   {session, mode}` sets it from a script.
 - The session keeps the agent's model and effort (thinking level) the same way
   (session props `ktrlr.model` and `ktrlr.effort`, in the CLI's own words):
@@ -3281,7 +3283,8 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
 - A session's life: `ktrl session stop <session>` ends its terminals and
   keeps the checkout and the name (state `stopped`); `ktrl session start
   <session>` runs its agent (no prompt) and shells again in the same
-  checkout. A session whose last terminal ends on its own (every tab closed)
+  checkout; an agent left in the conversation view comes back there, on the
+  same conversation (extra agent terminals do not come back). A session whose last terminal ends on its own (every tab closed)
   becomes `stopped` too, never failed or deleted. `ktrl session open <session>
   agent|shell|<name>` starts one terminal in it, and a stopped session becomes
   active. A session with no open tab shows an empty view in the app with Start
@@ -3298,13 +3301,23 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   repository and deletes the oldest above it. Both refuse with a `conflict` (the risk is in the error's
   `detail`) when the checkout has work at risk, unless `--force`. A folder
   given by `--path` is never reset, removed or risk-checked by them.
+- A session's branch: `ktrl branch list <session>` answers the `current`
+  branch (or the detached `head`), `dirty`, the `local` and `remote` branches
+  and the `prefix` the rules start a new branch with. `ktrl branch switch
+  <session> <branch> [--create]` runs git switch in the checkout, on its
+  machine; `origin/x` switches to a local `x` that tracks it. It refuses a
+  checkout with changed tracked files (untracked files go along; with
+  `--create` the new branch takes the changes along) and a branch another
+  worktree has checked out.
 - A session's agent in the conversation view (experimental, claude, codex and
   pi sessions and chats; see "The conversation view"): `ktrl conversation
   switch <session> conversation|terminal [--force]` moves the agent between its
   terminal and a structured process on the same conversation (a working agent
   is refused without `--force`). `ktrl conversation show <session>` answers
   the view, the `status` (starting, working, blocked, idle, stopped) and the
-  `items`: user and assistant messages, thinking, tool calls and notices.
+  `items`: user and assistant messages, thinking, tool calls, notices and
+  harness `event`s. A tool item's `tool.kind` groups it (shell, read, write,
+  edit, grep, glob, web, todo, agent, skill; absent for MCP tools).
   `ktrl conversation send <session> "text" [--attach <path>]...` sends the next turn and starts the
   agent's process when none runs (a switch to the conversation, or opening
   the view, already starts it idle). `--attach` names a file that exists on the
@@ -3688,7 +3701,11 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `schedule.changed` carries `machine`, `workspace` and `schedule`).
 - `ktrl mcp --tools tasks,sessions` serves ops as MCP tools on stdio.
   `ktrl ops` prints every op with its schemas.
-- `ktrl daemon status`, `ktrl daemon stop`. The daemon's settings are
+- `ktrl daemon status`, `ktrl daemon stop`. The daemon writes `daemon.log`
+  in its data folder (`ktrl daemon paths` names it) as plain text: failed,
+  refused and slow ops, session and run starts and ends, plugin changes,
+  machine links, refused config reloads and panics. The data folder is 0700
+  and its files 0600. The daemon's settings are
   `daemon.json` in this folder: `log` (a tracing filter, default `info`),
   `user` (who writes are recorded as; `ktrl user set` writes it),
   `workspaces` (folders whose direct children are repos, `~` expands) and
