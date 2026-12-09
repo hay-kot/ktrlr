@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Improvements
+
+- Breaking: a layout's pane area is `{"panes": "active"}` (was `{"tab": "active"}`, and `{"context": "active"}` in 0.1.0 layouts). A layout in the app home that used an old word is rewritten on start, with the layouts' saved clicks (backup in backups/). A plugin's layout is not written: it still loads and says which word to change in its layout notes.
+
 ### Chats
 
 #### Fixes

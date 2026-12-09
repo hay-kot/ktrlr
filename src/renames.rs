@@ -32,10 +32,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
 type Rule = fn(&mut Value) -> Vec<String>;
 
 /// Rules for `layouts/*.json`, and for a layout file read from outside the home.
-const LAYOUT_RULES: &[Rule] = &[scope_bar_is_filter_bar];
+const LAYOUT_RULES: &[Rule] = &[scope_bar_is_filter_bar, pane_area_is_panes];
 
 /// Rules for `layouts/.state/*.json`, the clicks keyed by node id.
-const STATE_RULES: &[Rule] = &[scope_bar_clicks_are_filter_bar_clicks];
+const STATE_RULES: &[Rule] = &[scope_bar_clicks_are_filter_bar_clicks, pane_area_in_clicked_file];
 
 /// Rules for `keys.json` and `keys.macos.json` in the home.
 const KEYS_RULES: &[Rule] = &[renamed_commands_in_keys];
@@ -155,6 +155,47 @@ fn rename_in_layout(value: &mut Value, key: Option<&str>) -> bool {
         _ => {}
     }
     changed
+}
+
+/// A block's pane area was `{"tab": "active"}` (0.1.0 layouts: `{"context": "active"}`); it is `{"panes": "active"}`. Only a
+/// block's `content` object changes, so a `props.tab` or a `tab` anywhere else stays.
+fn pane_area_is_panes(layout: &mut Value) -> Vec<String> {
+    if rename_pane_area(layout, None) { vec![TAB_IS_PANES.to_owned()] } else { Vec::new() }
+}
+
+const TAB_IS_PANES: &str = "\"tab\" is now \"panes\"";
+
+fn rename_pane_area(value: &mut Value, key: Option<&str>) -> bool {
+    let mut changed = false;
+    match value {
+        Value::Object(map) => {
+            if key == Some("content") && !map.contains_key("panes") {
+                for old in ["tab", "context"] {
+                    if map.get(old).is_some_and(Value::is_string) {
+                        changed |= rename_key(map, old, "panes");
+                        break;
+                    }
+                }
+            }
+            for (child_key, child) in map.iter_mut() {
+                changed |= rename_pane_area(child, Some(child_key));
+            }
+        }
+        Value::Array(list) => {
+            for child in list {
+                changed |= rename_pane_area(child, None);
+            }
+        }
+        _ => {}
+    }
+    changed
+}
+
+fn pane_area_in_clicked_file(state: &mut Value) -> Vec<String> {
+    match state.get_mut("file") {
+        Some(file) => pane_area_is_panes(file),
+        None => Vec::new(),
+    }
 }
 
 /// Moves `old` to `new` in an object. A `new` that is already there wins, and the old one goes.
@@ -443,5 +484,58 @@ mod tests {
         let text = std::fs::read_to_string(home.join("layouts/mine.json")).unwrap();
         assert!(text.find("\"id\"").unwrap() < text.find("\"type\"").unwrap() && text.find("\"type\"").unwrap() < text.find("\"children\"").unwrap(), "{text}");
         std::fs::remove_dir_all(home).unwrap();
+    }
+
+    const OLD_PANES: &str = r#"{"id":"root","type":"row","children":[
+      {"id":"main","type":"block","content":{"tab":"active","pane":{"gap":1}}},
+      {"id":"old","type":"block","content":{"context":"active"}},
+      {"id":"side","type":"block","content":{"view":"tasks","props":{"tab":"board"}}},
+      {"id":"mod","type":"block","content":{"mod":"menu","props":{"tab":"pane"}}}]}"#;
+
+    fn new_panes() -> Value {
+        json!({"id":"root","type":"row","children":[
+          {"id":"main","type":"block","content":{"panes":"active","pane":{"gap":1}}},
+          {"id":"old","type":"block","content":{"panes":"active"}},
+          {"id":"side","type":"block","content":{"view":"tasks","props":{"tab":"board"}}},
+          {"id":"mod","type":"block","content":{"mod":"menu","props":{"tab":"pane"}}}]})
+    }
+
+    #[test]
+    fn a_home_layout_and_a_saved_snapshot_name_the_pane_area_panes_after_a_backup() {
+        let home = scratch("panes");
+        std::fs::create_dir_all(home.join("layouts/.state")).unwrap();
+        std::fs::write(home.join("layouts/mine.json"), OLD_PANES).unwrap();
+        let state = format!(r#"{{"nodes":{{"main":{{"size":{{"px":3}}}}}},"file":{OLD_PANES}}}"#);
+        std::fs::write(home.join("layouts/.state/mine@mine-2.json"), &state).unwrap();
+        let at = crate::ui::time::unix_seconds("2026-12-09T12:00:00Z").unwrap() as u64;
+
+        let changed = migrate_home_with(&home, LAYOUT_RULES, STATE_RULES, KEYS_RULES, at);
+        assert_eq!(changed.len(), 2, "{changed:?}");
+        let read = |path: &str| serde_json::from_str::<Value>(&std::fs::read_to_string(home.join(path)).unwrap()).unwrap();
+        assert_eq!(read("layouts/mine.json"), new_panes());
+        assert_eq!(read("layouts/.state/mine@mine-2.json"), json!({"nodes":{"main":{"size":{"px":3}}},"file":new_panes()}));
+        let backups = home.join("backups/20261209T120000Z-renames/layouts");
+        assert_eq!(std::fs::read_to_string(backups.join("mine.json")).unwrap(), OLD_PANES);
+        assert_eq!(std::fs::read_to_string(backups.join(".state/mine@mine-2.json")).unwrap(), state);
+
+        assert!(migrate_home_with(&home, LAYOUT_RULES, STATE_RULES, KEYS_RULES, at + 60).is_empty());
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn a_tab_key_outside_a_blocks_content_stays() {
+        let mut layout = json!({"id":"root","type":"block","tab":"active","props":{"tab":"x"},"content":{"view":"tasks","props":{"tab":"board"}}});
+        let before = layout.clone();
+        assert!(migrate_layout_in_memory(&mut layout).is_empty());
+        assert_eq!(layout, before);
+    }
+
+    #[test]
+    fn a_plugin_layout_with_the_old_pane_area_loads_and_names_the_new_word() {
+        // The exact text of a plugin layout in use (plugins/personal/personal/layouts/test.json).
+        let text = r#"{"id":"root","type":"row","children":[{"id":"main","type":"block","content":{"tab":"active"}}]}"#;
+        let (node, notes) = crate::layout::parse_file("/plugins/personal/layouts/test.json", text).unwrap();
+        assert_eq!(notes, ["/plugins/personal/layouts/test.json: \"tab\" is now \"panes\""]);
+        assert!(matches!(node.find("main").unwrap().content(), Some(crate::layout::Content::Panes { panes, .. }) if panes == "active"));
     }
 }

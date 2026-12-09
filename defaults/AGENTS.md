@@ -314,7 +314,7 @@ previous file aside as `<name>.json.old-<time>`.
 A layout is a tree of nodes. Four types:
 
 - `block`: shows content. `"content"` is `{ "mod": "<folder>", "props": {...} }`,
-  `{ "terminal": "t7" }`, `{ "tab": "active" }` (the shown tab's
+  `{ "terminal": "t7" }`, `{ "panes": "active" }` (the shown tab's
   terminals as it arranges them), or `{ "agent": "focused" }`. An agent block
   shows one terminal at full size. It shows the agent chosen by `agent.focus`,
   `agent.select`, `agent.next` or `agent.prev`. Otherwise it shows the focused
@@ -624,7 +624,7 @@ applies today), so the root sets the layout's look:
 The tab block says how each pane of the shown tab is wrapped:
 
 ```json
-{ "tab": "active",
+{ "panes": "active",
   "pane": { "gap": 6, "radius": 6, "background": "surface",
             "border": { "width": 1, "color": "border" }, "focus": { "width": 1, "color": "accent" },
             "header": { "content": { "mod": "sheet-pane" }, "height": 30, "position": "top", "reveal": "always" },
@@ -733,7 +733,7 @@ A small layout using the retained sidebar and tab mods:
     { "id": "work", "type": "column",
       "children": [
         { "id": "tabs", "type": "block", "size": { "px": 30 }, "content": { "mod": "sheet-tabs" } },
-        { "id": "main", "type": "block", "content": { "tab": "active",
+        { "id": "main", "type": "block", "content": { "panes": "active",
           "pane": { "gap": 6, "radius": 6, "border": { "width": 1, "color": "border" },
                     "focus": { "width": 1, "color": "accent" } } } } ] } ] }
 ```
@@ -2222,7 +2222,7 @@ A page is a top tab: a whole layout (`layouts/<name>.json`) with its own
 sidebar, under a tab bar (the `page-bar` mod) with back and forward through
 the tabs shown and a + right after the last tab. Switching pages is
 `layout.switch` underneath. Each page shows its own session: Code the code sessions
-(and chats shown in Code), a page of yours with a pane area (a `{"tab": "active"}`
+(and chats shown in Code), a page of yours with a pane area (a `{"panes": "active"}`
 block, such as a chats-only layout) the one you picked on it, and a page remembers
 its last one across switches and restarts.
 A form opened on a page stays on that page.

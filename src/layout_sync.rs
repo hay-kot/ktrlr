@@ -115,14 +115,14 @@ pub struct PaneClick {
 
 fn pane(n: &Node) -> Option<&PaneFrame> {
     match n.content() {
-        Some(Content::Context { pane, .. }) => pane.as_ref(),
+        Some(Content::Panes { pane, .. }) => pane.as_ref(),
         _ => None,
     }
 }
 
 fn pane_mut(n: &mut Node) -> Option<&mut PaneFrame> {
     match &mut n.kind {
-        Kind::Block { content: Content::Context { pane, .. } } => pane.as_mut(),
+        Kind::Block { content: Content::Panes { pane, .. } } => pane.as_mut(),
         _ => None,
     }
 }
@@ -607,7 +607,7 @@ mod tests {
     fn desktop_wallpaper_and_pixel_fit_are_clicks_not_structure_edits() {
         let file = node(json!({
             "id":"root", "type":"column", "font_size":16, "background":"#008080",
-            "children":[{"id":"main", "type":"block", "content":{"tab":"active","pane":{
+            "children":[{"id":"main", "type":"block", "content":{"panes": "active","pane":{
                 "header":{"content":{"mod":"win98"},"height":18},
                 "border":{"width":3,"color":"#c0c0c0"}, "focus":{"width":3,"color":"#c0c0c0"}
             }}}]
@@ -658,7 +658,7 @@ mod tests {
     fn an_edit_made_while_closed_beats_an_older_click() {
         let file = node(json!({ "id": "root", "type": "row", "children": [
             { "id": "side", "type": "block", "size": { "px": 240 }, "content": { "mod": "spaces" } },
-            { "id": "main", "type": "block", "size": { "px": 500 }, "content": { "tab": "active" } } ] }));
+            { "id": "main", "type": "block", "size": { "px": 500 }, "content": { "panes": "active" } } ] }));
         let mut now = file.clone();
         now.find_mut("side").unwrap().size = Some(Size::Px { px: 300.0 });
         now.find_mut("main").unwrap().size = Some(Size::Px { px: 600.0 });
@@ -680,7 +680,7 @@ mod tests {
             { "id": "topbar", "type": "block", "size": { "px": 40 }, "content": { "mod": "page-bar" } },
             { "id": "page", "type": "row", "children": [
                 { "id": "side", "type": "block", "size": { "px": 240 }, "content": { "mod": "spaces" } },
-                { "id": "main", "type": "block", "content": { "tab": "active" } } ] } ] }));
+                { "id": "main", "type": "block", "content": { "panes": "active" } } ] } ] }));
         let mut s = State::default();
         s.nodes.insert("topbar".into(), NodeState { size: Some(Size::Px { px: 90.0 }), ..Default::default() });
         s.nodes.insert("side".into(), NodeState { size: Some(Size::Px { px: 300.0 }), ..Default::default() });

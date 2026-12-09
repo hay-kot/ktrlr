@@ -91,7 +91,7 @@ fn divider_layer_covers(cx: &mut gpui::TestAppContext) {
     let home = crate::mods::app_dir();
     std::fs::create_dir_all(&home).unwrap();
     std::fs::write(home.join("features.json"), r#"{ "drive": true }"#).unwrap();
-    let layout = json!({ "id":"root", "type":"row", "children":[{"id":"rest","type":"block","content":{"tab":"active"}}] });
+    let layout = json!({ "id":"root", "type":"row", "children":[{"id":"rest","type":"block","content":{"panes": "active"}}] });
     let (view, cx) = open_window(cx, "drag-probe", "export default () => null;", layout);
     cx.simulate_resize(size(px(400.0), px(240.0)));
     let pane = view.update_in(cx, |this, window, cx| {

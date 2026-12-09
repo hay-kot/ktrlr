@@ -370,7 +370,7 @@
                   "type": "block",
                   "background": "border",
                   "content": {
-                    "tab": "active",
+                    "panes": "active",
                     "pane": {
                       "gap": 1,
                       "background": "background",

@@ -49,13 +49,14 @@ fn facts_at(path: &Path) -> Option<Rc<LayoutFacts>> {
 }
 
 fn parse(text: &str) -> LayoutFacts {
-    let Ok(layout) = serde_json::from_str::<Value>(text) else { return LayoutFacts::default() };
+    let Ok(mut layout) = serde_json::from_str::<Value>(text) else { return LayoutFacts::default() };
+    crate::renames::migrate_layout_in_memory(&mut layout);
     LayoutFacts { page: layout["page"].clone(), mods: needed_mods(text, &layout), pane_area: has_pane_area(&layout) }
 }
 
 fn has_pane_area(v: &Value) -> bool {
     match v {
-        Value::Object(o) => o.get("content").is_some_and(|c| c.get("tab").is_some()) || o.values().any(has_pane_area),
+        Value::Object(o) => o.get("content").is_some_and(|c| c.get("panes").is_some()) || o.values().any(has_pane_area),
         Value::Array(a) => a.iter().any(has_pane_area),
         _ => false,
     }
@@ -118,9 +119,11 @@ mod tests {
         let chats = parse(
             r#"{ "id": "root", "type": "row", "children": [
             { "id": "side", "type": "block", "content": { "view": "chats" } },
-            { "id": "main", "type": "block", "content": { "tab": "active", "pane": {} } } ] }"#,
+            { "id": "main", "type": "block", "content": { "panes": "active", "pane": {} } } ] }"#,
         );
         assert!(chats.pane_area);
+        let old = parse(r#"{ "id": "root", "type": "row", "children": [{ "id": "main", "type": "block", "content": { "tab": "active" } }] }"#);
+        assert!(old.pane_area, "a plugin layout with the old word is seen like a new one");
         let tasks = parse(r#"{ "id": "root", "type": "block", "content": { "view": "tasks" }, "props": { "tab": "x" } }"#);
         assert!(!tasks.pane_area, "a tab key outside a block's content is not a pane area");
     }

@@ -289,7 +289,7 @@ impl Node {
             path.push(&node.id);
             let optional = optional || node.hidden || hideable.contains(node.id.as_str());
             let header = match &node.kind {
-                Kind::Block { content: Content::Context { pane: Some(pane), .. } } => pane.header.as_ref(),
+                Kind::Block { content: Content::Panes { pane: Some(pane), .. } } => pane.header.as_ref(),
                 Kind::Stack { header, .. } => header.as_ref(),
                 _ => None,
             };
@@ -456,7 +456,7 @@ mod tests {
     fn layout() -> Value {
         json!({
             "id": "root", "type": "row", "children": [
-                {"id": "main", "type": "block", "content": {"tab": "active", "pane": {"gap": 1}}},
+                {"id": "main", "type": "block", "content": {"panes": "active", "pane": {"gap": 1}}},
                 {"id": "side", "type": "block", "hidden": true, "content": {"mod": "meter"}}
             ],
             "options": {

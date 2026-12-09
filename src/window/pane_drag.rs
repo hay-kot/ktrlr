@@ -68,7 +68,7 @@ impl AppWindow {
         if tab.zoomed.is_some() || tab.root.panes().len() < 2 || !tab.root.find(pane).is_some_and(Node::is_pane) {
             return false;
         }
-        let owner = self.shown_chrome().visible_blocks().into_iter().find(|n| matches!(n.content(), Some(Content::Context { .. })));
+        let owner = self.shown_chrome().visible_blocks().into_iter().find(|n| matches!(n.content(), Some(Content::Panes { .. })));
         inherited_movable(&tab.root, pane).or_else(|| owner.and_then(|n| inherited_movable(self.shown_chrome(), &n.id))).unwrap_or(true)
     }
 

@@ -6,7 +6,7 @@ fn a_pane_hidden_before_first_paint_still_attaches() {
 #[gpui::test]
 fn unpainted_hidden_pane(cx: &mut gpui::TestAppContext) {
     if !running_alone("unpainted_hidden_pane") { return; }
-    let plain = serde_json::json!({"id": "context", "type": "block", "content": {"tab": "active"}});
+    let plain = serde_json::json!({"id": "context", "type": "block", "content": {"panes": "active"}});
     let (view, cx) = open_window(cx, "size-probe", "export default () => null;", plain);
     view.update_in(cx, |this, window, cx| {
         this.folders.retain(|id, _| id == "size-probe");
@@ -34,7 +34,7 @@ fn a_covered_pane_attaches_without_painting() {
 #[gpui::test]
 fn covered_pane_deadline(cx: &mut gpui::TestAppContext) {
     if !running_alone("covered_pane_deadline") { return; }
-    let plain = serde_json::json!({"id": "context", "type": "block", "content": {"tab": "active"}});
+    let plain = serde_json::json!({"id": "context", "type": "block", "content": {"panes": "active"}});
     let (view, cx) = open_window(cx, "size-probe", "export default () => null;", plain);
     view.update_in(cx, |this, window, cx| {
         this.folders.retain(|id, _| id == "size-probe");
@@ -90,10 +90,10 @@ fn initial_pane_size(cx: &mut gpui::TestAppContext) {
     use serde_json::json;
     use super::Axis::{Column, Row};
     if !running_alone("initial_pane_size") { return; }
-    let plain = json!({"id": "context", "type": "block", "content": {"tab": "active"}});
+    let plain = json!({"id": "context", "type": "block", "content": {"panes": "active"}});
     let framed = json!({"id": "context", "type": "block", "padding": [8, 10],
         "border": {"width": 1, "color": "border"},
-        "content": {"tab": "active", "pane": {
+        "content": {"panes": "active", "pane": {
             "gap": 6, "border": {"width": 2, "color": "border"},
             "header": {"height": 23, "content": {"mod": "size-probe"}}
         }}
@@ -109,7 +109,7 @@ fn initial_pane_size(cx: &mut gpui::TestAppContext) {
         ("constrained-min", plain.clone(), vec![Row]),
         ("constrained-mixed", plain.clone(), vec![Row, Row]),
         ("thick-border", json!({"id": "context", "type": "block", "padding": [8, 10],
-            "border": {"width": 20, "color": "border"}, "content": {"tab": "active"}}), vec![Row]),
+            "border": {"width": 20, "color": "border"}, "content": {"panes": "active"}}), vec![Row]),
         ("headers-padding", framed, vec![Row, Column]),
         ("main-right", main.clone(), vec![Row]),
         ("main-down", main.clone(), vec![Column]),

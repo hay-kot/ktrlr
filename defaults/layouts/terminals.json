@@ -35,7 +35,7 @@
       "id": "main",
       "type": "block",
       "content": {
-        "tab": "active",
+        "panes": "active",
         "pane": {
           "header": { "content": { "mod": "terminals-pane" }, "height": 38 },
           "background": "#17191c",

@@ -25,10 +25,8 @@ pub enum Content {
     },
     /// A tab's terminals as it arranges them (`"active"`: the selected one),
     /// each pane wrapped as `pane` says.
-    Context {
-        /// `context`: 0.1.0's word, in layouts made then.
-        #[serde(alias = "context")]
-        tab: String,
+    Panes {
+        panes: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pane: Option<PaneFrame>,
     },
@@ -1334,11 +1332,11 @@ mod tests {
 
     #[test]
     fn tab_blocks_say_how_their_panes_are_framed() {
-        let json = r#"{ "id": "main", "type": "block", "content": { "tab": "active",
+        let json = r#"{ "id": "main", "type": "block", "content": { "panes": "active",
           "pane": { "header": { "content": { "mod": "pane" }, "height": 28, "reveal": "hover", "position": "bottom" },
                     "radius": 10, "gap": 8, "lone": true, "border": { "width": 1, "color": "border" }, "veil": 0.4 } } }"#;
         let n: Node = serde_json::from_str(json).unwrap();
-        let Some(Content::Context { pane: Some(f), .. }) = n.content() else { panic!("no frame") };
+        let Some(Content::Panes { pane: Some(f), .. }) = n.content() else { panic!("no frame") };
         let h = f.header.as_ref().unwrap();
         assert!(h.hover() && h.bottom() && f.lone);
         assert_eq!((f.radius, f.gap, h.height), (Some(10.0), Some(8.0), Some(28.0)));
@@ -1351,7 +1349,7 @@ mod tests {
     fn layout_pane_corners_round_trip() {
         let source = serde_json::json!({
             "type": "block", "background": "chrome",
-            "content": {"tab": "active", "pane": {
+            "content": {"panes": "active", "pane": {
                 "gap": 6.0, "corners": {"radii": [11., 8., 0., 4.25], "outside": "chrome"}
             }}
         });
@@ -1371,11 +1369,11 @@ mod tests {
             { "id": "sidebar", "type": "column", "size": {"px": 260},
               "children": [ { "id": "spaces", "type": "block", "content": {"mod": "spaces"} },
                             { "id": "agents", "type": "block", "content": {"mod": "agents"} } ] },
-            { "id": "main", "type": "block", "content": {"tab": "active"} } ] }"#;
+            { "id": "main", "type": "block", "content": {"panes": "active"} } ] }"#;
         let n: Node = serde_json::from_str(json).unwrap();
         assert_eq!(n.find("sidebar").unwrap().size, Some(Size::Px { px: 260.0 }));
         assert!(n.window_blur && !n.find("sidebar").unwrap().window_blur);
-        assert_eq!(n.find("main").unwrap().content(), Some(&Content::Context { tab: "active".into(), pane: None }));
+        assert_eq!(n.find("main").unwrap().content(), Some(&Content::Panes { panes: "active".into(), pane: None }));
         let back: Node = serde_json::from_str(&serde_json::to_string(&n).unwrap()).unwrap();
         assert_eq!(back, n);
     }

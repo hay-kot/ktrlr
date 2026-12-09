@@ -1,5 +1,5 @@
 //! The window. The chrome (`layouts/<name>.json`) is a tree of the locked
-//! primitives; a `{ "tab": "active" }` block shows the selected
+//! primitives; a `{ "panes": "active" }` block shows the selected
 //! tab's terminals as it arranges them. Every visible part that isn't a
 //! terminal is a mod. Commands (commands.rs) are the one way to change
 //! anything: keys, mods, menus and agents all run them.
@@ -1690,7 +1690,7 @@ impl AppWindow {
             // A terminal launched during sync must wait for the next measured context.
             let mut bounds = self.bounds.borrow_mut();
             for tree in [self.shown_chrome(), next.as_ref().map_or(&self.chrome, |p| &p.tree)] {
-                for node in tree.walk().into_iter().filter(|node| matches!(node.content(), Some(Content::Context { .. }))) {
+                for node in tree.walk().into_iter().filter(|node| matches!(node.content(), Some(Content::Panes { .. }))) {
                     bounds.remove(&node.id);
                 }
             }
@@ -3999,7 +3999,7 @@ impl AppWindow {
             .walk()
             .into_iter()
             .find_map(|n| match n.content() {
-                Some(Content::Context { pane: Some(f), .. }) => f.header.as_ref(),
+                Some(Content::Panes { pane: Some(f), .. }) => f.header.as_ref(),
                 _ => None,
             })
             .and_then(|h| match &h.content {
@@ -4065,7 +4065,7 @@ impl AppWindow {
     }
 
     fn shows_tab(&self) -> bool {
-        self.shown_chrome().visible_blocks().iter().any(|n| matches!(n.content(), Some(Content::Context { .. })))
+        self.shown_chrome().visible_blocks().iter().any(|n| matches!(n.content(), Some(Content::Panes { .. })))
     }
 
     fn agent_block(&self) -> Option<String> {
@@ -4785,7 +4785,7 @@ impl AppWindow {
     /// The sidebar `layout.toggle|show|hide` with id `sidebar` folds when it is not a layout node: the focused pane's
     /// own sidebar first, else (when the layout has no `sidebar` node) the Drive page's tree.
     fn own_sidebar(&self) -> Option<SidebarFold> {
-        let shows_tabs = self.shown_chrome().visible_blocks().iter().any(|n| matches!(n.content(), Some(Content::Context { .. })));
+        let shows_tabs = self.shown_chrome().visible_blocks().iter().any(|n| matches!(n.content(), Some(Content::Panes { .. })));
         let focused = self.model.focused_pane().filter(|_| shows_tabs).and_then(|pane| {
             let drive = self.drive_views.get(&pane).map(|(v, _)| SidebarFold::of(v));
             let flow = self.flow_views.get(&pane).map(SidebarFold::of);
@@ -10579,7 +10579,7 @@ impl AppWindow {
 
     fn pane_style(&self) -> Option<&PaneFrame> {
         self.shown_chrome().visible_blocks().into_iter().find_map(|n| match n.content() {
-            Some(Content::Context { pane, .. }) => pane.as_ref(),
+            Some(Content::Panes { pane, .. }) => pane.as_ref(),
             _ => None,
         })
     }
@@ -11041,7 +11041,7 @@ impl AppWindow {
                 },
                 None => div().size_full().flex().items_center().justify_center().text_color(c("dim")).child("no agents yet. start claude, codex or pi in a terminal").into_any_element(),
             },
-            Content::Context { pane, .. } => {
+            Content::Panes { pane, .. } => {
                 let radius = settings::z(pane.as_ref().and_then(|frame| frame.radius).unwrap_or_default());
                 let empty = self.shown_empty_session();
                 let body = match (self.model.active_tab().filter(|_| empty.is_none()), &empty) {
@@ -13709,7 +13709,7 @@ mod tests {
             {"id":"topbar","type":"row","size":{"px":40},"window_drag":true,"children":[
                 {"id":"page-tabs","type":"block","window_drag":true,"content":{"mod":"page-bar"}}
             ]},
-            {"id":"main","type":"block","content":{"tab":"active"}}
+            {"id":"main","type":"block","content":{"panes": "active"}}
         ] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout.clone());
         fn draw(cx: &mut gpui::VisualTestContext) {
@@ -13809,7 +13809,7 @@ mod tests {
         let page = |title: &str, side: serde_json::Value| {
             json!({ "id":"root", "type":"row", "page": { "title": title }, "children":[
             {"id":"side","type":"block","size":{"px":200},"content": side},
-            {"id":"main","type":"block","content":{"tab":"active"}}
+            {"id":"main","type":"block","content":{"panes": "active"}}
         ] })
         };
         let (view, cx) = open_window(cx, "unused", "export default class X {}", page("Test", json!({"view":"sessions"})));
@@ -14135,7 +14135,7 @@ mod tests {
             return;
         }
         let layout =
-            json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","size":{"px":220},"content":{"view":"sessions"}}, {"id":"rest","type":"block","content":{"tab":"active"}}] });
+            json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","size":{"px":220},"content":{"view":"sessions"}}, {"id":"rest","type":"block","content":{"panes": "active"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         view.update_in(cx, |this, window, cx| {
             this.model.add_space("s-1", "hive-1", "/r/hive", crate::model::Tab::new("a", "", "pa", "t1"));
@@ -14192,7 +14192,7 @@ mod tests {
         }
         let layout = json!({ "id":"root", "type":"column", "children":[
             {"id":"bar","type":"block","size":{"px":32},"content":{"mod":"session-tabs"}},
-            {"id":"main","type":"block","content":{"tab":"active"}}] });
+            {"id":"main","type":"block","content":{"panes": "active"}}] });
         let (view, cx) = open_window(cx, "session-tabs", "export default class X {}", layout);
         view.update_in(cx, |this, window, cx| {
             this.model.add_space("sp", "", "/", crate::model::Tab::new("a", "", "pa", "t1"));
@@ -14261,7 +14261,7 @@ mod tests {
         }
         let layout = json!({ "id":"root", "type":"column", "children":[
             {"id":"bar","type":"block","size":{"px":40},"content":{"mod":"session-tabs"}},
-            {"id":"main","type":"block","content":{"tab":"active"}}] });
+            {"id":"main","type":"block","content":{"panes": "active"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         view.update_in(cx, |this, window, cx| {
             this.model.add_space("sp", "", "/", crate::model::Tab::new("a", "", "pa", "t1"));
@@ -14391,7 +14391,7 @@ mod tests {
         if !running_alone("session_terminals") {
             return;
         }
-        let layout = json!({ "id":"root", "type":"block", "content":{"tab":"active"} });
+        let layout = json!({ "id":"root", "type":"block", "content":{"panes": "active"} });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []})]);
         view.update_in(cx, |this, window, cx| {
@@ -14444,7 +14444,7 @@ mod tests {
         if !running_alone("overlay_close_everything") {
             return;
         }
-        let layout = json!({ "id":"root", "type":"block", "content":{"tab":"active"} });
+        let layout = json!({ "id":"root", "type":"block", "content":{"panes": "active"} });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         let names = |this: &super::AppWindow| this.overlays.iter().filter_map(|o| this.overlay_name(o)).collect::<Vec<_>>();
         view.update_in(cx, |this, window, cx| {
@@ -14480,7 +14480,7 @@ mod tests {
         if !running_alone("file_edit") {
             return;
         }
-        let layout = json!({ "id":"root", "type":"block", "content":{"tab":"active"} });
+        let layout = json!({ "id":"root", "type":"block", "content":{"panes": "active"} });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []})]);
         let fake = FakeCalls::new();
@@ -14547,7 +14547,7 @@ mod tests {
             let n = runs.len();
             Ok(json!({ "address": params["on"].as_str().map_or(format!("t{n}"), |m| format!("{m}/t{n}")) }))
         });
-        let layout = json!({ "id":"root", "type":"block", "content":{"tab":"active"} });
+        let layout = json!({ "id":"root", "type":"block", "content":{"panes": "active"} });
         let (view, cx) = open_window_on(cx, core, "unused", "export default class X {}", layout);
         let reply: std::rc::Rc<std::cell::RefCell<Option<Result<serde_json::Value, String>>>> = Default::default();
         let fake = FakeCalls::new();
@@ -14765,7 +14765,7 @@ mod tests {
         // t-hic95i9l: a person's page kind with a pane area (Hayden's chats-only layout) keeps the
         // session it shows across a move to Code and back, and saves it for a restart.
         let mine = json!({ "id":"root", "type":"row", "page": { "title": "My chats", "single": true }, "children":[
-            {"id":"side","type":"block","content":{"view":"chats"}}, {"id":"main","type":"block","content":{"tab":"active"}}] });
+            {"id":"side","type":"block","content":{"view":"chats"}}, {"id":"main","type":"block","content":{"panes": "active"}}] });
         std::fs::write(crate::window::layout_path("my-chats"), mine.to_string()).unwrap();
         view.update_in(cx, |this, window, cx| {
             let a = crate::pages::load(&crate::pages::kinds()).open.first().expect("Code A").id.clone();
@@ -15143,7 +15143,7 @@ mod tests {
         let home = crate::mods::app_dir();
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join("features.json"), r#"{ "tasks": true }"#).unwrap();
-        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"rest","type":"block","content":{"tab":"active"}}] });
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"rest","type":"block","content":{"panes": "active"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         let draw = |cx: &mut gpui::VisualTestContext| {
             cx.run_until_parked();
@@ -15183,7 +15183,7 @@ mod tests {
         if !running_alone("overlay_terminal_escape") {
             return;
         }
-        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"rest","type":"block","content":{"tab":"active"}}] });
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"rest","type":"block","content":{"panes": "active"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         let spec = json!({ "kind": "popup", "at": { "x": 40, "y": 40 }, "width": 0.6, "height": 0.6, "layout": { "type": "block", "id": "term", "content": { "terminal": "t9" } } });
         view.update_in(cx, |this, window, cx| {
@@ -15215,7 +15215,7 @@ mod tests {
         let home = crate::mods::app_dir();
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join("features.json"), r#"{ "drive": true }"#).unwrap();
-        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}, {"id":"rest","type":"block","content":{"tab":"active"}}] });
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}, {"id":"rest","type":"block","content":{"panes": "active"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []})]);
         let show = |session: &str, path: &str| DriveShow { session: session.into(), project: "local/drive/a/app".into(), path: path.into(), title: Some("X plan".into()) };
@@ -15273,7 +15273,7 @@ mod tests {
         let home = crate::mods::app_dir();
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join("features.json"), r#"{ "drive": true }"#).unwrap();
-        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"rest","type":"block","content":{"tab":"active"}}] });
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"rest","type":"block","content":{"panes": "active"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []})]);
         view.update_in(cx, |this, _, _| {
@@ -15310,7 +15310,7 @@ mod tests {
         let home = crate::mods::app_dir();
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join("features.json"), r#"{ "drive": true }"#).unwrap();
-        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"rest","type":"block","content":{"tab":"active"}}] });
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"rest","type":"block","content":{"panes": "active"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []})]);
         let pane = view.update_in(cx, |this, window, cx| {
@@ -15542,7 +15542,7 @@ mod tests {
         let home = crate::mods::app_dir();
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join("features.json"), r#"{ "drive": true }"#).unwrap();
-        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"rest","type":"block","content":{"tab":"active"}}] });
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"rest","type":"block","content":{"panes": "active"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []})]);
         let project = "local/drive/a/app";
@@ -15591,7 +15591,7 @@ mod tests {
         let home = crate::mods::app_dir();
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join("features.json"), r#"{ "drive": true }"#).unwrap();
-        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"rest","type":"block","content":{"tab":"active"}}] });
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"rest","type":"block","content":{"panes": "active"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []})]);
         let project = "local/drive/a/app";
@@ -15718,7 +15718,7 @@ mod tests {
         if !running_alone("drive_snapshot_errors") {
             return;
         }
-        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"rest","type":"block","content":{"tab":"active"}}] });
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"rest","type":"block","content":{"panes": "active"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         let answers = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let abs = |name: &str| std::env::temp_dir().join(name).to_string_lossy().into_owned();
@@ -15747,7 +15747,7 @@ mod tests {
         }
         cx.update(ktrlr_shell::init);
         cx.update(|cx| crate::markdown::mermaid::testing::install(cx, |_| crate::markdown::mermaid::testing::tiny()));
-        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"rest","type":"block","content":{"tab":"active"}}] });
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"rest","type":"block","content":{"panes": "active"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         let draw = |cx: &mut gpui::VisualTestContext| {
             cx.run_until_parked();
@@ -15821,7 +15821,7 @@ mod tests {
         if !running_alone("drive_diagrams_errors") {
             return;
         }
-        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"rest","type":"block","content":{"tab":"active"}}] });
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"rest","type":"block","content":{"panes": "active"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         let errors: Vec<String> =
             view.update(cx, |this, cx| [json!({}), json!({ "out": "relative" }), json!({ "pane": "nope" })].iter().map(|args| this.drive_diagrams(args, cx).unwrap_err()).collect());
@@ -16097,7 +16097,7 @@ mod tests {
         if !running_alone("workspace_editor_target") {
             return;
         }
-        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"chats"}},{"id":"main","type":"block","content":{"tab":"active"}}] });
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"chats"}},{"id":"main","type":"block","content":{"panes": "active"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         view.update(cx, |this, _| this.documents.entry(String::new()).or_default().available = true);
         let ws = |key: &str| json!({"id": format!("local/workspace/{key}"), "machine": "local", "name": key, "key": key, "external": false, "chats": 1});
@@ -16559,7 +16559,7 @@ mod tests {
         }
         let layout = json!({ "id":"root", "type":"row", "children":[
             {"id":"tree","type":"block","content":{"view":"sessions"}},
-            {"id":"main","type":"block","content":{"tab":"active"}}] });
+            {"id":"main","type":"block","content":{"panes": "active"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         view.update(cx, |this, _| this.documents.entry(String::new()).or_default().available = true);
         cx.run_until_parked();
@@ -16879,7 +16879,7 @@ mod tests {
         if !running_alone("session_update_republishes") {
             return;
         }
-        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"main","type":"block","content":{"tab":"active"}}] });
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"main","type":"block","content":{"panes": "active"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "chat", "state": "active", "path": "/d/c", "props": {}, "terminals": []})]);
         view.update_in(cx, |this, _, cx| {
@@ -16922,7 +16922,7 @@ mod tests {
         if !running_alone("drive_reader_live") {
             return;
         }
-        let layout = serde_json::json!({ "id":"root", "type":"row", "children":[{"id":"main","type":"block","content":{"tab":"active"}}] });
+        let layout = serde_json::json!({ "id":"root", "type":"row", "children":[{"id":"main","type":"block","content":{"panes": "active"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
         let apply = |text: &str, view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {
@@ -16951,7 +16951,7 @@ mod tests {
         if !running_alone("markdown_sizes_live") {
             return;
         }
-        let layout = serde_json::json!({ "id":"root", "type":"row", "children":[{"id":"main","type":"block","content":{"tab":"active"}}] });
+        let layout = serde_json::json!({ "id":"root", "type":"row", "children":[{"id":"main","type":"block","content":{"panes": "active"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
         let apply = |text: &str, view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {
@@ -16981,7 +16981,7 @@ mod tests {
         if !running_alone("notification_delivery_live") {
             return;
         }
-        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"main","type":"block","content":{"tab":"active"}}] });
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"main","type":"block","content":{"panes": "active"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
         crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "chat", "kind": "chat", "state": "active", "path": "/d/c", "props": {}, "tags": ["noisy"], "terminals": []})]);
@@ -17054,7 +17054,7 @@ mod tests {
         if !running_alone("bell_badge_live") {
             return;
         }
-        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"main","type":"block","content":{"tab":"active"}}] });
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"main","type":"block","content":{"panes": "active"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
         crate::daemon::set_sessions_for_test(vec![
@@ -17105,7 +17105,7 @@ mod tests {
         if !running_alone("sound_set_round_trip") {
             return;
         }
-        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"main","type":"block","content":{"tab":"active"}}] });
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"main","type":"block","content":{"panes": "active"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         let home = crate::mods::app_dir();
         let source = home.join("elsewhere.wav");
@@ -17148,7 +17148,7 @@ mod tests {
         }
         let layout = json!({ "id":"root", "type":"row", "children":[
             {"id":"tree","type":"block","size":{"px":260},"content":{"view":"sessions"}},
-            {"id":"main","type":"block","content":{"tab":"active"}}] });
+            {"id":"main","type":"block","content":{"panes": "active"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         let detail = |id: &str, status: &str, error: Option<&str>, steps: serde_json::Value| {
             json!({"run": {"id": id, "machine": "local", "kind": "session.create", "title": format!("Create session {id}"), "status": status, "error": error,
@@ -17828,7 +17828,7 @@ mod tests {
         let block = |id: &str, view: &str| json!({ "id": id, "title": id, "type": "block", "size": { "weight": 1 }, "content": { "view": view } });
         let layout = json!({ "id":"root", "type":"row", "children":[
             { "id": super::session_tree::SECTIONS, "type": "column", "children": [block("sessions", "sessions"), block("chats", "chats"), block("workflows", "workflows-panel")] },
-            { "id": "main", "type": "block", "size": { "weight": 3 }, "content": { "tab": "active" } }
+            { "id": "main", "type": "block", "size": { "weight": 3 }, "content": { "panes": "active" } }
         ] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout.clone());
         std::fs::create_dir_all(crate::window::layout_path("code").parent().unwrap()).unwrap();
@@ -18700,7 +18700,7 @@ mod tests {
             return;
         }
         let layout = json!({ "id":"root", "type":"column", "children":[
-            {"id":"main","type":"block","content":{"tab":"active"}},
+            {"id":"main","type":"block","content":{"panes": "active"}},
             {"id":"page","type":"block","size":{"px":120},"content":{"view":"tasks"}}
         ] });
         let home = crate::mods::app_dir();
@@ -19457,7 +19457,7 @@ export default class Probe extends View {
         let source = json!({
             "id":"root", "type":"row", "background":"chrome",
             "children":[
-                {"id":"main","type":"block","size":{"px":160},"content":{"tab":"active","pane":{"gap":1}}},
+                {"id":"main","type":"block","size":{"px":160},"content":{"panes": "active","pane":{"gap":1}}},
                 {"id":"meter","type":"block","hidden":true,"content":{"mod":"roundtrip-detail"}},
                 {"id":"panel","type":"row","hidden":true,"children":[
                     {"id":"detail","type":"block","content":{"mod":"roundtrip-detail"}}
@@ -20258,7 +20258,7 @@ export default class TestSettings extends Settings {
             "",
             json!({
                 "id": "center", "type": "stack", "active": "main", "children": [
-                    { "id": "main", "type": "block", "content": { "tab": "active" } },
+                    { "id": "main", "type": "block", "content": { "panes": "active" } },
                     { "id": "home", "type": "block", "content": { "mod": "home" } }
                 ]
             }),
@@ -20297,7 +20297,7 @@ export default class TestSettings extends Settings {
             "unused",
             "",
             json!({
-                "id": "root", "type": "block", "content": { "tab": "active" }
+                "id": "root", "type": "block", "content": { "panes": "active" }
             }),
         );
         cx.update(|window, cx| {
@@ -20347,7 +20347,7 @@ export default class TestSettings extends Settings {
             "unused",
             "",
             json!({
-                "id": "root", "type": "block", "content": { "tab": "active" }
+                "id": "root", "type": "block", "content": { "panes": "active" }
             }),
         );
         cx.update(|window, cx| {
@@ -20438,7 +20438,7 @@ export default class TestSettings extends Settings {
             "unused",
             "",
             json!({
-                "id": "root", "type": "block", "content": { "tab": "active" }
+                "id": "root", "type": "block", "content": { "panes": "active" }
             }),
         );
         cx.simulate_resize(gpui::size(gpui::px(1000.0), gpui::px(600.0)));
@@ -20514,7 +20514,7 @@ export default class TestSettings extends Settings {
             "unused",
             "",
             json!({
-                "id": "root", "type": "block", "content": { "tab": "active" }
+                "id": "root", "type": "block", "content": { "panes": "active" }
             }),
         );
         cx.update(|window, cx| {
@@ -20595,7 +20595,7 @@ export default class TestSettings extends Settings {
             "unused",
             "",
             json!({
-                "id": "main", "type": "block", "content": { "tab": "active", "pane": { "veil": 0.5 } }
+                "id": "main", "type": "block", "content": { "panes": "active", "pane": { "veil": 0.5 } }
             }),
         );
         cx.update(|window, cx| {
@@ -20652,7 +20652,7 @@ export default class TestSettings extends Settings {
             "board",
             "",
             json!({
-                "id": "main", "type": "block", "content": { "tab": "active" }
+                "id": "main", "type": "block", "content": { "panes": "active" }
             }),
         );
         let shown = |cx: &mut gpui::VisualTestContext| {
@@ -20714,7 +20714,7 @@ export default class TestSettings extends Settings {
             "board",
             "",
             json!({
-                "id": "main", "type": "block", "content": { "tab": "active" }
+                "id": "main", "type": "block", "content": { "panes": "active" }
             }),
         );
         for person in [true, false] {
@@ -20756,7 +20756,7 @@ export default class TestSettings extends Settings {
             "unused",
             "",
             json!({
-                "id": "main", "type": "block", "content": { "tab": "active" }
+                "id": "main", "type": "block", "content": { "panes": "active" }
             }),
         );
         cx.update(|window, cx| {
@@ -20879,7 +20879,7 @@ export default class Probe extends View {
             probe,
             json!({
                 "id": "root", "type": "row", "children": [
-                    { "id": "main", "type": "block", "content": { "tab": "active" } },
+                    { "id": "main", "type": "block", "content": { "panes": "active" } },
                     { "id": "probe", "type": "block", "content": { "mod": "probe" } }
                 ]
             }),
@@ -20944,7 +20944,7 @@ export default class Probe extends View {
             probe,
             json!({
                 "id": "main", "type": "block", "content": {
-                    "tab": "active",
+                    "panes": "active",
                     "pane": {"lone": true, "radius": 0, "header": {
                         "content": {"mod": "probe"}, "program_background": true
                     }}
@@ -21037,7 +21037,7 @@ export default class Probe extends View {
         assert_eq!(crate::mods::shared("probe.color"), Some(json!("#185795")));
         cx.update(|window, cx| {
             view.update(cx, |this, cx| {
-                let Kind::Block { content: Content::Context { pane: Some(frame), .. } } = &mut this.chrome.kind else { panic!("expected a pane frame") };
+                let Kind::Block { content: Content::Panes { pane: Some(frame), .. } } = &mut this.chrome.kind else { panic!("expected a pane frame") };
                 frame.header.as_mut().unwrap().program_background = false;
                 this.sync(window, cx);
             })
@@ -21167,7 +21167,7 @@ export default class Probe extends View {
             probe,
             json!({
                 "id": "root", "type": "row", "children": [
-                    {"id": "main", "type": "block", "content": {"tab": "active"}},
+                    {"id": "main", "type": "block", "content": {"panes": "active"}},
                     {"id": "agent", "type": "block", "content": {"agent": "focused"}},
                     {"id": "probe", "type": "block", "content": {"mod": "selection-probe"}}
                 ],
@@ -21256,7 +21256,7 @@ export default class Probe extends View {
             probe,
             json!({
                 "id": "root", "type": "row", "children": [
-                    {"id": "main", "type": "block", "content": {"tab": "active"}},
+                    {"id": "main", "type": "block", "content": {"panes": "active"}},
                     {"id": "probe", "type": "block", "content": {"mod": "row-probe"}}
                 ],
                 "floating": [{"id": "float", "content": {"terminal": "t1"}}]
@@ -21404,7 +21404,7 @@ export default class Probe extends View {
             "unused",
             "",
             json!({
-                "id": "context", "type": "block", "content": { "tab": "active" }
+                "id": "context", "type": "block", "content": { "panes": "active" }
             }),
         );
         let order = |this: &super::AppWindow| this.model.active_space().unwrap().tabs.iter().map(|c| c.id.clone()).collect::<Vec<_>>();
@@ -21452,7 +21452,7 @@ export default class Probe extends View {
                 "id": "tabs",
                 "type": "block",
                 "content": {
-                    "tab": "active",
+                    "panes": "active",
                     "pane": {
                         "lone": false,
                         "focus_lone": false,
@@ -21510,7 +21510,7 @@ export default class Probe extends View {
             "titlebar": "none",
             "background": desk,
             "content": {
-                "tab": "active",
+                "panes": "active",
                 "pane": {
                     "lone": false,
                     "focus_lone": false,
@@ -21635,7 +21635,7 @@ export default class Probe extends View {
             "unused",
             "",
             json!({
-                "id": "context", "type": "block", "content": { "tab": "active" }
+                "id": "context", "type": "block", "content": { "panes": "active" }
             }),
         );
         let mut tab = super::Tab::new("tab", "", "a", "term-a");
@@ -22537,7 +22537,7 @@ export default class Probe extends View { render() { return div().child("probe")
                 { "id": "left", "type": "block", "content": {"terminal": "t1"} },
                 { "id": "right", "type": "block", "content": {"terminal": "other/t2"} },
                 { "id": "hidden", "type": "block", "hidden": true, "content": {"terminal": "t3"} },
-                { "id": "tabs", "type": "block", "content": {"tab": "active"} }
+                { "id": "tabs", "type": "block", "content": {"panes": "active"} }
             ]
         }))
         .unwrap();
@@ -22670,10 +22670,10 @@ export default class Probe extends View { render() { return div().child("probe")
     fn shipped_layouts_parse_and_show_what_they_promise() {
         let main = super::default_layout("main");
         assert!(main.find("main").is_some() && main.find("sidebar").is_some());
-        assert!(main.walk().iter().any(|n| matches!(n.content(), Some(super::Content::Context { .. }))));
+        assert!(main.walk().iter().any(|n| matches!(n.content(), Some(super::Content::Panes { .. }))));
         let terminals = super::default_layout("terminals");
         assert!(terminals.find("tabs").is_some());
-        assert!(matches!(terminals.find("main").and_then(|n| n.content()), Some(super::Content::Context { .. })));
+        assert!(matches!(terminals.find("main").and_then(|n| n.content()), Some(super::Content::Panes { .. })));
     }
 
     #[test]
@@ -22942,7 +22942,7 @@ export default class Probe extends View { render() { return div().child("probe")
         cx.update(gpui_base::init);
         std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
         std::fs::write(crate::mods::app_dir().join("features.json"), r#"{ "conversation": true }"#).unwrap();
-        let (view, cx) = open_window(cx, "unused", "", json!({ "id": "main", "type": "block", "content": { "tab": "active" } }));
+        let (view, cx) = open_window(cx, "unused", "", json!({ "id": "main", "type": "block", "content": { "panes": "active" } }));
         crate::daemon::set_sessions_for_test(vec![json!({ "id": "s-1", "name": "app", "kind": "chat", "state": "active", "path": "/ws", "terminals": [] })]);
         view.update_in(cx, |this, window, cx| {
             let mut tab = crate::model::Tab::new("tb", "a", "pa", "t1");
@@ -22989,7 +22989,7 @@ export default class Probe extends View { render() { return div().child("probe")
         }
         std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
         std::fs::write(crate::mods::app_dir().join("features.json"), r#"{ "conversation": true }"#).unwrap();
-        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"main","type":"block","content":{"tab":"active"}}] });
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"main","type":"block","content":{"panes": "active"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         crate::daemon::set_sessions_for_test(vec![json!({
             "id": "s-1", "name": "app", "kind": "code", "state": "active", "path": "/ws",
@@ -23118,7 +23118,7 @@ export default class Probe extends View { render() { return div().child("probe")
         }
         std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
         std::fs::write(crate::mods::app_dir().join("features.json"), r#"{ "conversation": true }"#).unwrap();
-        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"main","type":"block","content":{"tab":"active"}}] });
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"main","type":"block","content":{"panes": "active"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         crate::daemon::set_sessions_for_test(vec![json!({ "id": "s-1", "name": "app", "kind": "code", "state": "active", "path": "/ws", "terminals": [] })]);
         let published = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {

@@ -24,7 +24,7 @@
           "id": "main",
           "type": "block",
           "content": {
-            "tab": "active",
+            "panes": "active",
             "pane": {
               "header": {
                 "content": {
