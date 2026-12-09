@@ -14,6 +14,12 @@
 
 - Stopping a session now stops its Conversation View agents too. The view shows them stopped instead of still working, and a command an agent was running ends with it instead of carrying on in the background.
 
+### Inbox
+
+#### Fixes
+
+- A deleted inbox no longer gets items back from a workflow poll that was already running when you deleted it.
+
 ### Plugins
 
 #### Fixes

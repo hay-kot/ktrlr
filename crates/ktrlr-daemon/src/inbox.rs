@@ -199,6 +199,12 @@ impl InboxState {
         self.store.has_inbox(id).unwrap_or(false)
     }
 
+    /// The routes whose inbox still exists. A poll works out its routes before it takes the state lock to write them, so an inbox
+    /// can be deleted in between, and its items must not come back as members of an inbox that is gone (t-n5qx7ikz).
+    fn existing_routes(&self, routes: Vec<(String, Vec<String>)>) -> Vec<(String, Vec<String>)> {
+        routes.into_iter().filter(|(inbox, _)| self.has_inbox(inbox)).collect()
+    }
+
     /// A workflow file counts while it is listed, also when its newest text failed to read: `workflow.list` still shows it.
     pub(crate) fn has_workflow(&self, id: &str) -> bool {
         self.workflows.contains_key(id) || self.errors.contains_key(id)
@@ -2725,7 +2731,7 @@ fn apply(state: &mut State, job: &Job, routed: &Routed, verdicts: &HashMap<Strin
             keep.push(item.id);
         }
     }
-    let routes: Vec<(String, Vec<String>)> = routed.routes.iter().map(|(inbox, keys)| (inbox.clone(), keys.iter().filter_map(|key| key_ids.get(key.as_str()).cloned()).collect())).collect();
+    let routes = state.inbox.existing_routes(routed.routes.iter().map(|(inbox, keys)| (inbox.clone(), keys.iter().filter_map(|key| key_ids.get(key.as_str()).cloned()).collect())).collect());
     let mut touched = state.inbox.store.replace_source_routed(&job.address, &routes, &keep).map_err(store_failed)?;
     for id in &changed {
         let inboxes = state.inbox.store.inboxes_of(id).map_err(store_failed)?;
@@ -2743,6 +2749,16 @@ fn apply(state: &mut State, job: &Job, routed: &Routed, verdicts: &HashMap<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_poll_routes_nothing_into_an_inbox_deleted_since_it_started() {
+        let mut inbox = InboxState::in_memory();
+        let gone = inbox.store.create_inbox("Gone", None, 1).unwrap().id;
+        let kept = inbox.store.create_inbox("Kept", None, 1).unwrap().id;
+        inbox.store.delete_inbox(&gone).unwrap();
+        let routes = inbox.existing_routes(vec![(gone, vec!["i1".into()]), (kept.clone(), vec!["i1".into()])]);
+        assert_eq!(routes, [(kept, vec!["i1".to_owned()])]);
+    }
 
     #[test]
     fn renaming_a_workflows_rows_moves_kv_and_tags_and_leaves_its_file_alone() {
