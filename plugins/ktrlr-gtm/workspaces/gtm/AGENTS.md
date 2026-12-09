@@ -23,7 +23,7 @@ Read these before you write about the product. Do not claim a feature the repo d
 - `docs/why-fork.md`: the "why we forked herdr" story, with the facts from `UPSTREAM.md` and an honest account of what ktrlr adds.
 - `docs/decisions/`: short records of decisions (site tool, hosting), one file each.
 - `docs/open-questions.md`: what we have not settled yet.
-- `../../../../site/`: the website and docs. It is a placeholder while the message is still moving.
+- `../../../../site/`: the website and docs (Zensical), deployed to ktrlr.app by `.github/workflows/site.yml` when a release is published.
 
 ## How to work
 

@@ -123,7 +123,7 @@ Read `.claude/skills/multi-machine/SKILL.md` before you add or change an op, a r
 
 `tests/architecture.rs` is the source of truth for crate direction. Each crate may link only the workspace crates its role allows (`ALLOWED_DEPS`), so a new crate fails until you place it there. It also checks that the app and the mods call only catalog ops by name. Its ratchets (core daemon modules that reach the agent layer, daemon processes started outside `ktrlr-spawn`, mods that run a shell) list today's exceptions with a reason. They may shrink, never grow.
 
-The mod API (`gpui-kit.d.ts` and `defaults/ktrlr.d.ts`) is locked in `api/` and `api/released/`. After you add to it, run `just api-update` so the new declarations show in the diff. ktrlr has no releases, so a breaking change is allowed: make it on purpose, update the shipped mods and layouts that use it, and accept it with `just api-bless`.
+The mod API (`gpui-kit.d.ts`, `defaults/ktrlr.d.ts` and `defaults/ktrlr-ui/ktrlr-ui.d.ts`) is locked in `api/` and `api/released/`. After you add to it, run `just api-update` so the new declarations show in the diff. The op catalog (`api/ktrl-ops.json`) and the plugin file schemas (`api/schemas/`) are locked the same way: accept a change with `just ops-update` or `just schemas-update`. ktrlr has no releases, so a breaking change is allowed: make it on purpose, update the shipped mods and layouts that use it, and accept it with `just api-bless`.
 
 `ktrlr --skill` prints the window manual in `src/SKILL.md`. Keep it current when you change agent-facing behavior.
 
