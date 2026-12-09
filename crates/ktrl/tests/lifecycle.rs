@@ -44,10 +44,11 @@ fn a_client_starts_the_daemon_and_a_stop_frees_its_socket_and_lock() {
     assert!(lock.try_lock().is_ok(), "the stopped daemon let go of daemon.lock");
     assert!(!ktrlr_client::stop(&paths, "lifecycle test").unwrap(), "a second stop finds no daemon");
 
-    // The daemon's stderr is daemon.log: a failed op is there with what ties it to this client.
+    // The daemon's stderr is daemon.log: a failed op is there with what ties it to this client, in plain text.
     let log = std::fs::read_to_string(paths.log()).unwrap();
     let line = log.lines().find(|l| l.contains("op failed")).unwrap_or_else(|| panic!("no failed op in daemon.log:\n{log}"));
-    for part in ["\"no.such.op\"", "\"lifecycle test\"", "\"unknown_method\""] {
+    for part in ["op=\"no.such.op\"", "client=\"lifecycle test\"", "kind=\"unknown_method\""] {
         assert!(line.contains(part), "{part} missing from {line}");
     }
+    assert!(!log.contains('\u{1b}'), "colour codes in daemon.log:\n{log}");
 }

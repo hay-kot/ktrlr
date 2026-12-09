@@ -244,6 +244,7 @@ fn main() {
                 // Keep gpui_shell=info for JS console logs (SCRIPT_TARGET = "gpui_shell::script").
                 .unwrap_or_else(|_| "warn,ktrlr=info,ktrlr_shell=info,gpui_shell=info".into()),
         )
+        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
         .init();
 
     update::leave_install_folder();
