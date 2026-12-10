@@ -235,7 +235,7 @@ Experimental (feature conversation). Attach files of this computer to the messag
 
 ## `conversation.question`
 
-Experimental (feature conversation). Answer the question card waiting in a conversation pane (default: the focused one, else the only one) as the keyboard does: key is one key as an empty composer passes it to the card (1-9 pick an option, the number after the last option goes to Other, enter for Next or Answer, shift-tab back, s skips the shown question of a multi-question ask). other sets the shown question's Other text. Decline and Stop stay clicks. Answers { taken } and fails when no question is waiting.
+Experimental (feature conversation). Answer the question card waiting in a conversation pane (default: the focused one, else the only one) as the keyboard does. The card is the agent's own question, else the session's oldest `ktrl ask`: key is one key as an empty composer passes it to the card (1-9 pick an option, the number after the last option goes to Other, enter for Next or Answer, shift-tab back, s skips the shown question of a multi-question ask). other sets the shown question's Other text. Decline and Stop stay clicks. Answers { taken } and fails when no question is waiting.
 
 | Argument | Required |
 |---|---|

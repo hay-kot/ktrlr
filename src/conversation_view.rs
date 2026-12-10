@@ -20,6 +20,7 @@ mod todos;
 use crate::daemon;
 use crate::diff_view::data::RowKind;
 use crate::diff_view::inline::{self as inline_diff, Line};
+use crate::question_card::{Place, Question, QuestionCard, QuestionCardEvent, from_agent_tool, is_shift_tab};
 use crate::settings::{color as c, z};
 use crate::status::AgentStatus;
 use crate::ui::{self, Button, ButtonKind, Icon, mono, sidebar_icons, tokens};
@@ -79,15 +80,11 @@ mod space {
     pub const TOP: f32 = 16.0;
     /// Inside a plan card, between its parts and around its edge.
     pub const CARD: f32 = 14.0;
-    /// Around a question card's edge: the compact list keeps its rows close to the rim (t-uld14ueb).
-    pub const ASK: f32 = 10.0;
 }
 
 /// The least height of every one-line dim row (run lines, events, card headers, the interrupt divider): about the
 /// text's own line height, so the space around a row is the gap that `gap_before` gives it, not slack inside the row.
 const DIM_ROW: f32 = 22.0;
-/// The room an option's description needs beside its label; with less it goes under the label.
-const DESCRIPTION_BESIDE: f32 = 240.0;
 /// The send button: a 28 px control, as `radius::CONTROL` is drawn for.
 const SEND: f32 = 28.0;
 
@@ -142,12 +139,8 @@ pub struct ConversationView {
     unknown_warned: Option<String>,
     /// The scroll of each capped card, by its key: a card keeps its place while the feed draws it again.
     scrolls: std::cell::RefCell<std::collections::HashMap<String, ScrollHandle>>,
-    /// Picks on open question cards: request, then question id, then the picked labels.
-    picked: std::collections::HashMap<String, std::collections::HashMap<String, Vec<String>>>,
-    /// Each open question's "Other" field, by request and question id.
-    others: std::collections::HashMap<(String, String), Entity<InputState>>,
-    /// The question shown on each open multi-question card, by request: one question at a time (t-pngi1jnw).
-    steps: std::collections::HashMap<String, usize>,
+    /// The card of each open agent question, by request. It holds the person's picks until the agent takes them.
+    questions: std::collections::HashMap<String, Entity<QuestionCard>>,
     /// The note field of each open plan card, by request: what Keep planning tells the agent.
     plan_notes: std::collections::HashMap<String, Entity<InputState>>,
     /// Lays out only the items in view, so a long conversation costs what the pane shows. It follows the end while
@@ -786,9 +779,7 @@ impl ConversationView {
             open: HashSet::new(),
             unknown_warned: None,
             scrolls: Default::default(),
-            picked: std::collections::HashMap::new(),
-            others: std::collections::HashMap::new(),
-            steps: std::collections::HashMap::new(),
+            questions: std::collections::HashMap::new(),
             plan_notes: std::collections::HashMap::new(),
             list,
             seen_revision: 0,
@@ -1152,16 +1143,9 @@ impl ConversationView {
     /// `conversation.question`: a key for the waiting question card, as an empty composer passes it, or the shown
     /// question's Other text. Fails when no question waits.
     pub fn question_act(&mut self, a: &Value, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
-        let Some((item, request, questions)) = self.open_ask() else { return Err("no question is waiting in this conversation".to_owned()) };
+        let Some(card) = self.waiting_card(cx) else { return Err("no question is waiting in this conversation".to_owned()) };
         if let Some(text) = a["other"].as_str() {
-            let question = &questions[self.step(&request, questions.len())];
-            if !question.other {
-                return Err("this question takes no typed answer".to_owned());
-            }
-            let field = self.other_field(&request, &question.id, window, cx);
-            field.update(cx, |field, cx| field.set_value(text.to_owned(), window, cx));
-            self.remeasure_item(&item);
-            cx.notify();
+            card.update(cx, |card, cx| card.type_other(text, window, cx))?;
             return Ok(json!({ "taken": true }));
         }
         let key = a["key"].as_str().ok_or("conversation.question takes key or other")?;
@@ -1651,12 +1635,9 @@ impl ConversationView {
             .into_any_element()
     }
 
-    /// The agent's questions as a compact, keyboard-first list where the turn stopped (Hayden, t-uld14ueb, direction A):
-    /// one numbered 28 px row per option with its description inline, Other as the last numbered row, and a footer of
-    /// key hints, Decline and Next or Answer. Three ways out stay apart: Skip question leaves one question unanswered,
-    /// Decline answers none and the turn goes on, and Stop (the activity row, Esc) ends the turn. Once answered it is
-    /// one dim line with the answer the tool returned.
-    fn question_card(&mut self, id: &str, questions: &[Question], asking: Option<String>, tool: &Value, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// The agent's questions where the turn stopped, as the one question card (t-78n6n09z). Once answered it is one dim
+    /// line with the answer the tool returned.
+    fn question_card(&mut self, id: &str, questions: Vec<Question>, asking: Option<String>, tool: &Value, cx: &mut Context<Self>) -> AnyElement {
         let Some(request) = asking else {
             let asked = questions.first().map_or_else(String::new, |q| q.question.clone());
             let answer = first_line(tool["output"].as_str().unwrap_or_default()).to_owned();
@@ -1673,162 +1654,35 @@ impl ConversationView {
                 .child(div().flex_1().min_w_0().truncate().child(line))
                 .into_any_element();
         };
-        let stepped = questions.len() > 1;
-        let step = self.step(&request, questions.len());
-        let (n, question) = (step, &questions[step]);
-        let picked = self.picked.get(&request).and_then(|p| p.get(&question.id)).cloned().unwrap_or_default();
-        let card_selector = format!("conversation-question-card-{id}");
-        let mut card =
-            div().debug_selector(move || card_selector).flex().flex_col().min_w_0().gap(z(space::TIGHT)).p(z(space::ASK)).rounded(z(tokens::radius::LG)).border_1().border_color(c("border"));
+        self.question_entity(id, &request, questions, cx).into_any_element()
+    }
 
-        let mut top = div().flex().items_center().gap(z(space::TIGHT)).px(z(space::HAIR)).text_size(z(tokens::text::DETAIL)).text_color(c("muted"));
-        if !question.header.is_empty() {
-            top = top.child(question.header.clone());
+    /// The card of `request`, made on first use. Answer sends every question's answer in one `conversation.answer`, and
+    /// Decline answers none: the agent learns the person chose not to answer, and its turn goes on (Stop ends it).
+    fn question_entity(&mut self, item: &str, request: &str, questions: Vec<Question>, cx: &mut Context<Self>) -> Entity<QuestionCard> {
+        if let Some(card) = self.questions.get(request) {
+            return card.clone();
         }
-        if stepped {
-            let selector = format!("conversation-steps-{id}");
-            let place = format!("{} of {}", step + 1, questions.len());
-            top = top.when(!question.header.is_empty(), |d| d.child("\u{b7}")).child(div().debug_selector(move || selector).child(place)).child(div().flex_1()).child(
-                div()
-                    .id(SharedString::from(format!("conversation-skip-question-{id}")))
-                    .debug_selector({
-                        let selector = format!("conversation-skip-question-{id}");
-                        move || selector
-                    })
-                    .flex()
-                    .items_center()
-                    .gap(z(space::TIGHT))
-                    .cursor_pointer()
-                    .hover(|s| s.text_color(c("foreground")))
-                    .on_click({
-                        let (item, request) = (id.to_owned(), request.clone());
-                        cx.listener(move |this, _, _, cx| {
-                            this.skip_question(&item, &request, cx);
-                        })
-                    })
-                    .child("Skip question")
-                    .child(key_hint("S")),
-            );
-        }
-        let question_selector = format!("conversation-question-{id}");
-        card = card.when(!question.header.is_empty() || stepped, |d| d.child(top)).child(
-            div()
-                .flex()
-                .items_baseline()
-                .gap(z(space::TIGHT))
-                .px(z(space::HAIR))
-                .pb(z(space::TIGHT))
-                .text_size(z(tokens::text::TITLE))
-                // A bare string in a flex row lays out at its one-line width and runs past the card (t-cnjj6smh).
-                .child(div().debug_selector(move || question_selector).flex_1().min_w_0().child(question.question.clone()))
-                .when(question.multi, |d| d.child(div().flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child("pick any"))),
-        );
-        let row = |n: usize, o: usize, on: bool| {
-            let selector = format!("conversation-option-{id}-{n}-{o}");
-            div()
-                .id(SharedString::from(selector.clone()))
-                .debug_selector(move || selector)
-                .flex()
-                // Top, not centre: a label and its number stay on the first line of a description that wraps.
-                .items_start()
-                .gap(z(space::ROW))
-                .min_h(z(tokens::size::MENU_ROW))
-                .py(z(space::TIGHT))
-                .px(z(space::STACK))
-                .rounded(z(tokens::radius::MD))
-                .text_size(z(tokens::text::BODY))
-                .hover(|s| s.bg(c("hover")))
-                .when(on, |d| d.bg(c("selected")))
-                .child(number_badge(o + 1, on))
-        };
-        for (o, option) in question.options.iter().enumerate() {
-            let on = picked.contains(&option.label);
-            let (request, qid, label, multi, item) = (request.clone(), question.id.clone(), option.label.clone(), question.multi, id.to_owned());
-            card = card.child(
-                row(n, o, on)
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| this.pick(&item, &request, &qid, &label, multi, cx)))
-                    // The description sits beside the label while it has room and goes under it otherwise; both wrap, so the
-                    // whole choice reads (t-cnjj6smh).
-                    .child(div().flex().flex_1().min_w_0().flex_wrap().items_start().gap_x(z(space::ROW)).child(div().min_w_0().child(option.label.clone())).when(
-                        !option.description.is_empty(),
-                        |d| {
-                            let selector = format!("conversation-option-text-{id}-{n}-{o}");
-                            d.child(
-                                div()
-                                    .debug_selector(move || selector)
-                                    .flex_1()
-                                    .flex_basis(z(DESCRIPTION_BESIDE))
-                                    .min_w_0()
-                                    .text_size(z(tokens::text::DETAIL))
-                                    .text_color(c("dim"))
-                                    .child(option.description.clone()),
-                            )
-                        },
-                    ))
-                    .when(on, |d| d.child(ui::icon(Icon::Check, sidebar_icons::ROW_ICON, c("foreground")))),
-            );
-        }
-        if question.other {
-            let field = self.other_field(&request, &question.id, window, cx);
-            let typed = !field.read(cx).value().trim().is_empty();
-            card = card.child(row(n, question.options.len(), typed).child(div().flex_1().min_w_0().child(Input::new(&field))));
-        }
-
-        let last = step + 1 >= questions.len();
-        let count = questions.len();
-        let choices = question.options.len() + usize::from(question.other);
-        let (answer_request, decline_request, back_request, item) = (request.clone(), request.clone(), request, id.to_owned());
-        let back_item = item.clone();
-        let mut hints = vec![
-            key_hint(format!("1\u{2013}{choices}")).into_any_element(),
-            "pick".into_any_element(),
-            key_hint("\u{21b5}").into_any_element(),
-            if last { "answer" } else { "next" }.into_any_element(),
-        ];
-        if stepped {
-            hints.extend([key_hint("\u{21e7}\u{21e5}").into_any_element(), "back".into_any_element()]);
-        }
-        card.child(
-            div()
-                .flex()
-                .items_center()
-                .gap(z(space::ROW))
-                .pt(z(space::TIGHT))
-                .px(z(space::HAIR))
-                .child(div().flex().flex_1().min_w_0().overflow_hidden().items_center().gap(z(space::TIGHT)).text_size(z(tokens::text::CAPTION)).text_color(c("dim")).children(hints))
-                .child(
-                    div()
-                        .id(SharedString::from(format!("conversation-decline-{id}")))
-                        .debug_selector({
-                            let selector = format!("conversation-decline-{id}");
-                            move || selector
-                        })
-                        .flex_none()
-                        .cursor_pointer()
-                        .text_size(z(tokens::text::DETAIL))
-                        .text_color(c("muted"))
-                        .underline()
-                        .hover(|s| s.text_color(c("foreground")))
-                        .on_click(cx.listener(move |this, _, _, cx| this.decline(&decline_request, cx)))
-                        .child("Decline"),
-                )
-                // Back stays on the first step, faded, so Next and Answer never move (no layout shift).
-                .when(stepped, |d| {
-                    d.child(Button::new(SharedString::from(format!("conversation-back-{id}")), "Back", ButtonKind::Secondary).compact().disabled(step == 0).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            this.step_back(&back_item, &back_request, cx);
-                        },
-                    )))
-                })
-                .child(
-                    Button::new(SharedString::from(format!("conversation-answer-{id}")), if last { "Answer" } else { "Next" }, ButtonKind::Secondary)
-                        .compact()
-                        .kbd("\u{21b5}")
-                        .on_click(cx.listener(move |this, _, _, cx| this.advance(&item, &answer_request, count, cx))),
-                ),
-        )
-        .into_any_element()
+        let card = cx.new(|_| QuestionCard::new(item, questions, Place::Transcript));
+        let (item, asked) = (item.to_owned(), request.to_owned());
+        cx.subscribe(&card, move |this, _, event: &QuestionCardEvent, cx| {
+            match event {
+                QuestionCardEvent::Answered(answers) => {
+                    this.questions.remove(&asked);
+                    this.call("conversation.answer", json!({ "request": asked, "answers": answers.merged() }), cx);
+                }
+                QuestionCardEvent::Declined => {
+                    this.questions.remove(&asked);
+                    this.call("conversation.answer", decline_answer(&asked), cx);
+                }
+                QuestionCardEvent::Resized => {}
+            }
+            this.remeasure_item(&item);
+            cx.notify();
+        })
+        .detach();
+        self.questions.insert(request.to_owned(), card.clone());
+        card
     }
 
     /// The plan an agent asks to leave plan mode with (claude's ExitPlanMode), as a card: the plan in Markdown, then
@@ -1917,148 +1771,34 @@ impl ConversationView {
         self.call("conversation.answer", plan_answer(request, PlanAnswer::KeepPlanning, &note), cx);
     }
 
-    fn pick(&mut self, item: &str, request: &str, question: &str, label: &str, multi: bool, cx: &mut Context<Self>) {
-        let picked = self.picked.entry(request.to_owned()).or_default().entry(question.to_owned()).or_default();
-        let had = picked.iter().any(|l| l == label);
-        if !multi {
-            picked.clear();
-        }
-        if had {
-            picked.retain(|l| l != label);
-        } else {
-            picked.push(label.to_owned());
-        }
-        self.remeasure_item(item);
-        cx.notify();
-    }
-
-    fn other_field(&mut self, request: &str, question: &str, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
-        let key = (request.to_owned(), question.to_owned());
-        if let Some(field) = self.others.get(&key) {
-            return field.clone();
-        }
-        let field = cx.new(|cx| InputState::new(window, cx).placeholder("Other\u{2026}"));
-        let request = request.to_owned();
-        cx.subscribe(&field, move |this, _, event: &InputEvent, cx| {
-            if let InputEvent::PressEnter { .. } = event {
-                match this.open_ask().filter(|(_, asked, _)| *asked == request) {
-                    Some((item, _, questions)) => this.advance(&item, &request, questions.len(), cx),
-                    None => this.submit_answers(&request, cx),
-                }
-            }
-        })
-        .detach();
-        self.others.insert(key, field.clone());
-        field
-    }
-
-    /// The step `request`'s card shows, within its `count` questions.
-    fn step(&self, request: &str, count: usize) -> usize {
-        self.steps.get(request).copied().unwrap_or(0).min(count.saturating_sub(1))
-    }
-
-    /// Next on a step before the last, Answer on the last: every answer goes in one `conversation.answer`.
-    fn advance(&mut self, item: &str, request: &str, count: usize, cx: &mut Context<Self>) {
-        let step = self.step(request, count);
-        if step + 1 < count {
-            self.steps.insert(request.to_owned(), step + 1);
-            self.remeasure_item(item);
-            cx.notify();
-        } else {
-            self.submit_answers(request, cx);
-        }
-    }
-
-    fn step_back(&mut self, item: &str, request: &str, cx: &mut Context<Self>) -> bool {
-        let Some(step) = self.steps.get_mut(request).filter(|s| **s > 0) else { return false };
-        *step -= 1;
-        self.remeasure_item(item);
-        cx.notify();
-        true
-    }
-
     /// The question card waiting on the person: its item id, request and questions.
     fn open_ask(&self) -> Option<(String, String, Vec<Question>)> {
         daemon::with_conversation(&self.session, self.terminal.as_deref(), |c| {
             c?.items.iter().rev().find_map(|item| {
                 let tool = &item["tool"];
                 let request = (tool["status"] == "asking").then(|| tool["request"].as_str()).flatten()?;
-                let questions = questions_of(tool);
+                let questions = from_agent_tool(tool);
                 (!questions.is_empty()).then(|| (item["id"].as_str().unwrap_or_default().to_owned(), request.to_owned(), questions))
             })
         })
     }
 
-    /// The question card's keys while the composer is empty: a number picks that option of the shown question (the
-    /// number after the last option goes to the Other field), Enter goes to the next question or answers on the last,
-    /// Shift+Tab goes back a question, and S skips the shown question of a multi-question ask. Esc stays Stop. Returns
-    /// whether it took the key.
+    /// The card the person answers now: the agent's open question, else the oldest `ktrl ask` of the session, which
+    /// shows in the transcript only when the view is no terminal's.
+    fn waiting_card(&mut self, cx: &mut Context<Self>) -> Option<Entity<QuestionCard>> {
+        if let Some((item, request, questions)) = self.open_ask() {
+            return Some(self.question_entity(&item, &request, questions, cx));
+        }
+        if self.terminal.is_some() {
+            return None;
+        }
+        self.asks.update(cx, |asks, cx| asks.first_card(cx))
+    }
+
+    /// The waiting card's keys while the composer is empty ([`QuestionCard::key`]). Returns whether it took the key.
     fn ask_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some((item, request, questions)) = self.open_ask() else { return false };
-        let step = self.step(&request, questions.len());
-        if is_shift_tab(keystroke) {
-            return self.step_back(&item, &request, cx);
-        }
-        if keystroke.modifiers.modified() {
-            return false;
-        }
-        if keystroke.key == "enter" {
-            self.advance(&item, &request, questions.len(), cx);
-            return true;
-        }
-        if keystroke.key == "s" && questions.len() > 1 {
-            return self.skip_question(&item, &request, cx);
-        }
-        let Some(option) = keystroke.key.parse::<usize>().ok().filter(|n| (1..=9).contains(n)) else { return false };
-        let question = &questions[step];
-        if option == question.options.len() + 1 && question.other {
-            let field = self.other_field(&request, &question.id, window, cx);
-            field.update(cx, |field, cx| field.focus(window, cx));
-            return true;
-        }
-        let Some(label) = question.options.get(option - 1).map(|o| o.label.clone()) else { return false };
-        self.pick(&item, &request, &question.id, &label, question.multi, cx);
-        true
-    }
-
-    /// Leaves the shown question unanswered and goes on: its picks and typed text go, so its id is left out of the
-    /// answers, and on the last step the rest are sent.
-    fn skip_question(&mut self, item: &str, request: &str, cx: &mut Context<Self>) -> bool {
-        let Some((_, _, questions)) = self.open_ask().filter(|(_, asked, _)| asked == request) else { return false };
-        let question = questions[self.step(request, questions.len())].id.clone();
-        if let Some(picked) = self.picked.get_mut(request) {
-            picked.remove(&question);
-        }
-        self.others.remove(&(request.to_owned(), question));
-        self.advance(item, request, questions.len(), cx);
-        true
-    }
-
-    /// Answers none of `request`'s questions; the agent's turn goes on (Stop is what ends it).
-    fn decline(&mut self, request: &str, cx: &mut Context<Self>) {
-        self.steps.remove(request);
-        self.picked.remove(request);
-        self.others.retain(|(r, _), _| r != request);
-        self.call("conversation.answer", decline_answer(request), cx);
-    }
-
-    /// Sends the picks and typed answers of `request`'s questions; typed text counts as one more answer.
-    fn submit_answers(&mut self, request: &str, cx: &mut Context<Self>) {
-        let answers = self.take_answers(request, cx);
-        self.call("conversation.answer", json!({ "request": request, "answers": answers }), cx);
-    }
-
-    /// Every answer to `request`'s questions, by question id, and the card's state cleared.
-    fn take_answers(&mut self, request: &str, cx: &mut Context<Self>) -> std::collections::BTreeMap<String, Vec<String>> {
-        self.steps.remove(request);
-        let mut answers: std::collections::BTreeMap<String, Vec<String>> = self.picked.remove(request).unwrap_or_default().into_iter().collect();
-        let typed: Vec<(String, String)> =
-            self.others.iter().filter(|((r, _), _)| r == request).map(|((_, q), field)| (q.clone(), field.read(cx).value().trim().to_owned())).filter(|(_, t)| !t.is_empty()).collect();
-        for (question, text) in typed {
-            answers.entry(question).or_default().push(text);
-        }
-        self.others.retain(|(r, _), _| r != request);
-        answers
+        let Some(card) = self.waiting_card(cx) else { return false };
+        card.update(cx, |card, cx| card.key(keystroke, window, cx))
     }
 
     fn remeasure_item(&mut self, id: &str) {
@@ -2109,9 +1849,9 @@ impl ConversationView {
         if let Some(plan) = plan_of(tool) {
             return self.plan_card(id, plan, asking, tool, window, cx);
         }
-        let questions = questions_of(tool);
+        let questions = from_agent_tool(tool);
         if !questions.is_empty() {
-            return self.question_card(id, &questions, asking, tool, window, cx);
+            return self.question_card(id, questions, asking, tool, cx);
         }
         div()
             .flex()
@@ -2967,25 +2707,6 @@ fn interruptible(view: &Value) -> bool {
     view["view"] == "conversation" && matches!(view["status"].as_str(), Some("working" | "starting" | "blocked"))
 }
 
-/// One question of a question tool, as both claude's AskUserQuestion and codex's request_user_input put it.
-#[derive(Debug, PartialEq)]
-struct Question {
-    /// What the answer is keyed by: codex's `id`, claude's question text.
-    id: String,
-    header: String,
-    question: String,
-    options: Vec<QuestionOption>,
-    multi: bool,
-    /// Whether a typed answer is allowed: always for claude, `isOther` for codex.
-    other: bool,
-}
-
-#[derive(Debug, PartialEq)]
-struct QuestionOption {
-    label: String,
-    description: String,
-}
-
 /// The plan of claude's ExitPlanMode call, the one tool that asks to leave plan mode.
 fn plan_of(tool: &Value) -> Option<&str> {
     (tool["name"] == "ExitPlanMode").then(|| tool["input"]["plan"].as_str()).flatten()
@@ -3009,27 +2730,6 @@ fn plan_answer(request: &str, answer: PlanAnswer, note: &str) -> Value {
             json!({ "request": request, "allow": false, "message": message })
         }
     }
-}
-
-fn questions_of(tool: &Value) -> Vec<Question> {
-    let codex = tool["name"] == "request_user_input";
-    if !(codex || tool["name"] == "AskUserQuestion") {
-        return Vec::new();
-    }
-    let s = |v: &Value| v.as_str().unwrap_or_default().to_owned();
-    tool["input"]["questions"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|q| Question {
-            id: if codex { s(&q["id"]) } else { s(&q["question"]) },
-            header: s(&q["header"]),
-            question: s(&q["question"]),
-            options: q["options"].as_array().into_iter().flatten().map(|o| QuestionOption { label: s(&o["label"]), description: s(&o["description"]) }).collect(),
-            multi: q["multiSelect"] == true,
-            other: !codex || q["isOther"] == true,
-        })
-        .collect()
 }
 
 /// End, or Cmd+Down (Ctrl+End off macOS), in an empty composer jumps to the latest message: there the keys would move
@@ -3246,25 +2946,9 @@ fn writable(view: &Value) -> bool {
 
 /// A multi-question card's step row: a mark per question (the shown one a `foreground` pill, answered ones `muted`
 /// dots, the rest faint dots) and "Question n of m".
-/// A key the question card answers to, as a chip in the footer or beside a link.
-fn key_hint(keys: impl Into<SharedString>) -> Div {
-    ui::button::kbd(keys, c("dim"), tokens::tint(c("foreground"), tokens::Tint::Wash))
-}
-
-/// An option's number, the key that picks it: filled in `foreground` once picked.
-fn number_badge(number: usize, picked: bool) -> Div {
-    let (ink, fill) = if picked { (c("canvas"), c("foreground")) } else { (c("dim"), tokens::tint(c("foreground"), tokens::Tint::Wash)) };
-    ui::button::kbd(number.to_string(), ink, fill).justify_center().min_w(z(20.0))
-}
-
 /// What Decline sends: no answers, so the agent learns the person chose not to answer, and its turn goes on.
 fn decline_answer(request: &str) -> Value {
     json!({ "request": request, "allow": false, "message": "The person declined to answer." })
-}
-
-fn is_shift_tab(keystroke: &Keystroke) -> bool {
-    let m = keystroke.modifiers;
-    keystroke.key == "tab" && m.shift && !(m.platform || m.control || m.alt || m.function)
 }
 
 /// Esc in the composer interrupts a working agent, as it does in the agent's own terminal.
@@ -3366,9 +3050,9 @@ impl Render for ConversationView {
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
     use super::{
-        ChipMenu, PlanAnswer, Question, QuestionOption, RunLine, Segment, ToolKind, bubble_segments, edit_counts, edit_files, feed_scrollbar, gap_before, interrupts_on, is_backspace, is_paste,
-        is_shift_tab, jumps_on, known_mode_info, markdown_to_plain, menu_entries, mode_entries, mode_info, model_entries, model_label, next_mode, plan_answer, plan_of, questions_of, run_bounds,
-        run_overview, shorten_cd, skill_loaded, skill_text, summarize_run, tool_header, tool_summary, words_width, writable,
+        ChipMenu, PlanAnswer, RunLine, Segment, ToolKind, bubble_segments, edit_counts, edit_files, feed_scrollbar, gap_before, interrupts_on, is_backspace, is_paste, is_shift_tab, jumps_on,
+        known_mode_info, markdown_to_plain, menu_entries, mode_entries, mode_info, model_entries, model_label, next_mode, plan_answer, plan_of, run_bounds, run_overview, shorten_cd, skill_loaded,
+        skill_text, summarize_run, tool_header, tool_summary, words_width, writable,
     };
     use gpui::Keystroke;
     use serde_json::json;
@@ -3528,26 +3212,6 @@ mod tests {
         assert_eq!(plan_answer("r1", PlanAnswer::AcceptEdits, ""), json!({"request": "r1", "allow": true, "mode": "acceptEdits"}));
         assert_eq!(plan_answer("r1", PlanAnswer::KeepPlanning, "split step 1")["message"], "The person wants to keep planning: split step 1");
         assert_eq!(plan_answer("r1", PlanAnswer::KeepPlanning, "")["allow"], false);
-    }
-
-    #[test]
-    fn question_tools_of_claude_and_codex_read_alike() {
-        let claude = json!({"name": "AskUserQuestion", "input": {"questions": [{"question": "Which database?", "header": "DB", "options": [{"label": "Postgres", "description": "server"}], "multiSelect": true}]}});
-        assert_eq!(
-            questions_of(&claude),
-            [Question {
-                id: "Which database?".into(),
-                header: "DB".into(),
-                question: "Which database?".into(),
-                options: vec![QuestionOption { label: "Postgres".into(), description: "server".into() }],
-                multi: true,
-                other: true
-            }]
-        );
-        let codex = json!({"name": "request_user_input", "input": {"questions": [{"id": "db", "question": "Which?", "options": [], "isOther": false}]}});
-        let q = &questions_of(&codex)[0];
-        assert_eq!((q.id.as_str(), q.other, q.multi), ("db", false, false));
-        assert!(questions_of(&json!({"name": "Bash", "input": {"questions": []}})).is_empty());
     }
 
     #[test]
@@ -4021,34 +3685,45 @@ mod tests {
         taken
     }
 
-    /// t-pngi1jnw: three questions show one at a time with a step row. Number keys pick, Enter and Next go on,
-    /// Shift+Tab and Back go back, and the picks stay while the steps change.
+    /// The open card's answers so far, or None while no card is drawn.
+    fn answers(view: &gpui::Entity<super::ConversationView>, cx: &mut gpui::VisualTestContext) -> Option<std::collections::BTreeMap<String, Vec<String>>> {
+        let card = view.read_with(cx, |view, _| view.questions.get("r1").cloned())?;
+        Some(card.read_with(cx, |card, cx| card.answers(cx).merged()))
+    }
+
+    fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
+        let at = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} shows")).center();
+        cx.simulate_click(at, gpui::Modifiers::none());
+        redraw(cx);
+    }
+
+    /// t-pngi1jnw: three questions show one at a time with a step row. Number keys pick, Enter goes on, Shift+Tab goes
+    /// back, and the picks stay while the steps change.
     #[gpui::test]
     fn a_multi_question_ask_steps_through_its_questions_and_keeps_each_answer(cx: &mut gpui::TestAppContext) {
         let (view, cx) = ask_view(cx, "s-ask-steps-test", json!([question("Store", false), question("Window", false), question("Scope", true)]));
-        assert!(cx.debug_bounds("conversation-steps-q1").is_some(), "a step row over the card");
-        assert!(cx.debug_bounds("conversation-option-q1-0-0").is_some() && cx.debug_bounds("conversation-option-q1-1-0").is_none(), "only the first question shows");
+        assert!(cx.debug_bounds("question-steps-q1").is_some(), "a step row over the card");
+        assert!(cx.debug_bounds("question-option-q1-0-0").is_some() && cx.debug_bounds("question-option-q1-1-0").is_none(), "only the first question shows");
         assert!(!key(&view, cx, "shift-tab"), "the first step has no step before it, so Shift+Tab keeps its mode key");
 
         assert!(key(&view, cx, "2"));
         assert!(key(&view, cx, "enter"));
-        assert!(cx.debug_bounds("conversation-option-q1-1-0").is_some() && cx.debug_bounds("conversation-option-q1-0-0").is_none(), "Enter shows the second question");
+        assert!(cx.debug_bounds("question-option-q1-1-0").is_some() && cx.debug_bounds("question-option-q1-0-0").is_none(), "Enter shows the second question");
         assert!(key(&view, cx, "1"));
         assert!(key(&view, cx, "shift-tab"));
-        assert!(cx.debug_bounds("conversation-option-q1-0-0").is_some(), "Shift+Tab goes back");
-        let kept = view.read_with(cx, |view, _| view.picked["r1"].clone());
+        assert!(cx.debug_bounds("question-option-q1-0-0").is_some(), "Shift+Tab goes back");
+        let kept = answers(&view, cx).expect("the card");
         assert_eq!(kept["Store"], ["Store B"]);
         assert_eq!(kept["Window"], ["Window A"], "the second answer stays while the first question shows");
 
-        view.update(cx, |view, cx| view.advance("q1", "r1", 3, cx));
-        view.update(cx, |view, cx| view.advance("q1", "r1", 3, cx));
-        redraw(cx);
-        assert!(cx.debug_bounds("conversation-option-q1-2-0").is_some(), "Next twice reaches the last question");
+        click(cx, "question-answer-q1");
+        click(cx, "question-answer-q1");
+        assert!(cx.debug_bounds("question-option-q1-2-0").is_some(), "Next twice reaches the last question");
         assert!(key(&view, cx, "1") && key(&view, cx, "2"), "a multi-select question takes several numbers");
-        assert!(view.read_with(cx, |view, _| view.picked.contains_key("r1")), "nothing is sent before the last step");
+        assert!(answers(&view, cx).is_some(), "nothing is sent before the last step");
     }
 
-    /// t-pngi1jnw: Answer on the last step sends every question's answer at once, typed Other text included.
+    /// t-pngi1jnw: Answer on the last step sends every question's answer at once.
     #[gpui::test]
     fn the_last_step_sends_every_answer_in_one_go(cx: &mut gpui::TestAppContext) {
         let (view, cx) = ask_view(cx, "s-ask-submit-test", json!([question("Store", false), question("Window", false), question("Scope", true)]));
@@ -4058,24 +3733,26 @@ mod tests {
             }
         }
         assert!(key(&view, cx, "1") && key(&view, cx, "2"));
-        let answers = view.update(cx, |view, cx| view.take_answers("r1", cx));
-        assert_eq!(answers.len(), 3, "one answer per question: {answers:?}");
-        assert_eq!(answers["Store"], ["Store A"]);
-        assert_eq!(answers["Window"], ["Window B"]);
-        assert_eq!(answers["Scope"], ["Scope A", "Scope B"]);
-        assert!(view.read_with(cx, |view, _| view.steps.is_empty() && !view.picked.contains_key("r1")), "the card's state goes with the answer");
+        let sent = answers(&view, cx).expect("the card");
+        assert_eq!(sent.len(), 3, "one answer per question: {sent:?}");
+        assert_eq!(sent["Store"], ["Store A"]);
+        assert_eq!(sent["Window"], ["Window B"]);
+        assert_eq!(sent["Scope"], ["Scope A", "Scope B"]);
+        assert!(key(&view, cx, "enter"));
+        assert!(answers(&view, cx).unwrap_or_default().is_empty(), "the picks go with the answer; the test daemon still says asking, so the card starts over");
     }
 
     /// t-pngi1jnw: one question shows as before: no step row, no Back, and its button says Answer.
     #[gpui::test]
     fn a_single_question_ask_has_no_stepper(cx: &mut gpui::TestAppContext) {
         let (view, cx) = ask_view(cx, "s-ask-single-test", json!([question("Store", false)]));
-        assert!(cx.debug_bounds("conversation-steps-q1").is_none(), "no step row for one question");
-        assert!(cx.debug_bounds("conversation-option-q1-0-1").is_some());
+        assert!(cx.debug_bounds("question-steps-q1").is_none(), "no step row for one question");
+        assert!(cx.debug_bounds("question-back-q1").is_none(), "no Back for one question");
+        assert!(cx.debug_bounds("question-option-q1-0-1").is_some());
         assert!(key(&view, cx, "2"));
-        assert_eq!(view.read_with(cx, |view, _| view.picked["r1"]["Store"].clone()), ["Store B"]);
+        assert_eq!(answers(&view, cx).expect("the card")["Store"], ["Store B"]);
         assert!(key(&view, cx, "enter"));
-        assert!(!view.read_with(cx, |view, _| view.picked.contains_key("r1")), "Enter answers the one question");
+        assert!(answers(&view, cx).unwrap_or_default().is_empty(), "Enter answers the one question");
     }
 
     /// t-uld14ueb: Skip question (S or the link) leaves the shown question out of the answers and goes on; the
@@ -4083,33 +3760,32 @@ mod tests {
     #[gpui::test]
     fn skip_question_leaves_one_question_out_and_goes_on(cx: &mut gpui::TestAppContext) {
         let (view, cx) = ask_view(cx, "s-ask-skip-test", json!([question("Store", false), question("Window", false), question("Scope", true)]));
-        assert!(cx.debug_bounds("conversation-skip-question-q1").is_some(), "a multi-question ask offers Skip question");
+        assert!(cx.debug_bounds("question-skip-q1").is_some(), "a multi-question ask offers Skip question");
         assert!(key(&view, cx, "1"));
         assert!(key(&view, cx, "s"));
-        assert!(cx.debug_bounds("conversation-option-q1-1-0").is_some(), "S goes to the next question");
-        assert!(view.read_with(cx, |view, _| !view.picked["r1"].contains_key("Store")), "the skipped question's pick goes");
+        assert!(cx.debug_bounds("question-option-q1-1-0").is_some(), "S goes to the next question");
+        assert!(!answers(&view, cx).expect("the card").contains_key("Store"), "the skipped question's pick goes");
         assert!(key(&view, cx, "2") && key(&view, cx, "enter") && key(&view, cx, "1"));
-        let answers = view.update(cx, |view, cx| view.take_answers("r1", cx));
-        assert_eq!(answers.keys().collect::<Vec<_>>(), ["Scope", "Window"], "no key for the skipped question: {answers:?}");
+        let sent = answers(&view, cx).expect("the card");
+        assert_eq!(sent.keys().collect::<Vec<_>>(), ["Scope", "Window"], "no key for the skipped question: {sent:?}");
     }
 
     /// t-uld14ueb: one question has no Skip question (Decline covers it), and S is left to the composer.
     #[gpui::test]
     fn a_single_question_has_no_skip_question(cx: &mut gpui::TestAppContext) {
         let (view, cx) = ask_view(cx, "s-ask-noskip-test", json!([question("Store", false)]));
-        assert!(cx.debug_bounds("conversation-skip-question-q1").is_none());
+        assert!(cx.debug_bounds("question-skip-q1").is_none());
         assert!(!key(&view, cx, "s"));
     }
 
-    /// t-uld14ueb: Decline answers none of the questions and clears the card; the agent's turn goes on. The old
-    /// "Skip" button sent this, so its label said less than it did.
+    /// t-uld14ueb: Decline answers none of the questions and the card goes; the agent's turn goes on. The old "Skip"
+    /// button sent this, so its label said less than it did.
     #[gpui::test]
     fn decline_answers_none_of_the_questions(cx: &mut gpui::TestAppContext) {
         let (view, cx) = ask_view(cx, "s-ask-decline-test", json!([question("Store", false), question("Window", false)]));
-        assert!(cx.debug_bounds("conversation-decline-q1").is_some(), "Decline shows on the card");
         assert!(key(&view, cx, "1") && key(&view, cx, "enter"));
-        view.update(cx, |view, cx| view.decline("r1", cx));
-        assert!(view.read_with(cx, |view, _| view.steps.is_empty() && !view.picked.contains_key("r1")), "the card's picks go with the decline");
+        click(cx, "question-decline-q1");
+        assert!(answers(&view, cx).unwrap_or_default().is_empty(), "the card's picks go with the decline");
         let sent = super::decline_answer("r1");
         assert_eq!(sent["allow"], false);
         assert!(sent.get("answers").is_none(), "a decline carries no answers: {sent}");
@@ -4126,15 +3802,15 @@ mod tests {
             "Replace both toggles with one per-row choice: Off / Show only / Graded. Existing models keep what they show today, and the editor explains the three choices once at the top.";
         let questions = json!([{"question": long, "header": "2268 UX", "multiSelect": false, "options": [{"label": "One control per row (Recommended)", "description": description}, {"label": "Short", "description": "Fits."}]}]);
         let (_view, cx) = ask_view(cx, "s-ask-wrap-test", questions);
-        let card = cx.debug_bounds("conversation-question-card-q1").expect("the card");
-        let text = cx.debug_bounds("conversation-question-q1").expect("the question");
+        let card = cx.debug_bounds("question-card-q1").expect("the card");
+        let text = cx.debug_bounds("question-text-q1").expect("the question");
         assert!(text.right() <= card.right(), "the question stays inside the card: {text:?} in {card:?}");
         assert!(f32::from(text.size.height) > crate::ui::tokens::text::TITLE * 1.5, "and wraps onto more lines: {text:?}");
 
-        let row = cx.debug_bounds("conversation-option-q1-0-0").expect("the long option");
-        let described = cx.debug_bounds("conversation-option-text-q1-0-0").expect("its description");
+        let row = cx.debug_bounds("question-option-q1-0-0").expect("the long option");
+        let described = cx.debug_bounds("question-option-text-q1-0-0").expect("its description");
         assert!(described.right() <= card.right() && f32::from(row.size.height) > crate::ui::tokens::size::MENU_ROW, "the description wraps in the card: {described:?} in {card:?}");
-        let short = cx.debug_bounds("conversation-option-q1-0-1").expect("the short option");
+        let short = cx.debug_bounds("question-option-q1-0-1").expect("the short option");
         assert_eq!(f32::from(short.size.height), crate::ui::tokens::size::MENU_ROW, "a one-line option is still a menu row");
     }
 
@@ -4142,14 +3818,12 @@ mod tests {
     #[gpui::test]
     fn options_are_menu_rows_and_the_next_number_types_other(cx: &mut gpui::TestAppContext) {
         let (view, cx) = ask_view(cx, "s-ask-rows-test", json!([question("Store", false)]));
-        let row = cx.debug_bounds("conversation-option-q1-0-0").expect("the first option row");
+        let row = cx.debug_bounds("question-option-q1-0-0").expect("the first option row");
         assert_eq!(f32::from(row.size.height), crate::ui::tokens::size::MENU_ROW);
-        assert!(cx.debug_bounds("conversation-option-q1-0-2").is_some(), "Other is the third numbered row");
+        assert!(cx.debug_bounds("question-option-q1-0-2").is_some(), "Other is the third numbered row");
         assert!(key(&view, cx, "3"), "3 goes to Other");
-        use gpui::Focusable as _;
-        let focused = view.update_in(cx, |view, window, cx| view.others[&("r1".to_owned(), "Store".to_owned())].read(cx).focus_handle(cx).is_focused(window));
-        assert!(focused, "the Other field has the keyboard");
-        assert!(!view.read_with(cx, |view, _| view.picked.contains_key("r1")), "3 picks no option");
+        cx.simulate_input("a view");
+        assert_eq!(answers(&view, cx).expect("the card")["Store"], ["a view"], "the Other field has the keyboard, and 3 picks no option");
     }
 
     /// t-faevrb1p: a long Bash output opened in full scrolls inside its card at `CARD_CAP`, so the card never takes the

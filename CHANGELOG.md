@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Chats
+
+#### Fixes
+
+- A `ktrl ask` question now shows as the same card as an agent's own question, in the Conversation View and in the strip over the agent's terminal: numbered rows with their descriptions, Other as the last row, and Decline in place of a Skip button that cancelled the whole ask. In the Conversation View its number keys and Enter answer it too.
+
 ## [0.1.224] - 2026-12-10
 
 ### Platforms

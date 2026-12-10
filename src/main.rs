@@ -66,6 +66,7 @@ mod plugin_picker;
 mod plugin_toasts;
 mod process_cwd;
 mod programs;
+mod question_card;
 mod record;
 mod remote_shell;
 mod renames;

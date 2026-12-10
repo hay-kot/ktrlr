@@ -2018,8 +2018,10 @@ doesn't show.
   number after the last option types an Other answer, Enter goes on or
   answers, Shift+Tab goes back. Three ways out stay apart: Skip question (S)
   leaves one question of several unanswered, Decline answers none and the
-  turn goes on, Stop ends the turn. `conversation.question {pane?, key?,
-  other?}` sends one of those keys, or sets the shown question's Other text.
+  turn goes on, Stop ends the turn. A `ktrl ask` of the session shows as the
+  same card, with Decline as `ask.cancel`, and takes the same keys when no
+  agent question waits. `conversation.question {pane?, key?, other?}` sends
+  one of those keys, or sets the shown question's Other text.
 - `conversation.add_files {pane?, paths}` attaches files of this computer
   (absolute paths) to the message being written in a conversation pane
   (default: the focused one, else the only one), as a drop does. Each shows as

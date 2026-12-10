@@ -118,7 +118,7 @@ Any agent, in a terminal or a conversation, can ask you a question through `ktrl
 ktrl ask create "How should tags be stored?" --option "Join table::easy to filter" --option "JSON column" --header Storage
 ```
 
-The ask shows as a card in the Conversation View, as a strip over the agent's terminal, and in the notification bell. Pick an option or click **Skip**.
+The ask shows in the notification bell, and as the same question card in the Conversation View and in a strip over the agent's terminal. In the Conversation View the number keys and <kbd>Enter</kbd> answer it as above. Over the terminal, click an option and **Answer**. **Decline** answers none, and the agent goes on without it.
 
 - `ktrl ask create` waits for your answer and prints it. `--wait 0` returns at once.
 - Give 2 to 8 options. `--multi` allows several. `--other false` hides **Other**.
