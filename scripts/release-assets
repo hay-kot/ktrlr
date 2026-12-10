@@ -1,8 +1,9 @@
 #!/bin/bash
 # Checks that a published release has every asset an install or an update
-# needs. `just release` uploads the macOS ones from the Mac; the Linux ones
-# come later from .github/workflows/release-platforms.yml, which can fail on
-# its own (t-jpltkevt), and then `ktrl machine update` on Linux has no target.
+# needs. `just release` uploads the macOS ones from the Mac; the Linux and
+# Windows ones come later from .github/workflows/release-platforms.yml, which
+# can fail on its own (t-jpltkevt, t-v627p6r0), and then an update on that
+# platform has no target.
 #
 #   scripts/release-assets <tag>
 #
@@ -15,7 +16,8 @@ cd "$(dirname "$0")/.."
 
 tag=${1:?usage: scripts/release-assets <tag>}
 want=(changelog.md install.sh install.ps1 latest.json ktrlr-macos-aarch64.tar.gz
-  ktrl-linux-x86_64 ktrl-linux-aarch64 ktrlr-linux-x86_64.tar.gz ktrlr-linux-aarch64.tar.gz)
+  ktrl-linux-x86_64 ktrl-linux-aarch64 ktrlr-linux-x86_64.tar.gz ktrlr-linux-aarch64.tar.gz
+  ktrlr-windows-x86_64.tar.gz)
 
 have=$(gh release view "$tag" --json assets -q '.assets[].name')
 missing=()
@@ -28,6 +30,7 @@ if [ ${#missing[@]} = 0 ]; then
   trap 'rm -rf "$scratch"' EXIT
   gh release download "$tag" -p latest.json -D "$scratch" >/dev/null
   jq -e '.targets["macos-aarch64"].url and .targets["linux-x86_64"].url and .targets["linux-aarch64"].url
+    and .targets["windows-x86_64"].url
     and .ktrl["linux-x86_64"].url and .ktrl["linux-aarch64"].url' "$scratch/latest.json" >/dev/null \
     || missing+=("latest.json entries")
 fi
