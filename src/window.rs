@@ -4844,8 +4844,14 @@ impl AppWindow {
         format!("no mod folder {folder}")
     }
 
-    fn load(&self, inst: Instance, window: &mut Window, cx: &mut Context<Self>) -> Copy {
+    fn load(&mut self, inst: Instance, window: &mut Window, cx: &mut Context<Self>) -> Copy {
         let mut copy = Copy { inst, id: 0, root: None, _watch: None, error: None };
+        if self.runtime.is_some() && self.view_mod(&copy.inst.name).is_none() && mods::reinstall_shipped(&copy.inst.name).is_some_and(|done| done.is_ok()) {
+            // Only this folder is read again: a full sync would also reload the other mods' copies.
+            if let Some(found) = mods::scan(&self.folders).remove(&copy.inst.name) {
+                self.folders.insert(copy.inst.name.clone(), found);
+            }
+        }
         let (Some(runtime), Some(folder)) = (&self.runtime, self.view_mod(&copy.inst.name)) else {
             copy.error = Some(match copy.inst.name.split_once(':') {
                 Some((plugin, name)) => format!("no mod {name} in an enabled plugin {plugin}"),
@@ -20672,8 +20678,38 @@ export default class TestSettings extends Settings {
         std::fs::remove_dir_all(mods.join("sidebar")).unwrap();
         std::fs::set_permissions(&mods, std::fs::Permissions::from_mode(0o555)).unwrap();
         let problems = crate::mods::write_workspace();
-        std::fs::set_permissions(&mods, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(problems.iter().any(|p| p.starts_with("mod sidebar: ")), "{problems:?}");
+        std::fs::write(crate::mods::app_dir().join("layouts/side.json"), r#"{"id":"side","type":"block","content":{"mod":"sidebar"}}"#).unwrap();
+        // Still read-only when the layout shows it: the install it tries then fails too.
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.sync_folders(window, cx);
+                this.switch_layout(Some("side"), window, cx);
+            })
+        });
+        cx.run_until_parked();
+        std::fs::set_permissions(&mods, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let errors: Vec<String> = view.update(cx, |this, _| this.copies.values().filter(|c| c.inst.name == "sidebar").filter_map(|c| c.error.clone()).collect());
+        let [error] = errors.as_slice() else { panic!("one error: {errors:?}") };
+        assert!(error.starts_with("the shipped mod sidebar could not be installed in ~/.config/ktrlr/mods/sidebar: "), "{error}");
+        assert!(error.contains("ermission denied"), "the install's own reason: {error}");
+    }
+
+    /// t-p33p1meo: a layout that shows a shipped mod whose folder is gone installs it again and loads it, instead of
+    /// "no mod folder" until the next start.
+    #[test]
+    fn a_layout_naming_a_missing_shipped_mod_installs_and_loads_it() {
+        in_own_process("missing_shipped_mod_loads");
+    }
+
+    #[gpui::test]
+    fn missing_shipped_mod_loads(cx: &mut gpui::TestAppContext) {
+        if !running_alone("missing_shipped_mod_loads") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", serde_json::json!({ "id": "root", "type": "block", "content": { "tab": "active" } }));
+        let mods = crate::mods::mods_dir();
+        std::fs::remove_dir_all(mods.join("sidebar")).unwrap();
         std::fs::write(crate::mods::app_dir().join("layouts/side.json"), r#"{"id":"side","type":"block","content":{"mod":"sidebar"}}"#).unwrap();
         cx.update(|window, cx| {
             view.update(cx, |this, cx| {
@@ -20682,10 +20718,9 @@ export default class TestSettings extends Settings {
             })
         });
         cx.run_until_parked();
-        let errors: Vec<String> = view.update(cx, |this, _| this.copies.values().filter(|c| c.inst.name == "sidebar").filter_map(|c| c.error.clone()).collect());
-        let [error] = errors.as_slice() else { panic!("one error: {errors:?}") };
-        assert!(error.starts_with("the shipped mod sidebar could not be installed in ~/.config/ktrlr/mods/sidebar: "), "{error}");
-        assert!(error.contains("ermission denied"), "the install's own reason: {error}");
+        assert!(mods.join("sidebar/main.js").is_file(), "installed again");
+        let loaded: Vec<(Option<String>, bool)> = view.update(cx, |this, _| this.copies.values().filter(|c| c.inst.name == "sidebar").map(|c| (c.error.clone(), c.root.is_some())).collect());
+        assert_eq!(loaded, [(None, true)], "the sidebar loads, with no error");
     }
 
     /// A mod whose every version keeps `mib` MiB alive at module scope, in

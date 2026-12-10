@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Plugins
+
+#### Fixes
+
+- A layout that shows a shipped mod (such as the sidebar) whose folder is missing now installs it again on the spot and loads it. Before, the pane said "no mod folder ~/.config/ktrlr/mods/sidebar" until the next start.
+
 ## [0.1.213] - 2026-12-10
 
 ### Sessions

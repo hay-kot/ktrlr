@@ -529,23 +529,53 @@ fn sync_defaults(mods: &Path, installed_path: &Path, shipped_mods: &[(&str, &[u8
         installed.remove(&name);
     }
     for name in names {
-        let shipped: Files = shipped_mods.iter().filter_map(|(p, bytes)| Some((p.strip_prefix(&format!("{name}/"))?.to_owned(), fingerprint(bytes)))).collect();
-        match install_default(mods, name, shipped_mods, &shipped, installed.get(name)) {
-            Ok(()) => {
-                installed.insert(name.to_owned(), shipped);
-                INSTALL_FAILURES.lock().unwrap().remove(name);
-            }
-            Err(e) => {
-                tracing::warn!("cannot install the shipped mod {name}: {e}");
-                problems.push(format!("mod {name}: {e}"));
-                INSTALL_FAILURES.lock().unwrap().insert(name.to_owned(), e.to_string());
-            }
+        if let Err(e) = install_shipped(mods, &mut installed, name, shipped_mods) {
+            problems.push(format!("mod {name}: {e}"));
         }
     }
     if let Err(e) = write_if_changed(installed_path, serde_json::to_string_pretty(&installed).unwrap() + "\n") {
         problems.push(format!("installed.json: {e}"));
     }
     problems
+}
+
+/// Installs one shipped mod and records it in `installed`, or keeps and logs why it failed.
+fn install_shipped(mods: &Path, installed: &mut Installed, name: &str, shipped_mods: &[(&str, &[u8])]) -> std::io::Result<()> {
+    let shipped: Files = shipped_mods.iter().filter_map(|(p, bytes)| Some((p.strip_prefix(&format!("{name}/"))?.to_owned(), fingerprint(bytes)))).collect();
+    match install_default(mods, name, shipped_mods, &shipped, installed.get(name)) {
+        Ok(()) => {
+            installed.insert(name.to_owned(), shipped);
+            INSTALL_FAILURES.lock().unwrap().remove(name);
+            Ok(())
+        }
+        Err(e) => {
+            tracing::warn!("cannot install the shipped mod {name}: {e}");
+            INSTALL_FAILURES.lock().unwrap().insert(name.to_owned(), e.to_string());
+            Err(e)
+        }
+    }
+}
+
+/// Installs the shipped mod `name` again, now, for a layout that shows it while its folder or its main.js is missing
+/// (t-p33p1meo: a co-worker's sidebar stayed "no mod folder" until the next start). An edited copy in the way moves to
+/// a clone first, as at start. The failure is kept for [`install_failure`] and logged.
+/// Tries once per run for each mod: a failure stays failed until the next start, and the pane says why.
+pub fn reinstall_shipped(name: &str) -> Option<std::io::Result<()>> {
+    static TRIED: std::sync::Mutex<std::collections::BTreeSet<String>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+    if !ships(name) || !TRIED.lock().unwrap().insert(name.to_owned()) {
+        return None;
+    }
+    Some(reinstall_shipped_in(&mods_dir(), &app_dir().join("installed.json"), name, DEFAULT_MODS))
+}
+
+fn reinstall_shipped_in(mods: &Path, installed_path: &Path, name: &str, shipped_mods: &[(&str, &[u8])]) -> std::io::Result<()> {
+    let mut installed: Installed = std::fs::read_to_string(installed_path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+    std::fs::create_dir_all(mods)?;
+    // The record may say the mod is in place when it is not: install as if nothing were there.
+    installed.remove(name);
+    install_shipped(mods, &mut installed, name, shipped_mods)?;
+    tracing::info!("installed the shipped mod {name} again: a layout showed it while it was missing");
+    write_if_changed(installed_path, serde_json::to_string_pretty(&installed).unwrap() + "\n")
 }
 
 /// Puts one shipped mod in place: nothing when it is as shipped, else the
@@ -3681,6 +3711,28 @@ mod tests {
         std::fs::remove_file(dir.join("a.json")).unwrap();
         sync_layouts(&root, &[("a", "a3")]).unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("a.json")).unwrap(), "a3");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_missing_shipped_mod_installs_again_on_demand_and_keeps_what_was_in_its_way() {
+        let root = std::env::temp_dir().join(format!("ktrlr-reinstall-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (mods, record) = (root.join("mods"), root.join("installed.json"));
+        let shipped: &[(&str, &[u8])] = &[("sidebar/main.js", b"s1"), ("sidebar/mod.json", b"{}"), ("other/main.js", b"o1")];
+        assert_eq!(sync_defaults(&mods, &record, shipped), Vec::<String>::new());
+        std::fs::remove_dir_all(mods.join("sidebar")).unwrap();
+
+        reinstall_shipped_in(&mods, &record, "sidebar", shipped).unwrap();
+        assert_eq!(std::fs::read(mods.join("sidebar/main.js")).unwrap(), b"s1", "the record said installed; the folder was gone");
+        assert!(sync_defaults(&mods, &record, shipped).is_empty() && !mods.join("sidebar-edited").exists(), "the record matches again: {record:?}");
+
+        std::fs::remove_file(mods.join("sidebar/main.js")).unwrap();
+        std::fs::write(mods.join("sidebar/notes.txt"), "mine").unwrap();
+        reinstall_shipped_in(&mods, &record, "sidebar", shipped).unwrap();
+        assert_eq!(std::fs::read(mods.join("sidebar/main.js")).unwrap(), b"s1");
+        assert_eq!(std::fs::read_to_string(mods.join("sidebar-edited/notes.txt")).unwrap(), "mine", "a folder in the way moves to a clone");
+        assert_eq!(std::fs::read(mods.join("other/main.js")).unwrap(), b"o1", "other mods are left alone");
         std::fs::remove_dir_all(root).unwrap();
     }
 
