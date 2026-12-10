@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Chats
+
+#### Fixes
+
+- An empty Chats section now says "No chats yet. Click + to start one." When a machine has no workspace, the New chat dialog points to Settings > All plugins and `ktrl workspace create`. Both used to send you to an agent_workspaces folder that workspaces no longer live in.
+
+### CLI
+
+#### Improvements
+
+- `ktrl --help` gives every command group a one-line description, such as `task` and `plugin job`. Before, most groups showed only a name.
+
 ## [0.1.219] - 2026-12-10
 
 ### Sessions

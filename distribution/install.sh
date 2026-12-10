@@ -14,8 +14,8 @@
 # into ~/.local/share/ktrlr/app with a launcher entry; the rest of
 # ~/.local/share/ktrlr is the daemon's data and the core, which a reinstall
 # keeps. Both link `ktrlr` in
-# ~/.local/bin. The app installs its pinned herdr-core itself on first start
-# and keeps itself current after that. Running this again reinstalls.
+# ~/.local/bin. On first start the app asks to install its pinned herdr-core,
+# and it keeps itself current after that. Running this again reinstalls.
 set -eu
 
 releases=${KTRLR_RELEASES_URL:-https://github.com/hay-kot/ktrlr/releases}

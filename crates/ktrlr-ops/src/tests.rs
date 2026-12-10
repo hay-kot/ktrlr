@@ -222,3 +222,23 @@ fn pin_commands_take_a_kind_a_target_and_a_machine() {
     assert!(input(&["pin", "add", "terminal", "box/t7", "--machine", "vps"]).is_err(), "two machines");
     assert!(input(&["pin", "add", "terminal", "t7", "--before", "terminal:t7"]).is_err());
 }
+
+fn group_paths(command: &Command, prefix: &[String], out: &mut Vec<(String, bool)>) {
+    for sub in command.get_subcommands().filter(|sub| sub.get_subcommands().next().is_some()) {
+        let path = [prefix, &[sub.get_name().to_string()]].concat();
+        out.push((path.join(" "), sub.get_about().is_some()));
+        group_paths(sub, &path, out);
+    }
+}
+
+#[test]
+fn every_command_group_has_a_description_and_no_description_is_stale() {
+    let mut groups = Vec::new();
+    // The binary declares `daemon` by hand, with its own about.
+    let root = cli::command(&Catalog::all(), Command::new("ktrl").subcommand(Command::new("daemon").about("Run and inspect the ktrl daemon")));
+    group_paths(&root, &[], &mut groups);
+    let without: Vec<_> = groups.iter().filter(|(_, has_about)| !has_about).map(|(path, _)| path.as_str()).collect();
+    assert!(without.is_empty(), "command groups without an about, add them to cli::GROUP_ABOUT: {without:?}");
+    let stale: Vec<_> = cli::GROUP_ABOUT.iter().map(|(key, _)| *key).filter(|key| !groups.iter().any(|(path, _)| path == key)).collect();
+    assert!(stale.is_empty(), "cli::GROUP_ABOUT keys that match no group: {stale:?}");
+}

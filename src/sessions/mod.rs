@@ -136,7 +136,7 @@ pub const SCHEDULE_PROP: &str = "ktrlr.schedule";
 /// What the Chats section and its dialog call a chat: user-facing words kept in one place, since the names are working ones.
 pub const CHATS_LABEL: &str = "Chats";
 pub const WORKSPACE_LABEL: &str = "Workspace";
-pub const CHATS_EMPTY: &str = "Chats show up here, under the workspace they talk in. A workspace is a folder with an agent-workspace.yaml under the daemon's agent_workspaces root.";
+pub const CHATS_EMPTY: &str = "No chats yet. Click + to start one.";
 
 /// Why a chat could not resume its conversation. The daemon sets it on the chat when it starts one fresh and clears it once a start resumes.
 pub const CHAT_NOTE_PROP: &str = "ktrlr.note";
