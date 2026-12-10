@@ -356,10 +356,12 @@
                 "type": "string"
               },
               "level": {
-                "description": "`info` (default) or `needs`, which asks for attention.",
+                "description": "`info` (default), `needs`, which asks for attention, `error`, something failed, or `success`, something worked.",
                 "enum": [
                   "info",
                   "needs",
+                  "error",
+                  "success",
                   null
                 ],
                 "type": [

@@ -68,7 +68,7 @@ An unknown key or node type is an error. A shared plugin names its inboxes as `$
 | `cron` | One message per due time. | `schedule` (five fields), `missed` (`run` or `skip`) |
 | `script` | Runs JavaScript on each message. | `code`, `outputs` (1 to 16), `timeout` (default 5s) |
 | `deliver` | Puts messages in an inbox. | `inbox` |
-| `notify` | Raises a notification for each new message. | `title`, `body`, `level` (`info` or `needs`), `cooldown` (default 5m) |
+| `notify` | Raises a notification for each new message. | `title`, `body`, `level` (`info`, `needs`, `error` or `success`), `cooldown` (default 5m) |
 | `chat` | Starts an unattended chat per new message. | `workspace`, `prompt`, `machine`, `max_live` (default 1) |
 | `session` | Starts a code session per new message. | `remote`, `prompt`, `agent`, `task`, `tags`, `machine`, `max_live` (default 3) |
 

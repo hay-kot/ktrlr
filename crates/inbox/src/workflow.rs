@@ -261,10 +261,12 @@ pub struct Notify {
 pub enum NotifyLevel {
     Info,
     Needs,
+    Error,
+    Success,
 }
 
 impl NotifyLevel {
-    pub const NAMES: [&'static str; 2] = ["info", "needs"];
+    pub const NAMES: [&'static str; 4] = ["info", "needs", "error", "success"];
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -510,8 +512,8 @@ pub(crate) struct RawNotify {
     pub(crate) title: Option<String>,
     /// A template over the message, for the notification's body.
     pub(crate) body: Option<String>,
-    /// `info` (default) or `needs`, which asks for attention.
-    #[schemars(extend("enum" = ["info", "needs", null]))]
+    /// `info` (default), `needs`, which asks for attention, `error`, something failed, or `success`, something worked.
+    #[schemars(extend("enum" = ["info", "needs", "error", "success", null]))]
     pub(crate) level: Option<String>,
     /// The least time between two notifications for one item: an integer and a unit, s, m, h or d, from 0s to 24h. Default 5m.
     #[schemars(extend("pattern" = "^[0-9]+[smhd]$"))]
@@ -766,7 +768,9 @@ fn notify(rest: Value) -> Result<Notify, String> {
     let level = match raw.level.as_deref() {
         None | Some("info") => NotifyLevel::Info,
         Some("needs") => NotifyLevel::Needs,
-        Some(other) => return Err(format!("level {other:?} is info or needs")),
+        Some("error") => NotifyLevel::Error,
+        Some("success") => NotifyLevel::Success,
+        Some(other) => return Err(format!("level {other:?} is info, needs, error or success")),
     };
     let cooldown = match raw.cooldown {
         None => DEFAULT_NOTIFY_COOLDOWN,
@@ -1053,6 +1057,11 @@ mod tests {
         let NodeKind::Notify(notify) = &zero.nodes[0].kind else { panic!() };
         assert!(notify.cooldown.is_zero());
         assert!(parse("w", "nodes:\n  - {id: n, type: notify, cooldown: 24h}\n").is_ok());
+        for (name, level) in [("error", NotifyLevel::Error), ("success", NotifyLevel::Success)] {
+            let parsed = parse("w", &format!("nodes:\n  - {{id: n, type: notify, level: {name}}}\n")).unwrap();
+            let NodeKind::Notify(notify) = &parsed.nodes[0].kind else { panic!() };
+            assert_eq!(notify.level, level, "{name}");
+        }
     }
 
     #[test]

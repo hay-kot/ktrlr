@@ -4314,7 +4314,7 @@ nodes:
     type: notify
     title: "{{ title or id }}"  # default
     body: "{{repo}} #{{num}}"   # default: none
-    level: info               # info | needs, default info
+    level: info               # info | needs | error | success, default info
     cooldown: 5m              # 0s to 24h, default 5m
 wires:
   - { from: prs, to: mine }

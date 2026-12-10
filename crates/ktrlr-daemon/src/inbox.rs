@@ -2161,6 +2161,8 @@ fn raise_for_node(state: &mut State, workflow: &Workflow, node: &str, notify: &N
     let level = match notify.level {
         NotifyLevel::Info => NotificationLevel::Info,
         NotifyLevel::Needs => NotificationLevel::Needs,
+        NotifyLevel::Error => NotificationLevel::Error,
+        NotifyLevel::Success => NotificationLevel::Success,
     };
     for raise in rules::compose(notify, &workflow.name, &fired) {
         let deliver_to = crate::notifications::most_recent_app(state);

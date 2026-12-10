@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Workflows
+
+#### Features
+
+- A workflow's `notify` node takes `level: error` and `level: success` too, so a workflow can raise a failure or a success notification as well as `info` and `needs`.
+
 ## [0.1.228] - 2026-12-10
 
 ### Notifications
