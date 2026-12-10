@@ -28,6 +28,28 @@ pub(crate) fn own() -> &'static Own {
     })
 }
 
+/// The generations this daemon speaks, newest first: `ktrlr_proto::SUPPORTED_GENERATIONS`, or in a debug build
+/// `KTRLR_TEST_GENERATION` as a comma-separated list (`2,1`: a daemon after a bump that still bridges 1; `2`: one
+/// without the bridge).
+pub(crate) fn generations() -> &'static [u32] {
+    static GENERATIONS: OnceLock<Vec<u32>> = OnceLock::new();
+    GENERATIONS.get_or_init(|| {
+        test_hook("KTRLR_TEST_GENERATION")
+            .map(|spec| spec.split(',').filter_map(|g| g.trim().parse().ok()).collect::<Vec<u32>>())
+            .filter(|g| !g.is_empty())
+            .unwrap_or_else(|| ktrlr_proto::SUPPORTED_GENERATIONS.to_vec())
+    })
+}
+
+/// The generations as a hint says them: "1", "2 and 1".
+pub(crate) fn generations_said() -> String {
+    let all: Vec<String> = generations().iter().map(u32::to_string).collect();
+    match all.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => all.join(""),
+    }
+}
+
 /// The version this daemon reports in `hello` to `client`: `KTRLR_TEST_VERSION` to a hub's link in a debug build. Every
 /// other client gets the real one, because `ktrl` and the app replace a daemon older than themselves.
 pub(crate) fn version_for(client: Option<&str>) -> String {

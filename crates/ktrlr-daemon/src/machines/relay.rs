@@ -7,7 +7,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use ktrlr_proto::{ErrorKind, GENERATION, HelloParams, HelloResult, Message, RpcError, read_line, request};
+use ktrlr_proto::{ErrorKind, HelloParams, HelloResult, Message, RpcError, read_line, request};
 use serde_json::{Value, json};
 
 /// How much a login shell may print before hello. More than this is a broken transport, not a banner.
@@ -177,21 +177,29 @@ pub(super) fn reply_to(inbox: &Receiver<Input>, stream: Stream, id: u64, deadlin
     }
 }
 
-/// `hello` with the protocol generation, id 1.
+/// `hello` in each generation this daemon speaks, newest first, with ids 1, 2, ...: a machine on an older generation
+/// that this one still bridges refuses the newer ones and links in its own.
 pub(super) fn hello(relay: &Relay, inbox: &Receiver<Input>, connect: Duration, write: Duration, stop: &dyn Fn() -> bool) -> Result<Hello, HandshakeError> {
-    let params = HelloParams { generation: Some(GENERATION), client: Some(format!("{}{}", ktrlr_proto::HUB_CLIENT, env!("CARGO_PKG_VERSION"))), ..HelloParams::default() };
-    let sent = relay.send(&request(json!(1), "hello", serde_json::to_value(params).expect("hello params are JSON")), write);
-    sent.map_err(HandshakeError::Transport)?;
-    let (result, noise) = reply_to(inbox, relay.stream, 1, connect, stop).map_err(HandshakeError::Transport)?;
-    match result {
-        Ok(value) => {
-            let result: HelloResult = serde_json::from_value(value).map_err(|e| HandshakeError::Transport(format!("hello reply is not a hello: {e}")))?;
-            if result.generation != GENERATION {
-                return Err(HandshakeError::Generation(format!("the machine speaks protocol generation {}, this daemon {GENERATION}", result.generation)));
+    let generations = crate::surface::generations();
+    let mut refused = None;
+    for (id, generation) in (1u64..).zip(generations) {
+        let params = HelloParams { generation: Some(*generation), client: Some(format!("{}{}", ktrlr_proto::HUB_CLIENT, env!("CARGO_PKG_VERSION"))), ..HelloParams::default() };
+        let sent = relay.send(&request(json!(id), "hello", serde_json::to_value(params).expect("hello params are JSON")), write);
+        sent.map_err(HandshakeError::Transport)?;
+        let (result, noise) = reply_to(inbox, relay.stream, id, connect, stop).map_err(HandshakeError::Transport)?;
+        match result {
+            Ok(value) => {
+                let result: HelloResult = serde_json::from_value(value).map_err(|e| HandshakeError::Transport(format!("hello reply is not a hello: {e}")))?;
+                if !generations.contains(&result.generation) {
+                    let said = crate::surface::generations_said();
+                    return Err(HandshakeError::Generation(format!("the machine speaks protocol generation {}, this daemon {said}", result.generation)));
+                }
+                return Ok(Hello { result, noise });
             }
-            Ok(Hello { result, noise })
+            Err(e) if e.kind() == ErrorKind::UnsupportedGeneration => refused = Some(e),
+            Err(e) => return Err(HandshakeError::Transport(format!("hello refused: {}", e.message))),
         }
-        Err(e) if e.kind() == ErrorKind::UnsupportedGeneration => Err(HandshakeError::Generation(e.message)),
-        Err(e) => Err(HandshakeError::Transport(format!("hello refused: {}", e.message))),
     }
+    let e = refused.expect("a daemon speaks at least one generation");
+    Err(HandshakeError::Generation(if e.data.hint.is_empty() { e.message } else { format!("{}: {}", e.message, e.data.hint) }))
 }

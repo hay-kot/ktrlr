@@ -230,6 +230,50 @@ fn another_protocol_generation_is_incompatible() {
     assert!(linked["error"].as_str().unwrap().contains("generation 2"), "{linked}");
 }
 
+/// After a generation bump a daemon also speaks the generation before it (`SUPPORTED_GENERATIONS`), so a hub that has
+/// not updated keeps its link and its calls (t-bg3a6fa1). `KTRLR_TEST_GENERATION=2,1` plays such a daemon.
+#[test]
+fn a_machine_past_a_bump_still_links_a_hub_of_the_generation_before() {
+    let machines = Machines::new();
+    box_listed(&machines.local);
+    let bumped = [("KTRLR_TEST_GENERATION", "2,1")];
+    machines.local.write_daemon_json(&config(&machines.remote.stdio_argv_with(&bumped), json!({})));
+
+    wait_for_link(&machines.local, REMOTE, "connected");
+    let tasks = machines.local.json(&["task", "list", "--machine", REMOTE]);
+    assert!(tasks["tasks"].is_array(), "calls go through the bridge: {tasks}");
+}
+
+/// The other way: a hub past the bump asks in its newest generation, and the machine that refuses it links in the one
+/// before.
+#[test]
+fn a_hub_past_a_bump_links_a_machine_of_the_generation_before() {
+    let machines = Machines::new();
+    box_listed(&machines.local);
+    let mut start = machines.local.command(&["machine", "list"]);
+    start.env("KTRLR_TEST_GENERATION", "2,1");
+    let started = common::run_with_deadline(start);
+    assert!(started.status.success(), "{}", String::from_utf8_lossy(&started.stderr));
+    machines.local.write_daemon_json(&config(&machines.remote.stdio_argv(), json!({})));
+
+    wait_for_link(&machines.local, REMOTE, "connected");
+    let tasks = machines.local.json(&["task", "list", "--machine", REMOTE]);
+    assert!(tasks["tasks"].is_array(), "{tasks}");
+}
+
+/// Without the bridge a bump is a hard break: the link is incompatible and says which generations each side speaks.
+#[test]
+fn a_bump_without_the_bridge_is_incompatible() {
+    let machines = Machines::new();
+    box_listed(&machines.local);
+    let bumped = [("KTRLR_TEST_GENERATION", "2")];
+    machines.local.write_daemon_json(&config(&machines.remote.stdio_argv_with(&bumped), json!({})));
+
+    let linked = wait_for_link(&machines.local, REMOTE, "incompatible");
+    let error = linked["error"].as_str().unwrap_or_default();
+    assert!(error.contains("generation 1 not supported") && error.contains("speaks generation 2"), "{linked}");
+}
+
 #[test]
 fn a_changed_machine_id_is_identity_changed_until_connect_accepts_it() {
     let machines = Machines::new();

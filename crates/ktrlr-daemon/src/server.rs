@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use ktrlr_proto::{ErrorKind, GENERATION, HelloParams, HelloResult, Message, RpcError, SubscribeParams, SubscribeResult, read_line, reply, write_line};
+use ktrlr_proto::{ErrorKind, HelloParams, HelloResult, Message, RpcError, SubscribeParams, SubscribeResult, read_line, reply, write_line};
 use serde_json::{Value, json};
 
 use crate::events::{Subscription, snapshot, write_events};
@@ -315,15 +315,19 @@ fn dispatch(inner: &Arc<Inner>, caller: Option<&Caller>, from_hub: bool, method:
 
 fn hello(inner: &Inner, params: Value) -> Result<(Value, HelloParams), RpcError> {
     let params: HelloParams = serde_json::from_value(params).map_err(|e| RpcError::new(ErrorKind::InvalidParams, e.to_string()))?;
-    if let Some(generation) = params.generation.filter(|g| *g != GENERATION) {
-        return Err(RpcError::new(ErrorKind::UnsupportedGeneration, format!("protocol generation {generation} not supported")).hint(format!("this daemon speaks generation {GENERATION}")));
+    let generations = crate::surface::generations();
+    if let Some(generation) = params.generation.filter(|g| !generations.contains(g)) {
+        let said = crate::surface::generations_said();
+        let noun = if generations.len() == 1 { "generation" } else { "generations" };
+        return Err(RpcError::new(ErrorKind::UnsupportedGeneration, format!("protocol generation {generation} not supported")).hint(format!("this daemon speaks {noun} {said}")));
     }
     inner.machines.owner.hello(params.client.as_deref(), params.channel.as_deref());
     let (owner, channel) = inner.machines.owner.owner();
     let mut methods: Vec<String> = DAEMON_METHODS.iter().copied().chain(inner.router.methods()).map(str::to_string).collect();
     methods.sort_unstable();
     let result = HelloResult {
-        generation: GENERATION,
+        // The client's own generation, inside the bridge window too: it reads the answer by that generation's rules.
+        generation: params.generation.unwrap_or(generations[0]),
         version: crate::surface::version_for(params.client.as_deref()),
         machine_id: inner.machines.machine_id.clone(),
         methods,

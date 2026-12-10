@@ -22,6 +22,12 @@ pub use paths::Paths;
 /// breaking change moves it.
 pub const GENERATION: u32 = 1;
 
+/// The generations a daemon answers `hello` in, newest first. After a bump it also lists the one before
+/// (`[N, N-1]`) until the next stable release carries N, so a hub or a machine on the stable channel keeps its link
+/// through the bump; the N-1 surface stays what it was. A hub's link asks in each, in this order. Bumps are rare and
+/// Hayden's call (t-duqvynoj, `.hive/design-docs/2026-12-09-daemon-compatibility.html` section 7).
+pub const SUPPORTED_GENERATIONS: &[u32] = &[GENERATION];
+
 /// The longest line either side accepts, in bytes.
 pub const MAX_LINE: usize = 16 << 20;
 
