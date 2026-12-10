@@ -65,6 +65,7 @@ nav = [
     ] },
   ] },
   { "Agents" = [
+    { "Point your agent here" = "agents/onboard.md" },
     { "Use ktrlr from an agent" = "agents/ktrl.md" },
   ] },
   { "Putting it together" = [
@@ -171,6 +172,7 @@ Reference pages, too large for llms-full.txt:
   { "start/setup-with-an-agent.md" = "Start a chat in the Ktrlr workspace and type /setup, so an agent checks your setup and walks you through the rest." },
 ]
 "Agents" = [
+  { "agents/onboard.md" = "Copy a prompt into Claude Code, Codex or pi so the agent installs ktrlr, sets it up with you, and learns the ktrl commands." },
   { "agents/ktrl.md" = "Drive sessions, tasks, Drive and the window from an agent or a script with the ktrl CLI and its MCP server." },
 ]
 "Putting it together" = [
