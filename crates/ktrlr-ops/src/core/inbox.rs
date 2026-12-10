@@ -862,3 +862,132 @@ impl Op for InboxItemArchive {
     type In = InboxItemArchiveIn;
     type Out = InboxItemArchiveOut;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde::de::DeserializeOwned;
+    use serde_json::json;
+
+    fn check<T: DeserializeOwned + Validate>(value: Value) -> Result<(), RpcError> {
+        serde_json::from_value::<T>(value).unwrap().validate()
+    }
+
+    #[test]
+    fn ids_are_bare_or_name_their_machine() {
+        for id in ["in-1", "box/in-1"] {
+            assert!(check_inbox(id).is_ok(), "{id}");
+            assert!(check_folder(id).is_ok(), "{id}");
+        }
+        for id in ["", "/in-1", "box/", "a/b/c"] {
+            assert!(check_inbox(id).is_err(), "{id}");
+            assert!(check_folder(id).is_err(), "{id}");
+        }
+    }
+
+    #[test]
+    fn an_empty_machine_is_refused_everywhere() {
+        let ok = |machine: Value| {
+            [
+                check::<InboxListIn>(json!({"machine": machine})),
+                check::<InboxCreateIn>(json!({"title": "PRs", "machine": machine})),
+                check::<InboxUpdateIn>(json!({"inbox": "in-1", "title": "PRs", "machine": machine})),
+                check::<InboxDeleteIn>(json!({"inbox": "in-1", "machine": machine})),
+                check::<InboxFolderCreateIn>(json!({"name": "Work", "machine": machine})),
+                check::<InboxFolderUpdateIn>(json!({"folder": "f-1", "name": "Work", "machine": machine})),
+                check::<InboxFolderDeleteIn>(json!({"folder": "f-1", "machine": machine})),
+                check::<InboxItemListIn>(json!({"inbox": "in-1", "machine": machine})),
+                check::<InboxItemShowIn>(json!({"item": "i-1", "machine": machine})),
+                check::<InboxItemPrIn>(json!({"item": "i-1", "machine": machine})),
+                check::<InboxSeenIn>(json!({"inbox": "in-1", "machine": machine})),
+                check::<InboxItemPostIn>(json!({"inbox": "in-1", "title": "t", "machine": machine})),
+                check::<InboxItemArchiveIn>(json!({"item": "i-1", "machine": machine})),
+            ]
+            .map(|r| r.is_ok())
+        };
+        assert_eq!(ok(json!("box")), [true; 13]);
+        assert_eq!(ok(Value::Null), [true; 13]);
+        assert_eq!(ok(json!(" ")), [false; 13]);
+    }
+
+    #[test]
+    fn ops_check_the_ids_they_name() {
+        assert!(check::<InboxCreateIn>(json!({"title": " "})).is_err());
+        assert!(check::<InboxCreateIn>(json!({"title": "PRs", "folder": "a/b/c"})).is_err());
+        assert!(check::<InboxDeleteIn>(json!({"inbox": "a/b/c"})).is_err());
+        assert!(check::<InboxFolderCreateIn>(json!({"name": " "})).is_err());
+        assert!(check::<InboxFolderDeleteIn>(json!({"folder": "a/b/c"})).is_err());
+        assert!(check::<InboxItemListIn>(json!({"inbox": "a/b/c"})).is_err());
+        assert!(check::<InboxItemListIn>(json!({"inbox": "in-1", "limit": MAX_ITEM_LIMIT})).is_ok());
+        assert!(check::<InboxItemListIn>(json!({"inbox": "in-1", "limit": 0})).is_err());
+        for item in [check::<InboxItemShowIn>, check::<InboxItemPrIn>, check::<InboxItemArchiveIn>] {
+            assert!(item(json!({"item": "box/i-1"})).is_ok());
+            assert!(item(json!({"item": " "})).is_err());
+        }
+    }
+
+    #[test]
+    fn an_inbox_update_changes_something_and_places_it_one_way() {
+        let update = |v: Value| check::<InboxUpdateIn>(v);
+        for change in [json!({"title": "PRs"}), json!({"folder": ""}), json!({"folder": "f-1"}), json!({"position": 2}), json!({"before": ""}), json!({"before": "in-2"})] {
+            let mut v = json!({"inbox": "in-1"});
+            v.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+            assert!(update(v).is_ok(), "{change}");
+        }
+        assert!(update(json!({"inbox": "in-1"})).is_err());
+        assert!(update(json!({"inbox": "a/b/c", "title": "PRs"})).is_err());
+        assert!(update(json!({"inbox": "in-1", "position": 1, "before": "in-2"})).is_err());
+        assert!(update(json!({"inbox": "in-1", "before": "a/b/c"})).is_err());
+        assert!(update(json!({"inbox": "in-1", "title": " "})).is_err());
+        assert!(update(json!({"inbox": "in-1", "folder": "a/b/c"})).is_err());
+    }
+
+    #[test]
+    fn a_folder_update_changes_something_and_places_it_one_way() {
+        let update = |v: Value| check::<InboxFolderUpdateIn>(v);
+        for change in [json!({"name": "Work"}), json!({"parent": ""}), json!({"parent": "f-2"}), json!({"position": 2}), json!({"collapsed": true}), json!({"before": ""}), json!({"before": "f-2"})] {
+            let mut v = json!({"folder": "f-1"});
+            v.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+            assert!(update(v).is_ok(), "{change}");
+        }
+        assert!(update(json!({"folder": "f-1"})).is_err());
+        assert!(update(json!({"folder": "a/b/c", "name": "Work"})).is_err());
+        assert!(update(json!({"folder": "f-1", "position": 1, "before": "f-2"})).is_err());
+        assert!(update(json!({"folder": "f-1", "before": "a/b/c"})).is_err());
+        assert!(update(json!({"folder": "f-1", "parent": "a/b/c"})).is_err());
+        assert!(update(json!({"folder": "f-1", "name": " "})).is_err());
+    }
+
+    #[test]
+    fn seen_takes_a_time_from_zero() {
+        assert!(check::<InboxSeenIn>(json!({"inbox": "in-1", "up_to": 0})).is_ok());
+        assert!(check::<InboxSeenIn>(json!({"inbox": "in-1", "up_to": 1_765_000_000_000_i64})).is_ok());
+        assert!(check::<InboxSeenIn>(json!({"inbox": "in-1", "up_to": -1})).is_err());
+        assert!(check::<InboxSeenIn>(json!({"inbox": "a/b/c"})).is_err());
+    }
+
+    #[test]
+    fn a_post_checks_its_title_url_body_and_key_at_their_limits() {
+        let post = |extra: Value| {
+            let mut v = json!({"inbox": "in-1", "title": "Summary"});
+            v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            check::<InboxItemPostIn>(v)
+        };
+        assert!(post(json!({})).is_ok());
+        assert!(post(json!({"inbox": "a/b/c"})).is_err());
+        assert!(post(json!({"title": " "})).is_err());
+        assert!(post(json!({"title": "é".repeat(MAX_POST_TITLE)})).is_ok(), "the title counts characters, not bytes");
+        assert!(post(json!({"title": "x".repeat(MAX_POST_TITLE + 1)})).is_err());
+        assert!(post(json!({"title": "two\nlines"})).is_err());
+        for url in ["https://example.com", "http://example.com", " "] {
+            assert!(post(json!({"url": url})).is_ok(), "{url}");
+        }
+        assert!(post(json!({"url": "ftp://example.com"})).is_err());
+        assert_eq!(MAX_POST_BODY, 65_536);
+        assert!(post(json!({"body": "x".repeat(MAX_POST_BODY)})).is_ok());
+        assert!(post(json!({"body": "x".repeat(MAX_POST_BODY + 1)})).is_err());
+        assert!(post(json!({"key": "k".repeat(MAX_POST_KEY)})).is_ok());
+        assert!(post(json!({"key": "k".repeat(MAX_POST_KEY + 1)})).is_err());
+        assert!(post(json!({"key": " "})).is_err());
+    }
+}

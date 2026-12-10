@@ -745,3 +745,62 @@ mod group_tests {
         assert_eq!(parse_group_value("todo:To do: now").unwrap(), GroupValue { value: "todo".into(), label: Some("To do: now".into()) });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn create(children: Value) -> Result<(), RpcError> {
+        serde_json::from_value::<TaskCreateIn>(json!({"title": "plan", "type": "epic", "children": children})).unwrap().validate()
+    }
+
+    #[test]
+    fn a_task_tree_checks_titles_refs_and_blockers() {
+        assert!(create(json!([])).is_ok());
+        assert!(create(json!([{"ref": "a", "title": "A"}, {"title": "B", "blockers": ["a"], "children": [{"ref": "c", "title": "C"}]}])).is_ok());
+        assert!(create(json!([{"title": "A", "blockers": ["c"], "children": [{"ref": "c", "title": "C"}]}])).is_ok(), "a blocker may name a ref anywhere in the tree");
+        assert!(create(json!([{"ref": "", "title": "A"}, {"ref": "", "title": "B"}])).is_ok(), "an empty ref names nothing");
+        assert!(create(json!([{"title": " "}])).is_err());
+        assert!(create(json!([{"title": "A", "children": [{"title": " "}]}])).is_err());
+        assert!(create(json!([{"ref": "a", "title": "A"}, {"ref": "a", "title": "B"}])).is_err());
+        assert!(create(json!([{"title": "A", "blockers": ["nope"]}])).is_err());
+    }
+
+    #[test]
+    fn a_task_needs_a_title_and_a_parent_unless_it_is_an_epic() {
+        let task = |v: Value| serde_json::from_value::<TaskCreateIn>(v).unwrap().validate();
+        assert!(task(json!({"title": "x", "parent_id": "t-1"})).is_ok());
+        assert!(task(json!({"title": "x"})).is_err());
+        assert!(task(json!({"title": " ", "type": "epic"})).is_err());
+    }
+
+    #[test]
+    fn an_update_takes_one_assignment() {
+        let update = |v: Value| serde_json::from_value::<TaskUpdateIn>(v).unwrap().validate();
+        assert!(update(json!({"id": "t-1", "assign": true})).is_ok());
+        assert!(update(json!({"id": "t-1", "assign_session": "s-1"})).is_ok());
+        assert!(update(json!({"id": "t-1", "unassign": true})).is_ok());
+        assert!(update(json!({"id": "t-1", "assign": true, "unassign": true})).is_err());
+        assert!(update(json!({"id": "t-1"})).is_err());
+    }
+
+    #[test]
+    fn ages_take_seconds_minutes_hours_and_days() {
+        assert_eq!(parse_age("90s").unwrap(), 90);
+        assert_eq!(parse_age("30m").unwrap(), 1800);
+        assert_eq!(parse_age("12h").unwrap(), 43_200);
+        assert_eq!(parse_age(" 7d ").unwrap(), 604_800);
+        for bad in ["", "7", "7w", "d", "-1d", &format!("{}d", u64::MAX)] {
+            assert!(parse_age(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn prune_checks_its_age() {
+        let prune = |v: Value| serde_json::from_value::<TaskPruneIn>(v).unwrap().validate();
+        assert!(prune(json!({})).is_ok());
+        assert!(prune(json!({"older_than": "30m"})).is_ok());
+        assert!(prune(json!({"older_than": "soon"})).is_err());
+    }
+}
