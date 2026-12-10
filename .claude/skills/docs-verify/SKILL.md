@@ -28,6 +28,8 @@ $S sh 'ktrl memory add "Run cargo through just" --scope global --kind convention
 $S down
 ```
 
+The sandbox is shared by every session in this checkout. Put back what you change that others read (agent profiles, wiring, features), and delete the records you made. To act as a session (`task next --assign`), set `KTRLR_SESSION` inside `$S sh '...'`.
+
 Never run a write command from a page against the real daemon (plain `ktrl` in your session). Read-only commands (`list`, `show`, `--help`, `doctor`) are fine either way. Commands that need another machine, a GitHub login or an agent login: run what you can, and say in your report what you could not run.
 
 Check that the output matches what the page says it shows. When the page shows output, paste the real output, trimmed.

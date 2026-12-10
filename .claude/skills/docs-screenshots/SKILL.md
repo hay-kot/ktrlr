@@ -33,6 +33,8 @@ The first start shows the welcome. Close it: `$KTRLR_APP_BIN do overlay.close`. 
 - Seed data with `ktrl` (tasks, memories, inboxes). For Drive documents, `ktrl drive path --project local/drive/acme/api` makes the repo's project folder and prints it; write Markdown files there. Keep your own `HOME`: tools such as mise break under the demo home, and the app already runs on it. Make it look like real work on the acme repos, never lorem ipsum. `scripts/demo/seed` makes sessions and an epic.
 - Agents: the demo home's `claude`, `codex` and `pi` are stubs. For an agent that looks alive, use the fake agent and transcripts from `scripts/demo/` (its README: `fake-agent`, `transcripts/`, directives `@go`, `@state`, `@pace`).
 - Pages: `$KTRLR_APP_BIN do page.open '{"kind": "code"}'` (or `drive`, `tasks`, `inbox`) switches page; `space.select` alone stays on the page that shows.
+- Menus opened with `do` (`session.menu`, `session.switch`) show at the window's top-left, not at the row. For a shot of a row menu, crop around it or prefer the dialog the menu opens.
+- A session made with `ktrl session create` opens only its shell tab. Click its agent row in the sidebar (or `do` the row's open command) to open the agent, also in the Conversation View.
 - Drive the window with `ktrlr do <command>` (`ktrlr commands` lists them; `src/SKILL.md` is the manual). `ktrlr status` and `ktrlr ls` show where you are.
 - Light and dark: the site follows the reader's scheme, so capture the default theme. For a dark shot, set the theme in Settings > Look and add `-dark` to the file name.
 

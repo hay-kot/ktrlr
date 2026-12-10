@@ -54,4 +54,4 @@ The build must print "No issues found". To check the rendering, serve the build 
 
 ## 6. Commit
 
-One commit per page (or a small group of related pages). Subject: `docs: <what the reader can now find>`, such as `docs: add the Memories page`. Then `git pull --rebase origin main` and push. Docs pages need no changelog line; a page that documents a whole new area may add one under `### Docs`.
+One commit per page, except that pages which link each other land in one commit, so main never has a broken link. Subject: `docs: <what the reader can now find>`, such as `docs: add the Memories page`. Then `git pull --rebase origin main` and push. Docs pages need no changelog line; a page that documents a whole new area may add one under `### Docs`.
