@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Fixes
+
+- A session no longer lists an agent terminal that has ended. After its agent moved to the Conversation View, the old terminal could stay in the session's terminals, as a second main agent, once a window had marked it seen.
+
 ## [0.1.232] - 2026-12-10
 
 ### Sessions

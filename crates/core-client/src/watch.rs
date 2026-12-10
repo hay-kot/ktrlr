@@ -9,7 +9,7 @@ use anyhow::{Result, anyhow};
 use async_channel::{Receiver, TryRecvError};
 use serde::Deserialize;
 use serde_json::Value;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 /// Which terminals a subscription covers. The core matches labels by exact value.
@@ -241,11 +241,19 @@ pub struct StatusChange {
 pub struct StatusBoard {
     keys: Vec<String>,
     terminals: BTreeMap<String, Terminal>,
+    /// Terminals whose program ended. Core keeps a kept terminal's record and still relabels it (a client marks it
+    /// seen), and a `labels` event carries no state: without this, that event would put the ended terminal back.
+    ended: BTreeSet<String>,
 }
 
 fn same_report(a: &Option<Status>, b: &Option<Status>) -> bool {
     let fields = |s: &Option<Status>| s.as_ref().map(|s| (s.state.clone(), s.kind.clone(), s.msg.clone()));
     fields(a) == fields(b)
+}
+
+/// Core leaves `state` out of some records (a `labels` event's own): those count as live.
+fn is_live(terminal: &Terminal) -> bool {
+    terminal.state.is_empty() || terminal.state == "live"
 }
 
 /// A free function so a caller can read it while it holds a mutable borrow of the board's terminals.
@@ -260,7 +268,7 @@ impl StatusBoard {
 
     /// A board of the terminals that carry any of `keys`.
     pub fn with_keys(keys: &[&str]) -> Self {
-        Self { keys: keys.iter().map(|k| (*k).to_owned()).collect(), terminals: BTreeMap::new() }
+        Self { keys: keys.iter().map(|k| (*k).to_owned()).collect(), terminals: BTreeMap::new(), ended: BTreeSet::new() }
     }
 
     fn value_of<'a>(&self, terminal: &'a Terminal) -> Option<&'a String> {
@@ -273,7 +281,8 @@ impl StatusBoard {
         let mut out = Vec::new();
         match change {
             Change::Snapshot(terminals) => {
-                let fresh: Vec<&Terminal> = terminals.iter().filter(|t| self.value_of(t).is_some()).collect();
+                self.ended = terminals.iter().filter(|t| !is_live(t)).map(|t| t.address.clone()).collect();
+                let fresh: Vec<&Terminal> = terminals.iter().filter(|t| self.value_of(t).is_some() && is_live(t)).collect();
                 let gone: Vec<String> = self.terminals.keys().filter(|a| !fresh.iter().any(|t| &t.address == *a)).cloned().collect();
                 for address in gone {
                     self.remove(&address, &mut out);
@@ -283,7 +292,10 @@ impl StatusBoard {
                 }
             }
             Change::Event(Event { terminal: address, kind, .. }) => match kind {
-                EventKind::Created(t) | EventKind::Restarted(t) => self.replace(t.clone(), &mut out),
+                EventKind::Created(t) | EventKind::Restarted(t) => {
+                    self.ended.remove(&t.address);
+                    self.replace(t.clone(), &mut out);
+                }
                 EventKind::Status { status, records, reported, status_ms } => {
                     if let Some(known) = self.terminals.get_mut(address) {
                         let value = first_value(&self.keys, known).cloned().unwrap_or_default();
@@ -306,7 +318,10 @@ impl StatusBoard {
                     terminal.labels = labels.clone();
                     self.replace(terminal, &mut out);
                 }
-                EventKind::Finished { .. } | EventKind::Removed => self.remove(address, &mut out),
+                EventKind::Finished { .. } | EventKind::Removed => {
+                    self.ended.insert(address.clone());
+                    self.remove(address, &mut out);
+                }
                 // A turn ends after its status event: the record stays current for readers, with no change to report.
                 EventKind::Turn { turn } => {
                     if let Some(known) = self.terminals.get_mut(address) {
@@ -332,7 +347,7 @@ impl StatusBoard {
 
     /// A whole record: the terminal gains, keeps or loses the key.
     fn replace(&mut self, terminal: Terminal, out: &mut Vec<StatusChange>) {
-        if self.value_of(&terminal).is_some() {
+        if self.value_of(&terminal).is_some() && is_live(&terminal) && !self.ended.contains(&terminal.address) {
             self.upsert(terminal, out);
         } else {
             self.remove(&terminal.address.clone(), out);
@@ -596,6 +611,21 @@ mod tests {
         assert_eq!(board.apply(&event("t1", EventKind::Removed)), vec![]);
         assert_eq!(summary(&board.apply(&event("t2", EventKind::Removed))), vec![pair("s1", None)]);
         assert_eq!(board.apply(&Change::Closed), vec![]);
+    }
+
+    #[test]
+    fn a_kept_terminal_that_ended_stays_off_the_board_when_it_is_relabelled_until_it_restarts() {
+        let mut board = StatusBoard::new("session");
+        board.apply(&event("t1", EventKind::Created(terminal("t1", Some("s1"), None))));
+        board.apply(&event("t1", EventKind::Finished { exit_code: None, reason: Some("killed".into()) }));
+        let seen = terminal("t1", Some("s1"), None).labels.into_iter().chain([("herdr.seen".to_owned(), "1".to_owned())]).collect();
+        assert_eq!(board.apply(&event("t1", EventKind::Labels { labels: seen, record: None })), vec![]);
+        let finished = Terminal { state: "finished".into(), ..terminal("t1", Some("s1"), None) };
+        assert_eq!(board.apply(&event("t1", EventKind::Labels { labels: finished.labels.clone(), record: Some(finished.clone()) })), vec![]);
+        assert_eq!(board.apply(&Change::Snapshot(vec![finished])), vec![]);
+        assert_eq!(board.terminals("s1").count(), 0, "an ended terminal is no member of its session");
+        let restarted = board.apply(&event("t1", EventKind::Restarted(terminal("t1", Some("s1"), None))));
+        assert_eq!(summary(&restarted), vec![pair("s1", None)]);
     }
 
     #[test]
