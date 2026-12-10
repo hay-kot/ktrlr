@@ -3088,6 +3088,16 @@
                 "const": "skill",
                 "description": "A skill the person ran with its command. `summary` is what they typed; `text` is the skill's Markdown the\nagent got, empty while the daemon has not read it.",
                 "type": "string"
+              },
+              {
+                "const": "slash",
+                "description": "A command of the agent's own that the person ran (`/compact`, `/context`). `summary` is what they typed; `text`\nis what the command printed, empty until it does.",
+                "type": "string"
+              },
+              {
+                "const": "cleared",
+                "description": "The person cleared the agent's context (`/clear`): the agent no longer sees the turns before this row, and runs\non under a new conversation id.",
+                "type": "string"
               }
             ]
           },
@@ -3765,6 +3775,16 @@
               {
                 "const": "skill",
                 "description": "A skill the person ran with its command. `summary` is what they typed; `text` is the skill's Markdown the\nagent got, empty while the daemon has not read it.",
+                "type": "string"
+              },
+              {
+                "const": "slash",
+                "description": "A command of the agent's own that the person ran (`/compact`, `/context`). `summary` is what they typed; `text`\nis what the command printed, empty until it does.",
+                "type": "string"
+              },
+              {
+                "const": "cleared",
+                "description": "The person cleared the agent's context (`/clear`): the agent no longer sees the turns before this row, and runs\non under a new conversation id.",
                 "type": "string"
               }
             ]
@@ -4530,6 +4550,16 @@
                 "const": "skill",
                 "description": "A skill the person ran with its command. `summary` is what they typed; `text` is the skill's Markdown the\nagent got, empty while the daemon has not read it.",
                 "type": "string"
+              },
+              {
+                "const": "slash",
+                "description": "A command of the agent's own that the person ran (`/compact`, `/context`). `summary` is what they typed; `text`\nis what the command printed, empty until it does.",
+                "type": "string"
+              },
+              {
+                "const": "cleared",
+                "description": "The person cleared the agent's context (`/clear`): the agent no longer sees the turns before this row, and runs\non under a new conversation id.",
+                "type": "string"
               }
             ]
           },
@@ -5148,6 +5178,16 @@
               {
                 "const": "skill",
                 "description": "A skill the person ran with its command. `summary` is what they typed; `text` is the skill's Markdown the\nagent got, empty while the daemon has not read it.",
+                "type": "string"
+              },
+              {
+                "const": "slash",
+                "description": "A command of the agent's own that the person ran (`/compact`, `/context`). `summary` is what they typed; `text`\nis what the command printed, empty until it does.",
+                "type": "string"
+              },
+              {
+                "const": "cleared",
+                "description": "The person cleared the agent's context (`/clear`): the agent no longer sees the turns before this row, and runs\non under a new conversation id.",
                 "type": "string"
               }
             ]
@@ -5777,6 +5817,16 @@
                 "const": "skill",
                 "description": "A skill the person ran with its command. `summary` is what they typed; `text` is the skill's Markdown the\nagent got, empty while the daemon has not read it.",
                 "type": "string"
+              },
+              {
+                "const": "slash",
+                "description": "A command of the agent's own that the person ran (`/compact`, `/context`). `summary` is what they typed; `text`\nis what the command printed, empty until it does.",
+                "type": "string"
+              },
+              {
+                "const": "cleared",
+                "description": "The person cleared the agent's context (`/clear`): the agent no longer sees the turns before this row, and runs\non under a new conversation id.",
+                "type": "string"
               }
             ]
           },
@@ -6403,6 +6453,16 @@
                 "const": "skill",
                 "description": "A skill the person ran with its command. `summary` is what they typed; `text` is the skill's Markdown the\nagent got, empty while the daemon has not read it.",
                 "type": "string"
+              },
+              {
+                "const": "slash",
+                "description": "A command of the agent's own that the person ran (`/compact`, `/context`). `summary` is what they typed; `text`\nis what the command printed, empty until it does.",
+                "type": "string"
+              },
+              {
+                "const": "cleared",
+                "description": "The person cleared the agent's context (`/clear`): the agent no longer sees the turns before this row, and runs\non under a new conversation id.",
+                "type": "string"
               }
             ]
           },
@@ -7016,6 +7076,16 @@
               {
                 "const": "skill",
                 "description": "A skill the person ran with its command. `summary` is what they typed; `text` is the skill's Markdown the\nagent got, empty while the daemon has not read it.",
+                "type": "string"
+              },
+              {
+                "const": "slash",
+                "description": "A command of the agent's own that the person ran (`/compact`, `/context`). `summary` is what they typed; `text`\nis what the command printed, empty until it does.",
+                "type": "string"
+              },
+              {
+                "const": "cleared",
+                "description": "The person cleared the agent's context (`/clear`): the agent no longer sees the turns before this row, and runs\non under a new conversation id.",
                 "type": "string"
               }
             ]
@@ -7656,6 +7726,16 @@
               {
                 "const": "skill",
                 "description": "A skill the person ran with its command. `summary` is what they typed; `text` is the skill's Markdown the\nagent got, empty while the daemon has not read it.",
+                "type": "string"
+              },
+              {
+                "const": "slash",
+                "description": "A command of the agent's own that the person ran (`/compact`, `/context`). `summary` is what they typed; `text`\nis what the command printed, empty until it does.",
+                "type": "string"
+              },
+              {
+                "const": "cleared",
+                "description": "The person cleared the agent's context (`/clear`): the agent no longer sees the turns before this row, and runs\non under a new conversation id.",
                 "type": "string"
               }
             ]

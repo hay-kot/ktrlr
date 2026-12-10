@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Fixes
+
+- In the Conversation view, `/clear` now draws a "Context cleared" divider with its time, and the rows before it fold behind one row that opens them, dimmed. A typed command such as `/context` draws as a command row with its output, not as a chat bubble, and `/compact` draws a "Compacted" divider. A `/word` that the agent has no command for is held once with a note, since the agent would read it as a message. Before, `/clear` looked like an ordinary message and the old turns stayed as they were.
+
 ### Plugins
 
 #### Fixes

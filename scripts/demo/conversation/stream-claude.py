@@ -229,12 +229,28 @@ MODELS = [
 ]
 
 COMMANDS = [
+    {"name": "clear", "description": "Clear conversation history and free up context", "builtin": True},
     {"name": "compact", "description": "Clear the conversation but keep a summary in context", "argumentHint": "<optional instructions>", "builtin": True},
     {"name": "context", "description": "Show how the context window is used", "builtin": True},
     {"name": "review", "description": "Review the open pull request (user)", "descriptionEnding": " (user)", "argumentHint": "[PR_NUMBER]"},
     {"name": "release-notes", "description": "Draft release notes from the commits since the last tag (project)", "descriptionEnding": " (project)"},
     {"name": "retry-banner", "description": "Check the rate-limit banner against the API's Retry-After (project)", "descriptionEnding": " (project)"},
 ]
+
+
+def cleared(session_id):
+    """`/clear` as claude 2.1.341 streams it: a reset to a new conversation id, a fresh init, and an empty result."""
+    new_id = str(uuid.uuid4())
+    out({"type": "conversation_reset", "new_conversation_id": new_id, "uuid": new_id, "trigger": "clear", "session_id": session_id})
+    out({"type": "system", "subtype": "init", "session_id": new_id, "permissionMode": "default", "model": "claude-opus-demo"})
+    out({"type": "result", "subtype": "success", "is_error": False, "result": "", "session_id": new_id})
+    return new_id
+
+
+def local_command(session_id, text):
+    """A built-in that prints: its output comes back as a replayed `<local-command-stdout>` record."""
+    out({"type": "user", "session_id": session_id, "uuid": str(uuid.uuid4()), "isReplay": True, "message": {"role": "user", "content": f"<local-command-stdout>{text}</local-command-stdout>"}})
+    out({"type": "result", "subtype": "success", "is_error": False, "result": "", "session_id": session_id})
 
 
 def answer_request(record):
@@ -259,7 +275,15 @@ def main():
             content = record.get("message", {}).get("content", "")
             if not isinstance(content, str):
                 content = " ".join(b.get("text", "") for b in content if isinstance(b, dict))
-            if content.lstrip().startswith("/release-notes"):
+            if content.strip() == "/clear":
+                session_id = cleared(session_id)
+            elif content.strip() == "/context":
+                local_command(session_id, "Context: 38.2k of 200k tokens (19%)")
+            elif content.strip().startswith("/compact"):
+                out({"type": "system", "subtype": "compact_boundary", "session_id": session_id, "uuid": str(uuid.uuid4()), "compact_metadata": {"trigger": "manual", "pre_tokens": 38200, "post_tokens": 6100}})
+                out({"type": "user", "session_id": session_id, "uuid": str(uuid.uuid4()), "isReplay": True, "message": {"role": "user", "content": "This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.\n\nSummary: the login route got a rate limit."}})
+                local_command(session_id, "Compacted")
+            elif content.lstrip().startswith("/release-notes"):
                 answer_with(session_id, NOTES)
             elif "summary" in content.lower():
                 answer_with(session_id, SUMMARY)

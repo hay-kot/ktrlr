@@ -36,6 +36,13 @@ pub fn clock(stamp: &str) -> String {
     format!("{:02}:{:02}:{:02}", day / 3600, day % 3600 / 60, day % 60)
 }
 
+/// `HH:MM` on this computer's clock for a time in milliseconds since the Unix epoch.
+pub fn clock_ms(at_ms: i64) -> String {
+    let seconds = at_ms.div_euclid(1000);
+    let day = (seconds + local_offset(seconds)).rem_euclid(86_400);
+    format!("{:02}:{:02}", day / 3600, day % 3600 / 60)
+}
+
 /// Minutes since midnight on this computer's clock.
 pub fn local_minutes() -> u32 {
     let now = now();

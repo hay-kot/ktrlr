@@ -101,6 +101,17 @@ pub fn terminal_command(commands: &Value, message: &str) -> Option<String> {
     commands.as_array()?.iter().find(|c| c["kind"] == "terminal" && c["insert"] == message).map(|_| message.to_owned())
 }
 
+/// The `/name` that starts `message` when the agent lists no such command. Only a word shaped like a command counts
+/// (`/Users/me/notes` is a path), and only once the agent has listed its commands. The agent would get the text as a
+/// message and answer it, and the person would think the command ran (t-pchklviz).
+pub fn unknown_command(commands: &Value, message: &str) -> Option<String> {
+    let commands = commands.as_array().filter(|c| !c.is_empty())?;
+    let first = message.trim_start().split_whitespace().next()?;
+    let name = first.strip_prefix('/')?;
+    let shaped = name.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':'));
+    (shaped && !commands.iter().any(|c| c["insert"] == first)).then(|| first.to_owned())
+}
+
 /// The rows of a `conversation.files` answer, in its order. A path with a space is quoted, as claude's own `@` does.
 pub fn file_rows(answer: &Value) -> Vec<Row> {
     answer["files"]
@@ -136,6 +147,17 @@ pub fn accept(text: &str, range: &Range<usize>, row: &Row) -> (String, usize) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn an_unlisted_command_is_unknown_and_a_path_or_a_listed_one_is_not() {
+        let commands = json!([{"insert": "/clear", "kind": "command"}, {"insert": "/review", "kind": "skill"}]);
+        assert_eq!(unknown_command(&commands, "/clera"), Some("/clera".into()));
+        assert_eq!(unknown_command(&commands, "/clear"), None);
+        assert_eq!(unknown_command(&commands, "/review PR 12"), None);
+        assert_eq!(unknown_command(&commands, "/Users/me/notes.md is wrong"), None, "a path is no command");
+        assert_eq!(unknown_command(&commands, "clear it"), None);
+        assert_eq!(unknown_command(&json!([]), "/clera"), None, "before the agent lists its commands nothing is unknown");
+    }
 
     #[test]
     fn at_starts_files_anywhere_and_slash_only_as_the_first_word() {

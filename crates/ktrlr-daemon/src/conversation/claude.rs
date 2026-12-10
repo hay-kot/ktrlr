@@ -486,6 +486,15 @@ impl Fold {
                 self.news.commands = Some(commands_of(&record["response"]["response"]));
                 (Vec::new(), Signal::None)
             }
+            // `/clear`: claude drops what the model saw and goes on under a new id, which the session must resume.
+            "conversation_reset" => {
+                let id = record["uuid"].as_str().or(record["new_conversation_id"].as_str()).unwrap_or("cleared").to_owned();
+                let changed = cleared(items, &id);
+                match record["new_conversation_id"].as_str() {
+                    Some(next) => (changed, Signal::SessionId(next.to_owned())),
+                    None => (changed, Signal::None),
+                }
+            }
             "stream_event" => (self.stream(items, &record["event"]), Signal::None),
             "assistant" => (self.assistant(items, record), Signal::None),
             "user" => (self.skill(items, record).unwrap_or_else(|| user(items, record)), Signal::None),
@@ -778,6 +787,12 @@ fn said(items: &mut Transcript, id: &str, origin: Option<&str>, text: &str, mut 
         });
         return vec![id.to_owned()];
     }
+    if images.is_empty() && trimmed.contains("<command-name>") {
+        return command_record(items, id, trimmed);
+    }
+    if images.is_empty() && trimmed.starts_with("<local-command-stdout>") {
+        return command_output(items, trimmed);
+    }
     if images.is_empty() && (trimmed.is_empty() || trimmed.starts_with("<command-") || trimmed.starts_with("<local-command") || trimmed.starts_with("Caveat:")) {
         return Vec::new();
     }
@@ -790,6 +805,32 @@ fn said(items: &mut Transcript, id: &str, origin: Option<&str>, text: &str, mut 
     let words = words.trim().to_owned();
     items.entry(id, || Item { text: words, images, ..item(id.to_owned(), ItemKind::User) });
     vec![id.to_owned()]
+}
+
+/// The "Context cleared" row of a `/clear`.
+fn cleared(items: &mut Transcript, id: &str) -> Vec<String> {
+    items.entry(id, || Item { event: Some(HarnessEvent { kind: EventKind::Cleared, summary: "Context cleared".to_owned(), failed: false }), ..item(id.to_owned(), ItemKind::Event) });
+    vec![id.to_owned()]
+}
+
+/// claude's record of a command the person typed, as its file keeps it (`<command-name>/clear</command-name>`). A
+/// `/clear` record starts the file of the conversation it opened, so a history read back draws the cleared row there.
+/// Any other command record stays hidden: a skill's row comes from its body (`Fold::skill`), and a built-in's from
+/// the send that typed it.
+fn command_record(items: &mut Transcript, id: &str, text: &str) -> Vec<String> {
+    let typed = skills::claude_command(text).unwrap_or_default();
+    if typed.split_whitespace().next() == Some("/clear") { cleared(items, id) } else { Vec::new() }
+}
+
+/// What a command printed (`<local-command-stdout>Compacted</local-command-stdout>`), into the newest command row.
+fn command_output(items: &mut Transcript, text: &str) -> Vec<String> {
+    let output = text.trim().trim_start_matches("<local-command-stdout>").trim_end_matches("</local-command-stdout>").trim();
+    let Some(row) = items.items.iter_mut().rev().find(|i| i.event.as_ref().is_some_and(|e| e.kind == EventKind::Slash)) else { return Vec::new() };
+    if output.is_empty() || row.text == output {
+        return Vec::new();
+    }
+    row.text = output.to_owned();
+    vec![row.id.clone()]
 }
 
 /// The person's text without the `<system-reminder>` blocks claude appends to it for the model.
@@ -1256,7 +1297,7 @@ mod tests {
     fn claudes_own_notes_and_meta_records_are_not_the_persons_messages() {
         let (items, _) = fold(&[
             json!({"type":"user","uuid":"u1","isMeta":true,"message":{"content":"hidden"}}),
-            json!({"type":"user","uuid":"u2","message":{"content":"<command-name>/clear</command-name>"}}),
+            json!({"type":"user","uuid":"u2","message":{"content":"<command-name>/context</command-name>"}}),
             json!({"type":"user","uuid":"u3","message":{"content":[{"type":"text","text":"real"}]}}),
         ]);
         assert_eq!(items.items.iter().map(|i| i.text.as_str()).collect::<Vec<_>>(), ["real"]);
@@ -1295,7 +1336,7 @@ mod tests {
         assert_eq!((row.kind, event.kind, event.summary.as_str(), row.text.clone()), (ItemKind::Event, EventKind::Skill, "/review PR 12", skill_body("review")));
         assert_eq!(items.items.len(), 2, "one skill row and the answer");
 
-        let built_in = json!({"type": "user", "uuid": "c2", "message": {"role": "user", "content": "<command-name>/clear</command-name>\n<command-message>clear</command-message>\n<command-args></command-args>"}});
+        let built_in = json!({"type": "user", "uuid": "c2", "message": {"role": "user", "content": "<command-name>/context</command-name>\n<command-message>context</command-message>\n<command-args></command-args>"}});
         let (items, _) = fold(&[built_in, after]);
         assert_eq!(items.items.len(), 1, "a command with no skill body still shows nothing");
     }
@@ -1338,6 +1379,30 @@ mod tests {
         assert_eq!(record["response"]["response"]["behavior"], "allow", "an answer lets the question tool finish");
         assert_eq!(record["response"]["response"]["updatedInput"]["answers"], json!({"Which database?": "Postgres, SQLite"}));
         assert_eq!(record["response"]["response"]["updatedInput"]["questions"], input["questions"]);
+    }
+
+    /// Records as claude 2.1.341 streams them for `/clear` and `/compact` (t-pchklviz): a reset row with the new id to
+    /// resume, and each command's output in its row rather than nowhere.
+    #[test]
+    fn clear_draws_a_cleared_row_and_moves_the_id_and_a_commands_output_fills_its_row() {
+        let reset = json!({"type": "conversation_reset", "new_conversation_id": "c2", "uuid": "c2", "trigger": "clear", "session_id": "c1"});
+        let (items, signals) = fold(&[reset]);
+        assert_eq!(signals, [Signal::SessionId("c2".into())], "the session resumes the conversation the clear opened");
+        let cleared = &items.items[0];
+        assert_eq!((cleared.kind, cleared.event.as_ref().map(|e| (e.kind, e.summary.as_str()))), (ItemKind::Event, Some((EventKind::Cleared, "Context cleared"))));
+
+        let stdout =
+            |uuid: &str, text: &str| json!({"type": "user", "uuid": uuid, "isReplay": true, "message": {"role": "user", "content": format!("<local-command-stdout>{text}</local-command-stdout>")}});
+        let mut items = Transcript::default();
+        items.entry("local-1", || skills::command_item("local-1", "/compact"));
+        Fold::default().apply(&mut items, &stdout("u1", "Compacted "));
+        assert_eq!(items.items.len(), 1, "the output joins the row, no message of its own");
+        assert_eq!(items.items[0].text, "Compacted");
+
+        let typed = json!({"type": "user", "uuid": "u2", "message": {"role": "user", "content": "<command-name>/clear</command-name>\n<command-message>clear</command-message>\n<command-args></command-args>"}});
+        let (items, _) = fold(&[typed]);
+        let kinds: Vec<_> = items.items.iter().map(|i| i.event.as_ref().map(|e| (e.kind, e.summary.clone()))).collect();
+        assert_eq!(kinds, [Some((EventKind::Cleared, "Context cleared".into()))], "a clear read back from claude's file draws its divider");
     }
 
     /// Records as claude 2.1.339 writes them with `--include-hook-events` (t-yf2qxa6x): an `asyncRewake` Stop hook that

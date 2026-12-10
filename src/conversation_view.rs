@@ -138,6 +138,8 @@ pub struct ConversationView {
     files_asked: u64,
     /// Tool rows the person opened.
     open: HashSet<String>,
+    /// A message whose `/command` the agent does not list, held once with a warning; sent as text when sent again.
+    unknown_warned: Option<String>,
     /// The scroll of each capped card, by its key: a card keeps its place while the feed draws it again.
     scrolls: std::cell::RefCell<std::collections::HashMap<String, ScrollHandle>>,
     /// Picks on open question cards: request, then question id, then the picked labels.
@@ -805,6 +807,7 @@ impl ConversationView {
             completion_closed: None,
             files_asked: 0,
             open: HashSet::new(),
+            unknown_warned: None,
             scrolls: Default::default(),
             picked: std::collections::HashMap::new(),
             others: std::collections::HashMap::new(),
@@ -900,6 +903,49 @@ impl ConversationView {
         if ix == self.seen_items.len() {
             return self.tail_row(cx);
         }
+        let cleared = daemon::with_conversation(&self.session, self.terminal.as_deref(), |c| c.and_then(|c| last_clear(&c.items)));
+        match before_clear(ix, cleared, self.open.contains(BEFORE_CLEAR)) {
+            BeforeClear::After => self.render_item_at_shown(ix, window, cx),
+            BeforeClear::Hidden => div().into_any_element(),
+            BeforeClear::Folded(cleared) => div().px(self.lane_padding()).child(self.before_clear_row(cleared, false, cx)).into_any_element(),
+            BeforeClear::OpenFirst(cleared) => {
+                let row = self.before_clear_row(cleared, true, cx);
+                let body = self.render_item_at_shown(ix, window, cx);
+                div().flex().flex_col().child(div().px(self.lane_padding()).child(row)).child(div().opacity(tokens::fade::INACTIVE).child(body)).into_any_element()
+            }
+            BeforeClear::Open => div().opacity(tokens::fade::INACTIVE).child(self.render_item_at_shown(ix, window, cx)).into_any_element(),
+        }
+    }
+
+    /// The row that holds the turns before the last `/clear`: folded, it says how many there are and that the agent no
+    /// longer sees them; open, it folds them again. They stay readable, dimmed, because the person may want them.
+    fn before_clear_row(&self, cleared: usize, open: bool, cx: &mut Context<Self>) -> AnyElement {
+        let label = if open { "Hide the turns from before the clear".to_owned() } else { before_clear_label(cleared) };
+        div()
+            .id("conversation-before-clear")
+            .flex()
+            .items_center()
+            .gap(z(space::ROW))
+            .min_h(z(DIM_ROW))
+            .cursor_pointer()
+            .text_size(z(tokens::text::DETAIL))
+            .text_color(c("dim"))
+            .hover(|s| s.text_color(c("foreground")))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_before_clear(cleared, cx)))
+            .child(ui::icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, sidebar_icons::CHEVRON, c("dim")))
+            .child(div().min_w_0().truncate().child(label))
+            .into_any_element()
+    }
+
+    fn toggle_before_clear(&mut self, cleared: usize, cx: &mut Context<Self>) {
+        if !self.open.remove(BEFORE_CLEAR) {
+            self.open.insert(BEFORE_CLEAR.to_owned());
+        }
+        self.list.remeasure_items(0..cleared);
+        cx.notify();
+    }
+
+    fn render_item_at_shown(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some((item, prev, run, run_items, open)) = daemon::with_conversation(&self.session, self.terminal.as_deref(), |c| {
             let c = c?;
             let item = c.items.get(ix)?.clone();
@@ -1062,6 +1108,14 @@ impl ConversationView {
             cx.emit(ConversationViewEvent::ToTerminal(Some(command)));
             return;
         }
+        let unknown = daemon::with_conversation(&self.session, self.terminal.as_deref(), |c| c.and_then(|c| completions::unknown_command(&c.view["commands"], &message)));
+        if let Some(command) = unknown.filter(|_| self.unknown_warned.as_deref() != Some(message.as_str())) {
+            self.error = Some(format!("The agent has no {command} command here, so it would read it as a message. Send it again to do that."));
+            self.unknown_warned = Some(message);
+            cx.notify();
+            return;
+        }
+        self.unknown_warned = None;
         self.composer.update(cx, |s, cx| s.set_value("", window, cx));
         if self.files.is_empty() {
             self.call("conversation.send", attach::send_params(&message, &[]), cx);
@@ -1452,17 +1506,27 @@ impl ConversationView {
             return self.render_skill_event(id, item, cx);
         }
         if event["kind"] == "interrupted" {
-            let rule = || div().flex_1().h(px(1.0)).bg(c("border"));
+            return divider("Interrupted".to_owned()).into_any_element();
+        }
+        // A clear and a compaction change what the agent sees from here on, so they cross the feed as dividers.
+        if event["kind"] == "cleared" {
+            return divider(with_clock("Context cleared", item)).into_any_element();
+        }
+        if event["kind"] == "compacted" {
+            let open = self.open.contains(id);
+            let toggle_id = id.to_owned();
             return div()
                 .flex()
-                .items_center()
-                .gap(z(space::BLOCK))
-                .min_h(z(DIM_ROW))
-                .text_size(z(tokens::text::DETAIL))
-                .text_color(c("dim"))
-                .child(rule())
-                .child("Interrupted")
-                .child(rule())
+                .flex_col()
+                .gap(z(space::TIGHT))
+                .child(
+                    divider(with_clock("Compacted: earlier turns are a summary now", item))
+                        .id(SharedString::from(format!("conversation-event-{id}")))
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(c("foreground")))
+                        .on_click(cx.listener(move |this, _, _, cx| this.toggle(&toggle_id, &toggle_id, cx))),
+                )
+                .when(open, |d| d.child(div().pl(z(RUN_INSET)).child(code_block(id, &self.scroll(id), &text_owned(item, "text")))))
                 .into_any_element();
         }
         let failed = event["failed"] == true;
@@ -1474,9 +1538,11 @@ impl ConversationView {
             "reminder" => Icon::Bookmark,
             "compacted" => Icon::Layers,
             "message" => Icon::Chat,
-            "command" => Icon::Terminal,
+            "command" | "slash" => Icon::Terminal,
             _ => Icon::Document,
         };
+        // A command that printed nothing has nothing to open.
+        let opens = !text_owned(item, "text").trim().is_empty() || !item["images"].as_array().is_none_or(Vec::is_empty);
         let tone = if failed { ui::danger() } else { c("dim") };
         let toggle_id = id.to_owned();
         let images = item["images"].as_array().cloned().unwrap_or_default();
@@ -1491,13 +1557,12 @@ impl ConversationView {
                     .items_center()
                     .gap(z(space::ROW))
                     .min_h(z(DIM_ROW))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle(&toggle_id, &toggle_id, cx)))
-                    .child(ui::icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, sidebar_icons::CHEVRON, c("dim")))
+                    .when(opens, |d| d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| this.toggle(&toggle_id, &toggle_id, cx))))
+                    .child(div().flex_none().opacity(if opens { 1.0 } else { 0.0 }).child(ui::icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, sidebar_icons::CHEVRON, c("dim"))))
                     .child(ui::icon(icon, sidebar_icons::ROW_ICON, tone))
                     .child(div().flex_1().min_w_0().truncate().text_size(z(tokens::text::DETAIL)).text_color(tone).child(event["summary"].as_str().unwrap_or_default().to_owned())),
             )
-            .when(open, |d| d.child(div().pl(z(RUN_INSET)).child(code_block(id, &self.scroll(id), &text_owned(item, "text")))))
+            .when(open && opens, |d| d.child(div().pl(z(RUN_INSET)).child(code_block(id, &self.scroll(id), &text_owned(item, "text")))))
             .when(!images.is_empty(), |d| d.child(div().pl(z(RUN_INSET)).child(self.thumbnails(id, &images, cx))))
             .into_any_element()
     }
@@ -2870,6 +2935,54 @@ fn code_block(key: &str, scroll: &ScrollHandle, raw: &str) -> impl IntoElement {
         .when(hidden > 0, |d| d.child(div().px(z(space::ROW)).pb(z(space::ROW)).text_color(c("dim")).child(format!("{hidden} more lines"))))
 }
 
+/// The `open` key of the turns before the last clear.
+const BEFORE_CLEAR: &str = "before-clear";
+
+/// How row `ix` draws around the newest clear at `cleared`: the rows above it fold behind one row in the first row's
+/// place, or show dimmed under it when the person opened them.
+#[derive(Debug, PartialEq, Eq)]
+enum BeforeClear {
+    After,
+    Folded(usize),
+    Hidden,
+    OpenFirst(usize),
+    Open,
+}
+
+fn before_clear(ix: usize, cleared: Option<usize>, open: bool) -> BeforeClear {
+    match cleared.filter(|cleared| ix < *cleared) {
+        None => BeforeClear::After,
+        Some(cleared) if !open && ix == 0 => BeforeClear::Folded(cleared),
+        Some(_) if !open => BeforeClear::Hidden,
+        Some(cleared) if ix == 0 => BeforeClear::OpenFirst(cleared),
+        Some(_) => BeforeClear::Open,
+    }
+}
+
+/// The index of the newest "Context cleared" row: the turns above it are ones the agent no longer sees.
+fn last_clear(items: &[Value]) -> Option<usize> {
+    items.iter().rposition(|i| i["kind"] == "event" && i["event"]["kind"] == "cleared")
+}
+
+fn before_clear_label(cleared: usize) -> String {
+    let rows = if cleared == 1 { "1 earlier row".to_owned() } else { format!("{cleared} earlier rows") };
+    format!("{rows} from before the clear; the agent no longer sees them")
+}
+
+/// `label · 19:11` when the row knows when it happened.
+fn with_clock(label: &str, item: &Value) -> String {
+    match item["started_at"].as_u64().and_then(|at| i64::try_from(at).ok()) {
+        Some(at) => format!("{label} \u{b7} {}", ui::time::clock_ms(at)),
+        None => label.to_owned(),
+    }
+}
+
+/// A rule across the feed with a dim label in its middle.
+fn divider(label: String) -> Div {
+    let rule = || div().flex_1().h(px(1.0)).bg(c("border"));
+    div().flex().items_center().gap(z(space::BLOCK)).min_h(z(DIM_ROW)).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(rule()).child(label).child(rule())
+}
+
 fn turn_clock(id: impl Into<ElementId>, started_at: u64) -> impl IntoElement {
     let started_at = i64::try_from(started_at).unwrap_or(i64::MAX);
     div().flex_none().text_color(c("dim")).with_animation(id, Animation::new(std::time::Duration::from_secs(1)).repeat().with_max_fps(1.0), move |d, _| {
@@ -3805,6 +3918,30 @@ mod tests {
             cx.run_until_parked();
             cx.update(|window, cx| window.draw(cx).clear(cx));
         }
+    }
+
+    /// t-pchklviz: the turns before the newest `/clear` fold behind one row that says the agent no longer sees them,
+    /// and opened they show dimmed under it; the clear and what follows draw as usual.
+    #[test]
+    fn the_rows_before_the_newest_clear_fold_behind_one_row_that_opens_them() {
+        use super::{BeforeClear, before_clear, before_clear_label, last_clear};
+        let items = json!([
+            {"id": "u1", "kind": "user", "text": "Fix the proxy"},
+            {"id": "c0", "kind": "event", "event": {"kind": "cleared"}},
+            {"id": "a1", "kind": "assistant", "text": "Done."},
+            {"id": "s1", "kind": "event", "event": {"kind": "slash", "summary": "/clear"}},
+            {"id": "c1", "kind": "event", "event": {"kind": "cleared", "summary": "Context cleared"}},
+            {"id": "u2", "kind": "user", "text": "Start again"},
+        ]);
+        let cleared = last_clear(items.as_array().unwrap());
+        assert_eq!(cleared, Some(4), "the newest clear counts");
+        let folded: Vec<_> = (0..6).map(|ix| before_clear(ix, cleared, false)).collect();
+        assert_eq!(folded, [BeforeClear::Folded(4), BeforeClear::Hidden, BeforeClear::Hidden, BeforeClear::Hidden, BeforeClear::After, BeforeClear::After]);
+        let open: Vec<_> = (0..6).map(|ix| before_clear(ix, cleared, true)).collect();
+        assert_eq!(open, [BeforeClear::OpenFirst(4), BeforeClear::Open, BeforeClear::Open, BeforeClear::Open, BeforeClear::After, BeforeClear::After]);
+        assert_eq!(before_clear(0, None, false), BeforeClear::After, "no clear, nothing folds");
+        assert_eq!(before_clear_label(4), "4 earlier rows from before the clear; the agent no longer sees them");
+        assert_eq!(before_clear_label(1), "1 earlier row from before the clear; the agent no longer sees them");
     }
 
     /// When the app's event stream lags, the daemon sends a snapshot in place of the lost events, and a snapshot has no

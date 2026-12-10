@@ -157,6 +157,12 @@ pub enum EventKind {
     /// A skill the person ran with its command. `summary` is what they typed; `text` is the skill's Markdown the
     /// agent got, empty while the daemon has not read it.
     Skill,
+    /// A command of the agent's own that the person ran (`/compact`, `/context`). `summary` is what they typed; `text`
+    /// is what the command printed, empty until it does.
+    Slash,
+    /// The person cleared the agent's context (`/clear`): the agent no longer sees the turns before this row, and runs
+    /// on under a new conversation id.
+    Cleared,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

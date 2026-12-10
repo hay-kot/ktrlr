@@ -2107,7 +2107,12 @@ doesn't show.
   (claude: the question text) to the picked labels or typed text, for example
   `{"Which database?": ["Postgres"]}`. pi has no question tool; its extension
   prompts are still declined. An interrupted turn ends with an "Interrupted"
-  divider (an `event` item of kind `interrupted`).
+  divider (an `event` item of kind `interrupted`). A command of the agent's
+  own (`/compact`, `/context`) shows as a command row (kind `slash`) with
+  what it printed; `/clear` adds a "Context cleared" divider (kind `cleared`)
+  and folds the turns above it, and the session then resumes the new
+  conversation. A `/name` the agent does not list is held with a warning;
+  sending it again sends it as a message.
 - claude's plan (ExitPlanMode, when plan mode ends) is a Plan card: the plan
   in Markdown, a note field, Keep planning (declines with the note), Approve,
   accept edits, and Approve. From a script: `conversation.answer {session,

@@ -54,6 +54,17 @@ pub(crate) fn runs_skill(commands: &[CommandChoice], text: &str) -> bool {
     !first.is_empty() && commands.iter().any(|c| c.kind == "skill" && c.insert == first)
 }
 
+/// Whether the person's message runs one of the agent's own commands: its first word is a `command` entry's `insert`.
+pub(crate) fn runs_command(commands: &[CommandChoice], text: &str) -> bool {
+    let first = text.trim_start().split_whitespace().next().unwrap_or_default();
+    !first.is_empty() && commands.iter().any(|c| c.kind == "command" && c.insert == first)
+}
+
+/// The row of a command of the agent's own the person ran: `summary` is what they typed, `text` its output.
+pub(crate) fn command_item(id: &str, typed: &str) -> Item {
+    Item { event: Some(HarnessEvent { kind: EventKind::Slash, summary: typed.trim().to_owned(), failed: false }), ..adapter::item(id, ItemKind::Event) }
+}
+
 /// The row of a skill the person ran: `summary` is what they typed, `text` the Markdown the agent got (empty until it
 /// is known; a live claude stream never sends it).
 pub(crate) fn item(id: &str, typed: &str, body: &str) -> Item {

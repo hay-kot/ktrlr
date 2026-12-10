@@ -1381,6 +1381,9 @@ fn send(inner: &Arc<Inner>, input: ConversationSendIn) -> Result<ConversationVie
         // A typed skill shows as the skill's row, as the transcript file has it; its Markdown comes only from the file.
         let item = if images.is_empty() && skills::runs_skill(&conversation.commands, &shown) {
             conversation.transcript.entry(&id, || Item { started_at: Some(now), ended_at: Some(now), ..skills::item(&id, &shown, "") }).clone()
+        } else if images.is_empty() && skills::runs_command(&conversation.commands, &shown) {
+            // The agent's own command is no message to it: it shows as a command row, which its output fills.
+            conversation.transcript.entry(&id, || Item { started_at: Some(now), ended_at: Some(now), ..skills::command_item(&id, &shown) }).clone()
         } else {
             conversation.transcript.entry(&id, || Item { text: shown, started_at: Some(now), ended_at: Some(now), images, ..adapter::item(id.clone(), ItemKind::User) }).clone()
         };
