@@ -379,8 +379,8 @@ fn two_machines_branch_push() {
     assert!(!refused.status.success() && String::from_utf8_lossy(&refused.stderr).contains("no origin"), "the remote machine's checkout has no origin yet");
 
     let origin = tempfile::tempdir().unwrap();
-    assert!(Command::new("git").args(["init", "-q", "--bare"]).arg(origin.path()).status().unwrap().success());
-    assert!(Command::new("git").arg("-C").arg(f.folder.path()).args(["remote", "add", "origin"]).arg(origin.path()).status().unwrap().success());
+    test_support::git(origin.path(), &["init", "-q", "--bare"]);
+    test_support::git(f.folder.path(), &["remote", "add", "origin", &origin.path().to_string_lossy()]);
     let there = f.machines.local.json(&["branch", "push", &Fixture::qualified()]);
     assert_eq!(
         (there["machine"].as_str(), there["session"].as_str(), there["upstream"].as_str(), there["pushed"].as_u64()),
@@ -397,10 +397,7 @@ fn two_machines_branch_sync() {
     assert!(!refused.status.success() && String::from_utf8_lossy(&refused.stderr).contains("no origin"), "the remote machine's checkout has no origin yet");
 
     let origin = tempfile::tempdir().unwrap();
-    let git = |dir: &std::path::Path, args: &[&str]| {
-        let out = Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap();
-        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-    };
+    let git = test_support::git;
     git(origin.path(), &["init", "-q", "--bare", "-b", "main"]);
     git(f.folder.path(), &["remote", "add", "origin", &origin.path().to_string_lossy()]);
     git(f.folder.path(), &["push", "-q", "-u", "origin", "main"]);
@@ -432,26 +429,7 @@ fn two_machines_diff_locate() {
 
 /// A clone of a bare origin on a branch of its own, with `keep.txt` changed: the folder both daemons' seeded sessions point at.
 fn branch_checkout() -> (tempfile::TempDir, String) {
-    let git = |dir: &std::path::Path, args: &[&str]| {
-        let out = Command::new("git")
-            .arg("-C")
-            .arg(dir)
-            .args(args)
-            .env("GIT_AUTHOR_NAME", "t")
-            .env("GIT_AUTHOR_EMAIL", "t@t")
-            .env("GIT_COMMITTER_NAME", "t")
-            .env("GIT_COMMITTER_EMAIL", "t@t")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_SYSTEM", "/dev/null")
-            .env("GIT_CONFIG_COUNT", "2")
-            .env("GIT_CONFIG_KEY_0", "init.defaultBranch")
-            .env("GIT_CONFIG_VALUE_0", "main")
-            .env("GIT_CONFIG_KEY_1", "commit.gpgsign")
-            .env("GIT_CONFIG_VALUE_1", "false")
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-    };
+    let git = test_support::git;
     let root = common::folder("ktrl-review-");
     let base = common::canonical(&root.path());
     let seed = base.join("seed");
@@ -1414,7 +1392,7 @@ fn scratch_repo() -> (tempfile::TempDir, String) {
     let folder = common::folder("ktrl-repo-");
     let path = common::canonical(&folder.path()).to_string_lossy().into_owned();
     for args in [&["init", "-q", "-b", "main"][..], &["config", "user.name", "t"], &["config", "user.email", "t@example.com"], &["config", "commit.gpgsign", "false"]] {
-        assert!(std::process::Command::new("git").arg("-C").arg(&path).args(args).status().unwrap().success(), "git {args:?}");
+        test_support::git(std::path::Path::new(&path), args);
     }
     std::fs::write(folder.path().join("new.txt"), "a\nb\n").unwrap();
     (folder, path)
@@ -2787,7 +2765,7 @@ fn two_machines_drive_path() {
 
     // A shell outside any session: the checkout around its folder names the project, on this machine.
     let plain_checkout = common::folder("ktrl-plain-");
-    let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(plain_checkout.path()).args(args).status().unwrap().success());
+    let git = |args: &[&str]| test_support::git(plain_checkout.path(), args);
     git(&["init", "-q"]);
     git(&["remote", "add", "origin", "git@github.com:acme/dotfiles.git"]);
     std::fs::create_dir_all(plain_checkout.path().join("sub")).unwrap();

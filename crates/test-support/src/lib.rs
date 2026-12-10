@@ -9,6 +9,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 /// How long a wait polls before it fails the test.
@@ -54,20 +55,34 @@ pub async fn eventually(what: &str, mut check: impl AsyncFnMut() -> bool) {
 
 /// Runs `git -C dir args` and returns its stdout, panicking with git's stderr when it fails.
 ///
-/// The identity is fixed and signing is off, and the system config is not read, so a
-/// fixture commits the same way on every machine whatever the developer's git config says.
+/// Neither the person's global config nor the system config is read: no hook, `core.hooksPath`,
+/// signing or default-branch setting of theirs reaches a fixture. The identity is fixed, signing
+/// is off and a new repository starts on `main`, so a fixture is built the same way on every machine.
 #[track_caller]
 pub fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .arg("-C")
         .arg(dir)
-        .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
+        .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", "-c", "init.defaultBranch=main"])
         .args(args)
+        .env("GIT_CONFIG_GLOBAL", empty_git_config())
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .output()
         .expect("run git");
     assert!(out.status.success(), "git {args:?} in {}: {}", dir.display(), String::from_utf8_lossy(&out.stderr));
     String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// An empty file for `GIT_CONFIG_GLOBAL`. A real file, not `/dev/null`, which Windows does not have.
+fn empty_git_config() -> &'static Path {
+    static EMPTY: OnceLock<PathBuf> = OnceLock::new();
+    EMPTY.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("ktrlr-test-support-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("make the empty git config's folder");
+        let file = dir.join("gitconfig");
+        std::fs::write(&file, "").expect("write the empty git config");
+        file
+    })
 }
 
 /// Makes `dir`, which must exist, a repository on `main` with one empty commit.
@@ -91,6 +106,16 @@ pub fn bare_origin(root: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn git_reads_no_global_config() {
+        let dir = std::env::temp_dir().join(format!("ktrlr-test-support-git-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        repo_with_commit(&dir);
+        let global = git(&dir, &["config", "--global", "--list"]);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(global, "", "the person's global git config reached a fixture");
+    }
 
     #[test]
     fn wait_for_some_returns_the_first_value_the_probe_finds() {
