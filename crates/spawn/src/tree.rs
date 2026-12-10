@@ -237,7 +237,8 @@ mod tests {
     use super::*;
     use std::path::{Path, PathBuf};
     use std::process::Stdio;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
+    use test_support::wait_for;
 
     const ROLE: &str = "KTRLR_TREE_TEST_ROLE";
     const DIR: &str = "KTRLR_TREE_TEST_DIR";
@@ -257,20 +258,12 @@ mod tests {
         let Ok(role) = std::env::var(ROLE) else { return };
         let dir = PathBuf::from(std::env::var(DIR).unwrap());
         if role == "child" {
-            wait_for(|| dir.join("go").exists(), "the go file");
+            wait_for("the go file", || dir.join("go").exists());
             let grandchild = helper("grandchild", &dir).spawn().unwrap();
             std::fs::write(dir.join("grandchild.tmp"), grandchild.id().to_string()).unwrap();
             std::fs::rename(dir.join("grandchild.tmp"), dir.join("grandchild")).unwrap();
         }
         std::thread::sleep(Duration::from_secs(120));
-    }
-
-    fn wait_for(mut done: impl FnMut() -> bool, what: &str) {
-        let deadline = Instant::now() + Duration::from_secs(60);
-        while !done() {
-            assert!(Instant::now() < deadline, "{what} never came");
-            std::thread::sleep(Duration::from_millis(20));
-        }
     }
 
     #[cfg(unix)]
@@ -302,7 +295,7 @@ mod tests {
         let child = crate::spawn(&mut command).unwrap();
         let tree = Tree::attach(&child);
         std::fs::write(dir.join("go"), "").unwrap();
-        wait_for(|| dir.join("grandchild").exists(), "the grandchild's pid");
+        wait_for("the grandchild's pid", || dir.join("grandchild").exists());
         let grandchild = std::fs::read_to_string(dir.join("grandchild")).unwrap().parse().unwrap();
         (child, tree, grandchild)
     }
@@ -313,7 +306,7 @@ mod tests {
         let (mut child, tree, grandchild) = started(dir.path());
         tree.stop();
         let status = child.wait().unwrap();
-        wait_for(|| !alive(grandchild), "the grandchild's end");
+        wait_for("the grandchild's end", || !alive(grandchild));
         let said = describe_exit(&status);
         let want = if cfg!(windows) { "exited with code 0xC000013A (Ctrl+Break or Ctrl+C)" } else { "ended by signal 15" };
         assert_eq!(said, want);
@@ -325,7 +318,7 @@ mod tests {
         let (mut child, tree, grandchild) = started(dir.path());
         tree.kill();
         let status = child.wait().unwrap();
-        wait_for(|| !alive(grandchild), "the grandchild's end");
+        wait_for("the grandchild's end", || !alive(grandchild));
         assert!(!status.success());
     }
 

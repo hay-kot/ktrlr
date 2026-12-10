@@ -7,7 +7,8 @@ mod common;
 
 use std::path::PathBuf;
 use std::process::Command;
-use std::time::{Duration, Instant};
+
+use test_support::wait_for;
 
 use common::Scratch;
 use serde_json::Value;
@@ -97,14 +98,6 @@ impl Run<'_> {
     fn agent_status(&self) -> Value {
         self.json(&["session", "list"])["sessions"][0]["terminals"][0]["status"].clone()
     }
-
-    fn wait_for(&self, what: &str, mut probe: impl FnMut() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while !probe() {
-            assert!(Instant::now() < deadline, "timed out waiting for {what}");
-            std::thread::sleep(Duration::from_millis(200));
-        }
-    }
 }
 
 fn core_or_skip() -> Option<PathBuf> {
@@ -132,14 +125,14 @@ fn a_session_runs_its_agent_in_core_and_reports_its_status() {
     let names: Vec<&str> = created["terminals"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(names, [agent_name, "shell"]);
 
-    run.wait_for("the agent's first report", || run.agent_status() == "idle");
+    wait_for("the agent's first report", || run.agent_status() == "idle");
     let sent = run.json(&["session", "send", "demo", "hello", "--wait", "--timeout", "15"]);
     assert_eq!(sent["address"], created["terminals"][0]["address"]);
-    run.wait_for("the reply on screen", || run.json(&["session", "read", "demo"])["text"].as_str().unwrap().contains("got: hello"));
-    run.wait_for("an unseen finished turn", || run.agent_status() == "done");
+    wait_for("the reply on screen", || run.json(&["session", "read", "demo"])["text"].as_str().unwrap().contains("got: hello"));
+    wait_for("an unseen finished turn", || run.agent_status() == "done");
 
     run.json(&["session", "send", "demo", "block"]);
-    run.wait_for("blocked", || run.agent_status() == "blocked");
+    wait_for("blocked", || run.agent_status() == "blocked");
     assert_eq!(run.json(&["session", "show", "demo"])["status"], "blocked");
 
     let recycled = run.json(&["session", "recycle", "demo"]);
@@ -163,7 +156,7 @@ fn stopping_the_daemon_leaves_its_sessions_terminals_running_in_core() {
     assert!(Command::new("git").arg("-C").arg(&folder).args(["init", "-q"]).status().unwrap().success());
     let (agent_command, _) = fake_agent(scratch.dir.path());
     let created = run.json(&["session", "create", "kept", "--path", folder.to_str().unwrap(), "--agent", &agent_command, "--wait"]);
-    run.wait_for("the agent's first report", || run.agent_status() == "idle");
+    wait_for("the agent's first report", || run.agent_status() == "idle");
     let before = run.json(&["daemon", "status"])["pid"].clone();
 
     assert_eq!(run.json(&["daemon", "stop"]), serde_json::json!({"stopped": true}));
@@ -172,7 +165,7 @@ fn stopping_the_daemon_leaves_its_sessions_terminals_running_in_core() {
     assert_eq!(after["state"], "active", "{after}");
     assert_eq!(after["terminals"][0]["address"], created["terminals"][0]["address"], "the same agent terminal: {after}");
     run.json(&["session", "send", "kept", "still here"]);
-    run.wait_for("the agent's reply", || run.json(&["session", "read", "kept"])["text"].as_str().unwrap().contains("got: still here"));
+    wait_for("the agent's reply", || run.json(&["session", "read", "kept"])["text"].as_str().unwrap().contains("got: still here"));
 }
 
 /// The fake core in the daemon tests cannot show what core reports when a kept terminal's program ends; this does.
@@ -214,9 +207,9 @@ fn a_shell_only_session_runs_in_core_and_answers_a_command() {
     assert_eq!(names, ["shell"]);
 
     // The typed line holds "echo"; only the shell's answer is a line of the word alone.
-    run.wait_for("the shell's prompt", || !run.json(&["session", "read", "plain", "--terminal", "shell"])["text"].as_str().unwrap().trim().is_empty());
+    wait_for("the shell's prompt", || !run.json(&["session", "read", "plain", "--terminal", "shell"])["text"].as_str().unwrap().trim().is_empty());
     run.json(&["session", "send", "plain", "echo ktrlr-answers", "--terminal", "shell"]);
-    run.wait_for("the shell's answer", || run.json(&["session", "read", "plain", "--terminal", "shell"])["text"].as_str().unwrap().lines().any(|l| l.trim() == "ktrlr-answers"));
+    wait_for("the shell's answer", || run.json(&["session", "read", "plain", "--terminal", "shell"])["text"].as_str().unwrap().lines().any(|l| l.trim() == "ktrlr-answers"));
 
     let recycled = run.json(&["session", "recycle", "plain"]);
     assert_eq!(recycled["state"], "recycled");

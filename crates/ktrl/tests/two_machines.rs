@@ -15,10 +15,11 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use common::{Machines, REMOTE, Scratch, wait_for};
+use common::{Machines, REMOTE, Scratch};
 use ktrlr_tasks::Status;
 use serde_json::{Value, json};
 use sessions::State;
+use test_support::wait_for;
 
 /// Ops without a two-machine test yet. Routing to another machine is
 /// hc-jtfeobb8; each op leaves this list with the test that proves it.
@@ -751,12 +752,12 @@ fn a_remote_session_delete_drops_its_pin_on_the_hub() {
     f.machines.local.json(&["pin", "add", "terminal", "t7", "--machine", REMOTE]);
 
     f.machines.local.json(&["session", "recycle", &Fixture::qualified()]);
-    common::wait_for("the recycled session's pin to go", || !hub_pins(&f).contains(&pin(REMOTE, "session", SAME_ID)));
+    wait_for("the recycled session's pin to go", || !hub_pins(&f).contains(&pin(REMOTE, "session", SAME_ID)));
     assert_eq!(hub_pins(&f), [pin("local", "session", SAME_ID), pin(REMOTE, "terminal", "t7")], "the local session with the same id and the remote terminal keep their pins");
 
     f.machines.local.json(&["pin", "add", "session", SAME_ID, "--machine", REMOTE]);
     f.machines.local.json(&["session", "delete", &Fixture::qualified()]);
-    common::wait_for("the deleted session's pin to go", || !hub_pins(&f).contains(&pin(REMOTE, "session", SAME_ID)));
+    wait_for("the deleted session's pin to go", || !hub_pins(&f).contains(&pin(REMOTE, "session", SAME_ID)));
     assert_eq!(hub_pins(&f), [pin("local", "session", SAME_ID), pin(REMOTE, "terminal", "t7")]);
 }
 
@@ -933,7 +934,7 @@ fn two_machines_tag_a_run_on_the_machine_that_keeps_it() {
 
 /// Waits until `scratch`'s own `ktrl` says the run has `status`.
 fn wait_for_run(scratch: &Scratch, id: &str, status: &str) {
-    common::wait_for(&format!("run {id} to be {status}"), || scratch.json(&["run", "show", id])["run"]["status"] == status);
+    wait_for(&format!("run {id} to be {status}"), || scratch.json(&["run", "show", id])["run"]["status"] == status);
 }
 
 #[test]
@@ -2428,7 +2429,7 @@ fn two_machines_tag_a_drive_document_on_the_machine_that_keeps_it() {
         "a folder's move carries its tags and its documents': {moved:?}"
     );
     local.json(&["drive", "delete", "box/drive/hay-kot/ktrlr", "archive/drive.md"]);
-    common::wait_for("the deleted document's tag to go", || local.json(&["tag", "list"])["tags"].as_array().unwrap().iter().all(|r| r["tag"] != "project/demo"));
+    wait_for("the deleted document's tag to go", || local.json(&["tag", "list"])["tags"].as_array().unwrap().iter().all(|r| r["tag"] != "project/demo"));
 
     let set = local.json(&["tag", "set", "drive", "box/drive/hay-kot/ktrlr/archive", "--tag", "old"]);
     assert_eq!(set["tags"], json!(["old"]), "{set}");
@@ -2439,7 +2440,7 @@ fn two_machines_tag_a_drive_document_on_the_machine_that_keeps_it() {
 
     local.json(&["tag", "edit", "drive", "local/drive/shared/notes.md", "--add", "gone-by-shell"]);
     std::fs::remove_file(local.path("data/drive/shared/notes.md")).unwrap();
-    common::wait_for("the watcher to drop the tag of a file a shell removed", || local.json(&["tag", "list"])["tags"].as_array().unwrap().iter().all(|r| r["tag"] != "gone-by-shell"));
+    wait_for("the watcher to drop the tag of a file a shell removed", || local.json(&["tag", "list"])["tags"].as_array().unwrap().iter().all(|r| r["tag"] != "gone-by-shell"));
 }
 
 #[test]
@@ -3651,7 +3652,7 @@ fn a_forward_whose_ssh_cannot_log_in_says_why_and_leaves_nothing() {
     let local = Scratch::new();
     local.link_to("refuser", &silent_remote(&local), json!({}));
     // A forward waits only 3 s for the daemon's first read of core's list, which a loaded machine can take longer than.
-    common::wait_for("core's list to name refuser", || local.json(&["machine", "list"])["machines"].as_array().unwrap().iter().any(|m| m["name"] == "refuser"));
+    wait_for("core's list to name refuser", || local.json(&["machine", "list"])["machines"].as_array().unwrap().iter().any(|m| m["name"] == "refuser"));
     let failed = local.run(&["port", "forward", "refuser", "3000"]);
     assert_ne!(failed.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&failed.stderr).contains("Permission denied"), "ssh's own words: {}", String::from_utf8_lossy(&failed.stderr));
@@ -5519,7 +5520,7 @@ fn a_problem_on_another_machine_opens_its_settings_section_there() {
         "schema: 1\nname: personal\nplugins:\n  - {name: same, folder: same, description: There}\n  - {name: only-box, folder: only-box, description: Only on the box}\n  - {name: gone, folder: gone, description: Not there}\n",
     );
     let problem_of = |listed: &Value, machine: &str| listed["plugins"].as_array().unwrap().iter().find(|r| r["machine"] == machine && r["name"] == "gone").map(|r| r["problems"][0].clone());
-    common::wait_for("box to list gone with its missing folder", || problem_of(&local.json(&["plugin", "list"]), REMOTE).is_some());
+    wait_for("box to list gone with its missing folder", || problem_of(&local.json(&["plugin", "list"]), REMOTE).is_some());
     let there = problem_of(&local.json(&["plugin", "list"]), REMOTE).unwrap();
     assert_eq!(
         (there["kind"].as_str(), there["section"].as_str(), there["settings"].as_str()),

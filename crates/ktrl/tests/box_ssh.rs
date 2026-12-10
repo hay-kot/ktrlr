@@ -13,7 +13,7 @@ mod common;
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use common::Scratch;
 use serde_json::{Value, json};
@@ -151,12 +151,9 @@ fn error_of(output: &Output) -> Value {
     serde_json::from_str(text.trim().lines().last().unwrap_or("")).unwrap_or_else(|_| panic!("stderr is not an error: {text}"))
 }
 
+/// Every probe is a command over real ssh: poll at a quarter second, not test_support's 50 ms.
 fn wait_for(what: &str, mut probe: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while !probe() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(250));
-    }
+    test_support::poll(what, Duration::from_millis(250), || probe().then_some(()));
 }
 
 #[test]

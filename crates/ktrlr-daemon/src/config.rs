@@ -717,7 +717,7 @@ fn reloader<F: Fn(Config, Option<String>)>(home: &Path, initial: Config, initial
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex, mpsc};
-    use std::time::Instant;
+    use test_support::wait_for;
 
     use super::*;
 
@@ -847,14 +847,6 @@ mod tests {
 
     fn error_file(home: &Path) -> Option<String> {
         fs::read_to_string(home.join(ERROR_FILE)).ok()
-    }
-
-    fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(60);
-        while !done() {
-            assert!(Instant::now() < deadline, "timed out waiting for {what}");
-            std::thread::sleep(Duration::from_millis(20));
-        }
     }
 
     #[test]

@@ -44,7 +44,7 @@ fn a_daemon_in_the_middle_of_a_call_to_a_frozen_machine_still_stops_with_its_pro
     machines.local.link_to(common::REMOTE, &hostile.argv, serde_json::json!({"connect_ms": 10000, "change_ms": 600000, "backoff_ms": [600000]}));
     let mut parent = common::long_child();
     let mut daemon = machines.local.command(&["daemon", "run"]).env("KTRLR_DAEMON_EXIT_WITH", parent.id().to_string()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
-    common::wait_for("the daemon to answer", || machines.local.run(&["daemon", "status"]).status.code() == Some(0));
+    test_support::wait_for("the daemon to answer", || machines.local.run(&["daemon", "status"]).status.code() == Some(0));
     machines.local.wait_for_link(common::REMOTE, "connected");
 
     hostile.set(serde_json::json!({"freeze_on": "task.comment"}));

@@ -8,7 +8,8 @@ use ktrlr_proto::Paths;
 use serde_json::{Value, json};
 
 mod common;
-use common::{Conn, wait_for};
+use common::Conn;
+use test_support::wait_for;
 
 struct Harness {
     dir: tempfile::TempDir,

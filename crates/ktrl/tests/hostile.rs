@@ -8,9 +8,10 @@ mod common;
 use std::process::Output;
 use std::time::{Duration, Instant};
 
-use common::{Hostile, Machines, REMOTE, wait_for};
+use common::{Hostile, Machines, REMOTE};
 use ktrlr_tasks::Status;
 use serde_json::{Value, json};
+use test_support::wait_for;
 
 const TASK: &str = "box/t-same0001";
 /// Deadlines short enough to wait out and long enough for a loaded machine to answer a call.

@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use ktrlr_cloud_proto::{Account, ApiToken, TokenCreated};
 use ktrlr_cloud_server::Server;
 use ktrlr_cloud_server::config::FILE;
+use test_support::eventually;
 
 /// FSEvents can take seconds to deliver when the machine is busy.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -122,14 +123,6 @@ async fn mailed_code(server: &Server, email: &str, before: &[String]) -> String 
     let new = || mails_to(server, email).into_iter().find(|m| !before.contains(m));
     eventually("a sign-in mail", async || new().is_some()).await;
     new().unwrap().split_whitespace().find(|w| w.len() == 8 && w.chars().all(|c| c.is_ascii_digit())).unwrap().to_owned()
-}
-
-async fn eventually(what: &str, mut check: impl AsyncFnMut() -> bool) {
-    let start = Instant::now();
-    while !check().await {
-        assert!(start.elapsed() < PATIENCE, "timed out waiting for {what}");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
 }
 
 async fn make_token(client: &Client, cookie: &str, scope: &str) -> TokenCreated {

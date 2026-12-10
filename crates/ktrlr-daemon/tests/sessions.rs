@@ -19,7 +19,8 @@ use ktrlr_proto::{ErrorKind, Paths, RpcError};
 use serde_json::{Value, json};
 
 mod common;
-use common::{Conn, TIMEOUT, wait_for as wait_until};
+use common::{Conn, TIMEOUT};
+use test_support::wait_for as wait_until;
 
 #[derive(Default)]
 struct Core {

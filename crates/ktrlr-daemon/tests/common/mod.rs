@@ -28,16 +28,6 @@ pub fn serve(daemon: &Daemon, paths: &Paths) -> JoinHandle<anyhow::Result<()>> {
     std::thread::spawn(move || serving.serve(listener))
 }
 
-/// Polls `done` until it holds, panicking with `what` after `TIMEOUT`.
-#[track_caller]
-pub fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + TIMEOUT;
-    while !done() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
 pub struct Conn {
     pub stream: Stream,
     pub reader: BufReader<Stream>,

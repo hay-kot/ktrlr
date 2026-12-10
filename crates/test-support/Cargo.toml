@@ -1,0 +1,16 @@
+[package]
+name = "ktrlr-test-support"
+version = "0.1.0"
+description = "Test helpers shared by ktrlr's crates. A dev-dependency only: nothing that ships links it."
+license.workspace = true
+publish.workspace = true
+edition.workspace = true
+
+[lib]
+name = "test_support"
+
+[features]
+tokio = ["dep:tokio"]
+
+[dependencies]
+tokio = { version = "1", features = ["time"], optional = true }

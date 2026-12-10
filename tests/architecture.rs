@@ -159,6 +159,8 @@ const ALLOWED_DEPS: &[(&str, &[&str])] = &[
     ("ghostty-sys", &[]),
     ("ktrlr-proto", &[]),
     ("ktrlr-spawn", &[]),
+    // Dev-dependency only: test helpers every crate may share.
+    ("ktrlr-test-support", &[]),
     ("ktrlr-gitdiff", &["ktrlr-spawn"]),
     // Domain crates: the shared kernel below them, never the daemon, ops, client or shell.
     ("ktrlr-kernel", &[]),

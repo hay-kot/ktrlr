@@ -4,12 +4,11 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ktrlr_cloud_server::Server;
 use ktrlr_cloud_server::config::FILE;
-
-const PATIENCE: Duration = Duration::from_secs(20);
+use test_support::eventually;
 
 fn write_config(dir: &Path, json: &str) {
     let tmp = dir.join("cloud.json.tmp");
@@ -91,14 +90,6 @@ fn converse(stream: TcpStream, kept: &Mutex<Vec<String>>) {
     }
 }
 
-async fn eventually(what: &str, mut check: impl FnMut() -> bool) {
-    let start = Instant::now();
-    while !check() {
-        assert!(start.elapsed() < PATIENCE, "timed out waiting for {what}");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-}
-
 /// (attempts, last_error, sent) of the newest mail.
 fn outbox(server: &Server) -> Option<(i64, Option<String>, bool)> {
     server.store().with(|c| c.query_row("SELECT attempts, last_error, sent_at IS NOT NULL FROM mail_outbox ORDER BY created_at DESC LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))).ok()
@@ -116,14 +107,14 @@ async fn a_failed_send_is_retried_and_fixing_the_relay_sends_at_once() {
     write_config(dir.path(), &config(&format!(r#", "smtp": {{"url": "smtp://{dead}", "from": "ktrlr cloud <cloud@example.com>"}}"#)));
     let server = Server::start(dir.path(), None).await.unwrap();
     ask_code(&server, "ada@example.com");
-    eventually("a failed attempt", || outbox(&server).is_some_and(|(attempts, error, sent)| attempts >= 1 && error.is_some() && !sent)).await;
+    eventually("a failed attempt", async || outbox(&server).is_some_and(|(attempts, error, sent)| attempts >= 1 && error.is_some() && !sent)).await;
     let (attempts, ..) = outbox(&server).unwrap();
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(outbox(&server).unwrap().0, attempts, "the next try waits out the backoff");
 
     let relay = FakeRelay::start();
     write_config(dir.path(), &config(&format!(r#", "smtp": {{"url": "smtp://{}", "from": "ktrlr cloud <cloud@example.com>"}}"#, relay.addr)));
-    eventually("the mail to go out", || outbox(&server).is_none()).await;
+    eventually("the mail to go out", async || outbox(&server).is_none()).await;
     let messages = relay.messages();
     assert_eq!(messages.len(), 1);
     let message = &messages[0];
@@ -135,7 +126,7 @@ async fn a_failed_send_is_retried_and_fixing_the_relay_sends_at_once() {
 
     // A new mail goes out at once, with no backoff left over.
     ask_code(&server, "bob@example.com");
-    eventually("the second mail", || relay.messages().len() == 2).await;
+    eventually("the second mail", async || relay.messages().len() == 2).await;
     server.stop().await;
 }
 
@@ -149,7 +140,7 @@ async fn with_no_relay_mail_waits_and_dev_log_mail_turns_on_live() {
     assert_eq!(outbox(&server), Some((0, None, false)), "with nowhere to send, the mail waits untouched");
 
     write_config(dir.path(), &config(r#", "dev_log_mail": true"#));
-    eventually("the logged mail to count as sent", || outbox(&server).is_none()).await;
+    eventually("the logged mail to count as sent", async || outbox(&server).is_none()).await;
     server.stop().await;
 }
 
@@ -159,6 +150,6 @@ async fn sent_mail_leaves_the_outbox_at_once() {
     write_config(dir.path(), &config(r#", "dev_log_mail": true"#));
     let server = Server::start(dir.path(), None).await.unwrap();
     ask_code(&server, "ada@example.com");
-    eventually("sent mail, which holds a live code, to leave the outbox", || outbox(&server).is_none()).await;
+    eventually("sent mail, which holds a live code, to leave the outbox", async || outbox(&server).is_none()).await;
     server.stop().await;
 }

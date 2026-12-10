@@ -4678,6 +4678,7 @@ dependencies = [
  "ktrlr-runs",
  "ktrlr-sessions",
  "ktrlr-tasks",
+ "ktrlr-test-support",
  "libc",
  "rusqlite",
  "serde_json",
@@ -4771,6 +4772,7 @@ dependencies = [
  "ktrlr-cloud-proto",
  "ktrlr-config-watch",
  "ktrlr-kernel",
+ "ktrlr-test-support",
  "lettre",
  "memory-serve",
  "rusqlite",
@@ -4800,6 +4802,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "ktrlr-spawn",
+ "ktrlr-test-support",
  "serde",
  "serde_json",
 ]
@@ -4833,6 +4836,7 @@ dependencies = [
  "ktrlr-sessions",
  "ktrlr-spawn",
  "ktrlr-tasks",
+ "ktrlr-test-support",
  "ktrlr-workspaces",
  "libc",
  "notify",
@@ -5062,6 +5066,7 @@ dependencies = [
 name = "ktrlr-spawn"
 version = "0.1.0"
 dependencies = [
+ "ktrlr-test-support",
  "libc",
  "tempfile",
  "windows-sys 0.61.2",
@@ -5078,6 +5083,13 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "ktrlr-test-support"
+version = "0.1.0"
+dependencies = [
+ "tokio",
 ]
 
 [[package]]

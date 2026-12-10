@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use ktrlr_cloud_proto::{Account, Health, Version};
 use ktrlr_cloud_server::Server;
 use ktrlr_cloud_server::config::{ERROR_FILE, FILE};
+use test_support::eventually;
 
 /// FSEvents can take seconds to deliver when the machine is busy.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -33,14 +34,6 @@ fn get(addr: SocketAddr, path: &str) -> std::io::Result<(u16, String)> {
 
 async fn get_async(addr: SocketAddr, path: &'static str) -> std::io::Result<(u16, String)> {
     tokio::task::spawn_blocking(move || get(addr, path)).await.unwrap()
-}
-
-async fn eventually(what: &str, mut check: impl FnMut() -> bool) {
-    let start = Instant::now();
-    while !check() {
-        assert!(start.elapsed() < PATIENCE, "timed out waiting for {what}");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
 }
 
 async fn start(dir: &Path) -> Server {
@@ -86,13 +79,13 @@ async fn config_edits_apply_live_and_a_bad_edit_keeps_the_last_good_config() {
 
     // A good edit applies without a restart.
     write_config(dir.path(), r#"{"listen": "127.0.0.1:0", "public_url": "https://cloud.example.com"}"#);
-    eventually("public_url to apply", || server.config().public_url.as_deref() == Some("https://cloud.example.com")).await;
+    eventually("public_url to apply", async || server.config().public_url.as_deref() == Some("https://cloud.example.com")).await;
     assert_eq!(server.local_addr(), first, "an edit that keeps listen keeps the socket");
 
     // A bad edit keeps the last good config, says why in cloud.error, and the server keeps serving.
     write_config(dir.path(), r#"{"listen": "127.0.0.1:0", "public_url": "https://cloud.example.com", "colour": "red"}"#);
     let error_file = dir.path().join(ERROR_FILE);
-    eventually("cloud.error", || error_file.is_file()).await;
+    eventually("cloud.error", async || error_file.is_file()).await;
     assert!(std::fs::read_to_string(&error_file).unwrap().contains("colour"));
     assert_eq!(server.config().public_url.as_deref(), Some("https://cloud.example.com"));
     assert_eq!(get_async(first, "/healthz").await.unwrap().0, 200);
@@ -102,7 +95,7 @@ async fn config_edits_apply_live_and_a_bad_edit_keeps_the_last_good_config() {
     write_config(dir.path(), &format!(r#"{{"listen": "{free}", "public_url": "https://cloud.example.com"}}"#));
     let mut moved = server.addr_changes();
     tokio::time::timeout(PATIENCE, moved.wait_for(|a| *a == free)).await.expect("listen to move").unwrap();
-    eventually("cloud.error to clear", || !error_file.exists()).await;
+    eventually("cloud.error to clear", async || !error_file.exists()).await;
     assert_eq!(get_async(free, "/healthz").await.unwrap().0, 200);
     let start = Instant::now();
     while get_async(first, "/healthz").await.is_ok() {
@@ -113,7 +106,7 @@ async fn config_edits_apply_live_and_a_bad_edit_keeps_the_last_good_config() {
     // An address the server cannot take is a bad edit too: it stays where it is.
     let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     write_config(dir.path(), &format!(r#"{{"listen": "{}"}}"#, taken.local_addr().unwrap()));
-    eventually("cloud.error for a taken address", || error_file.is_file()).await;
+    eventually("cloud.error for a taken address", async || error_file.is_file()).await;
     assert!(std::fs::read_to_string(&error_file).unwrap().contains("cannot listen"));
     assert_eq!(server.local_addr(), free);
     assert_eq!(server.config().public_url.as_deref(), Some("https://cloud.example.com"));

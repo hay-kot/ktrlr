@@ -414,14 +414,6 @@ impl Scratch {
     }
 }
 
-pub fn wait_for(what: &str, mut probe: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while !probe() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
 impl Machines {
     /// Links the local daemon to the remote as machine [`REMOTE`] and waits until it is connected.
     ///

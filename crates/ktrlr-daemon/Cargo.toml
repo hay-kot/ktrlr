@@ -52,6 +52,7 @@ uds_windows = "1.2"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
 
 [dev-dependencies]
+ktrlr-test-support = { path = "../test-support" }
 ktrlr-cloud-server = { path = "../cloud-server" }
 tokio = { version = "1", features = ["rt-multi-thread"] }
 image = { version = "0.25", default-features = false, features = ["png"] }

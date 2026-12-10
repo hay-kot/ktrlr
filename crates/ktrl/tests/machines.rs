@@ -11,8 +11,9 @@ use std::process::Stdio;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use common::{Machines, REMOTE, Scratch, wait_for};
+use common::{Machines, REMOTE, Scratch};
 use serde_json::{Value, json};
+use test_support::wait_for;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 

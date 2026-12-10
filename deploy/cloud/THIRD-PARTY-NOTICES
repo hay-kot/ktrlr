@@ -3,11 +3,11 @@ Ktrlr Cloud image third-party notices
 Regenerate with just notices. See licenses/README.md.
 
 Input-SHA256: b027e8e5a71f417b3fba9b307539490e804299096ab393328ce369098369438e Cargo.lock
-Input-SHA256: 27d274dacb9623ae95255d2d17babaa17a72bbb585670c22f940b5319a5fa319 Cargo.toml
+Input-SHA256: 51b64ea5429fbfe1c263e7ac610c961c3c0ac8d24f580b72ea928adeb530b03a Cargo.toml
 Input-SHA256: c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4 LICENSE
 Input-SHA256: e5e56b793839774266243b8dd89c618f2962f098a2076757a5f2839c27eaaabd assets/fonts/OFL.txt
 Input-SHA256: e084d0f9f28a946e19852828c5983fb67034311c11759468e4ecd709ac340324 crates/cloud-proto/Cargo.toml
-Input-SHA256: 4f43b31b66668a079776f5114ccf3799523baee845d1e3219a7ea384bf03ea8a crates/cloud-server/Cargo.toml
+Input-SHA256: 1ec6745ef23a184d5fbf3ed88c29cc136121d3d6e5b0352689c34a8423925697 crates/cloud-server/Cargo.toml
 Input-SHA256: b495047bd93a9b06913511076f504daba17d5bbeb3e0650f3bb53a4220329c57 defaults/icons/LICENSE-Lucide.txt
 Input-SHA256: 06545a6ec25fbbff6c62f205f94a35be49e38f33bea827a8cfb07d7b82e4b083 licenses/SQLite.txt
 Input-SHA256: 86a9dd1411680539ef60cea08e39e84d80eb85aff310537710ed50fc7986089f licenses/cloud-about.toml

@@ -10,7 +10,8 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use test_support::wait_for_some;
 
 const SESSION_KEY: &str = "ktrlr.session";
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -72,17 +73,6 @@ fn session() -> Option<Session> {
     Some(Session { hc, name, core })
 }
 
-fn wait_for<T>(what: &str, mut probe: impl FnMut() -> Option<T>) -> T {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        if let Some(found) = probe() {
-            return found;
-        }
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
 fn labelled(key: &str, value: &str) -> Labels {
     Labels::from([(key.to_owned(), value.to_owned())])
 }
@@ -112,7 +102,7 @@ fn run_lists_by_label_and_read_sees_the_output() {
     assert_eq!(PathBuf::from(&listed[0].cwd).canonicalize().unwrap(), dir);
     assert!(session.core.list(&labelled(SESSION_KEY, "other"), false).unwrap().is_empty());
 
-    wait_for("the program's output", || session.core.read(&address, 0).ok().filter(|r| r.text.contains("printed-by-run")));
+    wait_for_some("the program's output", || session.core.read(&address, 0).ok().filter(|r| r.text.contains("printed-by-run")));
     session.core.kill(&address).unwrap();
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -122,7 +112,7 @@ fn send_text_reaches_the_program() {
     let Some(session) = session() else { return };
     let address = session.core.run(&sh("read l; echo got:$l; sleep 30")).unwrap();
     session.core.send_text(&address, "ping", &SendOptions { force: true, ..Default::default() }).unwrap();
-    wait_for("the echoed input", || session.core.read(&address, 0).ok().filter(|r| r.text.contains("got:ping")));
+    wait_for_some("the echoed input", || session.core.read(&address, 0).ok().filter(|r| r.text.contains("got:ping")));
     session.core.kill(&address).unwrap();
 }
 
@@ -154,7 +144,7 @@ fn a_status_board_follows_working_blocked_done() {
     let address = session.core.run(&spec).unwrap();
 
     let mut seen: Vec<(String, Option<String>, Option<String>)> = Vec::new();
-    wait_for("the done status", || {
+    wait_for_some("the done status", || {
         for change in watch.try_next() {
             for status_change in board.apply(&change) {
                 assert_eq!(status_change.value, "s1");
@@ -181,7 +171,7 @@ fn a_status_board_follows_working_blocked_done() {
 fn a_paint_keeps_dim_text_and_leaves_the_size_alone() {
     let Some(session) = session() else { return };
     let address = session.core.run(&sh("printf 'typed \\033[2mdim\\033[0m done'; sleep 30")).unwrap();
-    wait_for("the program's output", || session.core.read(&address, 0).ok().filter(|r| r.text.contains("done")));
+    wait_for_some("the program's output", || session.core.read(&address, 0).ok().filter(|r| r.text.contains("done")));
     let size = || {
         let t = session.core.call("terminal.get", serde_json::json!({"terminal": address})).unwrap();
         (t["cols"].as_u64().unwrap() as u16, t["rows"].as_u64().unwrap() as u16)

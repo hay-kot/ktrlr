@@ -45,7 +45,7 @@ impl Hostile {
     /// Waits until a relay has frozen on `freeze_on`, so a call is in flight and unanswered.
     pub fn wait_frozen(&self) {
         let marker = PathBuf::from(format!("{}.frozen", self.control.display()));
-        super::wait_for("the relay to freeze", || marker.exists());
+        test_support::wait_for("the relay to freeze", || marker.exists());
     }
 
     pub fn behave(&self) {
