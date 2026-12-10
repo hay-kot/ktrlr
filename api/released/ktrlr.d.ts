@@ -934,13 +934,15 @@ export function closeOverlay(id: string): null;
 /** Posts a notification to the daemon's history (`notification.raise`, kind `mod`, source this mod's
  *  name). It reaches the person the way every notification does: the `toast` mod (replaceable) shows
  *  it, and the desktop is told when Ktrlr is in the back. Only title, body and level are kept: use
- *  `level: "needs"` when the person has to act. Ktrlr's own alerts for agents come from the daemon the
+ *  `level: "needs"` when the person has to act,
+ *  `"error"` when something failed and `"success"` when something worked (neither asks the person to
+ *  act), and the default `"info"` for the rest. Ktrlr's own alerts for agents come from the daemon the
  *  same way: the title names its session ("ktrlr-gate finished"), the body what it did or waits on.
  *  Returns null. */
 export function notify(n: {
   title: string;
   body?: string;
-  level?: "info" | "needs";
+  level?: "info" | "needs" | "error" | "success";
 }): null;
 
 /** A Ctrl/Cmd-click on a terminal link, passed to the mod's link.js. */
