@@ -5,7 +5,8 @@
 // notification.read input) it marks the row read. A notification with
 // `actions` ([{ label, name, args }]) shows them as buttons instead: each runs
 // its command and dismisses (no `name`: just dismisses), and a click on the
-// body does nothing. With `sticky` it stays until dismissed. A `needs` one (an
+// body does nothing. With `sticky` it stays until dismissed. With `busy` a spinner stands in for the dot: the
+// app closes it when the work it names is done. A `needs` one (an
 // agent that needs you) and an `error` one carry a bar flush on their left edge,
 // as the bell popup's rows do, over a faint tint: `blocked` for needs, `danger`
 // for an error, so a failure never reads as an agent waiting.
@@ -64,7 +65,8 @@ export default class Toast extends View {
       .child(h_flex().flex_1().min_w(0).gap(12).items_start()
       // The title's line height, whatever the font: the mark sits level with the title however many lines follow.
       .child(h_flex().id("toast-mark").flex_none().items_center().text_size(TEXT.field).child("\u200b")
-        .child(p.icon ? image(p.icon).w(18).h(18).flex_none() : div().size(8).rounded(RADIUS.sm).flex_none().bg(ink)))
+        .child(p.busy ? svg("icons/ui/spinner.svg").size(12).flex_none().text_color(ink).spin(shell().motion.spin)
+          : p.icon ? image(p.icon).w(18).h(18).flex_none() : div().size(8).rounded(RADIUS.sm).flex_none().bg(ink)))
       .child(
         v_flex()
           .flex_1()

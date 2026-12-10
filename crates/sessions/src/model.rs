@@ -208,7 +208,7 @@ impl State {
 /// its agent is the workspace's command, which
 /// `session.start` starts. `session.risk` answers for it with nothing at
 /// risk, so a delete asks the same way for every kind.
-pub const KIND_ONLY: &[(&str, Kind)] = &[("session.recycle", Kind::Code), ("session.open:agent", Kind::Code)];
+pub const KIND_ONLY: &[(&str, Kind)] = &[("session.recycle", Kind::Code), ("session.open:agent", Kind::Code), ("session.switch", Kind::Code)];
 
 /// What a session is for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]

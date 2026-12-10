@@ -6,6 +6,7 @@ pub mod calls;
 pub mod filter;
 pub mod notify;
 pub mod pending;
+pub mod switch;
 pub mod tree;
 
 use crate::model::{Model, priority};

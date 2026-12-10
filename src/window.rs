@@ -889,6 +889,8 @@ pub struct AppWindow {
     pending: HashMap<String, crate::sessions::pending::Pending>,
     /// Calls that failed, until the session changes state or the person retries.
     failures: HashMap<String, crate::sessions::pending::Failure>,
+    /// Sessions whose `session.switch` is running, and the busy toast each one shows until it answers.
+    switching: HashMap<String, String>,
     /// Sessions a recycle or delete removed whose space the window still holds.
     gone_sessions: HashSet<String>,
     /// The daemon's sessions and pins as of the last published model. The spaces and panes mods read carry
@@ -1140,6 +1142,7 @@ impl AppWindow {
             question: None,
             pending: HashMap::new(),
             failures: HashMap::new(),
+            switching: HashMap::new(),
             gone_sessions: HashSet::new(),
             sessions_published: (0, 0, 0),
             session_calls: std::sync::Arc::new(crate::sessions::calls::DaemonCalls),
@@ -3036,6 +3039,126 @@ impl AppWindow {
             .or_else(|| pick(false, Some("conversation")))
             .or_else(|| pick(false, None))
             .ok_or_else(|| format!("conversation.switch: session {session:?} shows neither its agent nor its conversation"))
+    }
+
+    /// The session `session.switch` acts on: a conversation pane's (its main agent only), else the named one, else the
+    /// shown space's. Answers its id and its record from the daemon.
+    fn switch_target(&self, args: &Value) -> Result<(String, Value), String> {
+        let session = if Self::owned(args, "pane").is_some() {
+            let (_, (session, agent), _) = self.conversation_pane(args)?;
+            if let Some(agent) = agent {
+                return Err(format!("session.switch: {agent} runs beside the session's own agent; only the session's own agent switches"));
+            }
+            session
+        } else {
+            match Self::owned(args, "session") {
+                Some(session) => session,
+                None => self.shown_space().ok_or("session.switch: no session is shown; name one")?,
+            }
+        };
+        let item = crate::daemon::with_sessions(|d| d.items.get(&session).cloned()).ok_or_else(|| format!("session.switch: {session:?} is not a daemon session"))?;
+        if let Some(why) = Self::kind_refusal(&session, "session.switch") {
+            return Err(why);
+        }
+        if item["state"] != "active" {
+            return Err(format!("{} is not running: start it first", item["name"].as_str().unwrap_or(&session)));
+        }
+        Ok((session, item))
+    }
+
+    /// `session.switch`: moves a coding session's own agent to another agent and keeps its conversation, as the daemon's
+    /// op does. Without `to` it opens the picker: the agents installed on the session's machine that the daemon says
+    /// it can switch to.
+    fn switch_agent(&mut self, args: &Value, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        let (session, item) = self.switch_target(args)?;
+        let machine = item["machine"].as_str().filter(|m| !m.is_empty()).unwrap_or("local").to_owned();
+        // The daemon runs its default agent when the launch names none; the running agent's terminal then names it.
+        let from = item["launch"]["agent"]
+            .as_str()
+            .filter(|a| !a.is_empty())
+            .map(str::to_owned)
+            .or_else(|| main_agent_row(item["terminals"].as_array().map(Vec::as_slice).unwrap_or_default()).and_then(|t| t["name"].as_str().map(str::to_owned)));
+        let from = from.unwrap_or_default();
+        let Some(to) = Self::owned(args, "to").filter(|t| !t.trim().is_empty()) else {
+            self.open_switch_picker(&session, machine, from, window, cx);
+            return Ok(json!({ "pending": true, "session": session }));
+        };
+        if self.switching.contains_key(&session) {
+            return Err(format!("{} is switching its agent already", item["name"].as_str().unwrap_or(&session)));
+        }
+        let force = args["force"].as_bool().unwrap_or(false);
+        let mut params = json!({ "session": session, "to": to, "force": force });
+        if let Some(how) = Self::owned(args, "how") {
+            params["how"] = json!(how);
+        }
+        let (to_name, from_name) = (crate::sessions::switch::agent_label(&to), crate::sessions::switch::agent_label(&from));
+        let busy = mods::new_overlay_id();
+        let notification = json!({
+            "title": format!("Switching to {to_name}"),
+            "body": "Moving the conversation. A summary can take up to a minute.",
+            "level": "info", "sticky": true, "busy": true,
+        });
+        self.open_overlay(busy.clone(), json!({ "kind": "toast", "notification": notification }), window, cx);
+        self.switching.insert(session.clone(), busy.clone());
+        let calls = self.session_calls.clone();
+        cx.spawn_in(window, {
+            let session = session.clone();
+            async move |this, cx| {
+                let at = params.clone();
+                let reply = cx.background_executor().spawn(async move { calls.lifecycle("session.switch", params) }).await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.switching.remove(&session);
+                    this.close_overlay(&busy, window, cx);
+                    match reply {
+                        Ok(answer) => {
+                            let said = crate::sessions::switch::notice(&answer, &to_name, &from_name);
+                            let notification = json!({ "title": said.title, "body": said.body, "level": said.level.as_str() });
+                            this.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": notification }), window, cx);
+                        }
+                        Err(e) if !force && (agent_is_working(&e) || stop_hook_running(&e)) => {
+                            let (title, detail) = if agent_is_working(&e) {
+                                (format!("{from_name} is working"), "Stop it and switch? Its turn ends. The conversation moves with it.")
+                            } else {
+                                (format!("{from_name} is waiting on a Stop hook"), "Stop it and switch? The hook ends, so it can't wake the agent. The conversation moves with it.")
+                            };
+                            let mut again = at;
+                            again["force"] = json!(true);
+                            this.ask(&title, detail, "Stop and switch", "session.switch", again, window, cx);
+                        }
+                        Err(e) => this.error_notice("Couldn't switch the agent", &e.message, window, cx),
+                    }
+                });
+            }
+        })
+        .detach();
+        Ok(json!({ "pending": true, "session": session, "to": to }))
+    }
+
+    /// Asks the session's machine which agents the session can switch to, then opens them as a menu.
+    fn open_switch_picker(&mut self, session: &str, machine: String, from: String, window: &mut Window, cx: &mut Context<Self>) {
+        let startable = crate::programs::startable();
+        let commands: Vec<String> = startable.iter().filter_map(|a| a["run"][0].as_str().map(str::to_owned)).collect();
+        let params = json!({ "commands": commands, "machine": machine, "switch_from": from });
+        let calls = self.session_calls.clone();
+        let session = session.to_owned();
+        cx.spawn_in(window, async move |this, cx| {
+            let reply = cx.background_executor().spawn(async move { calls.lifecycle("agent.detect", params) }).await;
+            let _ = this.update_in(cx, |this, window, cx| match reply {
+                Ok(detected) => {
+                    let targets = crate::sessions::switch::targets(&startable, &detected);
+                    if targets.is_empty() {
+                        let body = format!("No other agent that ktrlr can switch to is installed on {machine}.");
+                        let notification = json!({ "title": "Nothing to switch to", "body": body, "level": "info" });
+                        return this.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": notification }), window, cx);
+                    }
+                    let rows = crate::sessions::switch::picker_rows(&session, &targets);
+                    let spec = json!({ "mod": "sidebar", "kind": "popup", "width": 240, "props": { "menu": "items", "items": rows } });
+                    this.open_overlay(mods::new_overlay_id(), spec, window, cx);
+                }
+                Err(e) => this.error_notice("Couldn't list the agents", &e.message, window, cx),
+            });
+        })
+        .detach();
     }
 
     /// `conversation.switch`: the pane that shows a session's agent shows its conversation instead, or the reverse, in place.
@@ -4983,6 +5106,7 @@ impl AppWindow {
                             "title": program_name, "name": p.title, "display": display, "program": agent.program, "status": agent.status,
                             "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id), "pinned": false,
                             "conversation": "conversation",
+                            "switch_agent": matches!(p.content(), Some(Content::View { props, .. }) if props["terminal"].is_null()) && Self::kind_refusal(&pr.id, "session.switch").is_none(),
                         }));
                         continue;
                     }
@@ -7928,6 +8052,10 @@ impl AppWindow {
                 let r = self.switch_conversation(a, window, cx);
                 self.answer(r);
             }
+            "session.switch" => {
+                let r = self.switch_agent(a, window, cx);
+                self.answer(r);
+            }
             "conversation.add_files" => {
                 let paths: Vec<std::path::PathBuf> = a["paths"].as_array().into_iter().flatten().filter_map(Value::as_str).map(std::path::PathBuf::from).collect();
                 let r = if paths.is_empty() || paths.iter().any(|p| !p.is_absolute()) {
@@ -8497,6 +8625,15 @@ impl AppWindow {
                 let at = focused.and_then(|pane| self.bounds.borrow().get(&pane).map(|b| b.origin + point(px(24.0), px(24.0))));
                 let target = json!({ "id": id, "space": space.id });
                 self.open_menu("tab", target, at, window, cx);
+            }
+            "session.menu" => {
+                let Some(id) = Self::owned(a, "session").or_else(|| self.shown_space()) else { return self.fail("no session") };
+                if !crate::daemon::with_sessions(|d| d.items.contains_key(&id)) {
+                    return self.fail(format!("{id:?} is not a daemon session"));
+                }
+                if let Some(spec) = self.row_menu(&crate::sessions::tree::NodeId::Session(id)) {
+                    self.open_overlay(mods::new_overlay_id(), spec, window, cx);
+                }
             }
             "pane.zoom" => {
                 if let Some(pane) = Self::owned(a, "pane").or_else(|| self.model.focused_pane()) {
@@ -16907,7 +17044,7 @@ mod tests {
         }
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
-        let chat_refuses = json!(["session.recycle", "session.open:agent"]);
+        let chat_refuses = json!(["session.recycle", "session.open:agent", "session.switch"]);
         crate::daemon::set_sessions_for_test(vec![
             json!({"id": "c-1", "name": "dns", "kind": "chat", "workspace": "local/workspace/homelab", "state": "active", "path": "/ws", "terminals": [], "refuses": chat_refuses}),
             json!({"id": "s-1", "name": "app", "kind": "code", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": [], "refuses": []}),
@@ -23676,6 +23813,127 @@ export default class Probe extends View { render() { return div().child("probe")
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(!composer_focused(cx), "the composer lets the keyboard go");
         assert!(cx.update(|window, cx| view.read(cx).pane_term("pa").unwrap().focus.is_focused(window)), "the terminal pane has it again");
+    }
+
+    #[test]
+    fn switching_a_sessions_agent_lists_what_the_daemon_offers_shows_busy_asks_before_stopping_a_turn_and_says_how_it_moved() {
+        in_own_process("session_switch_agent");
+    }
+
+    #[gpui::test]
+    fn session_switch_agent(cx: &mut gpui::TestAppContext) {
+        use ktrlr_proto::{ErrorKind, RpcError};
+        use serde_json::json;
+        if !running_alone("session_switch_agent") {
+            return;
+        }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"main","type":"block","content":{"panes": "active"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        let session = |id: &str, kind: &str, state: &str, refuses: serde_json::Value| json!({ "id": id, "machine": "box", "name": id, "kind": kind, "state": state, "path": "/ws", "launch": { "agent": "claude --model opus" }, "terminals": [], "refuses": refuses });
+        crate::daemon::set_sessions_for_test(vec![
+            session("s-1", "code", "active", json!([])),
+            session("s-2", "chat", "active", json!(["session.switch"])),
+            session("s-3", "code", "stopped", json!([])),
+        ]);
+        let fake = FakeCalls::new();
+        view.update(cx, |this, _| this.session_calls = fake.clone());
+        let props = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |this, _| this.overlays.iter().filter_map(|o| this.copies.get(&o.slot)).map(|c| c.inst.props.clone()).collect::<Vec<_>>())
+        };
+        let run = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext, args: serde_json::Value| {
+            view.update_in(cx, |this, window, cx| this.run_as("session.switch", args, false, window, cx))
+        };
+
+        for (id, why) in [("s-2", "does not apply"), ("s-3", "not running"), ("nope", "not a daemon session")] {
+            let reply = run(&view, cx, json!({ "session": id }));
+            assert!(reply["error"].as_str().is_some_and(|e| e.contains(why)), "{id}: {reply}");
+        }
+        assert!(fake.calls.lock().unwrap().is_empty(), "a refusal never reaches the daemon");
+
+        // The session's row menu opens from a command too, with what its kind refuses.
+        assert_eq!(run(&view, cx, json!({ "session": "s-2" })).get("error"), Some(&json!("s-2 is a chat: session.switch does not apply to it")));
+        view.update_in(cx, |this, window, cx| this.run_as("session.menu", json!({ "session": "s-2" }), false, window, cx));
+        cx.run_until_parked();
+        let row_menu = props(&view, cx).pop().expect("session.menu opens the row menu");
+        assert_eq!((&row_menu["menu"], &row_menu["space"], &row_menu["refuses"]), (&json!("space"), &json!("s-2"), &json!(["session.switch"])));
+        view.update_in(cx, |this, window, cx| this.run_as("session.menu", json!({ "session": "nope" }), false, window, cx));
+
+        // Without `to`: the daemon's list for the session's machine, the session's own agent asked about, only what it offers.
+        fake.answer(
+            "agent.detect",
+            json!({ "machine": "box", "agents": [
+                { "command": "claude", "found": "/bin/claude" },
+                { "command": "codex", "found": "/bin/codex", "switch": "transcript" },
+                { "command": "gemini", "found": "/bin/gemini", "switch": "handoff" },
+                { "command": "pi", "found": null, "switch": "transcript" },
+            ] }),
+        );
+        assert_eq!(run(&view, cx, json!({ "session": "s-1" }))["pending"], true);
+        cx.run_until_parked();
+        let calls = fake.calls.lock().unwrap().clone();
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert_eq!(calls[0].0, "agent.detect");
+        assert_eq!((&calls[0].1["machine"], &calls[0].1["switch_from"]), (&json!("box"), &json!("claude --model opus")));
+        let menu = props(&view, cx).pop().expect("the picker opens");
+        assert_eq!(menu["menu"], "items");
+        let rows: Vec<(String, String, String)> =
+            menu["items"].as_array().unwrap().iter().map(|r| (r["label"].as_str().unwrap().into(), r["hint"].as_str().unwrap().into(), r["args"]["to"].as_str().unwrap().into())).collect();
+        assert_eq!(
+            rows,
+            [("Codex".into(), "keeps the conversation".into(), "codex --no-daemon".into()), ("Gemini".into(), "sends a summary".into(), "gemini".into())],
+            "installed, offered, not the session's own agent"
+        );
+        assert_eq!(menu["items"][0]["command"], "session.switch");
+
+        // With `to`: a busy toast while the daemon works, then a notice from its answer.
+        fake.calls.lock().unwrap().clear();
+        fake.answer("session.switch", json!({ "id": "s-1", "how": "transcript" }));
+        let reply = run(&view, cx, json!({ "session": "s-1", "to": "codex" }));
+        assert_eq!(reply["pending"], true, "{reply}");
+        let busy = props(&view, cx).pop().unwrap();
+        assert_eq!((busy["title"].as_str(), busy["busy"].as_bool(), busy["sticky"].as_bool()), (Some("Switching to Codex"), Some(true), Some(true)));
+        assert!(run(&view, cx, json!({ "session": "s-1", "to": "pi" }))["error"].as_str().is_some_and(|e| e.contains("already")), "one switch at a time");
+        cx.run_until_parked();
+        assert_eq!(fake.calls.lock().unwrap().as_slice(), [("session.switch".to_owned(), json!({ "session": "s-1", "to": "codex", "force": false }))]);
+        let shown = props(&view, cx);
+        assert!(shown.iter().all(|p| p["busy"].is_null()), "the busy toast is gone");
+        let notice = shown.last().unwrap();
+        assert_eq!((notice["title"].as_str(), notice["body"].as_str(), notice["level"].as_str()), (Some("Switched to Codex"), Some("Thinking did not carry over."), Some("success")));
+        assert!(view.update(cx, |this, _| this.switching.is_empty()));
+
+        // A working agent: the person is asked, and the answer runs it again with force.
+        *fake.fail.lock().unwrap() = Some(RpcError::new(ErrorKind::Conflict, "the agent of session s-1 is working"));
+        run(&view, cx, json!({ "session": "s-1", "to": "gemini" }));
+        cx.run_until_parked();
+        assert!(view.update(cx, |this, _| this.question.is_some()), "it asks before it stops the turn");
+        fake.calls.lock().unwrap().clear();
+        *fake.fail.lock().unwrap() = None;
+        fake.answer("session.switch", json!({ "id": "s-1", "how": "handoff", "summary": "digest" }));
+        run(&view, cx, json!({ "session": "s-1", "to": "gemini", "force": true }));
+        cx.run_until_parked();
+        assert_eq!(fake.calls.lock().unwrap().as_slice(), [("session.switch".to_owned(), json!({ "session": "s-1", "to": "gemini", "force": true }))]);
+        assert_eq!(props(&view, cx).last().unwrap()["body"], "With a digest of the conversation.");
+
+        // Any other refusal is a toast with the daemon's words.
+        *fake.fail.lock().unwrap() = Some(RpcError::new(ErrorKind::Invalid, "pi has no transcript writer"));
+        run(&view, cx, json!({ "session": "s-1", "to": "pi", "how": "transcript" }));
+        cx.run_until_parked();
+        let failed = props(&view, cx).pop().unwrap();
+        assert_eq!((failed["title"].as_str(), failed["body"].as_str(), failed["level"].as_str()), (Some("Couldn't switch the agent"), Some("pi has no transcript writer"), Some("error")));
+
+        // A conversation pane switches its session's own agent; one opened beside it is refused.
+        view.update(cx, |this, _| {
+            this.model.add_space("s-1", "s-1", "/ws", crate::model::Tab::new("tb", "a", "pa", "t1"));
+            this.set_pane_content("pa", super::Content::View { view: "conversation".into(), props: json!({ "session": "s-1" }) });
+        });
+        fake.calls.lock().unwrap().clear();
+        *fake.fail.lock().unwrap() = None;
+        assert_eq!(run(&view, cx, json!({ "pane": "pa" }))["pending"], true);
+        cx.run_until_parked();
+        assert_eq!(fake.calls.lock().unwrap()[0].0, "agent.detect");
+        view.update(cx, |this, _| this.set_pane_content("pa", super::Content::View { view: "conversation".into(), props: json!({ "session": "s-1", "terminal": "claude-2" }) }));
+        assert!(run(&view, cx, json!({ "pane": "pa" }))["error"].as_str().is_some_and(|e| e.contains("beside")));
+        view.update(cx, |this, cx| this.publish_model(cx));
     }
 
     #[test]

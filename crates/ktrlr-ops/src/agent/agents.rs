@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::conversation::AgentView;
 use super::rules::AgentProfile;
-use super::sessions::TOOLSET;
+use super::sessions::{SwitchHow, TOOLSET};
 use crate::core::machines::LOCAL;
 use crate::{Effect, Layer, Op, Spec, Validate};
 
@@ -30,6 +30,10 @@ pub struct AgentDetectIn {
     #[serde(default = "crate::core::machines::local")]
     #[arg(long, default_value = LOCAL)]
     pub machine: String,
+    /// The agent command of a session you may switch with `session.switch`, as its launch names it (`claude`, `pi --model x`). An empty string stands for a session whose launch names none, which runs the default agent. With it, each answer says in `switch` how a switch to that agent would go.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub switch_from: Option<String>,
 }
 
 impl Validate for AgentDetectIn {
@@ -106,6 +110,9 @@ pub struct DetectedAgent {
     /// The view `agent.view` set for this agent's new agents, and why it cannot take the conversation view.
     #[serde(default)]
     pub view: AgentViewInfo,
+    /// Only with `switch_from`: how `session.switch` moves a session's conversation to this agent by default. `transcript` keeps the conversation as the agent's own transcript, `handoff` sends it a summary. None when a session cannot switch to this agent: it is the session's own agent, or it has no conversation view.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switch: Option<SwitchHow>,
 }
 
 /// An agent's view setting on one machine.
@@ -136,7 +143,8 @@ impl Op for AgentDetect {
         summary: "Find which agent programs are installed on a machine",
         guidance: "Looks for every program in one login shell on that machine, as a session's terminal there would find it. \
                    found is None for a program that is not installed. Use it to offer only the agents a machine can run. \
-                   Each answer also lists the permission levels the agent has with their flags, and the profile that machine's daemon.json already has for it (with its level and whether it is the default). wiring says whether it can take the ktrl tools (mcp) and skills, and what agent.wire has set.",
+                   Each answer also lists the permission levels the agent has with their flags, and the profile that machine's daemon.json already has for it (with its level and whether it is the default). wiring says whether it can take the ktrl tools (mcp) and skills, and what agent.wire has set. \
+                   With switch_from (the agent command of a session), switch says how session.switch would move that session's conversation to the agent: transcript or handoff, and None for the session's own agent or one with no conversation view.",
     };
     type In = AgentDetectIn;
     type Out = AgentDetectOut;

@@ -69,6 +69,7 @@ fn detect(inner: &Inner, input: AgentDetectIn) -> Result<AgentDetectOut, RpcErro
         let config = lock(&inner.config);
         (config.agents.clone(), config.agent_wiring.clone())
     };
+    let switch_from = input.switch_from;
     let agents = input
         .commands
         .into_iter()
@@ -78,6 +79,7 @@ fn detect(inner: &Inner, input: AgentDetectIn) -> Result<AgentDetectOut, RpcErro
             profile: profile_for(&agents, &command),
             wiring: wiring_of(&wiring, &command),
             view: view_of(&agents, &command),
+            switch: switch_from.as_deref().and_then(|from| crate::conversation::swap::offered_how(from, &command)),
             command,
             found,
         })

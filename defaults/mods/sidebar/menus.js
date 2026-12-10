@@ -1,4 +1,4 @@
-import { div, svg } from "gpui-kit";
+import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { agents, closeOverlay, daemonCall, keys, machines, pages, props, run, shared, spaces, window, shell, SectionLabel } from "ktrlr";
 import { formatShortcut } from "ktrlr-ui";
@@ -147,10 +147,21 @@ export class SidebarMenu {
       ...(this.sessionState() ? [(this.options.pinned ?? spaces().find(s => s.id === id)?.pinned === true)
         ? { label: "Unpin", icon: "pin-off", action: () => { closeOverlay(props().overlay); run("pin.remove", { session: id }); } }
         : { label: "Pin", icon: "pin", action: () => { closeOverlay(props().overlay); run("pin.add", { session: id }); } }] : []),
+      ...this.switchItem(),
       ...this.actionItems(),
       ...lifecycleItems(this.sessionState(), command, this.options.chat === true, this.refuses()),
       this.reopenItem(),
     ];
+  }
+
+  // Moves the session's agent to another one, keeping its conversation. The daemon says a chat refuses it. The app opens
+  // the list of agents it can switch to (session.switch without `to`), so the words and the choice stay on its side.
+  switchItem() {
+    const { space: id } = this.options;
+    const state = this.sessionState();
+    if (!state || ["creating", "failed"].includes(state) || this.refuses().includes("session.switch")) return [];
+    const disabled = state === "active" ? undefined : "Start the session first";
+    return [{ label: "Switch agent...", icon: "arrow-left-right", command: "session.switch", disabled, action: () => { closeOverlay(props().overlay); run("session.switch", { session: id }); } }];
   }
 
   // The app's browser-style undo for a close (tab.reopen), faded while nothing was closed.
@@ -162,7 +173,7 @@ export class SidebarMenu {
 
   // Commands the app lists itself (a workspace row's menu): label, icon, command and args come in the options.
   commandItems() {
-    return (this.options.items ?? []).map(item => ({ label: item.label, icon: item.icon, separated: item.separated === true, action: () => {
+    return (this.options.items ?? []).map(item => ({ label: item.label, icon: item.icon, picture: item.picture, hint: item.hint, separated: item.separated === true, action: () => {
       closeOverlay(props().overlay);
       run(item.command, item.args ?? {});
     } }));
@@ -245,7 +256,9 @@ export class SidebarMenu {
             if (!item.disabled) item.action();
             cx.notify();
           })
-          .child(icon(item.icon, 14).text_color(t.muted))
+          .child(item.picture
+            ? (item.picture.tint ? svg(item.picture.path).size(14).flex_none().text_color(t.muted) : image(item.picture.path).size(14).flex_none())
+            : icon(item.icon, 14).text_color(t.muted))
           .child(div().flex_1().truncate().child(item.label))
           .when(Boolean(item.hint), el => el.child(div().flex_none().text_size(TEXT.caption).text_color(t.dim).child(item.hint)))
           .when(item.checked, el => el.child(icon("check", 14)))

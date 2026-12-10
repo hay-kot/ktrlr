@@ -148,7 +148,7 @@ ktrlr do session.recycle --id s-k3j9x0ab   # frees the checkout; the row goes
 ktrlr do session.delete --id s-k3j9x0ab    # removes the checkout and the record
 ```
 
-`ktrlr do session.tags --id s-k3j9x0ab --tags 'bug, ui'` sets the session's tags to exactly those (a list works too). Without `--tags` it opens the tag editor.
+`ktrlr do session.tags --id s-k3j9x0ab --tags 'bug, ui'` sets the session's tags to exactly those (a list works too). Without `--tags` it opens the tag editor. `ktrlr do session.switch --session s-k3j9x0ab --to codex` moves a coding session's own agent and keeps its conversation (the daemon's `session.switch`; also "Switch agent..." in the row menu and the conversation pane's right-click menu): without `--to` it opens a menu of the agents the daemon can switch to, each marked "keeps the conversation" or "sends a summary"; a busy toast shows while it runs, a working agent asks before it is stopped (`--force` skips it), and a toast says how the conversation moved. A chat and a stopped session refuse it.
 
 `id` defaults to the shown session, and a plain space fails. Recycle and delete
 refuse a checkout with uncommitted or unpushed work: the error says what, and

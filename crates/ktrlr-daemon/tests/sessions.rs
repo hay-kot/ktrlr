@@ -2757,7 +2757,7 @@ fn deleting_a_chat_ends_its_terminal_and_leaves_the_folder() {
     let again = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/personal:home"}));
     assert!(again.is_ok(), "deleting frees the name");
     let chat = again.unwrap();
-    assert_eq!(chat["refuses"], json!(["session.recycle", "session.open:agent"]), "the view names what a chat does not support");
+    assert_eq!(chat["refuses"], json!(["session.recycle", "session.open:agent", "session.switch"]), "the view names what a chat does not support");
     // Hayden, t-xou98hs8: the app's Delete asks session.risk first, so a chat answers it with nothing at risk.
     let risk = conn.call("session.risk", json!({"session": chat["id"]})).unwrap();
     assert_eq!((risk["owned"].as_bool(), risk["dirty"].clone(), risk["unpushed"].clone()), (Some(false), json!([]), json!([])), "{risk}");
@@ -11268,6 +11268,10 @@ fn an_agents_open_in_setting_picks_the_view_its_new_sessions_and_tabs_start_in()
     let detected = conn.call("agent.detect", json!({"commands": ["claude", "aider"]})).unwrap();
     assert_eq!(detected["agents"][0]["view"], json!({"current": "conversation"}), "a daemon.json edit applies live");
     assert!(detected["agents"][1]["view"]["unavailable"].as_str().is_some_and(|why| why.contains("no conversation view")), "{detected}");
+    assert!(detected["agents"][0].get("switch").is_none(), "without switch_from no answer offers a switch: {detected}");
+    let offered = conn.call("agent.detect", json!({"commands": ["claude", "pi", "gemini", "aider"], "switch_from": "claude --model opus"})).unwrap();
+    let how: Vec<Value> = offered["agents"].as_array().unwrap().iter().map(|a| a.get("switch").cloned().unwrap_or(Value::Null)).collect();
+    assert_eq!(how, [Value::Null, json!("transcript"), json!("handoff"), Value::Null], "the session's own agent and one with no conversation view get none: {offered}");
     assert_eq!(conn.call("conversation.show", json!({"session": first})).unwrap()["view"], "terminal", "a started agent keeps its view");
 
     let second = create_id(&mut conn, json!({"name": "conversation-first", "path": h.folder("two"), "agent": claude, "prompt": "say hi"}));

@@ -3018,7 +3018,7 @@ fn a_remote_chat_offers_tasks_and_lists_the_tasks_assigned_to_it() {
     let chat = local.json(&["session", "create", "Orchestrate", "--workspace", "box/workspace/personal:same"]);
     let chat_id = chat["id"].as_str().unwrap().to_owned();
     assert!(chat_id.starts_with("box/"), "{chat}");
-    assert_eq!(chat["refuses"], json!(["session.recycle", "session.open:agent"]), "a chat offers Tasks: {chat}");
+    assert_eq!(chat["refuses"], json!(["session.recycle", "session.open:agent", "session.switch"]), "a chat offers Tasks: {chat}");
 
     let epic = local.json(&["task", "create", "Backlog", "--type", "epic", "--machine", REMOTE, "--repo", ""]);
     let epic_id = epic["id"].as_str().unwrap().to_owned();

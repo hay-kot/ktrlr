@@ -4,6 +4,10 @@
 
 ### Sessions
 
+#### Features
+
+- "Switch agent..." in a coding session's row menu and in its conversation pane's right-click menu switches its agent, as `ktrl session switch` does. It lists the agents installed on the session's machine, each marked "keeps the conversation" or "sends a summary", shows a busy toast while it runs, asks before it stops a working agent, and says afterwards how the conversation moved.
+
 #### Fixes
 
 - A session whose agent starts in the Conversation view now has its folder marked trusted for claude, as a chat's folder is. Before, switching that agent to a terminal stopped on claude's "Do you trust the files in this folder?" question.

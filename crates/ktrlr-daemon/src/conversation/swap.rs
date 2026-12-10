@@ -118,6 +118,14 @@ pub(crate) fn switch_agent(inner: &Arc<Inner>, input: SessionSwitchIn) -> Result
     Ok(SessionSwitched { session, how, summary, fallback: (!notes.is_empty()).then(|| notes.join("; ")) })
 }
 
+/// How `session.switch` would move a session that runs `from_command` to `to_command` by default. None when it could
+/// not: the target is the session's own agent, or either has no conversation view.
+pub(crate) fn offered_how(from_command: &str, to_command: &str) -> Option<SwitchHow> {
+    let from = Agent::named(&program(from_command))?;
+    let to = Agent::named(&program(to_command))?;
+    (from.as_str() != to.as_str()).then(|| default_how(from, to))
+}
+
 /// How a switch moves the conversation when the caller does not say: through a transcript file when both agents
 /// keep one, otherwise as a handoff.
 fn default_how(from: Agent, to: Agent) -> SwitchHow {
@@ -258,6 +266,17 @@ mod tests {
         ] {
             assert_eq!(default_how(agent(from), agent(to)), how, "{from} to {to}");
         }
+    }
+
+    #[test]
+    fn a_switch_is_offered_to_every_other_agent_with_a_conversation_view_and_the_default_how() {
+        assert_eq!(offered_how("claude --model opus", "pi"), Some(SwitchHow::Transcript));
+        assert_eq!(offered_how("", "codex"), Some(SwitchHow::Transcript), "a launch that names no agent runs claude");
+        assert_eq!(offered_how("codex", "gemini"), Some(SwitchHow::Handoff));
+        assert_eq!(offered_how("opencode", "claude"), Some(SwitchHow::Handoff));
+        assert_eq!(offered_how("claude", "claude --model opus"), None, "the session's own agent");
+        assert_eq!(offered_how("claude", "agent"), None, "an agent with no conversation view");
+        assert_eq!(offered_how("aider", "claude"), None, "a session whose agent has no conversation to read");
     }
 
     #[test]

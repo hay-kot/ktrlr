@@ -456,6 +456,9 @@ export interface PaneInfo {
    *  conversation view (switch it to the conversation), "conversation" on the conversation view pane
    *  (switch it back). Null or absent otherwise. Ignores whether the feature is on. */
   conversation?: "terminal" | "conversation" | null;
+  /** On a conversation pane: whether `session.switch` can move its session's own agent to another one (not an agent
+   *  opened beside it, not a chat). */
+  switch_agent?: boolean;
   /** History scroll for a terminal pane's attached view; null for mod panes / alt-screen. Live. */
   scroll?: PaneScroll | null;
   /** Solid program background as #rrggbb under an opted-in header, including

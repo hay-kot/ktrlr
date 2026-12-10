@@ -1440,7 +1440,7 @@ The main ones:
   such tabs go last in their space, in the order made. `focus` is a boolean.
 - Panes: `pane.split {direction: "right" | "down", pane?, argv? | mod?, props?}` (a new
   terminal, or a mod pane), `pane.close {pane?}`,
-  `pane.zoom {pane?}`, `pane.menu {pane?}` (opens the pane's right-click menu), `tab.menu {id?}` (opens the tab's), `pane.focus {pane | terminal}`, `pane.go {direction}`,
+  `pane.zoom {pane?}`, `pane.menu {pane?}` (opens the pane's right-click menu), `tab.menu {id?}` (opens the tab's), `session.menu {session?}` (opens a session's sidebar row menu), `pane.focus {pane | terminal}`, `pane.go {direction}`,
   `pane.swap {pane?, direction | target}`, `pane.rename {pane?, name}` ("": unnamed
   again; `panes()[i].name`, kept with its tab), `pane.resize {direction, pane?, px?}` (moves
   the nearest border along that axis by px, default 40, as a drag would; a keyboard
@@ -2202,6 +2202,24 @@ ran), `summary` (`agent` or `digest`, handoff only) and `fallback` (only when
 the daemon did less than asked: a transcript it could not write, so it sent a
 handoff; a summary that failed, so it sent the digest; a handoff message the new
 agent did not take).
+
+In the app a coding session offers it as "Switch agent..." in its row menu (the
+sessions sidebar) and in the right-click menu of its conversation pane. A chat
+and a stopped session do not offer it (a stopped one shows it faded). The
+command is `session.switch {session?, pane?, to?, how?, force?}`: with `to` it
+runs the op, and without it opens a menu of the agents installed on the
+session's machine that the daemon says it can switch to (`agent.detect` with
+`switch_from`, whose answers carry `switch`: `transcript`, `handoff` or none),
+each marked "keeps the conversation" or "sends a summary". A busy toast with a
+spinner shows while it runs. A working agent asks "Stop it and switch?" first
+and then runs with `force`. A toast says how the conversation moved: "Thinking
+did not carry over." for a transcript, "With a summary by <agent>." or "With a
+digest of the conversation." for a handoff, and a fallback as a warning.
+
+```sh
+ktrlr do session.switch --session s-k3j9x0ab            # opens the agent menu
+ktrlr do session.switch --session s-k3j9x0ab --to codex # switches at once
+```
 
 ### Chats
 

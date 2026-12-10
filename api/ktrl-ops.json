@@ -385,7 +385,7 @@
     },
     {
       "effect": "read",
-      "guidance": "Looks for every program in one login shell on that machine, as a session's terminal there would find it. found is None for a program that is not installed. Use it to offer only the agents a machine can run. Each answer also lists the permission levels the agent has with their flags, and the profile that machine's daemon.json already has for it (with its level and whether it is the default). wiring says whether it can take the ktrl tools (mcp) and skills, and what agent.wire has set.",
+      "guidance": "Looks for every program in one login shell on that machine, as a session's terminal there would find it. found is None for a program that is not installed. Use it to offer only the agents a machine can run. Each answer also lists the permission levels the agent has with their flags, and the profile that machine's daemon.json already has for it (with its level and whether it is the default). wiring says whether it can take the ktrl tools (mcp) and skills, and what agent.wire has set. With switch_from (the agent command of a session), switch says how session.switch would move that session's conversation to the agent: transcript or handoff, and None for the session's own agent or one with no conversation view.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -400,6 +400,13 @@
             "default": "local",
             "description": "The machine to look on. Default: local, the daemon's own machine.",
             "type": "string"
+          },
+          "switch_from": {
+            "description": "The agent command of a session you may switch with `session.switch`, as its launch names it (`claude`, `pi --model x`). An empty string stands for a session whose launch names none, which runs the default agent. With it, each answer says in `switch` how a switch to that agent would go.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -516,6 +523,17 @@
                 "default": null,
                 "description": "The machine's existing profile for this command. None: it has none."
               },
+              "switch": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/SwitchHow"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Only with `switch_from`: how `session.switch` moves a session's conversation to this agent by default. `transcript` keeps the conversation as the agent's own transcript, `handoff` sends it a summary. None when a session cannot switch to this agent: it is the session's own agent, or it has no conversation view."
+              },
               "view": {
                 "$ref": "#/$defs/AgentViewInfo",
                 "default": {
@@ -583,6 +601,21 @@
               "default"
             ],
             "type": "object"
+          },
+          "SwitchHow": {
+            "description": "How `session.switch` carries the conversation over to the other agent.",
+            "oneOf": [
+              {
+                "const": "transcript",
+                "description": "Rewrite the conversation into the other agent's own transcript and resume it there.",
+                "type": "string"
+              },
+              {
+                "const": "handoff",
+                "description": "Start the other agent as a new conversation whose first message is a summary of the old one. Works for every\nagent with a conversation view, the ACP ones included.",
+                "type": "string"
+              }
+            ]
           },
           "WiringFlags": {
             "description": "Whether sessions get the ktrl MCP server and the ktrl-* skills.",

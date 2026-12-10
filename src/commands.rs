@@ -124,6 +124,11 @@ pub const COMMANDS: &[Command] = &[
         "Experimental (feature conversation). Switch the pane that shows a claude, codex or pi session's agent between its terminal and its conversation view, in place and keeping the conversation: view conversation (the default) or terminal. Names a pane, else a session, else the shown space's. A working agent, or one waiting on a claude Stop hook, is refused unless force is true, which stops its turn or ends the hook; from the pane's Terminal View button the app asks first.",
     ),
     cmd(
+        "session.switch",
+        &[opt("session"), opt("pane"), opt("to"), opt("how"), opt("force")],
+        "Move a coding session's own agent to another agent and keep its conversation (the daemon's session.switch), for the session named, the one a conversation pane shows, or the shown space's. to is the agent's command line (codex, pi, claude --model opus). Without to a person gets a menu of the agents installed on the session's machine that it can switch to, each marked with how the conversation moves: it is kept as the new agent's own transcript (claude, codex, pi), or the new agent gets a summary. how is transcript or handoff, default as the daemon chooses. A working agent is refused unless force is true, which stops its turn; a person is asked first. A busy toast shows while it runs, and a notice says how the conversation moved. A chat, a stopped session and an agent that runs beside the session's own are refused.",
+    ),
+    cmd(
         "conversation.add_files",
         &[opt("pane"), req("paths")],
         "Experimental (feature conversation). Attach files of this computer to the message being written in a conversation pane (default: the focused one, else the only one), as a drop on the composer does: paths is a list of absolute paths. Each file shows as a badge above the text until the message is sent or its x removes it. A file over 8 MiB, a folder or a missing file is refused with the reason and the others are kept. Answers { attached, refused }.",
@@ -538,6 +543,11 @@ pub const COMMANDS: &[Command] = &[
         "tab.menu",
         &[opt("id")],
         "Open a tab's right-click menu (default: the selected tab) on its focused pane: Rename, Pin, New tab, Duplicate tab, Close, Close other tabs, Close tabs to the right, Reopen closed tab.",
+    ),
+    cmd(
+        "session.menu",
+        &[opt("session")],
+        "Open a daemon session's row menu (default: the shown session), as its right-click or its ... button in the sessions sidebar does: Edit, Color, Notify me, Pin, Switch agent..., its actions, Stop or Start, Recycle, Delete.",
     ),
     cmd("pane.menu", &[opt("pane")], "Open a pane's right-click menu (default: the focused pane) near its top left corner: Edit, the splits, Zoom, Pin, Close pane."),
     cmd("pane.rename", &[opt("pane"), opt("name")], "Name a pane (default: the focused one; asks the person when no name; an empty name: unnamed again)."),
