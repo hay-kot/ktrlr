@@ -53,14 +53,14 @@ jobs:
 
       # --locked builds exactly the Zensical in site/uv.lock: a new release
       # never reaches the site until someone updates the lock on purpose.
-      # The demo clip and its poster live on the demo-media prerelease, not in
+      # The homepage demo clips and their posters live on the demo-media prerelease, not in
       # git, so the repo carries no media. scripts/demo/README.md has how to
       # make and upload them.
       - name: Fetch the demo media
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download demo-media --repo "$GITHUB_REPOSITORY" --dir site/docs/assets/demo --pattern 'code-page.mp4' --pattern 'code-page.webp'
+          gh release download demo-media --repo "$GITHUB_REPOSITORY" --dir site/docs/assets/demo --pattern 'home-*.mp4' --pattern 'home-*.webp'
           # Docs page screenshots and clips (.claude/skills/docs-screenshots).
           # gh fails when no asset matches, which is fine before the first one.
           gh release download demo-media --repo "$GITHUB_REPOSITORY" --dir site/docs/assets/shots --pattern 'shot-*' --pattern 'clip-*' || echo "no docs shots on demo-media yet"

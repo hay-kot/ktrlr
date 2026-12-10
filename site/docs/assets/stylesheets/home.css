@@ -234,9 +234,89 @@ p { color: var(--muted); margin: 0 0 16px; }
   height: auto;
   aspect-ratio: 2560 / 1640;
   border: 1px solid var(--line-strong);
-  border-radius: 12px;
   background: var(--app);
   box-shadow: 0 40px 120px -20px #000c, 0 0 0 1px #f5b23f14;
+}
+/* The demo slider: one clip per slide in a scroll-snap row, so touch swipes
+   it natively. The row reaches into the column's padding and below the clip,
+   so the clip's shadow is not cut at the row's edges. */
+.demo-tabs {
+  display: flex;
+  justify-content: center;
+  gap: 4px;
+  margin: 0 auto 22px;
+  /* The row scrolls on a narrow screen; its padding leaves room for a tab's
+     focus outline, which the scroll box would otherwise cut. */
+  padding: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  border-bottom: 1px solid var(--line);
+}
+.demo-tabs::-webkit-scrollbar { display: none; }
+.demo-tabs [role="tab"] {
+  position: relative;
+  flex: none;
+  font: 500 13px var(--sans);
+  color: var(--dim);
+  background: none;
+  border: 0;
+  border-radius: 0;
+  padding: 8px 14px 10px;
+  cursor: pointer;
+}
+.demo-tabs [role="tab"]:hover { color: var(--text); }
+.demo-tabs [role="tab"][aria-selected="true"] { color: var(--text); }
+/* The shown tab's underline, and over it how far its clip has played. */
+.demo-tabs [role="tab"][aria-selected="true"]::before,
+.demo-tabs [role="tab"][aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: -4px;
+  height: 2px;
+}
+.demo-tabs [role="tab"][aria-selected="true"]::before { right: 0; background: var(--line-strong); }
+.demo-tabs [role="tab"][aria-selected="true"]::after { width: calc(var(--p, 0) * 100%); background: var(--amber); }
+.demo-tabs [role="tab"]:focus-visible { outline: 2px solid var(--amber); outline-offset: 1px; }
+.demo-stage { position: relative; }
+.demo-track {
+  display: flex;
+  gap: calc(2 * var(--pad));
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+  margin: 0 calc(-1 * var(--pad)) -100px;
+  padding: 0 var(--pad) 100px;
+  scroll-padding-inline: var(--pad);
+}
+.demo-track::-webkit-scrollbar { display: none; }
+.demo-slide { flex: 0 0 100%; margin: 0; scroll-snap-align: center; }
+.demo-nav {
+  position: absolute;
+  top: 50%;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  margin-top: -20px;
+  border: 1px solid var(--line-strong);
+  background: var(--chrome);
+  color: var(--muted);
+  cursor: pointer;
+}
+.demo-nav:hover { color: var(--text); background: var(--raised); }
+.demo-nav:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+.demo-nav svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.demo-prev { left: -20px; }
+.demo-next { right: -20px; }
+.demo-caption { text-align: center; margin: 22px auto 0; max-width: 62ch; min-height: 3em; font-size: 14px; color: var(--muted); }
+@media (max-width: 640px) {
+  .demo-nav { display: none; }
+  .demo-tabs { justify-content: flex-start; gap: 0; }
+  .demo-tabs [role="tab"] { font-size: 12px; padding: 8px 9px 10px; }
+  .demo-caption { min-height: 4.5em; }
 }
 .shot-note { text-align: center; margin: 22px 0 0; font-size: 11px; color: var(--faint); }
 .shot-note::before { content: "// "; }

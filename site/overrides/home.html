@@ -49,15 +49,51 @@
       <p class="fine">The app runs on Apple Silicon Macs, on Linux (x86_64 or arm64) and on Windows (x64). Add another machine over ssh and ktrlr installs <code>ktrl</code> on it. Runs on <a href="https://github.com/herdrdev/herdr-core">herdr-core</a>.</p>
     </div>
 
-    {#- Made with scripts/demo (run up, run clip, render). The poster (the
-        last frame, 61 KB) is what the hero paints first; the video loads
-        only after the page has, never with reduced motion, and pauses out
-        of view. -#}
+    {#- Made with scripts/demo (run up, run clip, render) and scripts/capture; the
+        media lives on the demo-media prerelease (scripts/demo/README.md). Every
+        slide paints its poster (the last frame) first. Only the shown slide's
+        video loads, and the next one's metadata once the browser is idle; with
+        reduced motion no video loads and nothing advances by itself. -#}
     <div class="wrap shot-wrap">
-      <video class="demo" muted loop playsinline preload="none" width="2560" height="1640"
-        poster="{{ 'assets/demo/code-page.webp' | url }}"
-        data-src="{{ 'assets/demo/code-page.mp4' | url }}"
-        aria-label="The ktrlr Code page: three agents work on three repos. pi and Claude finish, and Codex stops to ask a question."></video>
+      <div class="demos" data-demos>
+      <div class="demo-tabs" role="tablist" aria-label="Demos">
+        <button type="button" role="tab" id="demo-tab-agents" aria-controls="demo-agents" aria-selected="true" tabindex="0">Agents</button>
+        <button type="button" role="tab" id="demo-tab-drive" aria-controls="demo-drive" aria-selected="false" tabindex="-1">Drive reviews</button>
+        <button type="button" role="tab" id="demo-tab-tasks" aria-controls="demo-tasks" aria-selected="false" tabindex="-1">Tasks</button>
+        <button type="button" role="tab" id="demo-tab-conversation" aria-controls="demo-conversation" aria-selected="false" tabindex="-1">Conversation</button>
+      </div>
+      <div class="demo-stage">
+        <button type="button" class="demo-nav demo-prev" aria-label="Previous demo"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 4 6 8l4 4"/></svg></button>
+        <div class="demo-track">
+          <figure class="demo-slide" id="demo-agents" role="tabpanel" aria-labelledby="demo-tab-agents" data-caption="Three agents work on three repos. Each one's state shows in the sidebar, and the one that needs you says so.">
+            <video class="demo" muted playsinline preload="none" width="2560" height="1640"
+              poster="{{ 'assets/demo/home-agents.webp' | url }}"
+              data-src="{{ 'assets/demo/home-agents.mp4' | url }}"
+              aria-label="The ktrlr Code page: three agents work on three repos. pi and Claude finish, and Codex stops to ask a question."></video>
+          </figure>
+          <figure class="demo-slide" id="demo-drive" role="tabpanel" aria-labelledby="demo-tab-drive" data-caption="An agent writes a plan to Drive. You comment on lines and on an image, send the review, and the agent revises the plan." aria-hidden="true">
+            <video class="demo" muted playsinline preload="none" width="2560" height="1640"
+              poster="{{ 'assets/demo/home-drive.webp' | url }}"
+              data-src="{{ 'assets/demo/home-drive.mp4' | url }}"
+              aria-label="The Drive page: a comment on a region of a pricing mockup, two comments on lines of a plan, the review sent to an agent, then the revised plan."></video>
+          </figure>
+          <figure class="demo-slide" id="demo-tasks" role="tabpanel" aria-labelledby="demo-tab-tasks" data-caption="An epic's tasks move across the board as sessions take them and finish them." aria-hidden="true">
+            <video class="demo" muted playsinline preload="none" width="2560" height="1640"
+              poster="{{ 'assets/demo/home-tasks.webp' | url }}"
+              data-src="{{ 'assets/demo/home-tasks.mp4' | url }}"
+              aria-label="The Tasks board: tasks move from Open to In progress with the session that took them, two finish, and the epic's progress counts up."></video>
+          </figure>
+          <figure class="demo-slide" id="demo-conversation" role="tabpanel" aria-labelledby="demo-tab-conversation" data-caption="The Conversation View: the agent asks a question, proposes a plan, and runs subagents once you approve it." aria-hidden="true">
+            <video class="demo" muted playsinline preload="none" width="2560" height="1640"
+              poster="{{ 'assets/demo/home-conversation.webp' | url }}"
+              data-src="{{ 'assets/demo/home-conversation.mp4' | url }}"
+              aria-label="The Conversation View: Claude asks where to keep the counts, proposes a plan that is approved, and two subagents build it in the background."></video>
+          </figure>
+        </div>
+        <button type="button" class="demo-nav demo-next" aria-label="Next demo"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg></button>
+      </div>
+      <p class="demo-caption" aria-live="polite">Three agents work on three repos. Each one's state shows in the sidebar, and the one that needs you says so.</p>
+      </div>
       <p class="shot-note addr">The real app on a demo setup. The agents are scripted and the repos are made up.</p>
     </div>
   </section>
@@ -360,14 +396,109 @@ vps    <span class="ok">connected</span></pre>
   <script>
     const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-    const demo = document.querySelector("video.demo");
-    if (demo && !reduce) {
-      const start = () => {
-        demo.src = demo.dataset.src;
-        new IntersectionObserver(([e]) => (e.isIntersecting ? demo.play().catch(() => {}) : demo.pause())).observe(demo);
+    // The demo slider: tabs, arrows and swipe move between clips. Each clip
+    // plays once and the next one shows, until the person picks one; then the
+    // picked clip loops. Only the shown clip loads, plus the next one's
+    // metadata when the browser is idle.
+    const demos = document.querySelector("[data-demos]");
+    if (demos) {
+      const tabs = [...demos.querySelectorAll('[role="tab"]')];
+      const slides = [...demos.querySelectorAll(".demo-slide")];
+      const videos = slides.map((s) => s.querySelector("video"));
+      const track = demos.querySelector(".demo-track");
+      const caption = demos.querySelector(".demo-caption");
+      const idle = (fn) => ("requestIdleCallback" in window ? requestIdleCallback(fn, { timeout: 2000 }) : setTimeout(fn, 200));
+      let active = 0;
+      let auto = !reduce;
+      let started = false;
+      let inView = false;
+      // While go() scrolls to a slide, the slides it passes are not picks.
+      let heading = null;
+
+      const load = (i, preload) => {
+        const v = videos[i];
+        if (reduce || v.getAttribute("src")) return;
+        v.preload = preload;
+        v.src = v.dataset.src;
       };
-      const later = () => ("requestIdleCallback" in window ? requestIdleCallback(start, { timeout: 2000 }) : setTimeout(start, 200));
-      document.readyState === "complete" ? later() : addEventListener("load", later, { once: true });
+      const playActive = () => {
+        if (!started || reduce) return;
+        const v = videos[active];
+        load(active, "auto");
+        inView ? v.play().catch(() => {}) : v.pause();
+      };
+      const stopAuto = () => {
+        if (!auto) return;
+        auto = false;
+        videos.forEach((v) => (v.loop = true));
+      };
+      const setActive = (i) => {
+        if (i === active) return;
+        videos[active].pause();
+        tabs[active].style.removeProperty("--p");
+        active = i;
+        tabs.forEach((t, j) => {
+          t.setAttribute("aria-selected", j === i ? "true" : "false");
+          t.tabIndex = j === i ? 0 : -1;
+        });
+        slides.forEach((s, j) => (j === i ? s.removeAttribute("aria-hidden") : s.setAttribute("aria-hidden", "true")));
+        caption.textContent = slides[i].dataset.caption;
+        // A narrow screen scrolls the tab row; keep the shown tab in it.
+        const row = tabs[i].parentElement;
+        row.scrollTo({ left: tabs[i].offsetLeft - row.offsetLeft - (row.clientWidth - tabs[i].offsetWidth) / 2, behavior: reduce ? "auto" : "smooth" });
+        videos[i].currentTime = 0;
+        playActive();
+        if (started) idle(() => load((i + 1) % slides.length, "metadata"));
+      };
+      const go = (i, byPerson) => {
+        if (byPerson) stopAuto();
+        i = (i + slides.length) % slides.length;
+        heading = i;
+        track.scrollTo({ left: slides[i].offsetLeft - track.offsetLeft, behavior: reduce ? "auto" : "smooth" });
+        setActive(i);
+      };
+
+      tabs.forEach((t, i) => t.addEventListener("click", () => go(i, true)));
+      demos.querySelector(".demo-prev").addEventListener("click", () => go(active - 1, true));
+      demos.querySelector(".demo-next").addEventListener("click", () => go(active + 1, true));
+      demos.querySelector('[role="tablist"]').addEventListener("keydown", (e) => {
+        const to = { ArrowLeft: active - 1, ArrowRight: active + 1, Home: 0, End: slides.length - 1 }[e.key];
+        if (to === undefined) return;
+        e.preventDefault();
+        go(to, true);
+        tabs[active].focus();
+      });
+      // A swipe or a sideways scroll is the person's pick too.
+      ["pointerdown", "touchstart"].forEach((ev) => track.addEventListener(ev, () => ((heading = null), stopAuto()), { passive: true }));
+      track.addEventListener("wheel", (e) => Math.abs(e.deltaX) > Math.abs(e.deltaY) && ((heading = null), stopAuto()), { passive: true });
+
+      videos.forEach((v, i) => {
+        v.addEventListener("ended", () => auto && i === active && go(active + 1, false));
+        v.addEventListener("timeupdate", () => i === active && v.duration && tabs[i].style.setProperty("--p", v.currentTime / v.duration));
+      });
+      // A swipe lands on a slide by scroll snap; this keeps the tabs in step.
+      const seen = new IntersectionObserver(
+        (entries) =>
+          entries.forEach((e) => {
+            if (!e.isIntersecting) return;
+            const i = slides.indexOf(e.target);
+            if (heading === null) setActive(i);
+            else if (i === heading) heading = null;
+          }),
+        { root: track, threshold: 0.6 },
+      );
+      slides.forEach((s) => seen.observe(s));
+      new IntersectionObserver(([e]) => {
+        inView = e.isIntersecting;
+        playActive();
+      }).observe(track);
+
+      const start = () => {
+        started = true;
+        playActive();
+        idle(() => load(1, "metadata"));
+      };
+      document.readyState === "complete" ? idle(start) : addEventListener("load", () => idle(start), { once: true });
     }
 
     // Tasks: workers take open tasks and finish them, as `ktrl task next

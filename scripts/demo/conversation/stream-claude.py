@@ -26,6 +26,11 @@ calls with `parent_tool_use_id`), runs one more in the foreground, and ends its 
 still run. "finish" ends them (`task_notification`) and answers in a turn of its own, as claude does
 when a background subagent ends. "fail" runs a subagent whose call fails.
 
+A message that contains "propose" gets a plan to approve: an ExitPlanMode call that waits on the
+person (a can_use_tool control request), which the view draws as a Plan card. Approved, the turn goes
+on as "background" does, with subagents that build the plan: two start in the background and one runs in
+the foreground.
+
 A message that contains "summary" gets only a Markdown answer with nested headings, bold, inline
 code and a link.
 
@@ -201,10 +206,19 @@ FOREGROUND = {"description": "Read the retry docs", "subagent_type": "Explore", 
 running_in_background = []
 
 
-def background_turn(session_id):
+BUILD = [
+    ({"description": "Add the limiter middleware", "subagent_type": "general-purpose", "prompt": "Add src/middleware/rate-limit.ts as the plan says.", "run_in_background": True},
+     ("Write", {"file_path": "src/middleware/rate-limit.ts", "content": "export function rateLimit() {}\n"})),
+    ({"description": "Write the limit tests", "subagent_type": "general-purpose", "prompt": "Test the limit, the reset and the Retry-After header.", "run_in_background": True},
+     ("Write", {"file_path": "test/rate-limit.test.ts", "content": "test('limit', () => {})\n"})),
+]
+BUILD_ANSWER = "Two subagents build it in the background: one adds the middleware, one writes the tests. I will report when both finish."
+
+
+def background_turn(session_id, agents=BACKGROUND, answer="Two subagents run in the background: one watches the deploy, one looks for the limiter."):
     message = f"msg_{uuid.uuid4().hex[:12]}"
     event({"type": "message_start", "message": {"id": message}})
-    for task_input, (tool, tool_input) in BACKGROUND:
+    for task_input, (tool, tool_input) in agents:
         call = f"toolu_{uuid.uuid4().hex[:12]}"
         out({"type": "assistant", "session_id": session_id, "message": {"id": message, "content": [{"type": "tool_use", "id": call, "name": "Agent", "input": task_input}]}})
         out({"type": "system", "subtype": "task_started", "task_id": call, "tool_use_id": call, "description": task_input["description"], "is_backgrounded": True, "task_type": "local_agent", "session_id": session_id})
@@ -215,7 +229,7 @@ def background_turn(session_id):
         running_in_background.append(call)
         wait(0.3)
     tool_call(session_id, message, "Agent", FOREGROUND, "Retries back off 2x up to 30s.", 1.0)
-    answer_with(session_id, "Two subagents run in the background: one watches the deploy, one looks for the limiter.".split(" "))
+    answer_with(session_id, answer.split(" "))
 
 
 def finish_background(session_id):
@@ -282,6 +296,36 @@ def answered(session_id, tool, response):
     out({"type": "result", "subtype": "success", "is_error": False, "result": text, "session_id": session_id})
 
 
+PLAN = """## Rate limit the login route
+
+1. Add `src/middleware/rate-limit.ts`: a sliding window per IP, counted in Redis.
+2. Mount it on `POST /login` and `POST /reset`, 10 tries per 15 minutes.
+3. Answer `429` with a `Retry-After` header.
+4. Tests: the limit, the reset, and the header.
+"""
+
+
+def propose(session_id):
+    """Starts a plan-approval turn; `approved` goes on once the control response arrives."""
+    message = f"msg_{uuid.uuid4().hex[:12]}"
+    tool = f"toolu_{uuid.uuid4().hex[:12]}"
+    event({"type": "message_start", "message": {"id": message}})
+    wait(0.8)
+    out({"type": "assistant", "session_id": session_id, "message": {"id": message, "content": [{"type": "tool_use", "id": tool, "name": "ExitPlanMode", "input": {"plan": PLAN}}]}})
+    out({"type": "control_request", "request_id": f"plan-{tool}", "request": {"subtype": "can_use_tool", "tool_name": "ExitPlanMode", "input": {"plan": PLAN}, "tool_use_id": tool}})
+    return tool
+
+
+def approved(session_id, tool, response):
+    allowed = response.get("behavior") == "allow"
+    text = "User has approved your plan." if allowed else "User declined the plan."
+    out({"type": "user", "session_id": session_id, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tool, "content": text, "is_error": not allowed}]}})
+    if allowed:
+        background_turn(session_id, BUILD, BUILD_ANSWER)
+    else:
+        answer_with(session_id, "I'll keep planning.".split(" "))
+
+
 MODELS = [
     {"value": "opus", "resolvedModel": "claude-opus-demo", "displayName": "Opus 5", "supportsEffort": True, "supportedEffortLevels": ["low", "medium", "high", "xhigh"]},
     {"value": "sonnet", "resolvedModel": "claude-sonnet-demo", "displayName": "Sonnet 5", "supportsEffort": True, "supportedEffortLevels": ["low", "medium", "high"]},
@@ -326,6 +370,7 @@ def main():
     model = next((args[i + 1] for i, a in enumerate(args[:-1]) if a == "--model"), "opus")
     out({"type": "system", "subtype": "init", "session_id": session_id, "permissionMode": mode, "model": next((m["resolvedModel"] for m in MODELS if model in (m["value"], m["resolvedModel"])), model)})
     asking = None
+    planning = None
     for line in sys.stdin:
         try:
             record = json.loads(line)
@@ -345,6 +390,8 @@ def main():
                 local_command(session_id, "Compacted")
             elif content.lstrip().startswith("/release-notes"):
                 answer_with(session_id, NOTES)
+            elif "propose" in content.lower():
+                planning = propose(session_id)
             elif "wordy" in content.lower():
                 asking = ask(session_id, WORDY_QUESTIONS)
             elif "background" in content.lower():
@@ -367,6 +414,9 @@ def main():
                 asking = ask(session_id)
             else:
                 turn(session_id)
+        elif record.get("type") == "control_response" and planning:
+            approved(session_id, planning, record.get("response", {}).get("response", {}))
+            planning = None
         elif record.get("type") == "control_response" and asking:
             answered(session_id, asking, record.get("response", {}).get("response", {}))
             asking = None

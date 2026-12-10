@@ -23,10 +23,19 @@ Conversation view captures use `scripts/capture` and the demo home (`scripts/dem
 
 ## Publish
 
-The files do not go in git. They live on the `demo-media` prerelease: the site workflow downloads the MP4 and the poster when it builds, and the README shows the GIF from there. After a new render, replace them and redeploy the site:
+The files do not go in git. They live on the `demo-media` prerelease: the site workflow downloads the homepage clips (`home-*.mp4` and their `home-*.webp` posters) when it builds, and the README shows `code-page.gif` from there.
+
+The homepage slider has four clips, rendered with `render <clip> <dir> home-<name>`:
+
+- `home-agents`: `run up`, then `run clip`.
+- `home-drive`: the same world after `run clip`, with the Drive feature on, a plan and a mockup image in the `acme/web` Drive project, then `ktrlr record` while `drive.comment`, `ktrl drive comment --region`, `drive.send_comments` (to an idle agent: core does not type into one that waits on a question) and a rewrite of the plan run.
+- `home-tasks`: the same world on the Tasks board, with `ktrl task update --status ... --assign-session` moving the epic's tasks.
+- `home-conversation`: `scripts/capture up`, a claude session switched to the Conversation View, the stub at `DEMO_STREAM_SPEED=2.5`, then an "ask" message, the answer (`conversation.question`), a "propose" message and its approval (`ktrl conversation answer --allow --mode acceptEdits`).
+
+After a new render, replace them and redeploy the site:
 
 ```sh
-gh release upload demo-media site/docs/assets/demo/code-page.{mp4,webp,gif} --repo hay-kot/ktrlr --clobber
+gh release upload demo-media <dir>/home-<name>.{mp4,webp} --repo hay-kot/ktrlr --clobber
 gh workflow run site.yml --repo hay-kot/ktrlr --ref main
 ```
 

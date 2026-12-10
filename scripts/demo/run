@@ -67,7 +67,15 @@ show() {
   id=$("$ktrl" session list | jq -r --arg n "$1" '.sessions[] | select(.name == $n) | .id')
   # Right after up, the window may not have loaded the sessions yet.
   for _ in $(seq 50); do
-    "$bin" do space.select "{\"id\":\"$id\"}" >/dev/null 2>&1 && return 0
+    "$bin" do space.select "{\"id\":\"$id\"}" >/dev/null 2>&1 && break
+    sleep 0.2
+  done
+  # A session opens on its shell tab; the scene is its agent's.
+  local space tab
+  space=${id##*/}
+  for _ in $(seq 50); do
+    tab=$("$bin" ls | jq -r --arg s "$space" '.spaces[] | select(.id == $s) | .tabs[] | select(.id | endswith(":shell") | not) | .id' | head -1)
+    [[ -n $tab ]] && "$bin" do tab.select "{\"id\":\"$tab\"}" >/dev/null 2>&1 && return 0
     sleep 0.2
   done
   echo "the window never showed session $1" >&2

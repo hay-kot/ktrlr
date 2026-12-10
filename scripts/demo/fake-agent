@@ -17,6 +17,9 @@
 #
 # The go file is ../go beside the bin folder this script is linked from.
 set -euo pipefail
+# The daemon may put an agent's own flags first (codex gets some), so the
+# script's three arguments are the last three.
+set -- "${@: -3}"
 app=$1 final=$2 transcript=$3
 go=$(dirname "$0")/../go
 pace=0.04
