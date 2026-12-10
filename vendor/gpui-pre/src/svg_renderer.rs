@@ -497,7 +497,38 @@ fn push_xml_escaped(xml: &mut String, text: &str) {
     }
 }
 
+/// HERDR: fonts an application embeds, for SVG text.
+///
+/// gpui's own bundled SVG fonts (IBM Plex Sans, Lilex) are read from the
+/// application's asset source, and an application that ships other fonts has
+/// no such files: every renderer then logs two "Bundled font not found" and
+/// its generic families fall back to whatever the system has. An application
+/// that sets these before its first SVG render gets its own fonts instead.
+#[derive(Clone, Copy, Debug)]
+pub struct SvgFonts {
+    /// The font files, loaded into every renderer's font database.
+    pub data: &'static [&'static [u8]],
+    /// The family `sans-serif`, `serif`, `cursive` and `fantasy` resolve to.
+    pub sans_serif: &'static str,
+    /// The family `monospace` resolves to.
+    pub monospace: &'static str,
+}
+
+static SVG_FONTS: OnceLock<SvgFonts> = OnceLock::new();
+
+/// HERDR: sets the fonts every SVG renderer uses for text in place of gpui's
+/// bundled ones. Only the first call counts.
+pub fn set_svg_fonts(fonts: SvgFonts) {
+    let _ = SVG_FONTS.set(fonts);
+}
+
 fn load_bundled_fonts(asset_source: &dyn AssetSource, db: &mut usvg::fontdb::Database) {
+    if let Some(fonts) = SVG_FONTS.get() {
+        for data in fonts.data {
+            db.load_font_source(usvg::fontdb::Source::Binary(Arc::new(*data)));
+        }
+        return;
+    }
     let font_paths = [
         "fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf",
         "fonts/lilex/Lilex-Regular.ttf",
@@ -517,13 +548,17 @@ fn load_bundled_fonts(asset_source: &dyn AssetSource, db: &mut usvg::fontdb::Dat
 fn fix_generic_font_families(db: &mut usvg::fontdb::Database) {
     use usvg::fontdb::{Family, Query};
 
+    // HERDR: an application's own fonts (`set_svg_fonts`) name the fallbacks.
+    let (sans, mono) = SVG_FONTS
+        .get()
+        .map_or(("IBM Plex Sans", "Lilex"), |fonts| (fonts.sans_serif, fonts.monospace));
     let families_and_fallbacks: &[(Family<'_>, &str)] = &[
-        (Family::SansSerif, "IBM Plex Sans"),
+        (Family::SansSerif, sans),
         // No serif font bundled; use sans-serif as best available fallback.
-        (Family::Serif, "IBM Plex Sans"),
-        (Family::Monospace, "Lilex"),
-        (Family::Cursive, "IBM Plex Sans"),
-        (Family::Fantasy, "IBM Plex Sans"),
+        (Family::Serif, sans),
+        (Family::Monospace, mono),
+        (Family::Cursive, sans),
+        (Family::Fantasy, sans),
     ];
 
     for (family, fallback_name) in families_and_fallbacks {
