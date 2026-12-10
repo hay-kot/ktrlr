@@ -137,7 +137,7 @@ The mod API (`gpui-kit.d.ts`, `defaults/ktrlr.d.ts` and `defaults/ktrlr-ui/ktrlr
 
 ## What ships in the box
 
-`defaults/` is built into the app: mods, `layouts/*.json`, `keys.json` (Linux, Windows) and `keys.macos.json` (Mac). Shipped layouts and mods are replaced on start; edited versions move to personal copies. Layout clicks are kept separately. `keys.json` is installed when missing, and a file that matches an earlier shipped original byte for byte is upgraded to the current defaults. Edited keys files are never replaced. Keep shipped originals in `src/keys/shipped/` when you change the defaults.
+`defaults/` is built into the app: mods, `layouts/*.json`, `keys.json` (Linux, Windows) and `keys.macos.json` (Mac). Shipped mods run from the binary (`src/mods.rs`, `shipped_mods_dir`): nothing is copied to `~/.config/ktrlr/mods`, and a folder there of the same name shadows one. To iterate on `defaults/mods` without a rebuild, link the checkout's mods into a dev home with `scripts/dev-mods`. Shipped layouts are replaced on start; edited versions move to personal copies. Layout clicks are kept separately. `keys.json` is installed when missing, and a file that matches an earlier shipped original byte for byte is upgraded to the current defaults. Edited keys files are never replaced. Keep shipped originals in `src/keys/shipped/` when you change the defaults.
 
 ## Platform differences
 

@@ -23,11 +23,34 @@ mod lifecycle_tests;
 mod render_tests;
 mod spawned;
 
-/// The frame's own mods (welcome, ...): the app's, not the person's. Written
-/// from the binary on every start, so no edit or broken mod can break them.
-/// Loaded as `frame-<name>`.
+/// The frame's own mods (welcome, ...): the app's, not the person's. They run from the binary, so no edit or broken
+/// mod can break them. Loaded as `frame-<name>`.
 pub fn frame_dir() -> PathBuf {
-    app_dir().join("frame")
+    embedded_root("frame", FRAME_MODS)
+}
+
+/// The shipped mods, as they run: from the binary, never from copies on disk (t-4k7mdgku). A folder of the same name in
+/// `mods/` shadows one, which is how a person runs their own version of it (`mod.clone`) or a developer runs a checkout's
+/// `defaults/mods/<name>` through a link (`scripts/dev-mods`).
+pub fn shipped_mods_dir() -> PathBuf {
+    embedded_root("mods", DEFAULT_MODS)
+}
+
+/// A path that exists only in the shell's embedded files. It sits under the app home and names this build's version,
+/// so module names and log lines read like a real folder and two builds never share one.
+fn embedded_root(kind: &str, files: &'static [(&'static str, &'static [u8])]) -> PathBuf {
+    static REGISTERED: std::sync::Mutex<std::collections::BTreeSet<PathBuf>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let root = app_dir().join(".shipped").join(env!("CARGO_PKG_VERSION")).join(kind);
+    if REGISTERED.lock().unwrap().insert(root.clone()) {
+        ktrlr_shell::embedded::register(root.clone(), files);
+    }
+    root
+}
+
+/// Whether a mod of this bare name loads: a folder in `mods/`, else a shipped mod.
+pub fn mod_exists(name: &str) -> bool {
+    let dir = mod_dir(name);
+    dir.is_dir() || ktrlr_shell::embedded::is_dir(&dir)
 }
 
 const MAX_PALETTE_ROWS: usize = 200;
@@ -67,7 +90,8 @@ fn mod_dir_in(name: &str, roots: &[PluginRoot]) -> PathBuf {
             None => PathBuf::from(format!("<no enabled plugin {plugin} with mods>")),
         };
     }
-    mods_dir().join(name)
+    let own = mods_dir().join(name);
+    if !own.exists() && ships(name) { shipped_mods_dir().join(name) } else { own }
 }
 
 /// Where an asset path such as `mods/probe/icon.svg` points when the mod that draws it loads from a plugin. `svg()` and `image()`
@@ -75,7 +99,17 @@ fn mod_dir_in(name: &str, roots: &[PluginRoot]) -> PathBuf {
 /// `mods/<plugin>:<name>/...` is that plugin's mod; a bare `mods/<name>/...` is `~/.config/ktrlr/mods/<name>`, and a name no such
 /// folder has falls to the first enabled plugin with a mod of that name, so a plugin mod that names its own icons bare still draws
 /// them. `None`: read the path from `~/.config/ktrlr`.
+///
+/// Shipped and frame mods run from the binary, so their asset paths (`mods/sidebar/x.svg` with no `mods/sidebar` folder,
+/// `frame/welcome/ktrlr.png`, or a view icon's path under the app home) point at their embedded files.
 pub fn plugin_asset(path: &str) -> Option<PathBuf> {
+    let under_home = app_dir().join(path);
+    if ktrlr_shell::embedded::contains(&under_home) {
+        return Some(under_home);
+    }
+    if let Some(rest) = path.strip_prefix("frame/") {
+        return Some(frame_dir().join(rest));
+    }
     plugin_asset_in(path, &plugin_roots(), &mods_dir())
 }
 
@@ -89,6 +123,8 @@ fn plugin_asset_in(path: &str, roots: &[PluginRoot], mods: &Path) -> Option<Path
         Some(mod_dir_in(name, roots)).filter(|dir| dir.is_dir())
     } else if mods.join(name).exists() {
         None
+    } else if ships(name) {
+        Some(shipped_mods_dir().join(name))
     } else {
         roots.iter().filter_map(|root| root.mods.as_ref()).map(|dir| dir.join(name)).find(|dir| dir.is_dir())
     };
@@ -441,10 +477,9 @@ pub fn mods_dir() -> PathBuf {
 
 const AGENTS_MD: &str = include_str!("../defaults/AGENTS.md");
 
-/// Writes the agent guide and API types, and installs or updates the default
-/// mods. Shipped mods are replaced whole; edits are first moved to a clone.
-/// Each file and each mod is its own step: one that fails is reported and the
-/// rest still go, so one unwritable folder never leaves every mod stale.
+/// Writes the agent guide and API types, and retires the copies of shipped mods that older builds wrote to `mods/`
+/// ([`retire_shipped_copies`]). Shipped and frame mods themselves are not written: they run from the binary.
+/// Each file is its own step: one that fails is reported and the rest still go.
 /// Returns what failed, also kept for [`take_sync_problems`].
 pub fn write_workspace() -> Vec<String> {
     let dir = app_dir();
@@ -464,26 +499,14 @@ pub fn write_workspace() -> Vec<String> {
     step("ktrlr-ui.d.ts", write_if_changed(&dir.join("ktrlr-ui.d.ts"), UI_DECLARATIONS));
     let types = ktrlr_shell::type_declarations(&ktrlr_shell::FrozenComponentRegistry::default());
     step("gpui-kit.d.ts", write_if_changed(&dir.join("gpui-kit.d.ts"), &types));
-    let _ = std::fs::remove_dir_all(frame_dir());
-    for (path, bytes) in FRAME_MODS {
-        let file = frame_dir().join(path);
-        step(&format!("frame/{path}"), file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&file, bytes)));
-    }
-    problems.extend(sync_defaults(&mods_dir(), &dir.join("installed.json"), DEFAULT_MODS));
+    // Older builds wrote the frame mods here; the folder was always ours.
+    let _ = std::fs::remove_dir_all(dir.join("frame"));
+    problems.extend(retire_shipped_copies(&mods_dir(), &dir.join("installed.json"), DEFAULT_MODS));
     SYNC_PROBLEMS.lock().unwrap().extend(problems.iter().cloned());
     problems
 }
 
 static SYNC_PROBLEMS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-
-/// Why each shipped mod that failed its last install did, by name. Kept for the window: a layout block that shows the
-/// mod says this instead of asking to fix files that were never written.
-static INSTALL_FAILURES: std::sync::Mutex<BTreeMap<String, String>> = std::sync::Mutex::new(BTreeMap::new());
-
-/// Why the last install of the shipped mod `name` failed, if it did.
-pub fn install_failure(name: &str) -> Option<String> {
-    INSTALL_FAILURES.lock().unwrap().get(name).cloned()
-}
 
 /// Whether this build ships a mod called `name`.
 pub fn ships(name: &str) -> bool {
@@ -509,97 +532,45 @@ pub(crate) fn available_name(parent: &Path, base: &str, suffix: &str, reserved: 
     (1..).map(|i| if i == 1 { base.to_owned() } else { format!("{base}-{i}") }).find(|name| !reserved(name) && std::fs::symlink_metadata(parent.join(format!("{name}{suffix}"))).is_err()).unwrap()
 }
 
-/// Installs or updates each shipped mod on its own. A mod that fails keeps its
-/// old record in `installed.json`, so the next start tries it again. Returns
-/// what failed.
-fn sync_defaults(mods: &Path, installed_path: &Path, shipped_mods: &[(&str, &[u8])]) -> Vec<String> {
+/// Removes the copies of shipped mods that older builds installed in `mods/`, so none shadows the mod that runs from the
+/// binary. Only folders `installed.json` records are touched: a folder of a shipped name with no record is the person's own
+/// version and stays. A copy as installed goes. An edited copy of a mod this build still ships moves to `<name>-edited`,
+/// which the window reports; an edited copy of a mod no longer shipped stays as the person's mod. A link is a developer's
+/// checkout and stays. The record goes only after its folder did: the daemon treats a `mods/` folder with no record as
+/// the person's mod, so a failed removal keeps the record and the next start tries again. Layout records stay.
+fn retire_shipped_copies(mods: &Path, installed_path: &Path, shipped_mods: &[(&str, &[u8])]) -> Vec<String> {
     let text = std::fs::read_to_string(installed_path).unwrap_or_default();
     let mut installed: Installed = serde_json::from_str(&text).unwrap_or_default();
-    let mut problems = Vec::new();
-    let names: std::collections::BTreeSet<&str> = shipped_mods.iter().filter_map(|(p, _)| p.split('/').next()).collect();
-    let dropped: Vec<String> = installed.keys().filter(|n| !n.starts_with("layout:") && !names.contains(n.as_str())).cloned().collect();
-    for name in dropped {
-        let target = mods.join(&name);
-        if installed.get(&name).is_some_and(|was| target.exists() && as_shipped(&target, was))
-            && let Err(e) = std::fs::remove_dir_all(&target)
-        {
-            problems.push(format!("mod {name}: cannot remove it: {e}"));
-            continue;
-        }
-        installed.remove(&name);
+    let recorded: Vec<String> = installed.keys().filter(|name| !name.starts_with("layout:")).cloned().collect();
+    if recorded.is_empty() {
+        return Vec::new();
     }
-    for name in names {
-        if let Err(e) = install_shipped(mods, &mut installed, name, shipped_mods) {
-            problems.push(format!("mod {name}: {e}"));
+    let mut problems = Vec::new();
+    for name in recorded {
+        let target = mods.join(&name);
+        let shipped: Files = shipped_mods.iter().filter_map(|(p, bytes)| Some((p.strip_prefix(&format!("{name}/"))?.to_owned(), fingerprint(bytes)))).collect();
+        let is_link = std::fs::symlink_metadata(&target).is_ok_and(|meta| meta.file_type().is_symlink());
+        let retired = if is_link || !target.is_dir() {
+            Ok(())
+        } else if as_shipped(&target, &installed[&name]) || (!shipped.is_empty() && as_shipped(&target, &shipped)) {
+            std::fs::remove_dir_all(&target)
+        } else if !shipped.is_empty() {
+            let clone = available_name(mods, &format!("{name}-edited"), "", |_| false);
+            std::fs::rename(&target, mods.join(&clone)).map(|()| edited_note(&clone))
+        } else {
+            Ok(())
+        };
+        match retired {
+            Ok(()) => {
+                installed.remove(&name);
+            }
+            Err(e) => problems.push(format!("mod {name}: cannot remove the old copy: {e}")),
         }
     }
     if let Err(e) = write_if_changed(installed_path, serde_json::to_string_pretty(&installed).unwrap() + "\n") {
         problems.push(format!("installed.json: {e}"));
     }
     problems
-}
-
-/// Installs one shipped mod and records it in `installed`, or keeps and logs why it failed.
-fn install_shipped(mods: &Path, installed: &mut Installed, name: &str, shipped_mods: &[(&str, &[u8])]) -> std::io::Result<()> {
-    let shipped: Files = shipped_mods.iter().filter_map(|(p, bytes)| Some((p.strip_prefix(&format!("{name}/"))?.to_owned(), fingerprint(bytes)))).collect();
-    match install_default(mods, name, shipped_mods, &shipped, installed.get(name)) {
-        Ok(()) => {
-            installed.insert(name.to_owned(), shipped);
-            INSTALL_FAILURES.lock().unwrap().remove(name);
-            Ok(())
-        }
-        Err(e) => {
-            tracing::warn!("cannot install the shipped mod {name}: {e}");
-            INSTALL_FAILURES.lock().unwrap().insert(name.to_owned(), e.to_string());
-            Err(e)
-        }
-    }
-}
-
-/// Installs the shipped mod `name` again, now, for a layout that shows it while its folder or its main.js is missing
-/// (t-p33p1meo: a co-worker's sidebar stayed "no mod folder" until the next start). An edited copy in the way moves to
-/// a clone first, as at start. The failure is kept for [`install_failure`] and logged.
-/// Tries once per run for each mod: a failure stays failed until the next start, and the pane says why.
-pub fn reinstall_shipped(name: &str) -> Option<std::io::Result<()>> {
-    static TRIED: std::sync::Mutex<std::collections::BTreeSet<String>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
-    if !ships(name) || !TRIED.lock().unwrap().insert(name.to_owned()) {
-        return None;
-    }
-    Some(reinstall_shipped_in(&mods_dir(), &app_dir().join("installed.json"), name, DEFAULT_MODS))
-}
-
-fn reinstall_shipped_in(mods: &Path, installed_path: &Path, name: &str, shipped_mods: &[(&str, &[u8])]) -> std::io::Result<()> {
-    let mut installed: Installed = std::fs::read_to_string(installed_path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
-    std::fs::create_dir_all(mods)?;
-    // The record may say the mod is in place when it is not: install as if nothing were there.
-    installed.remove(name);
-    install_shipped(mods, &mut installed, name, shipped_mods)?;
-    tracing::info!("installed the shipped mod {name} again: a layout showed it while it was missing");
-    write_if_changed(installed_path, serde_json::to_string_pretty(&installed).unwrap() + "\n")
-}
-
-/// Puts one shipped mod in place: nothing when it is as shipped, else the
-/// shipped files, after an edited copy moved to a clone.
-fn install_default(mods: &Path, name: &str, shipped_mods: &[(&str, &[u8])], shipped: &Files, was: Option<&Files>) -> std::io::Result<()> {
-    let target = mods.join(name);
-    if was == Some(shipped) && target.exists() && as_shipped(&target, shipped) {
-        return Ok(());
-    }
-    if target.exists() {
-        if !as_shipped(&target, was.unwrap_or(shipped)) {
-            let clone = available_name(mods, &format!("{name}-edited"), "", |_| false);
-            std::fs::rename(&target, mods.join(&clone))?;
-            edited_note(&clone);
-        } else {
-            std::fs::remove_dir_all(&target)?;
-        }
-    }
-    for (path, bytes) in shipped_mods.iter().filter(|(p, _)| p.starts_with(&format!("{name}/"))) {
-        let file = mods.join(path);
-        std::fs::create_dir_all(file.parent().unwrap())?;
-        std::fs::write(&file, bytes)?;
-    }
-    Ok(())
 }
 
 pub fn sync_layouts(home: &Path, layouts: &[(&str, &str)]) -> std::io::Result<()> {
@@ -711,49 +682,45 @@ pub fn valid_name(name: &str) -> bool {
 }
 
 pub fn clone_mod(name: &str, to: &str) -> std::io::Result<()> {
-    clone_mod_at(&mods_dir(), name, to)
+    clone_mod_at(&mods_dir(), &mod_dir(name), name, to)
 }
 
-fn clone_mod_at(mods: &Path, name: &str, to: &str) -> std::io::Result<()> {
+/// Copies the mod `name`, whose files are in `source` (a folder, or a shipped mod's embedded files), to `mods/<to>`, with
+/// its own paths and name in the text renamed.
+fn clone_mod_at(mods: &Path, source: &Path, name: &str, to: &str) -> std::io::Result<()> {
     if !valid_name(name) || !valid_name(to) {
         return Err(std::io::Error::other("names use letters, digits, - or _"));
     }
-    let source = mods.join(name);
-    let target = mods.join(to);
-    if !source.is_dir() {
+    let files = mod_files(source)?;
+    if files.is_empty() {
         return Err(std::io::Error::other("no such mod"));
     }
+    let target = mods.join(to);
+    std::fs::create_dir_all(mods)?;
     std::fs::create_dir(&target)?;
-    fn copy(source: &Path, target: &Path, from: &str, to: &str) -> std::io::Result<()> {
-        for entry in std::fs::read_dir(source)? {
-            let entry = entry?;
-            let dest = target.join(entry.file_name());
-            if entry.file_type()?.is_dir() {
-                std::fs::create_dir(&dest)?;
-                copy(&entry.path(), &dest, from, to)?;
-            } else {
-                let bytes = std::fs::read(entry.path())?;
-                std::fs::copy(entry.path(), &dest)?;
-                if let Ok(text) = std::str::from_utf8(&bytes) {
-                    let mut text = text
-                        .replace(&format!("mods/{from}/"), &format!("mods/{to}/"))
-                        .replace(&format!("\"mods/{from}\""), &format!("\"mods/{to}\""))
-                        .replace(&format!("'mods/{from}'"), &format!("'mods/{to}'"));
-                    for key in ["mod", "\"mod\"", "'mod'"] {
-                        for space in ["", " "] {
-                            for quote in ["\"", "'"] {
-                                text = text.replace(&format!("{key}:{space}{quote}{from}{quote}"), &format!("{key}:{space}{quote}{to}{quote}"));
-                            }
-                        }
-                    }
-                    std::fs::write(dest, text)?;
+    let rename = |text: &str| {
+        let mut text =
+            text.replace(&format!("mods/{name}/"), &format!("mods/{to}/")).replace(&format!("\"mods/{name}\""), &format!("\"mods/{to}\"")).replace(&format!("'mods/{name}'"), &format!("'mods/{to}'"));
+        for key in ["mod", "\"mod\"", "'mod'"] {
+            for space in ["", " "] {
+                for quote in ["\"", "'"] {
+                    text = text.replace(&format!("{key}:{space}{quote}{name}{quote}"), &format!("{key}:{space}{quote}{to}{quote}"));
                 }
             }
         }
-        Ok(())
-    }
+        text
+    };
     let result = (|| {
-        copy(&source, &target, name, to)?;
+        for (path, bytes) in &files {
+            let dest = target.join(path);
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            match std::str::from_utf8(bytes) {
+                Ok(text) => std::fs::write(&dest, rename(text))?,
+                Err(_) => std::fs::write(&dest, bytes)?,
+            }
+        }
         let path = target.join("mod.json");
         let mut meta: Value = if path.exists() { serde_json::from_str(&std::fs::read_to_string(&path)?)? } else { json!({}) };
         let Some(object) = meta.as_object_mut() else {
@@ -767,6 +734,30 @@ fn clone_mod_at(mods: &Path, name: &str, to: &str) -> std::io::Result<()> {
         let _ = std::fs::remove_dir_all(target);
     }
     result
+}
+
+/// Every file of a mod, relative path to bytes: a shipped mod's from the binary, any other's from its folder.
+fn mod_files(dir: &Path) -> std::io::Result<Vec<(String, Vec<u8>)>> {
+    if ktrlr_shell::embedded::contains(dir) {
+        return Ok(ktrlr_shell::embedded::files_under(dir).into_iter().map(|(path, bytes)| (path, bytes.to_vec())).collect());
+    }
+    fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) -> std::io::Result<()> {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if entry.file_type()?.is_dir() {
+                walk(root, &path, out)?;
+            } else if let Ok(relative) = path.strip_prefix(root) {
+                out.push((relative.to_string_lossy().replace('\\', "/"), std::fs::read(&path)?));
+            }
+        }
+        Ok(())
+    }
+    let mut files = Vec::new();
+    if dir.is_dir() {
+        walk(dir, dir, &mut files)?;
+    }
+    Ok(files)
 }
 
 /// Exactly as installed: every file unchanged and none added.
@@ -877,12 +868,14 @@ pub struct Found {
     pub manifest_error: Option<String>,
     /// Old words the mod.json still uses. The file is not written (a plugin's is not ours), so the mod loads as if it said the new word and these name the file and what to change.
     pub renamed: Vec<String>,
+    /// A shipped or frame mod running from the binary, not from a folder.
+    pub embedded: bool,
 }
 
 /// `ktrlr check`'s warnings about a mod folder's mod.json `views`: each kind whose icon draws the plain page because
 /// neither the folder, the page bar nor `icons/ui/` has it.
 pub fn view_icon_warnings(dir: &Path) -> Vec<String> {
-    let Ok(source) = std::fs::read_to_string(dir.join("mod.json")) else { return Vec::new() };
+    let Ok(source) = read_mod_file(&dir.join("mod.json")) else { return Vec::new() };
     let Ok(hint) = serde_json::from_str::<Hint>(&source) else { return Vec::new() };
     hint.views
         .iter()
@@ -902,15 +895,19 @@ fn read_hint(source: &str, path: &Path) -> (Hint, Vec<String>) {
     (serde_json::from_value(manifest).unwrap_or_default(), renamed)
 }
 
-/// Every mod folder: `mods/`, then each enabled plugin's as `<plugin>:<name>`, then the frame's own.
+/// Every mod: `mods/`, then each shipped mod no folder there shadows, then each enabled plugin's as `<plugin>:<name>`,
+/// then the frame's own.
 pub fn scan(previous: &BTreeMap<String, Found>) -> BTreeMap<String, Found> {
-    let mut found = scan_with(&mods_dir(), &plugin_roots(), previous);
+    let mut found = scan_with(&mods_dir(), &shipped_mods_dir(), &plugin_roots(), previous);
     found.extend(scan_dir(&frame_dir(), "frame-", previous));
     found
 }
 
-fn scan_with(mods: &Path, roots: &[PluginRoot], previous: &BTreeMap<String, Found>) -> BTreeMap<String, Found> {
+fn scan_with(mods: &Path, shipped: &Path, roots: &[PluginRoot], previous: &BTreeMap<String, Found>) -> BTreeMap<String, Found> {
     let mut found = scan_dir(mods, "", previous);
+    for (name, mod_found) in scan_dir(shipped, "", previous) {
+        found.entry(name).or_insert(mod_found);
+    }
     for root in roots {
         if let Some(mods) = &root.mods {
             found.extend(scan_dir(mods, &root.prefix(), previous));
@@ -919,24 +916,47 @@ fn scan_with(mods: &Path, roots: &[PluginRoot], previous: &BTreeMap<String, Foun
     found
 }
 
+/// The folder names in `root`, a folder or the embedded files of the shipped or frame mods.
+fn folder_names(root: &Path) -> Vec<String> {
+    if ktrlr_shell::embedded::contains(root) {
+        let mut names: Vec<String> = ktrlr_shell::embedded::files_under(root).into_iter().filter_map(|(path, _)| Some(path.split_once('/')?.0.to_owned())).collect();
+        names.sort();
+        names.dedup();
+        return names;
+    }
+    let Ok(entries) = std::fs::read_dir(root) else { return Vec::new() };
+    entries.flatten().filter_map(|e| e.file_name().to_str().map(str::to_owned)).collect()
+}
+
+/// Whether a mod's file is there, in a folder or in the binary.
+pub fn mod_file_exists(path: &Path) -> bool {
+    path.is_file() || ktrlr_shell::embedded::is_file(path)
+}
+
+/// A mod's text file, from a folder or from the binary.
+pub fn read_mod_file(path: &Path) -> std::io::Result<String> {
+    match ktrlr_shell::embedded::read(path) {
+        Some(bytes) => String::from_utf8(bytes.to_vec()).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e)),
+        None => std::fs::read_to_string(path),
+    }
+}
+
 fn scan_dir(root: &Path, prefix: &str, previous: &BTreeMap<String, Found>) -> BTreeMap<String, Found> {
-    let Ok(entries) = std::fs::read_dir(root) else { return BTreeMap::new() };
-    entries
-        .flatten()
-        .filter_map(|e| {
-            let name = e.file_name().to_str()?.to_owned();
+    folder_names(root)
+        .into_iter()
+        .filter_map(|name| {
             if name.starts_with('.') {
                 return None;
             }
             let id = format!("{prefix}{name}");
-            let dir = e.path();
-            let has_view = dir.join("main.js").is_file();
-            let has_link = dir.join("link.js").is_file();
+            let dir = root.join(&name);
+            let has_view = mod_file_exists(&dir.join("main.js"));
+            let has_link = mod_file_exists(&dir.join("link.js"));
             let manifest_path = dir.join("mod.json");
-            if !has_view && !has_link && !manifest_path.is_file() {
+            if !has_view && !has_link && !mod_file_exists(&manifest_path) {
                 return None;
             }
-            let source = std::fs::read_to_string(manifest_path);
+            let source = read_mod_file(&manifest_path);
             let (hint, renamed) = source.as_ref().ok().map(|s| read_hint(s, &dir.join("mod.json"))).unwrap_or_default();
             if !renamed.is_empty() && previous.get(&id).is_none_or(|old| old.renamed != renamed) {
                 tracing::warn!("{}", renamed.join("; "));
@@ -954,7 +974,8 @@ fn scan_dir(root: &Path, prefix: &str, previous: &BTreeMap<String, Found>) -> BT
                 return None;
             }
             let stamp = std::fs::read_dir(&dir).into_iter().flatten().flatten().filter_map(|f| f.metadata().ok()?.modified().ok()).max().unwrap_or(SystemTime::UNIX_EPOCH);
-            Some((id, Found { dir, hint, has_view, link_rules, stamp, manifest_error, renamed }))
+            let embedded = ktrlr_shell::embedded::contains(&dir);
+            Some((id, Found { dir, hint, has_view, link_rules, stamp, manifest_error, renamed, embedded }))
         })
         .collect()
 }
@@ -2802,16 +2823,22 @@ mod tests {
         let roots =
             [PluginRoot { plugin: "scratch".into(), mods: Some(scratch.clone()), layouts: None }, PluginRoot { plugin: "orchestration".into(), mods: Some(orchestration.clone()), layouts: None }];
 
-        let found = scan_with(&mods, &roots, &BTreeMap::new());
-        assert_eq!(found.keys().map(String::as_str).collect::<Vec<_>>(), ["help", "orchestration:board", "orchestration:help", "plain", "scratch:plain"]);
-        assert_eq!(found["plain"].dir, mods.join("plain"), "a plugin's mod never takes a bare name, so a shipped one stays");
+        static SHIPPED: &[(&str, &[u8])] = &[("plain/main.js", b"shipped"), ("bar/main.js", b"shipped"), ("bar/mod.json", br#"{"place":"left"}"#)];
+        let shipped = root.join(".shipped/mods");
+        ktrlr_shell::embedded::register(shipped.clone(), SHIPPED);
+
+        let found = scan_with(&mods, &shipped, &roots, &BTreeMap::new());
+        assert_eq!(found.keys().map(String::as_str).collect::<Vec<_>>(), ["bar", "help", "orchestration:board", "orchestration:help", "plain", "scratch:plain"]);
+        assert_eq!(found["plain"].dir, mods.join("plain"), "a folder in mods/ shadows the shipped mod, and a plugin's mod never takes a bare name");
+        assert_eq!(found["bar"].dir, shipped.join("bar"), "a shipped mod with no folder runs from the binary");
+        assert!(found["bar"].has_view && found["bar"].hint.place.as_deref() == Some("left"), "its main.js and mod.json are read from the binary");
         assert_eq!(found["scratch:plain"].dir, scratch.join("plain"));
         assert_eq!(found["orchestration:board"].dir, orchestration.join("board"));
 
         assert_eq!(mod_dir_in("orchestration:board", &roots), orchestration.join("board"));
         assert_eq!(mod_dir_in("plain", &roots), mods_dir().join("plain"), "a bare name is the app's own mod");
         assert!(!mod_dir_in("off:board", &roots).is_dir(), "a plugin that is off has no mods");
-        let without = scan_with(&mods, &roots[..1], &found);
+        let without = scan_with(&mods, &shipped, &roots[..1], &found);
         assert!(!without.contains_key("orchestration:board"), "a plugin switched off unloads its mods");
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -3596,17 +3623,33 @@ mod tests {
         std::fs::write(root.join("original/mod.json"), "{}").unwrap();
         std::fs::write(root.join("original/main.js"), r#"const ASSETS = "mods/original"; const icon = 'mods/original/icon.svg'; openOverlay({ mod: "original" });"#).unwrap();
         std::fs::write(root.join("original/icon.svg"), "<svg/>").unwrap();
-        clone_mod_at(&root, "original", "copy").unwrap();
+        clone_mod_at(&root, &root.join("original"), "original", "copy").unwrap();
         let text = std::fs::read_to_string(root.join("copy/main.js")).unwrap();
         assert!(text.contains("\"mods/copy\"") && text.contains("'mods/copy/icon.svg'") && text.contains("mod: \"copy\""));
         assert_eq!(std::fs::read_to_string(root.join("copy/icon.svg")).unwrap(), "<svg/>");
-        assert!(clone_mod_at(&root, "original", "copy").is_err());
+        assert!(clone_mod_at(&root, &root.join("original"), "original", "copy").is_err());
         for invalid in ["[]", "42", "true", "null", "\"text\""] {
             std::fs::write(root.join("original/mod.json"), invalid).unwrap();
-            assert!(clone_mod_at(&root, "original", "bad").is_err());
+            assert!(clone_mod_at(&root, &root.join("original"), "original", "bad").is_err());
             assert!(!root.join("bad").exists());
         }
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// `mod.clone` of a shipped mod copies its files out of the binary.
+    #[test]
+    fn a_shipped_mod_clones_from_the_binary() {
+        static FILES: &[(&str, &[u8])] = &[("original/main.js", b"svg(\"mods/original/icon.svg\")"), ("original/icon.svg", b"<svg/>"), ("original/mod.json", b"{}"), ("other/main.js", b"o")];
+        let root = std::env::temp_dir().join(format!("ktrlr-clone-shipped-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let shipped = root.join(".shipped/mods");
+        ktrlr_shell::embedded::register(shipped.clone(), FILES);
+        clone_mod_at(&root.join("mods"), &shipped.join("original"), "original", "copy").unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("mods/copy/main.js")).unwrap(), "svg(\"mods/copy/icon.svg\")");
+        assert_eq!(std::fs::read_to_string(root.join("mods/copy/icon.svg")).unwrap(), "<svg/>");
+        assert!(!root.join("mods/copy/other").exists() && !root.join("mods/other").exists(), "only that mod's files");
+        assert!(!shipped.exists(), "nothing is written for the shipped mod itself");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
@@ -3714,79 +3757,75 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// The copies older builds installed in `mods/` (t-4k7mdgku): an untouched one goes, so it cannot shadow the mod that runs
+    /// from the binary; an edited one of a mod still shipped becomes `<name>-edited`; anything else the person has stays. It
+    /// happens once: the records go, and the next start leaves the folder alone.
     #[test]
-    fn a_missing_shipped_mod_installs_again_on_demand_and_keeps_what_was_in_its_way() {
-        let root = std::env::temp_dir().join(format!("ktrlr-reinstall-{}", std::process::id()));
+    fn old_copies_of_shipped_mods_go_and_edited_ones_become_the_persons() {
+        let root = std::env::temp_dir().join(format!("ktrlr-retire-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let (mods, record) = (root.join("mods"), root.join("installed.json"));
-        let shipped: &[(&str, &[u8])] = &[("sidebar/main.js", b"s1"), ("sidebar/mod.json", b"{}"), ("other/main.js", b"o1")];
-        assert_eq!(sync_defaults(&mods, &record, shipped), Vec::<String>::new());
-        std::fs::remove_dir_all(mods.join("sidebar")).unwrap();
+        let write = |path: &str, text: &str| {
+            let file = mods.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        };
+        let installed_as = |text: &str| Files::from([("main.js".to_owned(), fingerprint(text.as_bytes()))]);
+        let mut installed = Installed::new();
+        for (name, text) in [("old", "o1"), ("edited", "e1"), ("dropped", "d1"), ("dropped-edited", "x1"), ("linked", "l1"), ("gone", "g1")] {
+            installed.insert(name.into(), installed_as(text));
+        }
+        installed.insert("layout:main".into(), Files::from([("json".to_owned(), "abc".to_owned())]));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(&record, serde_json::to_string(&installed).unwrap()).unwrap();
+        write("old/main.js", "o1");
+        write("old/gpui-kit.d.ts", "generated");
+        write("edited/main.js", "mine");
+        write("dropped/main.js", "d1");
+        write("dropped-edited/main.js", "kept");
+        write("own/main.js", "my own");
+        write("unrecorded/main.js", "deliberate");
+        #[cfg(unix)]
+        {
+            write("../checkout/linked/main.js", "dev");
+            std::os::unix::fs::symlink(root.join("checkout/linked"), mods.join("linked")).unwrap();
+        }
+        let shipped: &[(&str, &[u8])] = &[("old/main.js", b"o2"), ("edited/main.js", b"e2"), ("linked/main.js", b"l2"), ("unrecorded/main.js", b"u2"), ("gone/main.js", b"g2")];
 
-        reinstall_shipped_in(&mods, &record, "sidebar", shipped).unwrap();
-        assert_eq!(std::fs::read(mods.join("sidebar/main.js")).unwrap(), b"s1", "the record said installed; the folder was gone");
-        assert!(sync_defaults(&mods, &record, shipped).is_empty() && !mods.join("sidebar-edited").exists(), "the record matches again: {record:?}");
+        assert_eq!(retire_shipped_copies(&mods, &record, shipped), Vec::<String>::new());
+        let read = |p: &str| std::fs::read_to_string(mods.join(p)).ok();
+        assert!(!mods.join("old").exists(), "an untouched copy goes, editor helpers and all");
+        assert!(!mods.join("dropped").exists(), "an untouched copy of a mod no longer shipped goes");
+        assert_eq!(read("edited-edited/main.js").as_deref(), Some("mine"), "an edited copy becomes the person's mod");
+        assert!(!mods.join("edited").exists(), "and no longer shadows the shipped one");
+        assert_eq!(read("dropped-edited/main.js").as_deref(), Some("kept"), "an edited copy of a mod no longer shipped stays");
+        assert_eq!(read("own/main.js").as_deref(), Some("my own"));
+        assert_eq!(read("unrecorded/main.js").as_deref(), Some("deliberate"), "a folder Ktrlr never installed is the person's");
+        #[cfg(unix)]
+        assert_eq!(read("linked/main.js").as_deref(), Some("dev"), "a link to a checkout stays");
+        let left: Installed = serde_json::from_str(&std::fs::read_to_string(&record).unwrap()).unwrap();
+        assert_eq!(left.keys().collect::<Vec<_>>(), ["layout:main"], "mod records go, layout records stay");
+        assert!(take_sync_notes().contains(&"edited-edited".to_owned()), "the window says where the edits went");
 
-        std::fs::remove_file(mods.join("sidebar/main.js")).unwrap();
-        std::fs::write(mods.join("sidebar/notes.txt"), "mine").unwrap();
-        reinstall_shipped_in(&mods, &record, "sidebar", shipped).unwrap();
-        assert_eq!(std::fs::read(mods.join("sidebar/main.js")).unwrap(), b"s1");
-        assert_eq!(std::fs::read_to_string(mods.join("sidebar-edited/notes.txt")).unwrap(), "mine", "a folder in the way moves to a clone");
-        assert_eq!(std::fs::read(mods.join("other/main.js")).unwrap(), b"o1", "other mods are left alone");
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn default_mods_restore_shipped_and_move_edits_to_clones() {
-        let root = std::env::temp_dir().join(format!("ktrlr-sync-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let (mods, record) = (root.join("mods"), root.join("installed.json"));
-        let read = |p: &str| std::fs::read_to_string(mods.join(p)).unwrap_or_default();
-
-        let v1: &[(&str, &[u8])] = &[("a/main.js", b"a1"), ("a/old.js", b"x"), ("b/main.js", b"b1"), ("c/main.js", b"c1")];
-        assert_eq!(sync_defaults(&mods, &record, v1), Vec::<String>::new());
-        assert_eq!(read("a/main.js"), "a1");
-        let before = std::fs::metadata(mods.join("a/main.js")).unwrap().modified().unwrap();
-        assert_eq!(sync_defaults(&mods, &record, v1), Vec::<String>::new());
-        assert_eq!(std::fs::metadata(mods.join("a/main.js")).unwrap().modified().unwrap(), before, "untouched mods are not rewritten");
-
-        std::fs::write(mods.join("b/main.js"), "mine").unwrap();
-        std::fs::remove_dir_all(mods.join("c")).unwrap();
-        let v2: &[(&str, &[u8])] = &[("a/main.js", b"a2"), ("b/main.js", b"b2"), ("c/main.js", b"c2")];
-        assert_eq!(sync_defaults(&mods, &record, v2), Vec::<String>::new());
-        assert_eq!(read("a/main.js"), "a2", "untouched mods update");
-        assert!(!mods.join("a/old.js").exists(), "files the update dropped go");
-        assert_eq!(read("b/main.js"), "b2", "edited mods are restored");
-        assert_eq!(read("b-edited/main.js"), "mine", "edits become a clone");
-        assert_eq!(read("c/main.js"), "c2", "deleted mods are restored");
-        std::fs::write(mods.join("b/main.js"), "changed again").unwrap();
-
-        // No longer shipped: untouched ones go, edited ones stay, and so do
-        // ones someone added a file to.
-        let v3: &[(&str, &[u8])] = &[("c/main.js", b"c2"), ("d/main.js", b"d1")];
-        assert_eq!(sync_defaults(&mods, &record, v3), Vec::<String>::new());
-        std::fs::write(mods.join("d/notes.md"), "my notes").unwrap();
-        let v4: &[(&str, &[u8])] = &[("c/main.js", b"c2")];
-        assert_eq!(sync_defaults(&mods, &record, v4), Vec::<String>::new());
-        assert!(!mods.join("a").exists(), "untouched dropped defaults go");
-        assert_eq!(read("b/main.js"), "changed again", "edited dropped defaults stay");
-        assert_eq!(read("b-edited/main.js"), "mine", "clones stay untouched");
-        assert_eq!(read("d/notes.md"), "my notes", "a dropped default with an added file stays");
-
+        write("edited/main.js", "made again on purpose");
+        assert_eq!(retire_shipped_copies(&mods, &record, shipped), Vec::<String>::new());
+        assert_eq!(read("edited/main.js").as_deref(), Some("made again on purpose"), "it happens once");
         std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
-    fn a_default_mod_that_cannot_be_written_is_reported_and_the_others_still_sync() {
+    fn an_old_copy_that_cannot_be_removed_keeps_its_record_for_the_next_start() {
         use std::os::unix::fs::PermissionsExt;
-        let root = std::env::temp_dir().join(format!("ktrlr-sync-fail-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("ktrlr-retire-fail-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let (mods, record) = (root.join("mods"), root.join("installed.json"));
-        let v1: &[(&str, &[u8])] = &[("a/main.js", b"a1"), ("z/lib/main.js", b"z1")];
-        assert_eq!(sync_defaults(&mods, &record, v1), Vec::<String>::new());
-
-        // z is no longer shipped and cannot be removed: its folder holds a file in a folder that is not writable.
+        std::fs::create_dir_all(mods.join("z/lib")).unwrap();
+        std::fs::write(mods.join("z/lib/main.js"), "z1").unwrap();
+        std::fs::create_dir_all(mods.join("a")).unwrap();
+        std::fs::write(mods.join("a/main.js"), "a1").unwrap();
+        let installed = Installed::from([("z".to_owned(), Files::from([("lib/main.js".to_owned(), fingerprint(b"z1"))])), ("a".to_owned(), Files::from([("main.js".to_owned(), fingerprint(b"a1"))]))]);
+        std::fs::write(&record, serde_json::to_string(&installed).unwrap()).unwrap();
         let locked = mods.join("z/lib");
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
         if std::fs::write(locked.join("probe"), "").is_ok() {
@@ -3795,16 +3834,15 @@ mod tests {
             std::fs::remove_dir_all(&root).unwrap();
             return;
         }
-        let v2: &[(&str, &[u8])] = &[("a/main.js", b"a2"), ("b/main.js", b"b1")];
-        let problems = sync_defaults(&mods, &record, v2);
-        assert!(problems.len() == 1 && problems[0].starts_with("mod z: cannot remove it"), "{problems:?}");
-        assert_eq!(std::fs::read_to_string(mods.join("a/main.js")).unwrap(), "a2", "the other mods still update");
-        assert_eq!(std::fs::read_to_string(mods.join("b/main.js")).unwrap(), "b1", "and install");
-        let installed: Installed = serde_json::from_str(&std::fs::read_to_string(&record).unwrap()).unwrap();
-        assert!(installed.contains_key("z"), "the failed mod keeps its record, so the next start tries again");
+        let shipped: &[(&str, &[u8])] = &[("a/main.js", b"a2")];
+        let problems = retire_shipped_copies(&mods, &record, shipped);
+        assert!(problems.len() == 1 && problems[0].starts_with("mod z: cannot remove the old copy"), "{problems:?}");
+        assert!(!mods.join("a").exists(), "the other copies still go");
+        let left: Installed = serde_json::from_str(&std::fs::read_to_string(&record).unwrap()).unwrap();
+        assert!(left.contains_key("z") && !left.contains_key("a"), "the failed copy keeps its record, so the daemon never takes it for the person's mod");
 
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(sync_defaults(&mods, &record, v2), Vec::<String>::new());
+        assert_eq!(retire_shipped_copies(&mods, &record, shipped), Vec::<String>::new());
         assert!(!mods.join("z").exists());
         std::fs::remove_dir_all(&root).unwrap();
     }

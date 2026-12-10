@@ -424,7 +424,7 @@ fn write_atomic(path: &std::path::Path, text: &str) -> bool {
 /// The mods a layout file names that no mod folder has (frame mods are always there).
 fn missing_mods(name: &str) -> Vec<String> {
     let Some(facts) = layout_facts::layout_facts(name) else { return vec![] };
-    facts.mods.iter().filter(|m| if m.contains(':') { mods::plugin_mod_missing(m) } else { !mods::mod_dir(m).is_dir() }).cloned().collect()
+    facts.mods.iter().filter(|m| if m.contains(':') { mods::plugin_mod_missing(m) } else { !mods::mod_exists(m) }).cloned().collect()
 }
 
 /// A layout's `page` object (Null when it has none, None when it can't be read).
@@ -4833,16 +4833,9 @@ impl AppWindow {
         self.folders.get(name).filter(|folder| folder.has_view)
     }
 
-    /// Why the mod `name` of the app's mods folder has no view to load. A shipped mod is the app's to put there, so its
-    /// message says what the install did instead of asking to fix files (t-p33p1meo).
+    /// Why the mod `name` has no view to load. A shipped mod always has one unless a folder in `mods/` shadows it.
     fn missing_mod(&self, name: &str) -> String {
         let folder = format!("~/.config/ktrlr/mods/{name}");
-        if mods::ships(name) {
-            return match mods::install_failure(name) {
-                Some(reason) => format!("the shipped mod {name} could not be installed in {folder}: {reason}. Ktrlr tries again at the next start."),
-                None => format!("the shipped mod {name} is missing from {folder}. Ktrlr installs it again at the next start."),
-            };
-        }
         if self.folders.contains_key(name) {
             return format!("{folder} has no main.js");
         }
@@ -4851,12 +4844,6 @@ impl AppWindow {
 
     fn load(&mut self, inst: Instance, window: &mut Window, cx: &mut Context<Self>) -> Copy {
         let mut copy = Copy { inst, id: 0, root: None, _watch: None, error: None };
-        if self.runtime.is_some() && self.view_mod(&copy.inst.name).is_none() && mods::reinstall_shipped(&copy.inst.name).is_some_and(|done| done.is_ok()) {
-            // Only this folder is read again: a full sync would also reload the other mods' copies.
-            if let Some(found) = mods::scan(&self.folders).remove(&copy.inst.name) {
-                self.folders.insert(copy.inst.name.clone(), found);
-            }
-        }
         let (Some(runtime), Some(folder)) = (&self.runtime, self.view_mod(&copy.inst.name)) else {
             copy.error = Some(match copy.inst.name.split_once(':') {
                 Some((plugin, name)) => format!("no mod {name} in an enabled plugin {plugin}"),
@@ -4868,8 +4855,9 @@ impl AppWindow {
         self.mod_stamps.borrow_mut().entry(copy.inst.name.clone()).or_insert_with(|| crate::files::mod_stamp(&folder.dir));
         match runtime.try_load(&folder.dir, window, cx) {
             Ok(root) => {
-                // The app's file events cover its home only: a plugin's mod folder is somewhere else.
-                if self.file_events.is_none() || !folder.dir.starts_with(mods::app_dir()) {
+                // The app's file events cover its home only: a plugin's mod folder is somewhere else. An embedded mod
+                // never changes.
+                if !folder.embedded && (self.file_events.is_none() || !folder.dir.starts_with(mods::app_dir())) {
                     copy._watch = runtime.watch(&root, window, cx).map_err(|e| tracing::warn!("{}: no hot reload: {e:#}", copy.inst.name)).ok();
                 }
                 copy.root = Some(root);
@@ -11532,8 +11520,7 @@ impl AppWindow {
                 .text_color(crate::ui::danger())
                 .overflow_y_scroll()
                 .child({
-                    // A shipped mod's files are the app's to write: its error says what the install did.
-                    let fix = if mods::ships(&inst.name) && self.view_mod(&inst.name).is_none() { "" } else { "\n\nFix the files; Ktrlr retries on save." };
+                    let fix = if self.folders.get(&inst.name).is_some_and(|f| f.embedded) { "" } else { "\n\nFix the files; Ktrlr retries on save." };
                     format!("{} did not load:\n\n{}{fix}", inst.name, error.as_deref().unwrap_or("?"))
                 })
                 .into_any_element(),
@@ -12670,7 +12657,7 @@ fn mod_view_context(props: &mut Value, space: &str) {
 }
 
 fn mod_overlay(dir: &std::path::Path) -> Value {
-    let meta: Value = std::fs::read_to_string(dir.join("mod.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    let meta: Value = mods::read_mod_file(&dir.join("mod.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
     meta.get("overlay").cloned().filter(Value::is_object).unwrap_or_else(|| json!({}))
 }
 
@@ -20600,19 +20587,18 @@ export default class Probe extends View {
             crate::mods::shared("probe.options").unwrap()
         };
         assert_eq!(read(cx), serde_json::json!([false, false]));
-        let frame = crate::mods::app_dir().join("frame/settings");
-        std::fs::rename(frame.join("main.js"), frame.join("settings.js")).unwrap();
-        std::fs::write(
-            frame.join("main.js"),
-            r#"
+        // Frame mods run from the binary: wrap Settings by registering the frame's files again with a test entry.
+        let wrapper: &'static str = r#"
 import Settings from "./settings.js";
 export default class TestSettings extends Settings {
   async load() {}
   loadPreviews(names) { this.previewsOf = names.join("\\n"); }
 }
-"#,
-        )
-        .unwrap();
+"#;
+        let mut frame: Vec<(&'static str, &'static [u8])> =
+            crate::mods::FRAME_MODS.iter().map(|&(path, bytes)| if path == "settings/main.js" { ("settings/settings.js", bytes) } else { (path, bytes) }).collect();
+        frame.push(("settings/main.js", wrapper.as_bytes()));
+        ktrlr_shell::embedded::register(crate::mods::frame_dir(), Vec::leak(frame));
         cx.update(|window, cx| {
             view.update(cx, |this, cx| {
                 this.run("app.settings", serde_json::json!({ "section": "look" }), window, cx);
@@ -20719,68 +20705,49 @@ export default class TestSettings extends Settings {
     }
 
     /// t-p33p1meo: a layout that shows a shipped mod whose install failed says why, and does not ask to fix files.
-    #[cfg(unix)]
+    /// t-p33p1meo, t-4k7mdgku: a layout that shows a shipped mod loads it from the binary, with nothing of it in `mods/`.
+    /// A first start after a rename is this case: the new name has no folder.
     #[test]
-    fn a_shipped_mod_that_cannot_be_installed_says_why() {
-        in_own_process("uninstallable_shipped_mod");
-    }
-
-    #[cfg(unix)]
-    #[gpui::test]
-    fn uninstallable_shipped_mod(cx: &mut gpui::TestAppContext) {
-        use std::os::unix::fs::PermissionsExt;
-        if !running_alone("uninstallable_shipped_mod") {
-            return;
-        }
-        let (view, cx) = open_window(cx, "unused", "export default class X {}", serde_json::json!({ "id": "root", "type": "block", "content": { "tab": "active" } }));
-        assert!(crate::mods::ships("sidebar"));
-        let mods = crate::mods::mods_dir();
-        std::fs::remove_dir_all(mods.join("sidebar")).unwrap();
-        std::fs::set_permissions(&mods, std::fs::Permissions::from_mode(0o555)).unwrap();
-        let problems = crate::mods::write_workspace();
-        assert!(problems.iter().any(|p| p.starts_with("mod sidebar: ")), "{problems:?}");
-        std::fs::write(crate::mods::app_dir().join("layouts/side.json"), r#"{"id":"side","type":"block","content":{"mod":"sidebar"}}"#).unwrap();
-        // Still read-only when the layout shows it: the install it tries then fails too.
-        cx.update(|window, cx| {
-            view.update(cx, |this, cx| {
-                this.sync_folders(window, cx);
-                this.switch_layout(Some("side"), window, cx);
-            })
-        });
-        cx.run_until_parked();
-        std::fs::set_permissions(&mods, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let errors: Vec<String> = view.update(cx, |this, _| this.copies.values().filter(|c| c.inst.name == "sidebar").filter_map(|c| c.error.clone()).collect());
-        let [error] = errors.as_slice() else { panic!("one error: {errors:?}") };
-        assert!(error.starts_with("the shipped mod sidebar could not be installed in ~/.config/ktrlr/mods/sidebar: "), "{error}");
-        assert!(error.contains("ermission denied"), "the install's own reason: {error}");
-    }
-
-    /// t-p33p1meo: a layout that shows a shipped mod whose folder is gone installs it again and loads it, instead of
-    /// "no mod folder" until the next start.
-    #[test]
-    fn a_layout_naming_a_missing_shipped_mod_installs_and_loads_it() {
-        in_own_process("missing_shipped_mod_loads");
+    fn a_layout_naming_a_shipped_mod_loads_with_an_empty_mods_folder() {
+        in_own_process("shipped_mod_loads_from_the_binary");
     }
 
     #[gpui::test]
-    fn missing_shipped_mod_loads(cx: &mut gpui::TestAppContext) {
-        if !running_alone("missing_shipped_mod_loads") {
+    fn shipped_mod_loads_from_the_binary(cx: &mut gpui::TestAppContext) {
+        if !running_alone("shipped_mod_loads_from_the_binary") {
             return;
         }
         let (view, cx) = open_window(cx, "unused", "export default class X {}", serde_json::json!({ "id": "root", "type": "block", "content": { "tab": "active" } }));
         let mods = crate::mods::mods_dir();
-        std::fs::remove_dir_all(mods.join("sidebar")).unwrap();
+        assert!(!mods.join("sidebar").exists(), "nothing of a shipped mod is written to mods/");
         std::fs::write(crate::mods::app_dir().join("layouts/side.json"), r#"{"id":"side","type":"block","content":{"mod":"sidebar"}}"#).unwrap();
-        cx.update(|window, cx| {
-            view.update(cx, |this, cx| {
-                this.sync_folders(window, cx);
-                this.switch_layout(Some("side"), window, cx);
-            })
-        });
+        assert!(super::missing_mods("side").is_empty(), "the layout check finds it");
+        cx.update(|window, cx| view.update(cx, |this, cx| this.switch_layout(Some("side"), window, cx)));
         cx.run_until_parked();
-        assert!(mods.join("sidebar/main.js").is_file(), "installed again");
         let loaded: Vec<(Option<String>, bool)> = view.update(cx, |this, _| this.copies.values().filter(|c| c.inst.name == "sidebar").map(|c| (c.error.clone(), c.root.is_some())).collect());
         assert_eq!(loaded, [(None, true)], "the sidebar loads, with no error");
+        assert!(!mods.join("sidebar").exists());
+    }
+
+    /// A folder in `mods/` with a shipped mod's name is the person's version of it (`mod.clone`, or a link to a checkout),
+    /// and runs instead of the shipped one.
+    #[test]
+    fn a_mods_folder_shadows_the_shipped_mod_of_its_name() {
+        in_own_process("mods_folder_shadows_shipped_mod");
+    }
+
+    #[gpui::test]
+    fn mods_folder_shadows_shipped_mod(cx: &mut gpui::TestAppContext) {
+        if !running_alone("mods_folder_shadows_shipped_mod") {
+            return;
+        }
+        let main = "import { View, div } from \"gpui-kit\";\nexport default class Mine extends View { render() { return div().child(\"my sidebar\"); } }\n";
+        let (view, cx) = open_window(cx, "sidebar", main, serde_json::json!({ "id": "root", "type": "block", "content": { "mod": "sidebar" } }));
+        cx.run_until_parked();
+        let found = view.update(cx, |this, _| this.folders.get("sidebar").map(|f| (f.dir.clone(), f.embedded)));
+        assert_eq!(found, Some((crate::mods::mods_dir().join("sidebar"), false)));
+        let loaded: Vec<(Option<String>, bool)> = view.update(cx, |this, _| this.copies.values().filter(|c| c.inst.name == "sidebar").map(|c| (c.error.clone(), c.root.is_some())).collect());
+        assert_eq!(loaded, [(None, true)]);
     }
 
     /// A mod whose every version keeps `mib` MiB alive at module scope, in

@@ -1,0 +1,33 @@
+#!/bin/sh
+# Links this checkout's shipped mods into an app home, so a dev build runs them
+# from defaults/mods with hot reload instead of the copies built into the binary.
+# A folder in <home>/mods shadows the shipped mod of its name.
+#
+# Usage: scripts/dev-mods [link|unlink] [home]
+#   home defaults to $KTRLR_APP_HOME, then ~/.config/ktrlr-dev.
+set -eu
+action="${1:-link}"
+home="${2:-${KTRLR_APP_HOME:-$HOME/.config/ktrlr-dev}}"
+src="$(cd "$(dirname "$0")/.." && pwd)/defaults/mods"
+mkdir -p "$home/mods"
+for dir in "$src"/*/; do
+  name="$(basename "$dir")"
+  target="$home/mods/$name"
+  case "$action" in
+    link)
+      if [ -e "$target" ] && [ ! -L "$target" ]; then
+        echo "dev-mods: $target is a real folder, left as is" >&2
+        continue
+      fi
+      ln -sfn "${dir%/}" "$target"
+      ;;
+    unlink)
+      [ -L "$target" ] && rm "$target"
+      ;;
+    *)
+      echo "usage: scripts/dev-mods [link|unlink] [home]" >&2
+      exit 2
+      ;;
+  esac
+done
+echo "dev-mods: ${action}ed $src in $home/mods"

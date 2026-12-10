@@ -247,9 +247,7 @@ pub(crate) fn current(action: &str) -> String {
 /// never counts as gone: the plugin's folders arrive from the daemon after the keys load.
 fn gone_mod(action: &str) -> bool {
     let name = action.split_once(':').map_or(action, |(n, _)| n);
-    crate::commands::find(name).is_none()
-        && !name.starts_with(crate::launchers::PREFIX)
-        && name.split_once('.').is_some_and(|(m, _)| !m.starts_with("frame-") && !crate::mods::mods_dir().join(m).is_dir())
+    crate::commands::find(name).is_none() && !name.starts_with(crate::launchers::PREFIX) && name.split_once('.').is_some_and(|(m, _)| !m.starts_with("frame-") && !crate::mods::mod_exists(m))
 }
 
 fn valid_action(action: &str) -> bool {

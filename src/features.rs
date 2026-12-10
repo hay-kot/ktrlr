@@ -328,7 +328,7 @@ fn own_icon(dir: &std::path::Path, name: &str) -> Option<String> {
     let stem = if name.is_empty() { "icon" } else { name };
     let plain = stem.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
     let file = format!("{stem}.svg");
-    (plain && dir.join(&file).is_file()).then_some(file)
+    (plain && crate::mods::mod_file_exists(&dir.join(&file))).then_some(file)
 }
 
 fn shipped_icon(name: &str) -> Option<String> {

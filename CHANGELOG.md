@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Plugins
+
+#### Fixes
+
+- Shipped mods (the sidebar, page bar, menus and the rest) and the app's own screens now run from the app itself instead of copies in `~/.config/ktrlr/mods`. A layout that names a shipped mod always finds it, also on the first start after a mod is renamed. Old copies are removed once if untouched; an edited one becomes `<name>-edited`. A folder in `mods/` with a shipped mod's name runs instead of it, so a clone stays yours.
+
 ## [0.1.216] - 2026-12-10
 
 ### Sessions

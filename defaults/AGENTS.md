@@ -87,11 +87,10 @@ prints the video's path and a poster PNG beside it.
 | `keys.json` | what every key does | live |
 | `settings.json` | the person: zoom, sounds, fonts, layout options | live |
 | `features.json` | which features are on (see Features below) | live |
-| `mods/<name>/` | panels: small JavaScript programs | live (hot reload) |
+| `mods/<name>/` | your panels: small JavaScript programs. The shipped mods run from the app, not from here | live (hot reload) |
 | `AGENTS.local.md` | the person's notes on their setup, for agents | never written by Ktrlr |
 | `programs.json` | how programs show (name, icon, tile), on top of the built-in table | live |
 | `icons/` | the shipped program icons | written by Ktrlr (put your own elsewhere) |
-| `frame/` | the app's own screens (welcome, ...) | rewritten by Ktrlr on every start: don't edit, it won't stick |
 | `view.json` | this screen's selected space/tab/pane, zoom, settled tabs, recent spaces and seen attention | written by Ktrlr |
 | `shared.json`, `data/`, `seen.json`, `installed.json`, `window.json`, `windows.json` | mod state, bookkeeping, where the window was (size, maximized), mods' windows (spots, kept ones) | written by Ktrlr |
 
@@ -296,11 +295,17 @@ refuses an existing destination. It rewrites its own `mods/<name>/` asset
 paths and self-opening overlay names to the new name. Point your layout's
 `content.mod` to the clone to change its code.
 
-If you edit a shipped file anyway, the next start moves it to
-`<name>-edited` (a mod folder or layout JSON; a number is added if taken),
-copies its layout clicks, restores Ktrlr's version and shows a toast.
-No-longer-shipped things go if
-untouched, otherwise they stay.
+Shipped mods (`sidebar`, `page-bar`, `menu`, ...) and the app's own screens
+run from the app itself: `mods/` holds no copy of them. A folder in
+`mods/` with a shipped mod's name runs instead of it, so make one only on
+purpose: `mod.clone` to a new name and point the layout at the clone.
+Copies that older versions wrote to `mods/` are removed once if untouched;
+an edited one becomes `<name>-edited` and a toast says so.
+
+If you edit a shipped layout anyway, the next start moves it to
+`<name>-edited.json` (a number is added if taken), copies its clicks,
+restores Ktrlr's version and shows a toast. No-longer-shipped layouts go
+if untouched, otherwise they stay.
 
 Clicks (sizes, shown/hidden, folded, order, stack child, floating spots, theme picks,
 background, text size, pane header height and border/focus look) live
