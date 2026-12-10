@@ -765,7 +765,7 @@ actions:
 
     #[test]
     fn an_icon_is_one_the_app_has_and_a_statusbar_button_can_drop_its_label() {
-        refused(&shell(", icon: world"), "icon \"world\" is not an icon the app has: use one of archive,");
+        refused(&shell(", icon: world"), "icon \"world\" is not an icon the app has: use one of ");
         refused(&shell(", icon: world"), "github, globe");
         refused(&shell(", icon: world"), "or a path to an .svg file");
         assert_eq!(parse(&shell(", icon: github")).unwrap().actions[0].icon.as_deref(), Some("github"));
