@@ -868,3 +868,68 @@ impl Op for ConversationClose {
     type In = ConversationCloseIn;
     type Out = ConversationView;
 }
+
+#[cfg(test)]
+mod tests {
+    use serde::de::DeserializeOwned;
+    use serde_json::json;
+
+    use super::*;
+
+    fn valid<T: DeserializeOwned + Validate>(input: Value) -> Result<(), String> {
+        serde_json::from_value::<T>(input).unwrap().validate().map_err(|e| e.message)
+    }
+
+    #[test]
+    fn a_session_is_in_the_conversation_view_only_when_its_prop_says_so() {
+        let props = |v: Value| v.as_object().unwrap().clone();
+        assert_eq!(AgentView::of(&props(json!({VIEW_PROP: "conversation"}))), AgentView::Conversation);
+        assert_eq!(AgentView::of(&props(json!({VIEW_PROP: "other"}))), AgentView::Terminal);
+        assert_eq!(AgentView::of(&props(json!({}))), AgentView::Terminal);
+        assert_eq!((AgentView::Terminal.as_str(), AgentView::Conversation.as_str()), ("terminal", "conversation"));
+    }
+
+    #[test]
+    fn a_conversation_status_reads_as_an_agent_terminals_status() {
+        use ConversationStatus::*;
+        let words: Vec<_> = [Stopped, Starting, Idle, Working, Blocked].into_iter().map(ConversationStatus::session_status).collect();
+        assert_eq!(words, [None, Some("working"), Some("idle"), Some("working"), Some("blocked")]);
+    }
+
+    #[test]
+    fn answers_parse_as_lists_by_question_and_anything_else_is_refused() {
+        assert_eq!(parse_answers(r#"{"Which?": ["A", "B"]}"#), Ok(BTreeMap::from([("Which?".to_owned(), vec!["A".to_owned(), "B".to_owned()])])));
+        assert!(parse_answers(r#"{"Which?": "A"}"#).unwrap_err().contains("JSON object of string lists"));
+    }
+
+    #[test]
+    fn inputs_are_refused_before_any_work() {
+        assert_eq!(valid::<ConversationViewIn>(json!({"session": "s", "view": "terminal", "send": "/login"})), Ok(()));
+        assert_eq!(valid::<ConversationViewIn>(json!({"session": "s", "view": "conversation"})), Ok(()));
+        assert_eq!(valid::<ConversationViewIn>(json!({"session": "s", "view": "conversation", "send": "/login"})), Err("send goes with view terminal".into()));
+
+        assert_eq!(valid::<ConversationSendIn>(json!({"session": "s", "text": "hi"})), Ok(()));
+        assert_eq!(valid::<ConversationSendIn>(json!({"session": "s", "attachments": ["/tmp/a.png"]})), Ok(()));
+        assert_eq!(valid::<ConversationSendIn>(json!({"session": "s", "text": " "})), Err("text is empty".into()));
+        assert_eq!(valid::<ConversationSendIn>(json!({"session": "s", "text": "hi", "attachments": ["a.png"]})), Err("attachment a.png is not an absolute path".into()));
+
+        assert_eq!(valid::<ConversationModeIn>(json!({"session": "s", "mode": "plan"})), Ok(()));
+        assert_eq!(valid::<ConversationModeIn>(json!({"session": "s", "mode": " "})), Err("mode is empty".into()));
+
+        assert_eq!(valid::<ConversationModelIn>(json!({"session": "s", "model": "opus"})), Ok(()));
+        assert_eq!(valid::<ConversationModelIn>(json!({"session": "s", "effort": "high"})), Ok(()));
+        assert_eq!(valid::<ConversationModelIn>(json!({"session": "s", "model": "opus", "effort": "high"})), Ok(()));
+        assert_eq!(valid::<ConversationModelIn>(json!({"session": "s"})), Err("give a model, an effort or both".into()));
+        assert_eq!(valid::<ConversationModelIn>(json!({"session": "s", "model": "opus", "effort": " "})), Err("model and effort cannot be empty".into()));
+        assert_eq!(valid::<ConversationModelIn>(json!({"session": "s", "model": " ", "effort": "high"})), Err("model and effort cannot be empty".into()));
+
+        assert_eq!(valid::<ConversationAttachIn>(json!({"session": "s", "name": "a.png", "data": ""})), Ok(()));
+        assert_eq!(valid::<ConversationAttachIn>(json!({"session": "s", "name": " ", "data": ""})), Err("name is empty".into()));
+
+        assert_eq!(valid::<ConversationFilesIn>(json!({"session": "s", "limit": 200})), Ok(()));
+        assert_eq!(valid::<ConversationFilesIn>(json!({"session": "s", "limit": 0})), Err("limit must be 1-200".into()));
+
+        assert_eq!(valid::<ConversationCloseIn>(json!({"session": "s", "terminal": "pi-2"})), Ok(()));
+        assert_eq!(valid::<ConversationCloseIn>(json!({"session": "s", "terminal": " "})), Err("terminal is empty".into()));
+    }
+}

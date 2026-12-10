@@ -264,3 +264,15 @@ fn no_op_input_schema_has_a_description_of_its_own() {
     let described: Vec<_> = Catalog::all().iter().filter(|op| (op.input_schema)().get("description").is_some()).map(|op| op.spec.name).collect();
     assert!(described.is_empty(), "op input schemas with a top-level description: {described:?}");
 }
+
+#[test]
+fn field_paths_follow_nested_refs_and_stop_at_a_recursive_one() {
+    let schema = json!({
+        "properties": {"a": {"$ref": "#/$defs/A"}},
+        "$defs": {
+            "A": {"properties": {"b": {"$ref": "#/$defs/B"}, "again": {"$ref": "#/$defs/A"}}},
+            "B": {"properties": {"c": {"type": "string"}}},
+        },
+    });
+    assert_eq!(super::field_paths(&schema), ["a", "a.again", "a.b", "a.b.c"]);
+}
