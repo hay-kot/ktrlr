@@ -397,6 +397,62 @@ pub fn add_view_panes(sessions: &mut [Session], m: &Model, kinds: &[crate::featu
     }
 }
 
+/// The tree row's pane id for an agent that runs in the conversation view with no pane of the window showing it:
+/// `terminal` None is the session's main agent, else the extra agent of that name (`props.conversations`).
+pub fn unshown_conversation_row(session: &str, terminal: Option<&str>) -> String {
+    format!("{UNSHOWN_CONVERSATION}{session}{UNSHOWN_SEP}{}", terminal.unwrap_or_default())
+}
+
+/// The session and agent an `unshown_conversation_row` pane id names.
+pub fn unshown_conversation(pane: &str) -> Option<(String, Option<String>)> {
+    let (session, terminal) = pane.strip_prefix(UNSHOWN_CONVERSATION)?.rsplit_once(UNSHOWN_SEP)?;
+    Some((session.to_owned(), Some(terminal).filter(|t| !t.is_empty()).map(str::to_owned)))
+}
+
+const UNSHOWN_CONVERSATION: &str = "conversation\0";
+const UNSHOWN_SEP: char = '\0';
+
+/// Adds a row for each agent that runs in the conversation view while no pane of the window shows it. Such an agent has
+/// no terminal, so without the row an active session that `session.create` started in the conversation view (with no
+/// shell, by a rule's `terminals: []`) showed no agent and no status (t-vmrnnwoa). A click on the row opens its
+/// conversation tab.
+pub fn add_unshown_conversations(sessions: &mut [Session], items: &std::collections::BTreeMap<String, serde_json::Value>, m: &Model) {
+    for session in sessions {
+        let Some(item) = items.get(&session.id).filter(|i| i["state"] == "active") else { continue };
+        // The daemon starts its default agent when the launch names none; the app does not name agent programs itself.
+        let argv: Vec<String> = item["launch"]["agent"].as_str().unwrap_or_default().split_whitespace().map(str::to_owned).collect();
+        let agent = crate::programs::of(None, &argv)["key"].as_str().map(str::to_owned).or_else(|| argv.first().cloned()).unwrap_or_else(|| "agent".to_owned());
+        let main = (item["props"][VIEW_PROP] == "conversation").then(|| (None, static_status(item["status"].as_str())));
+        let extras = item["props"]["conversations"].as_object().into_iter().flatten().filter(|(_, c)| c["view"] == "conversation").map(|(name, _)| (Some(name.as_str()), None));
+        for (terminal, status) in main.into_iter().chain(extras) {
+            if shows_conversation(m, &session.id, terminal) {
+                continue;
+            }
+            let shown = PaneAgent::of(Some(&agent), status);
+            session.terminals.push(SessionTerminal {
+                address: String::new(),
+                pane: unshown_conversation_row(&session.id, terminal),
+                label: terminal.map_or_else(|| agent.clone(), str::to_owned),
+                status,
+                focused: false,
+                agent: true,
+                icon: shown.as_ref().and_then(PaneAgent::icon),
+            });
+        }
+    }
+}
+
+/// The session's view prop that puts its main agent in the conversation view (`AgentView` on the daemon).
+const VIEW_PROP: &str = "ktrlr.view";
+
+fn shows_conversation(m: &Model, session: &str, terminal: Option<&str>) -> bool {
+    let Some(space) = m.space(session) else { return false };
+    space.tabs.iter().flat_map(|t| t.root.panes()).any(|n| {
+        matches!(n.content(), Some(crate::layout::Content::View { view, props })
+            if view == crate::conversation_view::VIEW && props["session"] == session && props["terminal"].as_str() == terminal)
+    })
+}
+
 /// What the window calls a pane's terminal: the pane's own name, else the
 /// name of a tab that holds only it.
 fn window_name(m: &Model, pane: &str) -> Option<String> {
@@ -576,6 +632,38 @@ mod tests {
     }
 
     /// hc-biyb7zql: every pane of a session gets a row, a view pane as its terminal does.
+    #[test]
+    fn an_agent_in_the_conversation_view_with_no_pane_gets_a_row_that_opens_it() {
+        let mut m = Model::default();
+        let shown = Content::View { view: crate::conversation_view::VIEW.into(), props: serde_json::json!({"session": "s-2", "terminal": null}) };
+        m.add_space("s-2", "", "/r/app", Tab::with_pane("tb1", "", Node::block("p1", shown)));
+        let conversation = |id: &str, state: &str| {
+            serde_json::json!({"id": id, "machine": "local", "name": id, "state": state, "status": "working", "path": "/r/app", "terminals": [],
+                "launch": {"agent": "claude --dangerously-skip-permissions", "terminals": []},
+                "props": {"ktrlr.view": "conversation", "conversations": {"claude-2": {"view": "conversation"}, "claude-3": {}}}})
+        };
+        let items = std::collections::BTreeMap::from([
+            ("s-1".to_owned(), conversation("s-1", "active")),
+            ("s-2".to_owned(), conversation("s-2", "active")),
+            ("s-3".to_owned(), conversation("s-3", "stopped")),
+        ]);
+        let facts = HashMap::new();
+        let mut sessions = DaemonSessions { items: &items, model: &m, facts: &facts, focused_pane: None }.sessions();
+        add_unshown_conversations(&mut sessions, &items, &m);
+        let rows = |id: &str| sessions.iter().find(|s| s.id == id).unwrap().terminals.iter().map(|t| (t.label.clone(), t.pane.clone(), t.status, t.agent)).collect::<Vec<_>>();
+        assert_eq!(
+            rows("s-1"),
+            [("claude".into(), unshown_conversation_row("s-1", None), Some("working"), true), ("claude-2".into(), unshown_conversation_row("s-1", Some("claude-2")), None, true)],
+            "the main agent and the extra in the conversation view; claude-3 runs in its terminal"
+        );
+        assert_eq!(rows("s-2").len(), 1, "a pane shows s-2's main agent, so only its extra gets a row");
+        assert!(rows("s-3").is_empty(), "a stopped session runs no agent");
+        assert_eq!(sessions.iter().find(|s| s.id == "s-1").unwrap().status(), Some("working"), "the session row shows its agent's status");
+        assert_eq!(unshown_conversation(&unshown_conversation_row("box/s-1", Some("claude-2"))), Some(("box/s-1".into(), Some("claude-2".into()))));
+        assert_eq!(unshown_conversation(&unshown_conversation_row("s-1", None)), Some(("s-1".into(), None)));
+        assert_eq!(unshown_conversation("p1"), None);
+    }
+
     #[test]
     fn view_panes_list_under_their_session_in_pane_order() {
         let mut m = Model::default();

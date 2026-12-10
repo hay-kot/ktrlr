@@ -238,6 +238,7 @@ impl AppWindow {
         let mut sessions = crate::daemon::with_sessions_and_runs(|d, runs| {
             let mut sessions = DaemonSessions { items: &d.items, model: m, facts: &facts, focused_pane: focused.as_deref() }.sessions();
             crate::sessions::add_view_panes(&mut sessions, m, &crate::features::views(), &agents, focused.as_deref());
+            crate::sessions::add_unshown_conversations(&mut sessions, &d.items, m);
             crate::sessions::run_notes(&mut sessions, &d.items, runs);
             crate::sessions::pending::apply(sessions, &self.pending, &self.failures, |id| d.items.get(id).and_then(|s| s["run_id"].as_str()).map(str::to_owned))
         });
@@ -1766,6 +1767,14 @@ impl AppWindow {
             }
             // A stopped chat resumes on a click, as its Start button does; a machine that is down leaves the empty view to say why.
             NodeId::Session(id) if self.stopped_chat_can_start(&id) => self.run("session.start", json!({ "id": id }), window, cx),
+            // An agent that runs in the conversation view with no tab showing it opens there, not in a second agent.
+            NodeId::Session(id) if self.model.space(&id).is_none() && self.runs_unshown_conversation(&id) => {
+                return self.open_unshown_conversation(&id, None, window, cx);
+            }
+            NodeId::Terminal { pane, .. } if crate::sessions::unshown_conversation(&pane).is_some() => {
+                let Some((session, terminal)) = crate::sessions::unshown_conversation(&pane) else { return };
+                return self.open_unshown_conversation(&session, terminal.as_deref(), window, cx);
+            }
             // A session with no open tabs has no space to show: its pane area offers what to start.
             NodeId::Session(id) if self.model.space(&id).is_none() && crate::daemon::with_sessions(|d| d.items.get(&id).is_some_and(|s| matches!(s["state"].as_str(), Some("active" | "stopped")))) => {
                 self.leave_session_tree(window, cx);
@@ -1779,6 +1788,23 @@ impl AppWindow {
             _ => return,
         }
         self.leave_session_tree(window, cx);
+    }
+
+    /// Whether the session's main agent runs in the conversation view, as the daemon says.
+    fn runs_unshown_conversation(&self, id: &str) -> bool {
+        crate::daemon::with_sessions(|d| d.items.get(id).is_some_and(|s| s["state"] == "active" && s["props"]["ktrlr.view"] == "conversation"))
+    }
+
+    fn open_unshown_conversation(&mut self, session: &str, terminal: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_session_tree(window, cx);
+        match self.open_conversation_tab(session, terminal, None, true) {
+            Ok(_) => {
+                self.sync_pane_views(window, cx);
+                self.sync(window, cx);
+            }
+            Err(e) => self.command_error("session.open", &e, window, cx),
+        }
+        cx.notify();
     }
 
     fn stopped_chat_can_start(&self, id: &str) -> bool {

@@ -17173,6 +17173,70 @@ mod tests {
     }
 
     #[test]
+    fn a_session_whose_agent_runs_in_the_conversation_view_opens_it_from_the_tree() {
+        in_own_process("unshown_conversation_opens");
+    }
+
+    /// t-vmrnnwoa: `session.create` with agents.open_in conversation and a rule's `terminals: []` leaves an active session
+    /// with no terminal and no space. Its row lists the agent, and a click on the session or the agent opens the
+    /// conversation tab, not the empty view whose Agent button starts a second agent.
+    #[gpui::test]
+    fn unshown_conversation_opens(cx: &mut gpui::TestAppContext) {
+        use crate::sessions::tree::{Action, NodeId};
+        use serde_json::json;
+        if !running_alone("unshown_conversation_opens") {
+            return;
+        }
+        let layout = json!({ "id":"root", "type":"row", "children":[
+            {"id":"tree","type":"block","content":{"view":"sessions"}},
+            {"id":"main","type":"block","content":{"panes": "active"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        view.update(cx, |this, _| this.documents.entry(String::new()).or_default().available = true);
+        crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "feed", "state": "active", "status": "working", "path": "/r/feed", "repo": "a/feed", "machine": "local",
+            "terminals": [], "launch": {"agent": "claude", "terminals": []}, "props": {"ktrlr.view": "conversation", "conversations": {"claude-2": {"view": "conversation"}}}})]);
+        let fake = FakeCalls::new();
+        view.update(cx, |this, _| this.session_calls = fake.clone());
+        let conversations = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |this, _| {
+                let panes = this.model.space("s-1").map(|p| p.tabs.iter().flat_map(|t| t.root.panes()).filter_map(|n| n.content().cloned()).collect::<Vec<_>>()).unwrap_or_default();
+                panes
+                    .into_iter()
+                    .filter_map(|c| match c {
+                        super::Content::View { view, props } if view == crate::conversation_view::VIEW => Some(props["terminal"].as_str().map(str::to_owned)),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+
+        let rows = view.update(cx, |this, _| this.session_tree.rows(&this.sessions()));
+        let session = rows.iter().find(|r| r.id == NodeId::Session("s-1".into())).expect("the session's row");
+        assert_eq!(session.status, Some("working"), "the row shows its agent working");
+        let agents: Vec<_> = rows
+            .iter()
+            .filter_map(|r| match &r.id {
+                NodeId::Terminal { pane, .. } => crate::sessions::unshown_conversation(pane),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(agents, [("s-1".to_owned(), None), ("s-1".to_owned(), Some("claude-2".to_owned()))], "both agents are listed");
+
+        view.update_in(cx, |this, window, cx| this.session_tree_open(Some(Action::Open(NodeId::Session("s-1".into()))), window, cx));
+        cx.run_until_parked();
+        assert_eq!(view.update(cx, |this, _| this.shown_empty_session()), None, "not the empty view");
+        assert_eq!(conversations(&view, cx), [None], "the main agent's conversation tab");
+        assert!(fake.calls.lock().unwrap().is_empty(), "no session.open: nothing new starts");
+        assert_eq!(view.update(cx, |this, _| this.model.active.clone()).as_deref(), Some("s-1"));
+
+        let extra = crate::sessions::unshown_conversation_row("s-1", Some("claude-2"));
+        view.update_in(cx, |this, window, cx| this.session_tree_open(Some(Action::Open(NodeId::Terminal { session: "s-1".into(), pane: extra })), window, cx));
+        cx.run_until_parked();
+        assert_eq!(conversations(&view, cx), [None, Some("claude-2".to_owned())]);
+        let rows = view.update(cx, |this, _| this.session_tree.rows(&this.sessions()));
+        assert!(!rows.iter().any(|r| matches!(&r.id, NodeId::Terminal { pane, .. } if crate::sessions::unshown_conversation(pane).is_some())), "shown agents go by their panes");
+    }
+
+    #[test]
     fn a_stopped_chat_stays_shown_and_its_neighbor_is_untouched() {
         in_own_process("ended_session_stays_shown");
     }
