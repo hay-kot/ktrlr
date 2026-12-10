@@ -57,7 +57,7 @@ An experimental list of items, such as pull requests and issues, that [workflows
 
 ## Layout
 
-A JSON file in `layouts/` that arranges the window and sets its look: its blocks, theme, fonts and pane frames. Each [page](#page) draws from a layout. ktrlr ships the Ktrlr, Terminals and Ktrlr 98 layouts. See [Layouts and mods](../docs/mods.md).
+A JSON file in `layouts/` that arranges the window and sets its look: its blocks, theme, fonts and pane frames. Each [page](#page) draws from a layout. ktrlr ships the Ktrlr, Terminals and Ktrlr 98 layouts. See [Layouts and themes](../guides/layouts.md) and [Layouts and mods](../docs/mods.md).
 
 ## Machine
 
@@ -73,11 +73,11 @@ A small JavaScript program that draws part of the window: a pane, a sidebar sect
 
 ## Page
 
-A whole screen from a [layout](#layout): Code, Tasks, Drive, Runs, or one a plugin adds. Each open copy of a page is a page tab in the page bar at the top of the window, and the **+** after them opens the page menu.
+A whole screen from a [layout](#layout): Code, Tasks, Drive, Runs, or one a plugin adds. Each open copy of a page is a page tab in the page bar at the top of the window, and the **+** after them opens the page menu. See [Layouts and themes](../guides/layouts.md#pages-and-layouts).
 
 ## Pane
 
-One terminal, view or mod in a [tab](#tab)'s splits. A view is pane content that is not a terminal, such as Diff, Tasks or Drive.
+One terminal, view or mod in a [tab](#tab)'s splits. A view is pane content that is not a terminal, such as Diff, Tasks or Drive. See [Terminals and panes](../guides/terminals.md).
 
 ## Plugin
 
@@ -89,7 +89,7 @@ Comments on a session's changes. An agent puts a review of a branch's diff with 
 
 ## Run
 
-One piece of background work the daemon does, such as a session's checkout, adding a machine or a scheduled chat, with its steps and a live log. The Runs page lists them.
+One piece of background work the daemon does, such as a session's checkout, adding a machine or a scheduled chat, with its steps and a live log. The Runs page lists them. See [Runs](../guides/organize.md#runs).
 
 ## Schedule
 
@@ -105,7 +105,7 @@ What you work in on one machine: a [coding session](#coding-session) or a [chat]
 
 ## Tab
 
-A session's tab: a split tree of [panes](#pane), shown in the tab bar above them. A page tab, in the page bar, is a different thing (see [Page](#page)).
+A session's tab: a split tree of [panes](#pane), shown in the tab bar above them (see [Terminals and panes](../guides/terminals.md)). A page tab, in the page bar, is a different thing (see [Page](#page)).
 
 ## Task
 
@@ -113,7 +113,7 @@ A piece of work that you and your agents share: a title, a status (`open`, `in_p
 
 ## Terminal
 
-A terminal that [herdr-core](#herdr-core) runs: a shell, an agent or any program. Its address is `t7` on this machine or `box/t7` on another. Closing the window leaves it running; closing its pane ends it.
+A terminal that [herdr-core](#herdr-core) runs: a shell, an agent or any program. Its address is `t7` on this machine or `box/t7` on another. Closing the window leaves it running; closing its pane ends it. See [Terminals and panes](../guides/terminals.md).
 
 ## Workflow
 

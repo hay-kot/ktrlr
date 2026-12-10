@@ -126,7 +126,7 @@ ktrl machine connect box --accept
 
 ### Machines that run their own ktrlr
 
-A machine where the ktrlr app itself runs, such as a Linux desktop, updates itself from its own release channel. **Settings > Machines** shows its channel (Stable or Dev) and "Updates itself with its own Ktrlr.", its **Update** stays faded, and **Update your machines** skips it. So a Mac on Dev never puts a newer `ktrl` on a desktop that runs Stable. To move that machine forward, update ktrlr on it (see [Updates and release channels](../start/install.md#updates-and-release-channels)).
+A machine where the ktrlr app itself runs, such as a Linux desktop, updates itself from its own release channel. **Settings > Machines** shows its channel (Stable or Dev) and "Updates itself with its own Ktrlr.", its **Update** stays faded, and **Update your machines** skips it. So a Mac on Dev never puts a newer `ktrl` on a desktop that runs Stable. To move that machine forward, update ktrlr on it (see [Updates](updates.md)).
 
 ## Forward a port
 

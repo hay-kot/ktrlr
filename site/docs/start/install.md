@@ -41,18 +41,7 @@ ktrlr runs your terminals and agents in [herdr-core](https://github.com/herdrdev
 
 ## Updates and release channels
 
-An installed app checks for a new release a little after it starts and then every hour. It downloads the new build beside the running one and switches to it when you quit, or when you click **Restart to update** in **Settings > Updates**. Your terminals and agents keep running in herdr-core while the app restarts.
-
-ktrlr has two release channels. Pick one under **Channel** in **Settings > Updates**:
-
-| Channel | What you get |
-| --- | --- |
-| **Stable** | Releases picked by hand after they ran on Dev for a while. |
-| **Dev** | Every release, several a day. |
-
-A new install starts on Stable. ktrlr never installs an older version: if you switch to Stable while you run a newer Dev build, it stays on your build until Stable passes it. Until the first Stable release comes out, an install on Stable stays on the build it installed. The choice is `updates.channel` in `settings.json`.
-
-A build from source has no channel and does not update itself.
+An installed app updates itself in the background, and your terminals and agents keep running while it restarts. A new install starts on the Stable channel; pick Dev in **Settings > Updates** for every release. A build from source does not update itself. See [Updates](../guides/updates.md).
 
 ## Windows
 
