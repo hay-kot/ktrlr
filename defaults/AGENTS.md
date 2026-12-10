@@ -3733,7 +3733,8 @@ unavailable (exit 5) with the reason and both paths.
   [--session <id>] [--kind command]`, `ktrl run show <run>` (with steps),
   `ktrl run logs <run> [--after <id>] [--follow]` (`--follow` prints each line
   as a JSON line until the run ends), `ktrl run cancel <run>` (stops the
-  command's process group), `ktrl run retry <run>` (a new run linked by
+  command's process group; on Windows, Ctrl+Break and then every process the
+  step started), `ktrl run retry <run>` (a new run linked by
   `retry_of`). The daemon keeps the newest 200 finished runs, and marks runs it
   left unfinished as failed when it restarts.
 - Machines are the other computers the daemon reaches over ssh. herdr-core
