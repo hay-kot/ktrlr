@@ -4828,12 +4828,28 @@ impl AppWindow {
         self.folders.get(name).filter(|folder| folder.has_view)
     }
 
+    /// Why the mod `name` of the app's mods folder has no view to load. A shipped mod is the app's to put there, so its
+    /// message says what the install did instead of asking to fix files (t-p33p1meo).
+    fn missing_mod(&self, name: &str) -> String {
+        let folder = format!("~/.config/ktrlr/mods/{name}");
+        if mods::ships(name) {
+            return match mods::install_failure(name) {
+                Some(reason) => format!("the shipped mod {name} could not be installed in {folder}: {reason}. Ktrlr tries again at the next start."),
+                None => format!("the shipped mod {name} is missing from {folder}. Ktrlr installs it again at the next start."),
+            };
+        }
+        if self.folders.contains_key(name) {
+            return format!("{folder} has no main.js");
+        }
+        format!("no mod folder {folder}")
+    }
+
     fn load(&self, inst: Instance, window: &mut Window, cx: &mut Context<Self>) -> Copy {
         let mut copy = Copy { inst, id: 0, root: None, _watch: None, error: None };
         let (Some(runtime), Some(folder)) = (&self.runtime, self.view_mod(&copy.inst.name)) else {
             copy.error = Some(match copy.inst.name.split_once(':') {
                 Some((plugin, name)) => format!("no mod {name} in an enabled plugin {plugin}"),
-                None => format!("no mod folder ~/.config/ktrlr/mods/{}", copy.inst.name),
+                None => self.missing_mod(&copy.inst.name),
             });
             return copy;
         };
@@ -11481,7 +11497,11 @@ impl AppWindow {
                 .text_xs()
                 .text_color(crate::ui::danger())
                 .overflow_y_scroll()
-                .child(format!("{} did not load:\n\n{}\n\nFix the files; Ktrlr retries on save.", inst.name, error.as_deref().unwrap_or("?")))
+                .child({
+                    // A shipped mod's files are the app's to write: its error says what the install did.
+                    let fix = if mods::ships(&inst.name) && self.view_mod(&inst.name).is_none() { "" } else { "\n\nFix the files; Ktrlr retries on save." };
+                    format!("{} did not load:\n\n{}{fix}", inst.name, error.as_deref().unwrap_or("?"))
+                })
                 .into_any_element(),
             None => div().into_any_element(),
         }
@@ -20601,6 +20621,42 @@ export default class TestSettings extends Settings {
         std::fs::write(crate::mods::app_dir().join("layouts/no-options.json"), r#"{"id":"probe","type":"block","content":{"mod":"probe"}}"#).unwrap();
         cx.update(|window, cx| view.update(cx, |this, cx| this.switch_layout(Some("no-options"), window, cx)));
         assert_eq!(read(cx), serde_json::json!([null, null]));
+    }
+
+    /// t-p33p1meo: a layout that shows a shipped mod whose install failed says why, and does not ask to fix files.
+    #[cfg(unix)]
+    #[test]
+    fn a_shipped_mod_that_cannot_be_installed_says_why() {
+        in_own_process("uninstallable_shipped_mod");
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn uninstallable_shipped_mod(cx: &mut gpui::TestAppContext) {
+        use std::os::unix::fs::PermissionsExt;
+        if !running_alone("uninstallable_shipped_mod") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", serde_json::json!({ "id": "root", "type": "block", "content": { "tab": "active" } }));
+        assert!(crate::mods::ships("sidebar"));
+        let mods = crate::mods::mods_dir();
+        std::fs::remove_dir_all(mods.join("sidebar")).unwrap();
+        std::fs::set_permissions(&mods, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let problems = crate::mods::write_workspace();
+        std::fs::set_permissions(&mods, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(problems.iter().any(|p| p.starts_with("mod sidebar: ")), "{problems:?}");
+        std::fs::write(crate::mods::app_dir().join("layouts/side.json"), r#"{"id":"side","type":"block","content":{"mod":"sidebar"}}"#).unwrap();
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.sync_folders(window, cx);
+                this.switch_layout(Some("side"), window, cx);
+            })
+        });
+        cx.run_until_parked();
+        let errors: Vec<String> = view.update(cx, |this, _| this.copies.values().filter(|c| c.inst.name == "sidebar").filter_map(|c| c.error.clone()).collect());
+        let [error] = errors.as_slice() else { panic!("one error: {errors:?}") };
+        assert!(error.starts_with("the shipped mod sidebar could not be installed in ~/.config/ktrlr/mods/sidebar: "), "{error}");
+        assert!(error.contains("ermission denied"), "the install's own reason: {error}");
     }
 
     /// A mod whose every version keeps `mib` MiB alive at module scope, in

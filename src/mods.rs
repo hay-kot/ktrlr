@@ -476,6 +476,20 @@ pub fn write_workspace() -> Vec<String> {
 
 static SYNC_PROBLEMS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
+/// Why each shipped mod that failed its last install did, by name. Kept for the window: a layout block that shows the
+/// mod says this instead of asking to fix files that were never written.
+static INSTALL_FAILURES: std::sync::Mutex<BTreeMap<String, String>> = std::sync::Mutex::new(BTreeMap::new());
+
+/// Why the last install of the shipped mod `name` failed, if it did.
+pub fn install_failure(name: &str) -> Option<String> {
+    INSTALL_FAILURES.lock().unwrap().get(name).cloned()
+}
+
+/// Whether this build ships a mod called `name`.
+pub fn ships(name: &str) -> bool {
+    DEFAULT_MODS.iter().any(|(path, _)| path.split('/').next() == Some(name))
+}
+
 /// What the last [`write_workspace`] could not write, once, for the window to show.
 pub fn take_sync_problems() -> Vec<String> {
     std::mem::take(&mut *SYNC_PROBLEMS.lock().unwrap())
@@ -519,8 +533,13 @@ fn sync_defaults(mods: &Path, installed_path: &Path, shipped_mods: &[(&str, &[u8
         match install_default(mods, name, shipped_mods, &shipped, installed.get(name)) {
             Ok(()) => {
                 installed.insert(name.to_owned(), shipped);
+                INSTALL_FAILURES.lock().unwrap().remove(name);
             }
-            Err(e) => problems.push(format!("mod {name}: {e}")),
+            Err(e) => {
+                tracing::warn!("cannot install the shipped mod {name}: {e}");
+                problems.push(format!("mod {name}: {e}"));
+                INSTALL_FAILURES.lock().unwrap().insert(name.to_owned(), e.to_string());
+            }
         }
     }
     if let Err(e) = write_if_changed(installed_path, serde_json::to_string_pretty(&installed).unwrap() + "\n") {

@@ -33,6 +33,12 @@
 
 - On the stable channel, What's New and Settings > Updates > Release notes show one entry per stable release: everything since the last stable merged by area and kind, with its known issues first. "Show the N dev releases" under it opens each dev release's own notes. The dev channel still shows each release on its own.
 
+### Plugins
+
+#### Fixes
+
+- A pane that shows a shipped mod (such as the sidebar) whose install failed now says why, for example "the shipped mod sidebar could not be installed in ~/.config/ktrlr/mods/sidebar: Permission denied", instead of asking to fix files Ktrlr writes itself. The failed install is also in app.log. A mod folder without main.js says so instead of "no mod folder".
+
 ## [0.1.211] - 2026-12-10
 
 ### Sessions
