@@ -1,0 +1,20 @@
+#!/bin/bash
+# Drops this workspace's own crates from a release target dir before CI saves
+# it as a cache (release-platforms.yml, t-fcvb13av). Every release bumps the
+# workspace version, so those crates build again anyway; keeping them only
+# fills the 10 GB cache. Crates with a version of their own (ghostty-sys, whose
+# Zig build is slow) and every dependency stay. The names come from the
+# manifests, not cargo metadata: the ktrl job has no `just` to run cargo with.
+#
+#   scripts/ci-prune-workspace <dir>    e.g. target/release
+set -euo pipefail
+cd "$(dirname "$0")/.."
+dir=${1:?usage: scripts/ci-prune-workspace <target dir>}
+names=$(grep -l '^version.workspace = true' Cargo.toml crates/*/Cargo.toml | xargs sed -n 's/^name = "\(.*\)"/\1/p')
+before=$(du -sm "$dir" | cut -f1)
+for name in $names; do
+  under=${name//-/_}
+  rm -rf "$dir"/.fingerprint/"$name"-* "$dir"/build/"$name"-* \
+    "$dir"/deps/"$under"-* "$dir"/deps/lib"$under"-* "$dir"/incremental/"$under"-*
+done
+echo "ci-prune-workspace: $dir $before MB -> $(du -sm "$dir" | cut -f1) MB"
