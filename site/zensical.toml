@@ -167,7 +167,7 @@ Reference pages, too large for llms-full.txt:
 [project.plugins.llmstxt.sections]
 "Get started" = [
   { "start/index.md" = "What ktrlr is, how to install it, and how to run your first coding session." },
-  { "start/install.md" = "Install ktrlr on an Apple Silicon Mac or on Linux, pick a release channel, and see what works on Windows." },
+  { "start/install.md" = "Install ktrlr on an Apple Silicon Mac, on Linux or on Windows, and pick a release channel." },
   { "start/first-session.md" = "Go through the welcome, start a coding session in one of your repos, watch the agent work and review what it changed." },
   { "start/setup-with-an-agent.md" = "Start a chat in the Ktrlr workspace and type /setup, so an agent checks your setup and walks you through the rest." },
 ]
