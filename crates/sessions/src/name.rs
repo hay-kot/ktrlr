@@ -19,19 +19,6 @@ pub fn validate(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Lowercases the name and joins its letters and digits with single hyphens: "Fix/Menu bar" is "fix-menu-bar".
-pub fn slugify(name: &str) -> String {
-    let mut slug = String::with_capacity(name.len());
-    for c in name.trim().chars().flat_map(char::to_lowercase) {
-        if c.is_ascii_alphanumeric() {
-            slug.push(c);
-        } else if !slug.ends_with('-') {
-            slug.push('-');
-        }
-    }
-    slug.trim_matches('-').to_owned()
-}
-
 /// Appends "-suffix", shortening the name to stay within [`MAX_LENGTH`].
 pub fn with_suffix(name: &str, suffix: &str) -> String {
     format!("{}-{suffix}", truncate(name, MAX_LENGTH.saturating_sub(suffix.len() + 1)))
@@ -60,13 +47,6 @@ mod tests {
         assert!(validate("-leading").is_err());
         assert!(validate("café").is_err());
         assert!(validate(&"a".repeat(61)).is_err());
-    }
-
-    #[test]
-    fn slugs_join_words_with_one_hyphen() {
-        assert_eq!(slugify("Fix/Menu  bar"), "fix-menu-bar");
-        assert_eq!(slugify("--x--"), "x");
-        assert_eq!(slugify("ktrlr: step 5"), "ktrlr-step-5");
     }
 
     #[test]

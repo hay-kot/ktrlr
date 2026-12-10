@@ -211,7 +211,7 @@ fn plan(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<Plan, RpcError> {
         None => CloneStrategy::Full,
     };
     let wanted = spec.name.trim();
-    let slug = sessions::name::slugify(wanted);
+    let slug = ktrlr_proto::slug::slugify(wanted);
     let rules = rule_work(&resolved, wanted, &slug, agent_note)?;
     let (checkout, remote, path) = match (adopted, &spec.remote) {
         (Some(path), _) => (Checkout::Adopt, origin.unwrap_or_default(), path),
@@ -374,7 +374,7 @@ fn check_entries(inner: &Arc<Inner>, specs: &[SessionSpec]) -> Result<Vec<Option
             Ok(planned) => plans.push(planned),
             Err(message) => bad.push((index, message)),
         }
-        let slug = sessions::name::slugify(spec.name.trim());
+        let slug = ktrlr_proto::slug::slugify(spec.name.trim());
         if let Some(first) = slugs.insert(slug, index) {
             bad.push((index, format!("{:?} has the same slug as entry {first}", spec.name)));
         }

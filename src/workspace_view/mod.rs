@@ -32,12 +32,13 @@ fn machine_of(workspace: &str) -> &str {
 pub use data::{Backend, DaemonBackend, Detail, Form, Library, NoDaemon, Schedule, ScheduleSpec};
 
 use crate::daemon::LOCAL_MACHINE;
-use crate::new_session::{Failure, machine_items, slugify};
+use crate::new_session::{Failure, machine_items};
 use crate::plugin_picker::{PluginPickEvent, PluginPicker, own_plugins};
 use crate::settings::{self, color as c, z};
 use crate::ui::form::{error_band, form_field, text_area_field, text_field};
 use crate::ui::form_section::{self, Columns, Section};
 use crate::ui::{self, Button, ButtonKind, Icon, Select, SelectEvent, SelectItem};
+use ktrlr_proto::slug::slugify;
 
 pub const VIEW: &str = "workspace";
 

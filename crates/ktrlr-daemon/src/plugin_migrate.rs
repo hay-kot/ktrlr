@@ -29,7 +29,7 @@ use crate::paths::expand_home;
 use crate::plugin_index::{canonical, edit_index, own_collection, top_workspace_name, written_path};
 use crate::plugins::{JobEdit, Piece};
 use crate::{Inner, config, lock};
-use ::sessions::name::slugify;
+use ktrlr_proto::slug::slugify;
 
 /// Who the moved memories' revisions name.
 const BY: &str = "plugin migration";

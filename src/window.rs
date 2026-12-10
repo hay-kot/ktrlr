@@ -7844,7 +7844,7 @@ impl AppWindow {
                         .filter_map(|s| {
                             Some(crate::new_session::SessionRef {
                                 machine: s["machine"].as_str()?.to_owned(),
-                                slug: s["slug"].as_str().filter(|s| !s.is_empty()).map(str::to_owned).unwrap_or_else(|| crate::new_session::slugify(s["name"].as_str().unwrap_or_default())),
+                                slug: s["slug"].as_str().filter(|s| !s.is_empty()).map(str::to_owned).unwrap_or_else(|| ktrlr_proto::slug::slugify(s["name"].as_str().unwrap_or_default())),
                             })
                         })
                         .collect()

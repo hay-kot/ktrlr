@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use ktrlr_proto::slug::slugify;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value};
 
@@ -296,7 +297,7 @@ impl SessionStore {
         if let Some(new_name) = new_name {
             name::validate(new_name).map_err(SessionError::Invalid)?;
             let new_name = new_name.trim();
-            let slug = name::slugify(new_name);
+            let slug = slugify(new_name);
             let holder = self.list()?.into_iter().find(|o| o.id != session.id && o.state.holds_name() && o.slug == slug);
             if let Some(holder) = holder.filter(|_| session.state.holds_name()) {
                 return Err(SessionError::Conflict(format!("{new_name:?} matches session {:?}", holder.name)));
@@ -613,7 +614,7 @@ impl SessionStore {
             Err(SessionError::NotFound(_)) => {}
             other => return other,
         }
-        let slug = name::slugify(reference);
+        let slug = slugify(reference);
         self.list()?.into_iter().find(|s| s.state.holds_name() && (s.name == reference || s.slug == slug)).ok_or_else(|| SessionError::NotFound(format!("no session {reference}")))
     }
 
@@ -624,12 +625,12 @@ impl SessionStore {
         let wanted = wanted.trim();
         let active: Vec<Session> = self.list()?.into_iter().filter(|s| s.state.holds_name()).collect();
         let holder = |slug: &str| active.iter().find(|s| s.slug == slug).map(|s| s.name.clone());
-        let Some(taken_by) = holder(&name::slugify(wanted)) else { return Ok(wanted.to_owned()) };
+        let Some(taken_by) = holder(&slugify(wanted)) else { return Ok(wanted.to_owned()) };
         let Some(suffix) = suffix else {
             return Err(SessionError::Conflict(format!("{wanted:?} matches session {taken_by:?}")));
         };
         let suffixed = name::with_suffix(wanted, suffix);
-        match holder(&name::slugify(&suffixed)) {
+        match holder(&slugify(&suffixed)) {
             Some(taken_by) => Err(SessionError::Conflict(format!("{wanted:?} and {suffixed:?} match session {taken_by:?}"))),
             None => Ok(suffixed),
         }
@@ -653,7 +654,7 @@ pub fn new_session(id: String, name: String, path: String, remote: String, owned
     Session {
         id,
         machine: crate::LOCAL_MACHINE.to_owned(),
-        slug: name::slugify(&name),
+        slug: slugify(&name),
         name,
         repo: crate::remote::owner_repo(&remote),
         remote,

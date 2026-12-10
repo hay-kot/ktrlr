@@ -14,6 +14,7 @@ pub mod glossary;
 pub mod icons;
 pub mod log;
 mod paths;
+pub mod slug;
 pub mod surface;
 pub mod version;
 pub use paths::Paths;

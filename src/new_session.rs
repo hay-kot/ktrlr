@@ -5,6 +5,7 @@
 
 use crate::daemon::LOCAL_MACHINE;
 use crate::ui::tokens;
+use ktrlr_proto::slug::slugify;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -260,19 +261,6 @@ impl Backend for DaemonBackend {
 fn with_op_id(mut input: Value, key: &str) -> Value {
     input["op_id"] = json!(key);
     input
-}
-
-/// The daemon's slug rule (crates/sessions name.rs), to compare names before asking it.
-pub fn slugify(name: &str) -> String {
-    let mut slug = String::with_capacity(name.len());
-    for ch in name.trim().chars().flat_map(char::to_lowercase) {
-        if ch.is_ascii_alphanumeric() {
-            slug.push(ch);
-        } else if !slug.ends_with('-') {
-            slug.push('-');
-        }
-    }
-    slug.trim_matches('-').to_owned()
 }
 
 /// The first line of the prompt as a slug, else the repository's name.
@@ -1291,7 +1279,7 @@ mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
     use super::{
         Agent, Backend, Check, Failure, Mode, NewSession, Prefill, Preselect, Repo, SessionRef, WorkspaceChoice, check, create_input, default_name, direct_chat_name, looks_like_remote, machine_items,
-        name_taken, preselect, repo_item, repo_rows, slugify, with_origin,
+        name_taken, preselect, repo_item, repo_rows, with_origin,
     };
     use crate::ui::SelectItem;
     use gpui::{AppContext as _, Context, Entity, Focusable as _, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window, div};
@@ -1309,13 +1297,6 @@ mod tests {
         assert_eq!(default_name(Some(&app), "\n  Fix the Menu bar!\nmore"), "fix-the-menu-bar");
         assert_eq!(default_name(None, "   "), "");
         assert_eq!(default_name(Some(&app), &"word ".repeat(30)).len(), 59);
-    }
-
-    #[test]
-    fn slugs_match_the_daemons_rule() {
-        assert_eq!(slugify("Fix/Menu  bar"), "fix-menu-bar");
-        assert_eq!(slugify("--x--"), "x");
-        assert_eq!(slugify("ktrlr: step 5"), "ktrlr-step-5");
     }
 
     #[test]
