@@ -2,7 +2,6 @@
 
 use ktrlr_shell::DraggedPaths;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 fn validate_paths(paths: impl IntoIterator<Item = impl AsRef<str>>) -> Result<(), &'static str> {
@@ -41,24 +40,19 @@ pub(super) fn pack_folder(folder: &Path) -> Result<PathBuf, String> {
     let dir = std::env::temp_dir().join("ktrlr-drops").join(format!("{}-{}", std::process::id(), PACKS.fetch_add(1, Ordering::Relaxed)));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let pack = dir.join(name);
-    // Windows tar reads its arguments in the ANSI code page and cannot open a name outside it, so it writes an ASCII
-    // name from inside the folder and the pack is renamed after. Running in the folder keeps its name out of the
-    // entries; COPYFILE_DISABLE keeps macOS tar from adding `._` files.
-    let staged = dir.join("pack.tar");
-    let packed = Command::new("tar").env("COPYFILE_DISABLE", "1").arg("-cf").arg(&staged).arg(".").current_dir(folder).output();
-    match packed {
-        Ok(out) if out.status.success() => std::fs::rename(&staged, &pack).map(|()| pack.clone()).map_err(|e| {
-            discard_pack(&pack);
-            format!("cannot name the pack: {e}")
-        }),
-        failed => {
-            discard_pack(&pack);
-            Err(match failed {
-                Ok(out) => format!("tar could not pack it: {}", String::from_utf8_lossy(&out.stderr).trim()),
-                Err(e) => format!("cannot run tar: {e}"),
-            })
-        }
-    }
+    // Packed here, not by the system tar: Windows' tar cannot open a name outside the ANSI code page. The entries are
+    // relative to the folder, names in UTF-8, and links stay links, so [`UNPACK`]'s `tar -xf -C` reads them as it read
+    // `tar -cf pack .`.
+    let packed = std::fs::File::create(&pack).and_then(|file| {
+        let mut builder = tar::Builder::new(std::io::BufWriter::new(file));
+        builder.follow_symlinks(false);
+        builder.append_dir_all(".", folder)?;
+        std::io::Write::flush(&mut builder.into_inner()?)
+    });
+    packed.map(|()| pack.clone()).map_err(|e| {
+        discard_pack(&pack);
+        format!("cannot pack it: {e}")
+    })
 }
 
 pub(super) fn discard_pack(pack: &Path) {
@@ -223,8 +217,28 @@ mod tests {
         std::fs::write(folder.join(".hidden"), "h").unwrap();
         assert!(validate_upload(&[folder.clone()]).is_ok());
 
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("sub/a.txt", folder.join("link")).unwrap();
+        std::fs::write(folder.join("sub/Zoë 日本.txt"), "ü").unwrap();
+
         let pack = pack_folder(&folder).unwrap();
         assert_eq!(pack.file_name(), folder.file_name(), "the pack keeps the folder's name for hc put");
+        let mut names: Vec<String> = tar::Archive::new(std::fs::File::open(&pack).unwrap())
+            .entries()
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                let name = entry.path().unwrap().to_string_lossy().replace('\\', "/");
+                if entry.header().entry_type().is_symlink() { format!("{name} -> {}", entry.link_name().unwrap().unwrap().display()) } else { name }
+            })
+            .collect();
+        names.sort();
+        let mut want = vec!["./", ".hidden", "sub", "sub/Zoë 日本.txt", "sub/a.txt"];
+        if cfg!(unix) {
+            want.push("link -> sub/a.txt");
+        }
+        want.sort();
+        assert_eq!(names, want, "entries relative to the folder, names in UTF-8, a link kept as a link");
         let landed = root.0.join("landed");
         std::fs::copy(&pack, &landed).unwrap();
         discard_pack(&pack);
@@ -232,12 +246,15 @@ mod tests {
 
         #[cfg(unix)]
         {
+            use std::process::Command;
             let args = unpack_args("box", &landed.to_string_lossy());
             assert_eq!(&args[..5], ["exec", "--json", "--on", "box", "--"]);
             let unpacked = Command::new(&args[5]).args(&args[6..]).status().unwrap();
             assert!(unpacked.success());
             assert_eq!(std::fs::read_to_string(landed.join("sub/a.txt")).unwrap(), "test");
             assert_eq!(std::fs::read_to_string(landed.join(".hidden")).unwrap(), "h");
+            assert_eq!(std::fs::read_to_string(landed.join("sub/Zoë 日本.txt")).unwrap(), "ü");
+            assert_eq!(std::fs::read_link(landed.join("link")).unwrap(), PathBuf::from("sub/a.txt"));
             assert!(!root.0.join("landed.tar").exists(), "the pack is gone once unpacked");
 
             let broken = root.0.join("broken");

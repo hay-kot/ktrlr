@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Platforms
+
+#### Fixes
+
+- On Windows, a folder dropped into a terminal on another machine now copies over when its name or a file in it uses characters outside the system's ANSI code page.
+
 ## [0.1.220] - 2026-12-10
 
 ### Drive

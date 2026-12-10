@@ -48,6 +48,8 @@ fancy-regex = "0.19"
 regex = "1"
 notify = "7"
 sha2 = "0.10"
+# Packs a dropped folder for another machine. Windows' own tar cannot open a name outside the ANSI code page (t-ac75jf29).
+tar = { version = "0.4.46", default-features = false }
 
 [[test]]
 name = "shot_pixels"
