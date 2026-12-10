@@ -66,7 +66,7 @@ ktrl memory add "Run cargo through just, never bare" --scope repo/acme/api --kin
 In a session, the scope is the session's repo. In a chat, the scope is its workspace.
 
 - `--kind` is `lesson` (default), `hazard`, `convention`, `fact`, `pr` or your own word.
-- `--visibility private` hides a memory from the lists of other people. It is a filter, not a lock: anyone can read it by its id. Only your `user` scope can be private.
+- `--visibility private` hides a memory from the lists of other people. It is a filter, not a lock: anyone can read it by its id. On the Memories page, only your `user` scope can be private.
 - ktrlr refuses a memory that looks like a key, a token or a password.
 
 ## Review a memory

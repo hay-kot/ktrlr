@@ -29,7 +29,7 @@ A list of [plugins](#plugin), in a `ktrlr-plugins.yaml`. See [Plugins](../guides
 
 ## Conversation view
 
-An experimental view that shows a claude, codex or pi session as a conversation, not a terminal. See [Conversation View](../guides/conversation-view.md).
+An experimental view that shows an agent session as a conversation, not a terminal. See [Conversation View](../guides/conversation-view.md).
 
 ## Daemon
 

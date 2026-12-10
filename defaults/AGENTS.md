@@ -4108,8 +4108,9 @@ add by hand with another name still loads, and its file name is its id.
 A plugin's workflows are the files in its `workflows/` folder, with ids
 `<plugin>:<stem>` (`ktrl workflow get lab:sweep`); every workflow is a plugin's, and
 a bare id is refused with the id it has now. They load whether the plugin
-is on or not (off, they start nothing), and each starts off on a machine until
-someone switches its job on (`ktrl plugin job set workflow:lab:sweep --on true`).
+is on or not (off, they start nothing). One made by an op of a machine starts on
+there; one that arrives any other way starts off until someone switches its job on
+(`ktrl plugin job set workflow:lab:sweep --on true`; see Jobs below).
 Ops edit only plugins of your own collection that are folders: `workflow put`
 and `delete` on another collection's or an outside path's workflow are refused,
 so edit those files where they live. `piece rename` takes bare ids only; `plugin move`
@@ -4542,7 +4543,8 @@ sessions' sections and the Inbox and Workflows sections alone, and puts the sect
 (each Code tab keeps its own). Workflows have a section of their own beside Inbox: each machine is a label, then its
 workflows by title, and a row shows an alert mark with the error on hover when the workflow's file was refused or one of its
 nodes fails (otherwise the hover says when it last polled). Its + button makes a workflow (`workflow.new`), a click opens it, and a
-row's menu (the ⋮ button or a right-click) has Edit..., Refresh and Delete. The Inbox section's header has a + button
+row's menu (the ⋮ button or a right-click) has Edit..., Open in editor, Refresh, Run now, Move to plugin..., Copy to plugin... and
+Delete workflow. The Inbox section's header has a + button
 (`inbox.new`) and a folder button (`inbox_folder.new`). An inbox row's menu has Edit..., Move to folder (only when its machine has a
 folder, or it sits in one; the choices are that machine's folders and No folder) and Delete. Folders nest to any depth,
 each one's inboxes, then its folders, indented under it. A folder's menu has Edit..., New folder inside..., Move to folder...
