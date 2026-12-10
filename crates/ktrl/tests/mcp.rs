@@ -70,7 +70,12 @@ fn tools_round_trip_through_the_daemon() {
 
     let listed = mcp.request(2, "tools/list", json!({}));
     let tools = listed["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 13);
+    let mut names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    names.sort();
+    let mut tasks_ops: Vec<String> = ktrlr_ops::Catalog::all().iter().filter(|op| op.spec.toolset == "tasks").map(|op| op.spec.name.replace('.', "_")).collect();
+    tasks_ops.sort();
+    assert!(tasks_ops.contains(&"task_create".to_owned()), "{tasks_ops:?}");
+    assert_eq!(names, tasks_ops, "--tools tasks lists every op of the tasks toolset");
     assert!(tools.iter().all(|t| t["inputSchema"].is_object()));
     assert!(!s.dir.path().join("s.sock").exists(), "listing tools does not start the daemon");
 

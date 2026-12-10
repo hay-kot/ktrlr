@@ -140,6 +140,19 @@ mod tests {
         Catalog::all().select(&["tasks".to_string()]).unwrap()
     }
 
+    /// The tool names of every op that declares the `tasks` toolset, so a new tasks op needs no count bumped here.
+    fn tasks_tool_names() -> Vec<String> {
+        let mut names: Vec<String> = Catalog::all().iter().filter(|op| op.spec.toolset == "tasks").map(|op| op.spec.name.replace('.', "_")).collect();
+        names.sort();
+        names
+    }
+
+    fn names_of(tools: &[Value]) -> Vec<String> {
+        let mut names: Vec<String> = tools.iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect();
+        names.sort();
+        names
+    }
+
     #[test]
     fn initialize_echoes_supported_versions() {
         for version in SUPPORTED_VERSIONS {
@@ -160,9 +173,10 @@ mod tests {
 
     #[test]
     fn tools_list_has_schemas_for_the_negotiated_version() {
+        assert!(tasks_tool_names().contains(&"task_create".to_owned()), "the tasks toolset has its ops: {:?}", tasks_tool_names());
         let replies = run(tasks(), &[initialize("2025-06-18"), request(2, "tools/list", json!({}))]);
         let tools = replies[1]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 13);
+        assert_eq!(names_of(tools), tasks_tool_names());
         for tool in tools {
             assert!(tool["inputSchema"].is_object(), "{tool}");
             assert!(tool["outputSchema"].is_object(), "{tool}");
@@ -171,7 +185,7 @@ mod tests {
 
         let replies = run(tasks(), &[initialize("2024-11-05"), request(2, "tools/list", json!({}))]);
         let tools = replies[1]["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 13);
+        assert_eq!(names_of(tools), tasks_tool_names());
         for tool in tools {
             assert!(tool["inputSchema"].is_object(), "{tool}");
             assert!(tool.get("outputSchema").is_none(), "{tool}");
