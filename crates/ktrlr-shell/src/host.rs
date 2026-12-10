@@ -35,11 +35,6 @@ const ENTRY: &str = "main.js";
 /// 1, which is a runtime that failed to start.
 const EXIT_USAGE: i32 = 2;
 
-#[allow(dead_code)] // Also compiled as the shared `crate::host` module.
-fn main() {
-    main_with_components(crate::FrozenComponentRegistry::default());
-}
-
 /// Runs the shipped command-line host with one frozen component catalog.
 ///
 /// Embedding binaries use this entry point so command parsing, capabilities,
@@ -138,25 +133,6 @@ impl HostBrand {
     const fn gpui_shell() -> Self {
         Self::new("gpui-shell", env!("CARGO_PKG_VERSION"))
     }
-}
-
-/// Stable command classification exposed for wrapper-binary parser tests.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum InvocationKind {
-    Run,
-    Check,
-    Types,
-    Print,
-}
-
-/// Parses a command line without starting GPUI or terminating the process.
-pub fn parse_invocation(arguments: impl IntoIterator<Item = impl Into<String>>) -> Result<InvocationKind, String> {
-    parse(arguments.into_iter().map(Into::into), HostBrand::gpui_shell()).map(|invocation| match invocation {
-        Invocation::Run(_) => InvocationKind::Run,
-        Invocation::Check(_) => InvocationKind::Check,
-        Invocation::Types(_) => InvocationKind::Types,
-        Invocation::Print(_) => InvocationKind::Print,
-    })
 }
 
 /// The command line, parsed.

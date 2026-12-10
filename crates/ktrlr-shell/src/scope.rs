@@ -132,7 +132,6 @@ pub fn enter(window: &mut Window, app: &mut App, phase: ScopePhase, view: Option
 }
 
 /// Opens a scope for a runtime that the caller already knows.
-#[allow(dead_code)] // Used by the optional overlay engine and its tests.
 pub fn enter_runtime(runtime: &Rc<ShellRuntime>, window: &mut Window, app: &mut App, phase: ScopePhase, view: Option<Entity<ScriptView>>) -> (CallScopeGuard, u64) {
     let policy = view.as_ref().map(|view| view.read(app).policy()).or_else(current_policy).unwrap_or_else(crate::policy::default);
     enter_with_runtime(runtime, window, app, phase, view, policy)

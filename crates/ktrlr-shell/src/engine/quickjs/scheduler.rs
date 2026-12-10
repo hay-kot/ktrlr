@@ -305,12 +305,8 @@ pub fn drain_after_render(runtime: &Rc<ShellRuntime>, view: Entity<ScriptView>, 
 
 /// Releases every pending task and the script functions they hold.
 ///
-/// The engine should call this from `ShellRuntime::drop`, next to
-/// `callbacks.clear()` and for the same reason: a `Persistent` released after
-/// its runtime aborts the process.
-// Unused until `ShellRuntime::drop` calls it; see the module header's wiring
-// notes, which is the one change outside this file the scheduler needs.
-#[allow(dead_code)]
+/// `ShellRuntime::drop` calls this next to `callbacks.clear()`, for the same
+/// reason: a `Persistent` released after its runtime aborts the process.
 pub fn shutdown(runtime: &ShellRuntime) {
     let runtime = runtime as *const ShellRuntime;
     TASKS.with_borrow_mut(|tasks| {

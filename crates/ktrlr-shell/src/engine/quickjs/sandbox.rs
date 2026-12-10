@@ -132,7 +132,6 @@ pub fn set_strict_builtins(enabled: bool) {
 ///
 /// §19.4 requires the host to keep a visible "development mode" marker in the
 /// interface for as long as this is on.
-#[allow(dead_code)]
 pub fn set_development_mode(enabled: bool) {
     DEVELOPMENT_MODE.store(enabled, Ordering::Relaxed);
 }
@@ -378,7 +377,6 @@ pub(super) fn install_process(ctx: &Ctx<'_>) -> JsResult<()> {
 ///
 /// The engine owns the `Runtime`, so it has to apply this — see the module
 /// header for the exact lines.
-#[allow(dead_code)]
 pub fn memory_limit_bytes() -> usize {
     256 * 1024 * 1024
 }
@@ -388,7 +386,6 @@ pub fn memory_limit_bytes() -> usize {
 /// QuickJS's default is 256 KiB. Deep recursion in an application should surface
 /// as a `RangeError` the script can report, not as a native stack overflow,
 /// which is a process abort and takes the host with it.
-#[allow(dead_code)]
 pub fn max_stack_size_bytes() -> usize {
     1024 * 1024
 }
@@ -427,7 +424,6 @@ impl Default for Budgets {
 ///
 /// The engine owns the `Runtime`, so it has to install this — see the module
 /// header.
-#[allow(dead_code)]
 pub fn interrupt_handler() -> impl FnMut() -> bool + 'static {
     deadline(Budgets::default())
 }
