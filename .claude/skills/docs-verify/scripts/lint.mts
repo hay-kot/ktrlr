@@ -93,7 +93,10 @@ for (const file of process.argv.slice(2)) {
     }
     if (fence !== null) {
       if (lang === "sh" || lang === "bash" || lang === "shell") {
-        for (const p of checkKtrl(line)) problems.push(`${at}: ${p}`);
+        // A line can hold several commands: `$(ktrl drive path)`, pipes, `&&`.
+        for (const part of line.split(/\$\(|\)|\||&&|;/)) {
+          for (const p of checkKtrl(part)) problems.push(`${at}: ${p}`);
+        }
         if (/^\s*\$ /.test(line)) problems.push(`${at}: no \`$\` prompt in a command block`);
       }
       return;
