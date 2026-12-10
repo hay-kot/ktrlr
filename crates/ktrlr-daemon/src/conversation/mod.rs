@@ -777,6 +777,9 @@ pub(crate) fn place_new(inner: &Arc<Inner>, session: &str, terminal: Option<&str
 
 /// Starts the agent `place_new` placed, now that its session is active, and sends `prompt` as its first message.
 pub(crate) fn start_new(inner: &Arc<Inner>, session: &str, terminal: Option<&str>, prompt: Option<&str>) -> Result<(), RpcError> {
+    let record = resolve(&inner.state(), session)?;
+    let placed = slot(inner, &record, terminal, agent_command(inner, &record).unwrap_or_default())?;
+    crate::claude_trust::trust_for(inner, &placed.command, std::path::Path::new(&record.path));
     let view = show(inner, session, terminal)?;
     inner.state().hub.publish(Topic::Sessions, "conversation.changed", serde_json::to_value(view).expect("a view is JSON"));
     if let Some(text) = prompt.filter(|p| !p.trim().is_empty()) {
@@ -1755,6 +1758,7 @@ fn ensure_process(inner: &Arc<Inner>, slot: &Slot, agent: Agent) -> Result<Arc<M
     if let Some(stdin) = inner.state().conversations.by_key.get(key).and_then(|c| c.process.as_ref().map(|p| Arc::clone(&p.stdin))) {
         return Ok(stdin);
     }
+    crate::claude_trust::trust_for(inner, command, std::path::Path::new(&session.path));
     let settings = settings_of(session);
     let (line, mut driver) = agent.adapter().launch(inner, slot, &settings)?;
     let opening = driver.start();

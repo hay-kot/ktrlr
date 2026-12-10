@@ -1,4 +1,4 @@
-//! Marks a chat's workspace folder trusted in Claude Code's global config before claude starts there, so a new
+//! Marks a chat's workspace folder, and the checkout of an agent that starts in the conversation view, trusted in Claude Code's global config before claude starts there, so a new
 //! workspace's first chat does not stop on "Is this a project you trust?" with its prompt waiting (t-pwsvrgt6).
 //! Hive does the same for its checkouts. It sets one key, `projects.<folder>.hasTrustDialogAccepted`, and only for
 //! folders the daemon starts claude in; the rest of the person's config is written back as it was read.
@@ -16,6 +16,20 @@ pub(crate) fn config_file(config_dir: Option<&Path>) -> Option<PathBuf> {
     match dir {
         Some(dir) => Some(dir.join(".claude.json")),
         None => std::env::home_dir().map(|home| home.join(".claude.json")),
+    }
+}
+
+/// Trusts `dir` for claude before the daemon starts `command` there, when `command` runs claude. claude asks whether to
+/// trust a folder it has not seen: a chat's prompt waits behind that question, and an agent that runs in the
+/// conversation view (where claude's structured mode skips it) meets it when the person switches it to a terminal
+/// (t-vmrnnwoa). A failed write only brings the question back, so it is logged and the agent starts anyway.
+pub(crate) fn trust_for(inner: &crate::Inner, command: &str, dir: &Path) {
+    if ::workspaces::command::program(command) != "claude" {
+        return;
+    }
+    let Some(file) = config_file(inner.options.claude_config_dir.as_deref()) else { return };
+    if let Err(error) = trust(&file, dir) {
+        tracing::warn!(file = %file.display(), folder = %dir.display(), %error, "could not mark the folder trusted for claude");
     }
 }
 

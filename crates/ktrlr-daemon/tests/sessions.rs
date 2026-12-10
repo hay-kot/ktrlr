@@ -11290,6 +11290,37 @@ fn an_agents_open_in_setting_picks_the_view_its_new_sessions_and_tabs_start_in()
     assert_eq!(conn.call("conversation.show", json!({"session": first})).unwrap()["view"], "conversation", "a restart keeps the view the agent was left in");
 }
 
+/// claude's structured mode skips its folder-trust question, so an agent that starts in the conversation view would meet
+/// it only when the person switches it to a terminal. The daemon trusts the checkout first, as it does a chat's folder
+/// (t-vmrnnwoa).
+#[test]
+fn a_session_whose_agent_starts_in_the_conversation_view_has_its_checkout_trusted_for_claude() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["config"]})).unwrap();
+    let bin = h.dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let claude = bin.join("claude");
+    std::fs::write(&claude, STUB_CLAUDE).unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::create_dir_all(&h.paths.config_home).unwrap();
+    std::fs::write(h.paths.config_home.join("daemon.json"), json!({"agents": {"open_in": {"claude": "conversation"}}}).to_string()).unwrap();
+    sub.event_until(|kind, _| kind == "config.changed");
+    let config = h.paths.data_home.join("claude/.claude.json");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(&config, json!({"numStartups": 3}).to_string()).unwrap();
+
+    let folder = h.folder("convo");
+    let id = create_id(&mut conn, json!({"name": "convo", "path": &folder, "agent": claude.to_string_lossy()}));
+    assert_eq!(conn.call("conversation.show", json!({"session": id})).unwrap()["view"], "conversation");
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+    let resolved = std::fs::canonicalize(&folder).unwrap();
+    assert_eq!(file["projects"][resolved.to_string_lossy().as_ref()]["hasTrustDialogAccepted"], true, "{file}");
+    assert_eq!(file["numStartups"], 3, "the rest of the person's config stays");
+}
+
 #[test]
 fn a_daemon_json_with_agents_views_moves_them_to_agents_open_in_at_start() {
     let h = Harness::start_seeded(|paths, _| {
