@@ -5596,6 +5596,28 @@ fn a_person_comments_replies_and_sends_the_review_to_the_agent() {
 }
 
 #[test]
+fn a_diff_read_after_an_outside_edit_shows_the_edit_once_diff_changed_says_so() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = review_checkout_with(&h, &[("notes.txt", "first\n")], |work| std::fs::write(work.join("notes.txt"), "second\n").unwrap());
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
+    let id = create_id(&mut conn, json!({"name": "Edited", "path": folder, "agent": "claude"}));
+    // The poll's first read of a checkout only records its fingerprint; diff.changed goes out when a later read moves it.
+    // Once it has one, a read is kept for that fingerprint.
+    sub.event_until(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && !data["git"].is_null());
+    let files = |conn: &mut Conn| conn.call("diff.files", json!({"session": id, "paths": ["notes.txt"]})).unwrap().to_string();
+    let before = files(&mut conn);
+    assert!(before.contains("second") && !before.contains("third"), "{before}");
+    assert_eq!(files(&mut conn), before, "an unchanged checkout reads the same");
+
+    std::fs::write(std::path::Path::new(&folder).join("notes.txt"), "third and longer\n").unwrap();
+    sub.event_until(|kind, data| kind == "diff.changed" && data["session"].as_str().is_some_and(|session| id.ends_with(session)));
+    let after = files(&mut conn);
+    assert!(after.contains("third and longer"), "the read after diff.changed has the edit: {after}");
+}
+
+#[test]
 fn a_file_comment_fits_binary_deleted_and_renamed_files_and_goes_out_by_path() {
     let h = Harness::start();
     let mut conn = h.conn();

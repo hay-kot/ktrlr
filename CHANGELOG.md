@@ -6,6 +6,7 @@
 
 #### Improvements
 
+- A diff pane in a big checkout opens and scrolls faster: the daemon works out the list of changed files once for each state of the checkout, not again for every block of files the pane reads.
 - In the Conversation view, the subagents chip under the message box turns green with a spinner while any subagent runs, red after one fails until your next message, and opens a list of every subagent with its status, kind, time and the last thing it did.
 
 #### Fixes

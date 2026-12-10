@@ -24,7 +24,7 @@ pub fn diff_handlers(router: &mut Router) {
         let Ok(dir) = checkout else {
             return Ok(DiffChangesOut { machine: LOCAL.to_owned(), session, unavailable: checkout.err(), ..Default::default() });
         };
-        match Repo::new(&dir).changes(&input.target.target()) {
+        match changes(inner, &session, &dir, &input.target.target()) {
             Ok((changes, _)) => Ok(DiffChangesOut { machine: LOCAL.to_owned(), session, unavailable: None, changes }),
             Err(GitError::NotARepository) => Ok(DiffChangesOut { machine: LOCAL.to_owned(), session, unavailable: Some(not_a_repository(&dir)), ..Default::default() }),
             Err(e) => Err(git_error(e)),
@@ -32,16 +32,14 @@ pub fn diff_handlers(router: &mut Router) {
     });
     router.bind_free::<DiffFiles>(|inner, _, input| {
         let (session, dir) = readable(inner, &input.session)?;
-        let repo = Repo::new(&dir);
-        let (changes, range) = repo.changes(&input.target.target()).map_err(git_error)?;
-        let files = repo.file_diffs(&range, &changes.files, &input.paths);
+        let (changes, range) = changes(inner, &session, &dir, &input.target.target()).map_err(git_error)?;
+        let files = Repo::new(&dir).file_diffs(&range, &changes.files, &input.paths);
         Ok(DiffFilesOut { machine: LOCAL.to_owned(), session, files })
     });
     router.bind_free::<DiffContext>(|inner, _, input| {
         let (session, dir) = readable(inner, &input.session)?;
-        let repo = Repo::new(&dir);
-        let (changes, range) = repo.changes(&input.target.target()).map_err(git_error)?;
-        let rows = repo.context(&range, &changes.files, &input.path, input.from, input.to).map_err(git_error)?;
+        let (changes, range) = changes(inner, &session, &dir, &input.target.target()).map_err(git_error)?;
+        let rows = Repo::new(&dir).context(&range, &changes.files, &input.path, input.from, input.to).map_err(git_error)?;
         Ok(DiffContextOut { machine: LOCAL.to_owned(), session, rows })
     });
     router.bind_free::<DiffBranches>(|inner, _, input| {
@@ -85,6 +83,45 @@ fn locate(dir: &Path, path: &str) -> Result<PathBuf, RpcError> {
 /// The session's id and its checkout folder, or why it has none to read. A
 /// missing checkout is an answer, not a failure: a chat or a recycled session
 /// simply has nothing to diff.
+/// The last change list read for each session and target, with the checkout fingerprint it was read at.
+type ReadChanges = std::collections::HashMap<(String, String), (String, gitdiff::Changes, gitdiff::DiffRange)>;
+
+static READ_CHANGES: std::sync::Mutex<Option<ReadChanges>> = std::sync::Mutex::new(None);
+
+/// At most this many change lists are kept: one per open diff pane is the usual case.
+const KEPT_CHANGES: usize = 32;
+
+/// `Repo::changes`, read again only when the session's checkout fingerprint moved since the last read for this target.
+///
+/// A diff pane reads diff.changes and then diff.files for each window of 200 files, and each read ran every git command
+/// of the change list again (t-9vcsgazv: up to 1 s each). The fingerprint is the one the git status poll keeps
+/// (`live.diff`): it moves with HEAD, the index, every entry and each changed file's size and mtime, and `diff.changed`
+/// goes out when it does, which is when the app reads again. Between an edit and the next poll, a cached answer is the
+/// list the pane already shows, and the poll's `diff.changed` reads both again. A session the poll has not read yet has
+/// no fingerprint and is never cached.
+fn changes(inner: &Arc<Inner>, session: &str, dir: &Path, target: &gitdiff::Target) -> Result<(gitdiff::Changes, gitdiff::DiffRange), GitError> {
+    let fingerprint = inner.state().live.diff.get(session).cloned();
+    let key = (session.to_owned(), format!("{target:?}"));
+    if let Some(fingerprint) = &fingerprint {
+        let read = READ_CHANGES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((at, changes, range)) = read.as_ref().and_then(|read| read.get(&key))
+            && at == fingerprint
+        {
+            return Ok((changes.clone(), range.clone()));
+        }
+    }
+    let (changes, range) = Repo::new(dir).changes(target)?;
+    if let Some(fingerprint) = fingerprint {
+        let mut read = READ_CHANGES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let read = read.get_or_insert_default();
+        if read.len() >= KEPT_CHANGES && !read.contains_key(&key) {
+            read.clear();
+        }
+        read.insert(key, (fingerprint, changes.clone(), range.clone()));
+    }
+    Ok((changes, range))
+}
+
 fn checkout(inner: &Arc<Inner>, reference: &str) -> Result<(String, Result<PathBuf, String>), RpcError> {
     let session = resolve(&inner.state(), reference)?;
     let folder = if session.kind == Kind::Chat {
