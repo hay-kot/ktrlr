@@ -41,7 +41,7 @@ Draft reasons. Hayden to confirm or correct each before this goes on the site.
 - New icon art, not herdr's ram.
 - Installs its own pinned herdr-core under `~/.local/share/ktrlr/` and runs it in its own core session (`HC_SESSION=ktrlr`), so ktrlr and herdr-app do not share a core version or see each other's terminals.
 - Updates come from ktrlr's GitHub releases, never herdr's feeds.
-- Removed herdr's feedback and telemetry features. ktrlr collects no usage data.
+- Removed herdr's feedback feature and its usage report. ktrlr sends only one anonymous count a day.
 - Added the `ktrl` daemon and CLI, coding sessions, tasks, runs, pages, chats and agent workspaces, schedules and pins.
 
 ## What we kept, on purpose

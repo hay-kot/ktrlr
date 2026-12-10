@@ -99,8 +99,9 @@ Both run with your access, like a shell script. See [Layouts and mods](../docs/m
 
 ## What talks to the network
 
-The app has no analytics or telemetry and sends nothing to herdr. (The website, ktrlr.app, counts page views with Plausible. See [Security and privacy](../docs/security.md#usage-data).) These reach the network:
+The app sends nothing to herdr. It sends one anonymous count a day to ktrlr's own Plausible, and the website, ktrlr.app, counts page views there too. See [Security and privacy](../docs/security.md#usage-data). These reach the network:
 
+- **Daily active count:** an installed app posts one event a day with its version, OS, architecture and channel. Turn it off in Settings > Updates.
 - **herdr-core download:** the app fetches the pinned herdr-core from `releases.herdr.dev`. This is the only herdr server ktrlr contacts.
 - **Updates:** an installed app checks ktrlr's GitHub releases. Adding a machine can download `ktrl` from them.
 - **Your machines:** ssh, to the hosts you add.

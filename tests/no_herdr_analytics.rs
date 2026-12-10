@@ -1,7 +1,8 @@
-//! ktrlr carries no analytics and talks to herdr only to download the pinned herdr-core (Hayden, t-udef0zre; AGENTS.md "How we
-//! build ktrlr"). The app's usage report, its Settings page and its mod API are gone, and this guard keeps them from coming back:
-//! it fails on an analytics or telemetry identifier, or on a herdr host, anywhere in the code, the shipped defaults, the scripts
-//! and the docs, outside the few places below, each with its reason.
+//! ktrlr talks to herdr only to download the pinned herdr-core, and carries no usage report (Hayden, t-udef0zre; AGENTS.md
+//! "How we build ktrlr"). Its one collector is the daily active count in src/daily_count.rs (Hayden, t-c8v1udtj): one
+//! anonymous event a day to his own Plausible. This guard keeps anything else from coming back: it fails on an analytics or
+//! telemetry identifier, or on a herdr host, anywhere in the code, the shipped defaults, the scripts and the docs, outside
+//! the few places below, each with its reason.
 
 mod source;
 
@@ -34,21 +35,20 @@ const GTM_MESSAGING: &str = "plugins/ktrlr-gtm/workspaces/gtm/docs/messaging.md"
 const GTM_SITE_DESIGN: &str = "plugins/ktrlr-gtm/workspaces/gtm/docs/site-design.md";
 const GTM_WHY_FORK: &str = "plugins/ktrlr-gtm/workspaces/gtm/docs/why-fork.md";
 
-/// `(file, text on the line, why)`: a line that names analytics to say ktrlr has none.
+/// `(file, text on the line, why)`: a line that names analytics or telemetry on purpose.
 const ALLOWED_WORDS: &[(&str, &str, &str)] = &[
-    ("docs/security.md", "has no analytics or telemetry", "says ktrlr collects nothing"),
-    ("site/docs/concepts/how-ktrlr-works.md", "has no analytics or telemetry", "says ktrlr collects nothing"),
-    // Hayden asked for page view counts on the website (t-gtwjgpez): his self-hosted, cookieless Plausible, on ktrlr.app only.
-    // The app and the daemon still carry none; these lines are the site's snippet and the docs that say so.
-    ("src/daily_count.rs", "https://analytics.hay-kot.dev/api/event", "the daily active count's one endpoint, Hayden's own Plausible (t-c8v1udtj)"),
+    // Hayden asked for page view counts on the website (t-gtwjgpez) and a daily active count from installed apps
+    // (t-c8v1udtj), both on his self-hosted Plausible. src/daily_count.rs is the one collector the app may have:
+    // a second file that names the endpoint or the off switch fails here.
+    ("src/daily_count.rs", "https://analytics.hay-kot.dev/api/event", "the daily active count's one endpoint (t-c8v1udtj)"),
     ("src/daily_count.rs", "DO_NOT_TRACK", "the daily active count honors the standard off switch (t-c8v1udtj)"),
+    ("docs/security.md", "`https://analytics.hay-kot.dev/api/event`", "says where the daily active count goes"),
+    ("docs/security.md", "set `DO_NOT_TRACK=1` or `KTRLR_DAILY_COUNT=0`", "says how to turn the daily active count off for one run"),
+    ("defaults/AGENTS.md", "`DO_NOT_TRACK=1`,", "tells agents how to turn the daily active count off for one run"),
     ("site/overrides/partials/plausible.html", "<!-- Privacy-friendly analytics by Plausible -->", "the website's page view script, Hayden's own Plausible"),
     ("site/overrides/partials/plausible.html", "https://analytics.hay-kot.dev/js/", "the website's page view script, Hayden's own Plausible"),
-    ("docs/security.md", "The website, ktrlr.app, uses Plausible: a cookieless analytics script", "says the website counts page views and the app sends nothing"),
-    (GTM_MESSAGING, "- No telemetry.", "the marketing copy says ktrlr collects nothing, and contrasts herdr-app"),
-    (GTM_MESSAGING, "Telemetry stance: there is none", "the marketing copy says ktrlr collects nothing"),
+    ("docs/security.md", "The website, ktrlr.app, uses Plausible too: a cookieless analytics script", "says the website counts page views"),
     (GTM_WHY_FORK, "Usage telemetry is on by default in its releases", "the fork story describes herdr-app"),
-    (GTM_WHY_FORK, "Removed herdr's feedback and telemetry features", "the fork story says what the fork removed"),
 ];
 
 fn analytics() -> Regex {
@@ -145,6 +145,14 @@ fn a_planted_report_or_herdr_host_fails_the_guard() {
     assert!(strays("src/core_bin.rs", "const RELEASES: &str = \"https://releases.herdr.dev\";").is_empty());
     assert!(strays("src/x.rs", "#[cfg(test)]\nmod tests {\n    const R: &str = \"https://herdr.dev\";\n}").is_empty(), "test code is not scanned");
     assert!(strays("src/x.rs", "// herdr-core runs every terminal").is_empty());
+}
+
+#[test]
+fn only_the_daily_count_module_may_name_its_endpoint() {
+    let sender = r#"const ENDPOINT: &str = "https://analytics.hay-kot.dev/api/event";"#;
+    assert!(strays("src/daily_count.rs", sender).is_empty());
+    assert_eq!(strays("src/second_count.rs", sender).len(), 1, "a second collector must fail the guard");
+    assert_eq!(strays("src/second_count.rs", r#"std::env::var("DO_NOT_TRACK")"#).len(), 1);
 }
 
 #[test]

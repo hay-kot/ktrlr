@@ -61,11 +61,17 @@ ktrlr do app.settings '{"section": "updates"}'
 
 `app.update` restarts into a downloaded update. `app.update_core` installs a waiting herdr-core.
 
+## Daily active count
+
+An installed app sends one anonymous event a day, so the ktrlr author can count active installs. It carries the app's version, OS, architecture and channel, and nothing else. Builds from source never send it. Turn it off with the switch in Settings > Updates or `updates.daily_count` in `settings.json`. [Security and privacy](../docs/security.md#usage-data) has the details and the switches for one run.
+
 ## Settings and files
 
 | Setting or file | What it does |
 | --- | --- |
 | `settings.json` `updates.channel` | `stable` or `dev`. |
+| `settings.json` `updates.daily_count` | `false` stops the daily active count. On when unset. |
+| `daily-count.json` | The last UTC day the count went out. Written by ktrlr. |
 | `daemon.json` `updates.channel` | The channel `ktrl update` follows on a machine with no app. |
 | `settings.json` `machine_update_prompt` | `false` stops the "Update your machines" dialog. |
 | `update-notes.json` | Last started version and shown highlights. Written by ktrlr. |

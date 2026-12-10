@@ -84,8 +84,22 @@ The server is the one at the address you gave; [Deploying Ktrlr Cloud](cloud-dep
 
 ## Usage data
 
-The ktrlr app collects no usage data and has no analytics or telemetry. Its only contact with herdr is the download of the pinned herdr-core from releases.herdr.dev (on WSL, through core's own `install.sh` from there). The app's update checks read ktrlr's GitHub releases, and mods can make their own network requests.
+An installed ktrlr app sends one anonymous count a day, so the ktrlr author knows how many installs are in use. Once per UTC day it posts an `App active` event to the ktrlr.app site on Plausible, self-hosted by the ktrlr author at `https://analytics.hay-kot.dev/api/event`.
 
-The website, ktrlr.app, uses Plausible: a cookieless analytics script, self-hosted by the ktrlr author, that counts page views. It runs on the website only. The app sends nothing to it. Pages with a diagram load the mermaid library from unpkg.com.
+The event carries the app's version, operating system, CPU architecture and release channel. Nothing else: no install id, user or host name, paths, repos, sessions, agents or terminal content. Plausible sees the connection's IP address, hashes it with a salt that changes every day, and does not store it. The app remembers the last day it sent in `daily-count.json` in its config folder, so it sends at most once a day; a day it can't reach the server is skipped. Builds from source never send it, and neither does the daemon.
+
+It is on by default. Turn it off with the switch in Settings > Updates, or in `settings.json`:
+
+```json
+{ "updates": { "daily_count": false } }
+```
+
+For one run, set `DO_NOT_TRACK=1` or `KTRLR_DAILY_COUNT=0`. A run with `CI` set never sends.
+
+Not sent yet: a coming release turns it on.
+
+The app sends nothing else, and nothing to herdr. Its only contact with herdr is the download of the pinned herdr-core from releases.herdr.dev (on WSL, through core's own `install.sh` from there). The app's update checks read ktrlr's GitHub releases, and mods can make their own network requests.
+
+The website, ktrlr.app, uses Plausible too: a cookieless analytics script, self-hosted by the ktrlr author, that counts page views on the website. Pages with a diagram load the mermaid library from unpkg.com.
 
 [Back to Ktrlr](../README.md)

@@ -1876,8 +1876,11 @@ What's about the user, never a look:
   card) and checks at once; the card also lists the known issues of the version you run and
   says when that version was withdrawn from stable, with why (nothing to do: the app takes
   the next stable). A build from source has no channel. `daily_count` (default `true`) is
-  the switch for an installed release's one anonymous daily active count; this build does not
-  send it yet.
+  the switch for an installed release's one anonymous daily active count: once per UTC day
+  an `App active` event with the app's version, OS, architecture and channel, and nothing
+  else, to the ktrlr.app site on the author's Plausible. `DO_NOT_TRACK=1`,
+  `KTRLR_DAILY_COUNT=0` or a set `CI` turn it off for one run; builds from source never
+  send. This build does not send it yet.
 - `editor`: where `file.edit` opens a file: `"terminal"` (default: `$VISUAL`
   or `$EDITOR` in a pane beside, on the file's machine), `"zed"` or `"code"`
   (through their URL; a file on another machine opens in their ssh remote mode,
