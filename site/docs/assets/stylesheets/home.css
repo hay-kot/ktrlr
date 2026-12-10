@@ -311,12 +311,12 @@ p { color: var(--muted); margin: 0 0 16px; }
 .demo-nav svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .demo-prev { left: -20px; }
 .demo-next { right: -20px; }
-.demo-caption { text-align: center; margin: 22px auto 0; max-width: 62ch; min-height: 3em; font-size: 14px; color: var(--muted); }
+.demo-caption { text-align: center; margin: 22px auto 0; max-width: 62ch; min-height: 2lh; font-size: 14px; color: var(--muted); }
 @media (max-width: 640px) {
   .demo-nav { display: none; }
   .demo-tabs { justify-content: flex-start; gap: 0; }
   .demo-tabs [role="tab"] { font-size: 12px; padding: 8px 9px 10px; }
-  .demo-caption { min-height: 4.5em; }
+  .demo-caption { min-height: 4lh; }
 }
 .shot-note { text-align: center; margin: 22px 0 0; font-size: 11px; color: var(--faint); }
 .shot-note::before { content: "// "; }
