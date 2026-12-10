@@ -10,6 +10,8 @@
 //! time after the process ended, which also covers a grandchild that keeps the pipe on purpose and
 //! children started by code that does not use `spawn`.
 
+pub mod tree;
+
 use std::io::{self, Read};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc;

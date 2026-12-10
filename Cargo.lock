@@ -4881,13 +4881,11 @@ name = "ktrlr-gitdiff"
 version = "0.1.0"
 dependencies = [
  "ktrlr-spawn",
- "libc",
  "schemars",
  "serde",
  "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.21",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5062,6 +5060,11 @@ dependencies = [
 [[package]]
 name = "ktrlr-spawn"
 version = "0.1.0"
+dependencies = [
+ "libc",
+ "tempfile",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "ktrlr-tasks"

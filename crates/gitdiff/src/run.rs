@@ -105,10 +105,10 @@ impl Git {
         }
         command.args(args).envs(GIT_ENV).envs(self.env.iter().map(|(k, v)| (k, v))).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         if self.timeout.is_some() {
-            tree::own_group(&mut command);
+            spawn::tree::own_tree(&mut command);
         }
         let mut child = spawn::spawn(&mut command).map_err(|e| GitError::Io(format!("cannot run git: {e}")))?;
-        let tree = self.timeout.map(|_| tree::Tree::attach(&child));
+        let tree = self.timeout.map(|_| spawn::tree::Tree::attach(&child));
         let stdout_cap = self.stdout_cap.map_or(usize::MAX, |cap| cap.saturating_add(1));
         let out = spawn::Drain::start_capped(child.stdout.take(), stdout_cap);
         let err = spawn::Drain::start_capped(child.stderr.take(), self.stderr_cap.unwrap_or(usize::MAX));
@@ -147,94 +147,6 @@ impl Git {
             stdout.truncate(cap);
         }
         Ok((Ok(GitOutput { success: status.success(), stdout, stderr, overflowed }), out_closed && err_closed))
-    }
-}
-
-/// Everything a timed git call started, killed as one when it times out. A git that ends in time leaves what it
-/// started alone: `git gc --auto` and the like run on after it on purpose.
-mod tree {
-    use std::process::{Child, Command};
-
-    #[cfg(unix)]
-    pub(super) fn own_group(command: &mut Command) {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
-
-    #[cfg(not(unix))]
-    pub(super) fn own_group(_command: &mut Command) {}
-
-    #[cfg(unix)]
-    pub(super) struct Tree(libc::pid_t);
-
-    #[cfg(unix)]
-    impl Tree {
-        pub(super) fn attach(child: &Child) -> Tree {
-            Tree(libc::pid_t::try_from(child.id()).unwrap_or(0))
-        }
-
-        pub(super) fn kill(&self) {
-            if self.0 > 0 {
-                // SAFETY: killpg takes plain integers. git still runs here, so its group exists and is git's.
-                unsafe {
-                    libc::killpg(self.0, libc::SIGKILL);
-                }
-            }
-        }
-    }
-
-    /// A job object holding git. Git joins it right after it starts, before it has read its config, so a hook
-    /// cannot start outside it in practice; a suspended start would close that gap but needs an undocumented resume.
-    #[cfg(windows)]
-    pub(super) struct Tree(windows_sys::Win32::Foundation::HANDLE);
-
-    #[cfg(windows)]
-    impl Tree {
-        pub(super) fn attach(child: &Child) -> Tree {
-            use std::os::windows::io::AsRawHandle;
-            use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
-            // SAFETY: plain Win32 calls on a handle this function owns and the child's live process handle.
-            unsafe {
-                let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-                if !job.is_null() {
-                    AssignProcessToJobObject(job, child.as_raw_handle());
-                }
-                Tree(job)
-            }
-        }
-
-        pub(super) fn kill(&self) {
-            if !self.0.is_null() {
-                // SAFETY: the job handle is open until drop.
-                unsafe {
-                    windows_sys::Win32::System::JobObjects::TerminateJobObject(self.0, 1);
-                }
-            }
-        }
-    }
-
-    #[cfg(windows)]
-    impl Drop for Tree {
-        fn drop(&mut self) {
-            if !self.0.is_null() {
-                // SAFETY: the handle came from CreateJobObjectW and closes once.
-                unsafe {
-                    windows_sys::Win32::Foundation::CloseHandle(self.0);
-                }
-            }
-        }
-    }
-
-    #[cfg(not(any(unix, windows)))]
-    pub(super) struct Tree;
-
-    #[cfg(not(any(unix, windows)))]
-    impl Tree {
-        pub(super) fn attach(_child: &Child) -> Tree {
-            Tree
-        }
-
-        pub(super) fn kill(&self) {}
     }
 }
 
