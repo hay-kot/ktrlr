@@ -8,6 +8,22 @@
 
 - The Conversation view no longer has a rail with Plan, Changes and Subagents beside a wide pane, or the header button that showed it. The view is the conversation alone. The todo card in the feed still shows the agent's plan, the status bar still shows the changes, and the context line still lists the subagents.
 
+#### Fixes
+
+- A diff pane left open on a removed session stops asking the daemon for its reviews, and a failed read is logged once instead of on every daemon event.
+
+### Plugins
+
+#### Fixes
+
+- A mod that misuses a method (a `tooltip` on an `svg`, a state style on a `Switch`) now logs the warning once, not on every frame. One such call filled most of a day's app.log. The page bar's filter mark and the notifications switch no longer make these warnings.
+
+### Drive
+
+#### Fixes
+
+- Text in a mermaid diagram now draws in the app's own fonts, and opening a document with diagrams no longer logs a line for each part of an SVG the renderer skips.
+
 ### Tasks
 
 #### Fixes

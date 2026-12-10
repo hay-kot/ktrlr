@@ -1171,8 +1171,11 @@ impl DiffView {
                             this.apply_state(state, cx);
                         }
                         Err(e) => {
-                            tracing::warn!("diff pane: reading reviews failed: {e}");
-                            this.reviews_failed = true;
+                            // A read retries on every daemon event, so a lasting failure is logged once, not on each.
+                            if !this.reviews_failed {
+                                tracing::warn!("diff pane: reading reviews failed: {e}");
+                            }
+                            this.reviews_failed = !e.session_gone;
                         }
                     }
                 }
@@ -3319,6 +3322,9 @@ mod tests {
         reviews: Arc<Mutex<ReviewState>>,
         /// review.state fails, as it does before the daemon answers.
         no_daemon: Arc<Mutex<bool>>,
+        /// review.state fails because the daemon no longer has the session.
+        session_gone: Arc<Mutex<bool>>,
+        state_reads: Arc<Mutex<u32>>,
         dismissed: Arc<Mutex<Vec<Dismiss>>>,
         seen_calls: Arc<Mutex<u32>>,
         /// The target and write of each `review.comment` call.
@@ -3339,6 +3345,8 @@ mod tests {
                 changes: self.changes.clone(),
                 reviews: self.reviews.clone(),
                 no_daemon: self.no_daemon.clone(),
+                session_gone: self.session_gone.clone(),
+                state_reads: self.state_reads.clone(),
                 dismissed: self.dismissed.clone(),
                 seen_calls: self.seen_calls.clone(),
                 comments: self.comments.clone(),
@@ -3384,9 +3392,13 @@ mod tests {
             };
             Ok(marks.clone())
         }
-        fn state(&self, _: &str) -> Result<ReviewState, String> {
+        fn state(&self, _: &str) -> Result<ReviewState, super::data::ReadFailure> {
+            *self.state_reads.lock().unwrap() += 1;
             if *self.no_daemon.lock().unwrap() {
                 return Err("no ktrl daemon answers".into());
+            }
+            if *self.session_gone.lock().unwrap() {
+                return Err(super::data::ReadFailure { message: "no session s-gone".into(), session_gone: true });
             }
             Ok(self.reviews.lock().unwrap().clone())
         }
@@ -3913,6 +3925,21 @@ mod tests {
             assert_eq!((v.cards.len(), v.reviews_failed), (3, false), "the cards show once the daemon answers");
             assert_eq!((v.refs.clone(), v.refs_failed), (vec!["refs/remotes/origin/dev".to_owned()], false));
         });
+    }
+
+    /// A pane left open on a session the daemon removed reads its reviews once and stops: each daemon event would
+    /// otherwise read again, fail the same way and log it.
+    #[gpui::test]
+    fn a_pane_on_a_gone_session_stops_reading_its_reviews(cx: &mut TestAppContext) {
+        let fake = Fake { changes: changed(2), ..Fake::default() };
+        *fake.session_gone.lock().unwrap() = true;
+        let spare = fake.spare();
+        let (view, cx) = open(cx, fake);
+        let reads = *spare.state_reads.lock().unwrap();
+        assert!(reads > 0, "the pane reads its reviews when it opens");
+        view.update(cx, |v, cx| v.on_daemon_news(cx));
+        cx.run_until_parked();
+        assert_eq!(*spare.state_reads.lock().unwrap(), reads, "a gone session is not read again on the daemon's news");
     }
 
     #[gpui::test]

@@ -382,6 +382,31 @@ pub fn span_quote(rows: &[&Row], start: (Side, u32), end: (Side, u32)) -> Option
 
 /// Where the view reads its diff: the daemon in the app, a fake in tests. Calls block, so the
 /// view makes them on the background executor.
+/// Why a read failed. A read for a session the daemon no longer has will fail the same way every time.
+#[derive(Debug)]
+pub struct ReadFailure {
+    pub message: String,
+    pub session_gone: bool,
+}
+
+impl From<String> for ReadFailure {
+    fn from(message: String) -> Self {
+        ReadFailure { message, session_gone: false }
+    }
+}
+
+impl From<&str> for ReadFailure {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
+impl std::fmt::Display for ReadFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
 pub trait DiffSource: Send + Sync + 'static {
     fn changes(&self, session: &str, target: &Target) -> Result<Changes, String>;
     fn files(&self, session: &str, target: &Target, paths: &[String]) -> Result<Vec<FileDiff>, String>;
@@ -394,7 +419,7 @@ pub trait DiffSource: Send + Sync + 'static {
     /// Marks a file viewed at `version`, or clears it (`review.viewed`), and answers every mark.
     fn set_viewed(&self, session: &str, path: &str, version: &str, viewed: bool) -> Result<ViewedMarks, String>;
     /// The session's open agent reviews and whether the person has looked at them yet.
-    fn state(&self, session: &str) -> Result<ReviewState, String>;
+    fn state(&self, session: &str) -> Result<ReviewState, ReadFailure>;
     /// Dismisses one comment or one whole review; answers the session's state after it.
     fn dismiss(&self, session: &str, target: Dismiss) -> Result<ReviewState, String>;
     /// Records that the person looked at the session's reviews.
@@ -605,8 +630,9 @@ impl DiffSource for DaemonSource {
         read::<ReviewState>("review.viewed", json!({ "session": session, "path": path, "version": version, "viewed": viewed })).map(Into::into)
     }
 
-    fn state(&self, session: &str) -> Result<ReviewState, String> {
-        read("review.state", json!({ "session": session }))
+    fn state(&self, session: &str) -> Result<ReviewState, ReadFailure> {
+        let reply = crate::daemon::call("review.state", json!({ "session": session })).map_err(|e| ReadFailure { session_gone: e.kind() == ktrlr_proto::ErrorKind::NotFound, message: e.message })?;
+        serde_json::from_value(reply).map_err(|e| format!("review.state answered something unreadable: {e}").into())
     }
 
     fn dismiss(&self, session: &str, target: Dismiss) -> Result<ReviewState, String> {
@@ -663,7 +689,7 @@ impl DiffSource for NoDaemon {
         Err("no daemon in tests".into())
     }
 
-    fn state(&self, _: &str) -> Result<ReviewState, String> {
+    fn state(&self, _: &str) -> Result<ReviewState, ReadFailure> {
         Err("no daemon in tests".into())
     }
 
