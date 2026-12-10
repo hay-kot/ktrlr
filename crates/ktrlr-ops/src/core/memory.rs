@@ -912,6 +912,177 @@ mod tests {
         assert_eq!(parse_cite("src/a.rs:fn main() {").unwrap(), Cite { path: "src/a.rs".into(), quote: "fn main() {".into() });
         assert!(parse_cite("src/a.rs").is_err());
     }
+
+    fn add(title: &str, machine: Option<&str>) -> MemoryAddIn {
+        MemoryAddIn {
+            title: title.into(),
+            body: None,
+            kind: None,
+            status: None,
+            visibility: None,
+            owner: None,
+            machine: machine.map(Into::into),
+            scope: None,
+            paths: Vec::new(),
+            tags: Vec::new(),
+            cites: Vec::new(),
+            links: Vec::new(),
+            props: None,
+            author: None,
+        }
+    }
+
+    #[test]
+    fn an_add_needs_a_title_and_one_machine() {
+        assert!(add("Run cargo through just", None).validate().is_ok());
+        assert!(add("Run cargo through just", Some("box")).validate().is_ok());
+        assert!(add("  ", None).validate().is_err());
+        assert!(add("Run cargo through just", Some(ALL_MACHINES)).validate().is_err());
+    }
+
+    #[test]
+    fn ops_on_one_memory_need_its_id() {
+        let blank = "  ".to_owned();
+        let id = "box/mem-1a2b3c4d".to_owned();
+        for id in [&id, &blank] {
+            let ok = !id.trim().is_empty();
+            assert_eq!(MemoryShowIn { id: id.clone(), used_by: None, quiet: false }.validate().is_ok(), ok);
+            assert_eq!(MemoryIdIn { id: id.clone() }.validate().is_ok(), ok);
+            assert_eq!(MemoryRestoreIn { id: id.clone(), author: None }.validate().is_ok(), ok);
+            assert_eq!(MemoryApproveIn { id: id.clone(), remove: false, author: None }.validate().is_ok(), ok);
+        }
+    }
+
+    #[test]
+    fn a_retire_needs_an_id_and_a_reason() {
+        let retire = |id: &str, reason: &str| MemoryRetireIn { id: id.into(), reason: reason.into(), replaced_by: None, author: None }.validate();
+        assert!(retire("mem-1", "the flag is gone").is_ok());
+        assert!(retire(" ", "the flag is gone").is_err());
+        assert!(retire("mem-1", " ").is_err());
+    }
+
+    #[test]
+    fn feedback_needs_an_id_and_a_verdict() {
+        let feedback = |id: &str, verdict: &str| MemoryFeedbackIn { id: id.into(), verdict: verdict.into(), use_id: None, note: None, author: None }.validate();
+        assert!(feedback("mem-1", "accurate").is_ok());
+        assert!(feedback(" ", "accurate").is_err());
+        assert!(feedback("mem-1", " ").is_err());
+    }
+
+    #[test]
+    fn a_copy_needs_an_id_and_a_machine() {
+        let copy = |id: &str, to: &str| MemoryCopyIn { id: id.into(), to: to.into(), author: None }.validate();
+        assert!(copy("mem-1", "box").is_ok());
+        assert!(copy(" ", "box").is_err());
+        assert!(copy("mem-1", " ").is_err());
+    }
+
+    #[test]
+    fn list_limits_run_from_one_to_the_max() {
+        let filter = |limit: Option<usize>| MemoryFilterIn { limit, ..Default::default() };
+        for (limit, ok) in [(None, true), (Some(1), true), (Some(MAX_LIST_LIMIT), true), (Some(0), false), (Some(MAX_LIST_LIMIT + 1), false)] {
+            assert_eq!(filter(limit).validate().is_ok(), ok, "limit {limit:?}");
+            let search = MemorySearchIn { query: "cargo".into(), filter: filter(limit), used_by: None };
+            assert_eq!(search.validate().is_ok(), ok, "search limit {limit:?}");
+            let graph = MemoryGraphIn { filter: filter(limit), ..Default::default() };
+            assert_eq!(graph.validate().is_ok(), ok, "graph limit {limit:?}");
+        }
+        assert!(MemorySearchIn { query: " ".into(), filter: filter(None), used_by: None }.validate().is_err());
+    }
+
+    #[test]
+    fn one_machine_is_none_for_every_machine() {
+        let filter = |machine: Option<&str>| MemoryFilterIn { machine: machine.map(Into::into), ..Default::default() };
+        assert_eq!(filter(None).one_machine(), None);
+        assert_eq!(filter(Some(ALL_MACHINES)).one_machine(), None);
+        assert_eq!(filter(Some("box")).one_machine(), Some("box"));
+    }
+
+    #[test]
+    fn every_edit_field_counts_as_a_change() {
+        let id = || "mem-1".to_owned();
+        let link = LinkIn { rel: "see_also".into(), kind: LinkKind::Url, target: "https://example.com".into(), path: String::new() };
+        let edits = [
+            MemoryEditIn { title: Some("t".into()), ..Default::default() },
+            MemoryEditIn { body: Some("b".into()), ..Default::default() },
+            MemoryEditIn { kind: Some("hazard".into()), ..Default::default() },
+            MemoryEditIn { status: Some("proposed".into()), ..Default::default() },
+            MemoryEditIn { scope: Some("global".into()), ..Default::default() },
+            MemoryEditIn { visibility: Some(Visibility::Private), ..Default::default() },
+            MemoryEditIn { paths: Some(vec!["src/**".into()]), ..Default::default() },
+            MemoryEditIn { clear_paths: true, ..Default::default() },
+            MemoryEditIn { add_tag: vec!["ci".into()], ..Default::default() },
+            MemoryEditIn { remove_tag: vec!["ci".into()], ..Default::default() },
+            MemoryEditIn { cites: Some(vec![Cite { path: "a.rs".into(), quote: "fn a".into() }]), ..Default::default() },
+            MemoryEditIn { clear_cites: true, ..Default::default() },
+            MemoryEditIn { add_link: vec![link], ..Default::default() },
+            MemoryEditIn { remove_link: vec!["ml-1".into()], ..Default::default() },
+            MemoryEditIn { props: Some(Map::new()), ..Default::default() },
+        ];
+        for edit in edits {
+            let edit = MemoryEditIn { id: id(), ..edit };
+            assert!(edit.changes_something(), "{edit:?}");
+            assert!(edit.validate().is_ok(), "{edit:?}");
+            assert!(MemoryEditIn { revert_to: Some(1), ..edit.clone() }.validate().is_err(), "revert_to with {edit:?}");
+        }
+        assert!(!MemoryEditIn { id: id(), revert_to: Some(1), ..Default::default() }.changes_something());
+    }
+
+    #[test]
+    fn an_edit_takes_one_change_set_or_a_revert() {
+        let id = || "mem-1".to_owned();
+        assert!(MemoryEditIn { id: id(), revert_to: Some(1), ..Default::default() }.validate().is_ok());
+        assert!(MemoryEditIn { id: id(), ..Default::default() }.validate().is_err());
+        assert!(MemoryEditIn { id: " ".into(), title: Some("t".into()), ..Default::default() }.validate().is_err());
+        assert!(MemoryEditIn { id: id(), clear_paths: true, paths: Some(vec![]), ..Default::default() }.validate().is_err());
+        assert!(MemoryEditIn { id: id(), clear_cites: true, cites: Some(vec![]), ..Default::default() }.validate().is_err());
+    }
+
+    fn uses(limit: Option<usize>, cursor: Option<&str>) -> MemoryUsesIn {
+        MemoryUsesIn { id: "mem-1".into(), limit, cursor: cursor.map(Into::into) }
+    }
+
+    #[test]
+    fn memory_uses_pages_with_the_cursor_it_answers() {
+        assert_eq!(uses(None, None).limit(), DEFAULT_USES_LIMIT);
+        assert_eq!(uses(Some(7), None).limit(), 7);
+        let last = MemoryUse {
+            id: "mu-1a2b3c4d".into(),
+            memory_id: "mem-1".into(),
+            op: memories::UseOp::Recall,
+            session: String::new(),
+            repo: String::new(),
+            workspace: String::new(),
+            context: Value::Null,
+            created_at: Timestamp(1_765_000_000),
+            acted: Vec::new(),
+        };
+        let cursor = uses_cursor(&last);
+        assert_eq!(uses(None, Some(&cursor)).after().unwrap(), Some((Timestamp(1_765_000_000), "mu-1a2b3c4d".to_owned())));
+        assert_eq!(uses(None, None).after().unwrap(), None);
+        assert_eq!(uses(None, Some("")).after().unwrap(), None);
+        assert!(uses(None, Some("mu-1")).after().is_err());
+        assert!(uses(None, Some("soon:mu-1")).after().is_err());
+    }
+
+    #[test]
+    fn memory_uses_checks_its_id_limit_and_cursor() {
+        for (limit, ok) in [(None, true), (Some(1), true), (Some(MAX_LIST_LIMIT), true), (Some(0), false), (Some(MAX_LIST_LIMIT + 1), false)] {
+            assert_eq!(uses(limit, None).validate().is_ok(), ok, "limit {limit:?}");
+        }
+        assert!(uses(None, Some("soon:mu-1")).validate().is_err());
+        assert!(MemoryUsesIn { id: " ".into(), limit: None, cursor: None }.validate().is_err());
+    }
+
+    #[test]
+    fn graph_depth_runs_from_one_to_the_max() {
+        let graph = |depth: Option<u32>| MemoryGraphIn { depth, ..Default::default() };
+        for (depth, ok) in [(None, true), (Some(1), true), (Some(MAX_GRAPH_DEPTH), true), (Some(0), false), (Some(MAX_GRAPH_DEPTH + 1), false)] {
+            assert_eq!(graph(depth).validate().is_ok(), ok, "depth {depth:?}");
+        }
+        assert_eq!(graph(None).depth(), DEFAULT_GRAPH_DEPTH);
+        assert_eq!(graph(Some(3)).depth(), 3);
+    }
 }
 
 // ---- memory.graph ----
