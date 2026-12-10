@@ -39,7 +39,15 @@
 # tag's runs can read only their own and the default branch's. So only a run
 # on main saves, and a release that finds no cache for its dependencies on
 # main (scripts/ci-lock-hash: Cargo.lock without the workspace version, which
-# every release bumps) dispatches one ("seed": the Linux app and ktrl builds only, nothing else).
+# every release bumps) dispatches a seed run ("linux_only": the Linux app and
+# ktrl builds only).
+#
+# A release reuses a prebuild (t-fcvb13av, agreed with the gate): scripts/release
+# dispatches a linux_only run for the version commit as soon as it is on main,
+# while the Mac build runs. The run for the tag (or a publish=true rerun) finds
+# the newest successful prebuild of that commit by its run name, waits up to 25
+# minutes for one still running, and publishes its artifacts. With no prebuild,
+# or a failed, cancelled or expired one, it builds them itself as before.
 #
 # GitHub-owned actions only: rustup is on every runner, and Zig comes from
 # ziglang.org checked against a pinned sha256.
@@ -58,10 +66,13 @@ on:
         description: Upload to the release named by ref and update its latest.json
         type: boolean
         default: false
-      seed:
-        description: Build only the Linux app and ktrl, to save main's build cache
+      linux_only:
+        description: Build only the Linux app and ktrl (a seed of main's cache, or a prebuild of a release commit)
         type: boolean
         default: false
+
+# The prebuilt job finds a prebuild by this name.
+run-name: ${{ github.event_name == 'release' && github.event.release.name || format('release-platforms {0}{1}', inputs.ref, inputs.linux_only && ' linux-only' || '') }}
 
 permissions:
   contents: read
@@ -80,11 +91,53 @@ env:
   SAVE_CACHE: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ref == 'main' && !inputs.publish }}
 
 jobs:
+  # The run id of a good prebuild of the commit to publish, or empty: see the top.
+  prebuilt:
+    if: (github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v')) || inputs.publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      run: ${{ steps.find.outputs.run }}
+    steps:
+      - name: Find a prebuild of this commit
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$REF" --jq .sha)
+          title="release-platforms $sha linux-only"
+          echo "looking for \"$title\""
+          want='["ktrl-linux-aarch64","ktrl-linux-x86_64","ktrlr-linux-aarch64","ktrlr-linux-x86_64"]'
+          deadline=$((SECONDS + 25 * 60))
+          while :; do
+            runs=$(gh run list -R "$GITHUB_REPOSITORY" -w release-platforms.yml -e workflow_dispatch -L 100 \
+              --json databaseId,displayTitle,status,conclusion --jq "map(select(.displayTitle == \"$title\"))")
+            for id in $(jq -r '.[] | select(.conclusion == "success") | .databaseId' <<<"$runs"); do
+              names=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/artifacts" --jq '[.artifacts[] | select(.expired | not) | .name] | sort | unique')
+              if jq -e --argjson want "$want" '. == $want' <<<"$names" >/dev/null; then
+                echo "reusing run $id"
+                echo "run=$id" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              echo "run $id lacks some of the four artifacts: $names"
+            done
+            if ! jq -e 'any(.[]; .status != "completed")' <<<"$runs" >/dev/null; then break; fi
+            if ((SECONDS > deadline)); then echo "the prebuild still runs after 25 minutes"; break; fi
+            sleep 30
+          done
+          echo "no good prebuild: this run builds Linux itself"
+
   ktrl:
     name: ktrl (linux-${{ matrix.arch }})
+    needs: prebuilt
     # Only version releases. The demo-media prerelease holds the site's demo
-    # clips (scripts/demo) and must not start this.
-    if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v')
+    # clips (scripts/demo) and must not start this. !cancelled(): prebuilt is
+    # skipped on a plain dispatch, and a failed lookup means a build here.
+    if: ${{ !cancelled() && needs.prebuilt.outputs.run == '' && (github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v')) }}
     strategy:
       fail-fast: true
       matrix:
@@ -149,7 +202,8 @@ jobs:
 
   app:
     name: app (linux-${{ matrix.arch }})
-    if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v')
+    needs: prebuilt
+    if: ${{ !cancelled() && needs.prebuilt.outputs.run == '' && (github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v')) }}
     strategy:
       fail-fast: true
       matrix:
@@ -286,7 +340,7 @@ jobs:
 
   windows:
     name: windows (build and test)
-    if: github.event_name == 'workflow_dispatch' && !inputs.seed
+    if: github.event_name == 'workflow_dispatch' && !inputs.linux_only
     runs-on: windows-2022
     timeout-minutes: 120
     defaults:
@@ -438,7 +492,7 @@ jobs:
 
   cloud-image:
     name: cloud image (linux-${{ matrix.arch }})
-    if: (github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v')) && !inputs.seed
+    if: (github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v')) && !inputs.linux_only
     strategy:
       fail-fast: true
       matrix:
@@ -504,15 +558,25 @@ jobs:
             "$image:$version-amd64" "$image:$version-arm64"
 
   publish:
-    needs: [ktrl, app]
-    if: github.event_name == 'release' || inputs.publish
+    needs: [prebuilt, ktrl, app]
+    if: ${{ !cancelled() && (github.event_name == 'release' || inputs.publish) && (needs.prebuilt.outputs.run != '' || (needs.ktrl.result == 'success' && needs.app.result == 'success')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: write
+      actions: read
     steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - if: needs.prebuilt.outputs.run == ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          path: built
+          merge-multiple: true
+      - if: needs.prebuilt.outputs.run != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          run-id: ${{ needs.prebuilt.outputs.run }}
+          github-token: ${{ github.token }}
+          pattern: "*-linux-*"
           path: built
           merge-multiple: true
       - name: Upload to the release and add to latest.json
@@ -556,7 +620,7 @@ jobs:
   # the app's x86_64 entry: every seed run saves all four.
   seed-cache:
     needs: [ktrl, app]
-    if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v')
+    if: ${{ !cancelled() && github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -581,4 +645,4 @@ jobs:
           found=$(gh cache list -R "$GITHUB_REPOSITORY" --ref refs/heads/main --key "$KEY" --json key --jq "map(select(.key == \"$KEY\")) | length")
           if [ "$found" != 0 ]; then echo "main has $KEY"; exit 0; fi
           echo "main has no $KEY: starting a seed run"
-          gh workflow run release-platforms.yml -R "$GITHUB_REPOSITORY" --ref main -f ref=main -f seed=true
+          gh workflow run release-platforms.yml -R "$GITHUB_REPOSITORY" --ref main -f ref=main -f linux_only=true

@@ -27,6 +27,8 @@
 #    and static Linux ktrl (ktrl-linux-<arch>, under "ktrl") to the release
 #    and its latest.json, for x86_64 and aarch64. The rerun path in step 5 only
 #    touches a release that is not complete, so it runs before that workflow.
+#    It publishes the Linux prebuild that step 2 started for the version
+#    commit, and builds Linux itself only when there is no good one.
 #
 # The tag is always the version commit on main, and its parent is the commit
 # that was tested. The script never rebases or cherry-picks the version
@@ -133,6 +135,15 @@ push_to_main() {
   moved "another push reached main before the version commit: test the new head and release it"
 }
 
+# Starts the Linux build of the version commit on GitHub while this Mac builds,
+# so the tag's release-platforms run can publish it instead of building it
+# (t-fcvb13av). Only after a push that landed: a rerun with the commit already
+# on main does not start a second one. A failure here costs only time.
+prebuild_linux() {
+  gh workflow run release-platforms.yml -R "$repo" --ref main -f ref="$(git rev-parse HEAD)" -f linux_only=true \
+    || say "could not start the Linux prebuild: the tag's run builds Linux itself"
+}
+
 release_complete() {
   local have
   have=$(gh release view "$tag" -R "$repo" --json assets --jq '.assets[].name' 2>/dev/null) || return 1
@@ -207,7 +218,7 @@ else
     git add Cargo.toml Cargo.lock CHANGELOG.md THIRD-PARTY-NOTICES deploy/cloud/THIRD-PARTY-NOTICES
     git commit --quiet -m "chore: release $tag"
   fi
-  [[ -n $landed ]] || push_to_main
+  [[ -n $landed ]] || { push_to_main && prebuild_linux; }
 
   rm -rf "$out"
   mkdir -p "$out"
