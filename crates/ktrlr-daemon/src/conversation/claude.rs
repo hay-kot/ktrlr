@@ -293,7 +293,7 @@ const CARRIED_MODEL: &str = "claude-haiku-5-5";
 pub(crate) fn write_transcript(folder: &Path, cwd: &str, items: &[Item]) -> Result<String, String> {
     let steps = super::write::steps(items);
     let id = sessions::new_uuid();
-    let mut writer = RecordWriter { session: &id, cwd, at_ms: super::write::now_ms() - steps.len() as i64 - 1, parent: None, message: None, records: Vec::new() };
+    let mut writer = RecordWriter { session: &id, cwd, at_ms: crate::now_ms() - steps.len() as i64 - 1, parent: None, message: None, records: Vec::new() };
     for step in &steps {
         writer.step(step);
     }

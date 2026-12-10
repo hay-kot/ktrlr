@@ -29,6 +29,7 @@ use crate::paths::expand_home;
 use crate::plugin_index::{canonical, edit_index, own_collection, top_workspace_name, written_path};
 use crate::plugins::{JobEdit, Piece};
 use crate::{Inner, config, lock};
+use ::sessions::name::slugify;
 
 /// Who the moved memories' revisions name.
 const BY: &str = "plugin migration";
@@ -147,28 +148,15 @@ fn move_registered_folders(inner: &Arc<Inner>, run: &mut Run) -> Result<(), Stri
     Ok(())
 }
 
-/// A plugin id from a folder name: lowercase letters and digits, other runs as one `-`.
-fn slug(text: &str) -> String {
-    let mut out = String::new();
-    for c in text.chars().flat_map(char::to_lowercase) {
-        if c.is_ascii_lowercase() || c.is_ascii_digit() {
-            out.push(c);
-        } else if !out.ends_with('-') && !out.is_empty() {
-            out.push('-');
-        }
-    }
-    out.trim_end_matches('-').to_owned()
-}
-
 /// The nearest folder above `path` that names something, for a prefix: `workspaces` names only the convention.
 fn owner_folder(path: &Path) -> Option<String> {
-    path.ancestors().skip(1).filter_map(|dir| dir.file_name()).map(|name| slug(&name.to_string_lossy())).find(|name| !name.is_empty() && name != "workspaces")
+    path.ancestors().skip(1).filter_map(|dir| dir.file_name()).map(|name| slugify(&name.to_string_lossy())).find(|name| !name.is_empty() && name != "workspaces")
 }
 
 /// Each folder's plugin id: its folder name, and when two folders share a name (both GTM folders are `gtm`) or the name is taken
 /// or reserved, the name of the folder that holds it in front (`recipinned-gtm`, `ktrlr-gtm`).
 fn names_for(paths: &[PathBuf], taken: &BTreeSet<String>) -> Vec<String> {
-    let bases: Vec<String> = paths.iter().map(|path| path.file_name().map(|name| slug(&name.to_string_lossy())).unwrap_or_default()).collect();
+    let bases: Vec<String> = paths.iter().map(|path| path.file_name().map(|name| slugify(&name.to_string_lossy())).unwrap_or_default()).collect();
     let mut used = taken.clone();
     let reserved = |name: &str| name == BUILT_IN || !valid_name(name);
     bases
@@ -374,7 +362,7 @@ mod tests {
         let paths: Vec<PathBuf> = ["/a/lab", "/b/ktrlr", "/c/My Folder", "/d/x/lab"].iter().map(PathBuf::from).collect();
         let taken = BTreeSet::from(["lab".to_owned(), "a-lab".to_owned()]);
         assert_eq!(names_for(&paths, &taken), ["a-lab-2", "b-ktrlr", "my-folder", "x-lab"]);
-        assert_eq!(slug("Ktrlr GTM!"), "ktrlr-gtm");
-        assert_eq!(slug("--"), "");
+        assert_eq!(slugify("Ktrlr GTM!"), "ktrlr-gtm");
+        assert_eq!(slugify("--"), "");
     }
 }

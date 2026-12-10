@@ -384,6 +384,11 @@ impl Inner {
     }
 }
 
+/// Milliseconds since the Unix epoch, the unit the stores keep their times in.
+pub(crate) fn now_ms() -> i64 {
+    jiff::Timestamp::now().as_millisecond()
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }

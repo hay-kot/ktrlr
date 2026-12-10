@@ -89,7 +89,7 @@ fn start_within_cap(inner: &Arc<Inner>, job: &Pending, address: &str) -> Result<
         if at_cap && !job.skip_at_cap {
             break;
         }
-        let claimed = inner.state().inbox.store.start_claim(&job.workflow_id, &job.node, id, crate::inbox::now_ms()).map_err(|e| e.to_string())?;
+        let claimed = inner.state().inbox.store.start_claim(&job.workflow_id, &job.node, id, crate::now_ms()).map_err(|e| e.to_string())?;
         if !claimed {
             continue;
         }
@@ -128,7 +128,7 @@ pub(crate) fn run_now(inner: &Arc<Inner>, job: &Pending) -> Result<(String, Stri
     let Some((id, message)) = job.messages.first() else {
         return Err(RpcError::new(ErrorKind::Internal, "run now has no message to start"));
     };
-    let claimed = inner.state().inbox.store.start_claim(&job.workflow_id, &job.node, id, crate::inbox::now_ms()).map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string()))?;
+    let claimed = inner.state().inbox.store.start_claim(&job.workflow_id, &job.node, id, crate::now_ms()).map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string()))?;
     if !claimed {
         return Err(RpcError::new(ErrorKind::Conflict, format!("node {:?} already started for {id}", job.node)).hint("wait a minute to run it again"));
     }

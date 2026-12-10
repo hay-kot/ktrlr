@@ -534,7 +534,7 @@ fn carried_label(source: Agent) -> [&'static str; 3] {
 /// (pi 1.7.0, tested live); with no default known the labels go, and pi warns once and takes its default.
 pub(crate) fn write_transcript(folder: &Path, cwd: &str, items: &[Item], model: Option<(String, String)>, source: Agent) -> Result<String, String> {
     let steps = super::write::steps(items);
-    let started = super::write::now_ms() - steps.len() as i64 - 2;
+    let started = crate::now_ms() - steps.len() as i64 - 2;
     let id = super::write::uuid_v7(started);
     let header = json!({ "type": "session", "version": SESSION_VERSION, "id": id, "timestamp": super::write::iso(started), "cwd": cwd });
     let mut writer = EntryWriter {

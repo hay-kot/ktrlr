@@ -14,7 +14,7 @@ use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime};
 
 use ::inbox::github_client::{ItemRef, SearchKey};
 use ::inbox::graph;
@@ -44,6 +44,7 @@ use sessions::{ItemKind, LOCAL_MACHINE, NewNotification, NotificationKind, Notif
 use crate::contain::contain;
 use crate::errors::store_error;
 use crate::machines::capture_command_group;
+use crate::now_ms;
 use crate::plugins::{self, Piece};
 use crate::{Ctx, Inner, Router, State, lock};
 
@@ -291,10 +292,6 @@ pub(crate) struct Runtime {
 /// Every workflow in force, as `(id, title)`.
 pub(crate) fn workflow_titles(state: &State) -> Vec<(String, String)> {
     state.inbox.workflows.values().map(|workflow| (workflow.id.clone(), workflow.name.clone())).collect()
-}
-
-pub(crate) fn now_ms() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
 fn no_inbox(inbox: &str) -> RpcError {

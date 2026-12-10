@@ -139,10 +139,6 @@ pub(super) fn iso(ms: i64) -> String {
     jiff::Timestamp::from_millisecond(ms).map_or_else(|_| "1970-01-01T00:00:00.000Z".to_owned(), |t| t.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string())
 }
 
-pub(super) fn now_ms() -> i64 {
-    jiff::Timestamp::now().as_millisecond()
-}
-
 /// `len` random bytes as hex.
 pub(super) fn random_hex(len: usize) -> String {
     let mut bytes = vec![0u8; len];

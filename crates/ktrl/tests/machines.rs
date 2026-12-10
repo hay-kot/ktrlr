@@ -9,9 +9,9 @@ mod common;
 use std::io::{BufRead, BufReader};
 use std::process::Stdio;
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use common::{Machines, REMOTE, Scratch};
+use common::{Machines, REMOTE, Scratch, wait_for};
 use serde_json::{Value, json};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -29,14 +29,6 @@ fn config(argv: &[String], link: Value) -> Value {
 
 fn machine(local: &Scratch, name: &str) -> Value {
     local.json(&["machine", "list"])["machines"].as_array().unwrap().iter().find(|m| m["name"] == name).cloned().unwrap_or(Value::Null)
-}
-
-fn wait_for(what: &str, mut probe: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while !probe() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(100));
-    }
 }
 
 fn wait_for_link(local: &Scratch, name: &str, link: &str) -> Value {

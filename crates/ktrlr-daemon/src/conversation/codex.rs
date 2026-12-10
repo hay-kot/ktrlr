@@ -572,7 +572,7 @@ impl AgentAdapter for Adapter {
     fn write_history(&self, inner: &Arc<Inner>, items: &[Item], cwd: &Path, _source: Agent) -> Result<String, String> {
         let home = inner.options.codex_home.clone().or_else(home_from_env).ok_or("codex's home folder is not known on this machine")?;
         let real = dunce::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
-        super::rollout::write_rollout(&home, &real.to_string_lossy(), items, super::write::now_ms(), &jiff::tz::TimeZone::system())
+        super::rollout::write_rollout(&home, &real.to_string_lossy(), items, crate::now_ms(), &jiff::tz::TimeZone::system())
     }
 
     fn tool_kind(&self, name: &str) -> Option<ToolKind> {

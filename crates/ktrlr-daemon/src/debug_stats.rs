@@ -13,7 +13,7 @@ use ktrlr_ops::core::machines::LOCAL;
 use serde::Deserialize;
 
 use crate::proc_stats::{self, Reading};
-use crate::{Inner, Router, lock};
+use crate::{Inner, Router, lock, now_ms};
 
 /// Each look costs a few system calls per process.
 pub(crate) const EVERY: Duration = Duration::from_secs(10);
@@ -182,10 +182,6 @@ fn report(stats: &Stats, input: &DebugStatsIn, now_ms: i64) -> DebugStatsOut {
         })
         .collect();
     DebugStatsOut { machine: LOCAL.to_owned(), every_s: EVERY.as_secs(), processes }
-}
-
-fn now_ms() -> i64 {
-    jiff::Timestamp::now().as_millisecond()
 }
 
 #[cfg(test)]

@@ -20,7 +20,8 @@ use sessions::{ItemKind, LOCAL_MACHINE};
 
 use crate::Inner;
 use crate::errors::store_error;
-use crate::inbox::{DIR, now_ms};
+use crate::inbox::DIR;
+use crate::now_ms;
 use crate::plugins::Piece;
 
 const OLD_DIR: &str = "inbox";
