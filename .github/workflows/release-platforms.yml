@@ -154,10 +154,14 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          - { arch: x86_64, runner: ubuntu-22.04, zig_sha256: 70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00, just_sha256: 409044617b6f06517c1035e55ca38c8c856ff8b650e41bc2aa1ef82d5903a23e }
-          - { arch: aarch64, runner: ubuntu-22.04-arm, zig_sha256: ea4b09bfb22ec6f6c6ceac57ab63efb6b46e17ab08d21f69f3a48b38e1534f17, just_sha256: 23871b1702bfd550fb5f901778fd4290ecf2ee034a45a889fbe96d89b188086d }
+          # rustc links x86_64-unknown-linux-gnu with its own rust-lld since 1.90, but
+          # aarch64 still links with the system's GNU ld: give it lld (t-fcvb13av).
+          - { arch: x86_64, runner: ubuntu-22.04, lld: "", rustflags: "", zig_sha256: 70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00, just_sha256: 409044617b6f06517c1035e55ca38c8c856ff8b650e41bc2aa1ef82d5903a23e }
+          - { arch: aarch64, runner: ubuntu-22.04-arm, lld: lld, rustflags: "-C link-arg=-fuse-ld=lld", zig_sha256: ea4b09bfb22ec6f6c6ceac57ab63efb6b46e17ab08d21f69f3a48b38e1534f17, just_sha256: 23871b1702bfd550fb5f901778fd4290ecf2ee034a45a889fbe96d89b188086d }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 75
+    env:
+      RUSTFLAGS: ${{ matrix.rustflags }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -171,7 +175,7 @@ jobs:
           scripts/ci-apt \
             pkg-config clang libclang-dev \
             libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
-            libvulkan-dev libfontconfig-dev libfreetype-dev
+            libvulkan-dev libfontconfig-dev libfreetype-dev ${{ matrix.lld }}
       - name: Rust
         run: |
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
@@ -248,8 +252,9 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: rust-release-v1-app-linux-${{ matrix.arch }}-${{ env.RUST_TOOLCHAIN }}-zig${{ env.ZIG_VERSION }}-${{ steps.lock.outputs.hash }}
-          restore-keys: rust-release-v1-app-linux-${{ matrix.arch }}-${{ env.RUST_TOOLCHAIN }}-zig${{ env.ZIG_VERSION }}-
+          # RUSTFLAGS is in every artifact's fingerprint, so a build with lld reuses none of one without.
+          key: rust-release-v1-app-linux-${{ matrix.arch }}-${{ env.RUST_TOOLCHAIN }}-zig${{ env.ZIG_VERSION }}-${{ matrix.lld && 'lld-' || '' }}${{ steps.lock.outputs.hash }}
+          restore-keys: rust-release-v1-app-linux-${{ matrix.arch }}-${{ env.RUST_TOOLCHAIN }}-zig${{ env.ZIG_VERSION }}-${{ matrix.lld && 'lld-' || '' }}
       - name: Keep unchanged sources fresh
         run: scripts/ci-sources restore
       - name: Package
