@@ -1866,7 +1866,7 @@ What's about the user, never a look:
   closes it until another machine needs one or the app starts again; Don't ask again
   writes this key. Settings > Machines keeps every machine's Update button either way,
   and says beside its ktrl version whether that is older or newer than this computer's.
-- `updates`: `{"channel": "stable" | "dev"}`, the release channel an installed app updates
+- `updates`: `{"channel": "stable" | "dev", "daily_count": true | false}`. `channel` is the release channel an installed app updates
   from. `dev` gets every release (several a day); `stable` gets the releases picked by hand
   after they ran on dev. The first start of an installed release writes it: `dev` where an
   earlier build already ran, `stable` on a new install. The app reads
@@ -1875,7 +1875,9 @@ What's about the user, never a look:
   and with no stable release yet it stays put. Settings > Updates picks it (the Channel
   card) and checks at once; the card also lists the known issues of the version you run and
   says when that version was withdrawn from stable, with why (nothing to do: the app takes
-  the next stable). A build from source has no channel.
+  the next stable). A build from source has no channel. `daily_count` (default `true`) is
+  the switch for an installed release's one anonymous daily active count; this build does not
+  send it yet.
 - `editor`: where `file.edit` opens a file: `"terminal"` (default: `$VISUAL`
   or `$EDITOR` in a pane beside, on the file's machine), `"zed"` or `"code"`
   (through their URL; a file on another machine opens in their ssh remote mode,

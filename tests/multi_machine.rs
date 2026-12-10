@@ -348,6 +348,7 @@ const DISK_AND_PROCESS: &[(&str, &str)] = &[
     ("src/control.rs", "app state: the app's control socket"),
     ("src/core_bin.rs", "home-only: installs the local core binary"),
     ("src/core_bin/cli_link.rs", "home-only: links the local hc"),
+    ("src/daily_count.rs", "app state: the installed app's own daily active count and the day it last sent, about this install, not domain data"),
     ("src/desktop_notify.rs", "home-only: notifications on the computer the user sits at"),
     ("src/features.rs", "app state: features.json"),
     ("src/files.rs", "home-only: watchFolder for mods, this computer only"),

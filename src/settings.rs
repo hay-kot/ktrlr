@@ -895,18 +895,26 @@ impl OptionAsAlt {
     }
 }
 
-/// settings.json `updates`: the release channel. Unset means the start has not chosen one yet:
+/// settings.json `updates`: the release channel, and whether an installed release sends its daily
+/// active count (`daily_count.rs`). An unset channel means the start has not chosen one yet:
 /// `update::settle_channel` writes it on an installed release's first start.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AppUpdates {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub channel: Option<UpdateChannel>,
+    /// Unset means on (t-c8v1udtj: opt-out).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub daily_count: Option<bool>,
 }
 
 impl AppUpdates {
     fn is_unset(&self) -> bool {
-        self.channel.is_none()
+        self.channel.is_none() && self.daily_count.is_none()
+    }
+
+    pub fn daily_count(&self) -> bool {
+        self.daily_count.unwrap_or(true)
     }
 }
 
@@ -2187,7 +2195,7 @@ mod tests {
             clipboard_write: false,
             copy_on_select: false,
             machine_update_prompt: false,
-            updates: AppUpdates { channel: Some(UpdateChannel::Dev) },
+            updates: AppUpdates { channel: Some(UpdateChannel::Dev), daily_count: Some(false) },
             editor: crate::editor::Editor::Zed,
             editor_line: crate::editor::EditorLine::Colon,
             appearance: Appearance::Light,

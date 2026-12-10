@@ -22,6 +22,7 @@ mod conversation_view;
 mod core_bin;
 mod create_dialog;
 mod daemon;
+mod daily_count;
 mod desktop_notify;
 mod dev_icon;
 mod diff_view;
@@ -299,6 +300,7 @@ fn main() {
     launch_log::mark("daemon_thread", "");
     update::start();
     launch_log::mark("update_start", "");
+    daily_count::start();
     bench::start();
     for problem in mods::write_workspace() {
         eprintln!("ktrlr: cannot set up {}: {problem}", mods::app_dir().display());

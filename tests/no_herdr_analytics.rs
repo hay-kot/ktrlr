@@ -40,6 +40,8 @@ const ALLOWED_WORDS: &[(&str, &str, &str)] = &[
     ("site/docs/concepts/how-ktrlr-works.md", "has no analytics or telemetry", "says ktrlr collects nothing"),
     // Hayden asked for page view counts on the website (t-gtwjgpez): his self-hosted, cookieless Plausible, on ktrlr.app only.
     // The app and the daemon still carry none; these lines are the site's snippet and the docs that say so.
+    ("src/daily_count.rs", "https://analytics.hay-kot.dev/api/event", "the daily active count's one endpoint, Hayden's own Plausible (t-c8v1udtj)"),
+    ("src/daily_count.rs", "DO_NOT_TRACK", "the daily active count honors the standard off switch (t-c8v1udtj)"),
     ("site/overrides/partials/plausible.html", "<!-- Privacy-friendly analytics by Plausible -->", "the website's page view script, Hayden's own Plausible"),
     ("site/overrides/partials/plausible.html", "https://analytics.hay-kot.dev/js/", "the website's page view script, Hayden's own Plausible"),
     ("docs/security.md", "The website, ktrlr.app, uses Plausible: a cookieless analytics script", "says the website counts page views and the app sends nothing"),

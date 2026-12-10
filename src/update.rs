@@ -219,7 +219,7 @@ pub fn set_core(version: Option<String>, managed: Option<String>) {
 }
 
 /// A release build checks; a source build only when pointed at a test release server.
-fn checks_app() -> Option<PathBuf> {
+pub(crate) fn checks_app() -> Option<PathBuf> {
     root().filter(|_| option_env!("KTRLR_APP_RELEASE").is_some() || std::env::var_os("KTRLR_RELEASES_URL").is_some())
 }
 
