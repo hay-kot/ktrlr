@@ -108,8 +108,8 @@ fn icon_files(actions: &Actions, config_home: &Path) -> Result<BTreeMap<String, 
         if bytes.len() > ktrlr_proto::icons::MAX_ICON_FILE_BYTES {
             return Err(why(format!("{} bytes is more than an icon may have ({})", bytes.len(), ktrlr_proto::icons::MAX_ICON_FILE_BYTES)));
         }
-        if !String::from_utf8_lossy(&bytes).contains("<svg") {
-            return Err(why("is not an SVG file: it has no <svg> element".into()));
+        if let Some(refused) = ktrlr_proto::icons::svg_refusal(&String::from_utf8_lossy(&bytes)) {
+            return Err(why(refused));
         }
         found.insert(action.id.clone(), format!("data:image/svg+xml;base64,{}", base64::engine::general_purpose::STANDARD.encode(&bytes)));
     }

@@ -8296,6 +8296,16 @@ fn an_action_icon_may_be_a_shipped_name_or_an_svg_file_the_daemon_sends_as_a_dat
     wait_until("a file that is no SVG to refuse the file", || error(&mut conn).is_some_and(|why| why.contains("not.svg")));
     assert!(error(&mut conn).unwrap().contains("is not an SVG file"));
 
+    std::fs::write(h.paths.config_home.join("icons/blur.svg"), r#"<svg><filter id="b"><feGaussianBlur stdDeviation="9"/></filter><path filter="url(#b)"/></svg>"#).unwrap();
+    write_actions_json(&h, with_icon("icons/blur.svg"));
+    wait_until("a filter to refuse the file", || error(&mut conn).is_some_and(|why| why.contains("blur.svg")));
+    assert!(error(&mut conn).unwrap().contains("has a <filter>, which an icon may not use"));
+
+    std::fs::write(h.paths.config_home.join("icons/big.svg"), format!("<svg>{}</svg>", " ".repeat(70 * 1024))).unwrap();
+    write_actions_json(&h, with_icon("icons/big.svg"));
+    wait_until("a large file to refuse the file", || error(&mut conn).is_some_and(|why| why.contains("big.svg")));
+    assert!(error(&mut conn).unwrap().contains("more than an icon may have"));
+
     write_actions_json(&h, with_icon("world"));
     wait_until("an unknown name to refuse the file", || error(&mut conn).is_some_and(|why| why.contains("world")));
     assert!(error(&mut conn).unwrap().contains("github, globe") && error(&mut conn).unwrap().contains("or a path to an .svg file"));
