@@ -16,10 +16,12 @@
 //! if the script render count moves while a clean view repaints, the runtime has
 //! regressed to the coupling this design exists to remove.
 //!
-//! Run with output:
+//! The timings are `#[ignore]`d: a wall-clock bound in the default run fails
+//! on a loaded machine and proves nothing about the code. Run them on purpose,
+//! with output:
 //!
 //! ```text
-//! cargo test -p gpui-shell --release tests::benchmark -- --nocapture
+//! just cargo test -p ktrlr-shell --release tests::benchmark -- --include-ignored --nocapture
 //! ```
 
 use std::{ops::Deref, time::Instant};
@@ -204,6 +206,7 @@ fn source(rows: usize, columns: usize) -> String {
 }
 
 #[gpui::test]
+#[ignore = "wall-clock timing; run on purpose with --include-ignored"]
 fn describing_a_panel_stays_inside_the_frame_budget(cx: &mut TestAppContext) {
     let (runtime, mut context, object) = grid(cx, ROWS, COLUMNS);
 
@@ -232,6 +235,16 @@ fn describing_a_panel_stays_inside_the_frame_budget(cx: &mut TestAppContext) {
         per_build.as_secs_f64() * 1000.0,
         per_build.as_nanos() as usize / ops.max(1),
     );
+
+    // A smoke bound, not the real gate: the doc's 1.5 ms budget is for a
+    // release build, and this assertion has to hold in debug too.
+    assert!(per_build.as_millis() < 200, "describing {nodes} nodes took {per_build:?}, which is far outside any budget");
+}
+
+#[gpui::test]
+fn a_panel_description_matches_the_interpreter(cx: &mut TestAppContext) {
+    let (runtime, mut context, object) = grid(cx, ROWS, COLUMNS);
+    context.update(|window, cx| runtime.build_snapshot(&object, None, crate::policy::default(), window, cx).expect("render"));
 
     let automatic_tree = context.update(|window, cx| runtime.build_snapshot(&object, None, crate::policy::default(), window, cx).expect("automatic parity render")).debug_tree();
     let automatic_renders = runtime.read_metrics().script_renders();
@@ -272,10 +285,6 @@ fn describing_a_panel_stays_inside_the_frame_budget(cx: &mut TestAppContext) {
         .saturating_add(jit.invalid_artifacts)
         .saturating_add(jit.install_failures);
     assert!(jit.compile_failures == 0 || categorized_failures > 0, "aggregate JIT failures had no diagnostic category: {jit:?}");
-
-    // A smoke bound, not the real gate: the doc's 1.5 ms budget is for a
-    // release build, and this assertion has to hold in debug too.
-    assert!(per_build.as_millis() < 200, "describing {nodes} nodes took {per_build:?}, which is far outside any budget");
 }
 
 #[gpui::test]
@@ -352,6 +361,7 @@ fn first_render_defers_jit_profiling_until_the_view_is_warm(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+#[ignore = "wall-clock timing; run on purpose with --include-ignored"]
 fn materializing_a_snapshot_stays_inside_the_frame_budget(cx: &mut TestAppContext) {
     let (runtime, mut context, object) = grid(cx, ROWS, COLUMNS);
 
@@ -712,6 +722,7 @@ globalThis.__bench = (() => {
 "#;
 
 #[gpui::test]
+#[ignore = "compares two wall-clock timings; run on purpose with --include-ignored"]
 fn one_recorded_call_is_priced_stage_by_stage(cx: &mut TestAppContext) {
     cx.update(|cx| {
         crate::init(cx);
