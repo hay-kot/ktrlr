@@ -64,8 +64,8 @@ features:
   - { id: cloud-deploy, area: Cloud, title: Run Ktrlr Cloud on your own server, page: docs/cloud-deploy.md, status: page, media: none, since: 0.1.163 }
 
   # Memory
-  - { id: memories, area: Memory, title: Memories, scopes and recall, page: guides/memories.md, status: guide-only, media: none, since: 0.1.114 }
-  - { id: memories-page, area: Memory, title: The Memories page, page: guides/memories.md#the-memories-page, status: guide-only, media: none, since: 0.1.122 }
+  - { id: memories, area: Memory, title: Memories, scopes and recall, page: guides/memories.md, status: verified, media: shot, since: 0.1.114 }
+  - { id: memories-page, area: Memory, title: The Memories page, page: guides/memories.md#see-a-projects-memories, status: verified, media: shot, since: 0.1.122 }
 
   # Inbox and automation
   - { id: inbox, area: Inbox, title: Inbox, folders and items, page: guides/inbox.md, status: guide-only, media: none, since: 0.1.81 }

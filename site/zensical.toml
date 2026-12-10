@@ -13,6 +13,11 @@ extra_javascript = ["assets/javascripts/releases.js"]
 # so links from the landing page and between pages do not change.
 nav = [
   { "Getting Started" = "start.md" },
+  { "Guides" = [
+    { "Drive" = [
+      { "Memories" = "guides/memories.md" },
+    ] },
+  ] },
   { "Reference Guide" = [
     { "Commands" = "docs/commands.md" },
     { "The ktrl daemon protocol" = "docs/ktrl-protocol.md" },
