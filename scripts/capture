@@ -136,7 +136,7 @@ start_scratch() {
   # session token, its core socket and real paths. Only display, locale and
   # the variables the capture means to pass go through.
   local keep=() var
-  for var in LANG LC_ALL TERM TMPDIR DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR XDG_SESSION_TYPE DBUS_SESSION_BUS_ADDRESS KTRLR_CONTROL_AS_PERSON RUST_LOG; do
+  for var in LANG LC_ALL TERM TMPDIR DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR XDG_SESSION_TYPE DBUS_SESSION_BUS_ADDRESS KTRLR_CONTROL_AS_PERSON KTRLR_APP_LOG RUST_LOG; do
     [[ -n ${!var:-} ]] && keep+=("$var=${!var}")
   done
   (cd "$demo" && exec env -i ${keep[@]+"${keep[@]}"} PATH="$demo/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin" \
