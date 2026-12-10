@@ -14,7 +14,7 @@ node site/sync.mts
 bun .claude/skills/docs-verify/scripts/lint.mts site/docs/guides/<page>.md
 ```
 
-`sync.mts` first, so links into the synced `docs/` pages resolve. The lint checks front matter, dashes, emojis, banned words (the `docs-style` list), "here" links, missing alt text, broken relative links, and every `ktrl` command and `--flag` in `sh` blocks against `ktrl ... --help`. Fix everything it prints.
+`sync.mts` first, so links into the synced `docs/` pages resolve. The lint checks front matter, dashes, emojis, banned words (the `docs-style` list), sentences over the Simplified Technical English limits (20 words in a numbered step, 25 elsewhere), "here" links, missing alt text, broken relative links, and every `ktrl` command and `--flag` in `sh` blocks against `ktrl ... --help`. Fix everything it prints.
 
 ## 2. Run the commands
 

@@ -1,5 +1,5 @@
 // Checks docs pages for what can be checked mechanically: style (dashes,
-// emojis, banned words), front matter, image alt text, relative links, and
+// emojis, banned words, sentence length), front matter, image alt text, relative links, and
 // every `ktrl` command and flag in a code block against `ktrl ... --help`.
 //
 // Usage: bun .claude/skills/docs-verify/scripts/lint.mts <page.md>...
@@ -72,14 +72,44 @@ function checkKtrl(line: string): string[] {
   return problems;
 }
 
+// Simplified Technical English limits (docs-style): a step, which is a
+// numbered list item, is a procedure; every other sentence is a description.
+const PROCEDURE_WORDS = 20;
+const DESCRIPTION_WORDS = 25;
+
+function longSentences(line: string): string[] {
+  const trimmed = line.trim();
+  if (!trimmed || /^(#|\||<|!!!|\?\?\?|!\[|---|[a-z_]+:\s)/.test(trimmed)) return [];
+  const procedure = /^\d+\.\s/.test(trimmed);
+  const text = trimmed
+    .replace(/^(\d+\.|[-*])\s+/, "")
+    .replace(/`[^`]*`/g, "CODE")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/<[^>]+>/g, "");
+  // A full stop ends a sentence only before a capital or the line's end, so
+  // "e.g. the" and "v0.1.2" stay inside one.
+  const limit = procedure ? PROCEDURE_WORDS : DESCRIPTION_WORDS;
+  const out: string[] = [];
+  for (const sentence of text.split(/(?<=[.!?:])\s+(?=[A-Z])/)) {
+    const words = sentence.split(/\s+/).filter(w => /\w/.test(w)).length;
+    if (words > limit) out.push(`${words}-word ${procedure ? "step" : "sentence"} (max ${limit}): "${sentence.slice(0, 60)}..."`);
+  }
+  return out;
+}
+
 let failed = false;
 for (const file of process.argv.slice(2)) {
   const text = readFileSync(file, "utf8");
   const problems: string[] = [];
   const lines = text.split("\n");
   if (!/^---\n[\s\S]*?\btitle:[\s\S]*?\bdescription:[\s\S]*?\n---/.test(text)) problems.push("front matter needs title and description");
+  // YAML reads an unquoted ": " in a value as a nested mapping, and the site build fails.
+  for (const m of text.match(/^---\n([\s\S]*?)\n---/)?.[1].matchAll(/^(\w+):\s+([^"'\n].*)$/gm) ?? []) {
+    if (/:\s/.test(m[2])) problems.push(`front matter ${m[1]}: quote a value that holds ": "`);
+  }
 
   let fence: string | null = null;
+  const body = text.match(/^---\n[\s\S]*?\n---\n/)?.[0].split("\n").length ?? 1;
   let lang = "";
   lines.forEach((line, i) => {
     const at = `${file}:${i + 1}`;
@@ -101,6 +131,7 @@ for (const file of process.argv.slice(2)) {
       }
       return;
     }
+    if (i >= body - 1 && !/^\s{4}/.test(line)) for (const p of longSentences(line)) problems.push(`${at}: ${p}`);
     if (/[–—]/.test(line)) problems.push(`${at}: en or em dash; use a hyphen or --`);
     if (/\p{Extended_Pictographic}/u.test(line)) problems.push(`${at}: emoji`);
     const prose = line.replace(/`[^`]*`/g, "").replace(/\]\([^)]*\)/g, "]");

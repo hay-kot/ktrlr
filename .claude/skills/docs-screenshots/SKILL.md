@@ -36,7 +36,7 @@ The first start shows the welcome. Close it: `$KTRLR_APP_BIN do overlay.close`. 
 - Menus opened with `do` (`session.menu`, `session.switch`) show at the window's top-left, not at the row. For a shot of a row menu, crop around it or prefer the dialog the menu opens.
 - A session made with `ktrl session create` opens only its shell tab. Click its agent row in the sidebar (or `do` the row's open command) to open the agent, also in the Conversation View.
 - Drive the window with `ktrlr do <command>` (`ktrlr commands` lists them; `src/SKILL.md` is the manual). `ktrlr status` and `ktrlr ls` show where you are.
-- Light and dark: the site follows the reader's scheme, so capture the default theme. For a dark shot, set the theme in Settings > Look and add `-dark` to the file name.
+- Dark theme, always: the site has only a dark scheme, and a light shot glares on it. Before the first shot, set `"appearance": "dark"` in the scratch home's `settings.json` (`$KTRLR_APP_HOME/settings.json`; the app reloads it live), and check that the window shows the dark `hive` theme.
 
 ## 3. Capture
 

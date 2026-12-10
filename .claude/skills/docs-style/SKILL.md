@@ -9,16 +9,30 @@ The site documents every feature, one page per feature area (`site/features.yml`
 
 The research behind these rules, with sources, is `.hive/research/2026-12-09-docs-research.md`. `references/page-types.md` has a template per page type. `references/examples.md` shows before and after rewrites.
 
-## Voice
+## Voice: Simplified Technical English
 
-- Plain and direct, as you would explain it to a colleague. Short to medium sentences. Vary the length.
-- Second person ("you"), active voice, present tense: "ktrlr opens the document", not "the document will be opened".
-- Say what a thing does, never how good it is. No praise, no hype, no suspense.
+Write in ASD-STE100 Simplified Technical English (asd-ste100.org). Hayden found the first pages too wordy: a page says what to do and stops.
+
+- Use common words from the STE approved vocabulary. Product names, UI labels, commands, flags, paths and identifiers stay as they are.
+- One word for one meaning. Do not change words for style ("open" stays "open", not "launch" on the next line).
+- Active voice and present tense: "ktrlr opens the document", not "the document will be opened".
+- A procedure sentence has 20 words or fewer. A description sentence has 25 words or fewer. `docs-verify`'s lint fails a longer one.
+- One instruction per sentence and per step.
+- No idioms, metaphors or hedges ("pretty much", "under the hood", "should probably", "in most cases").
+- Second person ("you"). Say what a thing does, never how good it is. No praise, no hype, no suspense.
 - No em or en dashes. Use a hyphen, or `--` for a dash-like break. No emojis.
-- Do not use: delve, seamless(ly), powerful, robust, crucial, paramount, truly, essentially, leverage, utilize, simply, just, easy, easily, effortless, blazing, navigate, landscape, tapestry, testament, beacon, furthermore, moreover, ultimately, in conclusion. "Simply" and "easy" tell a stuck reader they failed.
+- Do not use: delve, seamless(ly), powerful, robust, crucial, paramount, truly, essentially, leverage, utilize, simply, just, easy, easily, effortless, blazing, navigate, landscape, tapestry, testament, beacon, furthermore, moreover, ultimately, in conclusion.
 - Do not start a paragraph with a transition word ("However", "Additionally", "Firstly").
-- One word for one thing. Use the app's own nouns, as the UI shows them: session, chat, agent workspace, machine, Drive, project, inbox, workflow, plugin, mod, layout, memory, task, epic. `concepts/glossary.md` (or `.hive/glossary.md` until it exists) is the list.
-- Name the machine when it matters: every feature works across machines, so say which machine a thing runs on when a reader could guess wrong.
+- Use the app's own nouns, as the UI shows them: session, chat, agent workspace, machine, Drive, project, inbox, workflow, plugin, mod, layout, memory, task, epic. `concepts/glossary.md` is the list.
+- Name the machine when a reader could guess wrong about where a thing runs.
+
+## Keep it short
+
+- Lead with the task. No intro paragraph, no recap, no "why it matters" section.
+- Prefer steps, tables and code blocks to paragraphs. A paragraph has three sentences or fewer.
+- Do not explain what a screenshot already shows, or repeat what a linked page says.
+- A concept page can explain why, in short sections. A feature page explains only what a reader needs to do the task.
+- When you rewrite a page, aim for about half the words of the old one.
 
 ## Formatting
 
@@ -35,10 +49,14 @@ The research behind these rules, with sources, is `.hive/research/2026-12-09-doc
 
 Every page starts with front matter (`title`, `description`: one sentence, used in search and `llms.txt`), then:
 
-1. `# Title`, then two sentences: what this is and what you use it for.
+1. `# Title`, then one sentence: what this is for.
 2. A screenshot or clip of the feature in use, with alt text that says what it shows (`docs-screenshots` skill).
 3. The body for the page type (`references/page-types.md`). For a feature page: "Turn it on" if a feature flag gates it, then one `##` per task, then "From an agent or the CLI", then "Settings and files".
 4. "Related" at the end: two to five links to neighbouring pages.
+
+## Diagrams
+
+Every diagram is a mermaid diagram (a ```` ```mermaid ```` fence; `site/zensical.toml` turns it on) or a component the site renders. No ASCII art: no box drawings, arrows or slash and pipe pictures in a `text` block. A file tree or command output can stay a plain `text` block, because it is not a diagram. Keep a diagram to about ten nodes, label edges with verbs, and check it in the dark and the light theme.
 
 ## Facts
 

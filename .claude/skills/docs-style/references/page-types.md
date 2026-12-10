@@ -19,7 +19,7 @@ description: Save what agents learn about a repo or a project, and recall it in 
 
 # Memories
 
-A memory is a short note an agent or you save for later sessions: a convention, a hazard, a decision and its reason. ktrlr keeps memories per scope (a repo, a workspace, a project or global) on each machine, and agents recall the ones that apply when they start work.
+A memory is a short note that agents recall in later sessions.
 
 ![The Memories page lists memories for acme/api, with one open to show its body, score and history.](../assets/shots/memories.webp)
 
@@ -72,7 +72,7 @@ description: Start ktrlr, run an agent in one of your repos, and see its changes
 
 # Your first session
 
-In this tutorial you start a coding session in a repo, give an agent a small job, and review what it changed. It takes one repo and one agent CLI (Claude Code, Codex or pi) that you can already log in to.
+Start a session in a repo, give an agent a small job, and review its changes. You need one repo and one agent CLI (Claude Code, Codex or pi).
 
 ## Start ktrlr
 
@@ -89,7 +89,15 @@ Each step ends with what the reader sees now. No "you could also" branches; link
 
 ## Diagrams
 
-The site has no mermaid fence configured, so a diagram is a plain text box drawing in a `text` block, or an image made with `docs-screenshots`. Keep it under 80 columns.
+Use a mermaid fence (rules in `../SKILL.md`, "Diagrams"):
+
+````markdown
+```mermaid
+flowchart LR
+  app[ktrlr app] -->|ops| daemon[ktrl daemon]
+  daemon -->|ssh| box[ktrl daemon on box]
+```
+````
 
 ## Concept template
 

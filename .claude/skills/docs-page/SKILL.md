@@ -32,6 +32,8 @@ Write down the tasks a person does with the feature, from the UI and from the CL
 
 ## 3. Write it
 
+- Write in Simplified Technical English and keep it short (`docs-style`, "Voice" and "Keep it short"): lead with the task, steps and tables over paragraphs.
+- Diagrams are mermaid fences, never ASCII art.
 - Path: `site/docs/<section>/<name>.md` as `features.yml` says. Use the feature page template (`docs-style/references/page-types.md`).
 - Link the op namespace in the protocol reference (`../docs/ktrl-protocol.md#<anchor>`; check the anchor in the built site) and the matching guide section.
 - Screenshot: follow `docs-screenshots`. Until the shot exists, leave the image line out rather than linking a missing file.
