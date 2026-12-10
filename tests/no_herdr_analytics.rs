@@ -38,6 +38,11 @@ const GTM_WHY_FORK: &str = "plugins/ktrlr-gtm/workspaces/gtm/docs/why-fork.md";
 const ALLOWED_WORDS: &[(&str, &str, &str)] = &[
     ("docs/security.md", "has no analytics or telemetry", "says ktrlr collects nothing"),
     ("site/docs/concepts/how-ktrlr-works.md", "has no analytics or telemetry", "says ktrlr collects nothing"),
+    // Hayden asked for page view counts on the website (t-gtwjgpez): his self-hosted, cookieless Plausible, on ktrlr.app only.
+    // The app and the daemon still carry none; these lines are the site's snippet and the docs that say so.
+    ("site/overrides/partials/plausible.html", "<!-- Privacy-friendly analytics by Plausible -->", "the website's page view script, Hayden's own Plausible"),
+    ("site/overrides/partials/plausible.html", "https://analytics.hay-kot.dev/js/", "the website's page view script, Hayden's own Plausible"),
+    ("docs/security.md", "The website, ktrlr.app, uses Plausible: a cookieless analytics script", "says the website counts page views and the app sends nothing"),
     (GTM_MESSAGING, "- No telemetry.", "the marketing copy says ktrlr collects nothing, and contrasts herdr-app"),
     (GTM_MESSAGING, "Telemetry stance: there is none", "the marketing copy says ktrlr collects nothing"),
     (GTM_WHY_FORK, "Usage telemetry is on by default in its releases", "the fork story describes herdr-app"),
