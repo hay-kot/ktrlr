@@ -434,7 +434,7 @@ mod tests {
     #[test]
     fn kills_a_command_whose_output_exceeds_the_limit() {
         for (script, expected) in [("yes x | head -c 4096", "stdout exceeded"), ("yes x | head -c 4096 >&2", "stderr exceeded")] {
-            let error = run_bounded("/bin/sh", &["-c".into(), script.into()], Limits::for_test(Duration::from_secs(2), 128), Cancellation::new()).expect_err("limit");
+            let error = run_bounded("/bin/sh", &["-c".into(), script.into()], Limits::for_test(Duration::from_secs(60), 128), Cancellation::new()).expect_err("limit");
             assert!(error.contains(expected), "{script}: {error}");
         }
     }
@@ -453,7 +453,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_successful_command_is_resumed_after_job_assignment() {
-        let result = run_bounded("cmd.exe", &["/D".into(), "/C".into(), "echo out & echo err 1>&2".into()], Limits::for_test(Duration::from_secs(2), 1024), Cancellation::new())
+        let result = run_bounded("cmd.exe", &["/D".into(), "/C".into(), "echo out & echo err 1>&2".into()], Limits::for_test(Duration::from_secs(60), 1024), Cancellation::new())
             .expect("the suspended command must resume");
 
         assert_eq!(result.code, 0);

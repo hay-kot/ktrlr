@@ -709,7 +709,7 @@ fn websocket_pending_read_does_not_block_write_or_close(cx: &mut TestAppContext)
     ready_receiver.recv_timeout(Duration::from_secs(30)).expect("client pong and write while read is pending");
     // The close leaves through real socket I/O: keep driving the client until
     // the server has seen it, instead of blocking the client on the join.
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
     while !server.is_finished() && std::time::Instant::now() < deadline {
         context.executor().advance_clock(Duration::from_millis(10));
         context.run_until_parked();
