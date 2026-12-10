@@ -226,6 +226,13 @@ pub(crate) fn remote_ktrl() -> String {
     format!("$HOME/.local/share/ktrlr/bin/ktrl-{}", env!("CARGO_PKG_VERSION"))
 }
 
+/// `argv` with `ktrl` in place of this version's path on the machine, wherever the transport names it (its own
+/// argument over ssh, inside the remote line for a via command).
+pub(crate) fn with_remote_ktrl(argv: &[String], ktrl: &str) -> Vec<String> {
+    let ours = remote_ktrl();
+    argv.iter().map(|arg| arg.replace(&ours, ktrl)).collect()
+}
+
 /// `ssh` with the flags that make it fail instead of ask, up to and including the host.
 pub(crate) fn ssh_base(target: &str) -> Vec<String> {
     let (host, port) = match target.rsplit_once(':') {
@@ -340,6 +347,15 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn a_link_can_name_another_ktrl_on_the_machine_over_ssh_and_via() {
+        let other = "/home/can/.local/share/ktrlr/bin/ktrl-0.1.9";
+        let ssh = with_remote_ktrl(&transport_argv("can@10.0.0.7", false), other);
+        assert_eq!(&ssh[ssh.len() - 3..], [other, "daemon", "stdio"]);
+        let via = with_remote_ktrl(&transport_argv("fly ssh console -a app --pty=false -C", true), other);
+        assert!(via.last().unwrap().contains(&format!("{other} daemon stdio")), "{via:?}");
+    }
+
     #[test]
     fn a_via_machine_runs_cores_command_with_the_remote_ktrl_line_last() {
         let argv = transport_argv("fly ssh console -a app --pty=false -C", true);

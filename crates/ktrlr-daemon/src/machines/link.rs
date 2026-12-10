@@ -329,18 +329,35 @@ fn is_news(logged: &mut Option<LinkState>, now: LinkState) -> bool {
     logged.replace(now) != Some(now)
 }
 
+/// The newest ktrl on a machine reached the default way (no daemon.json argv), found through core. An older ktrl
+/// links: the hub checks each call against its surface, and the machine shows as outdated with the update offered.
+fn other_ktrl(weak: &Weak<Inner>, name: &str) -> Option<String> {
+    let inner = weak.upgrade()?;
+    if super::has_argv_override(&inner, name) {
+        return None;
+    }
+    let installer = inner.machines.installer.clone()?;
+    drop(inner);
+    installer.newest_ktrl(name).inspect_err(|e| tracing::debug!(machine = %name, "cannot list ktrl on the machine: {}", e.message)).ok().flatten()
+}
+
 /// The thread of one machine's link. It ends when `wake` is stopped or the daemon is gone.
 pub(super) fn run(weak: Weak<Inner>, name: String, wake: Arc<Wake>, progress: Arc<Progress>, argv_in_use: Arc<Mutex<Option<Vec<String>>>>) {
     let mut failures = 0usize;
     let mut logged: Option<LinkState> = None;
     let mut show_connecting = true;
+    // Another ktrl on the machine, while this version is not installed there (t-1cedxm9p).
+    let mut fallback: Option<String> = None;
     loop {
         if wake.stopped() {
             return;
         }
         let Some(inner) = weak.upgrade() else { return };
-        let settings = settings(&inner, &name);
+        let mut settings = settings(&inner, &name);
         *lock(&argv_in_use) = settings.argv.clone();
+        if let (Some(ktrl), Some(argv)) = (&fallback, &settings.argv) {
+            settings.argv = Some(super::catalog::with_remote_ktrl(argv, ktrl));
+        }
         if show_connecting {
             update(&inner, &name, |entry| {
                 entry.link = LinkState::Connecting;
@@ -353,7 +370,17 @@ pub(super) fn run(weak: Weak<Inner>, name: String, wake: Arc<Wake>, progress: Ar
         let result = attempt(&weak, &name, &settings, accept, &wake);
 
         let pause = match result {
+            Err(failed)
+                if failed.state == LinkState::NotInstalled
+                    && fallback.is_none()
+                    && let Some(ktrl) = other_ktrl(&weak, &name) =>
+            {
+                tracing::info!(machine = %name, ktrl = %ktrl, "this ktrl version is not on the machine: linking to the newest one there");
+                fallback = Some(ktrl);
+                Some(Duration::ZERO)
+            }
             Err(failed) => {
+                fallback = None;
                 set_failure(&weak, &name, &failed);
                 progress.finished.fetch_add(1, Ordering::SeqCst);
                 let pause = match failed.state {
@@ -393,6 +420,8 @@ pub(super) fn run(weak: Weak<Inner>, name: String, wake: Arc<Wake>, progress: Ar
                 logged = None;
                 let ended = watch(&weak, &name, &link, &wake);
                 drop_conn(&weak, &name, &link.call);
+                // The next link tries this version first again: machine.update may have installed it meanwhile.
+                fallback = None;
                 match ended {
                     Ended::Stopped => return,
                     Ended::Kicked => {

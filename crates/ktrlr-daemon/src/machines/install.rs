@@ -28,6 +28,8 @@ pub trait Installer: Send + Sync {
     fn install(&self, machine: &str, log: &dyn Fn(&str)) -> Result<(), RpcError>;
     /// Removes the `ktrl-<version>` binaries on `machine` that are older than this version and that no process runs. Each removal goes to `log`.
     fn prune(&self, machine: &str, log: &dyn Fn(&str)) -> Result<(), RpcError>;
+    /// The newest `ktrl-<version>` on `machine`, as a path there, for a link when this version is not installed.
+    fn newest_ktrl(&self, machine: &str) -> Result<Option<String>, RpcError>;
 }
 
 /// Where ktrl releases come from, laid out like GitHub Releases (`<base>/download/v<version>/<file>`).
@@ -141,6 +143,14 @@ impl Installer for CoreInstaller {
         self.link_core(machine, log)
     }
 
+    fn newest_ktrl(&self, machine: &str) -> Result<Option<String>, RpcError> {
+        let listed = self.sh(machine, LIST_KTRL, None, PROBE_SECS)?;
+        if listed.code != Some(0) {
+            return Err(install_failed(format!("cannot list ktrl on {machine}: {}", listed.stderr.trim())));
+        }
+        Ok(newest_of(listed.stdout.lines()))
+    }
+
     fn prune(&self, machine: &str, log: &dyn Fn(&str)) -> Result<(), RpcError> {
         let lock = self.machine_lock(machine);
         let _one_at_a_time = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -189,6 +199,11 @@ fn is_older_ktrl(path: &str) -> bool {
         (Some(theirs), Some(ours)) => theirs < ours,
         _ => false,
     }
+}
+
+/// The path with the highest `ktrl-<version>` name among `paths`; part files and other names don't count.
+fn newest_of<'a>(paths: impl Iterator<Item = &'a str>) -> Option<String> {
+    paths.map(str::trim).filter_map(|path| Some((parse_version(path.rsplit('/').next()?.strip_prefix("ktrl-")?)?, path))).max_by_key(|(version, _)| *version).map(|(_, path)| path.to_owned())
 }
 
 fn parse_version(text: &str) -> Option<(u64, u64, u64)> {
@@ -390,6 +405,9 @@ mod tests {
             }
             if script.starts_with("rm -f ") {
                 return Ok(exec_json(if self.rm_fails { 1 } else { 0 }, ""));
+            }
+            if script == LIST_KTRL {
+                return Ok(exec_json(0, "/home/can/.local/share/ktrlr/bin/ktrl-0.1.9\n/home/can/.local/share/ktrlr/bin/ktrl-0.1.211\n/home/can/.local/share/ktrlr/bin/ktrl-0.1.30.part-00ff\n"));
             }
             if script == LINK_CORE {
                 return Ok(if self.no_core { exec_json(3, "") } else { exec_json(0, "linked /home/can/.local/bin/herdr-core") });
@@ -597,6 +615,13 @@ mod tests {
             let json = serde_json::json!({"code": out.status.code(), "stdout": STANDARD.encode(&out.stdout), "stderr": STANDARD.encode(&out.stderr)});
             Ok(HcOutput { code: 0, stdout: json.to_string(), stderr: String::new() })
         }
+    }
+
+    #[test]
+    fn the_newest_ktrl_on_a_machine_is_found_by_version_not_by_name() {
+        let installer = CoreInstaller::new(FakeMachine::new("Linux x86_64"), Arc::new(FakeReleases::default()));
+        assert_eq!(installer.newest_ktrl("box").unwrap().as_deref(), Some("/home/can/.local/share/ktrlr/bin/ktrl-0.1.211"), "0.1.211 after 0.1.9; a part file never");
+        assert_eq!(newest_of(["/b/ktrl", "/b/ktrl-latest", "/b/ktrl-1.0.0.part-1"].into_iter()), None);
     }
 
     #[test]

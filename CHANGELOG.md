@@ -15,6 +15,12 @@
 
 - When several parts of the app ask the daemon for the same Drive, memory, glossary or repo read while it waits for a connection, the app sends one call and gives its answer to all of them.
 
+### Machines
+
+#### Fixes
+
+- Machines stay connected after Ktrlr updates. Before, every machine went offline as "not installed" until it was updated, because this computer looked only for its own new ktrl version there. It now links to the newest ktrl the machine has and shows it as needing an update.
+
 ### CLI
 
 #### Features
