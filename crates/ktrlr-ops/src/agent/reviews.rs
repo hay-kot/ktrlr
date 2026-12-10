@@ -868,4 +868,84 @@ mod tests {
         assert!(dismiss(serde_json::json!({"session": "s-1", "comment": "rc-1", "review": "rv-1"})).is_err());
         assert!(dismiss(serde_json::json!({"session": "s-1", "comment": "rc-1"})).is_ok());
     }
+
+    #[test]
+    fn a_review_at_each_limit_is_taken_and_one_past_it_is_refused() {
+        let at = |field: &str, len: usize| put(serde_json::json!({"summary": "s", field: "a".repeat(len)})).validate();
+        for (field, max) in [("author", MAX_AUTHOR), ("agent", MAX_AGENT), ("summary", MAX_SUMMARY)] {
+            assert!(at(field, max).is_ok(), "{field} at {max}");
+            assert!(at(field, max + 1).is_err(), "{field} past {max}");
+        }
+        let comments = vec![serde_json::json!({"path": "a.rs", "start_line": 1, "text": "x"}); MAX_COMMENTS];
+        assert!(put(serde_json::json!({"comments": comments})).validate().is_ok());
+        let text = |len: usize| put(serde_json::json!({"comments": [{"path": "a.rs", "kind": "file", "text": "x".repeat(len)}]})).validate();
+        assert!(text(MAX_TEXT).is_ok());
+        assert!(text(MAX_TEXT + 1).is_err());
+    }
+
+    #[test]
+    fn a_review_comment_names_rows_from_one() {
+        let lines = |start: u32, end: u32| put(serde_json::json!({"comments": [{"path": "a.rs", "start_line": start, "end_line": end, "text": "x"}]})).validate();
+        assert!(lines(1, 1).is_ok());
+        assert!(lines(2, 5).is_ok());
+        assert!(lines(1, 0).is_err());
+        assert!(lines(0, 3).is_err());
+    }
+
+    #[test]
+    fn the_agent_label_is_trimmed_and_lowercased() {
+        assert_eq!(put(serde_json::json!({"agent": " Claude "})).agent_text(), "claude");
+        assert_eq!(put(serde_json::json!({})).agent_text(), "");
+    }
+
+    #[test]
+    fn a_draft_kind_maps_to_its_comment_kind() {
+        assert_eq!(DraftKind::Lines.kind(), CommentKind::Lines);
+        assert_eq!(DraftKind::File.kind(), CommentKind::File);
+        assert_eq!(DraftKind::Review.kind(), CommentKind::Review);
+    }
+
+    #[test]
+    fn a_draft_comment_stays_within_the_text_limit_and_starts_at_row_one() {
+        let text = |len: usize| comment_in(serde_json::json!({"session": "s-1", "kind": "review", "text": "x".repeat(len)}));
+        assert!(text(MAX_TEXT).is_ok());
+        assert!(text(MAX_TEXT + 1).is_err());
+        let lines = |start: u32, end: u32| comment_in(serde_json::json!({"session": "s-1", "path": "a.rs", "start_line": start, "end_line": end, "text": "x"}));
+        assert!(lines(1, 1).is_ok());
+        assert!(lines(1, 0).is_err());
+        assert!(lines(0, 1).is_err());
+    }
+
+    #[test]
+    fn session_ops_need_a_session() {
+        let ok = |session: &str| {
+            [
+                ReviewStateIn { session: session.into() }.validate(),
+                ReviewClearIn { session: session.into(), author: None }.validate(),
+                ReviewSeenIn { session: session.into() }.validate(),
+                ReviewUncommentIn { session: session.into(), comment: "rc-1".into() }.validate(),
+                ReviewReplyIn { session: session.into(), comment: "rc-1".into(), text: "done".into() }.validate(),
+            ]
+            .map(|r| r.is_ok())
+        };
+        assert_eq!(ok("s-1"), [true; 5]);
+        assert_eq!(ok(" "), [false; 5]);
+        assert!(ReviewUncommentIn { session: "s-1".into(), comment: " ".into() }.validate().is_err());
+    }
+
+    #[test]
+    fn a_reply_needs_a_comment_and_text_within_the_limit() {
+        let reply = |comment: &str, text: String| ReviewReplyIn { session: "s-1".into(), comment: comment.into(), text }.validate();
+        assert!(reply("rc-1", "x".repeat(MAX_TEXT)).is_ok());
+        assert!(reply("rc-1", "x".repeat(MAX_TEXT + 1)).is_err());
+        assert!(reply("rc-1", " ".into()).is_err());
+        assert!(reply(" ", "done".into()).is_err());
+    }
+
+    #[test]
+    fn a_send_note_at_the_limit_is_taken() {
+        let note = |len: usize| serde_json::from_value::<ReviewSendIn>(serde_json::json!({"session": "s-1", "note": "x".repeat(len)})).unwrap().validate();
+        assert!(note(MAX_TEXT).is_ok());
+        assert!(note(MAX_TEXT + 1).is_err());
+    }
 }
