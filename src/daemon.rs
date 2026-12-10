@@ -2034,11 +2034,6 @@ pub fn asks_of(session: &str) -> Vec<Value> {
     asks
 }
 
-/// Whether `ask` (the app's id) is still pending.
-pub fn ask_pending(id: &str) -> bool {
-    shared().asks.contains_key(id)
-}
-
 static TASK_GROUPS_REFRESH: LazyLock<(async_channel::Sender<()>, async_channel::Receiver<()>)> = LazyLock::new(|| async_channel::bounded(1));
 
 static SURFACES_REFRESH: LazyLock<(async_channel::Sender<()>, async_channel::Receiver<()>)> = LazyLock::new(|| async_channel::bounded(1));

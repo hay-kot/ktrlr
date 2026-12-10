@@ -1957,11 +1957,6 @@ impl ConversationView {
         self.steps.get(request).copied().unwrap_or(0).min(count.saturating_sub(1))
     }
 
-    fn answered(&self, request: &str, question: &str, cx: &App) -> bool {
-        let picked = self.picked.get(request).and_then(|p| p.get(question)).is_some_and(|p| !p.is_empty());
-        picked || self.others.get(&(request.to_owned(), question.to_owned())).is_some_and(|f| !f.read(cx).value().trim().is_empty())
-    }
-
     /// Next on a step before the last, Answer on the last: every answer goes in one `conversation.answer`.
     fn advance(&mut self, item: &str, request: &str, count: usize, cx: &mut Context<Self>) {
         let step = self.step(request, count);

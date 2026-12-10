@@ -563,8 +563,6 @@ pub struct BoardColumn {
     /// The status a status column stands for, which draws its icon.
     pub status: Option<&'static str>,
     pub ids: Vec<String>,
-    /// A value a machine declared for its tag namespace: it shows with no task.
-    pub declared: bool,
     /// The tag a card dropped here gets (`stage/review`), for the empty column's drop hint.
     pub tag: Option<String>,
 }
@@ -576,7 +574,7 @@ pub fn board_columns(items: &BTreeMap<String, Value>, segment: Segment, query: &
     if matches!(display.group, Group::None | Group::Status) {
         return columns(items, query)
             .into_iter()
-            .map(|c| BoardColumn { key: section_key(c.status), label: super::status_label(c.status).to_owned(), status: Some(c.status), ids: c.ids, declared: false, tag: None })
+            .map(|c| BoardColumn { key: section_key(c.status), label: super::status_label(c.status).to_owned(), status: Some(c.status), ids: c.ids, tag: None })
             .collect();
     }
     shown_sections(items, segment, query, display, sessions, declared)
@@ -584,7 +582,7 @@ pub fn board_columns(items: &BTreeMap<String, Value>, segment: Segment, query: &
         .map(|section| {
             let mut ids: Vec<String> = section.members.iter().map(|id| (*id).to_owned()).collect();
             ids.sort_by(|a, b| text(&items[b], "updated_at").cmp(text(&items[a], "updated_at")).then(a.cmp(b)));
-            BoardColumn { key: section.key, label: section.label, status: None, ids, declared: section.declared, tag: section.seed.tag }
+            BoardColumn { key: section.key, label: section.label, status: None, ids, tag: section.seed.tag }
         })
         .collect()
 }
@@ -1124,7 +1122,6 @@ mod tests {
             (vec![], vec!["t-2"], vec!["t-2", "t-1"], vec![], vec!["t-3"], vec!["t-5"]),
             "t-2 has two values: a card in both; the Open segment leaves t-4 out; newest update first"
         );
-        assert!(columns[0].declared && columns[3].declared && !columns[4].declared, "declared lanes show with no card");
         assert_eq!((columns[0].tag.as_deref(), columns[5].tag.as_deref()), (Some("stage/todo"), None), "a lane knows the tag a drop gives; No stage has none");
         let all = board_of(&items, Segment::All, &Query::default(), tag_stage(), &record);
         assert_eq!(all[2].ids.len(), 3, "the All segment brings the done task back");

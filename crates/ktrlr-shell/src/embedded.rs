@@ -30,11 +30,6 @@ pub fn register(root: impl Into<PathBuf>, files: Files) {
     ROOTS.write().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(root, Tree { files });
 }
 
-/// Removes a registered root. Returns whether it was registered.
-pub fn unregister(root: &Path) -> bool {
-    ROOTS.write().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&normalize(root)).is_some()
-}
-
 /// Resolves `.` and `..` without touching the disk, because a virtual path cannot be canonicalized.
 pub fn normalize(path: &Path) -> PathBuf {
     let mut resolved = PathBuf::new();
