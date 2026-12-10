@@ -1997,6 +1997,13 @@ doesn't show.
 - The composer's `/` also lists the agent's terminal-only commands (`/login`,
   `/config`, `/mcp`...), tagged "Terminal". Picking one, or sending one as the
   whole message, switches the pane to the terminal and runs it there.
+- A question the agent asks (claude's AskUserQuestion, codex's
+  request_user_input) waits as a compact numbered list. Number keys pick, the
+  number after the last option types an Other answer, Enter goes on or
+  answers, Shift+Tab goes back. Three ways out stay apart: Skip question (S)
+  leaves one question of several unanswered, Decline answers none and the
+  turn goes on, Stop ends the turn. `conversation.question {pane?, key?,
+  other?}` sends one of those keys, or sets the shown question's Other text.
 - `conversation.add_files {pane?, paths}` attaches files of this computer
   (absolute paths) to the message being written in a conversation pane
   (default: the focused one, else the only one), as a drop does. Each shows as

@@ -129,6 +129,11 @@ pub const COMMANDS: &[Command] = &[
         "Experimental (feature conversation). Attach files of this computer to the message being written in a conversation pane (default: the focused one, else the only one), as a drop on the composer does: paths is a list of absolute paths. Each file shows as a badge above the text until the message is sent or its x removes it. A file over 8 MiB, a folder or a missing file is refused with the reason and the others are kept. Answers { attached, refused }.",
     ),
     cmd(
+        "conversation.question",
+        &[opt("pane"), opt("key"), opt("other")],
+        "Experimental (feature conversation). Answer the question card waiting in a conversation pane (default: the focused one, else the only one) as the keyboard does: key is one key as an empty composer passes it to the card (1-9 pick an option, the number after the last option goes to Other, enter for Next or Answer, shift-tab back, s skips the shown question of a multi-question ask). other sets the shown question's Other text. Decline and Stop stay clicks. Answers { taken } and fails when no question is waiting.",
+    ),
+    cmd(
         "file.edit",
         &[opt("session"), opt("path"), opt("workflow"), opt("line"), opt("pane")],
         "Open a file of a session's checkout (session and path, relative to it, as diff.changes names it; without path, the checkout folder itself), or a workflow's YAML file (workflow, `<machine>/<id>`, beside its tab), at line in the person's editor (settings.json editor). The terminal editor (default) runs $VISUAL or $EDITOR as `editor +line ./path` (helix: `./path:line`; settings.json editor_line) in a pane split beside the session's diff pane (or pane), in the checkout on the session's machine, so a remote session's file opens there. zed or code open it through their URL, with their ssh remote mode for another machine (zed takes no line there). A deleted file is refused.",

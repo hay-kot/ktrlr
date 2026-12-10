@@ -8,6 +8,14 @@
 
 - A session whose agent starts in the Conversation view now has its folder marked trusted for claude, as a chat's folder is. Before, switching that agent to a terminal stopped on claude's "Do you trust the files in this folder?" question.
 
+### Chats
+
+#### Improvements
+
+- An agent's questions now show as a compact numbered list: one row per option with its number, its description on the same line, Other as the last numbered row, and the keys in a footer line. The card has no coloured fill or accent.
+- A question card has three separate ways out. Skip question (or S) leaves only the shown question of several unanswered and goes on. Decline answers none of them, and the agent's turn goes on. Stop still ends the turn. The old Skip button declined every question, so it is now Decline.
+- `conversation.question {pane?, key?, other?}` answers a waiting question card from a key binding, the palette or a script, as the keyboard does: a number, `enter`, `shift-tab` or `s`, or the shown question's Other text.
+
 ### Machines
 
 #### Features
