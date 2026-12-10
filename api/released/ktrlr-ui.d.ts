@@ -76,8 +76,16 @@ export function toggleSidebar(): void;
 
 /** A release's date as people read it (`Oct 26`), or the text as given when it is not `YYYY-MM-DD`. */
 export function releaseDate(date: string): string;
-/** "Ktrlr <version>" and its date, with `trailing` (a chip) after them. */
-export function versionHeader(theme: Record<string, string>, note: { version: string; date: string }, trailing?: Element): Element;
+/** What a stable release's merged notes cover: the stable before it (none for the first) and the
+ *  dev versions merged in, oldest first. */
+export interface StableSpan { since: string | null; covers: string[] }
+/** "Ktrlr <version>" (or "Stable <version>" and the dev releases it covers) and its date, with
+ *  `trailing` (a chip) after them. */
+export function versionHeader(theme: Record<string, string>, note: { version: string; date: string; stable?: StableSpan }, trailing?: Element): Element;
 /** A release's items under their `###` sections, as Markdown; a marker is a chip. `width` is the
- *  element's last size, from `onSizeChange`, so media keeps its aspect ratio. */
-export function releaseItems(theme: Record<string, string>, note: { version: string; items: { area?: string; section: string; markdown: string; marker: string | null; media: { path: string; width: number; height: number }[] }[] }, options?: { width?: number; onSizeChange?: (size: { width: number; height: number }, cx: Context) => void }): Element;
+ *  element's last size, from `onSizeChange`, so media keeps its aspect ratio. `key` names the
+ *  element ids (default the version): give one when the same version draws twice. */
+export function releaseItems(theme: Record<string, string>, note: { version: string; items: { area?: string; section: string; markdown: string; marker: string | null; media: { path: string; width: number; height: number }[] }[] }, options?: { key?: string; width?: number; onSizeChange?: (size: { width: number; height: number }, cx: Context) => void }): Element;
+/** Under a stable release's merged notes, a fold with the dev releases it covers (`note.dev`),
+ *  each as `versionHeader` and `releaseItems`. Null for a note with no dev releases under it. */
+export function devReleases(theme: Record<string, string>, note: { version: string; stable?: StableSpan; dev?: { version: string; date: string; items: any[] }[] }, options?: { open?: boolean; onToggle?: (open: boolean, cx: Context) => void; width?: number; onSizeChange?: (size: { width: number; height: number }, cx: Context) => void }): Element | null;

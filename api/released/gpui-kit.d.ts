@@ -20334,6 +20334,8 @@ declare module "gpui-kit" {
    * `mods/<name>/<file>`; for a plugin's mod, `mods/<name>/` and
    * `mods/<plugin>:<name>/` read from the plugin's `mods/<name>` folder, unless
    * `~/.config/ktrlr/mods/<name>` exists. `image` resolves the same way.
+   * A `data:image/svg+xml;base64,...` URL draws the SVG it carries, such as an
+   * action's `icon_svg`.
    */
   export function svg(path: string): NativeElement;
 
@@ -21494,6 +21496,8 @@ declare module "gpui-base" {
     set_max(max: number | null): void;
     /** Draws the text as a password. */
     set_masked(masked: boolean): void;
+    /** Replaces the text shown while the input is empty. Keeps the value and the focus. */
+    set_placeholder(text: string): void;
     /** Marks the state as working; the presentation is the application's. */
     set_loading(loading: boolean): void;
     /** Moves the keyboard onto the input. */

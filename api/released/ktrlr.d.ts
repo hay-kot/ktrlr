@@ -43,8 +43,10 @@ export function hc(args: string[]): Promise<ExecResult>;
  *  (the name now reaches another daemon: connect with `accept`), needs_login, host_key or
  *  not_installed. `core_state`, `target` and `core_version` are herdr-core's facts; `version` is
  *  the machine's ktrl. `error` says why a link is not connected. `outdated`: `machine.update` would
- *  bring it to this daemon's version (no ktrl, incompatible, or connected with another version);
- *  false while offline or connecting. */
+ *  bring it to this daemon's version (no ktrl, incompatible, or connected with an older version);
+ *  false while offline or connecting, and for a machine its own app owns. `owner`: `app` when an
+ *  installed Ktrlr app on the machine owns its daemon and updates it from `channel` (`stable` or
+ *  `dev`); `machine.update` refuses such a machine. `ktrl` otherwise. */
 export function daemonMachines(): {
   name: string;
   target?: string;
@@ -57,6 +59,8 @@ export function daemonMachines(): {
   error?: string;
   warning?: string;
   outdated: boolean;
+  owner?: "app" | "ktrl";
+  channel?: "stable" | "dev";
 }[];
 
 /** The agent workspaces a chat can start in now, on every machine, live from the daemon's
@@ -291,7 +295,18 @@ export interface SpaceInfo {
    *  ahead of and behind its upstream (null without one), and lines added and removed in
    *  tracked files since the branch left the default branch. Null for a chat, a folder outside
    *  git or a plain space. Its session's daemon reads it every few seconds. */
-  git: { dirty: number; ahead: number | null; behind: number | null; additions: number; deletions: number } | null;
+  git: { dirty: number; ahead: number | null; behind: number | null; additions: number; deletions: number;
+    /** The default branch the base counts compare with, null without an origin copy. */
+    base: string | null;
+    /** Commits on origin's `base` that HEAD lacks, as of the last fetch. */
+    behind_base: number;
+    /** Commits on HEAD that origin's `base` lacks: what a branch with no upstream has to push. */
+    ahead_base: number;
+    /** Commits on HEAD that no remote-tracking branch has: what a push sends. Unlike `ahead`, it leaves out commits origin
+     *  has already, such as main merged in after a push. Absent without origin's copy of `base`, or from an older daemon. */
+    unpushed?: number;
+    /** The one git step due: "commit", "push", "catch_up" or "up_to_date". Absent from an older daemon: unknown. */
+    next?: "commit" | "push" | "catch_up" | "up_to_date" } | null;
   /** The pull request of the session's branch, from its forge (`forges` in daemon.json):
    *  `checks` null when it has none. Null when the branch has no pull request or the forge
    *  can't be read. `additions` and `deletions` are the pull request's own line counts. */
@@ -445,6 +460,9 @@ export interface PaneInfo {
    *  conversation view (switch it to the conversation), "conversation" on the conversation view pane
    *  (switch it back). Null or absent otherwise. Ignores whether the feature is on. */
   conversation?: "terminal" | "conversation" | null;
+  /** On a conversation pane: whether `session.switch` can move its session's own agent to another one (not an agent
+   *  opened beside it, not a chat). */
+  switch_agent?: boolean;
   /** History scroll for a terminal pane's attached view; null for mod panes / alt-screen. Live. */
   scroll?: PaneScroll | null;
   /** Solid program background as #rrggbb under an opted-in header, including
@@ -636,14 +654,21 @@ export interface Feature {
  *  Turn one on or off with `run("feature.set", { id, enabled })`. */
 export function features(): Feature[];
 
+/** Whether `on`'s ktrl takes `op` (and its input `field`, a dotted path such as `resume`, and
+ *  the `capability`), from the surface the machine sent (`machine.surface`). Live: it answers
+ *  again when the machine's ktrl changes. This computer always supports everything, and so does a
+ *  machine whose surface is not known yet (the daemon refuses what it lacks with `unsupported`).
+ *  Fade what an unsupported machine can't do, in place, with `reason` as its tooltip ("box runs
+ *  ktrl 0.1.180: update it to use this"); don't hide it. `on` defaults to `local`. */
+export function supports(op: string, options?: { on?: string; field?: string; capability?: string }): { supported: boolean; reason?: string };
+
 /** Whether a feature is on. Unknown ids are on: nothing can turn them off. */
 export function featureEnabled(id: string): boolean;
 
 /** Whether a mod may show: false when a feature that is off owns it. */
 export function modEnabled(name: string): boolean;
 
-/** Whether a layout node may show: false when a feature that is off owns it,
- *  or one that is on replaces it (Sessions replaces the Spaces list). */
+/** Whether a layout node may show: false when a feature that is off owns it. */
 export function nodeEnabled(id: string): boolean;
 
 /** Every command the app runs: its name, arguments and what it does (as `ktrlr commands`).
@@ -771,6 +796,7 @@ export function shell(): {
     file: Record<"A" | "M" | "D" | "R", { token: string; label: string }>;
     run: Record<"queued" | "running" | "succeeded" | "failed" | "cancelled", { token: string; label: string; tone: string }>;
     link: Record<"connected" | "connecting" | "offline", { token: string; label: string }>;
+    channel: Record<"stable" | "dev", { token: string; label: string; tone: string }>;
   };
 };
 
@@ -822,6 +848,11 @@ export function fonts(): string[];
  *  (`app.check_updates` starts a look). */
 export function updates(): {
   app: { version: string; ready: string | null; updates: boolean; path: string };
+  /** What the last check found on the release channel it read (settings.json `updates.channel`):
+   *  the channel's version, or `missing` when it has no release yet, the problems known in that
+   *  version (`known_issues`) and the versions pulled from the channel with why (`withdrawn`).
+   *  Null before the first check. */
+  channel: { name: "stable" | "dev"; version: string | null; missing: boolean; known_issues: { task: string; title: string }[]; withdrawn: { version: string; reason: string }[] } | null;
   notes: { version: string; date: string; items: { headline: string; detail: string; fixed: boolean; media: { path: string; width: number; height: number }[] }[]; spotlight: boolean }[];
   core: { version: string | null; managed: string | null; ready: string | null; updating: boolean; error: string | null };
   daemon: { state: "starting" | "connected" | "failed" | "off"; version: string | null; newer: boolean; replaced: string | null; error: string | null; hint: string | null };
