@@ -29,6 +29,10 @@ pub const AGENT_SESSION_LABEL: &str = "ktrlr.agent_session";
 /// On an agent terminal that runs another command than its session's agent (a `claude` tab in a pi session): that
 /// command line, which its conversation view runs.
 pub const AGENT_COMMAND_LABEL: &str = "ktrlr.agent_command";
+/// On an agent terminal the daemon is about to end because its agent moved to the conversation view: `conversation`.
+/// Set before the kill, so whoever sees the terminal end (every screen, through core's finished record) reads why and
+/// keeps its pane as the conversation. Not the session prop `ktrlr.view`.
+pub const ENDING_VIEW_LABEL: &str = "ktrlr.ending_view";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]

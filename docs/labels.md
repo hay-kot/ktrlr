@@ -59,6 +59,10 @@ The daemon puts `ktrlr.agent_slot=main` on the agent terminal a session starts w
 
 On an extra claude or pi agent terminal, the conversation id the daemon started it with, so its conversation view resumes that conversation and never another agent's in the same folder. A client reads it and never writes it.
 
+## `ktrlr.ending_view`: an agent terminal ending for the conversation view
+
+Before `conversation.switch` to the conversation view kills an agent terminal, the daemon puts `ktrlr.ending_view=conversation` on it. Core keeps the label on the finished record, so a client that sees the terminal end reads it with `terminal.get` and shows the agent's conversation in the same pane instead of closing it, whoever made the switch. A client reads the label and never writes it.
+
 ## `ktrlr.role`: agent or shell
 
 The daemon puts `ktrlr.role=agent` or `ktrlr.role=shell` on each terminal it starts for a session. A terminal with no role counts as a shell.

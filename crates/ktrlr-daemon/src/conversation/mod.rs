@@ -38,7 +38,7 @@ use std::time::{Duration, Instant};
 
 use store::{HistoryMeta, TranscriptStore};
 
-use core_client::types::Terminal;
+use core_client::types::{Labels, Terminal};
 use ktrlr_ops::agent::conversation::{
     AgentView, CONVERSATIONS_PROP, CommandChoice, ConversationAnswer, ConversationAnswerIn, ConversationAttach, ConversationAttachIn, ConversationAttached, ConversationClose, ConversationCloseIn,
     ConversationFiles, ConversationFilesIn, ConversationFilesOut, ConversationImage, ConversationImageIn, ConversationImageShow, ConversationInterrupt, ConversationMode, ConversationModeIn,
@@ -48,7 +48,7 @@ use ktrlr_ops::agent::conversation::{
 use ktrlr_ops::core::terminals::{SendText, SentOut};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use serde_json::{Map, Value, json};
-use sessions::view::{AGENT_COMMAND_LABEL, AGENT_SESSION_LABEL, AGENT_SLOT_LABEL, EXTRA_AGENT_SLOT, Role, TERMINAL_LABEL};
+use sessions::view::{AGENT_COMMAND_LABEL, AGENT_SESSION_LABEL, AGENT_SLOT_LABEL, ENDING_VIEW_LABEL, EXTRA_AGENT_SLOT, Role, TERMINAL_LABEL};
 use sessions::{Kind, Session, State as SessionState};
 
 use self::adapter::{AgentAdapter, Fold};
@@ -1183,6 +1183,12 @@ fn to_conversation(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool) ->
         }
     })?;
     // Only this conversation's terminal: another agent beside it keeps running in its own.
+    if let Some(terminal) = terminal {
+        let ending = Labels::from([(ENDING_VIEW_LABEL.to_owned(), AgentView::Conversation.as_str().to_owned())]);
+        if let Err(e) = inner.terminals.label(&terminal.address, &ending) {
+            tracing::warn!(terminal = %terminal.address, "cannot mark the agent terminal as ending for the conversation view: {}", e.message);
+        }
+    }
     if let Some(terminal) = terminal
         && let Err(e) = inner.terminals.kill(&terminal.address)
         && e.kind() != ErrorKind::NotFound

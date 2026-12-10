@@ -34,6 +34,8 @@ struct Core {
     screens: BTreeMap<String, String>,
     /// Every `label` call, also one for an address the fake does not have.
     label_writes: Vec<(String, Labels)>,
+    /// Each killed terminal with its labels at the kill: what core's finished record keeps.
+    killed: Vec<(String, Labels)>,
 }
 
 /// What the fake does with a `setup` terminal when it starts one.
@@ -171,7 +173,10 @@ impl Terminals for Fake {
     }
 
     fn kill(&self, terminal: &str) -> Result<(), RpcError> {
-        self.core.lock().unwrap().terminals.remove(terminal).map(drop).ok_or_else(|| missing(terminal))
+        let mut core = self.core.lock().unwrap();
+        let ended = core.terminals.remove(terminal).ok_or_else(|| missing(terminal))?;
+        core.killed.push((terminal.to_owned(), ended.labels));
+        Ok(())
     }
 
     fn label(&self, terminal: &str, labels: &Labels) -> Result<(), RpcError> {
@@ -8917,6 +8922,9 @@ fn a_claude_session_moves_to_the_conversation_view_asks_for_approval_and_moves_b
     assert!(h.fake.terminals().iter().all(|t| t.labels["ktrlr.role"] != "agent"), "the agent terminal closed");
     let shown = conn.call("session.show", json!({"session": id})).unwrap();
     assert_eq!((shown["state"].as_str(), shown["props"]["ktrlr.view"].as_str()), (Some("active"), Some("conversation")));
+    let killed = h.fake.core.lock().unwrap().killed.clone();
+    let agent = killed.iter().find(|(_, labels)| labels.get("ktrlr.role").is_some_and(|r| r == "agent")).expect("the switch killed the agent terminal");
+    assert_eq!(agent.1.get("ktrlr.ending_view").map(String::as_str), Some("conversation"), "the agent terminal says why it ends before it is killed, so every screen keeps its pane: {agent:?}");
 
     conn.call("conversation.send", json!({"session": id, "text": "make a file"})).unwrap();
     let asking = conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
