@@ -69,7 +69,7 @@ pub(super) fn subagent_entries(items: &[Value]) -> Vec<ui::MenuEntry> {
         .collect()
 }
 
-/// A subagent's mark and a word on how it went, the same in the menu and the rail.
+/// A subagent's mark and a word on how it went, in the menu.
 pub(super) fn how_it_went(s: &Subagent) -> (Icon, Option<String>) {
     match (s.run, s.started_at, s.ended_at) {
         (Run::Running, ..) => (Icon::Clock, Some("Running".to_owned())),

@@ -2149,19 +2149,6 @@ doesn't show.
   (`[blocked] Waiting for your answer`). Its address is
   `conversation/<session>` (`conversation/<session>/<terminal>` for an extra
   agent, with `terminal`). `session.send` goes to the same conversation.
-- A wide pane docks a rail beside the conversation, with the agent's plan, the
-  checkout's changes and the subagents. Plan is the newest todo list the agent
-  wrote (claude's TodoWrite; a tool call's `todos` in `conversation.show`), with
-  the step in progress marked; codex and pi show none yet. Changes lists the
-  files `diff.changes` reports against the session's branch, with their line
-  counts; a click opens the diff. Subagents lists each subagent call and how it
-  went; a click shows its call in the feed with its run open. The width it needs follows the pane,
-  not the window: `conversation.width` (760 by default) plus 420, so 1180. The
-  column keeps its width, centred beside the rail. The rail resizes from its
-  left edge (a double-click goes back to 300), and the header's rail button
-  hides or shows it. Below that width the button stays in its place, faded.
-  Width and hidden are kept in shared.json under `conversation.rail`, for all
-  conversation panes.
 - From the shell: `ktrl conversation show|switch|send|answer|interrupt|mode|image|close` (see
   "The ktrl daemon"). `conversation.image <session> <image>` answers the bytes
   (base64) of an image an item names in its `images`.
@@ -2453,8 +2440,8 @@ when the feature is on again; only closing a tab removes it.
   page without a sidebar the button stays where it was, faded and disabled.
   `layout.toggle|show|hide {"id": "sidebar"}` (and View > Toggle Sidebar) acts
   on the sidebar a view draws itself when that view's pane has the keyboard
-  (Drive's tree, a diff's file list, a workflow's descriptions panel, a
-  conversation's rail). Otherwise it acts on the layout's `sidebar` node, and
+  (Drive's tree, a diff's file list, a workflow's descriptions panel).
+  Otherwise it acts on the layout's `sidebar` node, and
   with no such node on the Drive page's tree. With `"page": true` the focused
   pane's sidebar does not count: the page bar's sidebar button sends it, so it
   always folds the sidebar its icon shows. Drive draws its own tree toggle

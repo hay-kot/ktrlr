@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Improvements
+
+- The Conversation view no longer has a rail with Plan, Changes and Subagents beside a wide pane, or the header button that showed it. The view is the conversation alone. The todo card in the feed still shows the agent's plan, the status bar still shows the changes, and the context line still lists the subagents.
+
 ## [0.1.214] - 2026-12-10
 
 ### Sessions

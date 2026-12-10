@@ -685,11 +685,6 @@ impl AgentAdapter for Adapter {
         "pi"
     }
 
-    /// pi 1.7.0 has no todo tool; its docs show one only as an example extension, with a shape of that extension's own.
-    fn publishes_plan(&self) -> bool {
-        false
-    }
-
     fn writes_history(&self) -> bool {
         true
     }

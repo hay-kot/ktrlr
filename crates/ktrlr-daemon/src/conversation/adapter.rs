@@ -29,12 +29,6 @@ pub(crate) trait AgentAdapter: Sync {
         Vec::new()
     }
 
-    /// Whether the agent can send a todo list at all. False for one with no such tool or event (pi), so a view says
-    /// that instead of waiting for a plan.
-    fn publishes_plan(&self) -> bool {
-        true
-    }
-
     /// Commands only the agent's own terminal runs, by name and description: `/` lists them with kind `terminal`, and
     /// picking one switches to the terminal and sends it there.
     fn terminal_commands(&self) -> &'static [(&'static str, &'static str)] {
@@ -420,7 +414,6 @@ mod tests {
         assert!(Agent::Claude.adapter().todos("Bash", &input).is_empty());
         assert!(Agent::Codex.adapter().todos("TodoWrite", &input).is_empty());
         assert!(Agent::Pi.adapter().todos("TodoWrite", &input).is_empty());
-        assert!(!Agent::Pi.adapter().publishes_plan() && Agent::Codex.adapter().publishes_plan() && Agent::Claude.adapter().publishes_plan());
 
         let mut transcript = Transcript::default();
         crate::conversation::claude::Fold::default()

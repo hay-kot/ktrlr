@@ -4987,8 +4987,7 @@ impl AppWindow {
             let drive = self.drive_views.get(&pane).map(|(v, _)| SidebarFold::of(v));
             let flow = self.flow_views.get(&pane).map(SidebarFold::of);
             let diff = self.diff_views.get(&pane).map(|(v, _)| SidebarFold::of(v));
-            let conversation = self.conversation_views.get(&pane).map(|(v, _)| SidebarFold::of(v));
-            drive.or(flow).or(diff).or(conversation)
+            drive.or(flow).or(diff)
         });
         focused.or_else(|| self.page_sidebar_view().as_ref().map(SidebarFold::of))
     }

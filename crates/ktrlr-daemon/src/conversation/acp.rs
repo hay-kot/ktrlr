@@ -880,7 +880,7 @@ mod tests {
         assert_eq!((named("gemini").unwrap().tool_kind(&tool.name), tool.status), (Some(ToolKind::Todo), ToolStatus::Done));
         assert_eq!(tool.input["todos"][1], json!({ "content": "Fix", "status": "completed" }));
         let steps = named("gemini").unwrap().todos(&tool.name, &tool.input);
-        assert_eq!(steps.iter().map(|step| step.text.as_str()).collect::<Vec<_>>(), ["Read", "Fix"], "the rail reads the plan from `todos`");
+        assert_eq!(steps.iter().map(|step| step.text.as_str()).collect::<Vec<_>>(), ["Read", "Fix"], "the todo card reads the plan from `todos`");
     }
 
     #[test]

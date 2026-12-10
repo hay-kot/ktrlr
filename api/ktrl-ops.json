@@ -3531,10 +3531,6 @@
             },
             "type": "array"
           },
-          "no_plan": {
-            "description": "The agent never sends a todo list (pi), so no item will carry `todos` and a plan view says so instead of\nwaiting for one.",
-            "type": "boolean"
-          },
           "session": {
             "type": "string"
           },
@@ -4218,10 +4214,6 @@
               "type": "string"
             },
             "type": "array"
-          },
-          "no_plan": {
-            "description": "The agent never sends a todo list (pi), so no item will carry `todos` and a plan view says so instead of\nwaiting for one.",
-            "type": "boolean"
           },
           "session": {
             "type": "string"
@@ -4993,10 +4985,6 @@
             },
             "type": "array"
           },
-          "no_plan": {
-            "description": "The agent never sends a todo list (pi), so no item will carry `todos` and a plan view says so instead of\nwaiting for one.",
-            "type": "boolean"
-          },
           "session": {
             "type": "string"
           },
@@ -5621,10 +5609,6 @@
               "type": "string"
             },
             "type": "array"
-          },
-          "no_plan": {
-            "description": "The agent never sends a todo list (pi), so no item will carry `todos` and a plan view says so instead of\nwaiting for one.",
-            "type": "boolean"
           },
           "session": {
             "type": "string"
@@ -6260,10 +6244,6 @@
             },
             "type": "array"
           },
-          "no_plan": {
-            "description": "The agent never sends a todo list (pi), so no item will carry `todos` and a plan view says so instead of\nwaiting for one.",
-            "type": "boolean"
-          },
           "session": {
             "type": "string"
           },
@@ -6896,10 +6876,6 @@
             },
             "type": "array"
           },
-          "no_plan": {
-            "description": "The agent never sends a todo list (pi), so no item will carry `todos` and a plan view says so instead of\nwaiting for one.",
-            "type": "boolean"
-          },
           "session": {
             "type": "string"
           },
@@ -7519,10 +7495,6 @@
               "type": "string"
             },
             "type": "array"
-          },
-          "no_plan": {
-            "description": "The agent never sends a todo list (pi), so no item will carry `todos` and a plan view says so instead of\nwaiting for one.",
-            "type": "boolean"
           },
           "session": {
             "type": "string"
@@ -8169,10 +8141,6 @@
               "type": "string"
             },
             "type": "array"
-          },
-          "no_plan": {
-            "description": "The agent never sends a todo list (pi), so no item will carry `todos` and a plan view says so instead of\nwaiting for one.",
-            "type": "boolean"
           },
           "session": {
             "type": "string"
