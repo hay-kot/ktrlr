@@ -4029,7 +4029,7 @@ unavailable (exit 5) with the reason and both paths.
   rest load),
   `agents` (`{ "default": "claude", "profiles": { "claude": { "command": "claude", "flags": ["--dangerously-skip-permissions"], "env": {} } } }`:
   named agent launches; `agent` of `session.create` or of a rule names a
-  profile, and a name that is no profile is a command line; `views`, per agent
+  profile, and a name that is no profile is a command line; `open_in`, per agent
   program, is `conversation` or `terminal`, the default, as `ktrl agent view`
   sets it), `agent_wiring`
   (`{ "claude": { "mcp": true, "skills": true }, "codex": { "mcp": true } }`:

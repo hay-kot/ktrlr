@@ -25,8 +25,8 @@ features:
   # Sessions and terminals
   - { id: sessions, area: Sessions, title: Coding sessions (checkouts, worktrees, recycle), page: guides/sessions.md, status: page, media: shot, since: 0.1.32 }
   - { id: terminals, area: Sessions, title: Tabs, panes, splits, peek and reopen closed tab, page: guides/terminals.md, status: guide-only, media: none, since: 0.1.0 }
-  - { id: agents, area: Sessions, title: Agent presets, status and permission levels, page: guides/agents.md, status: guide-only, media: none, since: 0.1.54 }
-  - { id: agent-switch, area: Sessions, title: Switch a session's agent, page: guides/agents.md#switch-agent, status: guide-only, media: none, since: 0.1.210 }
+  - { id: agents, area: Sessions, title: Agent presets, status and permission levels, page: guides/agents.md, status: page, media: shot, since: 0.1.54 }
+  - { id: agent-switch, area: Sessions, title: Switch a session's agent, page: guides/agents.md#switch-a-sessions-agent, status: page, media: shot, since: 0.1.210 }
   - { id: conversation-view, area: Sessions, title: Conversation View, page: guides/conversation-view.md, status: guide-only, media: none, since: 0.1.124 }
   - { id: conversation-acp, area: Sessions, title: Conversation View for gemini, copilot and opencode (ACP), page: guides/conversation-view.md#other-agents, status: guide-only, media: none, since: 0.1.197 }
   - { id: ask, area: Sessions, title: Agents ask the person a question, page: guides/conversation-view.md#questions, status: guide-only, media: none, since: 0.1.197 }

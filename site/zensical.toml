@@ -23,6 +23,7 @@ nav = [
   { "Guides" = [
     { "Work" = [
       { "Sessions" = "guides/sessions.md" },
+      { "Agents" = "guides/agents.md" },
     ] },
     { "Drive" = [
       { "Memories" = "guides/memories.md" },
