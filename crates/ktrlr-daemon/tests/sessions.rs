@@ -8851,9 +8851,11 @@ while IFS= read -r line; do
 done
 "#;
 
+/// The newest `!` row once it has `status`. An older row with the same status must not end the wait (t-pwgvzh3s).
 fn shell_row(conn: &mut Conn, session: &str, status: &str) -> Value {
-    let view = conversation_until(conn, session, |v| v["items"].as_array().unwrap().iter().any(|i| i["tool"]["name"] == "!" && i["tool"]["status"] == status));
-    view["items"].as_array().unwrap().iter().rev().find(|i| i["tool"]["name"] == "!").unwrap().clone()
+    let newest = |v: &Value| v["items"].as_array().unwrap().iter().rev().find(|i| i["tool"]["name"] == "!").cloned();
+    let view = conversation_until(conn, session, |v| newest(v).is_some_and(|row| row["tool"]["status"] == status));
+    newest(&view).unwrap()
 }
 
 fn messages_to(claude: &Path, count: usize) -> Vec<String> {
