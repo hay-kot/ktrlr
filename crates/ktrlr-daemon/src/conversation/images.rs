@@ -125,7 +125,8 @@ pub(crate) fn media_type_of(path: &Path) -> Option<&'static str> {
 }
 
 /// The image file a message is made of alone: a pasted path, quoted or with escaped spaces as a terminal drop writes
-/// it. `home` expands a leading `~/`.
+/// it. `home` expands a leading `~/`. The path is absolute on this machine (`C:\shots\a.png` on Windows), where the
+/// daemon opens it, or starts with `/`.
 pub(crate) fn image_path(text: &str, home: Option<&Path>) -> Option<String> {
     let text = text.trim();
     if text.contains('\n') {
@@ -136,7 +137,7 @@ pub(crate) fn image_path(text: &str, home: Option<&Path>) -> Option<String> {
         Some(rest) => home?.join(rest).to_string_lossy().into_owned(),
         None => unquoted,
     };
-    (path.starts_with('/') && media_type_of(Path::new(&path)).is_some()).then_some(path)
+    ((path.starts_with('/') || Path::new(&path).is_absolute()) && media_type_of(Path::new(&path)).is_some()).then_some(path)
 }
 
 #[cfg(test)]
@@ -192,6 +193,22 @@ mod tests {
         assert_eq!(image_path("~/Desktop/a.webp", Some(home)).map(PathBuf::from), Some(PathBuf::from("/home/me/Desktop/a.webp")));
         for text in ["look at /tmp/a.png", "/tmp/a.txt", "relative/a.png", "/tmp/a.png\n/tmp/b.png"] {
             assert_eq!(image_path(text, Some(home)), None, "{text}");
+        }
+    }
+
+    /// t-lj6my60b: a dropped `C:\...` image was never recognised on Windows. A Windows path is a file only on Windows,
+    /// where the daemon that reads it runs.
+    #[test]
+    fn a_windows_image_path_counts_only_on_windows() {
+        let found = image_path(r"C:\Users\me\Pictures\shot.png", None);
+        let quoted = image_path(r#""C:\Users\me\My Shots\a.jpg""#, None);
+        let home = image_path("~/Desktop/a.png", Some(Path::new(r"C:\Users\me")));
+        if cfg!(windows) {
+            assert_eq!(found.as_deref(), Some(r"C:\Users\me\Pictures\shot.png"));
+            assert_eq!(quoted.as_deref(), Some(r"C:\Users\me\My Shots\a.jpg"));
+            assert_eq!(home.map(PathBuf::from), Some(PathBuf::from(r"C:\Users\me\Desktop\a.png")));
+        } else {
+            assert_eq!((found, quoted, home), (None, None, None));
         }
     }
 }

@@ -100,7 +100,8 @@ pub fn locate(source: &str, home: &Path) -> Result<Location, String> {
     if SCHEMES.iter().any(|scheme| source.starts_with(scheme)) || is_scp_like(source) {
         return Ok(Location::Git(source.to_owned()));
     }
-    if source.starts_with('/') || source == "~" || source.starts_with("~/") {
+    // Absolute on this machine (`C:\plugins` on Windows), where the daemon reads the folder.
+    if source.starts_with('/') || Path::new(source).is_absolute() || source == "~" || source.starts_with("~/") {
         return Ok(Location::Folder(index::expand_home(source, home)));
     }
     let parts: Vec<&str> = source.split('/').collect();
@@ -601,6 +602,20 @@ mod tests {
         assert_eq!(key("file:///no/such/repo"), "/no/such/repo");
         assert!(locate("hay-kot", &home()).is_err());
         assert!(locate("relative/dir", &home()).is_err());
+    }
+
+    /// t-lj6my60b: a Windows user could not give `C:\plugins` as a source. It is a folder only on Windows; elsewhere
+    /// it stays an error, as any relative name is.
+    #[test]
+    fn a_windows_folder_source_is_a_folder_on_windows() {
+        for source in [r"C:\plugins", "C:/plugins", r"\\server\share\plugins"] {
+            let found = locate(source, &home());
+            if cfg!(windows) {
+                assert_eq!(found, Ok(Location::Folder(source.into())), "{source}");
+            } else {
+                assert!(found.is_err(), "{source}: {found:?}");
+            }
+        }
     }
 
     fn sh(dir: &Path, home: &Path, args: &[&str]) {

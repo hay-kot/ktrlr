@@ -14,6 +14,12 @@
 
 - `ktrl --help` gives every command group a one-line description, such as `task` and `plugin job`. Before, most groups showed only a name.
 
+### Platforms
+
+#### Fixes
+
+- On Windows, a chat message that is only a dropped `C:\...` image path now shows the image, and a plugin source can be a Windows folder such as `C:\plugins`.
+
 ## [0.1.219] - 2026-12-10
 
 ### Sessions

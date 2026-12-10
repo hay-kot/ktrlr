@@ -895,7 +895,7 @@ fn said(items: &mut Transcript, id: &str, origin: Option<&str>, text: &str, mut 
     if images.is_empty() && (trimmed.is_empty() || trimmed.starts_with("<command-") || trimmed.starts_with("<local-command") || trimmed.starts_with("Caveat:")) {
         return Vec::new();
     }
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let home = std::env::home_dir();
     if images.is_empty()
         && let Some(path) = super::images::image_path(trimmed, home.as_deref())
     {
