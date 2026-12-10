@@ -7,6 +7,8 @@ description: Plan work as epics and tasks that you and your agents share, then f
 
 Tasks are a to-do list you and your agents share: an epic holds the tasks of one piece of work, a task can hold tasks of its own, and each one has a status, tags, blockers, comments and maybe a session working on it. You plan and follow them on the Tasks page, and agents read and update the same tasks with `ktrl task`.
 
+![The Tasks page as a board grouped by status: Open, In Progress, Done and Cancelled columns of task cards from the epics Launch the new login and Move billing to Stripe webhooks, one card marked Blocked and the epic card showing Epic 1/4.](../assets/shots/shot-tasks-board.webp)
+
 ## Turn it on
 
 Tasks are off by default. Open **Settings > Features** and turn on **Tasks**. That adds the Tasks page, the Tasks view in sessions and the **Tasks** sidebar section. The `ktrl task` commands work without it.

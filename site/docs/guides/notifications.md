@@ -7,12 +7,14 @@ description: See when an agent needs you or finishes, in the bell's history, toa
 
 A notification tells you something happened: an agent needs you, finished or stopped, a workflow found a new item, or a script ran `ktrl notify`. Every notification lands in the history under the bell, and settings decide which ones also show a toast, play a sound or raise a desktop notification.
 
+![The notification history under the bell with 8 unread: All, Finished and Other filters, a search box, and today's rows, three of them needs rows with a coloured left edge, and a ci-cache row folded as x2.](../assets/shots/shot-notifications-history.webp)
+
 ## Read the history
 
 The bell at the right end of the page bar shows the unread count. Click it to open the history:
 
 - Rows are newest first, grouped by day (**Today**, **Yesterday**, then the date). Repeats of one event on one session or terminal fold into one row with a count, such as `×3`.
-- **All**, **Finished** and **Other** filter the list. A row that needs you shows in **All** with a red edge. **Other** holds what workflows, mods and `ktrl notify` raised.
+- **All**, **Finished** and **Other** filter the list. A row that needs you shows in **All** with a coloured left edge (orange in the default theme). **Other** holds what workflows, mods and `ktrl notify` raised.
 - **Unread** shows only unread rows, and **Search** matches the text.
 - Click a row to go to the agent or session it is about and mark it read. The **×** over a row's time marks it read and keeps it in the list.
 - **Mark all read** marks every row read.

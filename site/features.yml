@@ -24,7 +24,7 @@ features:
 
   # Sessions and terminals
   - { id: sessions, area: Sessions, title: Coding sessions (checkouts, worktrees, recycle), page: guides/sessions.md, status: page, media: shot, since: 0.1.32 }
-  - { id: terminals, area: Sessions, title: Tabs, panes, splits, peek and reopen closed tab, page: guides/terminals.md, status: page, media: none, since: 0.1.0 }
+  - { id: terminals, area: Sessions, title: Tabs, panes, splits, peek and reopen closed tab, page: guides/terminals.md, status: page, media: shot, since: 0.1.0 }
   - { id: agents, area: Sessions, title: Agent presets, status and permission levels, page: guides/agents.md, status: page, media: shot, since: 0.1.54 }
   - { id: agent-switch, area: Sessions, title: Switch a session's agent, page: guides/agents.md#switch-a-sessions-agent, status: page, media: shot, since: 0.1.210 }
   - { id: conversation-view, area: Sessions, title: Conversation View, page: guides/conversation-view.md, status: page, media: shot, since: 0.1.124 }
@@ -40,13 +40,13 @@ features:
   - { id: file-links, area: Sessions, title: ktrlr://file links, page: guides/drive.md#file-links, status: page, media: none, since: 0.1.76 }
 
   # Chats
-  - { id: chats, area: Chats, title: Chats and agent workspaces, page: guides/chats.md, status: page, media: none, since: 0.1.32 }
+  - { id: chats, area: Chats, title: Chats and agent workspaces, page: guides/chats.md, status: page, media: shot, since: 0.1.32 }
   - { id: ktrlr-workspace, area: Chats, title: The built-in Ktrlr workspace, page: guides/chats.md#use-the-ktrlr-workspace, status: page, media: none, since: 0.1.32 }
   - { id: schedules, area: Chats, title: Workspace schedules, page: guides/chats.md#run-a-prompt-on-a-schedule, status: page, media: none, since: 0.1.34 }
 
   # Tasks
-  - { id: tasks, area: Tasks, title: Tasks, epics and blockers, page: guides/tasks.md, status: page, media: none, since: 0.1.32 }
-  - { id: task-board, area: Tasks, title: Tasks board and grouping, page: guides/tasks.md#group-the-list-and-the-board, status: page, media: none, since: 0.1.199 }
+  - { id: tasks, area: Tasks, title: Tasks, epics and blockers, page: guides/tasks.md, status: page, media: shot, since: 0.1.32 }
+  - { id: task-board, area: Tasks, title: Tasks board and grouping, page: guides/tasks.md#group-the-list-and-the-board, status: page, media: shot, since: 0.1.199 }
 
   # Drive
   - { id: drive, area: Drive, title: Drive documents and projects, page: guides/drive.md, status: verified, media: shot, since: 0.1.39 }
@@ -67,21 +67,21 @@ features:
   - { id: memories-page, area: Memory, title: The Memories page, page: guides/memories.md#see-a-projects-memories, status: verified, media: shot, since: 0.1.122 }
 
   # Inbox and automation
-  - { id: inbox, area: Inbox, title: Inbox, folders and items, page: guides/inbox.md, status: verified, media: none, since: 0.1.81 }
+  - { id: inbox, area: Inbox, title: Inbox, folders and items, page: guides/inbox.md, status: verified, media: shot, since: 0.1.81 }
   - { id: actions, area: Inbox, title: actions.yml actions on items, sessions and the status bar, page: guides/actions.md, status: verified, media: none, since: 0.1.120 }
-  - { id: workflows, area: Workflows, title: Workflows (sources, scripts, deliver, notify), page: guides/workflows.md, status: page, media: none, since: 0.1.99 }
+  - { id: workflows, area: Workflows, title: Workflows (sources, scripts, deliver, notify), page: guides/workflows.md, status: page, media: shot, since: 0.1.99 }
   - { id: workflow-nodes, area: Workflows, title: Cron, chat and session nodes, page: guides/workflows.md#start-work-from-a-workflow, status: page, media: none, since: 0.1.156 }
-  - { id: notifications, area: Notifications, title: Notifications, toasts, quiet hours and sounds, page: guides/notifications.md, status: verified, media: none, since: 0.1.59 }
+  - { id: notifications, area: Notifications, title: Notifications, toasts, quiet hours and sounds, page: guides/notifications.md, status: verified, media: shot, since: 0.1.59 }
 
   # Machines
-  - { id: machines, area: Machines, title: Add a machine and work on it, page: guides/machines.md, status: page, media: none, since: 0.1.32 }
+  - { id: machines, area: Machines, title: Add a machine and work on it, page: guides/machines.md, status: page, media: shot, since: 0.1.32 }
   - { id: machine-updates, area: Machines, title: Update linked machines, skew, surface and channels per machine, page: guides/machines.md#keep-machines-up-to-date, status: page, media: none, since: 0.1.68 }
   - { id: ports, area: Machines, title: Port forwarding and localhost links, page: guides/machines.md#forward-a-port, status: page, media: none, since: 0.1.68 }
   - { id: remote-access, area: Machines, title: Reach ktrlr from a phone or another computer, page: guides/remote-access.md, status: page, media: none, since: 0.1.39 }
   - { id: debug, area: Machines, title: ktrl debug stats and profile, page: guides/machines.md#troubleshoot-a-machine, status: page, media: none, since: 0.1.200 }
 
   # Plugins and customizing
-  - { id: plugins, area: Plugins, title: Install, update and configure plugins, page: guides/plugins.md, status: page, media: none, since: 0.1.162 }
+  - { id: plugins, area: Plugins, title: Install, update and configure plugins, page: guides/plugins.md, status: page, media: shot, since: 0.1.162 }
   - { id: write-plugin, area: Plugins, title: Write a plugin, page: guides/write-a-plugin.md, status: page, media: none, since: 0.1.163 }
   - { id: settings, area: Settings, title: Settings pages, page: guides/settings.md, status: page, media: shot, since: 0.1.139 }
   - { id: keys, area: Settings, title: Keys and the command palette, page: guides/keys.md, status: page, media: shot, since: 0.1.0 }

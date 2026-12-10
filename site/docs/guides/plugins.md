@@ -7,6 +7,8 @@ description: Install, update, configure and switch plugins on each machine, from
 
 A plugin is a folder that bundles agent workspaces, workflows, mods, layouts, skills, MCP servers and commands, so one idea (a release process, a homelab, a project's agents) lives in one place. You install plugins from git or a folder, and switch each one on or off per machine.
 
+![Settings > All plugins: an empty Needs you list, the installed plugins personal and the built-in ktrlr, each with a green dot for this computer, and Jobs by machine listing the Failing builds workflow switched on.](../assets/shots/shot-plugins-all.webp)
+
 ## What a plugin holds
 
 A plugin can hold any of these, each in its own folder:

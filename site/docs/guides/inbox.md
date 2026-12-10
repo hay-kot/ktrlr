@@ -7,6 +7,8 @@ description: Read the pull requests, issues and other items your workflows and a
 
 An inbox is a list of items for you to read: pull requests and issues from a GitHub search, lines a command prints, or notes an agent posts. [Workflows](workflows.md) fill inboxes, and you read, archive and act on the items in the Inbox section of the Code sidebar and in an inbox tab.
 
+![The Inbox section with the inboxes Incidents and Builds and a Team folder holding Pull requests and Releases. The Pull requests tab lists five items under Today, and the selected acme/api#412 shows its description and activity on the right.](../assets/shots/shot-inbox-view.webp)
+
 ## Turn it on
 
 The inbox is experimental and off by default. Open **Settings > Features** and turn on **Inbox**. That adds the **Inbox** and **Workflows** sections to the Code sidebar and the inbox and workflow views. The `ktrl inbox` and `ktrl workflow` commands work without it.

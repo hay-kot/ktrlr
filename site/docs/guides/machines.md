@@ -7,6 +7,8 @@ description: Add a server, a VM or another laptop over ssh, run sessions and cha
 
 A machine is another computer ktrlr works on, reached over ssh: a server, a VM, a second laptop. Once you add one, its sessions, chats, tasks, Drive and memories show in the same window as this computer's, and new work can start there.
 
+![Settings > Machines with This computer connected, the Ask to update machines switch on, and Add a machine under No other machines yet.](../assets/shots/shot-machines-settings.webp)
+
 ## Before you add a machine
 
 ktrlr reaches a machine with your own ssh, so `ssh box` has to log in without asking for anything: use a key, and answer the host key prompt once in a terminal. A password or passphrase prompt stops the add.

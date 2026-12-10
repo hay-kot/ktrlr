@@ -7,6 +7,8 @@ description: Talk to an agent in an agent workspace, with no repo or checkout, a
 
 A chat is an agent that works in an agent workspace instead of a repo: a folder with its own command, MCP servers, skills, standing instructions and schedules. Use a chat for work that has no checkout, such as looking after a home lab, drafting release notes or setting up ktrlr itself, and use a [coding session](sessions.md) for work on a repo.
 
+![The Chats section on the Code page with the workspaces Homelab, Ktrlr and Release notes. The disk-check chat in Homelab is open, and its Claude agent reports how full the backup disk is. The stopped cert-renewal and ktrlr chats are dimmed.](../assets/shots/shot-chats-section.webp)
+
 ## Chats and coding sessions
 
 | | Coding session | Chat |

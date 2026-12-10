@@ -7,6 +7,8 @@ description: Work with tabs, panes and splits, plain and session terminals, peek
 
 Every terminal in ktrlr runs in herdr-core, on the machine it belongs to, and the window shows it in a tab. Split a tab into panes to put terminals, views and agents side by side, and close the window without stopping any of them.
 
+![One tab split into three panes of plain terminals in acme/api: git log on the left, the top of src/limits.rs on the right, and a line count of the source files below it.](../assets/shots/shot-terminals-split.webp)
+
 ## Tabs, panes and terminals
 
 - A **tab** holds one piece of work. A session has its own tabs, shown in the tab bar above the panes.
