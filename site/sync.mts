@@ -8,27 +8,14 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from
 import { dirname, join, normalize, posix, relative } from "node:path";
 import { writeLlmsSections } from "./llms.mts";
 import { parseChangelog, renderReleases } from "./releases.mts";
+import { syncedPages } from "./synced-pages.mts";
 
 const root = join(import.meta.dirname, "..");
 const out = join(import.meta.dirname, "docs");
 const repoUrl = "https://github.com/hay-kot/ktrlr";
 const github = `${repoUrl}/blob/main/`;
 
-// Repo path -> site path, relative to site/docs.
-const pages: Record<string, string> = {
-  "README.md": "docs/index.md",
-  "docs/commands.md": "docs/commands.md",
-  "docs/mods.md": "docs/mods.md",
-  "docs/labels.md": "docs/labels.md",
-  "docs/security.md": "docs/security.md",
-  "docs/cloud-deploy.md": "docs/cloud-deploy.md",
-  "docs/fences-demo.md": "docs/fences-demo.md",
-  "docs/ktrl-protocol.md": "docs/ktrl-protocol.md",
-  "defaults/AGENTS.md": "docs/guide.md",
-  "UPSTREAM.md": "docs/upstream.md",
-  "CONTRIBUTING.md": "docs/contributing.md",
-  "CHANGELOG.md": "docs/releases.md",
-};
+const pages = syncedPages;
 
 // Pages generated from a repo file instead of copied. Links to the repo file
 // still land on its page.

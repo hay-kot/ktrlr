@@ -9,6 +9,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { syncedPages } from "./synced-pages.mts";
 
 type Feature = { id: string; area: string; title: string; page: string; status: string; media: string; since: string };
 
@@ -34,7 +35,12 @@ function parseFeatures(text: string): Feature[] {
 }
 
 const features = parseFeatures(readFileSync(join(here, "features.yml"), "utf8"));
-const pageFile = (page: string) => join(here, "docs", page.split("#")[0]);
+const syncSources = Object.fromEntries(Object.entries(syncedPages).map(([src, dest]) => [dest, src]));
+const pageFile = (page: string) => {
+  const path = page.split("#")[0];
+  const source = syncSources[path];
+  return source ? join(root, source) : join(here, "docs", path);
+};
 
 const gaps: string[] = [];
 let broken = 0;
