@@ -5063,9 +5063,7 @@ done
 printf '}}}}\n'
 "#
     );
-    let path = h.paths.data_home.join("fake-gh");
-    std::fs::write(&path, script).unwrap();
-    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    executable(&h.paths.data_home.join("fake-gh"), &script);
 }
 
 fn pr_calls(h: &Harness) -> usize {
@@ -5156,9 +5154,7 @@ case "$url" in
 esac
 "#
     );
-    let path = h.paths.data_home.join("fake-curl");
-    std::fs::write(&path, script).unwrap();
-    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    executable(&h.paths.data_home.join("fake-curl"), &script);
 }
 
 #[test]
@@ -5786,8 +5782,7 @@ cat "$out"
 rm -f "$out"
 exit $code
 "#;
-    std::fs::write(&path, script).unwrap();
-    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    executable(&path, script);
     set_search_answer(h, answer);
 }
 
@@ -7118,14 +7113,10 @@ fn homelab_runs_from_its_plugin_folder_by_inbox_keys_and_env_and_keeps_its_inbox
     // The plugin: no inbox id and no absolute path in any of its files.
     let team = team_collection(&h, &mut conn, &["homelab"]);
     let plugin = team.join("homelab");
-    std::fs::create_dir_all(plugin.join("scripts")).unwrap();
-    let script = plugin.join("scripts/items.sh");
-    std::fs::write(
-        &script,
+    executable(
+        &plugin.join("scripts/items.sh"),
         "#!/bin/sh\npwd > \"$KTRLR_PLUGIN_STATE/cwd\"\nprintf '%s' \"$KTRLR_INBOX_ALERTS\" > \"$KTRLR_PLUGIN_STATE/inbox\"\necho \"[{\\\"id\\\": \\\"r-$1\\\", \\\"title\\\": \\\"Repo $1\\\"}]\"\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    );
     std::fs::write(
         plugin.join("plugin.yaml"),
         "schema: 1\ninputs:\n  gitea_repo: { type: string, default: hay-kot/infra }\ninboxes:\n  - { key: alerts, title: Alerts, folder: Homelab }\n  - { key: infra_prs, title: Open PRs, folder: infra }\ndrive:\n  - { key: notes, project: workspaces/homelab }\n",
@@ -8790,14 +8781,10 @@ fn conversation_until(conn: &mut Conn, session: &str, mut pick: impl FnMut(&Valu
 /// carry none, so a feed made of the item events keeps the message, the tool call and the reply, and ends idle.
 #[test]
 fn a_turns_status_changes_carry_no_items_so_the_streamed_feed_survives_them() {
-    use std::os::unix::fs::PermissionsExt;
     let h = Harness::start();
     let mut conn = h.conn();
     let bin = h.dir.path().join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let claude = bin.join("claude");
-    std::fs::write(&claude, STUB_CLAUDE).unwrap();
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let claude = executable(&bin.join("claude"), STUB_CLAUDE);
     let id = create_id(&mut conn, json!({"name": "feed", "path": h.folder("feed"), "agent": claude.to_string_lossy()}));
     conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
     let mut sub = h.conn();
@@ -8834,15 +8821,11 @@ fn a_turns_status_changes_carry_no_items_so_the_streamed_feed_survives_them() {
 
 #[test]
 fn a_claude_session_moves_to_the_conversation_view_asks_for_approval_and_moves_back_to_its_terminal() {
-    use std::os::unix::fs::PermissionsExt;
     let h = Harness::start();
     let mut conn = h.conn();
     let folder = h.folder("conv");
     let bin = h.dir.path().join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let claude = bin.join("claude");
-    std::fs::write(&claude, STUB_CLAUDE).unwrap();
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let claude = executable(&bin.join("claude"), STUB_CLAUDE);
     let view = create(&mut conn, json!({"name": "conv", "path": folder, "agent": claude.to_string_lossy()})).unwrap();
     let id = view["id"].as_str().unwrap().to_owned();
 
@@ -8892,15 +8875,11 @@ fn a_claude_session_moves_to_the_conversation_view_asks_for_approval_and_moves_b
 
 #[test]
 fn a_terminal_only_command_is_listed_and_sent_to_the_agent_terminal_once_it_is_ready() {
-    use std::os::unix::fs::PermissionsExt;
     let h = Harness::start();
     let mut conn = h.conn();
     let folder = h.folder("login");
     let bin = h.dir.path().join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let claude = bin.join("claude");
-    std::fs::write(&claude, STUB_CLAUDE).unwrap();
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let claude = executable(&bin.join("claude"), STUB_CLAUDE);
     let id = create_id(&mut conn, json!({"name": "login", "path": folder, "agent": claude.to_string_lossy()}));
     let switched = conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
     let login = switched["commands"].as_array().unwrap().iter().find(|c| c["name"] == "login").cloned();
@@ -8921,16 +8900,12 @@ fn a_terminal_only_command_is_listed_and_sent_to_the_agent_terminal_once_it_is_r
 
 #[test]
 fn switching_the_main_agent_leaves_an_agent_opened_beside_it_running() {
-    use std::os::unix::fs::PermissionsExt;
     let h = Harness::start();
     let mut conn = h.conn();
     watch_from_the_start(&mut conn);
     let folder = h.folder("two");
     let bin = h.dir.path().join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let claude = bin.join("claude");
-    std::fs::write(&claude, STUB_CLAUDE).unwrap();
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let claude = executable(&bin.join("claude"), STUB_CLAUDE);
     let id = create_id(&mut conn, json!({"name": "two", "path": folder, "agent": claude.to_string_lossy()}));
     conn.call("session.open", json!({"session": id, "terminal": "agent"})).unwrap();
     let slots = |h: &Harness| {
@@ -8974,16 +8949,12 @@ fn switching_the_main_agent_leaves_an_agent_opened_beside_it_running() {
 
 #[test]
 fn an_agent_opened_with_resume_continues_its_conversation_when_no_running_agent_holds_it() {
-    use std::os::unix::fs::PermissionsExt;
     let h = Harness::start();
     let mut conn = h.conn();
     watch_from_the_start(&mut conn);
     let folder = h.folder("again");
     let bin = h.dir.path().join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let claude = bin.join("claude");
-    std::fs::write(&claude, STUB_CLAUDE).unwrap();
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let claude = executable(&bin.join("claude"), STUB_CLAUDE);
     let id = create_id(&mut conn, json!({"name": "again", "path": folder, "agent": claude.to_string_lossy()}));
     let project = h.paths.data_home.join("claude/projects").join(folder.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "-"));
     std::fs::create_dir_all(&project).unwrap();
@@ -9011,16 +8982,12 @@ fn an_agent_opened_with_resume_continues_its_conversation_when_no_running_agent_
 
 #[test]
 fn an_extra_agent_terminal_has_its_own_conversation_that_survives_a_daemon_restart() {
-    use std::os::unix::fs::PermissionsExt;
     let mut h = Harness::start();
     let mut conn = h.conn();
     watch_from_the_start(&mut conn);
     let folder = h.folder("extra");
     let bin = h.dir.path().join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let claude = bin.join("claude");
-    std::fs::write(&claude, STUB_CLAUDE).unwrap();
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let claude = executable(&bin.join("claude"), STUB_CLAUDE);
     let id = create_id(&mut conn, json!({"name": "extra", "path": folder, "agent": claude.to_string_lossy()}));
     conn.call("session.open", json!({"session": id, "terminal": "agent"})).unwrap();
     let agent = |h: &Harness, name: &str| h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent" && t.labels["ktrlr.terminal"] == name);
@@ -9125,15 +9092,11 @@ wait
 
 #[test]
 fn an_async_stop_hook_wakes_the_conversation_and_shows_why() {
-    use std::os::unix::fs::PermissionsExt;
     let h = Harness::start();
     let mut conn = h.conn();
     let folder = h.folder("rewake");
     let bin = h.dir.path().join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let claude = bin.join("claude");
-    std::fs::write(&claude, STUB_CLAUDE_REWAKE).unwrap();
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let claude = executable(&bin.join("claude"), STUB_CLAUDE_REWAKE);
     let view = create(&mut conn, json!({"name": "rewake", "path": folder, "agent": claude.to_string_lossy()})).unwrap();
     let id = view["id"].as_str().unwrap().to_owned();
     conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
@@ -9158,15 +9121,11 @@ fn an_async_stop_hook_wakes_the_conversation_and_shows_why() {
 
 #[test]
 fn a_running_async_stop_hook_refuses_a_new_effort_and_the_terminal_view_until_it_answers() {
-    use std::os::unix::fs::PermissionsExt;
     let h = Harness::start();
     let mut conn = h.conn();
     let folder = h.folder("hookwait");
     let bin = h.dir.path().join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let claude = bin.join("claude");
-    std::fs::write(&claude, STUB_CLAUDE_REWAKE).unwrap();
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let claude = executable(&bin.join("claude"), STUB_CLAUDE_REWAKE);
     let view = create(&mut conn, json!({"name": "hookwait", "path": folder, "agent": claude.to_string_lossy()})).unwrap();
     let id = view["id"].as_str().unwrap().to_owned();
     conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
@@ -9216,15 +9175,11 @@ done
 
 #[test]
 fn the_permission_mode_survives_switches_both_ways_and_the_conversation_changes_it() {
-    use std::os::unix::fs::PermissionsExt;
     let h = Harness::start();
     let mut conn = h.conn();
     let folder = h.folder("modes");
     let bin = h.dir.path().join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let claude = bin.join("claude");
-    std::fs::write(&claude, STUB_CLAUDE_MODES).unwrap();
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let claude = executable(&bin.join("claude"), STUB_CLAUDE_MODES);
     let agent = format!("{} --dangerously-skip-permissions", claude.to_string_lossy());
     let view = create(&mut conn, json!({"name": "modes", "path": folder, "agent": agent})).unwrap();
     let id = view["id"].as_str().unwrap().to_owned();
@@ -9285,15 +9240,11 @@ fn the_permission_mode_survives_switches_both_ways_and_the_conversation_changes_
 #[test]
 fn an_attachment_is_stored_on_the_machine_and_claude_gets_its_path_in_the_message() {
     use base64::Engine as _;
-    use std::os::unix::fs::PermissionsExt;
     let h = Harness::start();
     let mut conn = h.conn();
     let folder = h.folder("attach");
     let bin = h.dir.path().join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let claude = bin.join("claude");
-    std::fs::write(&claude, STUB_CLAUDE_MODELS).unwrap();
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let claude = executable(&bin.join("claude"), STUB_CLAUDE_MODELS);
     let view = create(&mut conn, json!({"name": "attach", "path": folder, "agent": claude.to_string_lossy()})).unwrap();
     let id = view["id"].as_str().unwrap().to_owned();
     conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
@@ -9346,15 +9297,11 @@ done
 
 #[test]
 fn the_model_and_effort_survive_switches_both_ways_and_the_conversation_changes_them() {
-    use std::os::unix::fs::PermissionsExt;
     let h = Harness::start();
     let mut conn = h.conn();
     let folder = h.folder("models");
     let bin = h.dir.path().join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let claude = bin.join("claude");
-    std::fs::write(&claude, STUB_CLAUDE_MODELS).unwrap();
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let claude = executable(&bin.join("claude"), STUB_CLAUDE_MODELS);
     let agent = format!("{} --model haiku --effort low", claude.to_string_lossy());
     let view = create(&mut conn, json!({"name": "models", "path": folder, "agent": agent})).unwrap();
     let id = view["id"].as_str().unwrap().to_owned();
@@ -9433,15 +9380,11 @@ done
 
 #[test]
 fn the_last_deltas_of_a_burst_go_out_without_waiting_for_the_next_record() {
-    use std::os::unix::fs::PermissionsExt;
     let h = Harness::start();
     let mut conn = h.conn();
     let folder = h.folder("burst");
     let bin = h.dir.path().join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let claude = bin.join("claude");
-    std::fs::write(&claude, STUB_CLAUDE_BURST).unwrap();
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let claude = executable(&bin.join("claude"), STUB_CLAUDE_BURST);
     let view = create(&mut conn, json!({"name": "burst", "path": folder, "agent": claude.to_string_lossy()})).unwrap();
     let id = view["id"].as_str().unwrap().to_owned();
     conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
@@ -9490,15 +9433,11 @@ done
 
 #[test]
 fn session_read_shows_a_codex_threads_history_before_the_view_opens_it() {
-    use std::os::unix::fs::PermissionsExt;
     let mut h = Harness::start();
     let mut conn = h.conn();
     let folder = h.folder("codexread");
     let bin = h.dir.path().join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let codex = bin.join("codex");
-    std::fs::write(&codex, STUB_CODEX).unwrap();
-    std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let codex = executable(&bin.join("codex"), STUB_CODEX);
     let view = create(&mut conn, json!({"name": "cxr", "path": folder, "agent": codex.to_string_lossy()})).unwrap();
     let id = view["id"].as_str().unwrap().to_owned();
     conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
@@ -9534,15 +9473,11 @@ fn session_read_shows_a_codex_threads_history_before_the_view_opens_it() {
 
 #[test]
 fn a_codex_session_takes_its_thread_from_the_app_server_and_both_views_keep_it() {
-    use std::os::unix::fs::PermissionsExt;
     let h = Harness::start();
     let mut conn = h.conn();
     let folder = h.folder("codexconv");
     let bin = h.dir.path().join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let codex = bin.join("codex");
-    std::fs::write(&codex, STUB_CODEX).unwrap();
-    std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let codex = executable(&bin.join("codex"), STUB_CODEX);
     let agent = format!("{} --ask-for-approval on-request", codex.to_string_lossy());
     let view = create(&mut conn, json!({"name": "cx", "path": folder, "agent": agent})).unwrap();
     let id = view["id"].as_str().unwrap().to_owned();
@@ -9615,15 +9550,11 @@ done
 
 #[test]
 fn a_pi_session_takes_its_history_from_pis_session_file_runs_in_rpc_mode_and_moves_back_to_its_terminal() {
-    use std::os::unix::fs::PermissionsExt;
     let h = Harness::start();
     let mut conn = h.conn();
     let folder = h.folder("pi-conv");
     let bin = h.dir.path().join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let pi = bin.join("pi");
-    std::fs::write(&pi, STUB_PI).unwrap();
-    std::fs::set_permissions(&pi, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let pi = executable(&bin.join("pi"), STUB_PI);
     let view = create(&mut conn, json!({"name": "pi-conv", "path": folder, "agent": pi.to_string_lossy()})).unwrap();
     let id = view["id"].as_str().unwrap().to_owned();
 
@@ -9696,15 +9627,6 @@ fn pi_session_file(h: &Harness, id: &str) -> Option<PathBuf> {
         .find(|p| p.to_string_lossy().ends_with(&format!("_{id}.jsonl")))
 }
 
-fn stub_agent(bin: &Path, name: &str, stub: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::create_dir_all(bin).unwrap();
-    let path = bin.join(name);
-    std::fs::write(&path, stub).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    path
-}
-
 /// The text of `file` once a stub agent has written it: the stub records its arguments when it starts.
 fn args_until(file: &Path, mut pick: impl FnMut(&str) -> bool) -> String {
     let deadline = Instant::now() + TIMEOUT;
@@ -9724,8 +9646,8 @@ fn session_switch_moves_a_conversation_view_session_from_claude_to_pi_and_back_a
     let mut conn = h.conn();
     let folder = h.folder("swap");
     let bin = h.dir.path().join("bin");
-    let claude = stub_agent(&bin, "claude", STUB_CLAUDE);
-    let pi = stub_agent(&bin, "pi", STUB_PI);
+    let claude = executable(&bin.join("claude"), STUB_CLAUDE);
+    let pi = executable(&bin.join("pi"), STUB_PI);
     let id = create_id(&mut conn, json!({"name": "swap", "path": folder, "agent": claude.to_string_lossy()}));
     let started = conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
     let claude_id = started["agent_session_id"].as_str().unwrap().to_owned();
@@ -9769,8 +9691,8 @@ fn session_switch_moves_a_terminal_view_session_to_pi_and_starts_pi_resumed_on_t
     let mut conn = h.conn();
     let folder = h.folder("swap-terminal");
     let bin = h.dir.path().join("bin");
-    let claude = stub_agent(&bin, "claude", STUB_CLAUDE);
-    let pi = stub_agent(&bin, "pi", STUB_PI);
+    let claude = executable(&bin.join("claude"), STUB_CLAUDE);
+    let pi = executable(&bin.join("pi"), STUB_PI);
     let id = create_id(&mut conn, json!({"name": "swap-terminal", "path": folder, "agent": claude.to_string_lossy()}));
     let claude_id = "11111111-2222-4333-8444-555555555555";
     let claude_file = claude_project(&h, &folder).join(format!("{claude_id}.jsonl"));
@@ -9794,8 +9716,8 @@ fn session_switch_refuses_what_it_cannot_carry_and_changes_nothing() {
     let mut conn = h.conn();
     let folder = h.folder("swap-refused");
     let bin = h.dir.path().join("bin");
-    let claude = stub_agent(&bin, "claude", STUB_CLAUDE);
-    let pi = stub_agent(&bin, "pi", STUB_PI);
+    let claude = executable(&bin.join("claude"), STUB_CLAUDE);
+    let pi = executable(&bin.join("pi"), STUB_PI);
     let id = create_id(&mut conn, json!({"name": "swap-refused", "path": folder, "agent": claude.to_string_lossy()}));
     let claude_to = |to: &str, how: Value| conn_call(&mut h.conn(), &id, to, how);
 
@@ -9850,8 +9772,8 @@ fn session_switch_moves_a_conversation_view_session_from_claude_to_codex_and_bac
     let mut conn = h.conn();
     let folder = h.folder("swap-codex");
     let bin = h.dir.path().join("bin");
-    let claude = stub_agent(&bin, "claude", STUB_CLAUDE);
-    let codex = stub_agent(&bin, "codex", STUB_CODEX_RESUME);
+    let claude = executable(&bin.join("claude"), STUB_CLAUDE);
+    let codex = executable(&bin.join("codex"), STUB_CODEX_RESUME);
     let id = create_id(&mut conn, json!({"name": "swap-codex", "path": folder, "agent": claude.to_string_lossy()}));
     let started = conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
     let claude_id = started["agent_session_id"].as_str().unwrap().to_owned();
@@ -9889,8 +9811,8 @@ fn session_switch_moves_a_terminal_view_session_to_codex_and_starts_codex_resume
     let mut conn = h.conn();
     let folder = h.folder("swap-codex-terminal");
     let bin = h.dir.path().join("bin");
-    let claude = stub_agent(&bin, "claude", STUB_CLAUDE);
-    let codex = stub_agent(&bin, "codex", STUB_CODEX_RESUME);
+    let claude = executable(&bin.join("claude"), STUB_CLAUDE);
+    let codex = executable(&bin.join("codex"), STUB_CODEX_RESUME);
     let id = create_id(&mut conn, json!({"name": "swap-codex-terminal", "path": folder, "agent": claude.to_string_lossy()}));
     let claude_id = "11111111-2222-4333-8444-555555555555";
     std::fs::write(claude_project(&h, &folder).join(format!("{claude_id}.jsonl")), claude_conversation(claude_id, &folder)).unwrap();
@@ -9911,8 +9833,8 @@ fn session_switch_reads_a_codex_sessions_rollout_without_starting_its_app_server
     let mut conn = h.conn();
     let folder = h.folder("swap-from-codex");
     let bin = h.dir.path().join("bin");
-    let pi = stub_agent(&bin, "pi", STUB_PI);
-    let codex = stub_agent(&bin, "codex", STUB_CODEX_RESUME);
+    let pi = executable(&bin.join("pi"), STUB_PI);
+    let codex = executable(&bin.join("codex"), STUB_CODEX_RESUME);
     let id = create_id(&mut conn, json!({"name": "swap-from-codex", "path": folder, "agent": codex.to_string_lossy()}));
     let thread = "019e0000-0000-7000-8000-000000000001";
     let day = h.paths.data_home.join("codex/sessions/2026/12/09");
@@ -9942,9 +9864,8 @@ fn session_switch_reads_a_codex_sessions_rollout_without_starting_its_app_server
 /// line it reads, after it has read the line.
 fn handoff_claude(bin: &Path, summary: &str) -> PathBuf {
     let answer = if summary.is_empty() { "echo 'no login' >&2; exit 1".to_owned() } else { format!("echo '{summary}'; exit 0") };
-    stub_agent(
-        bin,
-        "claude",
+    executable(
+        &bin.join("claude"),
         &format!(
             r#"#!/bin/sh
 case "$*" in
@@ -9990,7 +9911,7 @@ fn session_switch_hands_a_claude_conversation_to_an_acp_agent_as_the_old_agents_
     let mut conn = h.conn();
     let bin = h.dir.path().join("bin");
     let claude = handoff_claude(&bin, "SUMMARY-FROM-CLAUDE the codeword is in notes.txt");
-    let gemini = stub_agent(&bin, "gemini", STUB_ACP);
+    let gemini = executable(&bin.join("gemini"), STUB_ACP);
     let (id, claude_id, claude_file) = claude_session_with_a_conversation(&h, &mut conn, "handoff-acp", &claude);
     let before = std::fs::read(&claude_file).unwrap();
 
@@ -10033,7 +9954,7 @@ fn a_handoff_whose_summary_fails_sends_the_digest_and_says_why() {
     let mut conn = h.conn();
     let bin = h.dir.path().join("bin");
     let claude = handoff_claude(&bin, "");
-    let gemini = stub_agent(&bin, "gemini", STUB_ACP);
+    let gemini = executable(&bin.join("gemini"), STUB_ACP);
     let (id, _, _) = claude_session_with_a_conversation(&h, &mut conn, "handoff-digest", &claude);
 
     let switched = conn.call("session.switch", json!({"session": id, "to": gemini.to_string_lossy(), "how": "handoff"})).unwrap();
@@ -10051,7 +9972,7 @@ fn a_transcript_switch_that_cannot_write_falls_back_to_a_handoff_and_says_so() {
     let mut conn = h.conn();
     let bin = h.dir.path().join("bin");
     let claude = handoff_claude(&bin, "SUMMARY-FOR-PI");
-    let pi = stub_agent(&bin, "pi", STUB_PI);
+    let pi = executable(&bin.join("pi"), STUB_PI);
     let (id, _, _) = claude_session_with_a_conversation(&h, &mut conn, "handoff-fallback", &claude);
     // pi's session folder is a file, so its writer cannot make the folder of the new session.
     std::fs::create_dir_all(h.paths.data_home.join("pi")).unwrap();
@@ -10072,7 +9993,7 @@ fn an_acp_conversation_hands_off_to_claude_as_a_new_conversation_with_a_digest()
     let mut conn = h.conn();
     let folder = h.folder("handoff-from-acp");
     let bin = h.dir.path().join("bin");
-    let gemini = stub_agent(&bin, "gemini", STUB_ACP);
+    let gemini = executable(&bin.join("gemini"), STUB_ACP);
     let claude = handoff_claude(&bin, "never asked");
     let id = create_id(&mut conn, json!({"name": "handoff-from-acp", "path": folder, "agent": gemini.to_string_lossy()}));
     conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
@@ -10107,7 +10028,7 @@ fn session_switch_hands_a_terminal_view_session_off_by_typing_the_summary_once_t
     let folder = h.folder("handoff-terminal");
     let bin = h.dir.path().join("bin");
     let claude = handoff_claude(&bin, "SUMMARY-FOR-THE-TERMINAL");
-    let gemini = stub_agent(&bin, "gemini", STUB_ACP);
+    let gemini = executable(&bin.join("gemini"), STUB_ACP);
     let id = create_id(&mut conn, json!({"name": "handoff-terminal", "path": folder, "agent": claude.to_string_lossy()}));
     let claude_id = "11111111-2222-4333-8444-555555555555";
     std::fs::write(claude_project(&h, &folder).join(format!("{claude_id}.jsonl")), claude_conversation(claude_id, &folder)).unwrap();
@@ -10143,15 +10064,8 @@ fn conn_call(conn: &mut Conn, session: &str, to: &str, how: Value) -> Result<Val
 /// An agent for `stub` that records its pid and starts a long tool command, as a turn's Bash call would, before it
 /// becomes the stub.
 fn agent_with_a_tool(bin: &Path, name: &str, stub: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-    let real = bin.join(format!("{name}-real"));
-    std::fs::write(&real, stub).unwrap();
-    let agent = bin.join(name);
-    std::fs::write(&agent, "#!/bin/sh\necho $$ > \"$0.pid\"\nsleep 300 &\necho $! > \"$0.tool\"\nexec \"$0-real\" \"$@\"\n").unwrap();
-    for file in [&real, &agent] {
-        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    agent
+    executable(&bin.join(format!("{name}-real")), stub);
+    executable(&bin.join(name), "#!/bin/sh\necho $$ > \"$0.pid\"\nsleep 300 &\necho $! > \"$0.tool\"\nexec \"$0-real\" \"$@\"\n")
 }
 
 /// Whether `pid` runs: a zombie waiting for its reaper has ended.
@@ -10195,15 +10109,11 @@ fn stopping_a_session_ends_each_agents_conversation_process_and_what_it_started(
 
 #[test]
 fn a_stopped_session_starts_its_conversation_view_agent_again_resuming_its_conversation() {
-    use std::os::unix::fs::PermissionsExt;
     let h = Harness::start();
     let mut conn = h.conn();
     let folder = h.folder("resume");
     let bin = h.dir.path().join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let claude = bin.join("claude");
-    std::fs::write(&claude, STUB_CLAUDE).unwrap();
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let claude = executable(&bin.join("claude"), STUB_CLAUDE);
     let id = create_id(&mut conn, json!({"name": "resume", "path": folder, "agent": claude.to_string_lossy()}));
     conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
     conn.call("conversation.send", json!({"session": id, "text": "make a file"})).unwrap();
@@ -10282,15 +10192,11 @@ fn file_list_names_a_folders_entries_and_leaves_out_git() {
 /// still reaches its agent, through the conversation's process.
 #[test]
 fn session_send_reaches_an_agent_in_the_conversation_view_which_has_no_terminal() {
-    use std::os::unix::fs::PermissionsExt;
     let h = Harness::start();
     let mut conn = h.conn();
     let folder = h.folder("conv-send");
     let bin = h.dir.path().join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let claude = bin.join("claude");
-    std::fs::write(&claude, STUB_CLAUDE).unwrap();
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let claude = executable(&bin.join("claude"), STUB_CLAUDE);
     let view = create(&mut conn, json!({"name": "conv-send", "path": folder, "agent": claude.to_string_lossy()})).unwrap();
     let id = view["id"].as_str().unwrap().to_owned();
     conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
@@ -10314,15 +10220,11 @@ fn session_send_reaches_an_agent_in_the_conversation_view_which_has_no_terminal(
 
 #[test]
 fn session_read_answers_the_conversation_of_an_agent_in_the_conversation_view() {
-    use std::os::unix::fs::PermissionsExt;
     let h = Harness::start();
     let mut conn = h.conn();
     let folder = h.folder("conv-read");
     let bin = h.dir.path().join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let claude = bin.join("claude");
-    std::fs::write(&claude, STUB_CLAUDE).unwrap();
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let claude = executable(&bin.join("claude"), STUB_CLAUDE);
     let view = create(&mut conn, json!({"name": "conv-read", "path": folder, "agent": claude.to_string_lossy()})).unwrap();
     let id = view["id"].as_str().unwrap().to_owned();
     conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
@@ -10350,13 +10252,9 @@ fn session_read_answers_the_conversation_of_an_agent_in_the_conversation_view() 
 /// `--settings` hooks). It goes back to a terminal that resumes its conversation.
 #[test]
 fn a_workspace_chat_moves_to_the_conversation_view_keeps_its_flags_and_goes_back_to_its_terminal() {
-    use std::os::unix::fs::PermissionsExt;
     let h = Harness::start_seeded(|paths, _| {
         let bin = paths.config_home.join("bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        let claude = bin.join("claude");
-        std::fs::write(&claude, STUB_CLAUDE).unwrap();
-        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let claude = executable(&bin.join("claude"), STUB_CLAUDE);
         let command = format!("{} --settings claude-hooks.json {{{{ if .Resume }}}}--resume{{{{ else }}}}--session-id{{{{ end }}}} {{{{ .SessionID }}}}", claude.display());
         let dir = personal(&paths.config_home).join("workspaces/home");
         std::fs::create_dir_all(&dir).unwrap();
@@ -10392,13 +10290,9 @@ fn a_workspace_chat_moves_to_the_conversation_view_keeps_its_flags_and_goes_back
 /// becomes the thread codex picks, and the terminal resumes that thread.
 #[test]
 fn a_codex_chat_takes_its_thread_from_the_app_server_and_goes_back_to_its_terminal() {
-    use std::os::unix::fs::PermissionsExt;
     let h = Harness::start_seeded(|paths, _| {
         let bin = paths.config_home.join("bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        let codex = bin.join("codex");
-        std::fs::write(&codex, STUB_CODEX).unwrap();
-        std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let codex = executable(&bin.join("codex"), STUB_CODEX);
         let command = format!("{} --ask-for-approval on-request {{{{ if .Resume }}}}resume {{{{ .SessionID }}}}{{{{ end }}}}", codex.display());
         let dir = paths.config_home.join("workspaces/cx");
         std::fs::create_dir_all(&dir).unwrap();
@@ -10667,10 +10561,11 @@ fn plugin_and_workspace_mcp_servers_and_skills_reach_every_agent_and_a_bad_one_s
     });
 }
 
-fn executable(path: &Path, text: &str) {
+fn executable(path: &Path, text: &str) -> PathBuf {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, text).unwrap();
     std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    path.to_owned()
 }
 
 /// Slice 9's done-when: Hayden's feed and printing work as plugins. Feed brings `ktrl-feed` on PATH and the `agent-feed` skill;
@@ -11297,15 +11192,11 @@ done
 
 #[test]
 fn an_acp_agent_runs_in_the_conversation_view_and_asks_through_conversation_answer() {
-    use std::os::unix::fs::PermissionsExt;
     let h = Harness::start();
     let mut conn = h.conn();
     let folder = h.folder("acpconv");
     let bin = h.dir.path().join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let gemini = bin.join("gemini");
-    std::fs::write(&gemini, STUB_ACP).unwrap();
-    std::fs::set_permissions(&gemini, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let gemini = executable(&bin.join("gemini"), STUB_ACP);
     let agent = format!("{} --model fast", gemini.to_string_lossy());
     let view = create(&mut conn, json!({"name": "acp", "path": folder, "agent": agent})).unwrap();
     let id = view["id"].as_str().unwrap().to_owned();
@@ -11407,7 +11298,6 @@ fn acp_real_copilot() {
 
 #[test]
 fn an_acp_agent_offers_its_own_modes_models_and_commands_and_gets_ktrls_mcp_server() {
-    use std::os::unix::fs::PermissionsExt;
     let h = Harness::start();
     let mut conn = h.conn();
     let mut sub = h.conn();
@@ -11417,10 +11307,7 @@ fn an_acp_agent_offers_its_own_modes_models_and_commands_and_gets_ktrls_mcp_serv
     sub.event_matching(|kind, _| kind == "config.changed");
     let folder = h.folder("acpmodes");
     let bin = h.dir.path().join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let gemini = bin.join("gemini");
-    std::fs::write(&gemini, STUB_ACP).unwrap();
-    std::fs::set_permissions(&gemini, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let gemini = executable(&bin.join("gemini"), STUB_ACP);
     let view = create(&mut conn, json!({"name": "acpm", "path": folder, "agent": gemini.to_string_lossy()})).unwrap();
     let id = view["id"].as_str().unwrap().to_owned();
 
@@ -11454,16 +11341,12 @@ fn an_acp_agent_offers_its_own_modes_models_and_commands_and_gets_ktrls_mcp_serv
 
 #[test]
 fn an_agents_open_in_setting_picks_the_view_its_new_sessions_and_tabs_start_in() {
-    use std::os::unix::fs::PermissionsExt;
     let h = Harness::start();
     let mut conn = h.conn();
     let mut sub = h.conn();
     sub.call("events.subscribe", json!({"topics": ["config"]})).unwrap();
     let bin = h.dir.path().join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let claude = bin.join("claude");
-    std::fs::write(&claude, STUB_CLAUDE).unwrap();
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let claude = executable(&bin.join("claude"), STUB_CLAUDE);
     let claude = claude.to_string_lossy().into_owned();
     let agent_rows = |conn: &mut Conn, id: &str| -> Vec<Value> {
         let view = conn.call("session.show", json!({"session": id})).unwrap();
@@ -11516,16 +11399,12 @@ fn an_agents_open_in_setting_picks_the_view_its_new_sessions_and_tabs_start_in()
 /// (t-vmrnnwoa).
 #[test]
 fn a_session_whose_agent_starts_in_the_conversation_view_has_its_checkout_trusted_for_claude() {
-    use std::os::unix::fs::PermissionsExt;
     let h = Harness::start();
     let mut conn = h.conn();
     let mut sub = h.conn();
     sub.call("events.subscribe", json!({"topics": ["config"]})).unwrap();
     let bin = h.dir.path().join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let claude = bin.join("claude");
-    std::fs::write(&claude, STUB_CLAUDE).unwrap();
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let claude = executable(&bin.join("claude"), STUB_CLAUDE);
     std::fs::create_dir_all(&h.paths.config_home).unwrap();
     std::fs::write(h.paths.config_home.join("daemon.json"), json!({"agents": {"open_in": {"claude": "conversation"}}}).to_string()).unwrap();
     sub.event_matching(|kind, _| kind == "config.changed");
@@ -11560,14 +11439,10 @@ fn a_daemon_json_with_agents_views_moves_them_to_agents_open_in_at_start() {
 
 #[test]
 fn switching_a_tab_that_runs_another_agent_than_the_session_shows_that_agent_and_not_the_sessions() {
-    use std::os::unix::fs::PermissionsExt;
     let h = Harness::start();
     let mut conn = h.conn();
     let bin = h.dir.path().join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let claude = bin.join("claude");
-    std::fs::write(&claude, STUB_CLAUDE).unwrap();
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let claude = executable(&bin.join("claude"), STUB_CLAUDE);
     let claude = claude.to_string_lossy().into_owned();
     let id = create_id(&mut conn, json!({"name": "mixed", "path": h.folder("mixed"), "agent": "pi"}));
     let wrapped = |line: &str| json!(["/bin/sh", "-c", format!("{line}; exec sh -i")]);
@@ -11591,14 +11466,10 @@ fn switching_a_tab_that_runs_another_agent_than_the_session_shows_that_agent_and
 
 #[test]
 fn an_acp_conversation_resumes_in_its_terminal_and_through_session_load_after_a_switch_and_a_restart() {
-    use std::os::unix::fs::PermissionsExt;
     let h = Harness::start();
     let mut conn = h.conn();
     let bin = h.dir.path().join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let gemini = bin.join("gemini");
-    std::fs::write(&gemini, STUB_ACP).unwrap();
-    std::fs::set_permissions(&gemini, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let gemini = executable(&bin.join("gemini"), STUB_ACP);
     std::fs::write(bin.join("gemini.load"), "").unwrap();
     let lines = || std::fs::read_to_string(bin.join("gemini.lines")).unwrap_or_default();
     let id = create_id(&mut conn, json!({"name": "acpload", "path": h.folder("acpload"), "agent": gemini.to_string_lossy()}));
