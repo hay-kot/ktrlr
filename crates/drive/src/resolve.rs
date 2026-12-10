@@ -270,6 +270,15 @@ mod tests {
     }
 
     #[test]
+    fn a_scheme_or_a_backslash_misses_even_when_a_file_has_that_name() {
+        let p = files("p", &["mailto:a.md", "web+app:a.md", "1x:a.md", "dir\\a.md"]);
+        assert_eq!(path("mailto:a.md", None, &p), None);
+        assert_eq!(path("web+app:a.md", None, &p), None);
+        assert_eq!(path("dir\\a.md", None, &p), None);
+        assert_eq!(path("1x:a.md", None, &p).as_deref(), Some("1x:a.md"), "a scheme starts with a letter");
+    }
+
+    #[test]
     fn a_missing_file_or_a_folder_is_a_miss() {
         let p = files("p", &["plans/b.md"]);
         assert_eq!(path("none.md", Some("plans/a.md"), &p), None);
