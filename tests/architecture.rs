@@ -407,3 +407,39 @@ fn the_app_names_agent_programs_only_where_listed() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// Files that start a raw notify watcher, how many, and the stat look that catches what it misses. FSEvents drops or delays
+/// events on a loaded Mac, and seven watchers were fixed one at a time for it (8e43c9b4, f731003a, 45173cc3, 99df811a,
+/// 30064c6f, 957eca55, b33180e4). Watch through `config-watch`, or add a look by modified time and size next to the watcher and
+/// list it here. These may only shrink.
+const RAW_NOTIFY_WATCHERS: &[(&str, usize, &str)] = &[
+    ("crates/ktrlr-daemon/src/drive.rs", 1, "follow scans the Drive root every SCAN_EVERY and compares stamps"),
+    ("crates/ktrlr-daemon/src/file_watch.rs", 1, "start_looking compares watched files' stamps every CHECK_EVERY"),
+    ("crates/ktrlr-daemon/src/inbox.rs", 1, "the workflow watch compares workflow_files every CHECK_EVERY"),
+    ("crates/ktrlr-daemon/src/watch_roots.rs", 1, "its callers, plugins.rs and agent_workspaces.rs, each look every CHECK_EVERY"),
+    ("src/files.rs", 2, "HomeLook and the watchFolder loop compare stamps every CHECK_EVERY"),
+];
+
+fn raw_notify_watchers(text: &str) -> usize {
+    text.matches("recommended_watcher(").count() + text.matches("RecommendedWatcher::new(").count()
+}
+
+#[test]
+fn a_raw_notify_watcher_is_listed_with_its_fallback() {
+    let mut sources = Vec::new();
+    files(&root().join("src"), &["rs"], &mut sources);
+    files(&root().join("crates"), &["rs"], &mut sources);
+    let mut wrong = Vec::new();
+    let mut found = 0;
+    for path in sources.iter().filter(|p| !p.starts_with(root().join("crates/config-watch"))) {
+        let file = relative(path);
+        let count = raw_notify_watchers(&without_unit_tests(path));
+        found += count;
+        let cap = RAW_NOTIFY_WATCHERS.iter().find(|(f, _, _)| *f == file).map_or(0, |(_, n, _)| *n);
+        if count != cap {
+            wrong.push(format!("{file}: starts {count} raw notify watchers, listed {cap}. Use config-watch, or add a stat look and list it (lower the entry when it shrinks)"));
+        }
+    }
+    assert!(found > 0, "found no raw notify watcher: the scan is broken");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
