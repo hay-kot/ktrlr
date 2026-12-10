@@ -4644,6 +4644,20 @@ fn a_watched_file_edit_on_disk_is_seen_without_file_events() {
 }
 
 #[test]
+fn file_watch_refuses_a_path_it_cannot_watch() {
+    let h = Harness::start_without_file_events();
+    let folder = h.dir.path().join("outside");
+    std::fs::create_dir_all(&folder).unwrap();
+    let missing = h.dir.path().join("nowhere/plan.md");
+    let mut conn = h.conn();
+    let refused = |conn: &mut Conn, path: &str| kind(&conn.call("file.watch", json!({"path": path})).unwrap_err()).to_owned();
+    for path in ["plan.md", folder.to_str().unwrap(), "/"] {
+        assert_eq!(refused(&mut conn, path), "invalid", "{path}");
+    }
+    assert_eq!(refused(&mut conn, missing.to_str().unwrap()), "not_found");
+}
+
+#[test]
 fn a_workflow_file_on_disk_is_seen_without_file_events() {
     let h = Harness::start_without_file_events();
     let mut conn = h.conn();
