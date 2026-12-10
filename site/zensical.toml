@@ -10,7 +10,8 @@ extra_css = ["assets/stylesheets/ktrlr.css", "assets/stylesheets/releases.css"]
 extra_javascript = ["assets/javascripts/home-link.js", "assets/javascripts/releases.js"]
 
 # Top-level sections show as tabs: Get started, Guides (one page per feature
-# area, grouped), Agents, Concepts, Reference. site/features.yml maps each
+# area, grouped), Agents, Putting it together (how the parts combine), Concepts,
+# Reference. site/features.yml maps each
 # feature to its page; the docs-page skill adds new pages here. Page files
 # keep their paths under docs/, so links between pages do not change.
 nav = [
@@ -65,6 +66,11 @@ nav = [
   ] },
   { "Agents" = [
     { "Use ktrlr from an agent" = "agents/ktrl.md" },
+  ] },
+  { "Putting it together" = [
+    "patterns/index.md",
+    { "Orchestrator loop" = "patterns/orchestrator.md" },
+    { "Workflow agent" = "patterns/workflow-agent.md" },
   ] },
   { "Concepts" = [
     { "How ktrlr works" = "concepts/how-ktrlr-works.md" },
