@@ -130,7 +130,7 @@ const CONVERSATION = [
 
 // settings.json notifications.toasts: the defaults match `Toasts` in src/sessions/notify.rs.
 const TOASTS = [
-  { key: "limit", title: "At most", about: "Toasts on screen at once. More show as a \"+N more\" row that opens the notifications list.", def: 3, min: 1, max: 10, step: 1, show: (v) => `${Math.round(v)}` },
+  { key: "limit", title: "At most", about: "Toasts waiting in the deck at once. Older ones stay in the bell's list.", def: 3, min: 1, max: 10, step: 1, show: (v) => `${Math.round(v)}` },
   { key: "seconds", title: "Stays for", about: "Seconds before a toast leaves on its own; hovering it pauses the clock. One that needs you, a warning or an error stays twice as long.", def: 8, min: 2, max: 60, step: 1, show: (v) => `${Math.round(v)} s` },
   { key: "stale_seconds", title: "Skip older than", about: "Seconds: a notification older than this when it arrives, such as unread ones from before Ktrlr opened, goes to the list without a toast.", def: 60, min: 10, max: 3600, step: 10, show: (v) => `${Math.round(v)} s` },
 ];

@@ -708,20 +708,11 @@ pub struct AppWindow {
     machine_prompt: crate::machine_prompt::MachinePrompt,
     /// The machine-update dialog while it may be open.
     machine_prompt_overlay: Option<String>,
-    toast_scroll: ScrollHandle,
     /// What the pointer is on in the toast deck: toast ids, and the stack itself. It stops the clocks and moves nothing.
     toast_hover: HashSet<String>,
-    /// The keyboard is in a toast, so the deck stays fanned out.
-    toast_focus_within: bool,
-    /// The deck was opened on purpose: it stays fanned out until the pointer leaves it.
-    toast_deck_opened: bool,
-    /// The pointer left the deck: an opened deck stays fanned out until then, so crossing a gap does not fold it.
-    toast_deck_until: Option<Instant>,
-    /// Toasts closed while the pointer was on the deck keep their place as empty room, so the next toast's x does not
-    /// slide under the pointer (as tabs do when one closes). Each sits above the named toast, or at the bottom.
-    toast_gaps: Vec<(Option<String>, Size<Pixels>)>,
-    /// Toasts a newer one pushed off the stack since it was last empty: the "+N more" row.
-    toasts_hidden: usize,
+    /// The room front toasts closed under the pointer keep at the bottom of the deck until the pointer leaves it, so
+    /// the next toast's x does not land under the pointer (as tabs do when one closes).
+    toast_gaps: Vec<Size<Pixels>>,
     /// The sessions and chats trees' scroll positions: they build only the rows in view (`row_window`).
     sessions_scroll: ScrollHandle,
     chats_scroll: ScrollHandle,
@@ -1043,13 +1034,8 @@ impl AppWindow {
             overlays: Vec::new(),
             machine_prompt: Default::default(),
             machine_prompt_overlay: None,
-            toast_scroll: ScrollHandle::new(),
             toast_hover: HashSet::new(),
-            toast_focus_within: false,
-            toast_deck_opened: false,
-            toast_deck_until: None,
             toast_gaps: Vec::new(),
-            toasts_hidden: 0,
             sessions_scroll: ScrollHandle::new(),
             chats_scroll: ScrollHandle::new(),
             folders: mods::scan(&BTreeMap::new()),
@@ -6996,29 +6982,29 @@ impl AppWindow {
         }
     }
 
-    /// Keeps at most `notifications.toasts.limit` toasts up: the oldest go first, still unread in the list, and the
-    /// "+N more" row counts them. Sticky ones and ones that need an answer count too.
+    /// Keeps at most `notifications.toasts.limit` toasts up: the oldest go first, still unread in the bell's list.
+    /// Sticky ones and ones that need an answer count too.
     fn cap_toasts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let limit = settings::get().notifications.toasts.limit();
         let toasts: Vec<String> = self.overlays.iter().filter(|o| o.kind == OverlayKind::Toast).map(|o| o.id.clone()).collect();
         for id in toasts.iter().take(toasts.len().saturating_sub(limit)) {
             self.remove_overlay(id, window, cx);
-            self.toasts_hidden += 1;
         }
     }
 
-    /// The pointer came onto a toast (or the deck around them) or left it. While it is on the deck every toast's clock
-    /// stops; when it leaves, each goes on from where it was. The pointer never fans the deck out or opens a toast:
-    /// what it points at stays where it is. Answers whether the pointer just left the deck, so the caller can fold an
-    /// opened deck and drop the room closed toasts kept once `TOAST_DECK_GRACE` has passed.
-    fn hover_toast(&mut self, id: &str, over: bool, now: Instant) -> bool {
-        let was = !self.toast_hover.is_empty();
+    /// The pointer came onto the front toast (or the deck around it) or left it. While it is on the deck every toast's
+    /// clock stops; when it leaves, each goes on from where it was and the room closed toasts kept goes. The pointer
+    /// never moves or opens a toast.
+    fn hover_toast(&mut self, id: &str, over: bool, now: Instant) {
         if over {
             self.toast_hover.insert(id.to_owned());
         } else {
             self.toast_hover.remove(id);
         }
         let on = !self.toast_hover.is_empty();
+        if !on {
+            self.toast_gaps.clear();
+        }
         for o in self.overlays.iter_mut().filter(|o| o.kind == OverlayKind::Toast) {
             match (on, o.expires, o.paused) {
                 (true, Some(expires), None) => {
@@ -7032,92 +7018,37 @@ impl AppWindow {
                 _ => {}
             }
         }
-        if was && !on {
-            self.toast_deck_until = Some(now + TOAST_DECK_GRACE);
-        }
-        was && !on
     }
 
-    /// A toast's or the deck's hover changed: once the pointer has been off the deck for the grace, the deck folds.
     fn toast_hovered(&mut self, id: &str, over: bool, cx: &mut Context<Self>) {
-        if self.hover_toast(id, over, Instant::now()) {
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(TOAST_DECK_GRACE).await;
-                let _ = this.update(cx, |this, cx| {
-                    this.leave_toast_deck(Instant::now());
-                    cx.notify();
-                });
-            })
-            .detach();
-        }
+        self.hover_toast(id, over, Instant::now());
         cx.notify();
     }
 
-    /// The pointer stayed off the deck for the grace: an opened deck folds and the room closed toasts kept goes.
-    fn leave_toast_deck(&mut self, now: Instant) {
-        if self.toast_hover.is_empty() && self.toast_deck_until.is_none_or(|until| now >= until) {
-            self.toast_deck_opened = false;
-            self.toast_gaps.clear();
-        }
-    }
-
     /// The pointer moved off the deck. The stack learns that from gpui only if it knew the pointer was on it, which it
-    /// may not after the card under the pointer closed: the cards cover the stack.
+    /// may not after the card under the pointer closed: the card covers the stack.
     fn pointer_off_toast_deck(&mut self, cx: &mut Context<Self>) {
-        let Some(last) = self.toast_hover.iter().next().cloned() else { return };
-        self.toast_hover.retain(|id| *id == last);
-        self.toast_hovered(&last, false, cx);
+        if self.toast_hover.is_empty() {
+            return;
+        }
+        self.toast_hover.clear();
+        self.toast_hovered(TOAST_STACK_ID, false, cx);
     }
 
-    /// Fans the deck out until the pointer leaves it.
-    fn open_toast_deck(&mut self) {
-        self.toast_deck_opened = true;
-    }
-
-    /// Whether the toast deck shows every toast: it was opened and the pointer has not left it, or the keyboard is in it.
-    fn toast_deck_open(&self, now: Instant) -> bool {
-        self.toast_focus_within || (self.toast_deck_opened && (!self.toast_hover.is_empty() || self.toast_deck_until.is_none_or(|until| now < until)))
-    }
-
-    /// A toast is going: while the pointer is on the deck, its place stays as empty room.
+    /// The front toast is going: while the pointer is on the deck its place stays as empty room, and the next toast
+    /// shows above it.
     fn keep_toast_place(&mut self, id: &str) {
-        let toasts: Vec<&Overlay> = self.overlays.iter().filter(|o| o.kind == OverlayKind::Toast).collect();
-        let Some(i) = toasts.iter().position(|o| o.id == id) else { return };
-        let below = toasts.get(i + 1).map(|o| o.id.clone());
+        let Some(front) = self.overlays.iter().rev().find(|o| o.kind == OverlayKind::Toast).filter(|o| o.id == id) else { return };
         // The bounds are what the card holds inside its 1 px border; the room it leaves includes the border.
-        let border = if toasts[i].bare { px(0.0) } else { px(2.0) };
-        let size = self.bounds.borrow().get(&toasts[i].slot).map(|b| size(b.size.width + border, b.size.height + border));
+        let border = if front.bare { px(0.0) } else { px(2.0) };
+        let room = self.bounds.borrow().get(&front.slot).map(|b| size(b.size.width + border, b.size.height + border));
         // The pointer that was on the toast is now on its room, which is the stack's.
         if self.toast_hover.remove(id) {
             self.toast_hover.insert(TOAST_STACK_ID.to_owned());
         }
-        for gap in self.toast_gaps.iter_mut().filter(|(above, _)| above.as_deref() == Some(id)) {
-            gap.0 = below.clone();
+        if let Some(room) = room.filter(|_| !self.toast_hover.is_empty()) {
+            self.toast_gaps.push(room);
         }
-        if let Some(size) = size.filter(|_| !self.toast_hover.is_empty()) {
-            self.toast_gaps.push((below, size));
-        }
-    }
-
-    /// The room closed toasts keep above `toast` (`None`: at the bottom), and room whose toast is gone too.
-    fn toast_gaps_above(&self, toast: Option<&str>) -> Vec<AnyElement> {
-        let shown = |id: &str| self.overlays.iter().any(|o| o.kind == OverlayKind::Toast && o.id == id);
-        self.toast_gaps
-            .iter()
-            .filter(|(above, _)| match (above.as_deref(), toast) {
-                (Some(above), Some(toast)) => above == toast,
-                (Some(above), None) => !shown(above),
-                (None, toast) => toast.is_none(),
-            })
-            .map(|(_, size)| div().flex_none().w(size.width).h(size.height).into_any_element())
-            .collect()
-    }
-
-    /// The "+N more" row: the list holds every notification, read or not.
-    fn open_hidden_toasts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.toasts_hidden = 0;
-        let spec = json!({ "mod": "notifications", "kind": "popup", "at": "top", "offset": POPUP_FROM_TOAST_TOP, "width": 360, "height": 0.7 });
-        self.open_overlay(mods::new_overlay_id(), spec, window, cx);
     }
 
     /// Shows an error toast and logs it: what a person was told is in the log when they report it. A repeat of an open
@@ -10185,7 +10116,6 @@ impl AppWindow {
             }
         }
         if kind == OverlayKind::Toast {
-            self.toast_scroll.set_offset(Point::default());
             self.cap_toasts(window, cx);
         }
         if has_layout {
@@ -10453,11 +10383,9 @@ impl AppWindow {
             }
             let o = self.overlays.remove(i);
             if o.kind == OverlayKind::Toast && !self.overlays.iter().any(|o| o.kind == OverlayKind::Toast) {
-                self.toasts_hidden = 0;
                 // The stack goes with its last toast, so it never hears the pointer leave.
                 self.toast_hover.clear();
                 self.toast_gaps.clear();
-                self.toast_deck_opened = false;
             }
             // A launcher lives only in its popup, unless its key hid it.
             let mut opener = None;
@@ -12012,12 +11940,11 @@ impl AppWindow {
         let mut toasts = Vec::new();
         let inset = settings::z(16.0);
         let gap = settings::z(8.0);
-        // Folded, the deck shows its newest toast in front and the edges of up to two behind it.
+        // The deck shows its newest toast in front and the edges of up to two behind it; the bell lists the rest.
         let toast_count = self.overlays.iter().filter(|o| o.kind == OverlayKind::Toast).count();
-        let folded = toast_count > 1 && !self.toast_deck_open(Instant::now());
         let front = self.overlays.iter().rev().find(|o| o.kind == OverlayKind::Toast).map(|o| o.id.clone());
         for o in &self.overlays {
-            if folded && o.kind == OverlayKind::Toast && Some(&o.id) != front.as_ref() {
+            if o.kind == OverlayKind::Toast && Some(&o.id) != front.as_ref() {
                 continue;
             }
             let id = o.id.clone();
@@ -12056,21 +11983,6 @@ impl AppWindow {
                 .when(fit_toast, |d| d.min_h(settings::z(tokens::size::LIST_ROW).min(h)).max_w((viewport.width - inset * 2.0).max(px(1.0))).overflow_y_scroll())
                 .when(!fit_toast, |d| d.flex())
                 .occlude()
-                // The dialog may sit between a card and the stack's scroll area.
-                .when(o.kind == OverlayKind::Toast, |d| {
-                    d.on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
-                        let delta = event.delta.pixel_delta(window.line_height());
-                        let dy = if delta.y.is_zero() { delta.x } else { delta.y };
-                        let scroll = &this.toast_scroll;
-                        let offset = scroll.offset();
-                        let y = (offset.y + dy).clamp(-scroll.max_offset().y, px(0.0));
-                        if y != offset.y {
-                            scroll.set_offset(point(offset.x, y));
-                            cx.notify();
-                        }
-                        cx.stop_propagation();
-                    }))
-                })
                 .when(o.kind != OverlayKind::Window, |d| d.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
                 .when(o.kind == OverlayKind::Toast, |d| {
                     let id = o.id.clone();
@@ -12138,9 +12050,8 @@ impl AppWindow {
                     );
                 }
                 OverlayKind::Toast => {
-                    toasts.extend(self.toast_gaps_above(Some(&o.id)));
                     let (slot, card) = OverlaySlot::new(body, Some(TOAST_STACK_ID));
-                    toasts.push(slot.into_any_element());
+                    toasts.push(slot);
                     overlays.push(card);
                 }
             }
@@ -12188,7 +12099,6 @@ impl AppWindow {
         });
         let (update_error_slot, update_error) = update_error.map(|body| OverlaySlot::new(body, None)).unzip();
         let (update_pill_slot, update_pill) = self.render_update_pill(cx).map(|body| OverlaySlot::new(body, None)).unzip();
-        let (more_slot, more) = (!toasts.is_empty() && !folded && self.toasts_hidden > 0).then(|| OverlaySlot::new(self.render_toasts_hidden(cx), Some(TOAST_STACK_ID))).unzip();
         // The padding gives the cards' shadows room while keeping their positions.
         let shadow = px(16.0);
         windows.push(
@@ -12209,9 +12119,6 @@ impl AppWindow {
                             .p(shadow)
                             .m(-shadow)
                             .min_h_0()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.toast_scroll)
-                            .on_scroll(|_, _, cx| cx.stop_propagation())
                             .on_hover(cx.listener(|this, over: &bool, _, cx| this.toast_hovered(TOAST_STACK_ID, *over, cx)))
                             .child({
                                 let this = cx.entity().downgrade();
@@ -12232,23 +12139,15 @@ impl AppWindow {
                             .flex_col()
                             .items_end()
                             .gap(gap)
-                            // Newest at the bottom, in front, where the folded deck shows it.
-                            .children(more_slot)
-                            .when(folded, |stack| {
-                                stack.child(toast_peeks(toast_count - 1).on_click(cx.listener(|this, _, _, cx| {
-                                    this.open_toast_deck();
-                                    cx.notify();
-                                })))
-                            })
+                            .when(toast_count > 1, |stack| stack.child(toast_peeks(toast_count - 1)))
                             .children(toasts)
-                            .children(self.toast_gaps_above(None)),
+                            .children(self.toast_gaps.iter().map(|room| div().flex_none().w(room.width).h(room.height))),
                     )
                 })
                 .children(update_pill_slot)
                 .into_any_element(),
         );
         windows.extend(overlays);
-        windows.extend(more);
         windows.extend(update_error);
         windows.extend(update_pill);
         windows
@@ -12257,37 +12156,21 @@ impl AppWindow {
 
 const TOAST_STACK_ID: &str = "toast-stack";
 
-/// How long the deck stays fanned out after the pointer leaves it.
-const TOAST_DECK_GRACE: Duration = Duration::from_millis(250);
-
-/// The edges of the toasts behind the front one in a folded deck: each a step narrower, as cards stacked behind it. A
-/// click on them opens the deck.
-fn toast_peeks(behind: usize) -> Stateful<Div> {
+/// The edges of the toasts behind the front one: each a step narrower, as cards stacked behind it.
+fn toast_peeks(behind: usize) -> impl IntoElement {
     let width = settings::z(340.0);
     let step = settings::z(TOAST_PEEK_STEP);
-    div()
-        .id("toast-peeks")
-        .debug_selector(|| "toast-peeks".into())
-        .cursor_pointer()
-        .occlude()
-        .tooltip(crate::ui::tip(format!("Show all {}", behind + 1)))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .flex()
-        .flex_col()
-        .items_center()
-        .w(width)
-        .mb(-settings::z(8.0))
-        .children((1..=behind.min(2)).rev().map(move |depth| {
-            div()
-                .w(width - step * 2.0 * depth as f32)
-                .h(settings::z(TOAST_PEEK_STEP))
-                .bg(c("popover"))
-                .border_1()
-                .border_b_0()
-                .border_color(c("panel_border"))
-                .rounded_t(settings::z(tokens::radius::LG))
-                .opacity(tokens::fade::STACKED.powi(depth as i32))
-        }))
+    div().id("toast-peeks").debug_selector(|| "toast-peeks".into()).flex().flex_col().items_center().w(width).mb(-settings::z(8.0)).children((1..=behind.min(2)).rev().map(move |depth| {
+        div()
+            .w(width - step * 2.0 * depth as f32)
+            .h(settings::z(TOAST_PEEK_STEP))
+            .bg(c("popover"))
+            .border_1()
+            .border_b_0()
+            .border_color(c("panel_border"))
+            .rounded_t(settings::z(tokens::radius::LG))
+            .opacity(tokens::fade::STACKED.powi(depth as i32))
+    }))
 }
 
 /// How far each card behind the front one shows, and how much narrower it is on each side.
@@ -12385,37 +12268,6 @@ impl AppWindow {
             (None, Some(c)) => Some(format!("herdr-core {c} is ready")),
             (None, None) => None,
         }
-    }
-
-    /// Under the oldest toast: how many the cap pushed off, and a click opens the list that keeps them.
-    fn render_toasts_hidden(&self, cx: &mut Context<Self>) -> AnyElement {
-        let count = self.toasts_hidden;
-        div()
-            .id("toast-more")
-            .debug_selector(|| "toast-more".into())
-            .flex_none()
-            .w(settings::z(340.0))
-            .px(settings::z(18.0))
-            .py(settings::z(8.0))
-            .flex()
-            .items_center()
-            .justify_between()
-            .bg(c("popover"))
-            .border_1()
-            .border_color(c("panel_border"))
-            .rounded(settings::z(tokens::radius::LG))
-            .shadow_lg()
-            .occlude()
-            .cursor_pointer()
-            // `hover` is translucent in the dark themes: the row would show the page through it.
-            .hover(|s| s.bg(c("popover_hover")))
-            .text_size(settings::z(tokens::text::BODY))
-            .tooltip(crate::ui::tip(format!("{count} older {} in the notifications list", if count == 1 { "notification" } else { "notifications" })))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|this, _, window, cx| this.open_hidden_toasts(window, cx)))
-            .child(div().text_color(c("foreground")).child(format!("+{count} more")))
-            .child(div().text_color(c("muted")).child("Show all"))
-            .into_any_element()
     }
 
     fn render_update_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -13415,7 +13267,6 @@ impl Render for AppWindow {
         let scope = corners::Scope::root(self.chrome.window_blur, background);
         let tree = self.render_node(self.shown_chrome(), &focused, None, scope, &mut rendered_dividers, cx);
         let tree = self.window_frame(tree, window, cx);
-        self.toast_focus_within = self.overlays.iter().any(|o| o.kind == OverlayKind::Toast && o.focus.contains_focused(window, cx));
         let overlays = self.render_overlays(window.viewport_size(), &mut rendered_dividers, cx);
         // GPUI drops a removed handle without sending its hover-leave callback.
         self.divider_hover.retain(|key| rendered_dividers.contains(key));
@@ -23263,12 +23114,13 @@ export default class Probe extends View {
     }
 
     #[test]
-    fn a_burst_of_toasts_shows_three_and_counts_the_rest() {
+    fn a_burst_of_toasts_keeps_three_and_leaves_the_rest_to_the_bell() {
         in_own_process_with("toast_cap_window", &[("KTRLR_APP_NO_SOUND", "1")]);
     }
 
-    /// t-6p61pzhr: thirty notifications at once show the three newest and a "+27 more" row; each toast leaves on its
-    /// own, a pointer on one stops its clock, and a row that reached the app late toasts nothing but stays unread.
+    /// t-6p61pzhr: thirty notifications at once keep the three newest as toasts, the front one shown with the edges of
+    /// the others; the rest stay unread in the bell's list (t-3hqsvc1f). Each toast leaves on its own, the pointer on
+    /// the deck stops every clock, and a row that reached the app late toasts nothing but stays unread.
     #[gpui::test]
     fn toast_cap_window(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
@@ -23294,7 +23146,6 @@ export default class Probe extends View {
             }
             this.deliver_notifications(window, cx);
             assert_eq!(toasts(this).len(), 3, "three toasts at most");
-            assert_eq!(this.toasts_hidden, 27, "the rest are counted for the +N more row");
             let titles: Vec<String> = this
                 .overlays
                 .iter()
@@ -23307,28 +23158,14 @@ export default class Probe extends View {
         assert!(read_calls().is_empty(), "pushed off is not read: every row stays unread in the list");
         cx.run_until_parked();
         assert!(cx.debug_bounds("toast-peeks").is_some(), "folded, the deck shows the edges of the toasts behind the front one");
-        assert!(cx.debug_bounds("toast-more").is_none(), "folded, the +N more row waits for the deck to fan out");
-
-        // The keyboard in a toast (Tab to its x or its button) fans the deck out as the pointer does.
-        view.update_in(cx, |this, window, cx| {
-            let toast = this.overlays.iter().find(|o| o.kind == super::OverlayKind::Toast).unwrap();
-            toast.focus.clone().focus(window, cx);
-            cx.notify();
-        });
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("toast-peeks").is_none() && cx.debug_bounds("toast-more").is_some(), "focus in the deck fans it out");
-        view.update_in(cx, |_, window, cx| {
-            window.blur(cx);
-            cx.notify();
-        });
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("toast-peeks").is_some(), "and it folds when the keyboard leaves");
-
+        let ids = view.update(cx, |this, _| toasts(this));
+        let drawn: Vec<bool> = ids.iter().map(|id| cx.debug_bounds(Box::leak(format!("overlay-{id}").into_boxed_str())).is_some()).collect();
+        assert_eq!(drawn, [false, false, true], "only the newest toast is drawn");
         // A pointer on the deck stops every toast's clock and moves nothing; when it leaves they all go on.
         let (held, now) = view.update_in(cx, |this, window, cx| {
             let now = Instant::now();
-            let held = toasts(this)[0].clone();
-            assert!(!this.hover_toast(&held, true, now), "coming onto the deck is not leaving it");
+            let held = toasts(this)[2].clone();
+            this.hover_toast(&held, true, now);
             let later = now + Duration::from_secs(60);
             this.restart_toast_clocks(now);
             this.close_expired_toasts(later, window, cx);
@@ -23338,23 +23175,13 @@ export default class Probe extends View {
         });
         cx.run_until_parked();
         assert!(cx.debug_bounds("toast-peeks").is_some(), "the pointer does not fan the deck out");
-        view.update(cx, |this, cx| {
-            this.open_toast_deck();
-            cx.notify();
-        });
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("toast-peeks").is_none(), "opened, every toast shows");
-        assert!(cx.debug_bounds("toast-more").is_some(), "and the +N more row with them");
         view.update_in(cx, |this, window, cx| {
             let later = now + Duration::from_secs(60);
-            assert!(this.hover_toast(&held, false, later), "leaving the last toast leaves the deck");
-            assert!(this.toast_deck_open(later), "an opened deck stays fanned out for a moment, so crossing a gap does not fold it");
-            assert!(!this.toast_deck_open(later + super::TOAST_DECK_GRACE), "then folds");
+            this.hover_toast(&held, false, later);
             this.close_expired_toasts(later + Duration::from_secs(1), window, cx);
             assert_eq!(toasts(this).len(), 3, "each goes on from the time it had left");
             this.close_expired_toasts(later + Duration::from_secs(9), window, cx);
             assert!(toasts(this).is_empty(), "and then they leave on their own");
-            assert_eq!(this.toasts_hidden, 0, "an empty stack has nothing more");
         });
 
         // A row that reached the app late (a reconnect, another machine's sync) only goes to the list.
@@ -23367,32 +23194,20 @@ export default class Probe extends View {
             assert_eq!(toasts(this).len(), 1, "a fresh one does");
         });
         assert!(read_calls().is_empty(), "the late row stays unread");
-
-        // "+N more" opens the notifications list.
-        view.update_in(cx, |this, window, cx| {
-            for id in 40..44 {
-                crate::daemon::push_notification_for_test(raised(id, 0));
-            }
-            this.deliver_notifications(window, cx);
-            assert_eq!((toasts(this).len(), this.toasts_hidden), (3, 2));
-            this.open_hidden_toasts(window, cx);
-            assert_eq!(this.toasts_hidden, 0);
-            assert!(this.overlays.iter().any(|o| o.kind == super::OverlayKind::Popup && this.copies.get(&o.slot).is_some_and(|c| c.inst.name == "notifications")), "the list opens");
-        });
     }
 
     #[test]
-    fn the_pointer_on_the_deck_moves_no_card() {
+    fn the_pointer_on_the_deck_moves_no_toast() {
         in_own_process_with("toast_deck_pointer_window", &[("KTRLR_APP_NO_SOUND", "1")]);
     }
 
     /// t-3hqsvc1f: Hayden went for a toast's x and the deck moved under the pointer. The pointer on the deck opens no
-    /// toast and fans nothing out; in an opened deck it walks every card and the "+N more" row and nothing moves; a
-    /// toast closed under the pointer keeps its room, so the next x does not slide under it, until the pointer leaves.
+    /// toast and fans nothing out, and a click on the edges behind the front toast does nothing: the bell lists the
+    /// rest. The front toast closed under the pointer keeps its room, so the next toast shows above it and its x does
+    /// not land under the pointer, until the pointer leaves.
     #[gpui::test]
     fn toast_deck_pointer_window(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
-        use std::time::Instant;
         if !running_alone("toast_deck_pointer_window") {
             return;
         }
@@ -23400,7 +23215,7 @@ export default class Probe extends View {
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         view.update_in(cx, |this, window, cx| {
             this.window_active = true;
-            for id in 1..=5 {
+            for id in 1..=3 {
                 let mut row = notification_row(id, "raised", "", "local");
                 row["kind"] = json!("mod");
                 row["terminal"] = json!(null);
@@ -23421,47 +23236,29 @@ export default class Probe extends View {
         };
 
         let front = card(cx, &ids[2]).unwrap();
-        point(cx, front.center());
-        assert_eq!(card(cx, &ids[2]), Some(front), "the pointer opens no toast");
-        assert!(card(cx, &ids[1]).is_none(), "and does not fan the deck out");
-
-        // A click on the edges behind the front toast opens the deck.
-        let peeks = cx.debug_bounds("toast-peeks").expect("the folded deck shows the edges behind its front toast");
+        let peeks = cx.debug_bounds("toast-peeks").expect("the deck shows the edges behind its front toast");
+        for at in [front.center(), peeks.center()] {
+            point(cx, at);
+            assert_eq!(card(cx, &ids[2]), Some(front), "the pointer opens and moves no toast");
+            assert!(card(cx, &ids[1]).is_none(), "and does not fan the deck out");
+        }
         cx.simulate_click(peeks.center(), gpui::Modifiers::default());
         cx.run_until_parked();
-        let cards: Vec<_> = ids.iter().map(|id| card(cx, id).unwrap()).collect();
-        let more = cx.debug_bounds("toast-more").expect("the opened deck shows the +N more row");
-        assert_eq!(cards[2], front, "opening the deck leaves the front toast where it was");
-        for at in [cards[0].center(), more.center(), cards[1].center(), more.center(), cards[2].center()] {
-            point(cx, at);
-            let now: Vec<_> = ids.iter().map(|id| card(cx, id).unwrap()).collect();
-            assert_eq!(now, cards, "no card moves or grows with the pointer at {at:?}");
-            assert_eq!(cx.debug_bounds("toast-more"), Some(more), "nor the +N more row");
-        }
+        assert!(card(cx, &ids[1]).is_none(), "a click on the edges opens nothing");
 
-        // The x of the middle toast, then of the front one: each closes in place.
-        point(cx, cards[1].center());
-        view.update_in(cx, |this, window, cx| this.close_overlay(&ids[1], window, cx));
-        cx.run_until_parked();
-        view.update(cx, |this, _| assert_eq!(this.toast_gaps.len(), 1, "the closed toast keeps its room"));
-        assert_eq!((card(cx, &ids[0]), card(cx, &ids[2])), (Some(cards[0]), Some(cards[2])), "closing one moves no other card");
-        assert_eq!(cx.debug_bounds("toast-more"), Some(more));
-        point(cx, cards[2].center());
+        // The x of the front toast: the next one shows above the room it kept.
+        point(cx, front.center());
         view.update_in(cx, |this, window, cx| this.close_overlay(&ids[2], window, cx));
         cx.run_until_parked();
-        assert_eq!(card(cx, &ids[0]), Some(cards[0]), "the last toast left stays where it was, away from the pointer");
-        assert!(!cards[0].contains(&cards[2].center()));
+        view.update(cx, |this, _| assert_eq!(this.toast_gaps.len(), 1, "the closed toast keeps its room"));
+        let next = card(cx, &ids[1]).expect("the next toast comes to the front");
+        assert!(next.bottom() <= front.top(), "above the room, away from the pointer: {next:?} over {front:?}");
+        assert!(!next.contains(&front.center()));
 
-        // Off the deck, its room goes once the grace has passed.
+        // Off the deck, the room goes and the toast settles to the bottom.
         point(cx, gpui::point(gpui::px(10.0), gpui::px(10.0)));
-        view.update(cx, |this, cx| {
-            assert!(this.toast_hover.is_empty(), "the window saw the pointer leave the deck");
-            this.leave_toast_deck(Instant::now() + super::TOAST_DECK_GRACE);
-            assert!(this.toast_gaps.is_empty(), "the room closed toasts kept goes");
-            cx.notify();
-        });
-        cx.run_until_parked();
-        assert_eq!(card(cx, &ids[0]).map(|b| b.bottom()), Some(front.bottom()), "and the toast settles to the bottom");
+        view.update(cx, |this, _| assert!(this.toast_hover.is_empty() && this.toast_gaps.is_empty(), "the window saw the pointer leave the deck"));
+        assert_eq!(card(cx, &ids[1]).map(|b| b.bottom()), Some(front.bottom()));
     }
 
     #[gpui::test]
@@ -23656,21 +23453,6 @@ export default class Fixture extends View {
                 this.close_overlay(expected, window, cx);
             });
         }
-
-        view.update_in(cx, |this, window, cx| {
-            this.open_overlay("dialog".into(), dialog, window, cx);
-            // Three tall cards (the cap) still overflow the stack.
-            let note = json!({ "kind": "toast", "height": 0.6, "notification": { "title": "Saved" } });
-            for index in 0..16 {
-                this.open_overlay(format!("toast-{index}"), note.clone(), window, cx);
-            }
-            this.open_toast_deck();
-        });
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        cx.simulate_event(gpui::ScrollEvent { position, delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.0), gpui::px(-120.0))), ..Default::default() });
-        let scroll_y = view.update(cx, |this, _| this.toast_scroll.offset().y);
-        assert_eq!(scroll_y, gpui::px(-120.0), "the visible card scrolls the stack over the dialog");
     }
 
     #[test]

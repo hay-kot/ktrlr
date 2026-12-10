@@ -8,6 +8,12 @@
 
 - Switching an agent between Conversation View and its terminal from anywhere (`ktrl conversation switch`, an agent, another screen) now keeps the session's tab, also when the switch happened while the app was closed: the same pane shows the conversation, then the terminal again. A switch made outside the window used to close the session's tab, and the way back opened a new space named after the folder.
 
+### Notifications
+
+#### Fixes
+
+- Pointing at the toast deck no longer moves it. The deck used to fan out and the toast under the pointer used to open, so a toast's x moved as the pointer went for it. The deck now always shows only its front toast and the edges of the ones behind it; the bell lists the rest, and a toast's tooltip shows its whole text. A toast closed with its x leaves its room empty until the pointer leaves the deck, so the next one shows above it and its x does not slide under the pointer. The "+N more" row is gone.
+
 ## [0.1.236] - 2026-12-10
 
 ### Sessions

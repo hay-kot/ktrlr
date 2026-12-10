@@ -443,9 +443,9 @@ Properties any node can have:
   text. A `needs` toast with an `action` shows it as a terminal icon button,
   and "Go to agent" when open. The app stacks toasts into a deck in the
   bottom-right corner: the newest in front, the edges of the others behind
-  it. A click on those edges, or Tab, fans it out until the pointer leaves
-  it; the pointer on the deck stops every toast's clock, and a toast closed
-  under the pointer leaves its room empty until the pointer leaves. A mod that hands them to the system instead
+  it, and the bell lists every notification. The pointer on the deck stops
+  every toast's clock, and a toast closed under the pointer leaves its room
+  empty until the pointer leaves, so the next one shows above it. A mod that hands them to the system instead
   (`exec("notify-send", ...)`) closes itself at once
   with `closeOverlay(props().overlay)`.
 - Colors are theme names (`border`, `accent`, `surface`, ...) or `#rrggbb[aa]`.
@@ -1673,8 +1673,8 @@ What's about the user, never a look:
   and one set to `always` alerts whatever `events`, `kinds` and `mute_tags` say
   (`do_not_disturb`, `quiet_hours` and `desktop` still apply).
   `toasts`: `{"limit": 3, "seconds": 8, "stale_seconds": 60}` (the defaults). At most
-  `limit` toasts show; a new one pushes the oldest off, and a "+N more" row under the
-  stack opens the notifications list. A toast leaves after `seconds` (twice that for one
+  `limit` toasts wait in the deck; a new one pushes the oldest off, and it stays unread
+  in the bell's list. A toast leaves after `seconds` (twice that for one
   that needs you, a warning or an error; a `sticky` one stays), and a pointer on it stops
   its clock. A row older than `stale_seconds` when it reaches the app (after a reconnect,
   or from another machine) makes no toast, sound or desktop notification. Every row stays
