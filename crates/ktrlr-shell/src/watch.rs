@@ -139,20 +139,28 @@ impl SourceWatcher {
     /// which is a change like any other and then stays quiet. A source tree
     /// beyond the scan limit returns an error rather than being watched only
     /// partially.
-    pub(crate) fn poll(&mut self) -> Result<bool> {
+    ///
+    /// `now` is the caller's clock: the live watcher passes the executor's, so
+    /// a test that moves the fake clock moves the debounce with it.
+    pub(crate) fn poll_at(&mut self, now: Instant) -> Result<bool> {
         let stamp = scan(&self.directory)?;
         if stamp != self.stamp {
             self.stamp = stamp;
-            self.changed_at = Some(Instant::now());
+            self.changed_at = Some(now);
         }
 
         Ok(match self.changed_at {
-            Some(at) if at.elapsed() >= self.debounce => {
+            Some(at) if now.saturating_duration_since(at) >= self.debounce => {
                 self.changed_at = None;
                 true
             }
             _ => false,
         })
+    }
+
+    #[cfg(test)]
+    fn poll(&mut self) -> Result<bool> {
+        self.poll_at(Instant::now())
     }
 }
 
@@ -327,10 +335,11 @@ impl Watcher {
                 // times a second, and on a slow directory that is a steady periodic
                 // stall in a place a user would experience as the window hitching.
                 // Only the answer comes back.
+                let now = cx.background_executor().now();
                 let (changed, scanned) = cx
                     .background_executor()
                     .spawn(async move {
-                        let changed = watcher.poll();
+                        let changed = watcher.poll_at(now);
                         (changed, watcher)
                     })
                     .await;
@@ -598,19 +607,21 @@ mod tests {
 
         let window = Duration::from_millis(300);
         let mut watcher = SourceWatcher::new(tree.path().to_path_buf()).unwrap().with_debounce(window);
+        let start = Instant::now();
+        let at = |millis| start + Duration::from_millis(millis);
 
         // An editor's save: several writes in quick succession. None of them may
         // reload on its own, because the module is only whole after the last.
         tree.write("main.js", "");
-        assert!(!watcher.poll().unwrap());
+        assert!(!watcher.poll_at(at(0)).unwrap());
         tree.write("main.js", "export default class { render() {} }\n");
-        assert!(!watcher.poll().unwrap());
+        assert!(!watcher.poll_at(at(100)).unwrap());
         tree.write("helper.js", "export const helper = 1;\n");
-        assert!(!watcher.poll().unwrap());
+        assert!(!watcher.poll_at(at(200)).unwrap());
 
-        std::thread::sleep(window + Duration::from_millis(120));
-        assert!(watcher.poll().unwrap(), "the settled burst reloads exactly once");
-        assert!(!watcher.poll().unwrap());
+        assert!(!watcher.poll_at(at(450)).unwrap(), "the last write restarts the window");
+        assert!(watcher.poll_at(at(500)).unwrap(), "the settled burst reloads exactly once");
+        assert!(!watcher.poll_at(at(900)).unwrap());
     }
 
     #[test]

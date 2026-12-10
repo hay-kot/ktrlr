@@ -767,18 +767,14 @@ fn websocket_connect_rejects_when_the_server_stalls_the_handshake(cx: &mut TestA
     let server = thread::spawn(move || {
         let (_stream, _) = listener.accept().expect("WebSocket connection");
         accepted.send(()).expect("accepted signal");
-        let _ = release_receiver.recv_timeout(Duration::from_secs(1));
+        let _ = release_receiver.recv();
     });
 
     let source = WEBSOCKET_HANDSHAKE_PROBE.replace("__URL__", &format!("ws://{address}/stalled"));
     let (_runtime, view, mut context) = probe(cx, &source);
     context.run_until_parked();
     accepted_receiver.recv_timeout(Duration::from_secs(30)).expect("client connected to the stalled server");
-    thread::sleep(Duration::from_millis(200));
-    context.executor().advance_clock(Duration::from_millis(200));
-    context.run_until_parked();
-    draw(&mut context, &view);
-    let rendered = snapshot(&mut context, &view);
+    let rendered = pump_until_settled(&mut context, &view);
 
     let _ = release.send(());
     server.join().expect("WebSocket server");
@@ -797,13 +793,7 @@ fn websocket_rejects_a_second_outstanding_read(cx: &mut TestAppContext) {
 
     let source = WEBSOCKET_CONCURRENT_READ_PROBE.replace("__URL__", &format!("ws://{address}/reads"));
     let (_runtime, view, mut context) = probe(cx, &source);
-    for _ in 0..8 {
-        thread::sleep(Duration::from_millis(10));
-        context.executor().advance_clock(Duration::from_millis(10));
-        context.run_until_parked();
-    }
-    draw(&mut context, &view);
-    let rendered = snapshot(&mut context, &view);
+    let rendered = pump_until_settled(&mut context, &view);
     assert!(rendered.contains("rejected:WebSocket.read() already has an outstanding read"), "{rendered}");
     server.join().expect("WebSocket server");
 }
@@ -818,20 +808,14 @@ fn websocket_write_rejects_when_the_peer_stops_reading(cx: &mut TestAppContext) 
         let (stream, _) = listener.accept().expect("WebSocket connection");
         let _socket = tungstenite::accept(stream).expect("WebSocket handshake");
         accepted.send(()).expect("accepted signal");
-        let _ = release_receiver.recv_timeout(Duration::from_secs(1));
+        let _ = release_receiver.recv();
     });
 
     let source = WEBSOCKET_STALLED_WRITE_PROBE.replace("__URL__", &format!("ws://{address}/stalled"));
     let (_runtime, view, mut context) = probe(cx, &source);
     context.run_until_parked();
     accepted_receiver.recv_timeout(Duration::from_secs(30)).expect("WebSocket handshake completed");
-    for _ in 0..12 {
-        thread::sleep(Duration::from_millis(50));
-        context.executor().advance_clock(Duration::from_millis(50));
-        context.run_until_parked();
-    }
-    draw(&mut context, &view);
-    let rendered = snapshot(&mut context, &view);
+    let rendered = pump_until_settled(&mut context, &view);
 
     let _ = release.send(());
     server.join().expect("WebSocket server");
@@ -848,20 +832,14 @@ fn websocket_large_writes_reject_when_the_command_queue_is_full(cx: &mut TestApp
         let (stream, _) = listener.accept().expect("WebSocket connection");
         let _socket = tungstenite::accept(stream).expect("WebSocket handshake");
         accepted.send(()).expect("accepted signal");
-        let _ = release_receiver.recv_timeout(Duration::from_secs(2));
+        let _ = release_receiver.recv();
     });
 
     let source = WEBSOCKET_QUEUE_LIMIT_PROBE.replace("__URL__", &format!("ws://{address}/queue"));
     let (_runtime, view, mut context) = probe(cx, &source);
     context.run_until_parked();
     accepted_receiver.recv_timeout(Duration::from_secs(30)).expect("WebSocket handshake completed");
-    for _ in 0..20 {
-        thread::sleep(Duration::from_millis(25));
-        context.executor().advance_clock(Duration::from_millis(25));
-        context.run_until_parked();
-    }
-    draw(&mut context, &view);
-    let rendered = snapshot(&mut context, &view);
+    let rendered = pump_until_settled(&mut context, &view);
 
     let _ = release.send(());
     server.join().expect("WebSocket server");
@@ -886,11 +864,7 @@ fn websocket_write_rejects_after_the_server_closes(cx: &mut TestAppContext) {
     let (_runtime, view, mut context) = probe(cx, &source);
     context.run_until_parked();
     server.join().expect("WebSocket server");
-    thread::sleep(Duration::from_millis(10));
-    context.executor().advance_clock(Duration::from_millis(10));
-    context.run_until_parked();
-    draw(&mut context, &view);
-    let rendered = snapshot(&mut context, &view);
+    let rendered = pump_until_settled(&mut context, &view);
     assert!(rendered.contains("rejected:WebSocket connection is closed"), "{rendered}");
 }
 
@@ -1027,6 +1001,23 @@ fn wait_for_socket_snapshot(context: &mut VisualTestContext, view: &Entity<Scrip
             return rendered;
         }
         thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Drives a probe until it leaves its "pending" state or 30 s pass, and returns
+/// the last snapshot. The socket actor finishes on real time (socket timeouts,
+/// a reactor thread), so how many turns that takes is the machine's business.
+fn pump_until_settled(context: &mut VisualTestContext, view: &Entity<ScriptView>) -> String {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        context.executor().advance_clock(Duration::from_millis(10));
+        context.run_until_parked();
+        draw(context, view);
+        let rendered = snapshot(context, view);
+        if !rendered.contains("pending") || Instant::now() >= deadline {
+            return rendered;
+        }
+        thread::sleep(Duration::from_millis(5));
     }
 }
 

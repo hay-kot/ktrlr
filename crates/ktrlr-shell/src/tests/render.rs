@@ -4635,24 +4635,18 @@ fn an_embedded_runtime_reloads_when_a_source_changes(cx: &mut TestAppContext) {
     draw(&mut context, &view);
     assert!(description(&mut context).contains("before"));
 
-    // The watcher compares modification stamps, so the file has to look older
-    // than the write that follows it — a test that runs inside one filesystem
-    // tick would otherwise see nothing change.
-    std::thread::sleep(std::time::Duration::from_millis(20));
+    // "after" is a byte shorter than "before", so the stamp changes even when
+    // both writes land inside one filesystem timestamp tick.
     std::fs::write(directory.join("main.js"), source("after")).expect("rewriting main.js");
 
-    // Two polls, with real time in between. The poll interval is on the
-    // executor's clock, which `advance_clock` moves; the debounce is measured
-    // against the wall, because it is absorbing a burst of saves from an editor
-    // rather than counting frames. So the first poll notices the change and the
-    // second one — after the tree has been still for the debounce window —
+    // Both the poll interval and the debounce run on the executor's clock: the
+    // first poll notices the change, the second, a debounce window later,
     // reports it.
     let settle = |context: &mut VisualTestContext| {
         context.executor().advance_clock(crate::watch::POLL_INTERVAL * 2);
         context.run_until_parked();
     };
     settle(&mut context);
-    std::thread::sleep(std::time::Duration::from_millis(250));
     settle(&mut context);
 
     draw(&mut context, &view);
