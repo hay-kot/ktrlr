@@ -702,3 +702,95 @@ pub fn run_handlers(router: &mut Router) {
     router.bind_free::<RunRetry>(|inner, _, input| retry(inner, &input.run));
     router.bind_free::<RunExec>(|inner, _, input| exec(inner, input));
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn open_daemon() -> (tempfile::TempDir, crate::Daemon) {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ktrlr_proto::Paths::under(dir.path());
+        std::fs::create_dir_all(&paths.data_home).unwrap();
+        let mut options = crate::DaemonOptions::new(paths);
+        options.built_in_plugin = false;
+        (dir, crate::Daemon::open(options).unwrap())
+    }
+
+    fn spec() -> RunSpec {
+        RunSpec { kind: "test".to_owned(), title: "a test run".to_owned(), links: Links::default() }
+    }
+
+    fn ended(inner: &Inner, id: &str) -> (Run, Vec<StepStatus>, Vec<String>) {
+        let state = inner.state();
+        let run = state.runs.get_run(id).unwrap();
+        let steps = state.runs.steps(id).unwrap().into_iter().map(|s| s.status).collect();
+        let system = state.runs.lines(id, 0, 100).unwrap().lines.into_iter().filter(|l| l.stream == Stream::System).map(|l| l.text).collect();
+        (run, steps, system)
+    }
+
+    #[test]
+    fn a_run_that_ends_with_a_step_still_open_closes_the_step_with_the_runs_outcome() {
+        let (_dir, daemon) = open_daemon();
+        let inner = &daemon.inner;
+        let outcomes: [(fn(RunHandle), Status, StepStatus, &[&str]); 3] = [
+            (|h| h.finish(Ok(())), Status::Succeeded, StepStatus::Succeeded, &[]),
+            (|h| h.finish(Err("it broke".to_owned())), Status::Failed, StepStatus::Failed, &["the run failed: it broke"]),
+            (RunHandle::cancel, Status::Cancelled, StepStatus::Cancelled, &["the run was cancelled"]),
+        ];
+        for (end, status, step_status, system) in outcomes {
+            let handle = start(inner, spec()).unwrap();
+            let id = handle.run().id.clone();
+            let _open = handle.step("work");
+            end(handle);
+            let (run, steps, lines) = ended(inner, &id);
+            assert_eq!((run.status, steps, lines), (status, vec![step_status], system.iter().map(|s| s.to_string()).collect::<Vec<_>>()));
+            assert!(run.ended_at.is_some());
+            assert!(!lock(&inner.runs.active).contains_key(&id), "an ended run is no longer active");
+        }
+    }
+
+    #[test]
+    fn a_handle_dropped_without_finish_fails_its_run() {
+        let (_dir, daemon) = open_daemon();
+        let inner = &daemon.inner;
+        let handle = start(inner, spec()).unwrap();
+        let id = handle.run().id.clone();
+        drop(handle);
+        let (run, _, _) = ended(inner, &id);
+        assert_eq!((run.status, run.error.as_deref()), (Status::Failed, Some("the producer ended without finishing the run")));
+    }
+
+    #[test]
+    fn a_runs_detail_carries_its_tags() {
+        let (_dir, daemon) = open_daemon();
+        let inner = &daemon.inner;
+        let handle = start(inner, spec()).unwrap();
+        let id = handle.run().id.clone();
+        handle.finish(Ok(()));
+        let mut state = inner.state();
+        state.sessions.set_item_tags((sessions::LOCAL_MACHINE, ItemKind::Run, &id), &["nightly".to_owned(), "ci".to_owned()]).unwrap();
+        let run = state.runs.get_run(&id).unwrap();
+        let mut tags = detail(&state, run).unwrap().run.tags;
+        tags.sort();
+        assert_eq!(tags, ["ci", "nightly"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_process_a_signal_ended_answers_minus_one() {
+        let (_dir, daemon) = open_daemon();
+        let handle = start(&daemon.inner, spec()).unwrap();
+        let step = handle.step("signal");
+        let argv: Vec<String> = ["sh", "-c", "kill -9 $$"].map(str::to_owned).to_vec();
+        assert_eq!(step.exec(&argv, None, &[]), Ok(-1));
+        handle.finish(Ok(()));
+    }
+
+    #[test]
+    fn a_timeout_reads_in_the_largest_whole_unit() {
+        let cases = [(0, "0ms"), (500, "500ms"), (1500, "1500ms"), (5_000, "5s"), (59_000, "59s"), (60_000, "1m"), (90_000, "90s"), (120_000, "2m")];
+        for (ms, want) in cases {
+            assert_eq!(describe(Duration::from_millis(ms)), want, "{ms}ms");
+        }
+    }
+}
