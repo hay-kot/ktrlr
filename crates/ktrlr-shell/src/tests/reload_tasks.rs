@@ -231,33 +231,52 @@ fn only_a_reload_reports_stranded_tasks_and_names_the_application(cx: &mut TestA
                     render() { return \"tick\"; }\n\
                   }\n";
     let mut app = App::new(cx, "stranded-log", source);
-    let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
-    let writer = LogWriter(lines.clone());
-    let subscriber = tracing_subscriber::fmt().with_writer(move || writer.clone()).with_ansi(false).finish();
     let directory = app.directory.clone();
-    tracing::subscriber::with_default(subscriber, || {
+    let logged = capture_logs(|| {
         let closed = app.copies(1).remove(0);
         app.settle();
         drop(closed);
         app.settle();
-        assert!(!String::from_utf8(lines.lock().unwrap().clone()).unwrap().contains("stranded"), "closing a copy is not a reload");
+    });
+    assert!(!logged.contains("stranded"), "closing a copy is not a reload: {logged}");
 
+    let logged = capture_logs(|| {
         let view = app.copies(1).remove(0);
         app.settle();
         app.save(&view, &source.replace("tick", "tock")).expect("reload");
         app.settle();
     });
-    let logged = String::from_utf8(lines.lock().unwrap().clone()).unwrap();
     assert_eq!(logged.matches("stranded script tasks").count(), 1, "{logged}");
     assert!(logged.contains(&format!("reloading {} stranded", directory.display())) && logged.contains("cx.timer.every"), "{logged}");
 }
 
-#[derive(Clone)]
-struct LogWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+thread_local! {
+    static CAPTURED: std::cell::RefCell<Option<Vec<u8>>> = const { std::cell::RefCell::new(None) };
+}
 
-impl std::io::Write for LogWriter {
+/// Returns what `run` logged on this thread.
+///
+/// A thread-local `with_default` subscriber is not enough here: the sibling reload tests hit the same `warn!` on
+/// other threads with no subscriber, and tracing's process-wide callsite cache then drops this thread's event about
+/// half the time. One global subscriber, installed once, keeps every callsite enabled and writes only to the thread
+/// that is capturing.
+fn capture_logs(run: impl FnOnce()) -> String {
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+    INSTALL.call_once(|| {
+        let subscriber = tracing_subscriber::fmt().with_writer(|| ThreadLog).with_ansi(false).finish();
+        tracing::subscriber::set_global_default(subscriber).expect("no other global subscriber in the ktrlr-shell tests");
+    });
+    CAPTURED.with_borrow_mut(|captured| *captured = Some(Vec::new()));
+    run();
+    let bytes = CAPTURED.with_borrow_mut(Option::take).unwrap_or_default();
+    String::from_utf8(bytes).expect("UTF-8 log")
+}
+
+struct ThreadLog;
+
+impl std::io::Write for ThreadLog {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
+        CAPTURED.with_borrow_mut(|captured| captured.as_mut().map(|captured| captured.extend_from_slice(bytes)));
         Ok(bytes.len())
     }
 
