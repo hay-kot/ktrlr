@@ -1434,6 +1434,36 @@ mod tests {
     }
 
     #[gpui::test]
+    fn an_embedded_application_loads_and_renders_with_no_files_on_disk(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let root = std::path::PathBuf::from("/ktrlr-embedded-test/plugin-render/mods/demo");
+        assert!(!root.exists());
+        crate::embedded::register(
+            "/ktrlr-embedded-test/plugin-render/mods",
+            &[
+                ("demo/main.js", br#"import { View } from "gpui-kit"; import { label } from "./util.js"; export default class App extends View { render(cx) { return label; } }"#),
+                ("demo/util.js", br#"export const label = "from embedded util";"#),
+            ],
+        );
+        let runtime = ShellRuntime::new_isolated().expect("runtime");
+        let window = cx.add_window(|_, _| gpui::Empty);
+        let mut context = VisualTestContext::from_window(*window.deref(), cx);
+        let description = context.update(|window, cx| runtime.check(&root, window, cx)).expect("an embedded application checks");
+        assert!(description.contains("from embedded util"), "{description}");
+    }
+
+    #[gpui::test]
+    fn an_embedded_import_that_escapes_its_root_is_refused(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        crate::embedded::register("/ktrlr-embedded-test/plugin-escape/mods", &[("demo/main.js", br#"import "../other/x.js"; export default class {}"#), ("other/x.js", b"export const x = 1;")]);
+        let runtime = ShellRuntime::new_isolated().expect("runtime");
+        let window = cx.add_window(|_, _| gpui::Empty);
+        let mut context = VisualTestContext::from_window(*window.deref(), cx);
+        let error = context.update(|window, cx| runtime.try_load("/ktrlr-embedded-test/plugin-escape/mods/demo", window, cx)).expect_err("an escaping import is refused");
+        assert!(format!("{error:#}").contains("outside the application directory"), "{error:#}");
+    }
+
+    #[gpui::test]
     fn runtime_check_returns_the_rendered_description(cx: &mut TestAppContext) {
         cx.update(crate::init);
         let application = TempTree::new("direct-check");

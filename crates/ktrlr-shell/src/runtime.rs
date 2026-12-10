@@ -114,6 +114,14 @@ fn path_digest(root: &Path) -> u64 {
 /// author what was expected and, when it can tell, where the application
 /// actually is.
 pub fn resolve_app_root(path: &Path, entry: &str) -> Result<PathBuf> {
+    if crate::embedded::contains(path) {
+        let candidate = if crate::embedded::is_file(path) { path.parent().map(Path::to_path_buf).unwrap_or_default() } else { path.to_path_buf() };
+        let root = crate::embedded::normalize(&candidate);
+        if crate::embedded::is_file(&root.join(entry)) {
+            return Ok(root);
+        }
+        return Err(anyhow!("no `{entry}` in embedded application {}", root.display()));
+    }
     let candidate = if path.is_file() { path.parent().map(Path::to_path_buf).unwrap_or_default() } else { path.to_path_buf() };
 
     if !candidate.exists() {

@@ -1814,11 +1814,14 @@ impl ShellRuntime {
             None => {
                 // Declaration generation also walks source directories. Refresh
                 // once per revision, not once for every copy of that revision.
-                if let Err(error) = self.write_type_declarations(&root) {
-                    tracing::debug!("could not update declarations in {}: {error}", root.display());
-                }
-                if let Err(error) = self.dependency_store.link_for_editor(&root, &dependencies) {
-                    tracing::debug!("could not link editor dependencies in {}: {error:#}", root.display());
+                // An embedded root is not on disk, so there is nowhere to write to.
+                if !crate::embedded::contains(&root) {
+                    if let Err(error) = self.write_type_declarations(&root) {
+                        tracing::debug!("could not update declarations in {}: {error}", root.display());
+                    }
+                    if let Err(error) = self.dependency_store.link_for_editor(&root, &dependencies) {
+                        tracing::debug!("could not link editor dependencies in {}: {error:#}", root.display());
+                    }
                 }
                 let lease = self.app_modules.register_with_dependencies(root.clone(), dependencies);
                 let sources = lease.0.sources.clone();
@@ -3972,6 +3975,11 @@ impl AppModules {
             (application.root.join(name), application.root.clone())
         };
 
+        if crate::embedded::contains(&boundary) {
+            let joined = crate::embedded::normalize(&joined);
+            return [joined.clone(), joined.with_extension("js")].into_iter().find(|candidate| crate::embedded::is_file(candidate)).map(|path| (path, crate::embedded::normalize(&boundary)));
+        }
+
         for candidate in [joined.clone(), joined.with_extension("js")] {
             application.sources.record(&candidate);
             if let Err(error) = candidate.metadata()
@@ -4053,6 +4061,14 @@ thread_local! {
 
 fn read_module_source(path: &Path) -> Result<String> {
     use std::io::Read as _;
+
+    if let Some(bytes) = crate::embedded::read(path) {
+        let size = bytes.len() as u64;
+        if size > MAX_MODULE_BYTES {
+            return Err(CodeError { cacheable: true, message: format!("module `{}` is {size} bytes, over the {MAX_MODULE_BYTES}-byte limit", path.display()) }.into());
+        }
+        return std::str::from_utf8(bytes).map(str::to_owned).map_err(|error| CodeError { cacheable: true, message: format!("reading module {}: {error}", path.display()) }.into());
+    }
 
     let read = || -> Result<String> {
         #[cfg(test)]

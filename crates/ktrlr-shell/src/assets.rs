@@ -141,6 +141,10 @@ impl AssetSource for AppAssets {
             return Ok(Some(Cow::Owned(base64::engine::general_purpose::STANDARD.decode(encoded.trim())?)));
         }
         if let Some(file) = self.redirect.as_ref().and_then(|redirect| redirect(path)) {
+            if let Some(bytes) = crate::embedded::read(&file) {
+                anyhow::ensure!(bytes.len() as u64 <= MAX_ASSET_BYTES, "asset `{path}` is {} bytes, over the {MAX_ASSET_BYTES}-byte limit", bytes.len());
+                return Ok(Some(Cow::Borrowed(bytes)));
+            }
             return read_asset(path, &file, std::fs::File::open(&file).map(cap_std::fs::File::from_std));
         }
         let Some((dir, resolved)) = self.resolve(path) else {
@@ -158,6 +162,12 @@ impl AssetSource for AppAssets {
     }
 
     fn list(&self, path: &str) -> anyhow::Result<Vec<SharedString>> {
+        if crate::embedded::contains(&self.root) {
+            let names = crate::embedded::list(&self.root.join(path));
+            if !names.is_empty() {
+                return Ok(names.into_iter().map(SharedString::from).collect());
+            }
+        }
         let Some((dir, resolved)) = self.resolve(path) else {
             return Ok(Vec::new());
         };
@@ -292,6 +302,21 @@ mod tests {
         assert_eq!(assets.load("mods/lab:board/icon.svg").unwrap().as_deref(), Some(&b"plugin"[..]));
         assert_eq!(assets.load("here.svg").unwrap().as_deref(), Some(&b"here"[..]));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_redirect_to_an_embedded_file_serves_its_bytes() {
+        crate::embedded::register("/ktrlr-embedded-test/assets/mods", &[("probe/icon.svg", b"embedded icon")]);
+        let assets =
+            AppAssets::new(PathBuf::from("/ktrlr-embedded-test/assets/app")).redirecting(|path| (path == "icon.svg").then(|| PathBuf::from("/ktrlr-embedded-test/assets/mods/probe/./icon.svg")));
+        assert_eq!(assets.load("icon.svg").unwrap().as_deref(), Some(&b"embedded icon"[..]));
+    }
+
+    #[test]
+    fn an_embedded_application_directory_lists_its_names() {
+        crate::embedded::register("/ktrlr-embedded-test/assets-list/mods", &[("a/x.svg", b"x"), ("b.svg", b"b")]);
+        let assets = AppAssets::new(PathBuf::from("/ktrlr-embedded-test/assets-list/mods"));
+        assert_eq!(assets.list("").unwrap(), ["a", "b.svg"]);
     }
 
     #[test]

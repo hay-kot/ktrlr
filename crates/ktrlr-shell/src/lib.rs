@@ -67,6 +67,7 @@ pub use syntax::{SyntaxStyles, code_highlighter_factory, highlight_code};
 pub(crate) mod dependencies;
 pub mod dock;
 mod drag_paths;
+pub mod embedded;
 pub use drag_paths::DraggedPaths;
 pub(crate) mod engine;
 pub(crate) mod entities;

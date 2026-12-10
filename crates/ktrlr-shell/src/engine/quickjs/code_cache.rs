@@ -21,6 +21,10 @@ pub(super) struct SourceFiles {
 
 impl SourceFiles {
     pub(super) fn record(&self, path: &Path) {
+        // Embedded files never change, so they never need re-checking.
+        if crate::embedded::contains(path) {
+            return;
+        }
         self.files.borrow_mut().entry(path.to_path_buf()).or_insert_with(|| stamp(path));
     }
 
@@ -40,7 +44,14 @@ pub(super) fn fingerprint(root: &Path, entry: &str, dependencies: &BTreeMap<Stri
         hash.update(revision.to_le_bytes());
     } else {
         hash.update([0]);
-        tree(root, &mut hash);
+        if crate::embedded::contains(root) {
+            for (name, bytes) in crate::embedded::files_under(root) {
+                field(&mut hash, name.as_bytes());
+                field(&mut hash, bytes);
+            }
+        } else {
+            tree(root, &mut hash);
+        }
     }
     // Materialized Git roots include the immutable commit identity. Only files
     // actually imported need re-stating; never walk the dependency checkout.
