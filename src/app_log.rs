@@ -50,9 +50,7 @@ mod tests {
     use std::io::Write;
 
     fn scratch(name: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(format!("ktrlr-app-log-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        root
+        crate::test_scratch(&format!("app-log-{name}"))
     }
 
     #[test]
@@ -76,7 +74,6 @@ mod tests {
     fn an_existing_log_others_could_read_becomes_private() {
         use std::os::unix::fs::PermissionsExt;
         let root = scratch("mode");
-        fs::create_dir_all(&root).unwrap();
         fs::write(path(&root), "old\n").unwrap();
         fs::set_permissions(path(&root), fs::Permissions::from_mode(0o644)).unwrap();
         open(&root).unwrap();
@@ -87,7 +84,6 @@ mod tests {
     #[test]
     fn a_log_under_the_limit_is_appended_to_and_one_over_it_starts_over() {
         let root = scratch("size");
-        fs::create_dir_all(&root).unwrap();
         fs::write(path(&root), "kept\n").unwrap();
         writeln!(open(&root).unwrap(), "next").unwrap();
         assert_eq!(fs::read_to_string(path(&root)).unwrap(), "kept\nnext\n");

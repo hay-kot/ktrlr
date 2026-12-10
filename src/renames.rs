@@ -410,10 +410,7 @@ mod tests {
     const TABLE: &[(&str, &str)] = &[("page.scope", "page.machine")];
 
     fn scratch(name: &str) -> PathBuf {
-        let home = crate::test_tmp().join(format!("ktrlr-renames-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
-        std::fs::create_dir_all(&home).unwrap();
-        home
+        crate::test_scratch(&format!("renames-{name}"))
     }
 
     /// The migration time the tests run at; its backup folder is `backups/20261209T120000Z-renames`.

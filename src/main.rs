@@ -121,10 +121,20 @@ agents. The app shows them and arranges them in sessions and tabs.
 Home: ~/.config/ktrlr (KTRLR_APP_HOME picks another; a dev build uses ~/.config/ktrlr-dev).
 ";
 
-/// The folder tests put their scratch data in: `KTRLR_TEST_TMPDIR` if set, else /var/tmp.
+/// The folder tests put their scratch data in: `KTRLR_TEST_TMPDIR` if set, else /var/tmp, or the system temp folder on
+/// Windows, which has no /var/tmp.
 #[cfg(test)]
 fn test_tmp() -> std::path::PathBuf {
-    std::env::var_os("KTRLR_TEST_TMPDIR").map_or_else(|| "/var/tmp".into(), Into::into)
+    std::env::var_os("KTRLR_TEST_TMPDIR").map_or_else(|| if cfg!(windows) { std::env::temp_dir() } else { "/var/tmp".into() }, Into::into)
+}
+
+/// An empty folder `ktrlr-<name>-<pid>` under [`test_tmp`], left from no earlier run.
+#[cfg(test)]
+fn test_scratch(name: &str) -> std::path::PathBuf {
+    let dir = test_tmp().join(format!("ktrlr-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
 }
 
 /// A Windows window app has no console: answers to `ktrlr ls` and the
