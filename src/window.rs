@@ -917,7 +917,6 @@ pub struct AppWindow {
     pending_space: Option<(String, std::time::Instant)>,
     /// Sessions whose conversation pane waits for the resumed agent terminal (`conversation.switch` to the terminal).
     /// Adoption puts that terminal in the pane that shows the conversation, not in a new one.
-    returning_to_terminal: HashSet<crate::daemon::ConversationKey>,
     /// The session row picked while it had no open tabs: the tab area shows its empty view.
     empty_session: Option<empty_view::EmptySession>,
     /// The page tab that arrived with nothing to show: the first item of its sidebar opens once its sections are in place
@@ -1167,7 +1166,6 @@ impl AppWindow {
             sessions_published: (0, 0, 0),
             session_calls: std::sync::Arc::new(crate::sessions::calls::DaemonCalls),
             pending_space: None,
-            returning_to_terminal: HashSet::new(),
             empty_session: None,
             first_item_for: None,
             empty_focus: cx.focus_handle(),
@@ -3202,9 +3200,9 @@ impl AppWindow {
 
     /// `conversation.switch`: the pane that shows a session's agent shows its conversation instead, or the reverse, in place.
     ///
-    /// To the conversation the pane's content changes before the daemon closes the agent terminal: a pane whose terminal
-    /// closes is removed (`checked_closed`). A refusal puts the terminal back. To the terminal the pane keeps the
-    /// conversation until the resumed agent terminal appears (`adopt_into_conversation_panes`).
+    /// The pane changes as for a switch made anywhere else: to the conversation when the daemon ends the agent terminal
+    /// it marked (`session_spaces::ended_agent_pane`), back to the terminal when the resumed agent terminal is adopted
+    /// (`session_spaces::place_agents`).
     fn switch_conversation(&mut self, args: &Value, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
         let view = Self::owned(args, "view").unwrap_or_else(|| "conversation".to_owned());
         if view != "conversation" && view != "terminal" {
@@ -3223,24 +3221,6 @@ impl AppWindow {
             return Err(why);
         }
         self.require_document(self.machine_of(&session).as_deref())?;
-        let terminal = self.model.address_of(&pane);
-        match &terminal {
-            Some(address) => {
-                let mut props = json!({ "session": session, "machine": self.machine_of(&session) });
-                if let Some(agent) = &agent {
-                    props["terminal"] = json!(agent);
-                }
-                // Built here, not by `view_content`: the kind is `commands`-only, so no menu offers a tab of it.
-                let content = Content::View { view: crate::conversation_view::VIEW.to_owned(), props };
-                self.set_pane_content(&pane, content);
-                // Adoption must not give the closing terminal a pane of its own meanwhile.
-                self.changing_terminals.insert(address.clone());
-                self.sync(window, cx);
-            }
-            None => {
-                self.returning_to_terminal.insert(key.clone());
-            }
-        }
         let force = args["force"].as_bool().unwrap_or(false);
         let calls = self.session_calls.clone();
         let mut params = json!({ "session": session, "view": view, "force": force });
@@ -3255,16 +3235,9 @@ impl AppWindow {
             async move |this, cx| {
                 let reply = cx.background_executor().spawn(async move { calls.lifecycle("conversation.switch", params) }).await;
                 let _ = this.update_in(cx, |this, window, cx| {
-                    if let Some(address) = &terminal {
-                        if reply.is_err() {
-                            this.set_pane_content(&pane, Content::Terminal { terminal: address.clone() });
-                        }
-                        this.changing_terminals.remove(address);
-                    }
                     match reply {
                         Ok(reply) => crate::daemon::set_conversation(&session, agent.as_deref(), reply),
                         Err(e) => {
-                            this.returning_to_terminal.remove(&(session.clone(), agent.clone()));
                             // A status that never left `working` (a hung process, a lost turn end) must not trap the pane.
                             if !force && agent_is_working(&e) {
                                 let detail = "Switching now stops its turn. The conversation stays.";
@@ -3311,7 +3284,7 @@ impl AppWindow {
     /// Returns the adoptions that still need a pane of their own.
     fn adopt_into_conversation_panes(&mut self, verified: Vec<Adoption>) -> Vec<Adoption> {
         let live = &self.live;
-        place_in_conversation_panes(&mut self.model, &mut self.returning_to_terminal, verified, |addr| {
+        crate::session_spaces::place_agents(&mut self.model, verified, |addr| {
             let label = |key: &str| live.get(addr).and_then(|r| r.get("labels")).and_then(|l| l.get(key)).and_then(Value::as_str);
             (label("ktrlr.role") == Some("agent")).then(|| (label("ktrlr.agent_slot") == Some("extra")).then(|| label("ktrlr.terminal").map(str::to_owned)).flatten())
         })
@@ -5983,15 +5956,21 @@ impl AppWindow {
 
     fn adopt(&mut self, verified: Vec<Adoption>) {
         let verified = self.adopt_into_conversation_panes(verified);
-        adopt_layouts(&mut self.model, verified, |addr| {
-            // Its live folder may not be read yet: the core's record has it.
-            let rec = self.live.get(addr);
-            self.cwds
-                .get(addr)
-                .cloned()
-                .or_else(|| rec.and_then(|r| r.get("foreground").and_then(|f| f.get("cwd")).or_else(|| r.get("cwd"))).and_then(Value::as_str).map(str::to_owned))
-                .unwrap_or_else(|| mods::home().to_string_lossy().into_owned())
-        });
+        let names: HashMap<String, String> = crate::daemon::with_sessions(|d| verified.iter().map(|(_, space, _)| (space.clone(), crate::session_spaces::adopted_name(&d.items, space))).collect());
+        adopt_layouts(
+            &mut self.model,
+            verified,
+            |space| names.get(space).cloned().unwrap_or_default(),
+            |addr| {
+                // Its live folder may not be read yet: the core's record has it.
+                let rec = self.live.get(addr);
+                self.cwds
+                    .get(addr)
+                    .cloned()
+                    .or_else(|| rec.and_then(|r| r.get("foreground").and_then(|f| f.get("cwd")).or_else(|| r.get("cwd"))).and_then(Value::as_str).map(str::to_owned))
+                    .unwrap_or_else(|| mods::home().to_string_lossy().into_owned())
+            },
+        );
     }
 
     /// Reads each terminal's live folder, and its repo and branch for mods.
@@ -6088,6 +6067,11 @@ impl AppWindow {
                 return self.sync(window, cx);
             }
             if closed && self.model.address_of(block).as_deref() == Some(t.address.as_str()) {
+                // Core's record says whether the daemon ended an agent for the conversation view.
+                if self.live.get(&t.address).is_some_and(|r| r.pointer("/labels/ktrlr.role").and_then(Value::as_str) == Some("agent")) {
+                    let (pane, address) = (block.to_owned(), t.address.clone());
+                    return self.check_ended_agent(pane, address, window, cx);
+                }
                 let shown = self.model.active.clone();
                 self.model.remove_pane(block);
                 self.keep_ended_session_shown(shown, window, cx);
@@ -6644,17 +6628,56 @@ impl AppWindow {
                     changed = true;
                 }
             } else if self.model.address_of(&pane).as_deref() == Some(&addr) {
-                if pane_terminal_closed(&result) {
-                    self.notify_launch_failure(&addr, window, cx);
-                    self.model.remove_pane(&pane);
-                    changed = true;
-                }
+                changed |= self.close_ended_pane(&pane, &addr, &result, window, cx);
             }
         }
         if changed {
             self.keep_ended_session_shown(shown, window, cx);
             self.sync(window, cx);
         }
+    }
+
+    /// Asks core how an agent pane's terminal ended, then closes the pane or leaves it to the agent's conversation.
+    /// Its own call, not `check_closed`'s batch: that one runs only for terminals gone from the listing.
+    fn check_ended_agent(&mut self, pane: String, address: String, window: &mut Window, cx: &mut Context<Self>) {
+        let core = self.core.clone();
+        let generation = self.core_generation;
+        cx.spawn_in(window, async move |this, cx| {
+            let ended = cx.background_executor().spawn({
+                let address = address.clone();
+                async move { core.call("terminal.get", json!({ "terminal": address })) }
+            });
+            let ended = ended.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if generation != this.core_generation || this.model.address_of(&pane).as_deref() != Some(address.as_str()) {
+                    return;
+                }
+                let shown = this.model.active.clone();
+                if this.close_ended_pane(&pane, &address, &ended, window, cx) {
+                    this.keep_ended_session_shown(shown, window, cx);
+                    this.sync(window, cx);
+                    this.flush_documents(false, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// A pane whose terminal ended: an agent the daemon ended for the conversation view leaves the pane to its
+    /// conversation, on every screen alike; any other closed terminal takes its pane. True when the model changed.
+    fn close_ended_pane(&mut self, pane: &str, address: &str, ended: &anyhow::Result<Value>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let space = self.model.space_of(pane).map(|s| s.id.clone());
+        if let Some((session, slot)) = space.and_then(|space| crate::session_spaces::ended_agent_pane(&space, ended)) {
+            let content = self.conversation_content(&session, slot.as_deref());
+            self.set_pane_content(pane, content);
+            return true;
+        }
+        if !pane_terminal_closed(ended) {
+            return false;
+        }
+        self.notify_launch_failure(address, window, cx);
+        self.model.remove_pane(pane);
+        true
     }
 
     /// The shown session's last pane went because its programs ended (a stop, an agent that exited): the
@@ -13081,7 +13104,7 @@ fn running_argv(rec: &serde_json::Map<String, Value>) -> Option<&Value> {
     rec.get("foreground").and_then(|f| f.get("argv")).filter(|a| a.as_array().is_some_and(|a| !a.is_empty())).or_else(|| rec.get("argv"))
 }
 
-type Adoption = (String, String, Option<String>);
+use crate::session_spaces::Adoption;
 
 /// The session prop the daemon sets on a session whose main agent runs in the conversation view.
 const SESSION_VIEW_PROP: &str = "ktrlr.view";
@@ -13140,39 +13163,6 @@ fn agent_is_working(error: &ktrlr_proto::RpcError) -> bool {
 
 fn stop_hook_running(error: &ktrlr_proto::RpcError) -> bool {
     error.kind() == ktrlr_proto::ErrorKind::Conflict && error.message.contains("is waiting on a Stop hook")
-}
-
-/// The agent terminals of `verified` whose conversation is in `returning` go into that conversation's pane; the rest
-/// come back. `agent_of` answers an agent terminal's slot (None for the main agent, its name for an extra) and None for
-/// any other terminal.
-fn place_in_conversation_panes(
-    model: &mut Model,
-    returning: &mut HashSet<crate::daemon::ConversationKey>,
-    verified: Vec<Adoption>,
-    agent_of: impl Fn(&str) -> Option<Option<String>>,
-) -> Vec<Adoption> {
-    let mut rest = Vec::new();
-    for (addr, space, tab) in verified {
-        let key = agent_of(&addr).map(|slot| (space.clone(), slot)).filter(|key| returning.contains(key));
-        let pane = key.as_ref().and_then(|(session, slot)| {
-            let shows = |props: &Value| props["session"] == session.as_str() && props["terminal"].as_str() == slot.as_deref();
-            model
-                .tabs()
-                .flat_map(|t| t.root.panes())
-                .find(|n| matches!(n.content(), Some(Content::View { view, props }) if view == crate::conversation_view::VIEW && shows(props)))
-                .map(|n| n.id.clone())
-        });
-        match (pane, key) {
-            (Some(pane), Some(key)) => {
-                if let Some(node) = model.tabs_mut().find_map(|t| t.root.find_mut(&pane)) {
-                    node.set_content(Content::Terminal { terminal: addr });
-                }
-                returning.remove(&key);
-            }
-            _ => rest.push((addr, space, tab)),
-        }
-    }
-    rest
 }
 
 /// Why a session's agent cannot move to the conversation view, naming the session; None when it can. The daemon
@@ -13243,12 +13233,12 @@ fn main_agent_row(terminals: &[Value]) -> Option<&Value> {
     agents().find(|t| t["slot"] == "main").or_else(|| agents().find(|t| t["slot"].is_null()))
 }
 
-fn adopt_layouts(model: &mut Model, mut verified: Vec<Adoption>, mut folder: impl FnMut(&str) -> String) {
+fn adopt_layouts(model: &mut Model, mut verified: Vec<Adoption>, name: impl Fn(&str) -> String, mut folder: impl FnMut(&str) -> String) {
     // Each split uses the last pane. Apply a machine's batch in address order,
     // so the same terminals produce the same document on every screen.
     verified.sort_unstable();
     for (addr, space, tab) in verified {
-        adopt_layout(model, &addr, &space, tab.as_deref(), || folder(&addr));
+        adopt_layout(model, &addr, &space, tab.as_deref(), &name(&space), || folder(&addr));
     }
 }
 
@@ -13266,7 +13256,7 @@ fn adoption_id(model: &Model, prefix: &str, address: &str) -> String {
     id
 }
 
-fn adopt_layout(model: &mut Model, addr: &str, space: &str, ctx: Option<&str>, folder: impl FnOnce() -> String) {
+fn adopt_layout(model: &mut Model, addr: &str, space: &str, ctx: Option<&str>, name: &str, folder: impl FnOnce() -> String) {
     if model.pane_of(addr).is_some() {
         return;
     }
@@ -13275,7 +13265,7 @@ fn adopt_layout(model: &mut Model, addr: &str, space: &str, ctx: Option<&str>, f
     let ctx_id = ctx.map(str::to_owned).unwrap_or_else(|| adoption_id(model, "tb", addr));
     if model.space(space).is_none() {
         let active = model.active.clone();
-        model.add_space(space, "", &folder(), Tab::new(&ctx_id, "", &pane, addr));
+        model.add_space(space, name, &folder(), Tab::new(&ctx_id, "", &pane, addr));
         model.space_mut(space).unwrap().machine = crate::address::machine(addr).map(str::to_owned);
         model.active = active.or_else(|| Some(space.to_owned()));
     } else if let Some(target) = model.tab(&ctx_id).and_then(|tab| tab.root.panes().last().map(|pane| pane.id.clone())) {
@@ -17840,6 +17830,60 @@ mod tests {
         crate::daemon::set_machine_sessions_for_test(crate::daemon::LOCAL_MACHINE, None, false);
         daemon_tick(&view, cx);
         assert!(view.update(cx, |this, _| this.model.space("s-2").is_some()), "no list is not an empty list");
+    }
+
+    #[test]
+    fn a_switch_made_elsewhere_keeps_the_agent_pane() {
+        in_own_process("switch_made_elsewhere");
+    }
+
+    /// t-69krjxk2: `ktrl conversation switch` (the CLI, an agent, another screen) ended the agent terminal and the
+    /// window removed its pane, tab and space; the way back made a new space named after the folder.
+    #[gpui::test]
+    fn switch_made_elsewhere(cx: &mut gpui::TestAppContext) {
+        use crate::layout::Content;
+        use serde_json::json;
+        if !running_alone("switch_made_elsewhere") {
+            return;
+        }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"main","type":"block","content":{"panes": "active"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        crate::daemon::set_sessions_for_test(vec![json!({
+            "id": "s-1", "name": "sw1", "kind": "code", "state": "active", "path": "/r/docs", "props": {"ktrlr.view": "conversation"}, "terminals": [],
+        })]);
+        let agent = |slot: &str| json!({"ktrlr.role": "agent", "ktrlr.agent_slot": slot, "ktrlr.terminal": "claude", "ktrlr.session": "s-1", "ktrlr.space": "s-1", "ktrlr.tab": "s-1:claude"});
+        view.update(cx, |this, _| {
+            this.documents.entry(String::new()).or_default().available = true;
+            this.model.add_space("s-1", "sw1", "/r/docs", crate::model::Tab::new("tb", "claude", "pa", "t1"));
+        });
+        let mut ended = agent("main");
+        ended["ktrlr.ending_view"] = json!("conversation");
+        view.update_in(cx, |this, window, cx| {
+            let generation = this.core_generation;
+            this.checked_closed(generation, vec![("pa".into(), "t1".into(), Ok(json!({"state": "finished", "reason": "killed", "labels": ended})))], window, cx);
+        });
+        view.update(cx, |this, _| {
+            let space = this.model.space("s-1").expect("the session keeps its space");
+            assert_eq!(space.tabs.len(), 1);
+            let pane = space.tabs[0].root.find("pa").and_then(|n| n.content().cloned());
+            assert!(matches!(pane, Some(Content::View { view, props }) if view == crate::conversation_view::VIEW && props["session"] == "s-1"), "its pane shows the conversation");
+        });
+
+        // Back to the terminal, from anywhere: the resumed agent terminal takes the same pane.
+        view.update(cx, |this, _| {
+            this.live.insert("t2".into(), json!({"address": "t2", "state": "live", "labels": agent("main")}));
+            this.adopt(vec![("t2".into(), "s-1".into(), Some("s-1:claude".into()))]);
+            assert_eq!(this.model.pane_of("t2").as_deref(), Some("pa"), "the conversation's pane shows the terminal again");
+            assert_eq!(this.model.space("s-1").map(|s| s.tabs.len()), Some(1), "no second tab");
+        });
+
+        // A session space adoption has to make again is named after the session, not its folder.
+        view.update(cx, |this, _| {
+            this.model.remove_space("s-1");
+            this.live.insert("t3".into(), json!({"address": "t3", "state": "live", "labels": agent("main")}));
+            this.adopt(vec![("t3".into(), "s-1".into(), Some("s-1:claude".into()))]);
+            assert_eq!(this.model.space("s-1").map(|s| s.name.clone()).as_deref(), Some("sw1"));
+        });
     }
 
     #[test]
@@ -24107,7 +24151,7 @@ export default class Probe extends View { render() { return div().child("probe")
         use std::time::Duration;
         let mut model = super::Model::default();
         assert_eq!(super::pending_space(&model, "sess1", Duration::from_secs(1)), super::Pending::Wait);
-        super::adopt_layouts(&mut model, vec![("t1".into(), "sess1".into(), Some("sess1:shell".into()))], |_| "/code".into());
+        super::adopt_layouts(&mut model, vec![("t1".into(), "sess1".into(), Some("sess1:shell".into()))], |_| String::new(), |_| "/code".into());
         assert_eq!(super::pending_space(&model, "sess1", Duration::from_secs(1)), super::Pending::Show);
         assert_eq!(super::pending_space(&model, "other", Duration::from_secs(61)), super::Pending::Wait, "a clone can take minutes");
         assert_eq!(super::pending_space(&model, "other", Duration::from_secs(601)), super::Pending::GiveUp);
@@ -24121,11 +24165,11 @@ export default class Probe extends View { render() { return div().child("probe")
             let mut remote = Model::default();
             let local_results = ["t1", "t2"].map(|addr| (addr.into(), "space".into(), tab.map(str::to_owned)));
             let remote_results = ["server/t2", "server/t1"].map(|addr| (addr.into(), "server/space".into(), tab.map(|_| "server/tab".into())));
-            super::adopt_layouts(&mut local, local_results.into(), |_| "/work".into());
-            super::adopt_layouts(&mut remote, remote_results.into(), |_| "/work".into());
+            super::adopt_layouts(&mut local, local_results.into(), |_| String::new(), |_| "/work".into());
+            super::adopt_layouts(&mut remote, remote_results.into(), |_| String::new(), |_| "/work".into());
             let expected = Document::capture(&local, None);
             assert_eq!(expected, Document::capture(&remote, Some("server")));
-            super::adopt_layout(&mut local, "t2", "space", tab, || "/work".into());
+            super::adopt_layout(&mut local, "t2", "space", tab, "", || "/work".into());
             assert_eq!(expected, Document::capture(&local, None));
         }
     }
@@ -24178,7 +24222,7 @@ export default class Probe extends View { render() { return div().child("probe")
         models[0].tab_mut("tab").unwrap().zoomed = Some("p1".into());
         models[0].tab_mut("tab").unwrap().before = vec!["previous".into()];
         for model in &mut models {
-            super::adopt_layout(model, "t2", "space", Some("tab"), || "/work".into());
+            super::adopt_layout(model, "t2", "space", Some("tab"), "", || "/work".into());
         }
         assert_eq!(Document::capture(&models[0], None), Document::capture(&models[1], None));
         let tab = models[0].tab("tab").unwrap();
@@ -24197,21 +24241,21 @@ export default class Probe extends View { render() { return div().child("probe")
         let mut tab = Tab::new("tab", "", "p1", "t1");
         tab.root = Node::container("tab", Axis::Column, vec![model::pane("p1", "t1")]);
         model.add_space("space", "", "/work", tab);
-        super::adopt_layout(&mut model, "t2", "space", Some("tab"), || "/work".into());
+        super::adopt_layout(&mut model, "t2", "space", Some("tab"), "", || "/work".into());
         let container = super::adoption_id(&Model::default(), "s", "t2");
         assert!(model.tab("tab").unwrap().root.find(&container).is_some());
-        super::adopt_layout(&mut model, "t3", "space", Some("tab"), || "/work".into());
+        super::adopt_layout(&mut model, "t3", "space", Some("tab"), "", || "/work".into());
         let pane = model.pane_of("t2").unwrap();
         model.remove_pane(&pane);
         assert!(model.tab("tab").unwrap().root.find(&container).is_some());
         let mut tab = Tab::new("other", "", "p4", "t4");
         tab.root = Node::container("other", Axis::Column, vec![model::pane("p4", "t4")]);
         model.add_tab("space", tab);
-        super::adopt_layout(&mut model, "t2", "space", Some("other"), || "/work".into());
+        super::adopt_layout(&mut model, "t2", "space", Some("other"), "", || "/work".into());
         assert!(model.tab("tab").unwrap().root.find(&container).is_some());
         assert!(model.tab("other").unwrap().root.find(&format!("{container}:1")).is_some());
         let expected = crate::mirror::Document::capture(&model, None);
-        super::adopt_layout(&mut model, "t2", "space", Some("other"), || "/work".into());
+        super::adopt_layout(&mut model, "t2", "space", Some("other"), "", || "/work".into());
         assert_eq!(expected, crate::mirror::Document::capture(&model, None));
     }
 
@@ -24232,7 +24276,7 @@ export default class Probe extends View { render() { return div().child("probe")
             assert!(last.select_tab("three"));
 
             for model in [&mut first, &mut last] {
-                super::adopt_layout(model, "t4", "space", label, || "/work".into());
+                super::adopt_layout(model, "t4", "space", label, "", || "/work".into());
                 let space = model.space("space").unwrap();
                 let tabs = space.tabs.iter().map(|tab| tab.id.as_str()).collect::<Vec<_>>();
                 assert_eq!(tabs, ["one", "two", "three", label.unwrap_or("adopt:tb:t4")]);
@@ -24307,49 +24351,6 @@ export default class Probe extends View { render() { return div().child("probe")
         // rounding is allowed.
         assert!(bounds.right() >= gpui::px(780.) && bounds.right() <= gpui::px(793.), "popup is not snapped to the right margin: right = {:?}", bounds.right(),);
         assert!(bounds.left() >= gpui::px(8.), "popup lost its left margin: left = {:?}", bounds.left(),);
-    }
-
-    fn conversation_model(pane_content: serde_json::Value) -> crate::model::Model {
-        let mut model = crate::model::Model::default();
-        model.add_space("s-1", "app", "/ws", crate::model::Tab::new("tb", "a", "pa", "t1"));
-        let content: super::Content = serde_json::from_value(pane_content).unwrap();
-        model.tabs_mut().find_map(|t| t.root.find_mut("pa")).unwrap().set_content(content);
-        model
-    }
-
-    #[test]
-    fn a_resumed_agent_terminal_goes_into_the_conversation_pane_that_waits_for_it() {
-        use serde_json::json;
-        let main = |_: &str| Some(None);
-        let mut model = conversation_model(json!({ "view": "conversation", "props": { "session": "s-1" } }));
-        let mut returning = std::collections::HashSet::from([("s-1".to_owned(), None)]);
-        let rest = super::place_in_conversation_panes(&mut model, &mut returning, vec![("t9".into(), "s-1".into(), None)], main);
-        assert!(rest.is_empty());
-        assert!(returning.is_empty());
-        assert_eq!(model.pane_of("t9").as_deref(), Some("pa"), "the pane keeps its id and shows the terminal");
-
-        let mut model = conversation_model(json!({ "view": "conversation", "props": { "session": "s-1" } }));
-        let mut returning = std::collections::HashSet::from([("s-1".to_owned(), None)]);
-        let shell = super::place_in_conversation_panes(&mut model, &mut returning, vec![("t8".into(), "s-1".into(), None)], |_| None);
-        assert_eq!(shell.len(), 1, "a shell is not the agent: it gets its own pane");
-        let other = super::place_in_conversation_panes(&mut model, &mut returning, vec![("t7".into(), "s-2".into(), None)], main);
-        assert_eq!(other.len(), 1, "another session's agent is not this pane's");
-        assert!(model.pane_of("t8").is_none() && model.pane_of("t7").is_none());
-        let mut idle = std::collections::HashSet::new();
-        let none = super::place_in_conversation_panes(&mut model, &mut idle, vec![("t9".into(), "s-1".into(), None)], main);
-        assert_eq!(none.len(), 1, "with no switch pending the pane stays a conversation");
-    }
-
-    #[test]
-    fn a_resumed_extra_agent_goes_into_its_own_conversation_pane_only() {
-        use serde_json::json;
-        let mut model = conversation_model(json!({ "view": "conversation", "props": { "session": "s-1", "terminal": "claude-2" } }));
-        let mut returning = std::collections::HashSet::from([("s-1".to_owned(), Some("claude-2".to_owned()))]);
-        let main = super::place_in_conversation_panes(&mut model, &mut returning, vec![("t8".into(), "s-1".into(), None)], |_| Some(None));
-        assert_eq!(main.len(), 1, "the main agent's terminal is not the extra's");
-        let extra = super::place_in_conversation_panes(&mut model, &mut returning, vec![("t9".into(), "s-1".into(), None)], |_| Some(Some("claude-2".into())));
-        assert!(extra.is_empty() && returning.is_empty());
-        assert_eq!(model.pane_of("t9").as_deref(), Some("pa"));
     }
 
     /// t-5n7d6saf: moving to a pane with the keyboard focuses it whatever it shows, so typing goes to a
@@ -24554,14 +24555,18 @@ export default class Probe extends View { render() { return div().child("probe")
 
         let reply = view.update_in(cx, |this, window, cx| this.run_as("conversation.switch", json!({ "pane": "pa" }), false, window, cx));
         assert_eq!(reply["pending"], true, "{reply}");
-        assert!(
-            matches!(content(&view, cx), Some(super::Content::View { view, props }) if view == "conversation" && props["session"] == "s-1"),
-            "the pane changes content before the daemon closes the terminal"
-        );
-        assert!(view.update(cx, |this, _| this.changing_terminals.contains("t1")), "adoption leaves the closing terminal alone");
+        assert!(matches!(content(&view, cx), Some(super::Content::Terminal { terminal }) if terminal == "t1"), "the pane keeps its terminal until the daemon ends it");
         cx.run_until_parked();
         assert_eq!(fake.calls.lock().unwrap().as_slice(), [("conversation.switch".to_owned(), json!({ "session": "s-1", "view": "conversation", "force": false }))]);
-        assert!(view.update(cx, |this, _| this.changing_terminals.is_empty() && this.model.tab_of("pa").is_some()), "the pane is still there");
+        let marked = json!({"state": "finished", "reason": "killed", "labels": {"ktrlr.role": "agent", "ktrlr.agent_slot": "main", "ktrlr.ending_view": "conversation"}});
+        view.update_in(cx, |this, window, cx| {
+            let generation = this.core_generation;
+            this.checked_closed(generation, vec![("pa".into(), "t1".into(), Ok(marked))], window, cx);
+        });
+        assert!(
+            matches!(content(&view, cx), Some(super::Content::View { view, props }) if view == "conversation" && props["session"] == "s-1"),
+            "the terminal the daemon ended for the conversation view leaves its pane to the conversation"
+        );
 
         view.update(cx, |this, _| this.set_pane_content("pa", super::Content::Terminal { terminal: "t1".into() }));
         fake.calls.lock().unwrap().clear();
@@ -24569,7 +24574,7 @@ export default class Probe extends View { render() { return div().child("probe")
         let toasts = view.update(cx, |this, _| this.overlays.len());
         view.update_in(cx, |this, window, cx| this.run_as("conversation.switch", json!({ "pane": "pa" }), false, window, cx));
         cx.run_until_parked();
-        assert!(matches!(content(&view, cx), Some(super::Content::Terminal { terminal }) if terminal == "t1"), "a refusal puts the terminal back in the same pane");
+        assert!(matches!(content(&view, cx), Some(super::Content::Terminal { terminal }) if terminal == "t1"), "a refusal leaves the terminal in its pane");
         assert_eq!(view.update(cx, |this, _| this.overlays.len()), toasts + 1, "one toast says why");
         assert!(view.update(cx, |this, _| this.changing_terminals.is_empty() && this.question.is_none()));
 
@@ -24626,10 +24631,18 @@ export default class Probe extends View { render() { return div().child("probe")
         fake.calls.lock().unwrap().clear();
         let reply = view.update_in(cx, |this, window, cx| this.run_as("conversation.switch", json!({ "pane": "pb" }), false, window, cx));
         assert_eq!(reply["terminal"], "claude-2", "{reply}");
-        let shown = view.update(cx, |this, _| this.model.tabs().flat_map(|t| t.root.panes()).find(|n| n.id == "pb").and_then(|n| n.content().cloned()));
-        assert!(matches!(&shown, Some(super::Content::View { view, props }) if view == "conversation" && props["session"] == "s-2" && props["terminal"] == "claude-2"), "{shown:?}");
         cx.run_until_parked();
         assert_eq!(fake.calls.lock().unwrap().as_slice(), [("conversation.switch".to_owned(), json!({ "session": "s-2", "view": "conversation", "force": false, "terminal": "claude-2" }))]);
+        let ended = json!({"state": "finished", "reason": "killed", "labels": {"ktrlr.role": "agent", "ktrlr.agent_slot": "extra", "ktrlr.terminal": "claude-2", "ktrlr.ending_view": "conversation"}});
+        view.update_in(cx, |this, window, cx| {
+            let generation = this.core_generation;
+            this.checked_closed(generation, vec![("pb".into(), "t2".into(), Ok(ended))], window, cx);
+        });
+        let shown = view.update(cx, |this, _| this.model.tabs().flat_map(|t| t.root.panes()).find(|n| n.id == "pb").and_then(|n| n.content().cloned()));
+        assert!(
+            matches!(&shown, Some(super::Content::View { view, props }) if view == "conversation" && props["session"] == "s-2" && props["terminal"] == "claude-2"),
+            "the extra agent's pane shows its conversation: {shown:?}"
+        );
         fake.calls.lock().unwrap().clear();
         view.update_in(cx, |this, window, cx| this.run_as("pane.close", json!({ "pane": "pb" }), false, window, cx));
         cx.run_until_parked();
