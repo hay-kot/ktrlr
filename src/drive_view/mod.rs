@@ -430,6 +430,11 @@ impl DriveView {
 
     fn load_projects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.seen.0 = crate::daemon::drive_changes(None);
+        // A failed list is read again on any daemon news (`changed`): marked as loading, it is not asked again while
+        // this read runs.
+        if !matches!(self.projects, Load::Ready(_)) {
+            self.projects = Load::Loading;
+        }
         self.load(
             window,
             cx,
@@ -543,7 +548,9 @@ impl DriveView {
         if self.find.as_ref().is_some_and(|f| !f.is_for(&path)) {
             self.drop_find(cx);
         }
-        if self.path.as_deref() != Some(&path) {
+        // A failed read is tried again on any daemon news (`changed`): marked as loading, it is not asked again while
+        // this one runs.
+        if self.path.as_deref() != Some(&path) || matches!(self.document, Some(Load::Failed(_))) {
             self.document = Some(Load::Loading);
         }
         self.path = Some(path.clone());
@@ -2708,10 +2715,13 @@ mod tests {
     struct Flaky {
         fail: std::sync::atomic::AtomicBool,
         entries: Mutex<Vec<Entry>>,
+        /// The reads asked, by op.
+        asked: Mutex<Vec<&'static str>>,
     }
 
     impl Backend for Flaky {
         fn projects(&self) -> Result<Projects, String> {
+            self.asked.lock().unwrap().push("drive.projects");
             if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err("no ktrl daemon answers".into());
             }
@@ -2736,6 +2746,7 @@ mod tests {
         }
 
         fn read(&self, project: &str, path: &str) -> Result<Document, ReadError> {
+            self.asked.lock().unwrap().push("drive.read");
             if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err(ReadError::Other("the daemon is starting".into()));
             }
@@ -2784,7 +2795,7 @@ mod tests {
     /// `restored`, with the daemon's starting state this view sees.
     fn restored_while(cx: &mut gpui::TestAppContext, fail: bool, starting: fn() -> bool) -> (Arc<Flaky>, gpui::Entity<DriveView>, &mut gpui::VisualTestContext) {
         cx.update(ktrlr_shell::init);
-        let flaky = Arc::new(Flaky { fail: std::sync::atomic::AtomicBool::new(fail), entries: Mutex::new(vec![entry("plans/plan.md", Kind::Markdown)]) });
+        let flaky = Arc::new(Flaky { fail: std::sync::atomic::AtomicBool::new(fail), entries: Mutex::new(vec![entry("plans/plan.md", Kind::Markdown)]), asked: Mutex::default() });
         let backend: Arc<dyn Backend> = flaky.clone();
         let props = json!({ "project": "local/drive/hay-kot/ktrlr", "path": "plans/plan.md" });
         let (view, cx) = cx.add_window_view(|window, cx| {
@@ -2875,6 +2886,26 @@ mod tests {
         view.update_in(cx, |v, window, cx| v.changed(window, cx));
         cx.run_until_parked();
         view.update(cx, |v, _| assert!(matches!(v.entries, super::Load::Ready(ref e) if e.len() == 2), "a reconnect reads the tree again with no drive.changed"));
+    }
+
+    /// t-idt5rde9: a failed load is tried again on any daemon news, and a launch brings many at once. A retry that is
+    /// still running is not asked again: each Drive view once sent drive.projects and drive.read twice or more per
+    /// failure while the daemon started.
+    #[gpui::test]
+    fn a_failed_load_is_not_asked_again_while_its_retry_runs(cx: &mut gpui::TestAppContext) {
+        let (flaky, view, cx) = restored(cx, true);
+        view.update(cx, |v, _| assert!(matches!(v.projects, super::Load::Failed(_)) && matches!(v.document, Some(super::Load::Failed(_)))));
+        flaky.fail.store(false, std::sync::atomic::Ordering::SeqCst);
+        flaky.asked.lock().unwrap().clear();
+        view.update_in(cx, |v, window, cx| {
+            v.changed(window, cx);
+            v.changed(window, cx);
+        });
+        cx.run_until_parked();
+        let asked = flaky.asked.lock().unwrap().clone();
+        assert_eq!(asked.iter().filter(|op| **op == "drive.projects").count(), 1, "{asked:?}");
+        assert_eq!(asked.iter().filter(|op| **op == "drive.read").count(), 1, "{asked:?}");
+        view.update(cx, |v, _| assert!(matches!(v.projects, super::Load::Ready(_)) && matches!(v.document, Some(super::Load::Ready(_)))));
     }
 
     /// t-ppvmjhj1: a Drive page that opens before its daemon answers shows Loading, not an error with Retry, and
@@ -3379,6 +3410,8 @@ mod tests {
         send_error: Mutex<Option<super::data::SendCommentsError>>,
         /// `drive.comments` fails, as it does before the daemon answers.
         comments_fail: std::sync::atomic::AtomicBool,
+        /// How many times `drive.comments` was asked.
+        comment_reads: std::sync::atomic::AtomicUsize,
         /// What `glossary.match` answers for any document, and what `glossary.define` knows.
         terms: Mutex<Vec<super::data::Term>>,
         defined: Mutex<Vec<super::data::Term>>,
@@ -3486,6 +3519,7 @@ mod tests {
         }
 
         fn comments(&self, _: &str, _: &str) -> Result<super::data::DocComments, WriteError> {
+            self.comment_reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if self.comments_fail.load(std::sync::atomic::Ordering::Relaxed) {
                 return Err(WriteError { kind: ktrlr_proto::ErrorKind::Unavailable, message: "no ktrl daemon answers".into() });
             }
@@ -5304,9 +5338,14 @@ mod tests {
         view.read_with(cx, |v, _| assert!(v.comments.failed));
         *shelf.comments.lock().unwrap() = super::data::DocComments { draft: vec![remark("a", "", false)], sent: vec![], sent_reviews: 0, cloud: vec![] };
         shelf.comments_fail.store(false, std::sync::atomic::Ordering::Relaxed);
-        view.update_in(cx, |v, window, cx| v.comments_event(window, cx));
+        let before = shelf.comment_reads.load(std::sync::atomic::Ordering::Relaxed);
+        view.update_in(cx, |v, window, cx| {
+            v.comments_event(window, cx);
+            v.comments_event(window, cx);
+        });
         cx.run_until_parked();
         view.read_with(cx, |v, _| assert_eq!((v.comments.data.draft.len(), v.comments.failed), (1, false), "no comment changed, but the failed read tried again"));
+        assert_eq!(shelf.comment_reads.load(std::sync::atomic::Ordering::Relaxed) - before, 1, "news while the retry runs does not ask again");
     }
 
     #[gpui::test]

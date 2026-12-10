@@ -17,6 +17,7 @@
 
 #### Fixes
 
+- A Drive view that could not load while the daemon started no longer asks again for the same project list, document or comments on each daemon event while its retry still runs.
 - A Markdown document in Drive ends with room after its last line, so the end scrolls up off the bottom edge instead of sitting against it.
 
 ## [0.1.218] - 2026-12-10

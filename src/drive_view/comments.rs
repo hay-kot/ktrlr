@@ -367,6 +367,8 @@ impl DriveView {
     pub(super) fn fetch_comments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((project, path)) = self.comments.key.clone() else { return };
         self.comments.seen = crate::daemon::drive_comment_changes(&project, &path);
+        // Not asked again on the next news while this read runs; its answer says whether it failed.
+        self.comments.failed = false;
         let asked = (project.clone(), path.clone());
         self.load(
             window,
