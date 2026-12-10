@@ -200,4 +200,5 @@ Each takes `--machine box` for another machine. The full input of each op is in 
 
 - [Write a plugin](write-a-plugin.md)
 - [Layouts and mods](../docs/mods.md)
+- [Machines](machines.md)
 - [Set up with an agent](../start/setup-with-an-agent.md)

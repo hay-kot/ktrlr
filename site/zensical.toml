@@ -29,6 +29,9 @@ nav = [
     { "Drive" = [
       { "Memories" = "guides/memories.md" },
     ] },
+    { "Machines" = [
+      { "Machines" = "guides/machines.md" },
+    ] },
     { "Customize" = [
       { "Plugins" = "guides/plugins.md" },
       { "Write a plugin" = "guides/write-a-plugin.md" },

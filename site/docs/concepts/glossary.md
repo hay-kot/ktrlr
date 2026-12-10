@@ -61,7 +61,7 @@ A JSON file in `layouts/` that arranges the window and sets its look: its blocks
 
 ## Machine
 
-A computer ktrlr works on. `local` is the one the daemon runs on, and every other machine is one you added over ssh, by a name such as `box`. Each machine runs its own herdr-core and daemon, and every id names its machine (`box/t-1a2b`). See [How ktrlr works](how-ktrlr-works.md#each-machine-runs-a-daemon).
+A computer ktrlr works on. `local` is the one the daemon runs on, and every other machine is one you added over ssh, by a name such as `box`. Each machine runs its own herdr-core and daemon, and every id names its machine (`box/t-1a2b`). See [Machines](../guides/machines.md) and [How ktrlr works](how-ktrlr-works.md#each-machine-runs-a-daemon).
 
 ## Memory
 
