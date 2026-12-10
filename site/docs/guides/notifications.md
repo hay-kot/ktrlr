@@ -23,7 +23,8 @@ The popup lists the newest 200 rows. When an agent asks a question with options,
 
 A toast is the one-line pop-up in the window's bottom-right corner. Its mark says what kind it is: an amber alert when something needs you, a red x for a failure, a green check for a success, and a grey dot for anything else. Click it to go to what it is about, or click the x to dismiss it.
 
-- Toasts stack into a deck: the newest in front, the edges of the others behind it. Point at the deck, or Tab into it, and it fans out into a list. A toast under the pointer opens to its whole text.
+- Toasts stack into a deck: the newest in front, the edges of the others behind it. Click those edges, or Tab into the deck, and it fans out into a list until the pointer leaves it. Pointing at a toast moves nothing: its tooltip shows the whole text, and Tab opens it in place.
+- Close a toast with its **x** and the ones around it stay where they are until the pointer leaves the deck, so the next **x** does not slide under the pointer.
 - A toast that needs you has a terminal button that goes to the agent.
 - At most 3 show at once. **+N more** opens the history when the deck is fanned out.
 - A toast leaves after 8 seconds, or 16 if it needs you or something failed. While the pointer or keyboard is on the deck, every toast's clock stops.

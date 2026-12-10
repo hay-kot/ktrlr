@@ -1075,7 +1075,7 @@ fn a_toast_dismisses_with_its_x_and_opens_from_its_body(cx: &mut TestAppContext)
     assert_eq!(effects(&calls, "closeOverlay").len(), 1, "and closes the toast");
 
     calls.borrow_mut().effects.clear();
-    click(&mut visual, 120., 45.);
+    click(&mut visual, 120., 17.);
     assert_eq!(effects(&calls, "run"), vec![vec![json!("agent.focus"), json!({ "terminal": "t1" })]], "the body goes to the agent: {:?}", calls.borrow().effects);
     assert_eq!(effects(&calls, "closeOverlay").len(), 1);
 }
@@ -2672,7 +2672,8 @@ fn sidebar_terminal_rows_match_the_pinned_rows(cx: &mut TestAppContext) {
 }
 
 /// t-8mbryxol, t-2wh8mx8x: a toast is one line, its title then the start of its body; opened (here by a button it
-/// waits on) it shows the body and a quiet detail line under the title.
+/// waits on) it shows the body and a quiet detail line under the title. t-3hqsvc1f: on one line its tooltip has the
+/// whole text, since the pointer never opens it.
 #[gpui::test]
 fn toast_shows_one_line_and_its_detail_when_open(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
@@ -2683,8 +2684,10 @@ fn toast_shows_one_line_and_its_detail_when_open(cx: &mut TestAppContext) {
         .extend(json!({"title":"ktrlr-gate finished","body":"Fix the sidebar rows\nand more","detail":"hay-kot/ktrlr · Claude","level":"info","fitHeight":true}).as_object().unwrap().clone());
     let tree = describe(cx, &staged, "mods/toast", true, p.clone(), updates("current", "current"), None).unwrap();
     let at = |tree: &str, label: &str| tree.find(label).unwrap_or_else(|| panic!("{label} missing: {tree}"));
-    assert!(at(&tree, "ktrlr-gate finished") < at(&tree, "Fix the sidebar rows"), "{tree}");
-    assert!(!tree.contains("and more") && !tree.contains("hay-kot/ktrlr · Claude"), "one line: the body's first line, no detail: {tree}");
+    let drawn: String = tree.lines().map(|line| line.split(" :tooltip[").next().unwrap_or_default()).collect::<Vec<_>>().join("\n");
+    assert!(at(&drawn, "ktrlr-gate finished") < at(&drawn, "Fix the sidebar rows"), "{tree}");
+    assert!(!drawn.contains("and more") && !drawn.contains("hay-kot/ktrlr · Claude"), "one line: the body's first line, no detail: {tree}");
+    assert!(tree.contains(r#":tooltip[Str("Fix the sidebar rows\nand more\n\nhay-kot/ktrlr · Claude")]"#), "the tooltip has the whole text: {tree}");
     p["actions"] = json!([{ "label": "Copy", "name": "app.copy", "args": { "text": "x" } }]);
     let tree = describe(cx, &staged, "mods/toast", true, p, updates("current", "current"), None).unwrap();
     assert!(at(&tree, "ktrlr-gate finished") < at(&tree, "and more") && at(&tree, "and more") < at(&tree, "hay-kot/ktrlr · Claude"), "{tree}");

@@ -438,12 +438,14 @@ Properties any node can have:
   command and dismiss; the shipped `toast` shows them in place of the
   click-to-act body). `level` is `info`, `needs`, `error` or `success`; the
   shipped `toast` draws one line (a status mark, the title and the start of
-  the body) and opens to the whole text while the pointer or keyboard is on
-  it. A `needs` toast with an `action` shows it as a terminal icon button, and
-  "Go to agent" when open. The app stacks toasts into a deck in the
+  the body) and opens to the whole text while the keyboard is in it; the
+  pointer never opens or moves one, and the line's tooltip shows the whole
+  text. A `needs` toast with an `action` shows it as a terminal icon button,
+  and "Go to agent" when open. The app stacks toasts into a deck in the
   bottom-right corner: the newest in front, the edges of the others behind
-  it; the pointer or keyboard on the deck fans it out and stops every
-  toast's clock. A mod that hands them to the system instead
+  it. A click on those edges, or Tab, fans it out until the pointer leaves
+  it; the pointer on the deck stops every toast's clock, and a toast closed
+  under the pointer leaves its room empty until the pointer leaves. A mod that hands them to the system instead
   (`exec("notify-send", ...)`) closes itself at once
   with `closeOverlay(props().overlay)`.
 - Colors are theme names (`border`, `accent`, `surface`, ...) or `#rrggbb[aa]`.

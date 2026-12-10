@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Notifications
+
+#### Fixes
+
+- Pointing at the toast deck no longer moves it. The deck used to fan out and the toast under the pointer used to open, so a toast's x moved as the pointer went for it. Now a click on the edges behind the front toast, or Tab, fans the deck out, and a toast's tooltip shows its whole text. A toast closed with its x leaves its room empty until the pointer leaves the deck, so the next x does not slide under the pointer.
+- The "+N more" row in the toast deck no longer goes see-through when the pointer is on it.
+
 ## [0.1.233] - 2026-12-10
 
 ### Sessions

@@ -1,8 +1,9 @@
 // How notifications look. Anything can post one with notify({ title, body,
 // level }), which goes through the daemon's history; replace this mod to restyle
 // them all. A toast is one line (its mark, title and the start of its body) and
-// opens to its full text, detail and buttons while the pointer or the keyboard
-// is on it; the app stacks toasts into a deck that fans out the same way. Click
+// opens to its full text, detail and buttons while the keyboard is in it. The
+// pointer never opens or moves one: on it, the line's tooltip shows the whole
+// text. The app stacks toasts into a deck that fans out when opened. Click
 // to run its action (e.g. go to the agent) and dismiss it. The x only dismisses:
 // it never runs the action, and for a history row (`read`, the notification.read
 // input) it marks the row read. A `needs` toast (an agent that needs you) with an
@@ -83,7 +84,8 @@ export default class Toast extends View {
     const buttons = p.actions ?? [];
     const goes = p.level === "needs" && Boolean(p.action?.name);
     // A toast that waits on a choice, or a login, shows everything at once; one with a fixed height stays one line.
-    const open = p.fitHeight !== false && (buttons.length > 0 || Boolean(login) || this.hovered || this.focused());
+    const open = p.fitHeight !== false && (buttons.length > 0 || Boolean(login) || this.focused());
+    const whole = [p.body, p.detail].filter((text) => typeof text === "string" && text.trim()).join("\n\n");
     const title = login ? `${login[1]} needs a login: run` : p.title ?? "";
     const firstLine = (value) => (typeof value === "string" ? value.split("\n", 1)[0] : value);
 
@@ -113,7 +115,8 @@ export default class Toast extends View {
 
     const head = h_flex().id("toast-head").flex_1().min_w(0).gap(10).items_center().h(LINE)
       .child(this.mark(p, t, ink))
-      .child(h_flex().flex_1().min_w(0).gap(8).items_baseline()
+      .child(h_flex().id("toast-text").flex_1().min_w(0).gap(8).items_baseline()
+        .when(!open && !login && Boolean(whole), (el) => el.tooltip(whole))
         .child(div().flex_none().max_w(open ? 260 : 190).truncate().font_semibold().text_size(TEXT.field).text_color(t.foreground).child(title))
         .when(!open && !login && Boolean(p.body), (el) => el.child(div().flex_1().min_w(0).truncate().text_size(TEXT.body).text_color(t.muted).child(firstLine(p.body)))))
       .when(goes && !open, (el) => el.child(goIcon()))
@@ -141,7 +144,6 @@ export default class Toast extends View {
       .pr(8)
       .bg(t.popover)
       .cursor_pointer()
-      .on_hover((over, cx) => { this.hovered = over; cx.notify(); })
       .on_click(() => {
         if (buttons.length) return;
         this.go(p);
