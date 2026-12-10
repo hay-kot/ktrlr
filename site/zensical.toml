@@ -7,7 +7,7 @@ repo_name = "hay-kot/ktrlr"
 docs_dir = "docs"
 site_dir = "build"
 extra_css = ["assets/stylesheets/ktrlr.css", "assets/stylesheets/releases.css"]
-extra_javascript = ["assets/javascripts/releases.js"]
+extra_javascript = ["assets/javascripts/home-link.js", "assets/javascripts/releases.js"]
 
 # Top-level sections show as tabs: Get started, Guides (one page per feature
 # area, grouped), Agents, Concepts, Reference. site/features.yml maps each
@@ -95,10 +95,14 @@ favicon = "assets/images/ktrlr.svg"
 # Fonts are self-hosted from the app's own OFL fonts (see ktrlr.css), so the
 # site makes no request to Google Fonts.
 font = false
-# The landing page is a standalone template. Instant navigation would swap it
-# into the docs shell, so pages load normally.
+# Instant navigation swaps pages without a full reload. The landing page is a
+# standalone template outside the docs shell, so links to it load in full
+# (assets/javascripts/home-link.js).
 features = [
   "content.code.copy",
+  "navigation.instant",
+  "navigation.instant.prefetch",
+  "navigation.instant.progress",
   "navigation.tabs",
   "navigation.footer",
   "navigation.indexes",
