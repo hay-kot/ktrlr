@@ -27,7 +27,7 @@ use crate::materialize::{Behavior, Children, StateStyles, warn_unhonoured_a11y};
 pub(in crate::materialize) fn pagination(id: &str, refinement: StyleRefinement, behavior: Behavior, states: StateStyles, children: Children) -> AnyElement {
     warn_unhonoured_a11y(&behavior, "Pagination", &["accessibility_label"]);
     if states.hover.is_some() || states.active.is_some() || states.focus.is_some() {
-        tracing::warn!(
+        warn_once!(
             "state styles on a Pagination are ignored; put them on the page buttons inside it, \
              which are the interactive elements"
         );

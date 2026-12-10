@@ -74,7 +74,7 @@ pub(in crate::materialize) fn warn_without_indicator(arena: &SpecArena, node: Sp
     if records_bounds(arena, node, handle) {
         return;
     }
-    tracing::warn!(
+    warn_once!(
         "this Slider has no SliderIndicator under it, so nothing records the box pointer \
          positions are measured against: pressing or dragging it divides by a zero-sized box \
          and leaves the value stuck, with nothing on screen to say so. Nest a SliderIndicator \
@@ -119,7 +119,7 @@ pub(in crate::materialize) fn slider_track(runtime: &Rc<ShellRuntime>, handle: E
     // `SliderTrack` is interactive but not stateful: hover lands on it, the
     // other two have no element identity to hang on.
     if states.active.is_some() || states.focus.is_some() {
-        tracing::warn!(
+        warn_once!(
             "`active` and `focus` styles on a SliderTrack are ignored: it has no stable element \
              identity of its own. Put them on the SliderIndicator inside it"
         );
@@ -263,7 +263,7 @@ fn pin(refinement: &mut StyleRefinement, axis: Axis, along: f32) {
 /// Reports state styles on a part that cannot carry any.
 fn warn_unstateful(states: &StateStyles, component: &str, instead: &str) {
     if states.hover.is_some() || states.active.is_some() || states.focus.is_some() {
-        tracing::warn!(
+        warn_once!(
             "state styles on a {component} are ignored: it is not an interactive element. Put \
              them on the {instead} inside it"
         );

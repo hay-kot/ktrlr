@@ -115,6 +115,45 @@ use gpui_base::{
     v_flex,
 };
 
+/// `tracing::warn!` for a fault in a description, logged once per distinct message.
+///
+/// Materialize runs on every frame, so a mod that misuses a method would
+/// otherwise write the same line sixty times a second (18k lines in a day for
+/// one `tooltip` on a `svg`). The message is the key: it names the component
+/// and the method, which is the cause.
+macro_rules! warn_once {
+    ($($arg:tt)*) => {{
+        let message = format!($($arg)*);
+        if $crate::materialize::first_time_warned(&message) {
+            tracing::warn!("{message}");
+        }
+    }};
+}
+
+/// Past this many distinct messages a new one logs every time instead of being
+/// remembered: a message that carries an id or an index must not grow the set
+/// without end.
+const MAX_REMEMBERED_WARNINGS: usize = 1024;
+
+thread_local! {
+    // Thread-local rather than global: materialize runs on the UI thread only,
+    // and each test runs on its own thread, so one test's warnings never hide
+    // another's.
+    static WARNED: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
+}
+
+pub(crate) fn first_time_warned(message: &str) -> bool {
+    WARNED.with_borrow_mut(|warned| {
+        if warned.contains(message) {
+            return false;
+        }
+        if warned.len() < MAX_REMEMBERED_WARNINGS {
+            warned.insert(message.to_owned());
+        }
+        true
+    })
+}
+
 mod components;
 mod text_view;
 
@@ -210,7 +249,7 @@ impl<'a> ChildSpecs<'a> {
         let (mut refinement, behavior, states, motions, slots) = resolve_ops(self.arena, node);
         apply_motion(motion_element_id(id, behavior.key.clone(), component), &motions, &mut refinement, window, cx);
         for (name, _) in slots.iter() {
-            tracing::warn!("{} has no `{name}` slot, so the element given to it is not rendered at all", component.name());
+            warn_once!("{} has no `{name}` slot, so the element given to it is not rendered at all", component.name());
         }
         let inherited = refinement.text.color.unwrap_or(self.inherited);
         // HERDR: for hosted spinners (see `Spin`).
@@ -962,7 +1001,7 @@ fn materialize_module_component(spec: crate::spec::ModuleComponentSpec, parts: B
     let registry = spec.policy.modules();
     let component = registry.get(&spec.module).and_then(|module| module.resolve_component(&spec.component));
     let Ok(component) = component else {
-        tracing::warn!("component `{}.{}` was revoked before materialization", spec.module, spec.component);
+        warn_once!("component `{}.{}` was revoked before materialization", spec.module, spec.component);
         return div().into_any_element();
     };
     component.build(crate::ComponentArgs { id: &spec.id, props: &spec.props, children: children.into_vec() }, window, cx)
@@ -1197,7 +1236,7 @@ fn materialize_switch(runtime: &Rc<ShellRuntime>, id: String, parts: Box<Materia
     // state style on the switch root has nowhere to land. Saying so is
     // better than dropping it without a word.
     if states.hover.is_some() || states.active.is_some() || states.focus.is_some() {
-        tracing::warn!("state styles on a Switch are ignored; style the row around it instead");
+        warn_once!("state styles on a Switch are ignored; style the row around it instead");
     }
     let switch = with_input_handlers(switch, &behavior, runtime);
     finish(switch, refinement, children)
@@ -1875,7 +1914,7 @@ fn warn_unhonoured_input(component: &Component, behavior: &Behavior) {
     ];
     for (method, called) in asked {
         if called {
-            tracing::warn!(
+            warn_once!(
                 "`{method}` is not wired on a {}: the shell installs GPUI's input listeners                  on the element it owns outright, which is a plain `div`, `h_flex` or                  `v_flex`. Wrap it and write `{method}` on the wrapper",
                 component.name()
             );
@@ -1946,7 +1985,7 @@ fn warn_unhonoured_a11y(behavior: &Behavior, component: &str, honoured: &[&str])
     ];
     for (method, called) in asked {
         if called && !honoured.contains(&method) {
-            tracing::warn!(
+            warn_once!(
                 "`{method}` is not wired on a {component}: base's {component} owns this part \
                  of its own focus and accessibility. Put it on an element around it"
             );
@@ -2199,7 +2238,7 @@ pub(in crate::materialize) fn resolve_slot(arena: &SpecArena, slot: SpecId, part
     let (mut refinement, behavior, states, motions, inner) = resolve_ops(arena, node);
     apply_motion(element_id(slot, behavior.key.clone()), &motions, &mut refinement, window, cx);
     if states.hover.is_some() || states.active.is_some() || states.focus.is_some() {
-        tracing::warn!(
+        warn_once!(
             "state styles on a {part} are ignored: it is rebuilt from its description as a \
              value, so there is no interactive element here for a hover or a press to land \
              on. Put them on an element around it"
@@ -2226,7 +2265,7 @@ fn take_slot(slots: &mut Slots, name: &str) -> Option<AnyElement> {
 /// disappears, which is worth more than silence.
 fn warn_unread_slots(slots: &Slots, component: &str) {
     for (name, _) in slots.iter() {
-        tracing::warn!(
+        warn_once!(
             "{component} has no `{name}` slot, so the element given to it is not rendered \
              at all: a slot element is not drawn as an ordinary child"
         );
@@ -2237,7 +2276,7 @@ fn warn_unread_slots(slots: &Slots, component: &str) {
 /// second one. Saying so beats dropping it without a word.
 fn warn_ignored_key(behavior: &Behavior, component: &str) {
     if let Some(key) = &behavior.key {
-        tracing::warn!(
+        warn_once!(
             "id(\"{key}\") is ignored on a {component}: it is already identified by the id \
              passed to {component}.new(...)"
         );
@@ -2860,19 +2899,19 @@ pub(crate) fn anchor_from_name(name: &str) -> Option<gpui::Anchor> {
 /// the wrong place — it is a style that disappears.
 fn warn_without_surface(component: &str, refinement: &StyleRefinement, states: &StateStyles, children: &Children) {
     if *refinement != StyleRefinement::default() {
-        tracing::warn!(
+        warn_once!(
             "styles on a {component} are ignored: it has no box of its own. Style the element \
              you gave to `trigger`, or the one you gave to `content`"
         );
     }
     if states.hover.is_some() || states.active.is_some() || states.focus.is_some() {
-        tracing::warn!(
+        warn_once!(
             "state styles on a {component} are ignored; put them on the element you gave to \
              `trigger`"
         );
     }
     if !children.is_empty() {
-        tracing::warn!(
+        warn_once!(
             "a {component} renders its `trigger` and `content` slots and nothing else, so the \
              {} ordinary children given to it are dropped",
             children.len()
@@ -2888,7 +2927,7 @@ fn warn_without_surface(component: &str, refinement: &StyleRefinement, states: &
 fn warn_unsupported(component: &str, methods: &[(&str, bool)]) {
     for (method, called) in methods {
         if *called {
-            tracing::warn!(
+            warn_once!(
                 "`{method}` is not a {component} method: base's {component} has no such builder, \
                  so the call is dropped"
             );
@@ -2991,9 +3030,9 @@ fn apply_behavior(behavior: &mut Behavior, name: &str, args: &[Bridged]) {
         "highlight_range" => match (args.first(), args.get(1), args.get(2)) {
             (Some(Bridged::Number(start)), Some(Bridged::Number(end)), Some(color)) if *start >= 0.0 && start <= end => match color.as_color() {
                 Ok(color) => behavior.text_highlights.push((*start as usize, *end as usize, color)),
-                Err(error) => tracing::warn!("highlight_range ignored: {error}"),
+                Err(error) => warn_once!("highlight_range ignored: {error}"),
             },
-            _ => tracing::warn!("highlight_range(start, end, color) ignored: bad offsets"),
+            _ => warn_once!("highlight_range(start, end, color) ignored: bad offsets"),
         },
         "scrollable" => behavior.text_scrollable = Some(flag.unwrap_or(true)),
         "raw_html" => behavior.raw_html = Some(flag.unwrap_or(true)),

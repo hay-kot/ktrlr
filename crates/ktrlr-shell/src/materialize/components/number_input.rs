@@ -86,7 +86,7 @@ pub(in crate::materialize) fn number_input(
     // the root has no `Interactivity` to land on. The `Switch` precedent — say
     // so rather than drop it in silence.
     if states.hover.is_some() || states.active.is_some() || states.focus.is_some() {
-        tracing::warn!(
+        warn_once!(
             "state styles on a NumberInput are ignored; put them on the step buttons, which are \
              interactive, or on the row around the control"
         );
@@ -96,7 +96,7 @@ pub(in crate::materialize) fn number_input(
     let decrement = take_slot(&mut slot_specs, "decrement_button");
     let increment = take_slot(&mut slot_specs, "increment_button");
     for (name, _) in slot_specs.iter() {
-        tracing::warn!(
+        warn_once!(
             "NumberInput has no `{name}` slot, so the element given to it is not rendered at \
              all: a slot element is not drawn as an ordinary child"
         );
@@ -114,7 +114,7 @@ pub(in crate::materialize) fn number_input(
     let decrement = decrement.map(|slot| Decoration::resolve(runtime, snapshot, arena, slot, "decrement_button", inherited, window, cx));
     let increment = increment.map(|slot| Decoration::resolve(runtime, snapshot, arena, slot, "increment_button", inherited, window, cx));
     if decrement.is_none() || increment.is_none() {
-        tracing::warn!(
+        warn_once!(
             "a NumberInput whose `decrement_button` or `increment_button` slot is empty draws \
              that step button with no size and no content: base's Button is unstyled, so an \
              undecorated one cannot be seen and cannot be pressed"
@@ -192,7 +192,7 @@ impl Decoration {
             Component::HFlex => Some(gpui::Axis::Horizontal),
             Component::VFlex => Some(gpui::Axis::Vertical),
             Component::Button(id) => {
-                tracing::warn!(
+                warn_once!(
                     "the id in Button.new(\"{id}\") is dropped in a NumberInput's `{name}` slot: \
                      base builds the step button and identifies it, and only the styles and the \
                      children written here are carried onto it. An h_flex() says the same thing \
@@ -201,7 +201,7 @@ impl Decoration {
                 None
             }
             other => {
-                tracing::warn!(
+                warn_once!(
                     "a NumberInput's `{name}` slot supplies the styles and the children of the \
                      step button base builds, so a {} put there loses whatever it draws itself. \
                      Wrap it in an h_flex()",
@@ -213,7 +213,7 @@ impl Decoration {
 
         for (method, called) in [("disabled", behavior.disabled), ("on_click", behavior.on_click.is_some())] {
             if called {
-                tracing::warn!(
+                warn_once!(
                     "`{method}` on a NumberInput's `{name}` slot is overwritten: base chains its \
                      own onto the decorated button, because the control owns whether stepping is \
                      allowed and what a press does"
@@ -221,7 +221,7 @@ impl Decoration {
             }
         }
         for (inner, _) in inner.iter() {
-            tracing::warn!(
+            warn_once!(
                 "a step button has no `{inner}` slot, so the element given to it is not rendered \
                  at all"
             );

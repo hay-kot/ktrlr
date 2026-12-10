@@ -114,7 +114,7 @@ pub(in crate::materialize) fn otp_input(
     // just not here: the code is state, so what changed is the state's to
     // report.
     if behavior.on_change.is_some() {
-        tracing::warn!(
+        warn_once!(
             "`on_change` is not an OtpInput method: the code is reported by the state it lives \
              in. Subscribe with `state.on(\"change\", ...)` for edits or \
              `state.on(\"complete\", ...)` for a full code"
@@ -131,7 +131,7 @@ pub(in crate::materialize) fn otp_input(
     // here has nowhere to land. As with `Switch` and `Slider`, saying so beats
     // dropping it without a word.
     if states.hover.is_some() || states.active.is_some() || states.focus.is_some() {
-        tracing::warn!(
+        warn_once!(
             "state styles on an OtpInput are ignored: it is not an interactive element, and \
              its cells are the shell's rather than the script's. Put a hover on the element \
              around it, and use `cell_active_style` for the cell taking the next digit"
@@ -140,7 +140,7 @@ pub(in crate::materialize) fn otp_input(
     // Without it every cell is a zero-sized box: the control renders, reports
     // nothing wrong, and is invisible.
     if behavior.cell_style.is_none() {
-        tracing::warn!(
+        warn_once!(
             "this OtpInput has no `cell_style`, so its cells have no size, no border and no \
              background: it draws nothing at all. Declare one with \
              `cell_style((cell) => cell.size(40)...)`"

@@ -51,19 +51,19 @@ pub(in crate::materialize) fn avatar(
     // hover or active style has no element state to key off. Said rather than
     // dropped, as everywhere else.
     if states.hover.is_some() || states.active.is_some() || states.focus.is_some() {
-        tracing::warn!("state styles on an Avatar are ignored; put them on the element around it");
+        warn_once!("state styles on an Avatar are ignored; put them on the element around it");
     }
 
     let image = take_slot_spec(&mut slot_specs, "image");
     let fallback = take_slot_spec(&mut slot_specs, "fallback");
     for (name, _) in slot_specs.iter() {
-        tracing::warn!(
+        warn_once!(
             "Avatar has no `{name}` slot, so the element given to it is not rendered at all: \
              a slot element is not drawn as an ordinary child"
         );
     }
     if image.is_none() && fallback.is_none() {
-        tracing::warn!(
+        warn_once!(
             "an Avatar with neither an `image` nor a `fallback` slot draws nothing: base \
              renders one or the other and has no picture of its own"
         );
@@ -94,7 +94,7 @@ pub(in crate::materialize) fn avatar(
 fn avatar_image(arena: &SpecArena, slot: SpecId, window: &mut Window, cx: &mut App) -> Option<AvatarImage> {
     let node = arena.node(slot)?;
     let Some(Component::AvatarImage(path)) = node.component() else {
-        tracing::warn!(
+        warn_once!(
             "an Avatar's `image` slot must be an AvatarImage.new(path); a {} there is not \
              rendered at all",
             node.component().map(Component::name).unwrap_or("(nothing)")
@@ -114,7 +114,7 @@ fn avatar_fallback(runtime: &Rc<ShellRuntime>, snapshot: Option<&RenderSnapshot>
         return fallback;
     };
     if !matches!(node.component(), Some(Component::AvatarFallback)) {
-        tracing::warn!(
+        warn_once!(
             "an Avatar's `fallback` slot must be an AvatarFallback.new(); a {} there loses \
              whatever it draws itself",
             node.component().map(Component::name).unwrap_or("(nothing)")
@@ -132,7 +132,7 @@ fn avatar_fallback(runtime: &Rc<ShellRuntime>, snapshot: Option<&RenderSnapshot>
 /// so one used as an ordinary child is a mistake worth naming rather than an
 /// empty box worth puzzling over.
 pub(in crate::materialize) fn orphan(component: &str) -> AnyElement {
-    tracing::warn!(
+    warn_once!(
         "{component} belongs in an Avatar's slot: `Avatar.new().image(...)` or \
          `.fallback(...)`. Used as an ordinary child it draws nothing"
     );

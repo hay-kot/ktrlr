@@ -152,7 +152,7 @@ pub(in crate::materialize) fn warn_unhonoured_tooltip(component: &Component, beh
     if behavior.tooltip.is_none() || honours_tooltip(component) {
         return;
     }
-    tracing::warn!(
+    warn_once!(
         "`tooltip` is not wired on a {}: it needs an element the shell owns the hover \
          listeners of, which today is a plain `div`, `h_flex` or `v_flex` and a `Button`. \
          Wrap it and write `tooltip` on the wrapper",

@@ -58,7 +58,7 @@ pub(in crate::materialize) fn accordion_item(
 ) -> AnyElement {
     warn_unhonoured_a11y(&behavior, "AccordionItem", &[]);
     if states.hover.is_some() || states.active.is_some() || states.focus.is_some() {
-        tracing::warn!(
+        warn_once!(
             "state styles on an AccordionItem are ignored; put them on the trigger, which is \
              the interactive part"
         );
@@ -70,13 +70,13 @@ pub(in crate::materialize) fn accordion_item(
     let header = take_slot_spec(&mut slot_specs, "header");
     let panel = take_slot_spec(&mut slot_specs, "panel");
     for (name, _) in slot_specs.iter() {
-        tracing::warn!(
+        warn_once!(
             "AccordionItem has no `{name}` slot, so the element given to it is not rendered \
              at all: a slot element is not drawn as an ordinary child"
         );
     }
     if header.is_none() {
-        tracing::warn!(
+        warn_once!(
             "an AccordionItem with no `header` slot has nothing to open it: the trigger lives \
              in the header, and base draws none of its own"
         );
@@ -98,7 +98,7 @@ fn accordion_header(runtime: &Rc<ShellRuntime>, snapshot: Option<&RenderSnapshot
         return AccordionHeader::new(placeholder_trigger(slot));
     };
     if !matches!(node.component(), Some(Component::AccordionHeader)) {
-        tracing::warn!(
+        warn_once!(
             "an AccordionItem's `header` slot must be an AccordionHeader.new(trigger); a {} \
              there loses whatever it draws itself",
             node.component().map(Component::name).unwrap_or("(nothing)")
@@ -134,7 +134,7 @@ fn accordion_trigger(runtime: &Rc<ShellRuntime>, snapshot: Option<&RenderSnapsho
     let id = match node.component() {
         Some(Component::AccordionTrigger(id)) => SharedString::from(id.clone()),
         other => {
-            tracing::warn!(
+            warn_once!(
                 "an AccordionHeader's `trigger` must be an AccordionTrigger.new(id); a {} there \
                  is not rendered at all",
                 other.map(Component::name).unwrap_or("(nothing)")
@@ -155,7 +155,7 @@ fn accordion_trigger(runtime: &Rc<ShellRuntime>, snapshot: Option<&RenderSnapsho
             }
         });
     } else {
-        tracing::warn!(
+        warn_once!(
             "an AccordionTrigger with no `on_change` cannot open anything: the item's `open` \
              is the script's, and this is what asks it to flip"
         );
@@ -172,7 +172,7 @@ fn accordion_panel(runtime: &Rc<ShellRuntime>, snapshot: Option<&RenderSnapshot>
         return panel;
     };
     if !matches!(node.component(), Some(Component::AccordionPanel)) {
-        tracing::warn!(
+        warn_once!(
             "an AccordionItem's `panel` slot must be an AccordionPanel.new(); a {} there loses \
              whatever it draws itself",
             node.component().map(Component::name).unwrap_or("(nothing)")
@@ -211,6 +211,6 @@ fn placeholder_trigger_id(slot: SpecId) -> SharedString {
 
 /// A part reached outside the arrangement it belongs to.
 pub(in crate::materialize) fn orphan(component: &str, expected: &str) -> AnyElement {
-    tracing::warn!("{component} belongs in {expected}. Used as an ordinary child it draws nothing");
+    warn_once!("{component} belongs in {expected}. Used as an ordinary child it draws nothing");
     div().into_any_element()
 }

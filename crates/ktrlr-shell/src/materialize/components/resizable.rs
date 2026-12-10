@@ -111,7 +111,7 @@ fn panel(parts: NodeParts) -> ResizablePanel {
     // Like `Switch`, the panel is not an interactive element — it is a sized
     // box around one — so a state style on it has nowhere to land.
     if states.hover.is_some() || states.active.is_some() || states.focus.is_some() {
-        tracing::warn!("state styles on a resizable_panel are ignored; style an element inside it instead");
+        warn_once!("state styles on a resizable_panel are ignored; style an element inside it instead");
     }
 
     let mut panel = resizable_panel().visible(behavior.visible.unwrap_or(true));

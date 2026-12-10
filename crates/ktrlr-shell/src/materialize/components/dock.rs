@@ -80,13 +80,13 @@ pub(in crate::materialize) fn dock_area(
     // element here only positions it.
     warn_unhonoured_a11y(&behavior, "dock_area", &[]);
     if !children.is_empty() {
-        tracing::warn!(
+        warn_once!(
             "children are dropped on a dock_area: what it draws is the panels in its layout, \
              which are added with add_panel(...) rather than described"
         );
     }
     if states.hover.is_some() || states.active.is_some() || states.focus.is_some() {
-        tracing::warn!(
+        warn_once!(
             "state styles are ignored on a dock_area: it has no interactive state of its own. \
              Put them on the chrome you draw for it, or on an element around the area"
         );
@@ -124,14 +124,14 @@ pub(in crate::materialize) fn dock_area(
 pub(in crate::materialize) fn dock_content(refinement: gpui::StyleRefinement, behavior: Behavior, children: Children) -> AnyElement {
     warn_ignored_key(&behavior, "dock_content");
     if !children.is_empty() {
-        tracing::warn!(
+        warn_once!(
             "children are dropped on a dock_content(): it stands in for the dock's own content, \
              which base supplies"
         );
     }
 
     let Some(content) = crate::dock::take_dock_content() else {
-        tracing::warn!(
+        warn_once!(
             "dock_content() was used outside a dock's chrome handler, or twice inside one; the \
              dock's content is a single element and can only be placed once"
         );
@@ -191,7 +191,7 @@ fn wire(element: Stateful<Div>, contexts: Rc<DockContexts>, command: DockCommand
             // one this frame's chrome was drawn for, and the description this
             // element belongs to is that same frame's.
             let Some(drag) = contexts.tab_group(node).and_then(|group| group.drag_panel(index, cx)) else {
-                tracing::warn!(
+                warn_once!(
                     "drag_tab(group, {index}) names no panel in group {node}; the tab bar is \
                      being drawn from a layout that has already changed"
                 );

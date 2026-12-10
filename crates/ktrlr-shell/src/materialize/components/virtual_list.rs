@@ -93,13 +93,13 @@ use crate::{
 /// whatever its item renderer returns, and the list itself has no hit state.
 pub(in crate::materialize) fn warn_lazy_list_misuse(name: &str, children: &Children, states: &StateStyles) {
     if !children.is_empty() {
-        tracing::warn!(
+        warn_once!(
             "children are dropped on a {name}: its contents are whatever the item renderer \
              returns"
         );
     }
     if states.hover.is_some() || states.active.is_some() || states.focus.is_some() {
-        tracing::warn!(
+        warn_once!(
             "state styles are ignored on a {name}: it has no interactive state of its own. \
              Put them on the rows the item renderer returns, or on an element around the list"
         );
@@ -224,7 +224,7 @@ pub(in crate::materialize) fn render_range(
         // drops the surplus. Neither reads as "the renderer returned the wrong
         // number of rows", which is what it is.
         if described.roots().len() != range.len() {
-            tracing::warn!(
+            warn_once!(
                 "a virtual list's item renderer returned {} elements for items {}..{}; it is \
                  called once per visible range and must return one element per item in it",
                 described.roots().len(),

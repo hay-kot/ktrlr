@@ -7825,6 +7825,62 @@ export default class Toolbar extends View {
     assert_eq!(shows.get(), 2, "leaving the trigger must take the label away again");
 }
 
+/// A fault in a description is reported once, not on every frame that draws it:
+/// one `tooltip` on a `svg` once wrote 18k lines to a day's app.log.
+#[gpui::test]
+fn a_fault_in_a_description_is_logged_once_and_not_on_every_render(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::init(cx));
+
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r#"
+import { svg, View } from "gpui-kit";
+import { v_flex } from "gpui-base";
+
+export default class Icons extends View {
+  render(cx) {
+    return v_flex()
+      .child(svg("a.svg").size(12).tooltip("First"))
+      .child(svg("b.svg").size(12).tooltip("Second"));
+  }
+}
+"#;
+    let view_type = runtime.load_source("icons.js", source).expect("load");
+    let runtime_for_view = Rc::clone(&runtime);
+
+    let lines = LogLines::default();
+    let writer = lines.clone();
+    let subscriber = tracing_subscriber::fmt().with_writer(move || writer.clone()).with_ansi(false).finish();
+    tracing::subscriber::with_default(subscriber, || {
+        let (view, mut context) = cx.add_window_view(move |window, cx| {
+            let object = runtime_for_view.instantiate(&view_type, window, cx).expect("instantiate");
+            ScriptView::new(runtime_for_view, object)
+        });
+        draw(&mut context, &view);
+        for _ in 0..3 {
+            context.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+            draw(&mut context, &view);
+        }
+    });
+
+    let logged = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+    assert_eq!(logged.matches("`tooltip` is not wired on a svg").count(), 1, "{logged}");
+}
+
+#[derive(Clone, Default)]
+struct LogLines(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogLines {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 #[gpui::test]
 fn a_click_cancels_the_pending_native_tooltip(cx: &mut TestAppContext) {
     use gpui::{AnyView, App, Context, InteractiveElement as _, IntoElement, Render, StatefulInteractiveElement as _, Styled as _, Window, div};

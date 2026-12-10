@@ -47,7 +47,7 @@ pub(in crate::materialize) fn scrollbar(id: String, refinement: StyleRefinement,
     // it is a positioning box, so a state style here has nowhere to land.
     // Saying so beats dropping it without a word.
     if states.hover.is_some() || states.active.is_some() || states.focus.is_some() {
-        tracing::warn!(
+        warn_once!(
             "state styles on a Scrollbar are ignored; the bar's own colors come from the \
              theme's scrollbar tokens, and the element around it only positions it"
         );
@@ -164,7 +164,7 @@ fn warn_about_two_scrollers(identity: &ElementId, window: &mut Window, cx: &mut 
         return;
     }
     reported.update(cx, |reported, _| *reported = true);
-    tracing::warn!(
+    warn_once!(
         "{identity:?} names both a scroll area and a lazy list; each keeps scrolling, but a \
          Scrollbar of that name drives whichever was described last. Give one of them a name \
          of its own"
@@ -281,7 +281,7 @@ fn warn_if_unclaimed(target: &SharedString, handle: &SharedScroll, window: &mut 
             state.rendered_once = true;
         } else if unclaimed && !state.reported {
             state.reported = true;
-            tracing::warn!(
+            warn_once!(
                 "Scrollbar(\"{target}\") drives nothing: no element with id(\"{target}\") is \
                  scrolling, or the one that is has no size. A bar is paired with its scroll \
                  area by name, and the area owns the scrolling — give it \

@@ -73,7 +73,7 @@ pub(in crate::materialize) fn list(
     warn_unhonoured_a11y(&behavior, name, &[]);
     warn_lazy_list_misuse(name, &children, &states);
     if behavior.virtual_scroll.is_some() {
-        tracing::warn!(
+        warn_once!(
             "track_scroll is ignored on a {name}: its scroll position is GPUI's own, filed \
              under the id it was built with, which is where a Scrollbar of that name finds it"
         );
@@ -106,7 +106,7 @@ pub(in crate::materialize) fn list(
         }
         ListKind::Measured => {
             if behavior.item_to_measure_index.is_some() {
-                tracing::warn!(
+                warn_once!(
                     "with_item_to_measure_index is ignored on a list: it measures every item \
                      it draws, so there is no one item the rest are sized from. It is \
                      uniform_list that takes one"

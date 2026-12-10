@@ -29,7 +29,7 @@ pub(in crate::materialize) fn collapsible(refinement: StyleRefinement, behavior:
     // hover, active and focus have nowhere to land. As with `Switch`, saying so
     // beats dropping them without a word.
     if states.hover.is_some() || states.active.is_some() || states.focus.is_some() {
-        tracing::warn!("state styles on a Collapsible are ignored; put them on the element around it");
+        warn_once!("state styles on a Collapsible are ignored; put them on the element around it");
     }
 
     // Ordinary children first, then the content — base renders both in the
