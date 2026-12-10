@@ -639,7 +639,7 @@ macro_rules! builtin_modules {
         /// is told which it is talking to rather than only that the import
         /// failed.
         fn builtin_specifiers() -> String {
-            [$($module::SPECIFIER),+, crate::typings::COMPONENT_MODULE]
+            [$($module::SPECIFIER),+]
                 .map(|specifier| format!("`{specifier}`"))
                 .join(", ")
         }
@@ -652,7 +652,7 @@ macro_rules! builtin_modules {
         /// [`crate::RESERVED_SPECIFIERS`] honest.
         #[cfg(test)]
         fn builtin_specifier_list() -> Vec<&'static str> {
-            vec![$($module::SPECIFIER),+, crate::typings::COMPONENT_MODULE]
+            vec![$($module::SPECIFIER),+]
         }
 
         /// Which module exports `name`, if any.

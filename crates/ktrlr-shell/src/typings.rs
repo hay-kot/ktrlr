@@ -164,11 +164,6 @@ fn write_editor_config(directory: &Path) -> std::io::Result<Option<PathBuf>> {
     Ok(Some(path))
 }
 
-/// The module `gpui-kit.d.ts` declares for the inline-token types. No resolver
-/// answers to it, so a script cannot import it, but the name stays reserved so
-/// a host module cannot declare over it.
-pub(crate) const COMPONENT_MODULE: &str = "gpui-component";
-
 /// Emits the TypeScript declarations for the script API.
 ///
 /// The output is deterministic — no timestamps, no reflection order — so
@@ -213,10 +208,6 @@ pub(crate) fn declarations() -> String {
     out.push_str(BASE_SHARED_TYPES);
     out.push_str(INLINE_TOKEN_TYPES);
     out.push_str(BASE);
-    out.push_str("}\n\n");
-    let _ = writeln!(out, "declare module \"{COMPONENT_MODULE}\" {{");
-    out.push_str("  import { ClickEvent, Context, Element, NativeElement } from \"gpui-kit\";\n");
-    out.push_str(INLINE_TOKEN_TYPES);
     out.push_str("}\n\n");
     out.push_str("declare module \"gpui-shell\" {\n");
     out.push_str(&shell_types());
@@ -399,7 +390,7 @@ fn directories_importing_builtins(root: &Path) -> Vec<PathBuf> {
 
 /// The specifiers one `gpui-kit.d.ts` declares. A script importing any of them
 /// wants the file beside it.
-const BUILTIN_SPECIFIERS: [&str; 6] = ["gpui-kit", "gpui", "gpui-base", COMPONENT_MODULE, "gpui-shell", "gpui-fps"];
+const BUILTIN_SPECIFIERS: [&str; 5] = ["gpui-kit", "gpui", "gpui-base", "gpui-shell", "gpui-fps"];
 
 /// Whether a script imports one of the built-in modules.
 ///

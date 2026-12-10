@@ -737,7 +737,6 @@ pub const RESERVED_SPECIFIERS: &[&str] = &[
     "gpui-kit",
     "gpui",
     "gpui-base",
-    crate::typings::COMPONENT_MODULE,
     "gpui-shell",
     "gpui-fps",
     // The Standard Runtime.

@@ -22107,28 +22107,6 @@ declare module "gpui-base" {
 
 }
 
-declare module "gpui-component" {
-  import { ClickEvent, Context, Element, NativeElement } from "gpui-kit";
-
-  /** Half-open JavaScript UTF-16 string offsets, as used by slice(). */
-  export interface InputRange { start: number; end: number }
-  export interface InlineToken { id: string; text: string; label?: string }
-  export interface InlineTokenSpan { range: InputRange; token: InlineToken }
-  export interface InputContent { text: string; tokens: InlineTokenSpan[] }
-  export interface InlineTokenContext extends InlineTokenSpan {
-    selected: boolean; disabled: boolean; readonly: boolean;
-    line_height: number; available_width: number;
-  }
-  export interface InlineTokenClickEvent extends InlineTokenSpan {
-    bounds: { x: number; y: number; width: number; height: number };
-    modifiers: { shift: boolean; alt: boolean; control: boolean; platform: boolean };
-  }
-  export interface InlineTokenHoverEvent extends InlineTokenSpan {
-    hovered: boolean;
-    bounds: { x: number; y: number; width: number; height: number };
-  }
-}
-
 declare module "gpui-shell" {
   /** The string forms accepted by gpui-shell's length bridge. */
   export type LengthString = `${number}px` | `${number}rem` | `${number}%`;
