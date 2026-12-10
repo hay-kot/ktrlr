@@ -5,7 +5,7 @@
 use std::io;
 use std::path::Path;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use notify::{RecursiveMode, Watcher};
 
@@ -107,9 +107,19 @@ fn take(signal: Signal, watcher: &mut Option<notify::RecommendedWatcher>) -> boo
     }
 }
 
-/// The file's modified time and size, or None when it is missing: a change in either is an edit.
-fn stamp(path: &Path) -> Option<(Option<std::time::SystemTime>, u64)> {
-    std::fs::metadata(path).ok().map(|meta| (meta.modified().ok(), meta.len()))
+/// A file's modified time and size, or None when it is missing: a change in either is an edit. The daemon's other looks
+/// (`file.watch`, Drive, workflows, agent workspaces) compare the same pair, so a look and a watch never disagree on what
+/// counts as a change.
+pub type Stamp = Option<(Option<SystemTime>, u64)>;
+
+/// The [`Stamp`] of the file at `path`, following links.
+pub fn stamp(path: &Path) -> Stamp {
+    std::fs::metadata(path).ok().map(|meta| stamp_of(&meta))
+}
+
+/// The modified time and size of metadata already read, such as a directory entry's.
+pub fn stamp_of(meta: &std::fs::Metadata) -> (Option<SystemTime>, u64) {
+    (meta.modified().ok(), meta.len())
 }
 
 /// Watches the folder, because an editor that saves by renaming a new file over `file` ends the watch of the old file.

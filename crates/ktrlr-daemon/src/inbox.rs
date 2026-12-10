@@ -14,7 +14,7 @@ use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use ::inbox::github_client::{ItemRef, SearchKey};
 use ::inbox::graph;
@@ -1589,13 +1589,13 @@ fn start_watch(inner: &Arc<Inner>, folder: PathBuf) -> Option<Watch> {
 }
 
 /// The folder's workflow files, each with its modified time and size.
-fn workflow_files(folder: &Path) -> Vec<(PathBuf, Option<SystemTime>, u64)> {
+fn workflow_files(folder: &Path) -> Vec<(PathBuf, ktrlr_config_watch::Stamp)> {
     let mut files: Vec<_> = std::fs::read_dir(folder)
         .into_iter()
         .flatten()
         .flatten()
         .filter(|entry| entry.path().extension().is_some_and(|ext| ext == WORKFLOW_EXTENSION))
-        .filter_map(|entry| entry.metadata().ok().map(|meta| (entry.path(), meta.modified().ok(), meta.len())))
+        .filter_map(|entry| entry.metadata().ok().map(|meta| (entry.path(), Some(ktrlr_config_watch::stamp_of(&meta)))))
         .collect();
     files.sort();
     files

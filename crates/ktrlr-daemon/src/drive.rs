@@ -10,6 +10,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak, mpsc};
 use std::time::Duration;
 
+use ktrlr_config_watch::{Stamp, stamp_of};
+
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use ktrlr_drive::{DriveError, EntryKind as DriveKind, Index, Located, ProjectFiles, Root};
@@ -298,10 +300,6 @@ fn follow(root: &Path, mut seen: Arc<BTreeMap<PathBuf, Stamp>>, signals: &mpsc::
     }
 }
 
-/// A file's modified time and size. A folder counts by being there: its own time changes with every entry, which would
-/// report the folder instead of the document that changed.
-type Stamp = Option<(Option<std::time::SystemTime>, u64)>;
-
 /// Scans `root` and keeps the result for the handlers that would otherwise walk the tree.
 fn scan_and_share(root: &Path, inner: &Weak<Inner>) -> Arc<BTreeMap<PathBuf, Stamp>> {
     let writes = inner.upgrade().map_or(0, |inner| inner.drive_watch.writes.load(Ordering::Acquire));
@@ -366,11 +364,13 @@ fn scan(dir: &Path) -> BTreeMap<PathBuf, Stamp> {
             if meta.file_type().is_symlink() {
                 continue;
             }
+            // A folder counts by being there: its own time changes with every entry, which would report the folder instead
+            // of the document that changed.
             if meta.is_dir() {
                 pending.push(entry.path());
                 found.insert(entry.path(), None);
             } else {
-                found.insert(entry.path(), Some((meta.modified().ok(), meta.len())));
+                found.insert(entry.path(), Some(stamp_of(&meta)));
             }
         }
     }

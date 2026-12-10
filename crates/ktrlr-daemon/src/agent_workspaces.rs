@@ -366,7 +366,7 @@ fn look(watched: &[PathBuf]) -> Look {
             let in_plugin = entry.file_name() == PLUGIN_WORKSPACES || dir.file_name().is_some_and(|name| name == PLUGIN_WORKSPACES);
             if is_watched_file(&path) {
                 let meta = entry.metadata().ok();
-                seen.push((path, meta.map(|meta| (meta.modified().ok(), meta.len()))));
+                seen.push((path, meta.map(|meta| ktrlr_config_watch::stamp_of(&meta))));
             } else if in_plugin {
                 seen.push((path, None));
             }

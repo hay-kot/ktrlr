@@ -9,7 +9,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, Weak, mpsc};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
+
+use ktrlr_config_watch::{Stamp, stamp};
 
 use ktrlr_ops::core::drive::{FileWatch as FileWatchOp, FileWatchOut};
 use ktrlr_ops::core::machines::LOCAL;
@@ -50,12 +52,6 @@ struct Watched {
     dir: PathBuf,
     /// The file's modified time and size at the last look, or None while it is missing.
     stamp: Stamp,
-}
-
-type Stamp = Option<(Option<SystemTime>, u64)>;
-
-fn stamp(path: &Path) -> Stamp {
-    std::fs::metadata(path).ok().map(|meta| (meta.modified().ok(), meta.len()))
 }
 
 pub(crate) fn handlers(router: &mut Router) {
