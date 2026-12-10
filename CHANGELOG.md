@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Drive
+
+#### Improvements
+
+- An open Drive document is read again only when its own file changes, or the whole project does. A change to another file, or to the Drive folder, no longer reads the document, its links, its glossary terms and its comments again. On a Drive folder in iCloud, this happened every few seconds.
+
 ### Sessions
 
 #### Improvements

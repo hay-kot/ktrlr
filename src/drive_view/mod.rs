@@ -162,6 +162,8 @@ pub struct DriveView {
     focus: FocusHandle,
     /// The `drive.changed` counts this view last read at: the project list's and the shown project's.
     seen: (u64, u64),
+    /// `daemon::drive_document_changes` for the shown document when this view last read it.
+    document_seen: u64,
     /// How far into the daemon's log of moves this view has read, so each move reaches it once.
     moves_cursor: u64,
     /// `daemon::connects()` when this view last read everything: a reconnect reads it all again.
@@ -371,6 +373,7 @@ impl DriveView {
             cursor: None,
             by_keyboard: ByKeyboard::default(),
             seen: (0, 0),
+            document_seen: 0,
             moves_cursor: crate::daemon::drive_moves_now(),
             connects: crate::daemon::connects(),
             daemon_starting: || crate::daemon::status().state == "starting",
@@ -544,6 +547,7 @@ impl DriveView {
             self.document = Some(Load::Loading);
         }
         self.path = Some(path.clone());
+        self.document_seen = crate::daemon::drive_document_changes(&project, &path);
         let (asked_project, asked_path) = (project.clone(), path.clone());
         self.load(
             window,
@@ -1591,13 +1595,17 @@ impl DriveView {
         self.memories_changed(window, cx);
         let Some(project) = self.project.clone() else { return };
         // A read that failed (the daemon was still starting, a machine was offline) is tried again on the next change.
-        let failed = matches!(self.entries, Load::Failed(_)) || matches!(self.document, Some(Load::Failed(_)));
-        if failed || crate::daemon::drive_changes(Some(&project)) != self.seen.1 || root_moved {
+        let document_failed = matches!(self.document, Some(Load::Failed(_)));
+        if document_failed || matches!(self.entries, Load::Failed(_)) || crate::daemon::drive_changes(Some(&project)) != self.seen.1 || root_moved {
             self.load_entries(window, cx);
             self.run_search(window, cx);
-            if let Some(path) = self.path.clone() {
-                self.read(path, window, cx);
-            }
+        }
+        // Reading the document again also resolves its links, matches its terms and reads its comments: only a change
+        // that names it, or the whole project, does that.
+        if let Some(path) = self.path.clone()
+            && (document_failed || crate::daemon::drive_document_changes(&project, &path) != self.document_seen)
+        {
+            self.read(path, window, cx);
         }
     }
 
@@ -2397,6 +2405,72 @@ mod tests {
 
     /// Every `Fake::memories` call, from every test.
     static MEMORY_LISTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// One project with one document, under an id no other test counts changes for, that counts its reads.
+    struct OneDocument {
+        reads: std::sync::atomic::AtomicUsize,
+    }
+
+    const ONE_DOCUMENT: &str = "local/drive/one-document";
+
+    impl Backend for OneDocument {
+        fn projects(&self) -> Result<Projects, String> {
+            let project = Project { id: ONE_DOCUMENT.into(), machine: "local".into(), kind: super::data::ProjectKind::Repo, name: "one-document".into(), documents: 2, root: None };
+            Ok(Projects { projects: vec![project], unreachable: vec![] })
+        }
+
+        fn list(&self, _: &str) -> Result<Vec<Entry>, String> {
+            Ok(vec![entry("plan.md", Kind::Markdown), entry("other.md", Kind::Markdown)])
+        }
+
+        fn read(&self, project: &str, path: &str) -> Result<Document, ReadError> {
+            self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(Document { project: project.into(), path: path.into(), kind: Kind::Markdown, title: None, front_matter: None, body: "# Plan\n".into(), modified: String::new(), pixels: None })
+        }
+
+        fn file(&self, _: &str, path: &str) -> Result<FileBytes, FileError> {
+            Err(FileError::NotFound(path.into()))
+        }
+
+        fn mkdir(&self, _: &str, _: &str) -> Result<Vec<String>, WriteError> {
+            unreachable!()
+        }
+
+        fn move_to(&self, _: &str, _: &str, _: &str, _: bool) -> Result<Moved, WriteError> {
+            unreachable!()
+        }
+
+        fn delete(&self, _: &str, _: &str) -> Result<(), WriteError> {
+            unreachable!()
+        }
+    }
+
+    #[gpui::test]
+    fn the_shown_document_is_read_again_only_when_a_change_names_it(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let fake = Arc::new(OneDocument { reads: Default::default() });
+        let backend: Arc<dyn Backend> = fake.clone();
+        let (view, cx) = cx.add_window_view(|window, cx| DriveView::new(backend, &json!({}), window, cx));
+        cx.run_until_parked();
+        view.update_in(cx, |v, window, cx| v.read("plan.md".into(), window, cx));
+        cx.run_until_parked();
+        let reads = || fake.reads.load(std::sync::atomic::Ordering::SeqCst);
+        let read_once = reads();
+        let change = |project: Option<&str>, paths: &[&str], cx: &mut gpui::VisualTestContext| {
+            crate::daemon::count_drive_paths_change_for_test(project, paths);
+            view.update_in(cx, |v, window, cx| v.changed(window, cx));
+            cx.run_until_parked();
+        };
+
+        change(Some(ONE_DOCUMENT), &["other.md"], cx);
+        assert_eq!(reads(), read_once, "another document of the project changed");
+        change(None, &["*"], cx);
+        assert_eq!(reads(), read_once, "something under the Drive root changed");
+        change(Some(ONE_DOCUMENT), &["plan.md"], cx);
+        assert_eq!(reads(), read_once + 1, "the shown document changed");
+        change(Some(ONE_DOCUMENT), &[], cx);
+        assert_eq!(reads(), read_once + 2, "an event that names no paths counts for the whole project");
+    }
 
     #[gpui::test]
     fn the_memories_row_opens_the_projects_memories_and_a_document_takes_the_reader_back(cx: &mut gpui::TestAppContext) {

@@ -787,6 +787,11 @@ struct Shared {
     /// How many `drive.changed` events each Drive project (by id) has had, and under `None` the ones that can change the
     /// project list: a Drive view reads again when the count it last saw moves.
     drive_changes: HashMap<Option<String>, u64>,
+    /// How many `drive.changed` events named each document, by project id and path; `*` counts the ones that named the
+    /// whole project. A Drive view reads its shown document again only when this moves, so a change to another file of
+    /// the project, or under the Drive root, does not read it, resolve its links, match its terms and read its comments
+    /// again (t-gfzr70ti: an iCloud Drive root sent such changes every few seconds).
+    drive_path_changes: HashMap<(String, String), u64>,
     /// How many `inbox.*` events came, from any machine: the inbox panel and the inbox views read again when it moves.
     inbox_changes: u64,
     /// How many `memory.*` events came, from any machine: the Drive view's Memories page reads again when it moves.
@@ -909,6 +914,7 @@ impl Shared {
             workflow_tags: Vec::new(),
             schedule_changes: HashMap::new(),
             drive_changes: HashMap::new(),
+            drive_path_changes: HashMap::new(),
             drive_comment_changes: HashMap::new(),
             inbox_changes: 0,
             memory_changes: 0,
@@ -976,6 +982,14 @@ impl Shared {
             self.asks.insert(id, ask);
         } else {
             self.asks.remove(&id);
+        }
+    }
+
+    /// An event that names no paths counts for the whole project.
+    fn count_drive_paths(&mut self, project: &str, paths: Vec<&str>) {
+        let paths = if paths.is_empty() { vec!["*"] } else { paths };
+        for path in paths {
+            *self.drive_path_changes.entry((project.to_owned(), path.to_owned())).or_default() += 1;
         }
     }
 
@@ -1047,6 +1061,9 @@ impl Shared {
             }
         } else if kind == "drive.changed" {
             *self.drive_changes.entry(data["project"].as_str().map(str::to_owned)).or_default() += 1;
+            if let Some(project) = data["project"].as_str() {
+                self.count_drive_paths(project, data["paths"].as_array().map(|paths| paths.iter().filter_map(Value::as_str).collect()).unwrap_or_default());
+            }
             self.note_drive_moves(&data);
         } else if kind == "drive.comments_changed" {
             if let (Some(project), Some(path)) = (data["project"].as_str(), data["path"].as_str()) {
@@ -1351,6 +1368,13 @@ pub fn drive_changes(project: Option<&str>) -> u64 {
     shared().drive_changes.get(&project.map(str::to_owned)).copied().unwrap_or_default()
 }
 
+/// How many `drive.changed` events named the document `path` of `project`, or the whole project.
+pub fn drive_document_changes(project: &str, path: &str) -> u64 {
+    let shared = shared();
+    let count = |path: &str| shared.drive_path_changes.get(&(project.to_owned(), path.to_owned())).copied().unwrap_or_default();
+    count(path) + count("*")
+}
+
 /// How many `drive.comments_changed` events named the document `path` of `project`.
 pub fn drive_comment_changes(project: &str, path: &str) -> u64 {
     shared().drive_comment_changes.get(&(project.to_owned(), path.to_owned())).copied().unwrap_or_default()
@@ -1426,7 +1450,17 @@ pub fn count_memory_change_for_test() {
 /// Counts a `drive.changed` without waking the watchers, which belong to views in other tests on other threads.
 #[cfg(test)]
 pub fn count_drive_change_for_test(project: Option<&str>) {
-    *shared().drive_changes.entry(project.map(str::to_owned)).or_default() += 1;
+    count_drive_paths_change_for_test(project, &[]);
+}
+
+/// As `count_drive_change_for_test`, for an event that names `paths`.
+#[cfg(test)]
+pub fn count_drive_paths_change_for_test(project: Option<&str>, paths: &[&str]) {
+    let mut shared = shared();
+    *shared.drive_changes.entry(project.map(str::to_owned)).or_default() += 1;
+    if let Some(project) = project {
+        shared.count_drive_paths(project, paths.to_vec());
+    }
 }
 
 pub fn with_workspaces<T>(f: impl FnOnce(&Workspaces) -> T) -> T {
