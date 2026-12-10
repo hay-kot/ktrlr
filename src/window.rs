@@ -1258,7 +1258,8 @@ impl AppWindow {
                         let plugins = mods::publish_plugins(crate::daemon::plugin_changes());
                         // A mod that waits on the daemon (the welcome's Next) reads its state through `updates()`.
                         let updates = mods::publish_updates(serde_json::to_value(crate::daemon::status()).unwrap_or_default());
-                        if mods::publish_daemon_machines(Value::Array(crate::daemon::with_machines(|m| m.list()))) || workspaces || notifications || plugins || updates {
+                        let surfaces = mods::publish_surfaces(crate::daemon::surface_hashes());
+                        if mods::publish_daemon_machines(Value::Array(crate::daemon::with_machines(|m| m.list()))) || surfaces || workspaces || notifications || plugins || updates {
                             this.refresh_snapshot_mods(cx);
                         }
                         this.ask_plugin_roots(window, cx);
@@ -5198,6 +5199,7 @@ impl AppWindow {
             .collect();
         let mut changed = mods::publish_machines(Value::Array(machines));
         changed |= mods::publish_daemon_machines(Value::Array(crate::daemon::with_machines(|m| m.list())));
+        changed |= mods::publish_surfaces(crate::daemon::surface_hashes());
         changed |= mods::publish_workspaces(startable_workspaces());
         changed |= mods::publish_notifications(self.notifications_value());
         changed |= mods::publish_plugins(crate::daemon::plugin_changes());
@@ -6156,9 +6158,15 @@ impl AppWindow {
         }
     }
 
+    fn can_resume_on(on: Option<&str>) -> bool {
+        let machine = on.unwrap_or(crate::daemon::LOCAL_MACHINE);
+        crate::daemon::supports(machine, "session.open", Some("resume")).inspect_err(|reason| tracing::info!("reopening fresh: {reason}")).is_ok()
+    }
+
     fn spawn_in_session(&mut self, program: Program, session: &str, ctx: &str, on: Option<&str>, size: Option<(u16, u16)>, resume: Option<&str>) -> Result<Spawned, String> {
         let mut params = json!({ "session": session, "terminal": program.name, "tab": crate::mirror::local(ctx, on) });
-        if let Some(id) = resume {
+        // A machine whose ktrl predates `resume` would refuse the whole call: its agent starts fresh instead.
+        if let Some(id) = resume.filter(|_| Self::can_resume_on(on)) {
             params["resume"] = json!(id);
         }
         if let Some(argv) = program.argv.filter(|a| !a.is_empty()) {

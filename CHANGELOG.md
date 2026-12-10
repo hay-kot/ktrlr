@@ -8,6 +8,16 @@
 
 - Shipped mods (the sidebar, page bar, menus and the rest) and the app's own screens now run from the app itself instead of copies in `~/.config/ktrlr/mods`. A layout that names a shipped mod always finds it, also on the first start after a mod is renamed. Old copies are removed once if untouched; an edited one becomes `<name>-edited`. A folder in `mods/` with a shipped mod's name runs instead of it, so a clone stays yours.
 
+### Machines
+
+#### Features
+
+- `ktrl machine surface <machine>` lists the ops and input fields a machine's ktrl accepts, also for a machine whose ktrl is older than this one. Mods ask `supports(op, { on, field })` and fade what an older machine can't do, with a tooltip that says to update it.
+
+#### Fixes
+
+- A reopened agent tab on a machine whose ktrl can't resume a conversation now starts the agent fresh there, instead of failing to open.
+
 ## [0.1.216] - 2026-12-10
 
 ### Sessions

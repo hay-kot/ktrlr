@@ -215,6 +215,7 @@ impl Catalog {
                 info::<core::machines::MachineConnect>(),
                 info::<core::machines::MachineRename>(),
                 info::<core::machines::MachineWhich>(),
+                info::<core::machines::MachineSurface>(),
                 info::<core::paths::DaemonPaths>(),
                 info::<core::debug::DebugStats>(),
                 info::<core::debug::DebugProfile>(),

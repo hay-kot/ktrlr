@@ -770,6 +770,8 @@ struct Shared {
     review_changes: HashMap<String, u64>,
     tasks: Tasks,
     task_groups: TaskGroups,
+    /// What each linked machine's ktrl accepts, by the surface hash `machine.list` gives (`machine.surface`).
+    surfaces: HashMap<String, std::sync::Arc<ktrlr_proto::surface::Surface>>,
     sessions: Sessions,
     runs: Runs,
     workspaces: Workspaces,
@@ -894,6 +896,7 @@ impl Shared {
             review_changes: HashMap::new(),
             tasks: Tasks::default(),
             task_groups: TaskGroups::new(),
+            surfaces: HashMap::new(),
             sessions: Sessions::default(),
             runs: Runs::default(),
             workspaces: Workspaces::default(),
@@ -962,6 +965,7 @@ impl Shared {
                 self.note_config_error(config["error"].as_str());
             }
             self.machines.replace(seq, snapshot.machines.unwrap_or_default());
+            request_surfaces();
             self.pins.replace(seq, &snapshot.pins.unwrap_or_default());
         }
     }
@@ -1084,6 +1088,7 @@ impl Shared {
             request_task_groups();
             let removed = (kind == "machine.removed").then(|| data["name"].as_str().map(str::to_owned)).flatten();
             let left = self.machines.apply(seq, &kind, data).is_some();
+            request_surfaces();
             if let Some(name) = removed {
                 self.sessions.forget(&name);
                 self.runs.forget(&name);
@@ -1742,6 +1747,9 @@ pub fn start() {
     if let Err(e) = std::thread::Builder::new().name("ktrl-group-kv".into()).spawn(group_kv_loop) {
         tracing::warn!("cannot start the group colours thread: {e}");
     }
+    if let Err(e) = std::thread::Builder::new().name("ktrl-surfaces".into()).spawn(surfaces_loop) {
+        tracing::warn!("cannot start the machine surfaces thread: {e}");
+    }
     if let Err(e) = std::thread::Builder::new().name("ktrl-task-groups".into()).spawn(task_groups_loop) {
         tracing::warn!("cannot start the task groups thread: {e}");
     }
@@ -1998,6 +2006,76 @@ pub fn ask_pending(id: &str) -> bool {
 }
 
 static TASK_GROUPS_REFRESH: LazyLock<(async_channel::Sender<()>, async_channel::Receiver<()>)> = LazyLock::new(|| async_channel::bounded(1));
+
+static SURFACES_REFRESH: LazyLock<(async_channel::Sender<()>, async_channel::Receiver<()>)> = LazyLock::new(|| async_channel::bounded(1));
+
+fn request_surfaces() {
+    let _ = SURFACES_REFRESH.0.try_send(());
+}
+
+/// Reads `machine.surface` for each machine whose surface hash the app has not seen, when the machine list changes. A
+/// surface is the same for every machine with its hash, so a reconnect to the same build reads nothing.
+fn surfaces_loop() {
+    while SURFACES_REFRESH.1.recv_blocking().is_ok() {
+        let wanted: Vec<(String, String)> = {
+            let s = shared();
+            s.machines.items.iter().filter_map(|(name, m)| Some((name.clone(), m["surface"].as_str()?.to_owned()))).filter(|(_, hash)| !s.surfaces.contains_key(hash)).collect()
+        };
+        for (machine, hash) in wanted {
+            let read = ktrlr_client::connect_existing(&crate::mods::daemon_paths(), &client_name()).and_then(|mut client| client.call("machine.surface", json!({ "machine": machine })));
+            match read {
+                Ok(reply) if reply["hash"] == hash.as_str() => {
+                    let surface = ktrlr_proto::surface::Surface {
+                        ops: serde_json::from_value(reply["ops"].clone()).unwrap_or_default(),
+                        capabilities: serde_json::from_value(reply["capabilities"].clone()).unwrap_or_default(),
+                    };
+                    change(|s| {
+                        s.surfaces.insert(hash, std::sync::Arc::new(surface));
+                    });
+                }
+                Ok(_) => {}
+                Err(e) => tracing::info!("machine.surface {machine}: {}", e.message),
+            }
+        }
+    }
+}
+
+/// Whether `machine`'s ktrl takes `op`, and with `field` (a dotted input path) when one is given. Err is the reason, for
+/// a faded row's tooltip. This computer, a machine the app does not know and one whose surface it has not read answer
+/// Ok: the hub checks every call it forwards anyway, and answers `unsupported` for what the machine lacks.
+pub fn supports(machine: &str, op: &str, field: Option<&str>) -> Result<(), String> {
+    shared().supports(machine, op, field)
+}
+
+/// The hashes of every surface the app has read, sorted.
+pub fn surface_hashes() -> Value {
+    let mut hashes: Vec<String> = shared().surfaces.keys().cloned().collect();
+    hashes.sort();
+    json!(hashes)
+}
+
+/// Whether `machine`'s ktrl has the capability (`memories`, `events`), as `supports` answers.
+pub fn supports_capability(machine: &str, capability: &str) -> Result<(), String> {
+    shared().lacks(machine, |surface| !surface.has_capability(capability))
+}
+
+impl Shared {
+    fn supports(&self, machine: &str, op: &str, field: Option<&str>) -> Result<(), String> {
+        self.lacks(machine, |surface| !surface.has_op(op) || field.is_some_and(|f| !surface.has_field(op, f)))
+    }
+
+    fn lacks(&self, machine: &str, missing: impl FnOnce(&ktrlr_proto::surface::Surface) -> bool) -> Result<(), String> {
+        let Some(row) = self.machines.items.get(machine) else { return Ok(()) };
+        let Some(surface) = row["surface"].as_str().and_then(|hash| self.surfaces.get(hash)) else { return Ok(()) };
+        if !missing(surface) {
+            return Ok(());
+        }
+        Err(match row["version"].as_str() {
+            Some(version) => format!("{machine} runs ktrl {version}: update it to use this"),
+            None => format!("{machine}'s ktrl is too old for this: update it to use this"),
+        })
+    }
+}
 
 fn request_task_groups() {
     let _ = TASK_GROUPS_REFRESH.0.try_send(());
@@ -2798,6 +2876,28 @@ mod tests {
         assert_eq!(s.runs.items.keys().collect::<Vec<_>>(), ["r-1"], "box's running run is dropped, local's stays");
         assert_eq!(s.sessions.seqs["local"], 5, "each machine counts its own seq");
         assert_eq!(s.sessions.seqs["box"], 9);
+    }
+
+    #[test]
+    fn a_machine_supports_only_what_its_surface_names_and_an_unknown_one_everything() {
+        use ktrlr_proto::surface::Surface;
+        let mut s = Shared::new();
+        let machines = vec![
+            json!({"name": "box", "link": "connected", "version": "0.1.170", "surface": "h-old"}),
+            json!({"name": "new", "link": "connected", "surface": "h-unread"}),
+            json!({"name": "ancient", "link": "connected"}),
+        ];
+        s.apply_snapshot(1, Snapshot { machines: Some(machines), ..snapshot("local", vec![], vec![]) });
+        let old = Surface { ops: [("session.open".to_owned(), vec!["session".to_owned(), "terminal".to_owned()])].into(), capabilities: vec!["events".to_owned()] };
+        s.surfaces.insert("h-old".to_owned(), std::sync::Arc::new(old));
+
+        assert_eq!(s.supports("box", "session.open", None), Ok(()));
+        assert_eq!(s.supports("box", "session.open", Some("resume")), Err("box runs ktrl 0.1.170: update it to use this".to_owned()));
+        assert!(s.supports("box", "memory.list", None).is_err(), "an op it lacks");
+        assert_eq!(s.lacks("box", |surface| !surface.has_capability("memories")), Err("box runs ktrl 0.1.170: update it to use this".to_owned()));
+        for machine in ["local", "new", "ancient", "gone"] {
+            assert_eq!(s.supports(machine, "session.open", Some("resume")), Ok(()), "{machine}: this computer, an unread surface, none, or not linked");
+        }
     }
 
     #[test]

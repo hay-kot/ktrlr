@@ -1214,6 +1214,8 @@ pub struct Snapshot {
     pub machines: Value,
     /// The machines the daemon links to, each as `machine.list` has it.
     pub daemon_machines: Value,
+    /// The surface hashes the app has read, so `supports()` answers again when one arrives.
+    surfaces: Value,
     /// The agent workspaces of every machine that can start a chat now: { id, machine, name }.
     pub workspaces: Value,
     /// { unread, changed } of the daemon's notification history.
@@ -1246,6 +1248,7 @@ impl Default for Snapshot {
             spaces: json!([]),
             machines: json!([]),
             daemon_machines: json!([]),
+            surfaces: json!([]),
             workspaces: json!([]),
             notifications: json!({ "unread": 0, "badge": 0, "changed": 0 }),
             plugins: json!({ "changed": 0 }),
@@ -1306,6 +1309,9 @@ pub fn publish_machines(v: Value) -> bool {
 }
 pub fn publish_daemon_machines(v: Value) -> bool {
     publish("daemonMachines", |s| (std::mem::replace(&mut s.daemon_machines, v.clone()), v))
+}
+pub fn publish_surfaces(v: Value) -> bool {
+    publish("surfaces", |s| (std::mem::replace(&mut s.surfaces, v.clone()), v))
 }
 pub fn publish_workspaces(v: Value) -> bool {
     publish("workspaces", |s| (std::mem::replace(&mut s.workspaces, v.clone()), v))
@@ -2325,6 +2331,23 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .function("layoutOptions", reader(reads.clone(), "layoutOptions", |s| &s.layout_options))
         .function("layouts", |_| Ok(to_host(&json!(crate::window::layout_names()))))
         .function("features", reader(reads.clone(), "features", |s| &s.features))
+        .function("supports", {
+            let reads = reads.clone();
+            move |a| {
+                // Read for their live dependencies: the answer changes when a machine's surface does.
+                let _ = read_value(&reads, "daemonMachines", |s| &s.daemon_machines);
+                let _ = read_value(&reads, "surfaces", |s| &s.surfaces);
+                let op = a.string(0)?.to_owned();
+                let options = a.get(1).map(from_host).unwrap_or_default();
+                let machine = options["on"].as_str().unwrap_or(crate::daemon::LOCAL_MACHINE);
+                let answer =
+                    crate::daemon::supports(machine, &op, options["field"].as_str()).and_then(|()| options["capability"].as_str().map_or(Ok(()), |c| crate::daemon::supports_capability(machine, c)));
+                Ok(to_host(&match answer {
+                    Ok(()) => json!({ "supported": true }),
+                    Err(reason) => json!({ "supported": false, "reason": reason }),
+                }))
+            }
+        })
         .function("pages", |_| {
             let kinds = crate::pages::kinds();
             Ok(to_host(&Value::Array(crate::pages::load(&kinds).shown(&kinds))))

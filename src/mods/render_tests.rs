@@ -161,6 +161,7 @@ fn fixture(populated: bool, props: Value, update: Value) -> BTreeMap<String, Val
         ("featureEnabled".into(), json!(true)),
         ("modEnabled".into(), json!(true)),
         ("nodeEnabled".into(), json!(true)),
+        ("supports".into(), json!({ "supported": true })),
         ("pages".into(), json!([{ "id": "code", "layout": "code", "title": "Code", "icon": "code", "feature": "sessions", "pinned": true, "active": true }])),
         ("views".into(), json!({ "code": [], "tasks": [] })),
         ("viewKinds".into(), json!([{ "kind": "tasks", "title": "Tasks", "icon": "tasks" }])),

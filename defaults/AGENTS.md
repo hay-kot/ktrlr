@@ -3009,7 +3009,12 @@ All of it is in `ktrlr.d.ts`. In short:
   `{ id, title, about, experimental, enabled, adds }`; `adds` lists its `mods`, `layouts`, `sections` (the sidebar sections it owns, by block id), `commands`, `settings` and `pages`), `featureEnabled(id)` and
   `modEnabled(name)` (false when a feature that is off owns the mod: hide
   your buttons and menu entries for it), `nodeEnabled(id)` (the same for a
-  layout node).
+  layout node), `supports(op, { on, field?, capability? })` (whether machine
+  `on`'s ktrl takes the op, its input field and the capability:
+  `{ supported, reason? }`. This computer and a machine whose surface is not
+  known yet support everything. Fade a row or button that an older machine
+  can't do, in place, with `reason` as its tooltip ("box runs ktrl 0.1.170:
+  update it to use this"), never hide it).
   `focused().agent` is the agent an agent block shows.
   `focused().space`/`tab` describe the current window context. With a layout terminal
   block focused, `pane` and `shown` are null; `terminal` and `cwd` describe that block,
@@ -4796,6 +4801,10 @@ its own. Its run shows which: `Add to herdr-core`, `Check the core session`,
 - A launcher or popup that should run there needs its program on that
   machine: `ktrl machine which lazygit --machine box` looks for it the way
   the launcher does.
+- `ktrl machine surface box` lists the ops and input fields that machine's ktrl
+  accepts, even when it is older than this one. A call it lacks fails with
+  `unsupported` and names `ktrl machine update box`. A reopened agent tab on a
+  machine whose ktrl can't resume a conversation starts the agent fresh.
 - `ktrl daemon paths --machine box` lists the files, folders, binaries and
   databases that machine's daemon uses (config folder, data folder, databases
   with their sizes, socket, log, Drive and checkout roots), as paths there. A

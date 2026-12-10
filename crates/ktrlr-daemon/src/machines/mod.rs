@@ -38,7 +38,8 @@ use std::time::{Duration, Instant};
 use ktrlr_kernel::Timestamp;
 use ktrlr_ops::core::machines::{
     LOCAL, LinkState, MachineAdd, MachineAddIn, MachineAddOut, MachineConnect, MachineConnectIn, MachineConnectOut, MachineList, MachineListOut, MachineOwner, MachineRemove, MachineRemoveIn,
-    MachineRemoveOut, MachineRename, MachineRenameIn, MachineRenameOut, MachineUpdate, MachineUpdateIn, MachineUpdateOut, MachineView, MachineWhich, MachineWhichIn, MachineWhichOut, Skew,
+    MachineRemoveOut, MachineRename, MachineRenameIn, MachineRenameOut, MachineSurface, MachineSurfaceIn, MachineSurfaceOut, MachineUpdate, MachineUpdateIn, MachineUpdateOut, MachineView,
+    MachineWhich, MachineWhichIn, MachineWhichOut, Skew,
 };
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use runs::Links;
@@ -934,6 +935,22 @@ pub fn machine_handlers(router: &mut Router) {
     router.bind_free::<MachineConnect>(|inner, _, input| connect(inner, input));
     router.bind_free::<MachineRename>(|inner, _, input| rename(inner, input));
     router.bind_free::<MachineWhich>(|_, _, input| which(input));
+    router.bind_free::<MachineSurface>(|inner, _, input| surface_of(inner, input));
+}
+
+/// The hub answers from what it keeps, so an older machine whose ktrl has no such op still has an answer.
+fn surface_of(inner: &Inner, input: MachineSurfaceIn) -> Result<MachineSurfaceOut, RpcError> {
+    let surface = if input.machine == LOCAL {
+        let own = crate::surface::own();
+        Some((own.hash.clone(), Arc::new(own.surface.clone())))
+    } else {
+        let hash = inner.state().links.entries.get(&input.machine).map(|entry| entry.surface.clone()).ok_or_else(|| route::not_linked(&input.machine))?;
+        hash.and_then(|hash| inner.machines.surfaces.cached(&hash).map(|surface| (hash, surface)))
+    };
+    Ok(match surface {
+        Some((hash, surface)) => MachineSurfaceOut { machine: input.machine, hash: Some(hash), ops: surface.ops.clone(), capabilities: surface.capabilities.clone() },
+        None => MachineSurfaceOut { machine: input.machine, hash: None, ops: BTreeMap::new(), capabilities: Vec::new() },
+    })
 }
 
 #[cfg(test)]

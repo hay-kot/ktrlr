@@ -433,6 +433,54 @@ impl Op for MachineWhich {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct MachineSurfaceIn {
+    /// The machine whose surface to read. Default: local, the daemon's own machine.
+    #[serde(default = "local")]
+    #[arg(index = 1, default_value = LOCAL)]
+    pub machine: String,
+}
+
+impl Validate for MachineSurfaceIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check_machine(&self.machine)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct MachineSurfaceOut {
+    pub machine: String,
+    /// The surface's hash, as `machine.list` gives it. Absent when this daemon does not know the machine's surface: a
+    /// machine that is not connected yet, or one whose ktrl predates surfaces. A client then treats every op as
+    /// supported, as the hub forwards such a machine's calls unchecked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hash: Option<String>,
+    /// Every op the machine's ktrl serves, with the dotted paths of its input fields (`size`, `size.cols`).
+    #[serde(default)]
+    pub ops: std::collections::BTreeMap<String, Vec<String>>,
+    /// Behavior no op or field shows (`events`, `memories`).
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+}
+
+pub struct MachineSurface;
+
+impl Op for MachineSurface {
+    const SPEC: Spec = Spec {
+        name: "machine.surface",
+        effect: Effect::Read,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "List the ops and input fields a machine's ktrl accepts",
+        guidance: "Answers the machine's surface: every op its ktrl serves with the dotted paths of its input fields, and its capabilities. \
+                   The hub keeps each linked machine's surface from its hello, so this works for an older machine whose ktrl lacks the op. \
+                   A client checks it before it offers a feature on another machine; a call the surface lacks fails with unsupported. \
+                   hash is absent when the surface is not known (not connected yet, or a ktrl that predates surfaces): treat everything as supported then.",
+    };
+    type In = MachineSurfaceIn;
+    type Out = MachineSurfaceOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct MachineRenameIn {
     /// The machine's name now.
     #[arg(index = 1)]

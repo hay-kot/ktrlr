@@ -1105,6 +1105,25 @@ fn two_machines_machine_which() {
 }
 
 #[test]
+fn two_machines_machine_surface() {
+    let machines = Machines::new();
+    machines.local.list_machine_in_core(REMOTE);
+    machines.local.write_daemon_json(&json!({"machines": {REMOTE: {"argv": machines.remote.stdio_argv()}}}));
+    machines.local.wait_for_link(REMOTE, "connected");
+    let listed = machines.local.json(&["machine", "list"]);
+    let linked = listed["machines"].as_array().unwrap().iter().find(|m| m["name"] == REMOTE).cloned().unwrap();
+
+    let here = machines.local.json(&["machine", "surface"]);
+    assert!(here["machine"] == "local" && here["ops"]["session.open"].as_array().is_some_and(|f| f.contains(&json!("resume"))), "{here}");
+    let there = machines.local.json(&["machine", "surface", REMOTE]);
+    assert_eq!((&there["machine"], &there["hash"]), (&json!(REMOTE), &linked["surface"]), "the hash machine.list gives: {there}");
+    assert_eq!(there["ops"], here["ops"], "one build on both");
+
+    let nowhere = machines.local.run(&["machine", "surface", "nowhere"]);
+    assert_eq!(nowhere.status.code(), Some(3), "{}", String::from_utf8_lossy(&nowhere.stderr));
+}
+
+#[test]
 fn two_machines_daemon_paths() {
     let machines = Machines::new();
     machines.local.list_machine_in_core(REMOTE);

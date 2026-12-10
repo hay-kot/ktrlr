@@ -371,7 +371,7 @@ those files or the generated guide. The app rewrites them on start.
   and Drive are single (one tab); Code, Tasks and layouts of your own (root
   `"page": {"title", "icon"}`) open several at once: `page.open {kind}` (shows an open tab of the kind;
   `new: true` adds one),
-  `page.select {id}`, `page.move {id, index}`, `page.close {id}`, `tab.reopen` (the last closed page tab, tab, pane or stopped session, newest first; Cmd+Shift+T on macOS), `tab.close_others|close_right|duplicate|menu {id?}`, `page.close_others|close_right {id?}`,
+  `page.select {id}`, `page.move {id, index}`, `page.close {id}`, `tab.reopen` (the last closed page tab, tab, pane or stopped session, newest first; Cmd+Shift+T on macOS; an agent resumes its conversation, or starts fresh on a machine whose ktrl can't resume: `ktrl machine surface <machine>`), `tab.close_others|close_right|duplicate|menu {id?}`, `page.close_others|close_right {id?}`,
   `page.rename {id?, name}` (empty: the page's own name),
   `page.filter {id?, filter}` (what a Code tab's sidebar lists, sessions,
   chats, terminals and Pinned alike: machine:, repo:, tag:, status:,

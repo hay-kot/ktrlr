@@ -425,6 +425,7 @@ Core ops. herdr-core owns the list of machines (`hc machine ls`); the daemon kee
 | `machine.remove` | `hc machine rm`, then closes the link and forgets the machine's id |
 | `machine.connect` | Reconnects now, skipping the backoff, and answers `{ machine }` when the attempt has ended. `accept` takes a changed `machine_id` |
 | `machine.rename` | `hc machine rename`, then moves the link and the machine's id to the new name |
+| `machine.surface` | `{ machine, hash, ops, capabilities }`: every op the machine's ktrl serves with the dotted paths of its input fields, and its capabilities. The hub answers from the surface it keeps for each link (never forwarded), so a machine whose ktrl predates the op still has an answer. `hash` is absent while the surface is not known (not connected yet, or a ktrl without surfaces): then treat everything as supported. The app reads it when a machine's `surface` hash in `machine.list` changes, and fades what that machine can't do |
 | `machine.which` | Runs `command -v <command>` in the person's login shell on `machine` (default `local`; the hub forwards it there) and answers `{ machine, command, found }`, where `found` is null when the program is missing. Launchers call it before they start on a machine |
 | `port.list` | `{ forwards }`: the ports of other machines that this computer forwards now, each `{ machine, port, local_port, url, started_at }`. `machine` narrows it. A forward whose ssh ended is gone from the list |
 | `port.forward` | Runs `ssh -N -L` from this computer to the machine's ssh target, so `url` here reaches `localhost:<port>` on the machine, for a dev server you want in a browser. `local_port` picks the port here (default: a free one). Only a machine reached over ssh can forward, not one added with `--via`. A live forward of the same machine and port answers as it is; a taken `local_port` is a `conflict`, and ssh that cannot log in without asking, or does not start forwarding within the deadline, is `unavailable`. The forward lasts until `port.close` or until this daemon stops |
@@ -609,6 +610,7 @@ Every op in the catalog, in catalog order, with its layer, toolset, effect and s
 | `machine.list` | core | machines | read | List the machines and the state of the link to each. Described above. |
 | `machine.remove` | core | machines | write | Close the link to a machine and forget it. Described above. |
 | `machine.rename` | core | machines | write | Give a machine a new name. Described above. |
+| `machine.surface` | core | machines | read | List the ops and input fields a machine's ktrl accepts. Described above. |
 | `machine.update` | core | machines | write | Update herdr-core and ktrl on a machine to this daemon's versions. Described above. |
 | `machine.which` | core | machines | read | Find whether a program is installed on a machine. Described above. |
 | `memory.add` | core | memories | write | Add a memory: a lesson learned about a repository. Described above. |

@@ -43,7 +43,7 @@ export function hc(args: string[]): Promise<ExecResult>;
  *  (the name now reaches another daemon: connect with `accept`), needs_login, host_key or
  *  not_installed. `core_state`, `target` and `core_version` are herdr-core's facts; `version` is
  *  the machine's ktrl. `error` says why a link is not connected. `outdated`: `machine.update` would
- *  bring it to this daemon's version (no ktrl, incompatible, or connected with another version);
+ *  bring it to this daemon's version (no ktrl, incompatible, or connected with an older version);
  *  false while offline or connecting, and for a machine its own app owns. `owner`: `app` when an
  *  installed Ktrlr app on the machine owns its daemon and updates it from `channel` (`stable` or
  *  `dev`); `machine.update` refuses such a machine. `ktrl` otherwise. */
@@ -653,6 +653,14 @@ export interface Feature {
 /** Every feature, in registry order. Live, without reloading the mod.
  *  Turn one on or off with `run("feature.set", { id, enabled })`. */
 export function features(): Feature[];
+
+/** Whether `on`'s ktrl takes `op` (and its input `field`, a dotted path such as `resume`, and
+ *  the `capability`), from the surface the machine sent (`machine.surface`). Live: it answers
+ *  again when the machine's ktrl changes. This computer always supports everything, and so does a
+ *  machine whose surface is not known yet (the daemon refuses what it lacks with `unsupported`).
+ *  Fade what an unsupported machine can't do, in place, with `reason` as its tooltip ("box runs
+ *  ktrl 0.1.180: update it to use this"); don't hide it. `on` defaults to `local`. */
+export function supports(op: string, options?: { on?: string; field?: string; capability?: string }): { supported: boolean; reason?: string };
 
 /** Whether a feature is on. Unknown ids are on: nothing can turn them off. */
 export function featureEnabled(id: string): boolean;

@@ -74,7 +74,7 @@ fn a_machine_in_cores_list_links_and_machine_list_shows_it_connected() {
 fn a_linked_machine_lists_its_surface_and_how_its_version_compares() {
     let machines = Machines::new();
     box_listed(&machines.local);
-    let older = [("KTRLR_TEST_VERSION", "0.0.1"), ("KTRLR_TEST_SURFACE_DROP", "session.open.resume")];
+    let older = [("KTRLR_TEST_VERSION", "0.0.1"), ("KTRLR_TEST_SURFACE_DROP", "session.open.resume, machine.surface")];
     machines.local.write_daemon_json(&config(&machines.remote.stdio_argv_with(&older), json!({})));
 
     let linked = wait_for_link(&machines.local, REMOTE, "connected");
@@ -89,6 +89,13 @@ fn a_linked_machine_lists_its_surface_and_how_its_version_compares() {
     let surface: Value = serde_json::from_slice(&std::fs::read(&cached).expect("the hub caches the surface by hash")).unwrap();
     let open = surface["ops"]["session.open"].as_array().unwrap();
     assert!(open.contains(&json!("session")) && !open.contains(&json!("resume")), "{open:?}");
+
+    // The hub answers from its cache, so a machine whose ktrl has no machine.surface still has one.
+    let read = machines.local.json(&["machine", "surface", REMOTE]);
+    assert_eq!(read["hash"], hash, "{read}");
+    let open = read["ops"]["session.open"].as_array().unwrap();
+    assert!(open.contains(&json!("session")) && !open.contains(&json!("resume")), "{open:?}");
+    assert!(read["ops"].get("machine.surface").is_none(), "what the machine serves, not what the hub does");
 }
 
 /// A newer ktrl on a machine is not outdated: updating it from here would install an older one (t-roqixcfe).

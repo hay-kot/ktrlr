@@ -18819,6 +18819,65 @@
       "toolset": "machines"
     },
     {
+      "effect": "read",
+      "guidance": "Answers the machine's surface: every op its ktrl serves with the dotted paths of its input fields, and its capabilities. The hub keeps each linked machine's surface from its hello, so this works for an older machine whose ktrl lacks the op. A client checks it before it offers a feature on another machine; a call the surface lacks fails with unsupported. hash is absent when the surface is not known (not connected yet, or a ktrl that predates surfaces): treat everything as supported then.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "default": "local",
+            "description": "The machine whose surface to read. Default: local, the daemon's own machine.",
+            "type": "string"
+          }
+        },
+        "title": "MachineSurfaceIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "machine.surface",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "capabilities": {
+            "default": [],
+            "description": "Behavior no op or field shows (`events`, `memories`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "hash": {
+            "description": "The surface's hash, as `machine.list` gives it. Absent when this daemon does not know the machine's surface: a\nmachine that is not connected yet, or one whose ktrl predates surfaces. A client then treats every op as\nsupported, as the hub forwards such a machine's calls unchecked.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "type": "string"
+          },
+          "ops": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "default": {},
+            "description": "Every op the machine's ktrl serves, with the dotted paths of its input fields (`size`, `size.cols`).",
+            "type": "object"
+          }
+        },
+        "required": [
+          "machine"
+        ],
+        "title": "MachineSurfaceOut",
+        "type": "object"
+      },
+      "summary": "List the ops and input fields a machine's ktrl accepts",
+      "toolset": "machines"
+    },
+    {
       "effect": "write",
       "guidance": "Moves core's entry to the ktrlr session when it is in another, runs `hc machine update`, installs ktrl in ~/.local/share/ktrlr/bin there with hc and herdr-core linked beside it, then reconnects the link. Offer it when a machine reports incompatible or an older version. Terminals on the machine keep running. Refused for a machine whose own Ktrlr app owns its daemon (`owner: app` in machine.list): that app updates it.",
       "input_schema": {
