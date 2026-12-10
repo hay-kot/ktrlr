@@ -5,78 +5,65 @@ description: Go through the welcome, start a coding session in one of your repos
 
 # Your first session
 
-In this tutorial you go through ktrlr's welcome, start a coding session in one of your repos, give an agent a small job, and review what it changed. You need ktrlr [installed](install.md), a git repo in a folder such as `~/code`, and one agent CLI that you are already logged in to: Claude Code, Codex or pi.
+Start a session in a repo, give an agent a small job, and review its changes.
+
+You need ktrlr [installed](install.md), a git repo, and one agent CLI that you are logged in to: Claude Code, Codex or pi.
 
 ## Go through the welcome
 
 1. Open **Ktrlr**.
 
-    The welcome opens on its first step, **Which agents do you use?** It lists the agents it found on this computer, each one ticked.
+    The welcome opens on **Which agents do you use?** It lists the agents on this computer.
 
     ![The welcome's first step: a Your name field set to demo, and Claude, Codex and Pi ticked, each with Ask, Auto-edit and Full access, and Claude's circle filled as the default.](../assets/shots/shot-first-session-welcome.webp)
 
-2. Check **Your name**. It starts as your login name, and memories you write carry it.
+2. Check **Your name**. Your memories show this name.
+3. Tick the agents you use. Click the circle beside the default agent.
+4. Keep **Ask** for each agent. The agent then asks before it edits a file or runs a command.
+5. Click **Next**.
+6. On **Let your agents drive Ktrlr**, keep **ktrl tools** and **Skills** ticked. Click **Next**.
 
-3. Leave ticked the agents you use, and click the circle beside the one new sessions should start. For each agent, keep **Ask**: the agent asks before it edits a file or runs a command.
+    These let an agent use `ktrl`. Your `~/.claude` and `~/.codex` do not change.
 
-4. Click **Next**.
+7. On **Where are your repos?**, tick the folder with your repo. To add a folder, type it and click **Add**.
+8. Click **Next**.
+9. On **What do you want to see?**, keep **Coding sessions** on. Click **Next**.
 
-    **Let your agents drive Ktrlr** shows **ktrl tools** and **Skills** for each agent you picked. With them, an agent in a session can see its session, tasks and Drive through `ktrl`. Your `~/.claude` and `~/.codex` stay as they are.
+    **Ready** checks the app, the ktrl daemon, herdr-core and your agents. A green dot is a pass.
 
-5. Leave both ticked and click **Next**.
-
-    **Where are your repos?** lists the folders it found that hold git repos, with a count for each, and the repos it found under **Found:**.
-
-6. Tick the folder that holds your repo. If it is not in the list, type it in **Add a folder, such as ~/work** and click **Add**.
-
-7. Click **Next**.
-
-    **What do you want to see?** lists the features you can turn on or off.
-
-8. Leave **Coding sessions** on and click **Next**.
-
-    **Ready** checks that the app, the ktrl daemon, herdr-core and your agents work together. Each check has a dot: green when it is fine.
-
-9. Click **New session**.
-
-    The welcome closes and the **New session** dialog opens.
+10. Click **New session**.
 
 ## Start a coding session
 
-1. In **Repository**, pick your repo. Type to search the list.
+1. In **Repository**, pick your repo.
+2. In **Prompt**, type a small job, such as `Add a lint target to the Makefile and run it in CI.`
+3. Check that **Agent** shows your default agent.
+4. Press <kbd>Cmd</kbd>+<kbd>Enter</kbd> (<kbd>Ctrl</kbd>+<kbd>Enter</kbd> on Linux), or click **Create session**.
 
-2. In **Prompt**, describe a small job, such as `Add a lint target to the Makefile and run it in CI.`
-
-    **Session name** takes its name from the first line of the prompt when you leave it empty.
-
-3. Check that **Agent** shows the agent you picked as the default.
-
-4. Click **Create session**, or press <kbd>Cmd</kbd>+<kbd>Enter</kbd> (<kbd>Ctrl</kbd>+<kbd>Enter</kbd> on Linux).
-
-    ktrlr makes a checkout of the repo for the session, so the copy in your repo folder stays as it is. Then it starts the agent there with your prompt and opens the session on the **Code** page.
+    ktrlr makes a new checkout of the repo and starts the agent in it. Your repo folder does not change.
 
 ## Watch the agent work
 
-The session shows the agent's tab, where you see the agent read files, make changes and run commands. A shell tab in the same checkout sits beside it.
+The agent's tab shows the agent at work. A shell tab in the same checkout is beside it.
 
-In the **Sessions** section of the sidebar, the session shows under its repo, with the agent as a row under it. That row shows what the agent is doing: working, needs you, or done (a check). Because you picked **Ask**, the agent stops to ask before it edits a file or runs a command. Answer it in its tab.
+In the sidebar, under **Sessions**, the agent's row shows its status: working, needs you, or done. With **Ask**, the agent stops before each edit or command. Answer it in its tab.
 
-## See what changed
+## Review the changes
 
-The bar under the session shows its branch, the next git step (such as a commit) and the lines changed against the default branch, such as `+9 -0`.
+The bar under the session shows the branch and the lines changed, such as `+9 -0`.
 
-1. Click the line count in the bar.
+1. Click the line count.
 
-    The **Diff** tab opens. It lists every changed file on the left and shows all of them in one stream on the right.
+    The **Diff** tab opens with every changed file.
 
     ![The Diff tab of a session in acme/infra: ci.yml and Makefile in the file list, the added setup-go cache step and lint target in green, and the bar under it showing the branch ci/cache-go-build and +9 -0.](../assets/shots/shot-first-session-diff.webp)
 
-2. Read each file. To fold a file you have read, tick **Viewed** in its header.
+2. Read each file. Tick **Viewed** to fold a file.
 
-The Diff tab is for review: it does not stage or commit. To have the agent fix something, tell it in its tab. To commit, ask the agent or use the shell tab.
+The Diff tab does not stage or commit. To get a change, tell the agent in its tab. To commit, ask the agent or use the shell tab.
 
 ## Next
 
-- [Set up with an agent](setup-with-an-agent.md): let the Ktrlr agent set up the rest, such as other machines and features.
-- [Memories](../guides/memories.md): keep what agents learn about your repo for later sessions.
-- [App and mod guide](../docs/guide.md): everything the app and `ktrl` can do.
+- [Set up with an agent](setup-with-an-agent.md): let an agent set up machines and features.
+- [Memories](../guides/memories.md): keep what agents learn about a repo.
+- [App and mod guide](../docs/guide.md): all that the app and `ktrl` can do.

@@ -5,29 +5,27 @@ description: Find any command in the command palette, see the default keys on ma
 
 # Keys and the palette
 
-Every action in ktrlr is a command, and the command palette finds any of them by name, with its key beside it. To change a key, edit `keys.json` in your config home; the window picks up the change as you save.
+Every action is a command. The command palette finds it by name, with its key beside it.
 
 ![The command palette: scopes All, Go to, Actions and Keys across the top, a search field, the tabs of the session login-limit, then the Tab commands with their keys.](../assets/shots/shot-keys-palette.webp)
 
 ## Use the command palette
 
-Press <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> on Linux) and type. Letters match in order, so `spr` finds **Split right**. <kbd>Enter</kbd> runs the highlighted row, the arrow keys move, and <kbd>Esc</kbd> closes. With nothing typed, your recent picks come first.
-
-The scopes across the top narrow the list. Press <kbd>Tab</kbd> or <kbd>Shift</kbd>+<kbd>Tab</kbd> to switch, or type the scope's prefix first:
+Press <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> on Linux) and type. Letters match in order, so `spr` finds **Split right**. <kbd>Tab</kbd> or <kbd>Shift</kbd>+<kbd>Tab</kbd> switches scope. Or type a scope's prefix first:
 
 | Scope | Prefix | Lists |
 | --- | --- | --- |
-| **All** | | Everything below. |
-| **Go to** | `@` | Sessions, chats and their tabs by name, plus new work: **New session...**, **New terminal**, a new view tab, a new terminal on another machine, a new chat in each workspace. <kbd>Ctrl</kbd>+<kbd>D</kbd> closes the highlighted tab. |
-| **Actions** | `>` | Commands, such as **Split right**, **Duplicate layout** or **What's new**. A command that needs a name asks for it. |
-| **Mods** | `+` | Entries that mods add. Shows only when a mod adds some. |
+| **All** | | Everything. |
+| **Go to** | `@` | Sessions, chats, tabs, and new work. <kbd>Ctrl</kbd>+<kbd>D</kbd> closes the highlighted tab. |
+| **Actions** | `>` | Commands. A command that needs a name asks for one. |
+| **Mods** | `+` | Entries that mods add. |
 | **Keys** | `?` | Every command that has a key. |
 
-<kbd>Cmd</kbd>+<kbd>P</kbd> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> on Linux) opens the palette on **Go to**. <kbd>Cmd</kbd>+<kbd>/</kbd> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>/</kbd> on Linux) opens **Keys**, a sheet of every bound key.
+<kbd>Cmd</kbd>+<kbd>P</kbd> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> on Linux) opens **Go to**. <kbd>Cmd</kbd>+<kbd>/</kbd> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>/</kbd> on Linux) opens **Keys**.
 
 ## The default keys
 
-The keys you use most, per platform. The palette's **Keys** scope lists all of them for your version.
+The **Keys** scope lists all keys for your version.
 
 | Action | macOS | Linux |
 | --- | --- | --- |
@@ -48,13 +46,11 @@ The keys you use most, per platform. The palette's **Keys** scope lists all of t
 | Zoom in, out, reset | <kbd>Cmd</kbd>+<kbd>=</kbd>, <kbd>Cmd</kbd>+<kbd>-</kbd>, <kbd>Cmd</kbd>+<kbd>0</kbd> | <kbd>Ctrl</kbd>+<kbd>=</kbd>, <kbd>Ctrl</kbd>+<kbd>-</kbd>, <kbd>Ctrl</kbd>+<kbd>0</kbd> |
 | Rename tab, rename session | <kbd>F2</kbd>, <kbd>Shift</kbd>+<kbd>F2</kbd> | the same |
 
-The keys for tabs, panes, copy, paste and search are in [Terminals and panes](terminals.md#split-move-and-close-panes). The Diff and Inbox views have their own single-letter keys while they have the keyboard.
-
-On macOS the menu bar runs the same commands and shows the key `keys.json` binds to each.
+Keys for panes, copy, paste and search are in [Terminals and panes](terminals.md#split-move-and-close-panes).
 
 ## Change a key
 
-`keys.json` sits in your config home (`~/.config/ktrlr/keys.json`). On Linux ktrlr starts from `defaults/keys.json`, on macOS from `keys.macos.json`, both in the [ktrlr repo](https://github.com/hay-kot/ktrlr/tree/main/defaults). The file has sections, and each maps a key to an action:
+`keys.json` is in `~/.config/ktrlr/`. It starts from `defaults/keys.json` on Linux and `keys.macos.json` on macOS, both in the [ktrlr repo](https://github.com/hay-kot/ktrlr/tree/main/defaults). Each section maps a key to an action:
 
 ```json
 {
@@ -65,57 +61,51 @@ On macOS the menu bar runs the same commands and shows the key `keys.json` binds
 }
 ```
 
-Sections:
+| Section | Applies |
+| --- | --- |
+| `global` | Anywhere in the window. |
+| `terminal` | While a terminal has the keyboard. |
+| `layout:<name>` | While that layout shows. |
+| `view:<kind>` | While a view of that kind has the keyboard. |
+| `mod:<name>` | While that mod has the keyboard. |
 
-- `global`: anywhere in the window.
-- `terminal`: while a terminal has the keyboard.
-- `layout:<name>`: while that layout shows.
-- `view:<kind>`: while a view of that kind has the keyboard, such as `view:diff`.
-- `mod:<name>`: while that mod has the keyboard.
-
-The more specific section wins: `terminal` over `layout:<name>` over `global`.
+The more specific section wins: `terminal`, then `layout:<name>`, then `global`.
 
 An action is one of:
 
-- A command, such as `tab.new`. `name:value` fills the command's first argument: `pane.split:right`, `tab.select:2`, `tab.move:-1`.
-- `send:<text>`, which types the text into the terminal.
-- `terminal`, which hands the key to the program.
-- `<mod>.<command>`, which goes to that mod.
+- A command, such as `tab.new`. `name:value` sets its first argument: `pane.split:right`, `tab.select:2`.
+- `send:<text>`: types the text into the terminal.
+- `terminal`: gives the key to the program.
+- `<mod>.<command>`: goes to that mod.
 
-For named or typed arguments, write an object instead of a string:
+For named arguments, write an object:
 
 ```json
 "ctrl-shift-r": { "command": "layout.resize", "args": { "id": "sidebar", "px": 240 } }
 ```
 
-A binding the command refuses shows an error toast when you press it, and the key does not reach the program.
-
 !!! warning
-    Plain <kbd>Ctrl</kbd>+letter keys go to the program unless you bind them, and shells and editors rely on many of them (<kbd>Ctrl</kbd>+<kbd>C</kbd>, <kbd>D</kbd>, <kbd>R</kbd>, <kbd>W</kbd>, <kbd>A</kbd>, <kbd>E</kbd> and more). Binding one takes it from every terminal.
+    Plain <kbd>Ctrl</kbd>+letter keys go to the program unless you bind them. Shells and editors use many of them. If you bind one, no terminal gets it.
 
-### Your file and new defaults
-
-While your `keys.json` matches a shipped default byte for byte, ktrlr upgrades it to the new defaults on each update. Once you edit it, even whitespace, the file is yours: ktrlr never replaces it, and you add new default keys by hand. A file that does not parse keeps the last good keys and writes why to `keys.error`.
+After you edit `keys.json`, updates never replace it: add new default keys by hand. If it does not parse, ktrlr keeps the last good keys and writes `keys.error`.
 
 ## From an agent or the CLI
-
-`ktrlr commands` prints every command with its arguments and what it does, and `ktrlr do` runs one:
 
 ```sh
 ktrlr commands
 ktrlr do app.palette '{"scope": "keys"}'
 ```
 
-The [Commands](../docs/commands.md) reference has the same list, and the [keys section of the App and mod guide](../docs/guide.md#keys-keysjson) the full format.
+See [Commands](../docs/commands.md) and the [keys section of the App and mod guide](../docs/guide.md#keys-keysjson).
 
 ## Settings and files
 
 | Setting or file | What it does |
 | --- | --- |
-| `keys.json` | Your keys. Applies when you save. |
-| `keys.error` | Why the last edit to `keys.json` was refused. |
-| **Settings > Keyboard** | macOS only: whether Option acts as Alt in terminals (`option_as_alt` in `settings.json`). |
-| `settings.json` `launchers` | Popup terminals for TUIs, each a command `launcher.<id>` you can bind. |
+| `keys.json` | Your keys. |
+| `keys.error` | Why the last edit was refused. |
+| **Settings > Keyboard** | macOS: Option as Alt (`option_as_alt`). |
+| `settings.json` `launchers` | Popup terminals, each a command `launcher.<id>`. |
 
 ## Related
 

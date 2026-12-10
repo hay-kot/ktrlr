@@ -129,7 +129,11 @@ tables = {}
 toc.permalink = true
 pymdownx.highlight.anchor_linenums = true
 pymdownx.inlinehilite = {}
-pymdownx.superfences = {}
+# Mermaid fences render as diagrams (docs-style: no ASCII art). The theme
+# loads mermaid from unpkg.com, only on pages that have a diagram.
+pymdownx.superfences.custom_fences = [
+  { name = "mermaid", class = "mermaid", format = "pymdownx.superfences.fence_code_format" },
+]
 pymdownx.details = {}
 
 [[project.extra.social]]

@@ -5,57 +5,62 @@ description: The app, the ktrl daemon, herdr-core and your machines, what each o
 
 # How ktrlr works
 
-ktrlr is three programs: the window (`ktrlr`), a daemon that keeps your work (`ktrl`), and herdr-core, which runs every terminal. The window only shows things. Your sessions, tasks and documents live in a daemon on the machine they belong to, so they keep going when the window closes, and an agent or a script can reach them as well as you can.
+ktrlr is three programs: the window (`ktrlr`), a daemon that keeps your work (`ktrl`), and herdr-core, which runs every terminal. Your work lives in a daemon on its machine, so it keeps going when the window closes.
 
 ## Three programs
 
-```text
-              ktrlr app (this computer)
-             /                         \
-   herdr-core client                daemon socket
-           |                             |
-  herdr-core (local) --ssh--+     ktrl daemon (local) --ssh--+
-                            |                                |
-                  herdr-core on box              ktrl daemon on box
+```mermaid
+flowchart TB
+  app["ktrlr app (this computer)"]
+  subgraph local["This computer"]
+    core["herdr-core"]
+    daemon["ktrl daemon"]
+  end
+  subgraph box["Machine: box"]
+    boxcore["herdr-core"]
+    boxdaemon["ktrl daemon"]
+  end
+  app -->|terminals| core
+  app -->|ops and events| daemon
+  core -->|ssh| boxcore
+  daemon -->|ssh| boxdaemon
 ```
 
-- **herdr-core** (`hc`) runs terminals and the programs in them: shells, agents, dev servers. It keeps them alive when the window closes or updates, and it reports each agent's status (working, blocked, done, idle). ktrlr runs stock [herdr-core](https://github.com/herdrdev/herdr-core) in its own core session, `ktrlr`, so it never mixes with another herdr client on the same computer.
-- **The ktrl daemon** keeps everything else: coding sessions and chats, tasks, Drive, memories, reviews, runs, inboxes and workflows, agent workspaces and their schedules, plugins and each machine's `daemon.json`. It runs as `ktrl daemon run`, and it starts terminals by asking core, never by owning them.
-- **The app** (`ktrlr`) is the window. It draws what core and the daemon tell it, and sends your clicks back as commands and daemon ops.
+- **herdr-core** (`hc`) runs terminals and keeps them alive when the window closes or updates. It reports each agent's status. ktrlr runs stock [herdr-core](https://github.com/herdrdev/herdr-core) in its own core session, `ktrlr`.
+- **The ktrl daemon** keeps everything else: sessions, chats, tasks, Drive, memories, reviews, runs, inboxes, workflows, agent workspaces, plugins and each machine's `daemon.json`. It runs as `ktrl daemon run`. It asks core to start terminals.
+- **The app** (`ktrlr`) is the window. It draws what core and the daemon send, and sends your clicks back as commands and daemon ops.
 
-The app starts the daemon when it opens, replaces one older than itself, and links its own `ktrl` at `~/.local/bin/ktrl`. Every `ktrl` command also starts the daemon when it is not running.
+The app starts the daemon and links its own `ktrl` at `~/.local/bin/ktrl`. Every `ktrl` command also starts a stopped daemon.
 
 ## The app is a view
 
-The app holds no domain data. A session list, a task board or a Drive document is an answer to a daemon op, and the app redraws when the daemon sends an event. If something needs data the app does not have, the fix is a new daemon op, not a file the app reads on its own.
+The app holds no domain data. A session list, a task board or a Drive document is the answer to a daemon op. The app redraws when the daemon sends an event.
 
-What the app does keep is how this screen looks: your settings, keys, layouts, mods and which features are on, plus focus, zoom and the open page tabs. Those files live in the config folder, `~/.config/ktrlr`, on the computer with the window. A session's tabs and splits are not app state: each machine's core keeps them, so every screen connected to that machine shows the same tabs.
-
-That split is why the window can close, crash or update without losing work. Terminals keep running in core, sessions and tasks stay in the daemon, and the window picks them up again when it opens.
+The app keeps only how this screen looks: settings, keys, layouts, mods, features, focus and page tabs. A session's tabs and splits live in each machine's core. So the window can close, crash or update without losing work.
 
 ## The daemon is the backend for any client
 
-The daemon serves one catalog of ops (`task.create`, `session.send`, `drive.read` and about 240 more) three ways:
+The daemon serves one catalog of ops (`task.create`, `session.send`, `drive.read` and about 240 more) in three ways:
 
-- on a local socket, as JSON-RPC, for the app and your own clients ([the ktrl daemon protocol](../docs/ktrl-protocol.md));
-- on the command line, as `ktrl <noun> <verb>`;
-- as MCP tools, with `ktrl mcp`.
+- JSON-RPC on a local socket ([the ktrl daemon protocol](../docs/ktrl-protocol.md)).
+- `ktrl <noun> <verb>` on the command line.
+- MCP tools, with `ktrl mcp`.
 
-All three are the same ops with the same inputs, so nothing the app does is out of reach for an agent or a script. [Use ktrlr from an agent](../agents/ktrl.md) covers the command line and the MCP server.
+An agent or a script can do all that the app does. See [Use ktrlr from an agent](../agents/ktrl.md).
 
 ## Each machine runs a daemon
 
-A machine is a computer ktrlr reaches over ssh: a server, a second laptop, a VM. Each one runs its own herdr-core and its own ktrl daemon. When you add one (**Settings > Machines**, or `ktrl machine add box`), ktrlr adds it to core and puts a matching `ktrl` on it, copied from this computer or downloaded from ktrlr's GitHub release for that platform.
+A machine is a computer that ktrlr reaches over ssh. Each runs its own herdr-core and ktrl daemon. When you add one (**Settings > Machines**, or `ktrl machine add box`), ktrlr adds it to core and puts a matching `ktrl` on it.
 
-The daemon on the computer with the window is the hub. It links to every other machine's daemon with `ssh <machine> ktrl daemon stdio`, merges their lists and events, and sends each call to the machine it names. Your local core does the same for terminals.
+The daemon on the computer with the window is the hub. It links to each machine's daemon with `ssh <machine> ktrl daemon stdio`, merges their lists and events, and sends each call to the machine it names. Machines never talk to each other.
 
-Work belongs to the machine that runs it. A session on `box` has its checkout, its terminals and its agent on `box`, and uses `box`'s git and `gh` logins. Tasks, Drive documents, memories and inboxes made on `box` live in `box`'s daemon. Machines never talk to each other: only the hub talks to each of them, so an agent on `box` sees `box`'s data and not your laptop's.
+Work belongs to the machine that runs it. A session on `box` has its checkout, terminals and agent on `box`, and uses `box`'s git and `gh` logins. Its tasks, Drive documents, memories and inboxes live in `box`'s daemon.
 
-When a machine goes offline, lists show its sessions, tasks and memories from the hub's last copy, marked stale, and a change to it fails at once with "nothing changed".
+When a machine is offline, lists show its data from the hub's last copy, marked stale. A change to it fails with "nothing changed".
 
 ## Ids name their machine
 
-Every id the daemon answers starts with the machine it lives on, as the hub names it:
+Every id starts with the machine it lives on, as the hub names it:
 
 | Id | What it is |
 | --- | --- |
@@ -65,7 +70,7 @@ Every id the daemon answers starts with the machine it lives on, as the hub name
 | `box/t7` | Terminal 7 in `box`'s core |
 | `box/drive/acme/api` | The Drive project for `acme/api` on `box` |
 
-Pass a qualified id to any command and it runs on that machine. A bare id (`t-1a2b`) means this machine. Lists merge every machine and give each row a `machine` field, and create commands take `--machine` to pick one (default `local`).
+A command with a qualified id runs on that machine. A bare id (`t-1a2b`) means this machine. Create commands take `--machine` (default `local`).
 
 ## Where your data lives
 
@@ -74,35 +79,33 @@ Each machine has two folders:
 | Folder | Default | Holds |
 | --- | --- | --- |
 | Config folder | `~/.config/ktrlr` | `settings.json`, `keys.json`, layouts, mods, `features.json`, `daemon.json`, the agent guide (`AGENTS.md`) and the app's own state. |
-| Data folder | `~/.local/share/ktrlr` | The daemon's SQLite databases (tasks, sessions, runs, memories, reviews, inbox, key/value records, the Drive index), `daemon.log`, session checkouts (`repos`), Drive (`drive`) and installed plugins. |
+| Data folder | `~/.local/share/ktrlr` | The daemon's SQLite databases, `daemon.log`, session checkouts (`repos`), Drive (`drive`) and installed plugins. |
 
-To see every path on a machine, with what exists and how big it is:
+To see every path on a machine:
 
 ```sh
 ktrl daemon paths
 ktrl daemon paths --machine box
 ```
 
-`KTRLR_APP_HOME` moves both (the data folder goes to `<app home>/data`), and `KTRLR_DATA_HOME` moves the data folder alone. The data folder holds prompts, comments and task text in plain form, so the daemon keeps it private to you (mode 0700 on macOS and Linux). [Security and privacy](../docs/security.md#what-stays-on-disk) lists every file.
+`KTRLR_APP_HOME` moves both (the data folder goes to `<app home>/data`). `KTRLR_DATA_HOME` moves the data folder alone. The data folder holds prompts, comments and task text in plain form. It is mode 0700 on macOS and Linux. See [Security and privacy](../docs/security.md#what-stays-on-disk).
 
 ## Plugins and mods
 
-ktrlr changes through two layers, so you add to it without rebuilding it:
-
-- A **mod** is a small JavaScript program, on gpui-kit, that draws part of the window: a pane, a sidebar section, a bar button, a dialog. The page bar, the tab bar, the status bar, menus and toasts of the default window are shipped mods. Mods run in the app on the computer with the window.
-- A **plugin** is a folder that bundles agent workspaces, workflows, mods, layouts, skills and commands, so one idea lives in one place. You turn a plugin on per machine, and that machine's daemon runs what it brings.
+- A **mod** is a small JavaScript program, on gpui-kit, that draws part of the window. It runs in the app. The default window's bars, menus and toasts are shipped mods.
+- A **plugin** is a folder that bundles agent workspaces, workflows, mods, layouts, skills and commands. You turn it on per machine, and that machine's daemon runs it.
 
 Both run with your access, like a shell script. See [Layouts and mods](../docs/mods.md) and [Security and privacy](../docs/security.md).
 
 ## What talks to the network
 
-The ktrlr app has no analytics or telemetry, and it sends nothing to herdr. (The website, ktrlr.app, counts page views with Plausible; see [Security and privacy](../docs/security.md#usage-data).) What does reach the network:
+The app has no analytics or telemetry and sends nothing to herdr. (The website, ktrlr.app, counts page views with Plausible. See [Security and privacy](../docs/security.md#usage-data).) These reach the network:
 
-- **herdr-core download:** the app fetches the pinned herdr-core from `releases.herdr.dev`. That is the only herdr server ktrlr contacts.
-- **Updates:** an installed app checks ktrlr's GitHub releases and downloads new versions from there. Adding a machine can download `ktrl` from the same releases.
+- **herdr-core download:** the app fetches the pinned herdr-core from `releases.herdr.dev`. This is the only herdr server ktrlr contacts.
+- **Updates:** an installed app checks ktrlr's GitHub releases. Adding a machine can download `ktrl` from them.
 - **Your machines:** ssh, to the hosts you add.
-- **Your own tools:** sessions read pull request status with `gh` (or `tea` for Gitea and Forgejo) on the session's machine, workflows poll GitHub with `gh`, and agents talk to their own providers.
-- **What you turn on:** a plugin install fetches from its git source, Ktrlr Cloud uploads only what you push or share, and mods can make their own requests.
+- **Your tools:** `gh` (or `tea`) reads pull request status. Workflows poll GitHub with `gh`. Agents reach their own providers.
+- **What you turn on:** plugin installs, Ktrlr Cloud (only what you push or share) and requests that mods make.
 
 ## Related
 

@@ -4350,7 +4350,7 @@ nodes:
   - { id: failing, type: exec, command: ./failing-builds.sh, timeout: 30s }
   - id: triage
     type: chat
-    workspace: homelab        # required: the workspace's key, the last part of its id
+    workspace: personal:homelab  # required: the workspace's key, the last part of its id
     machine: box              # optional: the workspace's machine, default this one
     prompt: "Find out why {{title}} fails: {{url}}"   # required: a template over the message
     max_live: 1               # 1 to 20, default 1
