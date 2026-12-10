@@ -9,7 +9,7 @@ ktrlr uses one word for each thing, and the docs, the app and the agent guide us
 
 ## Agent
 
-A program that works in a terminal for you, such as Claude Code, Codex or pi. ktrlr ships presets for 22 agent CLIs, and anything else that runs in a terminal runs too. An agent that reports its status shows as **working**, **blocked** (waiting for you), **done** (finished while you looked elsewhere) or **idle**.
+A program that works in a terminal for you, such as Claude Code, Codex or pi. ktrlr ships presets for 22 agent CLIs, and anything else that runs in a terminal runs too. An agent that reports its status shows as **working**, **blocked** (waiting for you), **done** (finished while you looked elsewhere) or **idle**. See [Agents](../guides/agents.md).
 
 ## Agent workspace
 
@@ -21,7 +21,7 @@ A [session](#session) in an [agent workspace](#agent-workspace): one agent termi
 
 ## Coding session
 
-A [session](#session) in a repo: a checkout on one machine plus its terminals, usually an agent and some shells. The checkout is a clone, a git worktree off a shared clone, or a folder you name. See [Your first session](../start/first-session.md).
+A [session](#session) in a repo: a checkout on one machine plus its terminals, usually an agent and some shells. The checkout is a clone, a git worktree off a shared clone, or a folder you name. See [Sessions](../guides/sessions.md) and [Your first session](../start/first-session.md).
 
 ## Collection
 
@@ -29,7 +29,7 @@ A list of [plugins](#plugin), in a `ktrlr-plugins.yaml`. A machine loads your ow
 
 ## Conversation view
 
-An experimental view that shows a claude, codex or pi session as a conversation instead of its terminal: messages, tool calls you allow or decline, and a box to write in. The agent is still the real CLI, and it keeps its conversation when you switch back to the terminal. Turn it on in **Settings > Features**.
+An experimental view that shows a claude, codex or pi session as a conversation instead of its terminal: messages, tool calls you allow or decline, and a box to write in. The agent is still the real CLI, and it keeps its conversation when you switch back to the terminal. Turn it on in **Settings > Features**. See [Conversation View](../guides/conversation-view.md).
 
 ## Daemon
 
@@ -85,7 +85,7 @@ A folder that bundles agent workspaces, workflows, mods, layouts, skills and com
 
 ## Review
 
-Comments on a session's changes. An agent puts a review of a branch's diff with `ktrl review put`, and it shows in the session's Diff pane. Your own comments on a diff, or on a Drive document, wait in a draft until you send them to the agent.
+Comments on a session's changes. An agent puts a review of a branch's diff with `ktrl review put`, and it shows in the session's Diff pane. Your own comments on a diff, or on a Drive document, wait in a draft until you send them to the agent. See [Diff and reviews](../guides/diff-and-reviews.md).
 
 ## Run
 
@@ -101,7 +101,7 @@ Where a [memory](#memory) applies: one repo (`repo/acme/api`), one workspace (`w
 
 ## Session
 
-What you work in on one machine: a [coding session](#coding-session) or a [chat](#chat), with its tabs and terminals. On the Code page, the **Sessions** section lists coding sessions by repo, and the **Chats** section lists chats by workspace.
+What you work in on one machine: a [coding session](#coding-session) or a [chat](#chat), with its tabs and terminals. On the Code page, the **Sessions** section lists coding sessions by repo, and the **Chats** section lists chats by workspace. See [Sessions](../guides/sessions.md).
 
 ## Tab
 

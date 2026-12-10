@@ -944,8 +944,8 @@ The main ones:
   that stays: `Could not create session "<name>"`, the reason, and Open log,
   Retry and Dismiss.
   `diff.open {session?}` shows a coding session's diff as a tab in its space
-  (default: the shown space's session; the new-tab menu's Diff view, the branch and
-  its line counts in the status bar of the Code and Main layouts, and the
+  (default: the shown space's session; the new-tab menu's Diff view, the line
+  counts in the status bar of the Code and Main layouts, and the
   palette's Open diff do the same), or the tab that shows it already. It reads the session's checkout on the
   session's machine through `ktrl diff changes` and `ktrl diff files`, against
   the branch by default: a compact toolbar with what it compares and +/-; a

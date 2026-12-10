@@ -25,6 +25,8 @@ nav = [
       { "Sessions" = "guides/sessions.md" },
       { "Agents" = "guides/agents.md" },
       { "Conversation View" = "guides/conversation-view.md" },
+      { "Git and the status bar" = "guides/git.md" },
+      { "Diff and reviews" = "guides/diff-and-reviews.md" },
     ] },
     { "Drive" = [
       { "Memories" = "guides/memories.md" },
