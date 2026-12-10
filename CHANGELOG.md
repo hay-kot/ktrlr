@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Notifications
+
+#### Features
+
+- Toasts have a new look: one line each, stacked into a deck in the bottom-right corner with the newest in front. Point at the deck or Tab into it and it fans out, every toast's clock stops, and the toast under the pointer opens to its whole text. Each kind has its own mark: an amber alert when an agent needs you, a red x for a failure, a green check for a success and a grey dot for the rest, so an info toast no longer wears the same amber as one that needs you. A toast that needs you goes to its agent from a terminal button.
+- `ktrl notification raise --level` and a mod's `notify()` take `error` and `success` too, and the toast, the bell and the history show them as a failure or a success.
+
 ### Memory
 
 #### Improvements

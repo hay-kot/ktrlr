@@ -20,13 +20,18 @@ const DEFAULT_LIMIT: u32 = 200;
 const MAX_TITLE: usize = 200;
 const MAX_BODY: usize = 4000;
 
-/// `needs` asks the person to act; `info` only tells.
+/// `needs` asks the person to act; `info` only tells. `error` says something failed and `success` says something worked; neither asks the person to act.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum Level {
     #[default]
     Info,
+    /// Asks the person to act.
     Needs,
+    /// Something failed. Does not ask the person to act.
+    Error,
+    /// Something worked. Does not ask the person to act.
+    Success,
 }
 
 impl From<Level> for ktrlr_kernel::notifications::NotificationLevel {
@@ -34,6 +39,8 @@ impl From<Level> for ktrlr_kernel::notifications::NotificationLevel {
         match level {
             Level::Info => ktrlr_kernel::notifications::NotificationLevel::Info,
             Level::Needs => ktrlr_kernel::notifications::NotificationLevel::Needs,
+            Level::Error => ktrlr_kernel::notifications::NotificationLevel::Error,
+            Level::Success => ktrlr_kernel::notifications::NotificationLevel::Success,
         }
     }
 }

@@ -34,8 +34,8 @@ text_enum! {
 }
 
 text_enum! {
-    /// `needs` asks the person to act; `info` only tells.
-    NotificationLevel { Info => "info", Needs => "needs" }
+    /// `needs` asks the person to act; `info` only tells; `error` says something failed and `success` that something worked, and neither asks the person to act.
+    NotificationLevel { Info => "info", Needs => "needs", Error => "error", Success => "success" }
 }
 
 text_enum! {

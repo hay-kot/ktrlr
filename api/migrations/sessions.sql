@@ -169,3 +169,18 @@ ALTER TABLE item_tags_next RENAME TO item_tags;
 
 -- ktrlr migration 20
 ALTER TABLE sessions ADD COLUMN source_item TEXT;
+-- ktrlr migration 21
+
+CREATE TABLE notifications_next (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, machine TEXT NOT NULL DEFAULT 'local', at INTEGER NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('agent','task','mod','system','inbox')),
+  level TEXT NOT NULL CHECK (level IN ('info','needs','error','success')),
+  event TEXT NOT NULL CHECK (event IN ('needs_you','finished','stopped','raised')),
+  title TEXT NOT NULL, body TEXT, source TEXT,
+  target_session TEXT, target_terminal TEXT, target_task TEXT, read_at INTEGER, deliver_to TEXT, target_url TEXT);
+INSERT INTO notifications_next (id, machine, at, kind, level, event, title, body, source, target_session, target_terminal, target_task, read_at, deliver_to, target_url)
+  SELECT id, machine, at, kind, level, event, title, body, source, target_session, target_terminal, target_task, read_at, deliver_to, target_url FROM notifications;
+DROP TABLE notifications;
+ALTER TABLE notifications_next RENAME TO notifications;
+CREATE INDEX notifications_unread ON notifications (read_at) WHERE read_at IS NULL;
+

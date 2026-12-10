@@ -2671,63 +2671,69 @@ fn sidebar_terminal_rows_match_the_pinned_rows(cx: &mut TestAppContext) {
     assert!(!tree.lines().nth(name - 1).unwrap().contains(".flex_1"), "the name keeps its width; the detail gives way: {tree}");
 }
 
-/// t-8mbryxol: an agent's toast names its session, then what it did, then a quiet line with its repo.
+/// t-8mbryxol, t-2wh8mx8x: a toast is one line, its title then the start of its body; opened (here by a button it
+/// waits on) it shows the body and a quiet detail line under the title.
 #[gpui::test]
-fn toast_shows_a_quiet_detail_line_under_the_body(cx: &mut TestAppContext) {
+fn toast_shows_one_line_and_its_detail_when_open(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();
     let mut p = props();
     p.as_object_mut()
         .unwrap()
-        .extend(json!({"title":"ktrlr-gate finished","body":"Fix the sidebar rows","detail":"hay-kot/ktrlr · Claude","level":"info","fitHeight":true}).as_object().unwrap().clone());
+        .extend(json!({"title":"ktrlr-gate finished","body":"Fix the sidebar rows\nand more","detail":"hay-kot/ktrlr · Claude","level":"info","fitHeight":true}).as_object().unwrap().clone());
     let tree = describe(cx, &staged, "mods/toast", true, p.clone(), updates("current", "current"), None).unwrap();
-    let at = |label: &str| tree.find(label).unwrap_or_else(|| panic!("{label} missing: {tree}"));
-    assert!(at("ktrlr-gate finished") < at("Fix the sidebar rows") && at("Fix the sidebar rows") < at("hay-kot/ktrlr · Claude"), "{tree}");
-    p["detail"] = json!(null);
+    let at = |tree: &str, label: &str| tree.find(label).unwrap_or_else(|| panic!("{label} missing: {tree}"));
+    assert!(at(&tree, "ktrlr-gate finished") < at(&tree, "Fix the sidebar rows"), "{tree}");
+    assert!(!tree.contains("and more") && !tree.contains("hay-kot/ktrlr · Claude"), "one line: the body's first line, no detail: {tree}");
+    p["actions"] = json!([{ "label": "Copy", "name": "app.copy", "args": { "text": "x" } }]);
     let tree = describe(cx, &staged, "mods/toast", true, p, updates("current", "current"), None).unwrap();
-    assert!(!tree.contains(".text_size[Number(11.5)]"), "no detail, no third line: {tree}");
+    assert!(at(&tree, "ktrlr-gate finished") < at(&tree, "and more") && at(&tree, "and more") < at(&tree, "hay-kot/ktrlr · Claude"), "{tree}");
 }
 
-/// t-q80l7mf5: an agent that needs you gets an amber bar on the toast's left edge (the color of its
-/// dot), and every toast's mark sits level with the title, not in the middle of the toast.
+/// t-2wh8mx8x (round 2): each level's mark is a line icon in its status colour, never the accent: needs the alert
+/// circle in `blocked`, error the x in `danger`, success the check in `working`, info a `muted` dot. No bar or tint.
 #[gpui::test]
-fn a_blocked_toast_has_an_amber_bar_and_every_mark_sits_level_with_the_title(cx: &mut TestAppContext) {
+fn every_toast_level_has_its_own_mark_and_colour(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();
     let tree = |cx: &mut TestAppContext, level: &str| {
         let mut p = props();
-        p.as_object_mut()
-            .unwrap()
-            .extend(json!({"title":"ktrlr-gate needs you","body":"approve Bash: rm -rf target","detail":"hay-kot/ktrlr · Claude","level":level,"fitHeight":true}).as_object().unwrap().clone());
+        p.as_object_mut().unwrap().extend(json!({"title":"ktrlr-gate needs you","body":"approve Bash: rm -rf target","level":level,"fitHeight":true}).as_object().unwrap().clone());
         describe(cx, &staged, "mods/toast", true, p, updates("current", "current"), None).unwrap()
     };
-    let attr = |line: &str, name: &str| line.split(&format!(".{name}[Str(\"")).nth(1).and_then(|r| r.split('"').next()).map(str::to_owned);
-    for level in ["needs", "error", "info", "success"] {
+    let theme = crate::settings::theme();
+    for (level, icon, token) in [("needs", Some("alert.svg"), "blocked"), ("error", Some("x.svg"), "danger"), ("success", Some("circle-check.svg"), "working"), ("info", None, "muted")] {
         let tree = tree(cx, level);
-        let lines: Vec<&str> = tree.lines().collect();
-        let mark = lines.iter().position(|l| l.contains("\"toast-mark\"")).unwrap_or_else(|| panic!("no mark: {tree}"));
-        assert!(lines[mark - 1].contains(".items_start"), "{level}: the mark and the text line up at the top: {tree}");
-        assert!(lines[mark + 1].contains("text \"\\u{200b}\""), "{level}: the mark's row is one title line tall: {tree}");
-        let dot = attr(lines[mark + 2], "bg").unwrap();
-        let bar = lines.iter().find(|l| l.contains("\"toast-bar\""));
-        if level == "needs" || level == "error" {
-            let bar = bar.unwrap_or_else(|| panic!("no bar: {tree}"));
-            assert_eq!(attr(bar, "bg").as_ref(), Some(&dot), "a loud toast's bar is its dot's color: {tree}");
-            let token = if level == "needs" { "blocked" } else { "danger" };
-            let ink = crate::settings::theme()[token].clone();
-            assert!(dot.eq_ignore_ascii_case(&ink), "{level}: the dot and bar are {token}, so a failure never reads as an agent waiting: {dot} vs {ink}");
-            assert!(bar.contains(".absolute") && bar.contains(".w[Number(2.0)]"), "the bar is a 2 px strip over the edge, not a border: {tree}");
-            assert!(bar.contains(".left[Number(0.0)]"), "the bar sits flush on the edge, as the bell popup's rows: {tree}");
-            assert!(tree.contains("\"toast-tint\""), "a blocked toast is tinted, so it reads apart from an amber info toast: {tree}");
-        } else {
-            assert!(bar.is_none(), "{level}: no bar: {tree}");
-            assert!(!tree.contains("\"toast-tint\""), "{level}: no tint: {tree}");
+        let ink = theme[token].clone().to_lowercase();
+        assert!(tree.to_lowercase().contains(&ink), "{level}: drawn in {token}: {tree}");
+        match icon {
+            Some(icon) => assert!(tree.contains(&format!("icons/ui/{icon}")), "{level}: the {icon} mark: {tree}"),
+            None => assert!(!tree.contains("icons/ui/alert.svg") && !tree.contains("circle-check"), "info: a dot, no icon: {tree}"),
         }
-        if level == "info" {
-            let accent = crate::settings::theme()["accent"].clone();
-            assert!(dot.eq_ignore_ascii_case(&accent), "an info dot is the accent (amber in hive), not blue: {dot} vs {accent}");
-        }
+        assert!(!tree.contains("\"toast-bar\"") && !tree.contains("\"toast-tint\""), "{level}: no bar or tint: {tree}");
     }
+    let accent = theme["accent"].clone().to_lowercase();
+    assert!(!tree(cx, "info").to_lowercase().contains(&accent), "info never wears the accent (amber in hive, as needs is)");
+}
+
+/// t-2wh8mx8x (round 2): a toast that needs the person and can go to its agent shows the terminal icon button on one
+/// line, with a tooltip, and focus on it opens the toast to its small "Go to agent" text button.
+#[gpui::test]
+fn a_needs_toast_offers_go_to_agent_as_an_icon(cx: &mut TestAppContext) {
+    cx.update(ktrlr_shell::init);
+    let staged = Staged::new();
+    let mut p = props();
+    p.as_object_mut()
+        .unwrap()
+        .extend(json!({"title":"api-retry needs you","body":"approve Bash","level":"needs","fitHeight":true,"action":{"name":"agent.focus","args":{"terminal":"t1"}}}).as_object().unwrap().clone());
+    let tree = describe(cx, &staged, "mods/toast", true, p.clone(), updates("current", "current"), None).unwrap();
+    let go = tree.lines().find(|l| l.contains("\"toast-go\"")).unwrap_or_else(|| panic!("no icon button: {tree}"));
+    assert!(go.contains(":tooltip") || tree.contains("Go to agent"), "the icon says what it does: {tree}");
+    assert!(tree.contains("icons/ui/terminal.svg"), "{tree}");
+    assert!(!tree.contains("\"toast-go-text\""), "one line: no text button: {tree}");
+    p["level"] = json!("info");
+    let tree = describe(cx, &staged, "mods/toast", true, p, updates("current", "current"), None).unwrap();
+    assert!(!tree.contains("\"toast-go\""), "an info toast goes there on a click, with no button: {tree}");
 }
 
 /// t-s12wrxrs: an empty sidebar section says so where its first row would be, where a first row starts, in the row's

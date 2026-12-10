@@ -57,6 +57,8 @@ pub mod fade {
     pub const INACTIVE: f32 = 0.55;
     /// A row in hand during a drag (`ui::lifted_row`).
     pub const HELD: f32 = 0.9;
+    /// A card stacked behind another (the toast deck): each step back fades by this much again.
+    pub const STACKED: f32 = 0.8;
 }
 
 /// How strongly a status colour washes the surface behind it.

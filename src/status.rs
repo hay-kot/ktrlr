@@ -130,7 +130,7 @@ impl Level {
             Level::NeedsYou => "blocked",
             Level::Error => "danger",
             Level::Warning => "warning",
-            Level::Info => "accent",
+            Level::Info => "muted",
             Level::Success => "working",
         }
     }

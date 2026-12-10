@@ -2463,7 +2463,10 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .function("notify", move |a| {
             let n = from_host(a.value(0)?);
             let title = n["title"].as_str().filter(|t| !t.is_empty()).ok_or_else(|| HostError::new("notify needs a title"))?;
-            let level = if n["level"] == "needs" { "needs" } else { "info" };
+            let level = match n["level"].as_str() {
+                Some(level @ ("needs" | "error" | "success")) => level,
+                _ => "info",
+            };
             let params = json!({ "title": title, "body": n["body"].as_str().filter(|b| !b.is_empty()), "level": level, "source": mod_id, "kind": "mod" });
             request(Request::RaiseNotification { params });
             Ok(HostValue::Null)

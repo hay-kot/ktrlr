@@ -226,6 +226,8 @@ export default class Notifications extends View {
     const n = entry.latest;
     const unread = entry.rows.some(m => !m.read_at);
     const needs = n.level === "needs" || n.event === "needs_you";
+    const bad = !needs && n.level === "error";
+    const bar = bad ? t.danger : t.blocked;
     const program = n.terminal ? programs.get(address(n, n.terminal)) : null;
     const quiet = n.event === "finished" || n.event === "stopped";
     // The terminal title behind a finished row is often stale, so those rows name the agent instead.
@@ -248,7 +250,7 @@ export default class Notifications extends View {
       .child(div().text_size(TEXT.caption).text_color(t.dim).opacity(hovered ? 0 : 1).child(relativeTime(parse(n.at), now)))
       .child(dismiss);
     return h_flex().id(`notif-${id}`).relative().w_full().px(INSET).py(6).gap(9).items_start().flex_none()
-      .when(needs, el => el.child(div().id(`notif-bar-${id}`).absolute().left(0).top(0).bottom(0).w(UNREAD_BAR).bg(t.blocked)))
+      .when(needs || bad, el => el.child(div().id(`notif-bar-${id}`).absolute().left(0).top(0).bottom(0).w(UNREAD_BAR).bg(bar)))
       .cursor_pointer().hover(s => s.bg(t.row_step))
       .on_hover(this.hover(id))
       .on_click(() => this.open(entry))

@@ -21,10 +21,12 @@ The popup lists the newest 200 rows. When an agent asks a question with options,
 
 ## Toasts
 
-A toast is the pop-up in the window's corner. Click it to go to what it is about.
+A toast is the one-line pop-up in the window's bottom-right corner. Its mark says what kind it is: an amber alert when something needs you, a red x for a failure, a green check for a success, and a grey dot for anything else. Click it to go to what it is about, or click the x to dismiss it.
 
-- At most 3 show at once. **+N more** opens the history.
-- A toast leaves after 8 seconds, or 16 if it needs you. A pointer on it stops the clock.
+- Toasts stack into a deck: the newest in front, the edges of the others behind it. Point at the deck, or Tab into it, and it fans out into a list. A toast under the pointer opens to its whole text.
+- A toast that needs you has a terminal button that goes to the agent.
+- At most 3 show at once. **+N more** opens the history when the deck is fanned out.
+- A toast leaves after 8 seconds, or 16 if it needs you or something failed. While the pointer or keyboard is on the deck, every toast's clock stops.
 - A notification older than 60 seconds when it reaches the app goes to the history with no toast, sound or desktop notification.
 
 Change the numbers under **Toasts** in **Settings > Notifications**: **At most**, **Stays for**, **Skip older than**.
@@ -74,6 +76,8 @@ Use `--level needs` only when the person must act:
 ktrl notify --title "Nightly build finished" --body "acme/api, 2 failures"
 ktrl notification raise --title "Disk almost full" --level needs --source backup
 ```
+
+`--level error` says something failed and `--level success` says something worked. Neither asks the person to act, and `info` (the default) has no colour.
 
 `--session` ties it to a session. `ktrl notification raise` also takes `--terminal`, `--task`, `--kind` and `--machine`.
 

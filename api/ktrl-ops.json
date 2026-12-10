@@ -24965,10 +24965,12 @@
             "type": "string"
           },
           "NotificationLevel": {
-            "description": "`needs` asks the person to act; `info` only tells.",
+            "description": "`needs` asks the person to act; `info` only tells; `error` says something failed and `success` that something worked, and neither asks the person to act.",
             "enum": [
               "info",
-              "needs"
+              "needs",
+              "error",
+              "success"
             ],
             "type": "string"
           },
@@ -25009,12 +25011,30 @@
       "input_schema": {
         "$defs": {
           "Level": {
-            "description": "`needs` asks the person to act; `info` only tells.",
-            "enum": [
-              "info",
-              "needs"
-            ],
-            "type": "string"
+            "description": "`needs` asks the person to act; `info` only tells. `error` says something failed and `success` says something worked; neither asks the person to act.",
+            "oneOf": [
+              {
+                "enum": [
+                  "info"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "needs",
+                "description": "Asks the person to act.",
+                "type": "string"
+              },
+              {
+                "const": "error",
+                "description": "Something failed. Does not ask the person to act.",
+                "type": "string"
+              },
+              {
+                "const": "success",
+                "description": "Something worked. Does not ask the person to act.",
+                "type": "string"
+              }
+            ]
           },
           "RaiseKind": {
             "description": "What a raised notification counts as. Agent notifications come from the daemon's own watch of the agents, never from a caller.",
@@ -25127,10 +25147,12 @@
             "type": "string"
           },
           "NotificationLevel": {
-            "description": "`needs` asks the person to act; `info` only tells.",
+            "description": "`needs` asks the person to act; `info` only tells; `error` says something failed and `success` that something worked, and neither asks the person to act.",
             "enum": [
               "info",
-              "needs"
+              "needs",
+              "error",
+              "success"
             ],
             "type": "string"
           },

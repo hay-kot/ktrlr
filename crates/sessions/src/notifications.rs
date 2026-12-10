@@ -324,7 +324,7 @@ mod tests {
             store.append_notification(&raised("local", "old", NotificationTarget::default()), Timestamp(1)).unwrap();
             // Put the database back before the rebuild: the old table has the narrow CHECK.
             store.conn.execute_batch("ALTER TABLE sessions DROP COLUMN source_item; DROP TABLE notifications; CREATE TABLE notifications (id INTEGER PRIMARY KEY AUTOINCREMENT, machine TEXT NOT NULL DEFAULT 'local', at INTEGER NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('agent','task','mod','system')), level TEXT NOT NULL CHECK (level IN ('info','needs')), event TEXT NOT NULL CHECK (event IN ('needs_you','finished','stopped','raised')), title TEXT NOT NULL, body TEXT, source TEXT, target_session TEXT, target_terminal TEXT, target_task TEXT, read_at INTEGER); INSERT INTO notifications (machine, at, kind, level, event, title) VALUES ('local', 1, 'system', 'info', 'raised', 'old');").unwrap();
-            store.conn.pragma_update(None, "user_version", crate::store::migration_index("'mod','system','inbox')") as u32).unwrap();
+            store.conn.pragma_update(None, "user_version", crate::store::migration_index("'inbox')),\n  level TEXT NOT NULL CHECK (level IN ('info','needs'))") as u32).unwrap();
         }
         let mut store = SessionStore::open(&path).unwrap();
         let inbox = NewNotification::raised("local", NotificationKind::Inbox, NotificationLevel::Info, "new", None, Some("Work".into()), NotificationTarget::default());
@@ -332,5 +332,17 @@ mod tests {
         assert_eq!((row.id, row.kind), (2, NotificationKind::Inbox));
         assert_eq!(ids(&store.notifications(None, 10, false, Some(NotificationKind::Inbox), None).unwrap()), [2]);
         assert_eq!(ids(&store.notifications(None, 10, false, None, None).unwrap()), [2, 1]);
+    }
+
+    /// #235: a raised row may be an error or a success; the store keeps the level it was given.
+    #[test]
+    fn error_and_success_rows_keep_their_level() {
+        let mut store = SessionStore::open_in_memory().unwrap();
+        for (at, level) in [(1, NotificationLevel::Error), (2, NotificationLevel::Success)] {
+            let new = NewNotification::raised("local", NotificationKind::System, level, "it", None, None, NotificationTarget::default());
+            assert_eq!(store.append_notification(&new, Timestamp(at)).unwrap().level, level);
+        }
+        let levels: Vec<NotificationLevel> = store.notifications(None, 10, false, None, None).unwrap().iter().map(|n| n.level).collect();
+        assert_eq!(levels, [NotificationLevel::Success, NotificationLevel::Error]);
     }
 }

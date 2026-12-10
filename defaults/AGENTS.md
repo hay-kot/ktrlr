@@ -436,7 +436,14 @@ Properties any node can have:
   is optional). Ktrlr's own failure toasts also carry `sticky` (stays until
   dismissed) and `actions` (`[{label, name?, args?}]`: buttons that run a
   command and dismiss; the shipped `toast` shows them in place of the
-  click-to-act body). A mod that hands them to the system instead
+  click-to-act body). `level` is `info`, `needs`, `error` or `success`; the
+  shipped `toast` draws one line (a status mark, the title and the start of
+  the body) and opens to the whole text while the pointer or keyboard is on
+  it. A `needs` toast with an `action` shows it as a terminal icon button, and
+  "Go to agent" when open. The app stacks toasts into a deck in the
+  bottom-right corner: the newest in front, the edges of the others behind
+  it; the pointer or keyboard on the deck fans it out and stops every
+  toast's clock. A mod that hands them to the system instead
   (`exec("notify-send", ...)`) closes itself at once
   with `closeOverlay(props().overlay)`.
 - Colors are theme names (`border`, `accent`, `surface`, ...) or `#rrggbb[aa]`.
@@ -3066,7 +3073,8 @@ All of it is in `ktrlr.d.ts`. In short:
   terminal closes on Esc like a mod dialog. One with a terminal keeps Esc for
   the terminal (agents use it), so give it a way to close.
   `notify({ title, body, level })` posts a notification (`level: "needs"`
-  when the person has to act), drawn by the layout-chosen mod (default:
+  when the person has to act, `"error"` when something failed, `"success"` when
+  something worked), drawn by the layout-chosen mod (default:
   `toast`). An agent that finished or needs you posts one named after its
   session, with its task or what it waits on, and its repo in a quiet
   `detail` line under the body.
@@ -3441,11 +3449,12 @@ unavailable (exit 5) with the reason and both paths.
   names another pin as `kind:target`, with the machine prefix for another
   machine (`terminal:box/t7`).
 - Notifications are the history of alerts for the person. `ktrl notification
-  raise --title T [--body B] [--level info|needs] [--source S] [--kind
+  raise --title T [--body B] [--level info|needs|error|success] [--source S] [--kind
   system|mod|task] [--session s-1a2b] [--terminal t7] [--task t-1a2b]
   [--machine box]` adds one and answers with the row; `ktrl notify --title T
-  [--body B] [--session S] [--level info|needs]` is short for it with source
-  `ktrl`. `--level needs` asks the person to act, so use it only for that. An
+  [--body B] [--session S] [--level info|needs|error|success]` is short for it with source
+  `ktrl`. `--level needs` asks the person to act, so use it only for that; `error` (something
+  failed) and `success` (something worked) do not ask. An
   id may name its machine (`box/s-1a2b`); the row keeps the target's machine and
   bare ids. `ktrl notification list [--before <id>] [--limit 200] [--unread]
   [--kind agent|task|mod|system|inbox] [--machine box]` answers `{notifications,

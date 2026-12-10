@@ -174,7 +174,7 @@ To tell the person something without a wait:
 ktrl notify --title "CSV export is ready for review" --body "All tasks in the epic are done"
 ```
 
-`--level needs` marks it as needing action. Use it only for that.
+`--level needs` marks it as needing action. Use it only for that. `--level error` says something failed and `--level success` says something worked; neither asks the person to act.
 
 ## Drive the window
 
