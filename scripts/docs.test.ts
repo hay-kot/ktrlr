@@ -39,6 +39,9 @@ describe("CLI examples", () => {
     ]);
     expect(checkMarkdown("docs/example.md", "~~~sh\nktrlr do pane.split \\\n  --wat right\n~~~", ref)).toEqual(["docs/example.md:2: unknown flag for do: --wat"]);
     expect(checkMarkdown("README.md", "Plain prose ktrlr wat is not code.", ref)).toEqual([]);
+    expect(checkMarkdown("docs/demo.md", "````markdown\n![The ktrlr icon](icon.png)\n````", ref)).toEqual([]);
+    expect(checkMarkdown("docs/demo.md", "```\nktrlr wat\n```", ref)).toEqual(["docs/demo.md:2: unknown command or flag: wat"]);
+    expect(checkMarkdown("docs/demo.md", "An app hello names its `client`, `ktrlr <version>`.", ref)).toEqual([]);
   });
 });
 

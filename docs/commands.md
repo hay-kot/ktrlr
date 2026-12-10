@@ -212,6 +212,18 @@ Experimental (feature conversation). Switch the pane that shows a claude, codex 
 | `view` | no |
 | `force` | no |
 
+## `session.switch`
+
+Move a coding session's own agent to another agent and keep its conversation (the daemon's session.switch), for the session named, the one a conversation pane shows, or the shown space's. to is the agent's command line (codex, pi, claude --model opus). Without to a person gets a menu of the agents installed on the session's machine that it can switch to, each marked with how the conversation moves: it is kept as the new agent's own transcript (claude, codex, pi), or the new agent gets a summary. how is transcript or handoff, default as the daemon chooses. A working agent is refused unless force is true, which stops its turn; a person is asked first. A busy toast shows while it runs, and a notice says how the conversation moved. A chat, a stopped session and an agent that runs beside the session's own are refused.
+
+| Argument | Required |
+|---|---|
+| `session` | no |
+| `pane` | no |
+| `to` | no |
+| `how` | no |
+| `force` | no |
+
 ## `conversation.add_files`
 
 Experimental (feature conversation). Attach files of this computer to the message being written in a conversation pane (default: the focused one, else the only one), as a drop on the composer does: paths is a list of absolute paths. Each file shows as a badge above the text until the message is sent or its x removes it. A file over 8 MiB, a folder or a missing file is refused with the reason and the others are kept. Answers { attached, refused }.
@@ -220,6 +232,16 @@ Experimental (feature conversation). Attach files of this computer to the messag
 |---|---|
 | `pane` | no |
 | `paths` | yes |
+
+## `conversation.question`
+
+Experimental (feature conversation). Answer the question card waiting in a conversation pane (default: the focused one, else the only one) as the keyboard does: key is one key as an empty composer passes it to the card (1-9 pick an option, the number after the last option goes to Other, enter for Next or Answer, shift-tab back, s skips the shown question of a multi-question ask). other sets the shown question's Other text. Decline and Stop stay clicks. Answers { taken } and fails when no question is waiting.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `key` | no |
+| `other` | no |
 
 ## `file.edit`
 
@@ -1023,12 +1045,42 @@ Make a tab in a space (default: the selected one; name default: none, so it's ca
 
 ## `tab.close`
 
-Close a tab and end its terminals.
+Close a tab and end its terminals. tab.reopen brings it back.
 
 | Argument | Required |
 |---|---|
 | `id` | no |
 | `confirmed` | no |
+
+## `tab.close_others`
+
+Close every other tab of a tab's space (default: the selected tab), as tab.close does each one; tab.reopen brings them back one by one.
+
+| Argument | Required |
+|---|---|
+| `id` | no |
+
+## `tab.close_right`
+
+Close the tabs after a tab in its space (default: the selected tab), as tab.close does each one.
+
+| Argument | Required |
+|---|---|
+| `id` | no |
+
+## `tab.duplicate`
+
+Copy a tab (default: the selected one) right after it, with its splits and views. Terminals start new in the copy, as tab.reopen starts them: a session's agent, shell or launch terminal (a second agent beside the first), a plain one as a shell in its folder.
+
+| Argument | Required |
+|---|---|
+| `id` | no |
+
+## `tab.reopen`
+
+Reopen the last closed tab, as a browser does: a session's or terminals' tab (or one closed pane of a split) in its place with its splits and views, a top-bar page tab, or a session or chat that was stopped (session.start). A closed terminal ended, so new ones start in its place: a session's agent, shell or launch terminal again, a plain terminal as a shell in its folder. Each call goes one further back through the last 20, which survive a restart; one that can't come back (its session is gone) is skipped.
+
+No arguments.
 
 ## `tab.rename`
 
@@ -1232,6 +1284,30 @@ No arguments.
 ## `pane.zoom`
 
 Show only this pane of its tab, or all again.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+
+## `tab.menu`
+
+Open a tab's right-click menu (default: the selected tab) on its focused pane: Rename, Pin, New tab, Duplicate tab, Close, Close other tabs, Close tabs to the right, Reopen closed tab.
+
+| Argument | Required |
+|---|---|
+| `id` | no |
+
+## `session.menu`
+
+Open a daemon session's row menu (default: the shown session), as its right-click or its ... button in the sessions sidebar does: Edit, Color, Notify me, Pin, Switch agent..., its actions, Stop or Start, Recycle, Delete.
+
+| Argument | Required |
+|---|---|
+| `session` | no |
+
+## `pane.menu`
+
+Open a pane's right-click menu (default: the focused pane) near its top left corner: Edit, the splits, Zoom, Pin, Close pane.
 
 | Argument | Required |
 |---|---|
@@ -1478,27 +1554,30 @@ Replace a personal layout tree; shipped layouts accept only click/look fields (n
 
 ## `layout.toggle`
 
-Hide or show a layout node.
+Hide or show a layout node. With id `sidebar` it acts on the focused pane's own sidebar first; `page: true` skips that and acts on the page's sidebar, as the page bar's button does.
 
 | Argument | Required |
 |---|---|
 | `id` | yes |
+| `page` | no |
 
 ## `layout.show`
 
-Show a layout node.
+Show a layout node (`page` as in `layout.toggle`).
 
 | Argument | Required |
 |---|---|
 | `id` | yes |
+| `page` | no |
 
 ## `layout.hide`
 
-Hide a layout node.
+Hide a layout node (`page` as in `layout.toggle`).
 
 | Argument | Required |
 |---|---|
 | `id` | yes |
+| `page` | no |
 
 ## `layout.flip`
 
@@ -1704,7 +1783,7 @@ Open an http or https address in the system browser. Anything else is refused. A
 
 ## `saved_view.list`
 
-The saved views (settings.json views): {code, tasks}, or one kind's list. Each is {id, name, query, mode?}.
+The saved views (settings.json views): {code, tasks}, or one kind's list. Each is {id, name, query, mode?, group?, show_empty?}.
 
 | Argument | Required |
 |---|---|
@@ -1712,7 +1791,7 @@ The saved views (settings.json views): {code, tasks}, or one kind's list. Each i
 
 ## `saved_view.open`
 
-Open a saved view as a new page tab of its kind (code or tasks), with the view's query (and a tasks view's board), and show it. The tab is titled after the view until someone renames it.
+Open a saved view as a new page tab of its kind (code or tasks), with the view's query (and a tasks view's board and grouping), and show it. The tab is titled after the view until someone renames it.
 
 | Argument | Required |
 |---|---|
@@ -1721,7 +1800,7 @@ Open a saved view as a new page tab of its kind (code or tasks), with the view's
 
 ## `saved_view.apply`
 
-Put a saved view in a page tab (default: the shown one): its query, board and label. No view (or null) shows everything again.
+Put a saved view in a page tab (default: the shown one): its query, board, grouping and label. No view (or null) shows everything again.
 
 | Argument | Required |
 |---|---|
@@ -1738,13 +1817,15 @@ Open a Code or Tasks tab's view menu (default: the shown tab): its views, then S
 
 ## `saved_view.save`
 
-Save a page tab's query (default: the shown tab) as a view. A tab that came from a view updates it, and every other tab on that view that still showed the old query follows; name also renames it. A tab with no view, or new: true, makes a new view named name, and the tab shows it. Replies {id}.
+Save a page tab's query (default: the shown tab) as a view, with a Tasks tab's board, group (none, status, epic, repo, machine, session or tag:<namespace>) and show_empty (status sections with no tasks show too); group and show_empty, when given, are set on the tab first. A tab that came from a view updates it, and every other tab on that view that still showed the old query follows; name also renames it. A tab with no view, or new: true, makes a new view named name, and the tab shows it. Replies {id}.
 
 | Argument | Required |
 |---|---|
 | `id` | no |
 | `name` | no |
 | `new` | no |
+| `group` | no |
+| `show_empty` | no |
 
 ## `saved_view.icon`
 
@@ -1772,15 +1853,33 @@ Close a page tab. Any page closes; closing the last one leaves Code.
 |---|---|
 | `id` | yes |
 
+## `page.close_others`
+
+Close every other page tab (default: the shown one) and show it; tab.reopen brings them back one by one.
+
+| Argument | Required |
+|---|---|
+| `id` | no |
+
+## `page.close_right`
+
+Close the page tabs after one (default: the shown one).
+
+| Argument | Required |
+|---|---|
+| `id` | no |
+
 ## `tasks.open`
 
-Show the tasks view (switching to the tasks layout when no block shows it), select a task by id, pick the list or board view, and put a query in its search box with the caret after it.
+Show the tasks view (switching to the tasks layout when no block shows it), select a task by id, pick the list or board view, and put a query in its search box with the caret after it. group (none, status, epic, repo, machine, session or tag:<namespace>, such as tag:stage) sections the list, with Done and Cancelled folded to start; show_empty true also shows status sections with no tasks. Each changes only what it names.
 
 | Argument | Required |
 |---|---|
 | `id` | no |
 | `view` | no |
 | `query` | no |
+| `group` | no |
+| `show_empty` | no |
 
 ## `tasks.delete`
 
@@ -1799,6 +1898,15 @@ Open the shown tasks view's Filter menu under its button, at one field (status, 
 |---|---|
 | `field` | no |
 | `open` | no |
+
+## `tasks.display`
+
+Open the shown tasks view's Display popover under its button (Group by, Show empty groups); list true also opens its Group by list. open false closes it.
+
+| Argument | Required |
+|---|---|
+| `open` | no |
+| `list` | no |
 
 ## `tasks.detail`
 

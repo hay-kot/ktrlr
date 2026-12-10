@@ -103,7 +103,8 @@ export function checkExample(source: string, ref: Reference): string[] {
     if (start < 0) continue;
     const args = words.slice(start + 1);
     const verb = args.shift();
-    if (!verb) continue;
+    // A placeholder such as `ktrlr <version>` names a value, not a command.
+    if (!verb || verb.startsWith("<")) continue;
     if (!verbs.has(verb)) { errors.push(`unknown command or flag: ${verb}`); continue; }
     if (verb !== "do") {
       for (const arg of args) if (arg.startsWith("-")) errors.push(`unknown flag for ${verb}: ${arg}`);
@@ -124,18 +125,25 @@ export function checkExample(source: string, ref: Reference): string[] {
   return errors;
 }
 
+// Only these fences hold commands to run. A markdown, json or text fence can show the word ktrlr as data.
+const SHELL_FENCES = new Set(["", "sh", "bash", "shell", "zsh", "console"]);
+
 export function checkMarkdown(file: string, source: string, ref: Reference): string[] {
   const errors: string[] = [];
   const lines = source.split("\n");
   let fence: string | undefined;
+  let shell = false;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    const marker = line.trim().match(/^(`{3,}|~{3,})/);
+    const marker = line.trim().match(/^(`{3,}|~{3,})\s*(\S*)/);
     if (marker) {
-      if (!fence) fence = marker[1];
-      else if (marker[1][0] === fence[0] && marker[1].length >= fence.length) fence = undefined;
+      if (!fence) {
+        fence = marker[1];
+        shell = SHELL_FENCES.has(marker[2]);
+      } else if (marker[1][0] === fence[0] && marker[1].length >= fence.length) fence = undefined;
       continue;
     }
+    if (fence && !shell) continue;
     const snippets = fence ? [line] : [...line.matchAll(/`([^`]+)`/g)].map(m => m[1]);
     for (let snippet of snippets) {
       const at = i + 1;
