@@ -37,8 +37,9 @@
 # a release otherwise compiles every dependency cold, about 18 minutes for the
 # x86_64 app. GitHub scopes a cache to the ref of the run that saved it, and a
 # tag's runs can read only their own and the default branch's. So only a run
-# on main saves, and a release that finds no cache for its Cargo.lock on main
-# dispatches one ("seed": the Linux app and ktrl builds only, nothing else).
+# on main saves, and a release that finds no cache for its dependencies on
+# main (scripts/ci-lock-hash: Cargo.lock without the workspace version, which
+# every release bumps) dispatches one ("seed": the Linux app and ktrl builds only, nothing else).
 #
 # GitHub-owned actions only: rustup is on every runner, and Zig comes from
 # ziglang.org checked against a pinned sha256.
@@ -102,6 +103,9 @@ jobs:
           scripts/ci-apt musl-tools
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target "${{ matrix.arch }}-unknown-linux-musl"
           rustup default "$RUST_TOOLCHAIN"
+      - name: Cache key
+        id: lock
+        run: echo "hash=$(scripts/ci-lock-hash)" >> "$GITHUB_OUTPUT"
       - name: Restore build cache
         id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -111,7 +115,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: rust-release-v1-ktrl-linux-${{ matrix.arch }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
+          key: rust-release-v1-ktrl-linux-${{ matrix.arch }}-${{ env.RUST_TOOLCHAIN }}-${{ steps.lock.outputs.hash }}
           restore-keys: rust-release-v1-ktrl-linux-${{ matrix.arch }}-${{ env.RUST_TOOLCHAIN }}-
       - name: Keep unchanged sources fresh
         run: scripts/ci-sources restore
@@ -232,6 +236,9 @@ jobs:
         with:
           path: vendor/ghostty/zig-pkg
           key: ${{ steps.zig-pkg.outputs.cache-primary-key }}
+      - name: Cache key
+        id: lock
+        run: echo "hash=$(scripts/ci-lock-hash)" >> "$GITHUB_OUTPUT"
       - name: Restore build cache
         id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -241,7 +248,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: rust-release-v1-app-linux-${{ matrix.arch }}-${{ env.RUST_TOOLCHAIN }}-zig${{ env.ZIG_VERSION }}-${{ hashFiles('Cargo.lock') }}
+          key: rust-release-v1-app-linux-${{ matrix.arch }}-${{ env.RUST_TOOLCHAIN }}-zig${{ env.ZIG_VERSION }}-${{ steps.lock.outputs.hash }}
           restore-keys: rust-release-v1-app-linux-${{ matrix.arch }}-${{ env.RUST_TOOLCHAIN }}-zig${{ env.ZIG_VERSION }}-
       - name: Keep unchanged sources fresh
         run: scripts/ci-sources restore
@@ -554,15 +561,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.REF }}
-          sparse-checkout: Cargo.lock
+          sparse-checkout: |
+            Cargo.lock
+            Cargo.toml
+            scripts/ci-lock-hash
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - name: Start a seed run when main has no cache for this Cargo.lock
         env:
           GH_TOKEN: ${{ github.token }}
-          KEY: rust-release-v1-app-linux-x86_64-${{ env.RUST_TOOLCHAIN }}-zig${{ env.ZIG_VERSION }}-${{ hashFiles('Cargo.lock') }}
         run: |
           set -euo pipefail
+          KEY="rust-release-v1-app-linux-x86_64-$RUST_TOOLCHAIN-zig$ZIG_VERSION-$(scripts/ci-lock-hash)"
           found=$(gh cache list -R "$GITHUB_REPOSITORY" --ref refs/heads/main --key "$KEY" --json key --jq "map(select(.key == \"$KEY\")) | length")
           if [ "$found" != 0 ]; then echo "main has $KEY"; exit 0; fi
           echo "main has no $KEY: starting a seed run"

@@ -1,0 +1,10 @@
+#!/bin/bash
+# The Cargo.lock hash for the Linux build cache keys (release-platforms.yml,
+# t-fcvb13av). Cargo.lock names every workspace crate with the workspace
+# version, so its plain hash changes with each release while no dependency
+# did: the version is blanked first, and only a real dependency change makes
+# a new key.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+sed "s/^version = \"${version//./\\.}\"$/version = \"workspace\"/" Cargo.lock | sha256sum | cut -c1-20
