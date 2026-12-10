@@ -117,8 +117,16 @@ pub(super) fn edits(input: &Map<String, Value>) -> Vec<(String, String)> {
 }
 
 /// `path` under `cwd` when it is relative: claude takes absolute file paths only.
+///
+/// Both paths come from the agent's machine, which can run another OS than this daemon, so this reads them as text
+/// instead of with `Path`, and joins with the separator `cwd` already uses.
 pub(super) fn absolute(path: &str, cwd: &str) -> String {
-    if Path::new(path).is_absolute() { path.to_owned() } else { Path::new(cwd).join(path).to_string_lossy().into_owned() }
+    let drive = |p: &str| p.as_bytes().get(1) == Some(&b':') && p.as_bytes()[0].is_ascii_alphabetic();
+    if path.starts_with(['/', '\\']) || drive(path) {
+        return path.to_owned();
+    }
+    let separator = if cwd.contains('/') || !cwd.contains('\\') { '/' } else { '\\' };
+    format!("{}{separator}{path}", cwd.trim_end_matches(['/', '\\']))
 }
 
 /// The keys of `input` that `keep` names, in a new object.
@@ -228,6 +236,16 @@ mod tests {
         assert_eq!(Value::Object(object(&json!("ls"))), json!({"input": "ls"}));
         assert_eq!(Value::Object(object(&json!([1]))), json!({"input": [1]}));
         assert_eq!(Value::Object(object(&Value::Null)), json!({}));
+    }
+
+    #[test]
+    fn a_relative_path_joins_the_working_folder_with_its_own_separator_on_any_daemon_os() {
+        assert_eq!(absolute("src/a.rs", "/work/repo"), "/work/repo/src/a.rs");
+        assert_eq!(absolute("src/a.rs", "/work/repo/"), "/work/repo/src/a.rs");
+        assert_eq!(absolute("src\\a.rs", "C:\\work\\repo"), "C:\\work\\repo\\src\\a.rs");
+        assert_eq!(absolute("/etc/hosts", "/work/repo"), "/etc/hosts");
+        assert_eq!(absolute("D:\\x.txt", "C:\\work"), "D:\\x.txt");
+        assert_eq!(absolute("\\\\server\\share\\x", "C:\\work"), "\\\\server\\share\\x");
     }
 
     #[test]
