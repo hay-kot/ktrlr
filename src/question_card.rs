@@ -27,9 +27,6 @@ mod space {
     pub const ASK: f32 = 10.0;
 }
 
-/// The room an option's description needs beside its label; with less it goes under the label.
-const DESCRIPTION_BESIDE: f32 = 240.0;
-
 /// One question, as every source puts it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Question {
@@ -304,7 +301,7 @@ fn number_badge(number: usize, picked: bool) -> Div {
 
 impl Render for QuestionCard {
     /// Direction A (Hayden, t-uld14ueb): a compact, keyboard-first list with no fill and no accent. One numbered 28 px row
-    /// per option with its description inline, Other as the last numbered row, and a footer of key hints, Decline and
+    /// per option with its description under the label, Other as the last numbered row, and a footer of key hints, Decline and
     /// Next or Answer. Three ways out stay apart: Skip question leaves one question unanswered, Decline answers none,
     /// and Stop (the conversation's activity row, Esc) ends the agent's turn.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -396,24 +393,23 @@ impl Render for QuestionCard {
                 row(o, on)
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| this.pick(&qid, &label, multi, cx)))
-                    // The description sits beside the label while it has room and goes under it otherwise; both wrap, so the
-                    // whole choice reads (t-cnjj6smh).
-                    .child(div().flex().flex_1().min_w_0().flex_wrap().items_start().gap_x(z(space::ROW)).child(div().min_w_0().child(option.label.clone())).when(
-                        !option.description.is_empty(),
-                        |d| {
-                            let selector = format!("question-option-text-{key}-{step}-{o}");
-                            d.child(
-                                div()
-                                    .debug_selector(move || selector)
-                                    .flex_1()
-                                    .flex_basis(z(DESCRIPTION_BESIDE))
-                                    .min_w_0()
-                                    .text_size(z(tokens::text::DETAIL))
-                                    .text_color(c("dim"))
-                                    .child(option.description.clone()),
-                            )
-                        },
-                    ))
+                    // The description goes under the label, across the card after the number, so long text wraps in
+                    // whole lines instead of a ragged column beside the label (Hayden, t-ssntsrcd).
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child({
+                                let selector = format!("question-option-label-{key}-{step}-{o}");
+                                div().debug_selector(move || selector).min_w_0().child(option.label.clone())
+                            })
+                            .when(!option.description.is_empty(), |d| {
+                                let selector = format!("question-option-text-{key}-{step}-{o}");
+                                d.child(div().debug_selector(move || selector).min_w_0().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(option.description.clone()))
+                            }),
+                    )
                     .when(on, |d| d.child(ui::icon(Icon::Check, sidebar_icons::ROW_ICON, c("foreground")))),
             );
         }

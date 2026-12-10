@@ -11490,7 +11490,7 @@ impl AppWindow {
                             }
                         }))
                         .child(shown_terminal(&t.view, cx))
-                        .child(ask_strip(&t.asks, cx))
+                        .child(ask_strip(&t.asks, &t.view, cx))
                         .into_any_element()
                 }
                 None => div().into_any_element(),
@@ -12354,13 +12354,14 @@ pub(crate) fn cached<V: Render>(view: &Entity<V>) -> AnyElement {
 
 /// An agent's pending ask over the bottom of its terminal: it floats, so the terminal keeps its size and the agent's
 /// screen does not reflow when an ask comes or goes.
-fn ask_strip(asks: &Entity<crate::ask_card::AskCards>, cx: &App) -> AnyElement {
+fn ask_strip(asks: &Entity<crate::ask_card::AskCards>, terminal: &Entity<TerminalView>, cx: &App) -> AnyElement {
     if asks.read(cx).is_empty() {
         return div().into_any_element();
     }
+    let (rows, cell_height) = terminal.read(cx).rows_and_cell_height();
     div()
         .absolute()
-        .bottom(settings::z(12.0))
+        .bottom(ask_strip_bottom(rows, cell_height))
         .left_0()
         .right_0()
         .flex()
@@ -12372,6 +12373,23 @@ fn ask_strip(asks: &Entity<crate::ask_card::AskCards>, cx: &App) -> AnyElement {
 }
 
 const ASK_STRIP_WIDTH: f32 = 560.0;
+
+/// The rows an agent keeps at the bottom of its screen for its input box and status line. The card floats above them,
+/// over the transcript, so the person still sees where the answer goes (Hayden, t-ssntsrcd).
+const ASK_CLEAR_ROWS: u16 = 5;
+
+/// A pane shorter than this has no room for the card above the agent's bottom rows; the card sits at the edge gap.
+const ASK_LIFT_MIN_ROWS: u16 = 30;
+
+const ASK_EDGE_GAP: f32 = 12.0;
+
+fn ask_strip_bottom(rows: u16, cell_height: Pixels) -> Pixels {
+    let edge = settings::z(ASK_EDGE_GAP);
+    if rows < ASK_LIFT_MIN_ROWS {
+        return edge;
+    }
+    edge + cell_height * f32::from(ASK_CLEAR_ROWS)
+}
 
 pub(crate) fn shown_terminal(view: &Entity<TerminalView>, cx: &App) -> AnyElement {
     view.read(cx).mark_shown();
@@ -13442,6 +13460,14 @@ mod tests {
         }
         let narrow = super::whats_new_spec(size(px(600.0), px(900.0)), &notes);
         assert!(narrow["width"].as_f64().unwrap() < 880.0, "a narrow window holds it in too");
+    }
+    #[test]
+    fn an_ask_floats_above_the_agents_input_and_status_rows_when_the_pane_has_room() {
+        use gpui::px;
+        let edge = crate::settings::z(super::ASK_EDGE_GAP);
+        assert_eq!(super::ask_strip_bottom(40, px(20.0)), edge + px(100.0), "five rows up, then the edge gap");
+        assert_eq!(super::ask_strip_bottom(29, px(20.0)), edge, "a short pane keeps the card at the edge gap");
+        assert_eq!(super::ask_strip_bottom(0, px(20.0)), edge, "before the first fit");
     }
     #[test]
     fn an_overlay_share_stays_in_its_bounds_and_the_window() {

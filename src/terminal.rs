@@ -876,6 +876,12 @@ impl TerminalView {
         self.grid.borrow().padding.as_ref().and_then(|padding| padding.background)
     }
 
+    /// Rows on screen and one cell's height, from the last fit.
+    pub(crate) fn rows_and_cell_height(&self) -> (u16, Pixels) {
+        let grid = self.grid.borrow();
+        (grid.fitted.1, grid.cell.height)
+    }
+
     /// The window puts this terminal on screen in the frame it's building.
     pub fn mark_shown(&self) {
         self.shown_in.set(FRAME.load(Ordering::Relaxed));

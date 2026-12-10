@@ -3793,14 +3793,15 @@ mod tests {
     }
 
     /// t-cnjj6smh: a long question wraps inside the card instead of running past its edge, and a long option
-    /// description wraps under its label instead of ending in an ellipsis. A short option stays one menu row.
+    /// description wraps instead of ending in an ellipsis. t-ssntsrcd: every description sits on its own line under the
+    /// label, starting where the label starts, and an option with no description stays one menu row.
     #[gpui::test]
     fn a_long_question_and_long_descriptions_wrap_inside_the_card(cx: &mut gpui::TestAppContext) {
         let long =
             "#2268's model editor puts a \"Counts toward pass/fail\" switch under every target. Mineral and vitamin rows also keep their own toggle, so a row can show two switches that disagree.";
         let description =
             "Replace both toggles with one per-row choice: Off / Show only / Graded. Existing models keep what they show today, and the editor explains the three choices once at the top.";
-        let questions = json!([{"question": long, "header": "2268 UX", "multiSelect": false, "options": [{"label": "One control per row (Recommended)", "description": description}, {"label": "Short", "description": "Fits."}]}]);
+        let questions = json!([{"question": long, "header": "2268 UX", "multiSelect": false, "options": [{"label": "One control per row (Recommended)", "description": description}, {"label": "Short", "description": "Fits."}, {"label": "Bare"}]}]);
         let (_view, cx) = ask_view(cx, "s-ask-wrap-test", questions);
         let card = cx.debug_bounds("question-card-q1").expect("the card");
         let text = cx.debug_bounds("question-text-q1").expect("the question");
@@ -3810,8 +3811,13 @@ mod tests {
         let row = cx.debug_bounds("question-option-q1-0-0").expect("the long option");
         let described = cx.debug_bounds("question-option-text-q1-0-0").expect("its description");
         assert!(described.right() <= card.right() && f32::from(row.size.height) > crate::ui::tokens::size::MENU_ROW, "the description wraps in the card: {described:?} in {card:?}");
-        let short = cx.debug_bounds("question-option-q1-0-1").expect("the short option");
-        assert_eq!(f32::from(short.size.height), crate::ui::tokens::size::MENU_ROW, "a one-line option is still a menu row");
+        let label = cx.debug_bounds("question-option-label-q1-0-0").expect("its label");
+        assert!(described.top() >= label.bottom() && described.left() == label.left(), "the description sits under the label: {described:?} under {label:?}");
+        let short_label = cx.debug_bounds("question-option-label-q1-0-1").expect("the short label");
+        let short_text = cx.debug_bounds("question-option-text-q1-0-1").expect("the short description");
+        assert!(short_text.top() >= short_label.bottom(), "a short description goes under its label too: {short_text:?} under {short_label:?}");
+        let bare = cx.debug_bounds("question-option-q1-0-2").expect("the option with no description");
+        assert_eq!(f32::from(bare.size.height), crate::ui::tokens::size::MENU_ROW, "an option with no description is still a menu row");
     }
 
     /// t-uld14ueb: the compact list's rows are menu rows, and the number after the last option goes to Other.

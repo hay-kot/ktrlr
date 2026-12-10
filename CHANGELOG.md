@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Fixes
+
+- An agent's question card over its terminal floats above the agent's input box and status line instead of sitting on them, so you still see where the answer goes. A short pane keeps the card at the bottom edge, where it fits.
+- A question card's option descriptions sit on their own line under the label, across the card, so long descriptions wrap in whole lines instead of a narrow column beside the label.
+
 ## [0.1.229] - 2026-12-10
 
 ### CLI
