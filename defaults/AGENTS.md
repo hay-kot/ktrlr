@@ -3620,12 +3620,18 @@ unavailable (exit 5) with the reason and both paths.
   --data <base64>` puts one there and answers its path, up to 8 MiB), and the
   text may then be empty. A tool that asks has `status` asking and a
   `request`: `ktrl conversation answer <session> <request> --allow`, or without
-  `--allow` (and `--message "why"`) to decline it; pi never asks. `ktrl conversation
-  interrupt <session>` stops the current turn. `ktrl conversation mode
+  `--allow` (and `--message "why"`) to decline it; pi never asks. `ktrl
+  conversation shell <session> "command"` is a person's `!command` in the
+  Reply box: it runs the command with the login shell in the session's folder
+  on its machine, with no input, as a `!` shell tool item whose output grows,
+  one at a time. It starts no turn: the agent gets the command and its output
+  (up to 30,000 characters, start and end kept) at the start of the next
+  `send`. `ktrl conversation interrupt <session>` stops a running command, or
+  else the current turn. `ktrl conversation mode
   <session> <mode>` sets the agent's permission mode (one of the view's
   `modes`), which the session keeps across switches. `ktrl conversation model
   <session> [--model <model>] [--effort <level>]` sets the agent's model, its
-  effort or both, from the view's `models`. `send`, `answer`,
+  effort or both, from the view's `models`. `send`, `shell`, `answer`,
   `interrupt`, `mode` and `model` refuse a session in its terminal view with a `conflict`.
   `ktrl conversation files <session> [query] [--limit N]` finds files and
   folders under the session's folder on its machine for an `@` mention (git's

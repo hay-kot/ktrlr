@@ -50,7 +50,7 @@ fn script(commands: &[String]) -> String {
 }
 
 /// The login shell runs `sh` on the script, so the person's PATH setup (mise, nvm) applies and the script does not depend on the shell's syntax.
-fn argv(shell: &str, script: &str) -> Vec<String> {
+pub(crate) fn argv(shell: &str, script: &str) -> Vec<String> {
     let name = Path::new(shell).file_name().and_then(|s| s.to_str()).unwrap_or_default();
     let line = format!("exec sh -c {}", quote(script));
     match name {

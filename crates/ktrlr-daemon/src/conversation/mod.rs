@@ -22,6 +22,7 @@ pub(crate) mod images;
 pub(crate) mod pi;
 pub(crate) mod read;
 pub(crate) mod rollout;
+pub(crate) mod shell;
 pub(crate) mod skills;
 pub(crate) mod store;
 pub(crate) mod swap;
@@ -41,8 +42,8 @@ use core_client::types::Terminal;
 use ktrlr_ops::agent::conversation::{
     AgentView, CONVERSATIONS_PROP, CommandChoice, ConversationAnswer, ConversationAnswerIn, ConversationAttach, ConversationAttachIn, ConversationAttached, ConversationClose, ConversationCloseIn,
     ConversationFiles, ConversationFilesIn, ConversationFilesOut, ConversationImage, ConversationImageIn, ConversationImageShow, ConversationInterrupt, ConversationMode, ConversationModeIn,
-    ConversationModel, ConversationModelIn, ConversationSend, ConversationSendIn, ConversationShow, ConversationStatus, ConversationSwitch, ConversationView, ConversationViewIn, EFFORT_PROP, Item,
-    ItemKind, MODE_PROP, MODEL_PROP, ModeInfo, ModelChoice, ToolStatus, VIEW_PROP,
+    ConversationModel, ConversationModelIn, ConversationSend, ConversationSendIn, ConversationShell, ConversationShow, ConversationStatus, ConversationSwitch, ConversationView, ConversationViewIn,
+    EFFORT_PROP, Item, ItemKind, MODE_PROP, MODEL_PROP, ModeInfo, ModelChoice, ToolStatus, VIEW_PROP,
 };
 use ktrlr_ops::core::terminals::{SendText, SentOut};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
@@ -446,6 +447,10 @@ struct Conversation {
     /// The model and effort the running agent reported, for a session that never chose any.
     seen_model: Option<String>,
     seen_effort: Option<String>,
+    /// The person's `!command` that runs now (`conversation.shell`).
+    shell: Option<shell::Running>,
+    /// Finished `!command` runs the agent gets at the start of the next message.
+    pending_shell: Vec<shell::Run>,
 }
 
 impl Conversation {
@@ -1375,6 +1380,8 @@ fn send(inner: &Arc<Inner>, input: ConversationSendIn) -> Result<ConversationVie
         // paths the agent got.
         let images: Vec<_> = attachments.images.iter().map(|path| conversation.transcript.images.file(path)).collect();
         let shown = attachments.files_in_text(&input.text);
+        // A skill or the agent's own command must stay the message's start, so runs wait for a plain message.
+        let plain = !skills::runs_skill(&conversation.commands, &shown) && !skills::runs_command(&conversation.commands, &shown);
         // A typed skill shows as the skill's row, as the transcript file has it; its Markdown comes only from the file.
         let item = if images.is_empty() && skills::runs_skill(&conversation.commands, &shown) {
             conversation.transcript.entry(&id, || Item { started_at: Some(now), ended_at: Some(now), ..skills::item(&id, &shown, "") }).clone()
@@ -1391,7 +1398,9 @@ fn send(inner: &Arc<Inner>, input: ConversationSendIn) -> Result<ConversationVie
         conversation.status = ConversationStatus::Working;
         conversation.error = None;
         conversation.refresh_activity();
-        let records = conversation.driver.as_mut().map(|d| d.send(&input.text, &attachments)).unwrap_or_default();
+        let text =
+            if plain && !conversation.pending_shell.is_empty() { format!("{}{}", shell::for_agent(agent, &std::mem::take(&mut conversation.pending_shell)), input.text) } else { input.text.clone() };
+        let records = conversation.driver.as_mut().map(|d| d.send(&text, &attachments)).unwrap_or_default();
         publish_item(&mut state, &slot.key, &item);
         publish_changed(&mut state, &slot.key);
         records
@@ -1552,6 +1561,10 @@ fn interrupt(inner: &Arc<Inner>, reference: &str, terminal: Option<&str>) -> Res
     let pending = {
         let mut state = inner.state();
         let conversation = entry(&mut state, &slot.key, agent);
+        if let Some(running) = &conversation.shell {
+            shell::stop(running);
+            return Ok(view_of(&state, &slot.key, &slot.session, agent.as_str(), false));
+        }
         conversation.process.as_ref().map(|p| Arc::clone(&p.stdin)).zip(conversation.driver.as_mut().map(|d| d.interrupt()))
     };
     if let Some((stdin, records)) = pending {
@@ -2079,6 +2092,7 @@ pub fn conversation_handlers(router: &mut Router) {
     router.bind_free::<ConversationSwitch>(|inner, _, input| switch(inner, input));
     router.bind_free::<ktrlr_ops::agent::sessions::SessionSwitch>(|inner, _, input| swap::switch_agent(inner, input));
     router.bind_free::<ConversationSend>(|inner, _, input| send(inner, input));
+    router.bind_free::<ConversationShell>(|inner, _, input| shell::shell(inner, input));
     router.bind_free::<ConversationAnswer>(|inner, _, input| answer(inner, input));
     router.bind_free::<ConversationInterrupt>(|inner, _, input| interrupt(inner, &input.session, input.terminal.as_deref()));
     router.bind_free::<ConversationMode>(|inner, _, input| set_mode(inner, input));

@@ -270,6 +270,7 @@ impl Catalog {
                 info::<agent::conversation::ConversationShow>(),
                 info::<agent::conversation::ConversationSwitch>(),
                 info::<agent::conversation::ConversationSend>(),
+                info::<agent::conversation::ConversationShell>(),
                 info::<agent::conversation::ConversationAnswer>(),
                 info::<agent::conversation::ConversationInterrupt>(),
                 info::<agent::conversation::ConversationMode>(),

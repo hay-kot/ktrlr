@@ -8834,6 +8834,67 @@ fn a_turns_status_changes_carry_no_items_so_the_streamed_feed_survives_them() {
     assert_eq!((feed[0]["text"].as_str(), feed[2]["text"].as_str()), (Some("Hello world"), Some("done")));
 }
 
+/// A `claude` that keeps every message it gets in `$0.stdin` and ends each turn at once.
+const RECORDING_CLAUDE: &str = r#"#!/bin/sh
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"user"'*)
+      printf '%s\n' "$line" >> "$0.stdin"
+      printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"ok"}' ;;
+  esac
+done
+"#;
+
+fn shell_row(conn: &mut Conn, session: &str, status: &str) -> Value {
+    let view = conversation_until(conn, session, |v| v["items"].as_array().unwrap().iter().any(|i| i["tool"]["name"] == "!" && i["tool"]["status"] == status));
+    view["items"].as_array().unwrap().iter().rev().find(|i| i["tool"]["name"] == "!").unwrap().clone()
+}
+
+fn messages_to(claude: &Path, count: usize) -> Vec<String> {
+    let file = PathBuf::from(format!("{}.stdin", claude.display()));
+    wait_until("the agent to get the message", || std::fs::read_to_string(&file).is_ok_and(|t| t.lines().count() >= count));
+    std::fs::read_to_string(&file).unwrap().lines().map(str::to_owned).collect()
+}
+
+/// t-gl6xmkls: a person's `!command` runs in the session's folder and shows as a row, starts no turn, and reaches the
+/// agent once, at the start of the next message. A stop ends a running command and leaves the agent alone.
+#[test]
+fn a_shell_command_runs_in_the_checkout_and_reaches_the_agent_with_the_next_message() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("bang");
+    let claude = executable(&h.dir.path().join("bin").join("claude"), RECORDING_CLAUDE);
+    let id = create_id(&mut conn, json!({"name": "bang", "path": folder, "agent": claude.to_string_lossy()}));
+    assert_eq!(kind(&conn.call("conversation.shell", json!({"session": id, "command": "true"})).unwrap_err()), "conflict", "a session in its terminal runs no command here");
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+
+    conn.call("conversation.shell", json!({"session": id, "command": "echo out; echo oops >&2; basename \"$PWD\"; exit 3"})).unwrap();
+    let row = shell_row(&mut conn, &id, "failed");
+    let output = row["tool"]["output"].as_str().unwrap();
+    assert!(output.contains("out") && output.contains("oops") && output.contains("bang") && output.ends_with("(exit code 3)"), "{row}");
+    assert_eq!((row["tool"]["kind"].as_str(), row["tool"]["input"]["command"].as_str().map(|c| c.starts_with("echo out"))), (Some("shell"), Some(true)));
+    assert!(std::fs::metadata(format!("{}.stdin", claude.display())).is_err(), "a command starts no turn");
+
+    conn.call("conversation.send", json!({"session": id, "text": "what did it say?"})).unwrap();
+    let first = &messages_to(&claude, 1)[0];
+    assert!(first.contains("<bash-input>echo out") && first.contains("<bash-stdout>out") && first.contains("<bash-stderr>oops") && first.contains("(exit code 3)"), "{first}");
+    assert!(first.contains("what did it say?"), "the person's words follow the run: {first}");
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    conn.call("conversation.send", json!({"session": id, "text": "and now?"})).unwrap();
+    let second = &messages_to(&claude, 2)[1];
+    assert!(!second.contains("bash-input"), "a run reaches the agent once: {second}");
+
+    conn.call("conversation.shell", json!({"session": id, "command": "sleep 30"})).unwrap();
+    shell_row(&mut conn, &id, "running");
+    assert_eq!(kind(&conn.call("conversation.shell", json!({"session": id, "command": "true"})).unwrap_err()), "conflict", "one command at a time");
+    let started = Instant::now();
+    conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+    let stopped = shell_row(&mut conn, &id, "failed");
+    assert!(stopped["tool"]["output"].as_str().unwrap().ends_with("(stopped)"), "{stopped}");
+    assert!(started.elapsed() < Duration::from_secs(20), "the stop ended the sleep");
+}
+
 #[test]
 fn a_claude_session_moves_to_the_conversation_view_asks_for_approval_and_moves_back_to_its_terminal() {
     let h = Harness::start();

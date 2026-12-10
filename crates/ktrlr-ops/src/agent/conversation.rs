@@ -510,6 +510,49 @@ impl Op for ConversationSend {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ConversationShellIn {
+    /// The session's id, or an active session's name or slug.
+    #[arg(index = 1)]
+    pub session: String,
+    /// The agent terminal, by its name in the session (`pi-2`). Absent, `agent` or the main agent's name: the
+    /// session's main agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub terminal: Option<String>,
+    /// The shell command, without the `!` a person types before it in the Reply box.
+    #[arg(index = 2)]
+    pub command: String,
+}
+
+impl Validate for ConversationShellIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.command.trim().is_empty() {
+            return Err(RpcError::new(ErrorKind::Invalid, "command is empty"));
+        }
+        Ok(())
+    }
+}
+
+pub struct ConversationShell;
+
+impl Op for ConversationShell {
+    const SPEC: Spec = Spec {
+        name: "conversation.shell",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Run a shell command in a conversation-view session's checkout, for its agent to see (experimental)",
+        guidance: "What a person's `!command` in the Reply box does. The command runs with the login shell in the session's folder on the session's machine, with no input, \
+                   and shows in the transcript as a `!` Shell tool item whose output grows as it runs. It starts no turn: the agent sees the command and its output, \
+                   cut to 30,000 characters, at the start of the next conversation.send. One command runs at a time per conversation; another is refused with kind conflict. \
+                   conversation.interrupt stops a running command before it stops the agent's turn. \
+                   Fails with kind conflict when the session is in the terminal view. Answers the conversation view without items.",
+    };
+    type In = ConversationShellIn;
+    type Out = ConversationView;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct ConversationAnswerIn {
     /// The session's id, or an active session's name or slug.
     #[arg(index = 1)]
@@ -783,7 +826,8 @@ impl Op for ConversationInterrupt {
         layer: Layer::Agent,
         toolset: TOOLSET,
         summary: "Stop the agent's current turn in the conversation view (experimental)",
-        guidance: "Ask the agent to stop its turn; the process keeps the conversation. Does nothing when no turn runs. Answers the conversation view without items.",
+        guidance: "Ask the agent to stop its turn; the process keeps the conversation. A running conversation.shell command is stopped instead, and the turn keeps going. \
+                   Does nothing when neither runs. Answers the conversation view without items.",
     };
     type In = ConversationRef;
     type Out = ConversationView;
@@ -909,6 +953,8 @@ mod tests {
         assert_eq!(valid::<ConversationViewIn>(json!({"session": "s", "view": "conversation", "send": "/login"})), Err("send goes with view terminal".into()));
 
         assert_eq!(valid::<ConversationSendIn>(json!({"session": "s", "text": "hi"})), Ok(()));
+        assert_eq!(valid::<ConversationShellIn>(json!({"session": "s", "command": "git status"})), Ok(()));
+        assert_eq!(valid::<ConversationShellIn>(json!({"session": "s", "command": "  "})), Err("command is empty".into()));
         assert_eq!(valid::<ConversationSendIn>(json!({"session": "s", "attachments": ["/tmp/a.png"]})), Ok(()));
         assert_eq!(valid::<ConversationSendIn>(json!({"session": "s", "text": " "})), Err("text is empty".into()));
         assert_eq!(valid::<ConversationSendIn>(json!({"session": "s", "text": "hi", "attachments": ["a.png"]})), Err("attachment a.png is not an absolute path".into()));
