@@ -270,7 +270,7 @@ impl Capabilities {
                 // Resolved the same way the root was, or the two disagree about
                 // a directory neither of them left: on macOS a temporary path
                 // reaches `/private/var` through `/var`.
-                let normalized = resolved_root(path).unwrap_or_else(|| normalize(path));
+                let normalized = resolved_root(path).unwrap_or_else(|| crate::embedded::normalize(path));
                 match normalized.strip_prefix(&resolved) {
                     Ok(relative) => relative.to_path_buf(),
                     Err(_) => continue,
@@ -278,7 +278,7 @@ impl Capabilities {
             } else {
                 // Lexical first, so the ordinary `../..` is refused with a
                 // sentence about the grant rather than an `errno` from below.
-                let normalized = normalize(&resolved.join(path));
+                let normalized = crate::embedded::normalize(&resolved.join(path));
                 match normalized.strip_prefix(&resolved) {
                     Ok(relative) => relative.to_path_buf(),
                     Err(_) => continue,
@@ -449,22 +449,6 @@ fn deepest_resolvable(path: &Path) -> Option<(PathBuf, Vec<std::ffi::OsString>)>
 
     tail.reverse();
     Some((resolved, tail))
-}
-
-/// Lexical normalization, which is the cheap half of the check. [`contain`] is
-/// the half that holds when a component is a symlink.
-fn normalize(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            std::path::Component::ParentDir => {
-                out.pop();
-            }
-            std::path::Component::CurDir => {}
-            other => out.push(other),
-        }
-    }
-    out
 }
 
 #[cfg(test)]

@@ -30,14 +30,15 @@ pub fn register(root: impl Into<PathBuf>, files: Files) {
     ROOTS.write().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(root, Tree { files });
 }
 
-/// Resolves `.` and `..` without touching the disk, because a virtual path cannot be canonicalized.
+/// Resolves `.` and `..` without touching the disk, because a virtual path cannot be canonicalized. A `..` above the root
+/// stays at the root, as the OS reads `/..`; a relative path keeps the `..` it cannot resolve.
 pub fn normalize(path: &Path) -> PathBuf {
     let mut resolved = PathBuf::new();
     for component in path.components() {
         match component {
             Component::CurDir => {}
             Component::ParentDir => {
-                if !resolved.pop() {
+                if !resolved.pop() && !resolved.has_root() {
                     resolved.push("..");
                 }
             }
@@ -105,6 +106,13 @@ pub(crate) fn list(dir: &Path) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normalize_resolves_dots_and_stops_at_the_root() {
+        assert_eq!(normalize(Path::new("./a/./b/../c")), Path::new("a/c"));
+        assert_eq!(normalize(Path::new("a/../../b")), Path::new("../b"));
+        assert_eq!(normalize(Path::new("/a/../../b")), Path::new("/b"));
+    }
 
     const FILES: Files = &[("main.js", b"main"), ("sidebar/main.js", b"sidebar"), ("sidebar/icons/a.svg", b"<svg/>")];
 
