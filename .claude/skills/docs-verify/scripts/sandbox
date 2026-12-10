@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Runs ktrl against a scratch daemon on a made-up demo home, so a docs check
+# can run write commands (create a task, add a memory, make a workspace)
+# without touching the real daemon, core or data.
+#
+#   sandbox ktrl <args...>   run ktrl against the scratch daemon (starts it)
+#   sandbox sh <command>     run a shell command with the scratch environment
+#   sandbox env              print the environment it uses
+#   sandbox down             stop the scratch daemon and delete its home
+#
+# An agent terminal carries KTRLR_TOKEN, KTRLR_SESSION and HC_* that point at
+# the real daemon and core; they are dropped here. The daemon gets its own
+# core session name, so it never starts terminals in the person's core.
+set -euo pipefail
+
+checkout=$(cd "$(dirname "$0")/../../../.." && pwd -P)
+id=$(printf %s "$checkout" | shasum | cut -c1-8)
+root=/var/tmp/ktrlr-docs-$id
+demo=$root/demo
+
+scrub=(-u KTRLR_TOKEN -u KTRLR_SESSION -u HC_SCOPE -u HC_SESSION -u HC_TERMINAL_ID -u HC_TERMINAL_SOCKET)
+vars=(HOME="$demo" KTRLR_APP_HOME="$root/home" KTRLR_HOST_NAME=demo-mac KTRLR_HC_SESSION="kd-$id" HC_SESSION="kd-$id" USER=demo LOGNAME=demo)
+
+prepare() {
+  [[ -f $demo/.ktrlr-demo-home ]] || "$checkout/scripts/demo-home" "$demo" >/dev/null
+  mkdir -p "$root/home"
+}
+
+case ${1:-} in
+  ktrl)
+    shift
+    prepare
+    exec env "${scrub[@]}" "${vars[@]}" ktrl "$@"
+    ;;
+  sh)
+    shift
+    prepare
+    cd "$demo"
+    exec env "${scrub[@]}" "${vars[@]}" sh -c "$*"
+    ;;
+  env)
+    printf '%s\n' "${vars[@]}"
+    ;;
+  down)
+    if [[ -d $root ]]; then
+      env "${scrub[@]}" "${vars[@]}" ktrl daemon stop >/dev/null 2>&1 || true
+      env "${scrub[@]}" "${vars[@]}" "$demo/.local/share/ktrlr/bin/hc" server stop >/dev/null 2>&1 || true
+      rm -rf "$root"
+    fi
+    echo "sandbox down"
+    ;;
+  *)
+    sed -n '2,13p' "$0"
+    exit 2
+    ;;
+esac

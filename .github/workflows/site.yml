@@ -59,7 +59,11 @@ jobs:
       - name: Fetch the demo media
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release download demo-media --repo "$GITHUB_REPOSITORY" --dir site/docs/assets/demo --pattern 'code-page.mp4' --pattern 'code-page.webp'
+        run: |
+          gh release download demo-media --repo "$GITHUB_REPOSITORY" --dir site/docs/assets/demo --pattern 'code-page.mp4' --pattern 'code-page.webp'
+          # Docs page screenshots and clips (.claude/skills/docs-screenshots).
+          # gh fails when no asset matches, which is fine before the first one.
+          gh release download demo-media --repo "$GITHUB_REPOSITORY" --dir site/docs/assets/shots --pattern 'shot-*' --pattern 'clip-*' || echo "no docs shots on demo-media yet"
 
       - name: Build
         working-directory: site

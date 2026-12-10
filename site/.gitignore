@@ -8,3 +8,5 @@
 /docs/assets/fonts/
 # Demo media lives on the demo-media release, not in git (scripts/demo).
 /docs/assets/demo/
+# Docs screenshots and clips live there too (docs-screenshots skill).
+/docs/assets/shots/

@@ -126,6 +126,8 @@ start_scratch() {
   # Only the app gets these: a changed XDG_STATE_HOME makes cargo rerun build scripts.
   # The scratch core's state (machines, terminals) stays with the scratch home.
   # A release KTRLR_APP_BIN does not tie its daemon to itself; down stops it.
+  # An unreachable release feed, as scripts/demo/run uses: no "update is ready"
+  # toast in a shot, and a release KTRLR_APP_BIN never downloads an update.
   # Captures are public: the scratch app (and the daemon it starts) sees only the
   # made-up HOME from scripts/demo-home and a made-up computer name, never this
   # machine's user, host, paths or repos.
@@ -140,6 +142,7 @@ start_scratch() {
   (cd "$demo" && exec env -i ${keep[@]+"${keep[@]}"} PATH="$demo/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin" \
     HOME="$demo" USER=demo LOGNAME=demo HOSTNAME=demo-mac XDG_CONFIG_HOME="$demo/.config" KTRLR_HOST_NAME="${KTRLR_HOST_NAME:-demo-mac}" \
     KTRLR_APP_HOME="$KTRLR_APP_HOME" KTRLR_HC_SESSION="$session" HC_SESSION="$session" XDG_STATE_HOME="$root/state" KTRLR_APP_NO_SOUND=1 KTRLR_DRAW_WHILE_HIDDEN=1 \
+    KTRLR_RELEASES_URL=http://127.0.0.1:9/releases \
     nohup "$bin") >"$root/app.log" 2>&1 </dev/null &
   echo $! >"$root/pid"
   echo "no Ktrlr answered on $KTRLR_APP_HOME: started this build there (pid $!, log $root/app.log)" >&2
