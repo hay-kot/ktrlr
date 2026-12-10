@@ -206,6 +206,18 @@ mod tests {
     }
 
     #[test]
+    fn stdout_that_fills_the_cap_exactly_is_not_an_overflow() {
+        let normalize = ["check-ref-format", "--normalize", "refs/heads/abc"];
+        let printed = "refs/heads/abc\n".len();
+
+        let exact = Git::new().stdout_cap(printed).run(&normalize).unwrap();
+        assert_eq!((exact.stdout.len(), exact.overflowed), (printed, false));
+
+        let over = Git::new().stdout_cap(printed - 1).run(&normalize).unwrap();
+        assert_eq!((over.stdout.as_slice(), over.overflowed), (&b"refs/heads/abc"[..], true));
+    }
+
+    #[test]
     fn a_timeout_kills_the_hook_git_started_and_frees_the_pipe_readers() {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("repo");
@@ -232,6 +244,8 @@ mod tests {
         assert!(matches!(result, Err(GitError::Timeout)), "{result:?}");
         assert!(pipes_closed, "a reader thread still waits on a pipe the hook holds");
         let hook_pid = std::fs::read_to_string(&pid_file).expect("the hook ran before the timeout").trim().to_owned();
+        // Without this, a `ps` that cannot run would read as "the hook is gone" and pass the wait below.
+        assert!(ps_state(&std::process::id().to_string()).is_some(), "ps cannot see this test's own process");
         let deadline = Instant::now() + Duration::from_secs(10);
         // A killed orphan stays a zombie until launchd or init reaps it, and a zombie still answers signal 0.
         while ps_state(&hook_pid).is_some_and(|s| !s.starts_with('Z')) {
