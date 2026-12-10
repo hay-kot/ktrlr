@@ -54,7 +54,8 @@
 #
 # Run it again after a failure: a version commit already on main is built
 # and tagged where it is, not bumped twice, and a tag that exists is reused
-# when dist/release/v<version>/ holds its build. It stops on a dirty tree, a version not newer than the last tag, a
+# when dist/release/v<version>/ holds its build, and a release left as a draft is
+# published (scripts/release-publish). It stops on a dirty tree, a version not newer than the last tag, a
 # tag without its build here, and a release that is already complete.
 #
 # This script builds only macOS (Apple Silicon), and step 6 adds Linux. The
@@ -146,9 +147,10 @@ prebuild_linux() {
     || say "could not start the Linux prebuild: the tag's run builds Linux itself"
 }
 
+# A draft is not released, even with every asset: a rerun publishes it.
 release_complete() {
   local have
-  have=$(gh release view "$tag" -R "$repo" --json assets --jq '.assets[].name' 2>/dev/null) || return 1
+  have=$(gh release view "$tag" -R "$repo" --json isDraft,assets --jq 'select(.isDraft | not) | .assets[].name' 2>/dev/null) || return 1
   for asset in "${assets[@]}"; do grep -qx "$asset" <<<"$have" || return 1; done
 }
 
@@ -240,13 +242,7 @@ fi
 git push --quiet origin "refs/tags/$tag"
 files=()
 for asset in "${assets[@]}"; do files+=("$out/$asset"); done
-prerelease=()
-[[ $version == *-* ]] && prerelease=(--prerelease)
-if gh release view "$tag" -R "$repo" >/dev/null 2>&1; then
-  gh release upload "$tag" -R "$repo" --clobber "${files[@]}"
-else
-  gh release create "$tag" -R "$repo" --verify-tag --title "ktrlr $version" --notes-file "$out/changelog.md" ${prerelease[@]+"${prerelease[@]}"} "${files[@]}"
-fi
+scripts/release-publish "$tag" "$repo" "$out/changelog.md" "${files[@]}"
 release_complete || fail "the upload did not finish; rerun scripts/release $version${from:+ $from}"
 git checkout --quiet main
 say "released $base/tag/$tag"

@@ -403,6 +403,65 @@ esac''')
                 self.assertIn("unexpected build", result.stderr)
                 self.assertNotIn("Intel Macs", result.stderr)
 
+    def publish(self, tag="v1.2.3", exists=False, draft=False, edit_rc=0, edit_ignored=False):
+        """Runs scripts/release-publish against a gh stub that keeps the release's state in files."""
+        state = self.bin / "gh-state"
+        state.mkdir()
+        if exists:
+            (state / "exists").touch()
+        (state / "draft").write_text("true" if draft else "false")
+        if edit_ignored:
+            (state / "edit_ignored").touch()
+        self.stub("gh", f'''st="{state}"
+echo "$*" >> "$st/calls"
+case "$1 $2" in
+  "release view") [ -f "$st/exists" ] || exit 1; case "$*" in *isDraft*) cat "$st/draft" ;; esac ;;
+  "release create") touch "$st/exists" ;;
+  "release upload") ;;
+  "release edit") [ -f "$st/edit_ignored" ] || echo false > "$st/draft"; exit {edit_rc} ;;
+  *) exit 99 ;;
+esac''')
+        notes = self.bin / "changelog.md"
+        notes.write_text("notes")
+        result = self.run_script("scripts/release-publish", "Darwin", "arm64", tag, "o/r", str(notes), str(notes))
+        calls = (state / "calls").read_text().splitlines()
+        return result, calls, (state / "draft").read_text().strip()
+
+    def test_release_publish_finishes_a_draft_an_earlier_attempt_left(self):
+        result, calls, draft = self.publish(exists=True, draft=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(any(c.startswith("release upload v1.2.3 -R o/r --clobber") for c in calls), calls)
+        self.assertIn("release edit v1.2.3 -R o/r --draft=false --latest", calls)
+        self.assertEqual(draft, "false")
+
+    def test_release_publish_trusts_the_release_state_over_an_edit_that_answered_500(self):
+        result, _, draft = self.publish(exists=True, draft=True, edit_rc=1)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(draft, "false")
+
+    def test_release_publish_fails_while_the_release_stays_a_draft(self):
+        result, _, _ = self.publish(exists=True, draft=True, edit_rc=1, edit_ignored=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("v1.2.3 is still a draft", result.stderr)
+
+    def test_release_publish_creates_a_new_release_and_leaves_a_published_one_alone(self):
+        result, calls, _ = self.publish()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(any(c.startswith("release create v1.2.3 -R o/r --verify-tag") for c in calls), calls)
+        self.assertFalse(any(c.startswith("release edit") for c in calls), calls)
+
+    def test_release_publish_does_not_mark_a_prerelease_latest(self):
+        result, calls, draft = self.publish(tag="v1.2.3-rc.1", exists=True, draft=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("release edit v1.2.3-rc.1 -R o/r --draft=false", calls)
+        self.assertEqual(draft, "false")
+
+    def test_release_counts_a_draft_as_not_released(self):
+        release = (ROOT / "scripts/release").read_text()
+        complete = re.search(r"release_complete\(\) \{(.*?)\n\}", release, re.S).group(1)
+        self.assertIn("select(.isDraft | not)", complete)
+        self.assertIn("scripts/release-publish", release)
+
 
 if __name__ == "__main__":
     unittest.main()

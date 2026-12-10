@@ -1,0 +1,31 @@
+#!/bin/bash
+# Puts a tagged build on its GitHub release and publishes it (step 5 of scripts/release).
+#
+#   scripts/release-publish <tag> <repo> <notes file> <file>...
+#
+# A release that an earlier attempt left behind is finished in place: the files
+# replace its assets, and a draft is published and marked latest (not for a
+# prerelease). GitHub once answered HTTP 500 on create and kept a draft with no
+# assets (v0.1.228, t-budf579i). Exits 1 when the release is still a draft.
+set -euo pipefail
+[[ $# -ge 4 ]] || { echo "usage: scripts/release-publish <tag> <repo> <notes file> <file>..." >&2; exit 2; }
+tag=$1 repo=$2 notes=$3
+shift 3
+version=${tag#v}
+if [[ $version == *-* ]]; then kind=(--prerelease) latest=(); else kind=() latest=(--latest); fi
+is_draft() { [[ $(gh release view "$tag" -R "$repo" --json isDraft --jq .isDraft) == true ]]; }
+
+if gh release view "$tag" -R "$repo" >/dev/null 2>&1; then
+  gh release upload "$tag" -R "$repo" --clobber "$@"
+else
+  gh release create "$tag" -R "$repo" --verify-tag --title "ktrlr $version" --notes-file "$notes" ${kind[@]+"${kind[@]}"} "$@"
+fi
+if is_draft; then
+  # GitHub has answered HTTP 500 to this edit and published the release anyway,
+  # so the release's state decides, not the exit code.
+  gh release edit "$tag" -R "$repo" --draft=false ${latest[@]+"${latest[@]}"} || true
+  if is_draft; then
+    echo "release-publish: $tag is still a draft" >&2
+    exit 1
+  fi
+fi
