@@ -420,9 +420,7 @@ const UNSHOWN_SEP: char = '\0';
 pub fn add_unshown_conversations(sessions: &mut [Session], items: &std::collections::BTreeMap<String, serde_json::Value>, m: &Model) {
     for session in sessions {
         let Some(item) = items.get(&session.id).filter(|i| i["state"] == "active") else { continue };
-        // The daemon starts its default agent when the launch names none; the app does not name agent programs itself.
-        let argv: Vec<String> = item["launch"]["agent"].as_str().unwrap_or_default().split_whitespace().map(str::to_owned).collect();
-        let agent = crate::programs::of(None, &argv)["key"].as_str().map(str::to_owned).or_else(|| argv.first().cloned()).unwrap_or_else(|| "agent".to_owned());
+        let agent = conversation_agent(item);
         let main = (item["props"][VIEW_PROP] == "conversation").then(|| (None, static_status(item["status"].as_str())));
         let extras = item["props"]["conversations"].as_object().into_iter().flatten().filter(|(_, c)| c["view"] == "conversation").map(|(name, _)| (Some(name.as_str()), None));
         for (terminal, status) in main.into_iter().chain(extras) {
@@ -441,6 +439,17 @@ pub fn add_unshown_conversations(sessions: &mut [Session], items: &std::collecti
             });
         }
     }
+}
+
+/// The program a conversation-view agent runs, as its row names it: the launch's agent, else a chat's agent command
+/// (`ktrlr.agent_command`: a chat's launch names no agent). The app does not name agent programs itself, so with
+/// neither the row says "agent". An empty command would read as the shell (`programs::of`), which drew a chat's agent
+/// as a "shell" row (t-2awk6158).
+fn conversation_agent(item: &serde_json::Value) -> String {
+    let command = [&item["launch"]["agent"], &item["props"]["ktrlr.agent_command"]].into_iter().filter_map(|c| c.as_str()).find(|c| !c.trim().is_empty());
+    let Some(command) = command else { return "agent".to_owned() };
+    let argv: Vec<String> = command.split_whitespace().map(str::to_owned).collect();
+    crate::programs::of(None, &argv)["key"].as_str().filter(|key| *key != "shell").map(str::to_owned).or_else(|| argv.first().cloned()).unwrap_or_else(|| "agent".to_owned())
 }
 
 /// The session's view prop that puts its main agent in the conversation view (`AgentView` on the daemon).
@@ -630,6 +639,28 @@ mod tests {
         assert!(sessions[0].offline.as_ref().unwrap().reason().starts_with("box is offline, last seen "));
         assert_eq!(sessions[1].offline, None);
         assert_eq!(Offline { machine: "box".into(), as_of: None }.reason(), "box is offline");
+    }
+
+    /// t-2awk6158: a chat names no agent in its launch, only in `ktrlr.agent_command`. Its row after its conversation
+    /// tab closed read "shell" with the shell's icon; it names the agent, and never the shell.
+    #[test]
+    fn a_chats_unshown_conversation_row_names_its_agent_not_the_shell() {
+        let m = Model::default();
+        let chat = |props: serde_json::Value| {
+            serde_json::json!({"id": "s-c", "machine": "local", "name": "Holder", "kind": "chat", "state": "active", "status": "done", "path": "/r/ws",
+                "terminals": [], "launch": {"agent": null, "terminals": []}, "props": props})
+        };
+        let row = |item: serde_json::Value| {
+            let items = std::collections::BTreeMap::from([("s-c".to_owned(), item)]);
+            let facts = HashMap::new();
+            let mut sessions = DaemonSessions { items: &items, model: &m, facts: &facts, focused_pane: None }.sessions();
+            add_unshown_conversations(&mut sessions, &items, &m);
+            let row = sessions[0].terminals.iter().find(|t| unshown_conversation(&t.pane).is_some()).cloned().expect("a row for the agent");
+            (row.label, row.agent)
+        };
+        let command = "claude --dangerously-skip-permissions --strict-mcp-config {{ .SessionID }}";
+        assert_eq!(row(chat(serde_json::json!({"ktrlr.view": "conversation", "ktrlr.agent_command": command}))), ("claude".to_owned(), true));
+        assert_eq!(row(chat(serde_json::json!({"ktrlr.view": "conversation"}))), ("agent".to_owned(), true), "no command names no program, not the shell");
     }
 
     /// hc-biyb7zql: every pane of a session gets a row, a view pane as its terminal does.

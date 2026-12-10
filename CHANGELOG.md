@@ -19,6 +19,12 @@
 
 - A long question in the Conversation view's question card wraps inside the card instead of running past its edge, and each option's description shows in full: beside its label when there is room, under it otherwise.
 
+### Chats
+
+#### Fixes
+
+- After you close a chat's Conversation tab, the chat's row in the tree names its agent (such as claude) instead of a "shell" row with a terminal icon. A click on it still opens the conversation again.
+
 ### Machines
 
 #### Fixes
