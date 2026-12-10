@@ -22,4 +22,5 @@ thiserror = "2"
 unicode-width = "0.2"
 
 [dev-dependencies]
+ktrlr-test-support = { path = "../test-support" }
 tempfile = "3"

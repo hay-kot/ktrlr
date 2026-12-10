@@ -5016,6 +5016,7 @@ dependencies = [
  "ktrlr-gitdiff",
  "ktrlr-kernel",
  "ktrlr-proto",
+ "ktrlr-test-support",
  "rusqlite",
  "schemars",
  "serde",

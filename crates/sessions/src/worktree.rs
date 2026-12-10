@@ -111,19 +111,10 @@ mod tests {
     use super::*;
     use crate::git::{SYSTEM, branch};
 
-    fn run(dir: &Path, args: &[&str]) {
-        git(&SYSTEM, Some(dir), &[&["-c", "user.name=t", "-c", "user.email=t@t"], args].concat()).unwrap();
-    }
+    use test_support::git as run;
 
-    /// An origin with one commit on main.
     fn origin_repo(root: &Path) -> String {
-        let seed = root.join("seed");
-        std::fs::create_dir(&seed).unwrap();
-        run(&seed, &["init", "-q", "-b", "main"]);
-        run(&seed, &["commit", "-q", "--allow-empty", "-m", "one"]);
-        let bare = root.join("origin.git");
-        git(&SYSTEM, None, &["clone", "-q", "--bare", &seed.to_string_lossy(), &bare.to_string_lossy()]).unwrap();
-        bare.to_string_lossy().into_owned()
+        test_support::bare_origin(root).to_string_lossy().into_owned()
     }
 
     /// Runs git as `SYSTEM` does and keeps each call's folder and arguments.

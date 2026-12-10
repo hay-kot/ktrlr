@@ -118,7 +118,7 @@ fn a_session_runs_its_agent_in_core_and_reports_its_status() {
 
     let folder = scratch.dir.path().join("work");
     std::fs::create_dir(&folder).unwrap();
-    assert!(Command::new("git").arg("-C").arg(&folder).args(["init", "-q"]).status().unwrap().success());
+    test_support::git(&folder, &["init", "-q"]);
     let (agent_command, agent_name) = fake_agent(scratch.dir.path());
 
     let created = run.json(&["session", "create", "demo", "--path", folder.to_str().unwrap(), "--agent", &agent_command, "--wait"]);
@@ -153,7 +153,7 @@ fn stopping_the_daemon_leaves_its_sessions_terminals_running_in_core() {
     let run = Run { scratch: &scratch, core: &core };
     let folder = scratch.dir.path().join("work");
     std::fs::create_dir(&folder).unwrap();
-    assert!(Command::new("git").arg("-C").arg(&folder).args(["init", "-q"]).status().unwrap().success());
+    test_support::git(&folder, &["init", "-q"]);
     let (agent_command, _) = fake_agent(scratch.dir.path());
     let created = run.json(&["session", "create", "kept", "--path", folder.to_str().unwrap(), "--agent", &agent_command, "--wait"]);
     wait_for("the agent's first report", || run.agent_status() == "idle");
@@ -179,7 +179,7 @@ fn a_failed_setup_command_in_core_fails_its_step_and_the_agent_still_starts() {
 
     let folder = scratch.dir.path().join("work");
     std::fs::create_dir(&folder).unwrap();
-    assert!(Command::new("git").arg("-C").arg(&folder).args(["init", "-q"]).status().unwrap().success());
+    test_support::git(&folder, &["init", "-q"]);
     let created = run.json(&["session", "create", "demo", "--path", folder.to_str().unwrap(), "--agent", IDLE_AGENT, "--wait"]);
     assert_eq!(created["state"], "active", "{created}");
 
@@ -199,7 +199,7 @@ fn a_shell_only_session_runs_in_core_and_answers_a_command() {
     let run = Run { scratch: &scratch, core: &core };
     let folder = scratch.dir.path().join("work");
     std::fs::create_dir(&folder).unwrap();
-    assert!(Command::new("git").arg("-C").arg(&folder).args(["init", "-q"]).status().unwrap().success());
+    test_support::git(&folder, &["init", "-q"]);
 
     let created = run.json(&["session", "create", "plain", "--path", folder.to_str().unwrap(), "--no-agent", "--wait"]);
     assert_eq!(created["state"], "active", "{created}");

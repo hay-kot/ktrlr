@@ -752,6 +752,7 @@ pub fn risk(path: &Path) -> Risk {
 #[cfg(test)]
 mod tests {
     use std::process::Command;
+    use test_support::git as run;
 
     use super::*;
 
@@ -785,19 +786,10 @@ mod tests {
         assert_ne!(after, staged);
     }
 
-    fn run(dir: &Path, args: &[&str]) {
-        git(&SYSTEM, Some(dir), args).unwrap();
-    }
-
     /// A bare origin with one commit on main, and a clone of it.
     fn origin_and_clone() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
         let root = tempfile::tempdir().unwrap();
-        let seed = root.path().join("seed");
-        std::fs::create_dir(&seed).unwrap();
-        run(&seed, &["init", "-q", "-b", "main"]);
-        run(&seed, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "one"]);
-        let bare = root.path().join("origin.git");
-        git(&SYSTEM, None, &["clone", "-q", "--bare", &seed.to_string_lossy(), &bare.to_string_lossy()]).unwrap();
+        let bare = test_support::bare_origin(root.path());
         let checkout = root.path().join("repos/app-1");
         clone(&SYSTEM, &bare.to_string_lossy(), &checkout).unwrap();
         (root, bare, checkout)

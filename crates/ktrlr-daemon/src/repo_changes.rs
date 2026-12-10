@@ -165,14 +165,9 @@ pub(crate) fn commit(input: RepoCommitIn) -> Result<RepoCommitOut, RpcError> {
 
 #[cfg(test)]
 mod tests {
-    use std::process::Command;
+    use test_support::git as run;
 
     use super::*;
-
-    fn run(dir: &Path, args: &[&str]) {
-        let status = Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]).args(args).status().unwrap();
-        assert!(status.success(), "git {args:?}");
-    }
 
     fn repo() -> (tempfile::TempDir, std::path::PathBuf) {
         let temp = tempfile::tempdir().unwrap();

@@ -1,10 +1,14 @@
 //! Test helpers shared by ktrlr's crates. Add it under `[dev-dependencies]`
 //! only; the async [`eventually`] needs the `tokio` feature.
 //!
+//! The waits poll a condition; the git helpers build fixture repositories.
+//!
 //! Every wait polls a condition it can see and gives up after [`PATIENCE`].
 //! The deadline only matters when a test fails: tests share the machine with
 //! other builds, so it is long enough that load alone never trips it.
 
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 /// How long a wait polls before it fails the test.
@@ -46,6 +50,42 @@ pub async fn eventually(what: &str, mut check: impl AsyncFnMut() -> bool) {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         tokio::time::sleep(EVERY).await;
     }
+}
+
+/// Runs `git -C dir args` and returns its stdout, panicking with git's stderr when it fails.
+///
+/// The identity is fixed and signing is off, and the system config is not read, so a
+/// fixture commits the same way on every machine whatever the developer's git config says.
+#[track_caller]
+pub fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
+        .args(args)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .expect("run git");
+    assert!(out.status.success(), "git {args:?} in {}: {}", dir.display(), String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// Makes `dir`, which must exist, a repository on `main` with one empty commit.
+#[track_caller]
+pub fn repo_with_commit(dir: &Path) {
+    git(dir, &["init", "-q", "-b", "main"]);
+    git(dir, &["commit", "-q", "--allow-empty", "-m", "one"]);
+}
+
+/// A bare `root/origin.git` whose `main` has one commit, seeded from `root/seed`.
+#[track_caller]
+pub fn bare_origin(root: &Path) -> PathBuf {
+    let seed = root.join("seed");
+    std::fs::create_dir_all(&seed).unwrap();
+    repo_with_commit(&seed);
+    let bare = root.join("origin.git");
+    git(root, &["clone", "-q", "--bare", &seed.to_string_lossy(), &bare.to_string_lossy()]);
+    bare
 }
 
 #[cfg(test)]

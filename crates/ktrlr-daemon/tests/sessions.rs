@@ -10929,18 +10929,6 @@ fn an_old_path_id_still_names_the_moved_workspace() {
 
 const SWEEP: &str = "name: Graveyard sweep\nnodes:\n  - { id: weekly, type: cron, schedule: \"0 7 * * 1\" }\n  - id: sweep\n    type: chat\n    workspace: $workspace.graveyard\n    prompt: Sweep stale sessions\nwires:\n  - { from: weekly, to: sweep }\n";
 
-fn fixture_git(dir: &Path, args: &[&str]) {
-    let status = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
-        .args(args)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .status()
-        .unwrap();
-    assert!(status.success(), "git {args:?}");
-}
-
 /// A collection in git with the plugin graveyard released at 0.1.0 and 0.2.0, tagged as `graveyard-v<version>`, and a plugin at an
 /// outside path that cannot be installed.
 fn graveyard_repo(dir: &Path) -> PathBuf {
@@ -10958,14 +10946,14 @@ fn graveyard_repo(dir: &Path) -> PathBuf {
         )
     };
     std::fs::write(repo.join("ktrlr-plugins.yaml"), index("0.1.0")).unwrap();
-    fixture_git(&repo, &["init", "-q", "-b", "main"]);
-    fixture_git(&repo, &["add", "-A"]);
-    fixture_git(&repo, &["commit", "-q", "-m", "graveyard 0.1.0"]);
-    fixture_git(&repo, &["tag", "graveyard-v0.1.0"]);
+    test_support::git(&repo, &["init", "-q", "-b", "main"]);
+    test_support::git(&repo, &["add", "-A"]);
+    test_support::git(&repo, &["commit", "-q", "-m", "graveyard 0.1.0"]);
+    test_support::git(&repo, &["tag", "graveyard-v0.1.0"]);
     std::fs::write(workspace.join("AGENTS.md"), "# Graveyard, second edition\n").unwrap();
     std::fs::write(repo.join("ktrlr-plugins.yaml"), index("0.2.0")).unwrap();
-    fixture_git(&repo, &["commit", "-q", "-am", "graveyard 0.2.0"]);
-    fixture_git(&repo, &["tag", "graveyard-v0.2.0"]);
+    test_support::git(&repo, &["commit", "-q", "-am", "graveyard 0.2.0"]);
+    test_support::git(&repo, &["tag", "graveyard-v0.2.0"]);
     repo
 }
 

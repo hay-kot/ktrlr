@@ -71,14 +71,9 @@ fn inspect(path: &str) -> RepoInfoOut {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
-    use std::process::Command;
+    use test_support::git as run;
 
     use super::*;
-
-    fn run(dir: &Path, args: &[&str]) {
-        let status = Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]).args(args).status().unwrap();
-        assert!(status.success(), "git {args:?}");
-    }
 
     /// git writes `C:/...` on Windows: compared as paths, it matches the backslashed one.
     fn path(s: &Option<String>) -> Option<&Path> {

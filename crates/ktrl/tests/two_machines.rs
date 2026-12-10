@@ -355,17 +355,10 @@ fn two_machines_diff_changes() {
     assert!(there["unavailable"].as_str().is_some_and(|why| why.contains("no git repository")), "the seeded folder is no repository: {there}");
 }
 
-/// Makes the seeded folder a repository on `main` with one commit.
-fn init_repository(dir: &std::path::Path) {
-    for args in [&["init", "-q", "-b", "main"][..], &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "one"]] {
-        assert!(Command::new("git").arg("-C").arg(dir).args(args).status().unwrap().success());
-    }
-}
-
 #[test]
 fn two_machines_branch_list() {
     let f = Fixture::new(State::Active, State::Active);
-    init_repository(f.folder.path());
+    test_support::repo_with_commit(f.folder.path());
     let there = f.machines.local.json(&["branch", "list", &Fixture::qualified()]);
     assert_eq!((there["machine"].as_str(), there["session"].as_str(), there["current"].as_str()), (Some(REMOTE), Some("box/s-same0001"), Some("main")), "{there}");
 }
@@ -373,7 +366,7 @@ fn two_machines_branch_list() {
 #[test]
 fn two_machines_branch_switch() {
     let f = Fixture::new(State::Active, State::Active);
-    init_repository(f.folder.path());
+    test_support::repo_with_commit(f.folder.path());
     let there = f.machines.local.json(&["branch", "switch", &Fixture::qualified(), "fix/there", "--create"]);
     assert_eq!((there["machine"].as_str(), there["session"].as_str(), there["branch"].as_str()), (Some(REMOTE), Some("box/s-same0001"), Some("fix/there")), "{there}");
 }
@@ -381,7 +374,7 @@ fn two_machines_branch_switch() {
 #[test]
 fn two_machines_branch_push() {
     let f = Fixture::new(State::Active, State::Active);
-    init_repository(f.folder.path());
+    test_support::repo_with_commit(f.folder.path());
     let refused = f.machines.local.run(&["branch", "push", &Fixture::qualified()]);
     assert!(!refused.status.success() && String::from_utf8_lossy(&refused.stderr).contains("no origin"), "the remote machine's checkout has no origin yet");
 
@@ -399,7 +392,7 @@ fn two_machines_branch_push() {
 #[test]
 fn two_machines_branch_sync() {
     let f = Fixture::new(State::Active, State::Active);
-    init_repository(f.folder.path());
+    test_support::repo_with_commit(f.folder.path());
     let refused = f.machines.local.run(&["branch", "sync", &Fixture::qualified()]);
     assert!(!refused.status.success() && String::from_utf8_lossy(&refused.stderr).contains("no origin"), "the remote machine's checkout has no origin yet");
 
@@ -6215,18 +6208,6 @@ fn two_machines_cloud_resolve() {
 
 const GRAVEYARD_SWEEP: &str = "name: Graveyard sweep\nnodes:\n  - { id: weekly, type: cron, schedule: \"0 7 * * 1\" }\n  - id: sweep\n    type: chat\n    workspace: $workspace.graveyard\n    prompt: Sweep stale sessions\nwires:\n  - { from: weekly, to: sweep }\n";
 
-fn fixture_git(dir: &std::path::Path, args: &[&str]) {
-    let status = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
-        .args(args)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .status()
-        .unwrap();
-    assert!(status.success(), "git {args:?}");
-}
-
 /// A git collection both daemons reach by one URL, with graveyard tagged at 0.1.0 and 0.2.0.
 struct Graveyard {
     f: Plugins,
@@ -6254,14 +6235,14 @@ impl Graveyard {
         std::fs::write(root.join("graveyard/workflows/sweep.yaml"), GRAVEYARD_SWEEP).unwrap();
         let index = |version: &str| format!("schema: 1\nname: hay-kot\nplugins:\n  - {{name: graveyard, folder: graveyard, description: Sweeps stale sessions., version: {version}}}\n");
         std::fs::write(root.join("ktrlr-plugins.yaml"), index("0.1.0")).unwrap();
-        fixture_git(root, &["init", "-q", "-b", "main"]);
-        fixture_git(root, &["add", "-A"]);
-        fixture_git(root, &["commit", "-q", "-m", "0.1.0"]);
-        fixture_git(root, &["tag", "graveyard-v0.1.0"]);
+        test_support::git(root, &["init", "-q", "-b", "main"]);
+        test_support::git(root, &["add", "-A"]);
+        test_support::git(root, &["commit", "-q", "-m", "0.1.0"]);
+        test_support::git(root, &["tag", "graveyard-v0.1.0"]);
         std::fs::write(workspace.join("AGENTS.md"), "# Graveyard, second edition\n").unwrap();
         std::fs::write(root.join("ktrlr-plugins.yaml"), index("0.2.0")).unwrap();
-        fixture_git(root, &["commit", "-q", "-am", "0.2.0"]);
-        fixture_git(root, &["tag", "graveyard-v0.2.0"]);
+        test_support::git(root, &["commit", "-q", "-am", "0.2.0"]);
+        test_support::git(root, &["tag", "graveyard-v0.2.0"]);
         let url = format!("file://{}", root.display());
         Graveyard { f, _repo: repo, url }
     }
