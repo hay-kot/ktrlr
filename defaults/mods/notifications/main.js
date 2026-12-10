@@ -200,7 +200,6 @@ export default class Notifications extends View {
   toggle(t, id, on, onClick) {
     return Switch.new(id).checked(on).on_change((_next, cx) => onClick(null, cx))
       .flex_none().cursor_pointer().rounded_full().border_1().border_color("#00000000")
-      .focus(el => el.border_color(t.blocked))
       .child(SwitchFace.new(`${id}-face`, { on }));
   }
   icon(t, n, program) {
