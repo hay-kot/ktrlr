@@ -4,16 +4,22 @@
 #   <name>.gif  for the README, because GitHub does not autoplay video
 #   <name>.webp the last frame, as the video's poster and for no-motion users
 #
-#   scripts/demo/render <clip.mp4> <out-dir> <name>
+#   scripts/demo/render <clip.mp4> <out-dir> <name> [steps.json]
+#
+# With a steps file, pointer.py draws a cursor that glides to each scripted
+# step, with a ring on a click and a key caption for a keyboard step: macOS
+# agent sessions cannot move the real pointer, so the recording has none.
 #
 # `ktrlr record` captures the app's own frame, without the macOS window
 # controls, so render draws the three traffic lights into the space the app
 # leaves for them. Sizes assume a 2x recording (2560 wide).
 set -euo pipefail
-in=$1 dir=$2 name=$3
+in=$1 dir=$2 name=$3 steps=${4:-}
 mkdir -p "$dir"
 lights=$(mktemp -t ktrlr-lights).png
-trap 'rm -f "$lights"' EXIT
+work=$(mktemp -d -t ktrlr-pointer)
+poster=$(mktemp -t ktrlr-poster).png
+trap 'rm -rf "$lights" "$work" "$poster"' EXIT
 w=$(ffprobe -v error -select_streams v:0 -show_entries stream=width -of csv=p=0 "$in")
 h=$(ffprobe -v error -select_streams v:0 -show_entries stream=height -of csv=p=0 "$in")
 magick -size "${w}x${h}" xc:none -strokewidth 1.5 \
@@ -21,18 +27,27 @@ magick -size "${w}x${h}" xc:none -strokewidth 1.5 \
   -fill '#febc2e' -stroke '#dea123' -draw 'circle 80,44 92,44' \
   -fill '#28c840' -stroke '#1aab29' -draw 'circle 120,44 132,44' "$lights"
 
+# Every output starts from [frame]: the clip with the lights, and the pointer
+# when there are steps.
+inputs=(-i "$in" -i "$lights")
+frame="[0][1]overlay"
+if [[ -n $steps ]]; then
+  pointer=$(python3 "$(dirname "$0")/pointer.py" "$steps" "$w" "$h" "$work")
+  while IFS= read -r file; do inputs+=(-i "$file"); done < <(jq -r '.inputs[]' <<<"$pointer")
+  frame="[0][1]overlay[base];$(jq -r .graph <<<"$pointer");[out]null"
+fi
+
 # Text in a terminal blurs under heavy compression, so the site gets the
 # full 2560 px at a high quality; it is still small, as most frames repeat.
-ffmpeg -v error -y -i "$in" -i "$lights" -filter_complex "[0][1]overlay" -c:v libx264 -preset slow -crf 18 \
+ffmpeg -v error -y "${inputs[@]}" -filter_complex "$frame" -c:v libx264 -preset slow -crf 18 \
   -tune animation -pix_fmt yuv420p -movflags +faststart -an "$dir/$name.mp4"
-ffmpeg -v error -y -i "$in" -i "$lights" -filter_complex "[0][1]overlay,fps=12,scale=1200:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=128:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle" \
+ffmpeg -v error -y "${inputs[@]}" -filter_complex "$frame,fps=12,scale=1200:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=128:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle" \
   -loop 0 "$dir/$name.gif"
 # The poster is the first thing the hero paints, so it is a WebP at the
 # largest size the page shows (about 1100 CSS px, 2x).
 # (Homebrew's ffmpeg has no WebP encoder, so ImageMagick converts it.)
-poster=$(mktemp -t ktrlr-poster).png
-trap 'rm -f "$lights" "$poster"' EXIT
-ffmpeg -v error -y -sseof -0.1 -i "$in" -i "$lights" -filter_complex "[0][1]overlay,scale=2200:-2:flags=lanczos" \
+# It comes from the finished mp4, so the pointer stands where the clip ends.
+ffmpeg -v error -y -sseof -0.1 -i "$dir/$name.mp4" -vf "scale=2200:-2:flags=lanczos" \
   -frames:v 1 "$poster"
 magick "$poster" -quality 80 "$dir/$name.webp"
 ls -l "$dir/$name".{mp4,gif,webp} | awk '{print $5, $NF}'

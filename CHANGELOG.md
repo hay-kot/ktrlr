@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Docs
+
+#### Improvements
+
+- The ktrlr.app homepage shows four demo clips in a slider: agents across repos, a Drive review, the Tasks board and the Conversation View. Only the shown clip loads, and with reduced motion none plays. Each clip shows a cursor at every step, and the Conversation View clip shows the right-click switch from the terminal and back.
+
 ## [0.1.226] - 2026-12-10
 
 ### Docs

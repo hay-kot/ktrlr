@@ -1,0 +1,14 @@
+{"start": [1500, 1000], "steps": [
+  {"t": 2.0, "do": "right-click", "at": [590, 214]},
+  {"t": 3.67, "do": "click", "at": [774, 640]},
+  {"t": 5.9, "do": "click", "at": [1200, 1384]},
+  {"t": 6.33, "do": "key", "keys": ["Enter"], "label": "Send"},
+  {"t": 10.4, "do": "point", "at": [958, 694]},
+  {"t": 10.88, "do": "key", "keys": ["2"], "label": "Pick"},
+  {"t": 11.93, "do": "key", "keys": ["Enter"], "label": "Answer"},
+  {"t": 14.2, "do": "click", "at": [1200, 1384]},
+  {"t": 14.59, "do": "key", "keys": ["Enter"], "label": "Send"},
+  {"t": 21.14, "do": "click", "at": [1960, 1172]},
+  {"t": 29.65, "do": "right-click", "at": [590, 214]},
+  {"t": 31.3, "do": "click", "at": [746, 640]}
+]}

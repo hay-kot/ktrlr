@@ -25,12 +25,12 @@ Conversation view captures use `scripts/capture` and the demo home (`scripts/dem
 
 The files do not go in git. They live on the `demo-media` prerelease: the site workflow downloads the homepage clips (`home-*.mp4` and their `home-*.webp` posters) when it builds, and the README shows `code-page.gif` from there.
 
-The homepage slider has four clips, rendered with `render <clip> <dir> home-<name>`:
+The homepage slider has four clips, rendered with `render <clip> <dir> home-<name> steps/<name>.json`. The steps file gives each scripted step its time and target in recording pixels, and `pointer.py` draws a cursor that glides there, a ring on a click and a key caption on a keyboard step, because an agent session on macOS cannot move the real pointer. Re-measure the targets from the clip's frames after a new recording. In Agents and Tasks the agents do the work, so the cursor only points at what changes.
 
 - `home-agents`: `run up`, then `run clip`.
 - `home-drive`: the same world after `run clip`, with the Drive feature on, a plan and a mockup image in the `acme/web` Drive project, then `ktrlr record` while `drive.comment`, `ktrl drive comment --region`, `drive.send_comments` (to an idle agent: core does not type into one that waits on a question) and a rewrite of the plan run.
 - `home-tasks`: the same world on the Tasks board, with `ktrl task update --status ... --assign-session` moving the epic's tasks.
-- `home-conversation`: `scripts/capture up`, a claude session switched to the Conversation View, the stub at `DEMO_STREAM_SPEED=2.5`, then an "ask" message, the answer (`conversation.question`), a "propose" message and its approval (`ktrl conversation answer --allow --mode acceptEdits`).
+- `home-conversation`: `scripts/capture up`, a new claude session on its terminal (the demo home's claude draws `conversation/terminal-claude.py` there), `pane.menu` and `conversation.switch` to the Conversation View, the stub at `DEMO_STREAM_SPEED=2.5`, then an "ask" message, the answer (`conversation.question`), a "propose" message and its approval (`ktrl conversation answer --allow --mode acceptEdits`), then `pane.menu` and the switch back to the terminal, which resumes the conversation.
 
 After a new render, replace them and redeploy the site:
 

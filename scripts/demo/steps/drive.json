@@ -1,0 +1,12 @@
+{"start": [1500, 1200], "steps": [
+  {"t": 2.6, "do": "click", "at": [212, 740]},
+  {"t": 4.6, "do": "drag", "start": 3.7, "from": [1922, 604], "to": [2378, 722]},
+  {"t": 4.7, "do": "key", "keys": ["Cmd", "Enter"], "label": "Comment"},
+  {"t": 7.7, "do": "click", "at": [318, 872]},
+  {"t": 9.2, "do": "drag", "start": 8.5, "from": [874, 832], "to": [1838, 832]},
+  {"t": 9.3, "do": "key", "keys": ["Cmd", "Enter"], "label": "Comment"},
+  {"t": 11.4, "do": "drag", "start": 10.7, "from": [698, 1086], "to": [1388, 1086]},
+  {"t": 11.5, "do": "key", "keys": ["Cmd", "Enter"], "label": "Comment"},
+  {"t": 19.2, "do": "click", "at": [2392, 132]},
+  {"t": 22.3, "do": "point", "at": [2200, 780]}
+]}

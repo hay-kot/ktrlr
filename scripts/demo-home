@@ -52,12 +52,14 @@ for agent in claude codex pi; do
   chmod +x "$demo/.local/bin/$agent"
 done
 # The conversation view runs claude in its stream-json mode: answer it with a made-up streamed turn.
+# Anywhere else but a version check it runs in a terminal: draw a made-up claude screen there.
 cat >"$demo/.local/bin/claude" <<EOF
 #!/bin/sh
 case "\$*" in
   *stream-json*) exec python3 "$here/demo/conversation/stream-claude.py" "\$@" ;;
+  --version|-v) echo "claude 1.0.0 (demo stub)" ;;
+  *) exec python3 "$here/demo/conversation/terminal-claude.py" "\$@" ;;
 esac
-echo "claude 1.0.0 (demo stub)"
 EOF
 chmod +x "$demo/.local/bin/claude"
 ln -sfn "$here/../target/debug/ktrl" "$demo/.local/bin/ktrl"

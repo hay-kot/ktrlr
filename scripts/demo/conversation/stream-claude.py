@@ -363,12 +363,25 @@ def answer_request(record):
     out({"type": "control_response", "response": {"subtype": "success", "request_id": record.get("request_id"), "response": response}})
 
 
+def keep_transcript(session_id):
+    """The daemon resumes claude in the terminal only when claude's transcript of the conversation exists, so leave one
+    where claude would (`transcript_file` in the daemon's claude.rs)."""
+    config = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+    folder = "".join(c if c.isascii() and (c.isalnum() or c == "-") else "-" for c in os.path.realpath(os.getcwd()))
+    path = os.path.join(config, "projects", folder, f"{session_id}.jsonl")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    if not os.path.exists(path):
+        with open(path, "w") as f:
+            f.write(json.dumps({"type": "summary", "summary": "Rate limit the login route", "leafUuid": str(uuid.uuid4())}) + "\n")
+
+
 def main():
     args = sys.argv[1:]
     session_id = next((args[i + 1] for i, a in enumerate(args[:-1]) if a in ("--session-id", "--resume")), str(uuid.uuid4()))
     mode = next((args[i + 1] for i, a in enumerate(args[:-1]) if a == "--permission-mode"), "default")
     model = next((args[i + 1] for i, a in enumerate(args[:-1]) if a == "--model"), "opus")
     out({"type": "system", "subtype": "init", "session_id": session_id, "permissionMode": mode, "model": next((m["resolvedModel"] for m in MODELS if model in (m["value"], m["resolvedModel"])), model)})
+    keep_transcript(session_id)
     asking = None
     planning = None
     for line in sys.stdin:
