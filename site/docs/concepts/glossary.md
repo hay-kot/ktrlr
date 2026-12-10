@@ -37,11 +37,11 @@ The ktrl daemon, which runs on every machine as `ktrl daemon run`. It keeps sess
 
 ## Drive
 
-Where agents and you keep plans, research and notes, as Markdown and HTML files in [Drive projects](#drive-project) on each machine. The Drive page reads them, with search and comments. Drive is off until you turn it on in **Settings > Features**.
+Where agents and you keep plans, research and notes, as Markdown and HTML files in [Drive projects](#drive-project) on each machine. The Drive page reads them, with search and comments. Drive is off until you turn it on in **Settings > Features**. See [Drive](../guides/drive.md).
 
 ## Drive project
 
-One folder of Drive: one per repo (`acme/api`), one per agent workspace, `shared` and `personal`. Its id names its machine, as in `local/drive/acme/api`. `ktrl drive init` links a checkout's `.hive` folder to its repo's project. See [Write documents to Drive](../agents/ktrl.md#write-documents-to-drive).
+One folder of Drive: one per repo (`acme/api`), one per agent workspace, `shared` and `personal`. Its id names its machine, as in `local/drive/acme/api`. `ktrl drive init` links a checkout's `.hive` folder to its repo's project. See [Drive](../guides/drive.md#projects) and [Write documents to Drive](../agents/ktrl.md#write-documents-to-drive).
 
 ## Epic
 

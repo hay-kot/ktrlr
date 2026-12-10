@@ -35,7 +35,11 @@ nav = [
       { "Tasks" = "guides/tasks.md" },
     ] },
     { "Drive" = [
+      { "Drive" = "guides/drive.md" },
+      { "Markdown in Drive" = "guides/drive-markdown.md" },
+      { "Comment and annotate" = "guides/annotate.md" },
       { "Memories" = "guides/memories.md" },
+      { "Ktrlr Cloud" = "guides/cloud.md" },
     ] },
     { "Machines" = [
       { "Machines" = "guides/machines.md" },

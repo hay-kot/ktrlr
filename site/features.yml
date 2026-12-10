@@ -37,7 +37,7 @@ features:
   - { id: saved-views, area: Sessions, title: Saved views, page: guides/organize.md#saved-views, status: guide-only, media: none, since: 0.1.37 }
   - { id: tags, area: Sessions, title: Tags on every record, page: guides/organize.md#tags, status: guide-only, media: none, since: 0.1.54 }
   - { id: runs, area: Sessions, title: Runs, page: guides/organize.md#runs, status: guide-only, media: none, since: 0.1.32 }
-  - { id: file-links, area: Sessions, title: ktrlr://file links and open in editor, page: guides/drive.md#file-links, status: guide-only, media: none, since: 0.1.76 }
+  - { id: file-links, area: Sessions, title: ktrlr://file links, page: guides/drive.md#file-links, status: page, media: none, since: 0.1.76 }
 
   # Chats
   - { id: chats, area: Chats, title: Chats and agent workspaces, page: guides/chats.md, status: page, media: none, since: 0.1.32 }
@@ -49,17 +49,17 @@ features:
   - { id: task-board, area: Tasks, title: Tasks board and grouping, page: guides/tasks.md#group-the-list-and-the-board, status: page, media: none, since: 0.1.199 }
 
   # Drive
-  - { id: drive, area: Drive, title: Drive documents and projects, page: guides/drive.md, status: guide-only, media: none, since: 0.1.39 }
-  - { id: drive-markdown, area: Drive, title: Markdown reader, fences, mermaid and alerts, page: guides/drive-markdown.md, status: guide-only, media: none, since: 0.1.41 }
-  - { id: charts, area: Drive, title: ktrlr-chart charts, page: guides/drive-markdown.md#charts, status: guide-only, media: none, since: 0.1.189 }
-  - { id: glossary, area: Drive, title: Glossary fences and project glossaries, page: guides/drive-markdown.md#glossary, status: guide-only, media: none, since: 0.1.192 }
-  - { id: html-docs, area: Drive, title: HTML documents, page: guides/drive.md#html-documents, status: guide-only, media: none, since: 0.1.52 }
-  - { id: images, area: Drive, title: Images, zoom and pan, page: guides/drive.md#images, status: guide-only, media: none, since: 0.1.118 }
-  - { id: annotate-markdown, area: Drive, title: Comment on Markdown documents, page: guides/annotate.md#markdown, status: guide-only, media: none, since: 0.1.81 }
-  - { id: annotate-html, area: Drive, title: Comment on HTML text and elements, page: guides/annotate.md#html, status: guide-only, media: none, since: 0.1.147 }
-  - { id: annotate-image, area: Drive, title: Comment on regions of an image, page: guides/annotate.md#images, status: guide-only, media: none, since: 0.1.118 }
-  - { id: send-to-agent, area: Drive, title: Send a document or its comments to an agent, page: guides/annotate.md#send-to-an-agent, status: guide-only, media: none, since: 0.1.68 }
-  - { id: cloud, area: Cloud, title: Ktrlr Cloud sharing, links and comments, page: guides/cloud.md, status: missing, media: none, since: 0.1.163 }
+  - { id: drive, area: Drive, title: Drive documents and projects, page: guides/drive.md, status: verified, media: shot, since: 0.1.39 }
+  - { id: drive-markdown, area: Drive, title: Markdown reader, fences, mermaid and alerts, page: guides/drive-markdown.md, status: verified, media: shot, since: 0.1.41 }
+  - { id: charts, area: Drive, title: ktrlr-chart charts, page: guides/drive-markdown.md#charts, status: verified, media: shot, since: 0.1.189 }
+  - { id: glossary, area: Drive, title: Glossary fences and project glossaries, page: guides/drive-markdown.md#glossary, status: page, media: none, since: 0.1.192 }
+  - { id: html-docs, area: Drive, title: HTML documents, page: guides/drive.md#html-documents, status: verified, media: shot, since: 0.1.52 }
+  - { id: images, area: Drive, title: Images, zoom and pan, page: guides/drive.md#images, status: verified, media: shot, since: 0.1.118 }
+  - { id: annotate-markdown, area: Drive, title: Comment on Markdown documents, page: guides/annotate.md#annotate-markdown, status: verified, media: shot, since: 0.1.81 }
+  - { id: annotate-html, area: Drive, title: Comment on HTML text and elements, page: guides/annotate.md#annotate-html, status: verified, media: shot, since: 0.1.147 }
+  - { id: annotate-image, area: Drive, title: Comment on regions of an image, page: guides/annotate.md#annotate-image, status: verified, media: shot, since: 0.1.118 }
+  - { id: send-to-agent, area: Drive, title: Send a document or its comments to an agent, page: guides/annotate.md#send-to-agent, status: verified, media: none, since: 0.1.68 }
+  - { id: cloud, area: Cloud, title: Ktrlr Cloud sharing, links and comments, page: guides/cloud.md, status: page, media: none, since: 0.1.163 }
   - { id: cloud-deploy, area: Cloud, title: Run Ktrlr Cloud on your own server, page: docs/cloud-deploy.md, status: page, media: none, since: 0.1.163 }
 
   # Memory

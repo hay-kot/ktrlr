@@ -21,6 +21,7 @@ const pages: Record<string, string> = {
   "docs/labels.md": "docs/labels.md",
   "docs/security.md": "docs/security.md",
   "docs/cloud-deploy.md": "docs/cloud-deploy.md",
+  "docs/fences-demo.md": "docs/fences-demo.md",
   "docs/ktrl-protocol.md": "docs/ktrl-protocol.md",
   "defaults/AGENTS.md": "docs/guide.md",
   "UPSTREAM.md": "docs/upstream.md",
