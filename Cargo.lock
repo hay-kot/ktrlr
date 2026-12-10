@@ -5026,6 +5026,7 @@ version = "0.7.1"
 dependencies = [
  "anyhow",
  "async-channel",
+ "base64 0.22.1",
  "cap-std",
  "gpui-base",
  "gpui-fps",

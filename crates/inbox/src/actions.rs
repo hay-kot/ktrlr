@@ -235,7 +235,7 @@ pub(crate) struct RawAction {
     pub(crate) targets: Option<Vec<Target>>,
     /// Item kinds the action applies to, such as `pr`, compared without case. Empty or missing: every item.
     pub(crate) applies_to: Option<Vec<String>>,
-    /// The icon its menu row and status bar button draw, by name from the app's `icons/ui` set, such as `globe`. Missing: `play` for a launch-session action, `globe` for an open one, `terminal` for a shell one.
+    /// The icon its menu row and status bar button draw: a name from the app's `icons/ui` set, such as `globe` or `github`, or a path to an `.svg` file (absolute, `~/...`, or relative to this file's folder), drawn in one colour like the shipped icons. Missing: `play` for a launch-session action, `globe` for an open one, `terminal` for a shell one.
     pub(crate) icon: Option<String>,
     /// How its status bar button looks. Only for an action whose targets include `statusbar`.
     pub(crate) statusbar: Option<RawStatusbar>,
@@ -366,8 +366,9 @@ fn check_action(raw: RawAction) -> Result<Action, String> {
     let icon = raw.icon.map(|i| i.trim().to_owned()).filter(|i| !i.is_empty());
     if let Some(icon) = &icon
         && !ktrlr_proto::icons::is_ui_icon(icon)
+        && !ktrlr_proto::icons::is_icon_file(icon)
     {
-        return Err(format!("icon {icon:?} is not an icon the app has: use one of {}", ktrlr_proto::icons::UI_ICONS.join(", ")));
+        return Err(format!("icon {icon:?} is not an icon the app has: use one of {}, or a path to an .svg file", ktrlr_proto::icons::UI_ICONS.join(", ")));
     }
     if raw.statusbar.is_some() && !targets.contains(&Target::Statusbar) {
         return Err("statusbar is only for an action whose targets include statusbar".into());
@@ -765,6 +766,10 @@ actions:
     #[test]
     fn an_icon_is_one_the_app_has_and_a_statusbar_button_can_drop_its_label() {
         refused(&shell(", icon: world"), "icon \"world\" is not an icon the app has: use one of archive,");
+        refused(&shell(", icon: world"), "github, globe");
+        refused(&shell(", icon: world"), "or a path to an .svg file");
+        assert_eq!(parse(&shell(", icon: github")).unwrap().actions[0].icon.as_deref(), Some("github"));
+        assert_eq!(parse(&shell(", icon: ./icons/repo.SVG")).unwrap().actions[0].icon.as_deref(), Some("./icons/repo.SVG"), "the daemon reads the file");
         let globe = parse(&shell(", icon: ' globe ', targets: [statusbar], statusbar: {label: false}")).unwrap();
         assert_eq!(globe.actions[0].icon.as_deref(), Some("globe"));
         assert!(!globe.actions[0].statusbar_label);

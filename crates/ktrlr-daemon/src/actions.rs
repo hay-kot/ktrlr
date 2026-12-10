@@ -4,7 +4,8 @@
 //! The file is watched like a workflow: a bad edit keeps the last good actions and writes `actions.error` beside the file, a good one
 //! removes it. Every run is a run of kind `action`.
 
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use ::inbox::actions::{self as file, Action, Actions, Kind, LaunchSession, Open, Program, Shell, Target};
@@ -45,6 +46,8 @@ pub(crate) struct Runtime {
 struct Loaded {
     /// The last good file.
     actions: Actions,
+    /// The SVG of each action whose `icon` is a file, as a data URL, by action id.
+    icon_files: BTreeMap<String, String>,
     /// Why the newest text of the file was refused.
     error: Option<String>,
     /// What the file held when it was last read, so an event that changes nothing reloads nothing.
@@ -83,15 +86,39 @@ fn reload(inner: &Arc<Inner>) {
     if lock(&inner.actions.loaded).read_text.as_ref() == Some(&text) {
         return;
     }
-    match file::parse(&text) {
-        Ok(actions) => accept(inner, actions, text),
+    let read = file::parse(&text).and_then(|actions| Ok((icon_files(&actions, &inner.options.paths.config_home)?, actions)));
+    match read {
+        Ok((icon_files, actions)) => accept(inner, actions, icon_files, text),
         Err(error) => refuse(inner, &format!("{FILE}: {error}"), Some(text)),
     }
 }
 
-fn accept(inner: &Arc<Inner>, actions: Actions, text: String) {
+/// Reads the SVG that each path `icon` names, here, so a machine's actions draw on whichever machine shows them. A path is absolute,
+/// `~/...`, or relative to the folder of the actions file. The files are not watched: an edit to one shows at the next edit of
+/// the actions file.
+fn icon_files(actions: &Actions, config_home: &Path) -> Result<BTreeMap<String, String>, String> {
+    use base64::Engine as _;
+    let mut found = BTreeMap::new();
+    for action in &actions.actions {
+        let Some(icon) = action.icon.as_deref().filter(|icon| ktrlr_proto::icons::is_icon_file(icon)) else { continue };
+        let expanded = crate::paths::expand_home(icon);
+        let file = if expanded.is_absolute() { expanded } else { config_home.join(expanded) };
+        let why = |reason: String| format!("action {}: icon {icon}: {reason}", action.id);
+        let bytes = std::fs::read(&file).map_err(|e| why(format!("cannot read {}: {e}", file.display())))?;
+        if bytes.len() > ktrlr_proto::icons::MAX_ICON_FILE_BYTES {
+            return Err(why(format!("{} bytes is more than an icon may have ({})", bytes.len(), ktrlr_proto::icons::MAX_ICON_FILE_BYTES)));
+        }
+        if !String::from_utf8_lossy(&bytes).contains("<svg") {
+            return Err(why("is not an SVG file: it has no <svg> element".into()));
+        }
+        found.insert(action.id.clone(), format!("data:image/svg+xml;base64,{}", base64::engine::general_purpose::STANDARD.encode(&bytes)));
+    }
+    Ok(found)
+}
+
+fn accept(inner: &Arc<Inner>, actions: Actions, icon_files: BTreeMap<String, String>, text: String) {
     config_file::clear_error(&file_path(inner), &error_path(inner));
-    *lock(&inner.actions.loaded) = Loaded { actions, error: None, read_text: Some(text) };
+    *lock(&inner.actions.loaded) = Loaded { actions, icon_files, error: None, read_text: Some(text) };
     inner.state().hub.publish(Topic::Inbox, "action.changed", json!({ "machine": LOCAL, "error": null }));
 }
 
@@ -142,7 +169,7 @@ fn start_watch(inner: &Arc<Inner>) -> Option<Watch> {
 
 // ---- action.list -------------------------------------------------------------
 
-fn row(action: &Action) -> ActionRow {
+fn row(action: &Action, icon_files: &BTreeMap<String, String>) -> ActionRow {
     ActionRow {
         id: action.id.clone(),
         label: action.label.clone(),
@@ -150,6 +177,7 @@ fn row(action: &Action) -> ActionRow {
         targets: action.targets.iter().map(|target| target.as_str().to_owned()).collect(),
         applies_to: action.applies_to.clone(),
         icon: action.icon.clone(),
+        icon_svg: icon_files.get(&action.id).cloned(),
         statusbar_label: action.statusbar_label,
         inputs: action
             .inputs
@@ -181,7 +209,7 @@ fn list(inner: &Arc<Inner>, input: &ActionListIn) -> Result<ActionListOut, RpcEr
         .filter(|action| input.target.as_deref().is_none_or(|target| action.targets.iter().any(|t| t.as_str() == target)))
         // A kind is an item's: an action with no item target applies to no item.
         .filter(|action| input.kind.as_deref().is_none_or(|kind| action.has_target(Target::Item) && action.applies_to_kind(kind)))
-        .map(row)
+        .map(|action| row(action, &loaded.icon_files))
         .collect();
     Ok(ActionListOut { machine: LOCAL.to_owned(), actions, error: loaded.error.clone() })
 }

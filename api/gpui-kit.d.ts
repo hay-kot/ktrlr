@@ -20334,6 +20334,8 @@ declare module "gpui-kit" {
    * `mods/<name>/<file>`; for a plugin's mod, `mods/<name>/` and
    * `mods/<plugin>:<name>/` read from the plugin's `mods/<name>` folder, unless
    * `~/.config/ktrlr/mods/<name>` exists. `image` resolves the same way.
+   * A `data:image/svg+xml;base64,...` URL draws the SVG it carries, such as an
+   * action's `icon_svg`.
    */
   export function svg(path: string): NativeElement;
 

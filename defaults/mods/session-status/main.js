@@ -121,8 +121,9 @@ const markdownLink = (pr, repo) => `[[${repo}] ${pr.title} \`(+${pr.additions}, 
 // Mods get no action.changed event, so the bar reads the list again on this beat; an edit shows within it.
 const ACTIONS_EVERY = 10000;
 const machineOf = (space) => space.machine || "local";
-// The daemon refuses an icon outside the app's icons/ui set; without one, the type picks it.
-const actionIcon = (action) => action.icon || (action.type === "launch-session" ? "play" : "terminal");
+// The svg an action draws: its icon file, which its daemon sends as a data URL, else its icon from the app's icons/ui set (the
+// daemon refuses a name outside it), else its type's.
+const actionIcon = (action) => action.icon_svg || `icons/ui/${action.icon || (action.type === "launch-session" ? "play" : "terminal")}.svg`;
 
 export default class SessionStatus extends View {
   init(_props, cx) {
@@ -148,7 +149,7 @@ export default class SessionStatus extends View {
 
   actionButton(t, space, action) {
     const asks = action.inputs.length > 0 || action.type === "launch-session";
-    const glyph = svg(`icons/ui/${actionIcon(action)}.svg`).flex_none();
+    const glyph = svg(actionIcon(action)).flex_none();
     const button = h_flex().id(`status-action-${action.id}`).flex_none().h(24).items_center().cursor_pointer()
       .tooltip(asks ? `${action.label}: asks first` : action.label)
       .on_click(() => run("session.action", { session: space.id, action: action.id }));

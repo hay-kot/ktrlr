@@ -29,6 +29,8 @@ const MAX_ASSET_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_ASSET_LIST_ENTRIES: usize = 10_000;
 const MAX_ASSET_LIST_NAME_BYTES: usize = 1024 * 1024;
 const MAX_REPORTED_MISSING_ASSETS: usize = 256;
+/// HERDR: an asset path that carries its own SVG, base64-encoded, instead of naming a file.
+const SVG_DATA_URL: &str = "data:image/svg+xml;base64,";
 
 /// Maps an asset path to a file outside the application directory, or `None` to read it from the directory.
 pub type Redirect = Arc<dyn Fn(&str) -> Option<PathBuf> + Send + Sync>;
@@ -85,6 +87,9 @@ impl AppAssets {
     /// The cache identity of a local asset, using the same spelling as its
     /// resolved path. This is lexical so missing/deleted files keep their key.
     pub fn cache_key(path: &str) -> SharedString {
+        if path.starts_with(SVG_DATA_URL) {
+            return path.to_owned().into();
+        }
         Self::relative_path(path).map(|path| path.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_owned()).into()
     }
 
@@ -128,6 +133,13 @@ impl AssetSource for AppAssets {
     }
 
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
+        // HERDR: a daemon sends an icon file of its machine's config this way (an action's `icon` path), because the app reads
+        // no file on another machine. It reads nothing from disk, so it needs none of the directory checks below.
+        if let Some(encoded) = path.strip_prefix(SVG_DATA_URL) {
+            use base64::Engine as _;
+            anyhow::ensure!(encoded.len() as u64 <= MAX_ASSET_BYTES, "a data URL of {} bytes is over the asset limit", encoded.len());
+            return Ok(Some(Cow::Owned(base64::engine::general_purpose::STANDARD.decode(encoded.trim())?)));
+        }
         if let Some(file) = self.redirect.as_ref().and_then(|redirect| redirect(path)) {
             return read_asset(path, &file, std::fs::File::open(&file).map(cap_std::fs::File::from_std));
         }
@@ -280,6 +292,17 @@ mod tests {
         assert_eq!(assets.load("mods/lab:board/icon.svg").unwrap().as_deref(), Some(&b"plugin"[..]));
         assert_eq!(assets.load("here.svg").unwrap().as_deref(), Some(&b"here"[..]));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_data_url_draws_the_svg_it_carries_and_keeps_its_slashes_as_its_cache_key() {
+        use base64::Engine as _;
+        let svg = r#"<svg viewBox="0 0 24 24"><path d="M1 1h22"/></svg>"#;
+        let url = format!("{SVG_DATA_URL}{}", base64::engine::general_purpose::STANDARD.encode(svg));
+        let assets = AppAssets::new(std::env::temp_dir().join("no-app-here"));
+        assert_eq!(assets.load(&url).unwrap().as_deref(), Some(svg.as_bytes()));
+        assert_eq!(AppAssets::cache_key(&url).as_ref(), url, "a lexical cleanup would drop the // and /s of the encoding");
+        assert!(assets.load(&format!("{SVG_DATA_URL}not base64!")).is_err());
     }
 
     #[test]

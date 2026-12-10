@@ -137,7 +137,7 @@
           ]
         },
         "icon": {
-          "description": "The icon its menu row and status bar button draw, by name from the app's `icons/ui` set, such as `globe`. Missing: `play` for a launch-session action, `globe` for an open one, `terminal` for a shell one.",
+          "description": "The icon its menu row and status bar button draw: a name from the app's `icons/ui` set, such as `globe` or `github`, or a path to an `.svg` file (absolute, `~/...`, or relative to this file's folder), drawn in one colour like the shipped icons. Missing: `play` for a launch-session action, `globe` for an open one, `terminal` for a shell one.",
           "type": [
             "string",
             "null"

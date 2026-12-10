@@ -29,6 +29,8 @@ pub struct Action {
     /// Lowercase item kinds; empty applies to every item.
     pub applies_to: Vec<String>,
     pub icon: Option<String>,
+    /// The icon file `icon` names, as the action's daemon read it: a data URL that `svg` draws.
+    pub icon_svg: Option<String>,
     pub inputs: Vec<Input>,
 }
 
@@ -57,6 +59,7 @@ impl Action {
             targets: row["targets"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_owned)).collect(),
             applies_to: row["applies_to"].as_array().into_iter().flatten().filter_map(|k| k.as_str().map(str::to_lowercase)).collect(),
             icon: text("icon"),
+            icon_svg: text("icon_svg").filter(|url| url.starts_with("data:image/svg+xml;base64,")),
             inputs: row["inputs"].as_array().into_iter().flatten().filter_map(Input::from_row).collect(),
         })
     }
@@ -72,7 +75,11 @@ impl Action {
 
     /// The icon of its menu row: the file's `icon`, else one by its type. The daemon refuses a name outside the shipped `icons/ui`
     /// set, but a newer daemon on another machine may know an icon this app does not have, and that one would draw nothing.
+    /// An icon file comes as the data URL itself, which the menu draws in place of a name.
     pub fn menu_icon(&self) -> &str {
+        if let Some(url) = &self.icon_svg {
+            return url;
+        }
         match self.icon.as_deref() {
             Some(icon) if ktrlr_proto::icons::is_ui_icon(icon) => icon,
             _ if self.kind == LAUNCH_SESSION => "play",
@@ -195,6 +202,9 @@ mod tests {
         assert_eq!(globe.menu_icon(), "globe", "the file's icon wins");
         let newer = Action::from_row(&json!({"id": "web", "label": "Web", "type": "launch-session", "icon": "not-in-this-app"})).unwrap();
         assert_eq!(newer.menu_icon(), "play", "an icon this app lacks falls back to the type's");
+        let url = "data:image/svg+xml;base64,PHN2Zy8+";
+        let file = Action::from_row(&json!({"id": "gh", "label": "GitHub", "type": "shell", "icon": "./gh.svg", "icon_svg": url})).unwrap();
+        assert_eq!(file.menu_icon(), url, "an icon file draws as the data URL its daemon sent");
         assert!(Action::from_row(&json!({"label": "no id"})).is_none());
         let page = Action::from_row(&json!({"id": "web", "label": "Web", "type": "open"})).unwrap();
         assert!(!page.asks(), "an open action with no inputs runs at once");

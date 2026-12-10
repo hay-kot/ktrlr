@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Features
+
+- A status bar or session action can draw a GitHub logo (`icon: github`), or any icon from an `.svg` file: `icon` takes a path, absolute, `~/...` or relative to `actions.yml`. The machine that has the actions file reads the svg, so an action of a session on another machine shows it too.
+
 ## [0.1.210] - 2026-12-10
 
 ### Sessions

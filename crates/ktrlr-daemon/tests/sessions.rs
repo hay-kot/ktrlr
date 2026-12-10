@@ -8265,6 +8265,43 @@ fn actions_yml_edits_apply_live_and_a_bad_edit_keeps_the_last_good_actions() {
 }
 
 #[test]
+fn an_action_icon_may_be_a_shipped_name_or_an_svg_file_the_daemon_sends_as_a_data_url() {
+    use base64::Engine as _;
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let svg = r#"<svg viewBox="0 0 24 24"><path d="M1 1h22" stroke="currentColor"/></svg>"#;
+    std::fs::create_dir_all(h.paths.config_home.join("icons")).unwrap();
+    std::fs::write(h.paths.config_home.join("icons/repo.svg"), svg).unwrap();
+    let with_icon = |icon: &str| json!([{"id": "web", "label": "Web", "type": "shell", "targets": ["statusbar"], "command": "true", "icon": icon}]);
+
+    write_actions_json(&h, with_icon("./icons/repo.svg"));
+    wait_until("the actions to load", || !action_ids(&mut conn, json!({})).is_empty());
+    let web = &conn.call("action.list", json!({"target": "statusbar"})).unwrap()["actions"][0];
+    let encoded = base64::engine::general_purpose::STANDARD.encode(svg);
+    assert_eq!((web["icon"].as_str(), web["icon_svg"].as_str()), (Some("./icons/repo.svg"), Some(format!("data:image/svg+xml;base64,{encoded}").as_str())));
+
+    let error = |conn: &mut Conn| conn.call("action.list", json!({})).unwrap()["error"].as_str().map(str::to_owned);
+    write_actions_json(&h, with_icon("github"));
+    wait_until("the github icon", || conn.call("action.list", json!({})).unwrap()["actions"][0]["icon"] == "github");
+    assert!(conn.call("action.list", json!({})).unwrap()["actions"][0].get("icon_svg").is_none(), "a shipped icon needs no file");
+
+    write_actions_json(&h, with_icon("icons/missing.svg"));
+    wait_until("a missing file to refuse the file", || error(&mut conn).is_some());
+    let why = error(&mut conn).unwrap();
+    assert!(why.contains("action web: icon icons/missing.svg: cannot read"), "{why}");
+    assert_eq!(conn.call("action.list", json!({})).unwrap()["actions"][0]["icon"], "github", "the last good actions stay");
+
+    std::fs::write(h.paths.config_home.join("icons/not.svg"), "plain text").unwrap();
+    write_actions_json(&h, with_icon("icons/not.svg"));
+    wait_until("a file that is no SVG to refuse the file", || error(&mut conn).is_some_and(|why| why.contains("not.svg")));
+    assert!(error(&mut conn).unwrap().contains("is not an SVG file"));
+
+    write_actions_json(&h, with_icon("world"));
+    wait_until("an unknown name to refuse the file", || error(&mut conn).is_some_and(|why| why.contains("world")));
+    assert!(error(&mut conn).unwrap().contains("github, globe") && error(&mut conn).unwrap().contains("or a path to an .svg file"));
+}
+
+#[test]
 fn a_shell_action_gets_the_item_and_inputs_as_environment_and_its_title_is_never_run() {
     let h = Harness::start();
     let mut conn = h.conn();

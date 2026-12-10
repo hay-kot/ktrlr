@@ -90,7 +90,14 @@
                 "type": "array"
               },
               "icon": {
-                "description": "A name from the app's `icons/ui` set. Null: the type's icon.",
+                "description": "As the file has it: a name from the app's `icons/ui` set, or a path to an `.svg` file on the action's machine. Null: the type's icon.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "icon_svg": {
+                "description": "For an `icon` that is a path: the file as a `data:image/svg+xml;base64,...` URL, which `svg()` draws. The action's daemon reads it,\nso the app needs no access to that machine's disk.",
                 "type": [
                   "string",
                   "null"

@@ -25,6 +25,7 @@ pub const UI_ICONS: &[&str] = &[
     "git-branch",
     "git-compare",
     "git-merge",
+    "github",
     "globe",
     "inbox",
     "layers",
@@ -64,3 +65,11 @@ pub const UI_ICONS: &[&str] = &[
 pub fn is_ui_icon(name: &str) -> bool {
     UI_ICONS.contains(&name)
 }
+
+/// An `icon` that names an SVG file instead of a shipped icon: absolute, `~/...`, or relative to the config file that names it.
+pub fn is_icon_file(icon: &str) -> bool {
+    icon.to_ascii_lowercase().ends_with(".svg")
+}
+
+/// The largest SVG file an `icon` may name. An icon is a few hundred bytes; the cap keeps a mistake out of every action list.
+pub const MAX_ICON_FILE_BYTES: usize = 64 * 1024;

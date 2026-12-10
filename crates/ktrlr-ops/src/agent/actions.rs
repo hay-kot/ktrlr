@@ -74,8 +74,12 @@ pub struct ActionRow {
     pub targets: Vec<String>,
     /// The item kinds it applies to, lowercase. Empty: every item.
     pub applies_to: Vec<String>,
-    /// A name from the app's `icons/ui` set. Null: the type's icon.
+    /// As the file has it: a name from the app's `icons/ui` set, or a path to an `.svg` file on the action's machine. Null: the type's icon.
     pub icon: Option<String>,
+    /// For an `icon` that is a path: the file as a `data:image/svg+xml;base64,...` URL, which `svg()` draws. The action's daemon reads it,
+    /// so the app needs no access to that machine's disk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_svg: Option<String>,
     /// Whether its status bar button shows the label; false draws the icon alone with the label as its tooltip.
     pub statusbar_label: bool,
     pub inputs: Vec<ActionInputRow>,

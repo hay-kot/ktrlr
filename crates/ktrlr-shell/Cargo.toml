@@ -45,6 +45,7 @@ quickjs-jit-stdlib = { version = "0.12.7", git = "https://github.com/longbridge/
 # version as `gpui-base`'s, because the two exchange `jiff::civil::Date` values.
 jiff = "1.0"
 cap-std = "4.0.3"
+base64 = "0.22"
 async-channel = "2.5"
 sha2 = "0.10"
 wait-timeout = "0.2"

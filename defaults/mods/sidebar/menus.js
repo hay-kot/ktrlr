@@ -23,7 +23,8 @@ const swatches = () => [[null, "No color"], ...PALETTE];
 const SWATCH_LINE = 7;
 
 export function icon(name, size) {
-  return svg(`icons/ui/${name}.svg`).size(size).flex_none();
+  // An action's icon file comes from its daemon as a data URL (`icon_svg`); every other icon is a name in the app's set.
+  return svg(name.startsWith("data:") ? name : `icons/ui/${name}.svg`).size(size).flex_none();
 }
 
 // What ends a space: a daemon session stops, recycles or is deleted; a plain space closes.
@@ -117,7 +118,7 @@ export class SidebarMenu {
     const id = this.options.space;
     return (this.actions ?? []).map((action, i) => ({
       label: action.inputs.length > 0 || action.type === "launch-session" ? `${action.label}...` : action.label,
-      icon: action.icon || (action.type === "launch-session" ? "play" : "terminal"),
+      icon: action.icon_svg || action.icon || (action.type === "launch-session" ? "play" : "terminal"),
       separated: i === 0,
       action: () => { closeOverlay(props().overlay); run("session.action", { session: id, action: action.id }); },
     }));
