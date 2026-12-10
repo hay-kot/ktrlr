@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
 use ktrlr_client::{Client, Launcher, Notice};
@@ -2203,12 +2203,124 @@ pub fn call(method: &str, params: Value) -> Result<Value, RpcError> {
         log_call(method, Duration::ZERO, asked.elapsed(), held, &result);
         return result;
     }
-    let (_, mut slot) = CALLS.checkout(lane(method));
-    let waited = asked.elapsed();
-    let result = call_on(&mut slot, method, params);
-    drop(slot);
+    let key = COMBINED_READS.contains(&method).then(|| format!("{method} {params}"));
+    let mut waited = Duration::ZERO;
+    let result = QUEUED.run(
+        key,
+        || {
+            let (_, slot) = CALLS.checkout(lane(method));
+            waited = asked.elapsed();
+            slot
+        },
+        |mut slot| call_on(&mut slot, method, params),
+    );
     log_call(method, waited, asked.elapsed(), held, &result);
     result
+}
+
+/// Reads that views ask for again and again, often several at once with the same params (t-gok1gqo6: one machine queued
+/// the same drive.comments, glossary.match and memory.list calls many times over). Each must be a read in the op catalog.
+const COMBINED_READS: &[&str] = &["drive.read", "drive.list", "drive.projects", "drive.resolve", "drive.comments", "glossary.match", "memory.list", "repo.info", "diff.files"];
+
+static QUEUED: Combiner = Combiner::new();
+
+/// Combines identical reads that wait for a connection: one call goes to the daemon and every caller gets its answer.
+///
+/// A caller joins only a read that has not been sent yet, so the answer is always read after the caller asked. A read
+/// already in the daemon may predate a write the caller just made, so a caller that comes later sends its own.
+struct Combiner {
+    queued: Mutex<Option<std::collections::HashMap<String, Arc<Queued>>>>,
+}
+
+#[derive(Default)]
+struct Queued {
+    answer: Mutex<Option<Result<Value, RpcError>>>,
+    ready: std::sync::Condvar,
+}
+
+impl Combiner {
+    const fn new() -> Combiner {
+        Combiner { queued: Mutex::new(None) }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Option<std::collections::HashMap<String, Arc<Queued>>>> {
+        self.queued.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Runs `wait_turn` then `send`, unless an identical read (same `key`) is still in its `wait_turn`: then waits for
+    /// that read's answer instead. A `None` key never combines.
+    fn run<T>(&self, key: Option<String>, wait_turn: impl FnOnce() -> T, send: impl FnOnce(T) -> Result<Value, RpcError>) -> Result<Value, RpcError> {
+        let Some(key) = key else { return send(wait_turn()) };
+        let theirs = {
+            let mut guard = self.lock();
+            let queued = guard.get_or_insert_default();
+            match queued.get(&key) {
+                Some(theirs) => Err(Arc::clone(theirs)),
+                None => {
+                    let mine = Arc::new(Queued::default());
+                    queued.insert(key.clone(), Arc::clone(&mine));
+                    Ok(mine)
+                }
+            }
+        };
+        let mine = match theirs {
+            Ok(mine) => mine,
+            Err(theirs) => return theirs.wait(),
+        };
+        let mut answered = Answered { queued: &mine, combiner: self, key: &key, sent: false };
+        let turn = wait_turn();
+        answered.leave_queue();
+        let result = send(turn);
+        mine.answer(result.clone());
+        result
+    }
+}
+
+impl Queued {
+    fn wait(&self) -> Result<Value, RpcError> {
+        let mut answer = self.answer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            if let Some(answer) = answer.as_ref() {
+                return answer.clone();
+            }
+            answer = self.ready.wait(answer).unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+
+    fn answer(&self, result: Result<Value, RpcError>) {
+        *self.answer.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(result);
+        self.ready.notify_all();
+    }
+}
+
+/// Takes the read out of the queue once it is sent, and answers its waiters with an error if the sender unwinds first,
+/// so no waiter blocks for ever.
+struct Answered<'a> {
+    queued: &'a Arc<Queued>,
+    combiner: &'a Combiner,
+    key: &'a str,
+    sent: bool,
+}
+
+impl Answered<'_> {
+    fn leave_queue(&mut self) {
+        if let Some(queued) = self.combiner.lock().as_mut() {
+            queued.remove(self.key);
+        }
+        self.sent = true;
+    }
+}
+
+impl Drop for Answered<'_> {
+    fn drop(&mut self) {
+        if !self.sent {
+            self.leave_queue();
+        }
+        let unanswered = self.queued.answer.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_none();
+        if unanswered {
+            self.queued.answer(Err(RpcError::new(ErrorKind::Internal, "the combined call ended without an answer")));
+        }
+    }
 }
 
 /// A call this slow, counting its wait for a free connection, is logged.
@@ -2271,6 +2383,74 @@ pub fn report() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn combined_calls_are_reads_in_the_op_catalog() {
+        let catalog: Value = serde_json::from_str(include_str!("../api/ktrl-ops.json")).unwrap();
+        let ops = catalog["ops"].as_array().or(catalog.as_array()).expect("a list of ops");
+        for method in COMBINED_READS {
+            let op = ops.iter().find(|op| op["name"] == *method).unwrap_or_else(|| panic!("{method} is no op in api/ktrl-ops.json"));
+            assert_eq!(op["effect"], "read", "{method} changes something, so two calls of it are not one");
+        }
+    }
+
+    #[test]
+    fn identical_reads_waiting_for_a_connection_share_one_call() {
+        let combiner = Arc::new(Combiner::new());
+        let (turn_tx, turn_rx) = std::sync::mpsc::channel::<()>();
+        let (queued_tx, queued_rx) = std::sync::mpsc::channel();
+        let sends = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let first = {
+            let (combiner, sends) = (Arc::clone(&combiner), Arc::clone(&sends));
+            std::thread::spawn(move || {
+                combiner.run(
+                    Some("drive.list {}".into()),
+                    || {
+                        queued_tx.send(()).unwrap();
+                        turn_rx.recv().unwrap();
+                    },
+                    |()| {
+                        sends.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        Ok(json!("answer"))
+                    },
+                )
+            })
+        };
+        queued_rx.recv().unwrap();
+        let second = {
+            let combiner = Arc::clone(&combiner);
+            std::thread::spawn(move || combiner.run(Some("drive.list {}".into()), || panic!("a combined read waits for no connection"), |()| unreachable!()))
+        };
+        while Arc::strong_count(&combiner.lock().as_ref().unwrap()["drive.list {}"]) < 3 {
+            std::thread::yield_now();
+        }
+        turn_tx.send(()).unwrap();
+        assert_eq!(first.join().unwrap(), Ok(json!("answer")));
+        assert_eq!(second.join().unwrap(), Ok(json!("answer")));
+        assert_eq!(sends.load(std::sync::atomic::Ordering::SeqCst), 1, "one call for both");
+    }
+
+    #[test]
+    fn a_read_asked_after_an_identical_one_was_sent_sends_its_own() {
+        let combiner = Combiner::new();
+        let answer = combiner.run(
+            Some("memory.list {}".into()),
+            || (),
+            |()| {
+                assert!(combiner.lock().as_ref().is_none_or(|queued| queued.is_empty()), "a sent read is out of the queue");
+                combiner.run(Some("memory.list {}".into()), || (), |()| Ok(json!("newer")))
+            },
+        );
+        assert_eq!(answer, Ok(json!("newer")));
+    }
+
+    #[test]
+    fn waiters_get_an_error_when_the_sender_unwinds() {
+        let combiner = Combiner::new();
+        let queued = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| combiner.run(Some("repo.info {}".into()), || panic!("no connection"), |()| Ok(json!(null)))));
+        assert!(queued.is_err());
+        assert!(combiner.lock().as_ref().unwrap().is_empty(), "the unwound read left the queue");
+    }
 
     #[test]
     fn drive_git_and_memory_reads_take_the_bulk_lane() {
