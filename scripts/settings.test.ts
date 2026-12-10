@@ -563,7 +563,6 @@ test("the daily count row says when it does not send, and a source build fades t
     expect(text(installed({ sends: true, off: null }))).toContain("No id, name, path or repo.");
     expect(text(installed({ sends: true, off: null }))).not.toContain("Off for this run");
     expect(text(installed({ sends: true, off: "CI is set" }))).toContain("Off for this run: CI is set.");
-    expect(text(installed({ sends: false, off: null }))).toContain("Not sent yet");
     const source = dailyCount(view, { app: { version: "0.2.0", updates: false }, daily_count: { sends: false, off: null } });
     expect(source.switch.disabled).toBe(true);
     expect([...renderedItems(source.tree)].some((item) => typeof item !== "string" && item.tip === "A build from source never sends it")).toBe(true);

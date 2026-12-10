@@ -3249,9 +3249,7 @@ export default class Settings extends View {
     const what = "Once a day, this app's version, OS, architecture and channel go to ktrlr's own Plausible, so we can count active installs. No id, name, path or repo.";
     const state = !u.app.updates
       ? "A build from source never sends it."
-      : !count.sends
-        ? "Not sent yet: a coming release turns it on."
-        : count.off
+      : count.off
           ? `Off for this run: ${count.off}.`
           : null;
     const about = v_flex().gap(2)

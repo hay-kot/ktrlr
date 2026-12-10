@@ -96,8 +96,6 @@ It is on by default. Turn it off with the switch in Settings > Updates, or in `s
 
 For one run, set `DO_NOT_TRACK=1` or `KTRLR_DAILY_COUNT=0`. A run with `CI` set never sends.
 
-Not sent yet: a coming release turns it on.
-
 The app sends nothing else, and nothing to herdr. Its only contact with herdr is the download of the pinned herdr-core from releases.herdr.dev (on WSL, through core's own `install.sh` from there). The app's update checks read ktrlr's GitHub releases, and mods can make their own network requests.
 
 The website, ktrlr.app, uses Plausible too: a cookieless analytics script, self-hosted by the ktrlr author, that counts page views on the website. Pages with a diagram load the mermaid library from unpkg.com.

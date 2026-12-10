@@ -860,7 +860,7 @@ export function updates(): {
   checks: boolean;
   checking: boolean;
   /** The daily active count (settings.json `updates.daily_count`, on when unset): `sends` is false
-   *  for a build that never sends it (from source, or before a release turns it on); `off` says
+   *  for a build that never sends it (from source); `off` says
    *  which environment variable turned it off for this run, else null. */
   daily_count: { sends: boolean; off: string | null };
 };

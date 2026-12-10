@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Platforms
+
+#### Features
+
+- An installed release sends one anonymous count a day to ktrlr.app's Plausible: the app's version, OS, architecture and channel, and nothing else, so we can count active installs. Turn it off in Settings > Updates, or with `updates.daily_count: false` in settings.json; `DO_NOT_TRACK=1` or `KTRLR_DAILY_COUNT=0` turns it off for one run, and builds from source never send. The welcome's last page says so.
+
 ## [0.1.230] - 2026-12-10
 
 ### Sessions

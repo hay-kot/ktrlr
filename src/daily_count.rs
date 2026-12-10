@@ -18,11 +18,6 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-/// Off until the ktrlr.app site has its goal and the docs, welcome line and Settings switch say
-/// what is sent (t-psczg0ev turns it on). Releases go out several times a day, so a sender that
-/// landed on would send before any of that shipped.
-const SENDING: bool = false;
-
 const ENDPOINT: &str = "https://analytics.hay-kot.dev/api/event";
 const EVERY: Duration = Duration::from_secs(60 * 60);
 
@@ -83,8 +78,8 @@ enum Tick {
 }
 
 /// One look: send today's event unless it is off or already went.
-fn tick(state: &Path, today: &str, sending: bool, off: Option<&str>, send: impl FnOnce(&Value) -> Result<(), String>, channel: &str) -> Tick {
-    if !sending || off.is_some() {
+fn tick(state: &Path, today: &str, off: Option<&str>, send: impl FnOnce(&Value) -> Result<(), String>, channel: &str) -> Tick {
+    if off.is_some() {
         return Tick::Off;
     }
     if last_sent(state).as_deref() == Some(today) {
@@ -118,7 +113,7 @@ fn post(event: &Value) -> Result<(), String> {
 /// turned it off for this run, if any. The settings.json key is the page's own to read.
 pub fn status() -> Value {
     json!({
-        "sends": SENDING && crate::update::checks_app().is_some(),
+        "sends": crate::update::checks_app().is_some(),
         "off": off_reason(true, |key| std::env::var(key).ok()),
     })
 }
@@ -126,7 +121,7 @@ pub fn status() -> Value {
 /// Starts the hourly look on an installed release. A source build, or a run with the count off
 /// for good, starts nothing.
 pub fn start() {
-    if !SENDING || crate::update::checks_app().is_none() {
+    if crate::update::checks_app().is_none() {
         return;
     }
     std::thread::Builder::new()
@@ -138,7 +133,7 @@ pub fn start() {
                 let off = off_reason(setting, |key| std::env::var(key).ok());
                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
                 let channel = crate::update::picked_channel();
-                match tick(&state_path(), &utc_day(now), SENDING, off, post, channel.as_str()) {
+                match tick(&state_path(), &utc_day(now), off, post, channel.as_str()) {
                     Tick::Failed(e) => tracing::warn!("daily count: {e}"),
                     Tick::Sent => tracing::info!("daily count: sent"),
                     Tick::Off | Tick::AlreadySent => {}
@@ -164,11 +159,6 @@ mod tests {
 
     fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
         move |key| pairs.iter().find(|(k, _)| *k == key).map(|(_, v)| (*v).to_owned())
-    }
-
-    #[test]
-    fn the_sender_stays_off_until_t_psczg0ev_turns_it_on() {
-        assert!(!SENDING, "turning it on is t-psczg0ev, after the Plausible goal, the docs and the Settings switch");
     }
 
     #[test]
@@ -228,11 +218,11 @@ mod tests {
             Ok(())
         };
 
-        assert_eq!(tick(&state, "2026-12-10", true, None, send, "dev"), Tick::Sent);
+        assert_eq!(tick(&state, "2026-12-10", None, send, "dev"), Tick::Sent);
         // A restart reads the same file: the day already went.
-        assert_eq!(tick(&state, "2026-12-10", true, None, send, "dev"), Tick::AlreadySent);
-        assert_eq!(tick(&state, "2026-12-11", true, None, send, "dev"), Tick::Sent);
-        assert_eq!(tick(&state, "2026-12-11", true, None, send, "dev"), Tick::AlreadySent);
+        assert_eq!(tick(&state, "2026-12-10", None, send, "dev"), Tick::AlreadySent);
+        assert_eq!(tick(&state, "2026-12-11", None, send, "dev"), Tick::Sent);
+        assert_eq!(tick(&state, "2026-12-11", None, send, "dev"), Tick::AlreadySent);
         assert_eq!(sends.get(), 2);
     }
 
@@ -246,10 +236,10 @@ mod tests {
             Ok(())
         };
 
-        assert_eq!(tick(&state, "2026-12-10", true, None, fail, "dev"), Tick::Failed("offline".into()));
-        assert_eq!(tick(&state, "2026-12-10", true, None, fail, "dev"), Tick::Failed("offline".into()));
+        assert_eq!(tick(&state, "2026-12-10", None, fail, "dev"), Tick::Failed("offline".into()));
+        assert_eq!(tick(&state, "2026-12-10", None, fail, "dev"), Tick::Failed("offline".into()));
         assert_eq!(last_sent(&state), None, "a failure records nothing");
-        assert_eq!(tick(&state, "2026-12-11", true, None, succeed, "dev"), Tick::Sent);
+        assert_eq!(tick(&state, "2026-12-11", None, succeed, "dev"), Tick::Sent);
         assert_eq!(sent.borrow().len(), 1, "the 10th is never sent late");
         assert_eq!(last_sent(&state).as_deref(), Some("2026-12-11"));
     }
@@ -259,8 +249,7 @@ mod tests {
         let state = state("off");
         let never = |_: &Value| -> Result<(), String> { panic!("sent while off") };
 
-        assert_eq!(tick(&state, "2026-12-10", false, None, never, "dev"), Tick::Off);
-        assert_eq!(tick(&state, "2026-12-10", true, Some("CI is set"), never, "dev"), Tick::Off);
+        assert_eq!(tick(&state, "2026-12-10", Some("CI is set"), never, "dev"), Tick::Off);
         assert!(!state.exists());
     }
 }

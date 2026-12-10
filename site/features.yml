@@ -22,6 +22,7 @@ features:
   - { id: setup-chat, area: Settings, title: /setup in the Ktrlr workspace, page: start/setup-with-an-agent.md, status: page, media: none, since: 0.1.171 }
   - { id: setup-checks, area: Settings, title: Settings > Setup checks and ktrl doctor, page: guides/machines.md#check-a-machine, status: page, media: none, since: 0.1.56 }
   - { id: updates, area: Settings, title: Updates, What's New and release channels, page: guides/updates.md, status: page, media: none, since: 0.1.210 }
+  - { id: daily-count, area: Platforms, title: The anonymous daily active count and its switch, page: guides/updates.md#daily-active-count, status: page, media: none, since: 0.1.230 }
 
   # Sessions and terminals
   - { id: sessions, area: Sessions, title: Coding sessions (checkouts, worktrees, recycle), page: guides/sessions.md, status: page, media: shot, since: 0.1.32 }
