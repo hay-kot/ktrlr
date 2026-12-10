@@ -443,3 +443,36 @@ fn a_raw_notify_watcher_is_listed_with_its_fallback() {
     assert!(found > 0, "found no raw notify watcher: the scan is broken");
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// Daemon files that call `fs::rename` themselves, how many times, and why. A file write goes through
+/// `paths::write_atomic`, which gives each write its own temporary name: e18fffca moved 11 writes that renamed a fixed
+/// temporary name into place, where two writers could swap each other's half-written file. These may only shrink.
+const RAW_DAEMON_RENAMES: &[(&str, usize, &str)] = &[
+    ("crates/ktrlr-daemon/src/agent_workspaces.rs", 2, "moves a workspace folder, and moves it back when the rows fail"),
+    ("crates/ktrlr-daemon/src/claude_trust.rs", 1, "renames only when claude did not change the file since the read"),
+    ("crates/ktrlr-daemon/src/cloud.rs", 1, "the staged token file has owner-only permissions"),
+    ("crates/ktrlr-daemon/src/conversation/mod.rs", 1, "moves a conversation file to another folder"),
+    ("crates/ktrlr-daemon/src/conversation/write.rs", 1, "verifies the written file and never replaces one"),
+    ("crates/ktrlr-daemon/src/daemon_update.rs", 2, "places a checked executable, and swaps a symlink"),
+    ("crates/ktrlr-daemon/src/default_migrate.rs", 1, "moves a file to its new home"),
+    ("crates/ktrlr-daemon/src/inbox.rs", 1, "moves a workflow file"),
+    ("crates/ktrlr-daemon/src/inbox_migrate.rs", 2, "marks an old sheet migrated, and moves a staged folder into place"),
+    ("crates/ktrlr-daemon/src/paths.rs", 1, "write_atomic itself"),
+    ("crates/ktrlr-daemon/src/plugin_installs.rs", 2, "moves a staged plugin folder into place"),
+];
+
+#[test]
+fn the_daemon_writes_files_through_write_atomic() {
+    let mut sources = Vec::new();
+    files(&root().join("crates/ktrlr-daemon/src"), &["rs"], &mut sources);
+    let mut wrong = Vec::new();
+    for path in &sources {
+        let file = relative(path);
+        let count = without_unit_tests(path).matches("fs::rename(").count();
+        let cap = RAW_DAEMON_RENAMES.iter().find(|(f, _, _)| *f == file).map_or(0, |(_, n, _)| *n);
+        if count != cap {
+            wrong.push(format!("{file}: calls fs::rename {count} times, listed {cap}. Write files with paths::write_atomic, or list a move with its reason (lower the entry when it shrinks)"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
