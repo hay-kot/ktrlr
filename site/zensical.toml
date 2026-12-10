@@ -21,6 +21,9 @@ nav = [
     { "Set up with an agent" = "start/setup-with-an-agent.md" },
   ] },
   { "Guides" = [
+    { "Work" = [
+      { "Sessions" = "guides/sessions.md" },
+    ] },
     { "Drive" = [
       { "Memories" = "guides/memories.md" },
     ] },
