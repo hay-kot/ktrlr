@@ -79,8 +79,8 @@ pub(crate) fn create(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<SessionVi
     let key = local_key(inner, spec.workspace.as_deref().unwrap_or_default())?;
     let ChatWorkspace { dir, command } = agent_workspaces::chat_workspace(inner, &key, true)?;
     let template = parse_command(&command, &key)?;
-    let agent_session_id = sessions::new_uuid();
-    let line = render(&template, &dir, &agent_session_id, false, spec.prompt.as_deref().unwrap_or_default());
+    let agent_session_id = (!crate::conversation::agent_picks_its_id(&command)).then(sessions::new_uuid);
+    let line = render(&template, &dir, agent_session_id.as_deref().unwrap_or_default(), false, spec.prompt.as_deref().unwrap_or_default());
 
     let session = {
         let mut state = inner.state();
@@ -90,7 +90,7 @@ pub(crate) fn create(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<SessionVi
         session.source_item = crate::session_runs::stored_source_item(spec.source_item.as_deref());
         session.kind = Kind::Chat;
         session.workspace = Some(key.clone());
-        session.agent_session_id = Some(agent_session_id);
+        session.agent_session_id = agent_session_id;
         session.launch = Launch { agent: None, terminals: Vec::new(), commands: Default::default(), branch: None };
         state.sessions.save(&session).map_err(store_error)?;
         session
@@ -104,11 +104,20 @@ pub(crate) fn create(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<SessionVi
         }
     };
     crate::claude_trust::trust_for(inner, &command, &dir);
-    let terminal = run_spec(inner, &session, Some(&token), &agent_name(&command), Role::Agent, command_argv(&login_shell(), &crate::conversation::with_terminal_flags(&line)));
-    if let Err(e) = inner.terminals.run(&terminal) {
-        let _ = inner.state().sessions.delete(&session.id);
-        return Err(e);
+    let in_view = crate::conversation::opens_in_conversation(inner, &command);
+    if in_view {
+        if let Err(e) = crate::conversation::place_new(inner, &session.id, None, "") {
+            let _ = inner.state().sessions.delete(&session.id);
+            return Err(e);
+        }
+    } else {
+        let terminal = run_spec(inner, &session, Some(&token), &agent_name(&command), Role::Agent, command_argv(&login_shell(), &crate::conversation::with_terminal_flags(&line)));
+        if let Err(e) = inner.terminals.run(&terminal) {
+            let _ = inner.state().sessions.delete(&session.id);
+            return Err(e);
+        }
     }
+    let session = inner.state().sessions.get(&session.id).map_err(store_error)?;
     let terminals = live_terminals(inner, &session);
     let view = {
         let mut state = inner.state();
@@ -116,6 +125,13 @@ pub(crate) fn create(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<SessionVi
         publish(&mut state, &session, "session.created")
     };
     agent_workspaces::chats_changed(inner, &key);
+    if in_view {
+        // As for a checkout's session: the chat exists and its agent is placed, so a start that fails shows in the
+        // conversation view, where the person can retry, and does not fail the create.
+        if let Err(e) = crate::conversation::start_new(inner, &session.id, None, spec.prompt.as_deref()) {
+            tracing::warn!(session = %session.id, "the chat's conversation did not start: {}", e.message);
+        }
+    }
     Ok(view)
 }
 
@@ -129,15 +145,18 @@ pub(crate) fn start(inner: &Arc<Inner>, session: &Session) -> Result<SessionView
     let ChatWorkspace { dir, command } = agent_workspaces::chat_workspace(inner, &key, true)?;
     let template = parse_command(&command, &key)?;
 
-    let can_resume = template.supports_resume();
+    // A chat in the conversation view resumes through its agent's adapter, whatever the workspace's terminal line can do.
+    let in_view = AgentView::of(&session.props) == AgentView::Conversation;
+    let can_resume = in_view || template.supports_resume();
     let codex_home = crate::conversation::codex_home(inner);
     let previous = session.agent_session_id.clone().filter(|id| can_resume && has_conversation(&command, id, inner.options.claude_config_dir.as_deref(), codex_home.as_deref()));
+    let fresh = || (!crate::conversation::agent_picks_its_id(&command)).then(sessions::new_uuid);
     let (agent_session_id, note) = match previous {
-        Some(id) => (id, None),
-        None if can_resume => (sessions::new_uuid(), Some("started a new conversation: the agent has none to resume")),
-        None => (sessions::new_uuid(), Some("started a new conversation: the workspace's command cannot resume")),
+        Some(id) => (Some(id), None),
+        None if can_resume => (fresh(), Some("started a new conversation: the agent has none to resume")),
+        None => (fresh(), Some("started a new conversation: the workspace's command cannot resume")),
     };
-    let line = render(&template, &dir, &agent_session_id, note.is_none(), "");
+    let line = render(&template, &dir, agent_session_id.as_deref().unwrap_or_default(), note.is_none(), "");
 
     let folder = dir.to_string_lossy().into_owned();
     let active = {
@@ -145,7 +164,7 @@ pub(crate) fn start(inner: &Arc<Inner>, session: &Session) -> Result<SessionView
         update_record(inner, &session.id, None, move |s| {
             s.state = SessionState::Active;
             s.path = folder;
-            s.agent_session_id = Some(agent_session_id);
+            s.agent_session_id = agent_session_id;
             match note {
                 Some(note) => drop(s.props.insert(NOTE_PROP.to_owned(), Value::String(note.to_owned()))),
                 None => drop(s.props.remove(NOTE_PROP)),
@@ -162,7 +181,6 @@ pub(crate) fn start(inner: &Arc<Inner>, session: &Session) -> Result<SessionView
     };
     crate::claude_trust::trust_for(inner, &command, &dir);
     // A chat in the conversation view resumes as the daemon's own process, not in a terminal.
-    let in_view = AgentView::of(&active.session.props) == AgentView::Conversation;
     if !in_view {
         let terminal = run_spec(inner, &active.session, Some(&token), &agent_name(&command), Role::Agent, command_argv(&login_shell(), &crate::conversation::with_terminal_flags(&line)));
         if let Err(e) = inner.terminals.run(&terminal) {

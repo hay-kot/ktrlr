@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Chats
+
+#### Fixes
+
+- A new chat now opens in Conversation View when its agent is set to open there (Settings > Agents, `ktrl agent view`). It used to start in a terminal whatever the setting.
+- codex and opencode chats keep the agent's own conversation id. A chat used to make up an id for every agent, so a stopped codex or opencode chat could not resume the conversation it had. A Conversation View chat now resumes its conversation after Start also when the workspace's command cannot resume in a terminal.
+
 ## [0.1.237] - 2026-12-10
 
 ### Sessions

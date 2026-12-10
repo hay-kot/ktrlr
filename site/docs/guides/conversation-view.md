@@ -37,7 +37,7 @@ Every agent starts in its terminal by default. To change that for one agent:
 2. Optional: pick the machine at the top.
 3. Beside **Open new Claude agents in** (or another agent), click **Conversation**.
 
-A new session's prompt then becomes the agent's first message. An agent that already runs keeps its view. From a terminal, per machine:
+New sessions and new chats of that agent then start in the conversation, and their prompt becomes the agent's first message. An agent that already runs keeps its view. From a terminal, per machine:
 
 ```sh
 ktrl agent view claude conversation

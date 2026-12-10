@@ -758,6 +758,12 @@ pub(crate) fn no_view(program: &str) -> Option<String> {
 
 /// Whether a newly started agent running `command` opens in the conversation view: this machine's
 /// `agents.open_in` says so for its program, and ktrlr has a view for it.
+/// Whether the agent picks its conversation id itself (codex's thread, an ACP agent's `session/new`). ktrlr then holds
+/// no id for it until the agent reports one: an id ktrlr made up names nothing the agent has, and resuming it fails.
+pub(crate) fn agent_picks_its_id(command: &str) -> bool {
+    matches!(Agent::of(command), Some(Agent::Codex | Agent::Acp(_)))
+}
+
 pub(crate) fn opens_in_conversation(inner: &Inner, command: &str) -> bool {
     let program = program(command);
     Agent::named(&program).is_some() && crate::lock(&inner.config).agents.open_in.get(&program) == Some(&AgentView::Conversation)

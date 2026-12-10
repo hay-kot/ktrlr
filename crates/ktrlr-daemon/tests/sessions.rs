@@ -303,9 +303,12 @@ impl Harness {
             }
         }));
         options.machines = catalog.clone();
-        options.claude_config_dir = Some(paths.data_home.join("claude"));
-        options.codex_home = Some(paths.data_home.join("codex"));
-        options.pi_sessions_dir = Some(paths.data_home.join("pi/sessions"));
+        // The tests against real agents drop this marker in `prepare`: a real agent keeps its conversations in its own folders.
+        if !paths.data_home.join("real-agents").exists() {
+            options.claude_config_dir = Some(paths.data_home.join("claude"));
+            options.codex_home = Some(paths.data_home.join("codex"));
+            options.pi_sessions_dir = Some(paths.data_home.join("pi/sessions"));
+        }
         // A path that never exists keeps every other test off the real `gh`; the pull request test writes the script.
         options.gh_program = paths.data_home.join("fake-gh");
         options.curl_program = paths.data_home.join("fake-curl");
@@ -10415,6 +10418,80 @@ fn a_codex_chat_takes_its_thread_from_the_app_server_and_goes_back_to_its_termin
     assert!(agents[0].argv.last().unwrap().contains("--ask-for-approval on-request resume th-1"), "{:?}", agents[0].argv);
 }
 
+/// A daemon whose workspace `cv` runs `stub` as `program`, with `agents.open_in` opening that program in the
+/// conversation view. The stub sits in the config home's `bin`.
+fn conversation_chat_harness(program: &str, stub: &str) -> Harness {
+    let (program, stub) = (program.to_owned(), stub.to_owned());
+    Harness::start_seeded(move |paths, _| {
+        let agent = executable(&paths.config_home.join("bin").join(&program), &stub);
+        let dir = paths.config_home.join("workspaces/cv");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("agent-workspace.yaml"), format!("version: 6\nname: Cv\ncommand: {}\n", json!(agent.to_string_lossy()))).unwrap();
+        std::fs::write(paths.config_home.join("daemon.json"), json!({"agents": {"open_in": {program: "conversation"}}}).to_string()).unwrap();
+    })
+}
+
+/// t-d9y06oig: a chat ignored `agents.open_in` and always started its agent in a terminal, and it made up a
+/// conversation id for every agent, which names nothing for codex and the ACP agents. A chat of each agent kind now
+/// starts in the conversation view with its prompt as the first message, and holds a made-up id only for an agent
+/// that takes one (claude, pi).
+#[test]
+fn a_chat_of_every_agent_kind_starts_in_the_conversation_view_that_agents_open_in_picks() {
+    for (program, stub, takes_our_id) in [("claude", STUB_CLAUDE, true), ("pi", STUB_PI, true), ("codex", STUB_CODEX, false), ("gemini", STUB_ACP, false)] {
+        let h = conversation_chat_harness(program, stub);
+        let mut conn = h.conn();
+        let created = conn.call("session.create", json!({"name": "Cv chat", "workspace": "local/workspace/personal:cv", "prompt": "make a file"})).unwrap();
+        let id = bare(created["id"].as_str().unwrap()).to_owned();
+        assert!(chat_terminals(&h).is_empty(), "{program}: no agent terminal: {:?}", chat_terminals(&h));
+        assert_eq!(created["agent_session_id"].is_string(), takes_our_id, "{program}: {created}");
+        let view = conversation_until(&mut conn, &id, |v| v["items"].as_array().unwrap().iter().any(|i| i["kind"] == "user" && i["text"] == "make a file"));
+        assert_eq!((view["view"].as_str(), view["agent"].as_str()), (Some("conversation"), Some(program)), "{view}");
+        if takes_our_id {
+            assert_eq!(view["agent_session_id"], created["agent_session_id"], "{program} runs under the id the chat holds: {view}");
+        }
+    }
+}
+
+/// t-d9y06oig: a chat of an agent that picks its own conversation id keeps that id and resumes it after a stop, also
+/// when the workspace's terminal line cannot resume (a plain `codex`), since the conversation view resumes on its own.
+#[test]
+fn a_conversation_view_chat_of_codex_or_an_acp_agent_keeps_the_agents_own_id_across_a_restart() {
+    let h = conversation_chat_harness("codex", STUB_CODEX);
+    let mut conn = h.conn();
+    let created = conn.call("session.create", json!({"name": "Cx", "workspace": "local/workspace/personal:cv", "prompt": "make a file"})).unwrap();
+    let id = bare(created["id"].as_str().unwrap()).to_owned();
+    conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    conn.call("conversation.answer", json!({"session": id, "request": "0", "allow": true})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && v["agent_session_id"] == "th-1");
+    assert_eq!(conn.call("session.show", json!({"session": id})).unwrap()["agent_session_id"], "th-1", "the chat keeps codex's thread");
+    let day = h.paths.data_home.join("codex/sessions/2026/12/08");
+    std::fs::create_dir_all(&day).unwrap();
+    std::fs::write(day.join("rollout-2026-12-08T00-00-00-th-1.jsonl"), format!("{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"th-1\",\"cwd\":\"{}\"}}}}\n", created["path"].as_str().unwrap()))
+        .unwrap();
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    let started = conn.call("session.start", json!({"session": id})).unwrap();
+    assert_eq!(started["agent_session_id"], "th-1", "{started}");
+    assert!(started["props"].get("ktrlr.note").is_none(), "the chat resumes, no new conversation: {started}");
+    assert!(chat_terminals(&h).iter().all(|t| t.state == "ended"), "it resumes in the view, not a terminal");
+    conversation_until(&mut conn, &id, |v| v["agent_session_id"] == "th-1" && v["items"].as_array().unwrap().iter().any(|i| i["text"] == "done"));
+
+    let h = conversation_chat_harness("gemini", STUB_ACP);
+    let bin = h.paths.config_home.join("bin");
+    std::fs::write(bin.join("gemini.load"), "").unwrap();
+    let mut conn = h.conn();
+    let created = conn.call("session.create", json!({"name": "Acp", "workspace": "local/workspace/personal:cv", "prompt": "make a file"})).unwrap();
+    let id = bare(created["id"].as_str().unwrap()).to_owned();
+    conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    conn.call("conversation.answer", json!({"session": id, "request": "100", "allow": true})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && v["agent_session_id"] == "acp-s1");
+    let lines = || std::fs::read_to_string(bin.join("gemini.lines")).unwrap_or_default();
+    assert!(!lines().contains("session/load"), "a new chat asks for no conversation it never had: {}", lines());
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    let started = conn.call("session.start", json!({"session": id})).unwrap();
+    assert_eq!(started["agent_session_id"], "acp-s1", "{started}");
+    wait_until("the agent to load the chat's conversation", || lines().lines().any(|l| l.contains(r#""method":"session/load""#) && l.contains(r#""sessionId":"acp-s1""#)));
+}
+
 fn inbox_counts(conn: &mut Conn) -> (u64, u64) {
     let listed = conn.call("inbox.list", json!({})).unwrap();
     let row = &listed["inboxes"][0];
@@ -11363,6 +11440,186 @@ fn acp_real(program: &str) {
     let said: String = done["items"].as_array().unwrap().iter().filter(|i| i["kind"] == "assistant").filter_map(|i| i["text"].as_str()).collect();
     assert!(said.to_lowercase().contains("pong"), "{program} said {said:?}");
     assert!(done["items"].as_array().unwrap().iter().all(|i| i["streaming"] != true), "the turn ended: {done}");
+}
+
+/// A real agent through the whole life of a conversation-view session, run by hand:
+/// `just cargo test -p ktrlr-daemon --test sessions real_conversation -- --ignored --nocapture`. The session is created
+/// in the conversation view with a first message, then stopped and started, switched to its terminal and back. Each
+/// step must keep the agent's conversation id, and the turn after the restart must see the turn before it.
+fn real_conversation(program: &str) {
+    let Some(path) = on_path(program) else {
+        eprintln!("{program} is not on PATH: skipped");
+        return;
+    };
+    let slow = Duration::from_secs(240);
+    let until = |conn: &mut Conn, session: &str, what: &str, pick: &dyn Fn(&Value) -> bool| {
+        let deadline = Instant::now() + slow;
+        loop {
+            let view = conn.call("conversation.show", json!({"session": session})).unwrap();
+            if pick(&view) {
+                return view;
+            }
+            assert!(view["error"].is_null(), "{program}, waiting for {what}: {view}");
+            assert!(Instant::now() < deadline, "{program} never got to {what}: {view}");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    };
+    let said =
+        |view: &Value| -> String { view["items"].as_array().unwrap().iter().filter(|i| i["kind"] == "assistant").filter_map(|i| i["text"].as_str()).collect::<Vec<_>>().join(" ").to_lowercase() };
+    let replied = |n: usize| move |v: &Value| v["status"] == "idle" && v["items"].as_array().unwrap().iter().filter(|i| i["kind"] == "assistant").count() >= n;
+
+    let h = Harness::start_seeded(|paths, _| std::fs::write(paths.data_home.join("real-agents"), "").unwrap());
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["config"]})).unwrap();
+    std::fs::create_dir_all(&h.paths.config_home).unwrap();
+    std::fs::write(h.paths.config_home.join("daemon.json"), json!({"agents": {"open_in": {program: "conversation"}}}).to_string()).unwrap();
+    sub.event_matching(|kind, _| kind == "config.changed");
+
+    let prompt = "Remember the word heliotrope. Reply with only the word pong. Use no tools.";
+    let id = create_id(&mut conn, json!({"name": format!("real-{program}"), "path": h.folder(program), "agent": path.to_string_lossy(), "prompt": prompt}));
+    let first = until(&mut conn, &id, "the first turn", &replied(1));
+    assert_eq!(first["view"], "conversation", "{first}");
+    assert!(said(&first).contains("pong"), "{program} said {:?}", said(&first));
+    let held = first["agent_session_id"].as_str().unwrap_or_else(|| panic!("{program} has no conversation id after its first turn: {first}")).to_owned();
+    let stored = conn.call("session.show", json!({"session": id})).unwrap();
+    assert_eq!(stored["agent_session_id"].as_str(), Some(held.as_str()), "the session record keeps the id: {stored}");
+    eprintln!("{program}: created in the conversation view, id {held}");
+
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    conn.call("session.start", json!({"session": id})).unwrap();
+    let back = until(&mut conn, &id, "the restart", &|v| v["agent_session_id"].is_string() && v["status"] == "idle");
+    assert_eq!(back["agent_session_id"].as_str(), Some(held.as_str()), "a restart resumes the same conversation: {back}");
+    let before = back["items"].as_array().unwrap().iter().filter(|i| i["kind"] == "assistant").count();
+    conn.call("conversation.send", json!({"session": id, "text": "Which word did I ask you to remember? Reply with only that word. Use no tools."})).unwrap();
+    let second = until(&mut conn, &id, "the turn after the restart", &replied(before + 1));
+    assert!(said(&second).contains("heliotrope"), "{program} lost its conversation across the restart: {:?}", said(&second));
+    assert_eq!(second["agent_session_id"].as_str(), Some(held.as_str()), "{second}");
+    eprintln!("{program}: resumed after stop and start");
+
+    conn.call("conversation.switch", json!({"session": id, "view": "terminal"})).unwrap();
+    let terminal = h.fake.terminals().into_iter().filter(|t| t.labels["ktrlr.role"] == "agent" && t.state != "ended").last().unwrap();
+    assert!(terminal.argv.join(" ").contains(&held), "the terminal resumes the conversation by its id: {:?}", terminal.argv);
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    let again = until(&mut conn, &id, "the switch back", &|v| v["view"] == "conversation" && v["status"] == "idle" && v["agent_session_id"].is_string());
+    assert_eq!(again["agent_session_id"].as_str(), Some(held.as_str()), "switching views keeps the conversation: {again}");
+    eprintln!("{program}: switched to its terminal ({:?}) and back", terminal.argv);
+}
+
+/// A real agent in a chat of an agent workspace, and in an agent tab opened beside a running conversation, run by hand
+/// as `real_conversation`. Both start in the conversation view and answer; the chat keeps its conversation across a
+/// restart, and the tab keeps a conversation id of its own.
+fn real_chat_and_tab(program: &str) {
+    let Some(path) = on_path(program) else {
+        eprintln!("{program} is not on PATH: skipped");
+        return;
+    };
+    let slow = Duration::from_secs(240);
+    let until = |conn: &mut Conn, params: Value, what: &str, pick: &dyn Fn(&Value) -> bool| {
+        let deadline = Instant::now() + slow;
+        loop {
+            let view = conn.call("conversation.show", params.clone()).unwrap();
+            if pick(&view) {
+                return view;
+            }
+            assert!(view["error"].is_null(), "{program}, waiting for {what}: {view}");
+            assert!(Instant::now() < deadline, "{program} never got to {what}: {view}");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    };
+    let said =
+        |view: &Value| -> String { view["items"].as_array().unwrap().iter().filter(|i| i["kind"] == "assistant").filter_map(|i| i["text"].as_str()).collect::<Vec<_>>().join(" ").to_lowercase() };
+    let replied = |n: usize| move |v: &Value| v["status"] == "idle" && v["items"].as_array().unwrap().iter().filter(|i| i["kind"] == "assistant").count() >= n;
+    let assistants = |v: &Value| v["items"].as_array().unwrap().iter().filter(|i| i["kind"] == "assistant").count();
+
+    let h = Harness::start_seeded(|paths, _| std::fs::write(paths.data_home.join("real-agents"), "").unwrap());
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["config"]})).unwrap();
+    std::fs::create_dir_all(&h.paths.config_home).unwrap();
+    std::fs::write(h.paths.config_home.join("daemon.json"), json!({"agents": {"open_in": {program: "conversation"}}}).to_string()).unwrap();
+    sub.event_matching(|kind, _| kind == "config.changed");
+
+    let workspace = conn.call("workspace.create", json!({"plugin": "personal", "machine": "local", "dir": format!("ws-{program}"), "name": "Real", "command": path.to_string_lossy()})).unwrap();
+    let workspace = workspace["id"].as_str().unwrap().to_owned();
+    let prompt = "Remember the word heliotrope. Reply with only the word pong. Use no tools.";
+    let chat = create(&mut conn, json!({"name": format!("chat-{program}"), "workspace": workspace, "prompt": prompt})).unwrap_or_else(|e| panic!("{program}: the chat was not created: {e}"));
+    let chat = chat["id"].as_str().unwrap().to_owned();
+    let me = json!({"session": chat});
+    let first = until(&mut conn, me.clone(), "the chat's first turn", &replied(1));
+    assert!(said(&first).contains("pong"), "{program} said {:?}", said(&first));
+    let held = first["agent_session_id"].as_str().unwrap_or_else(|| panic!("{program}: the chat has no conversation id: {first}")).to_owned();
+    conn.call("session.stop", me.clone()).unwrap();
+    conn.call("session.start", me.clone()).unwrap();
+    let back = until(&mut conn, me.clone(), "the chat's restart", &|v| v["agent_session_id"].is_string() && v["status"] == "idle");
+    assert_eq!(back["agent_session_id"].as_str(), Some(held.as_str()), "a restarted chat resumes its conversation: {back}");
+    let before = assistants(&back);
+    conn.call("conversation.send", json!({"session": chat, "text": "Which word did I ask you to remember? Reply with only that word. Use no tools."})).unwrap();
+    let second = until(&mut conn, me.clone(), "the chat's turn after the restart", &replied(before + 1));
+    assert!(said(&second).contains("heliotrope"), "{program}'s chat lost its conversation: {:?}", said(&second));
+    eprintln!("{program}: chat created, answered and resumed, id {held}");
+
+    let id = create_id(&mut conn, json!({"name": format!("tab-{program}"), "path": h.folder(program), "agent": path.to_string_lossy(), "prompt": "Reply with only the word pong. Use no tools."}));
+    until(&mut conn, json!({"session": id}), "the main agent's turn", &replied(1));
+    let opened = conn.call("session.open", json!({"session": id, "terminal": "agent"})).unwrap();
+    let tab = opened["conversation"]["terminal"].as_str().unwrap_or_else(|| panic!("{program}: no conversation tab beside a running agent: {opened}")).to_owned();
+    let tab_view = json!({"session": id, "terminal": tab});
+    conn.call("conversation.send", json!({"session": id, "terminal": tab, "text": prompt})).unwrap();
+    let tab_first = until(&mut conn, tab_view.clone(), "the tab's first turn", &replied(1));
+    let tab_id = tab_first["agent_session_id"].as_str().unwrap_or_else(|| panic!("{program}: the tab has no conversation id: {tab_first}")).to_owned();
+    let main_id = conn.call("conversation.show", json!({"session": id})).unwrap()["agent_session_id"].as_str().unwrap().to_owned();
+    assert_ne!(tab_id, main_id, "the tab has a conversation of its own");
+    let stored = conn.call("session.show", json!({"session": id})).unwrap();
+    assert_eq!(stored["props"]["conversations"][&tab]["agent_session_id"].as_str(), Some(tab_id.as_str()), "{stored}");
+    eprintln!("{program}: agent tab {tab} answered under its own id {tab_id}");
+}
+
+#[test]
+#[ignore = "runs a real agent: by hand, with the agent installed"]
+fn real_chat_and_tab_claude() {
+    real_chat_and_tab("claude");
+}
+
+#[test]
+#[ignore = "runs a real agent: by hand, with the agent installed"]
+fn real_chat_and_tab_codex() {
+    real_chat_and_tab("codex");
+}
+
+#[test]
+#[ignore = "runs a real agent: by hand, with the agent installed"]
+fn real_chat_and_tab_opencode() {
+    real_chat_and_tab("opencode");
+}
+
+#[test]
+#[ignore = "runs a real agent: by hand, with the agent installed"]
+fn real_chat_and_tab_pi() {
+    real_chat_and_tab("pi");
+}
+
+#[test]
+#[ignore = "runs a real agent: by hand, with the agent installed"]
+fn real_conversation_claude() {
+    real_conversation("claude");
+}
+
+#[test]
+#[ignore = "runs a real agent: by hand, with the agent installed"]
+fn real_conversation_codex() {
+    real_conversation("codex");
+}
+
+#[test]
+#[ignore = "runs a real agent: by hand, with the agent installed"]
+fn real_conversation_opencode() {
+    real_conversation("opencode");
+}
+
+#[test]
+#[ignore = "runs a real agent: by hand, with the agent installed"]
+fn real_conversation_pi() {
+    real_conversation("pi");
 }
 
 #[test]

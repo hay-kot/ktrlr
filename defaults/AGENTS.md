@@ -1972,8 +1972,8 @@ Each machine sets, per agent program, the view a newly started agent opens in:
 Settings > Agents ("Open new claude agents in"), `ktrl agent view <agent>
 conversation|terminal [--machine box]`, or `agents.open_in` in its
 `daemon.json` (`{ "claude": "conversation" }`). Terminal is the default for
-every agent. With `conversation`, a new session (`session.create`, its prompt
-the first message) and a new agent tab (`session.open <session> agent`, which
+every agent. With `conversation`, a new session or chat (`session.create`, its
+prompt the first message) and a new agent tab (`session.open <session> agent`, which
 then answers `conversation` instead of `terminal`) start in the conversation
 view and never in a terminal. An agent already started keeps the view it was
 left in, also across a restart, and any agent with a conversation view can
