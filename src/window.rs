@@ -2045,9 +2045,14 @@ impl AppWindow {
             }
             let query = props["query"].as_str().or(props["scope"].as_str()).map(str::to_owned);
             let mode = props["mode"].as_str().map(str::to_owned);
+            let display = crate::tasks_view::group::Display::from_props(&props);
             let view = Self::new_tasks_view("pane", window, cx);
-            if query.is_some() || mode.is_some() {
-                view.update(cx, |v, cx| v.show(mode.as_deref(), query, false, window, cx));
+            if query.is_some() || mode.is_some() || display != crate::tasks_view::group::Display::default() {
+                view.update(cx, |v, cx| {
+                    // Before show, whose scope report then carries it.
+                    v.set_display(display, cx);
+                    v.show(mode.as_deref(), query, false, window, cx);
+                });
             }
             self.pane_views.insert(pane, view);
         }
@@ -11279,7 +11284,7 @@ impl AppWindow {
             }
             crate::tasks_view::TasksEvent::Scope { query, mode, display } => {
                 this.keep_tasks_scope(view, query, mode, display);
-                this.keep_pane_tasks_search(view, query, mode, window, cx);
+                this.keep_pane_tasks_search(view, query, mode, display, window, cx);
             }
         })
         .detach();
@@ -11336,18 +11341,31 @@ impl AppWindow {
         }
     }
 
-    /// A Tasks pane keeps its search and list or board in its props, so a restart, an update relaunch included,
-    /// shows what the person left there instead of the scope the pane opened with (t-vec9972g). `scope` stays: it is
-    /// where the pane opened, and the search starts from it until the person changes it.
-    fn keep_pane_tasks_search(&mut self, view: &Entity<crate::tasks_view::TasksView>, query: &str, mode: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// A Tasks pane keeps its search, list or board and Display choices in its props, so a restart, an update relaunch
+    /// included, shows what the person left there instead of the scope the pane opened with (t-vec9972g, t-fso4aeee).
+    /// `scope` stays: it is where the pane opened, and the search starts from it until the person changes it.
+    fn keep_pane_tasks_search(
+        &mut self,
+        view: &Entity<crate::tasks_view::TasksView>,
+        query: &str,
+        mode: &str,
+        display: &crate::tasks_view::group::Display,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(pane) = self.pane_views.iter().find(|(_, v)| *v == view).map(|(pane, _)| pane.clone()) else { return };
         let Some(tab) = self.model.tab_of(&pane).map(|t| t.id.clone()) else { return };
         let Some(props) = self.model.tab_mut(&tab).and_then(|t| t.root.find_mut(&pane)).and_then(Node::view_props_mut) else { return };
         // A pane that only shows what it opened with writes nothing: the layout document changes when the person does.
-        let untouched = props.get("query").is_none() && props.get("mode").is_none() && props["scope"].as_str().unwrap_or_default() == query && mode == "list";
+        let untouched = props.get("query").is_none()
+            && props.get("mode").is_none()
+            && props["scope"].as_str().unwrap_or_default() == query
+            && mode == "list"
+            && *display == crate::tasks_view::group::Display::from_props(props);
         let mut want = if props.is_object() { props.clone() } else { json!({}) };
         want["query"] = json!(query);
         want["mode"] = json!(mode);
+        display.write_props(&mut want);
         if untouched || *props == want {
             return;
         }
@@ -15770,12 +15788,31 @@ mod tests {
             this.pane_views[&pane].clone().update(cx, |v, cx| v.show(Some("board"), Some("repo:a/app".into()), false, window, cx));
             pane
         });
-        view.update_in(cx, |this, window, cx| {
+        view.update_in(cx, |this, _, _| {
             let props = this.model.tab_of(&backlog_pane).and_then(|t| t.root.find(&backlog_pane)).and_then(|n| n.content()).cloned();
             assert_eq!(
                 props,
                 Some(Content::View { view: "tasks".into(), props: json!({ "machine": null, "scope": "session:c-1", "query": "repo:a/app", "mode": "board" }) }),
                 "the pane keeps the search"
+            );
+        });
+        // t-fso4aeee: the Display choices (Group by, Show empty groups, a section's fold) outlive a restart too.
+        let grouped = crate::tasks_view::group::Display { group: crate::tasks_view::group::Group::Tag("stage".into()), show_empty: true, folds: [("tag:stage/review".to_owned(), true)].into() };
+        view.update_in(cx, |this, window, cx| {
+            this.pane_views[&backlog_pane].clone().update(cx, |v, cx| {
+                v.set_display(grouped.clone(), cx);
+                v.show(None, None, false, window, cx);
+            });
+        });
+        view.update_in(cx, |this, window, cx| {
+            let props = this.model.tab_of(&backlog_pane).and_then(|t| t.root.find(&backlog_pane)).and_then(|n| n.content()).cloned();
+            assert_eq!(
+                props,
+                Some(Content::View {
+                    view: "tasks".into(),
+                    props: json!({ "machine": null, "scope": "session:c-1", "query": "repo:a/app", "mode": "board", "group": "tag:stage", "show_empty": true, "folds": { "tag:stage/review": true } })
+                }),
+                "the pane keeps its Display choices"
             );
             let saved = crate::mirror::Document::capture(&this.model, None);
             this.pane_views.clear();
@@ -15784,6 +15821,7 @@ mod tests {
             this.sync_pane_views(window, cx);
             let restored = this.pane_views.get(&backlog_pane).expect("the pane comes back with a view").clone();
             assert_eq!(restored.read(cx).query_text(cx), "repo:a/app", "its search, not session:c-1");
+            assert_eq!(restored.read(cx).display(), &grouped, "and its grouping");
         });
     }
 
@@ -18513,6 +18551,7 @@ mod tests {
             this.run_as("layout.switch", json!({ "name": "code" }), false, window, cx);
             this.run_as("page.select", json!({ "id": id }), false, window, cx);
             assert_eq!(this.shown_tasks_view().read(cx).scope(cx), ("is:assigned".to_owned(), true), "the tab opens on its own search and board");
+            assert!(this.shown_tasks_view().read(cx).display().show_empty, "and its Display choices");
         });
         let tabs = crate::pages::load(&crate::pages::kinds());
         assert!(tabs.open.iter().filter(|t| t.kind == "code").all(|t| t.query.is_none()), "a Tasks search never lands on a Code tab: {:?}", tabs.open);

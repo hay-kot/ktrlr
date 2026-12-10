@@ -546,6 +546,11 @@ impl TasksView {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub fn display(&self) -> &Display {
+        &self.display
+    }
+
     pub fn set_page(&mut self, page: String) {
         self.page = Some(page);
     }

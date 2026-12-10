@@ -147,6 +147,29 @@ impl Display {
     pub fn toggle_fold(&mut self, key: &str) {
         self.set_folded(key, !self.folded(key));
     }
+
+    /// The display a Tasks pane's props keep, under the keys a page tab uses (`group`, `show_empty`, `folds`).
+    pub fn from_props(props: &serde_json::Value) -> Display {
+        let folds = props["folds"].as_object().map(|f| f.iter().filter_map(|(k, v)| Some((k.clone(), v.as_bool()?))).collect()).unwrap_or_default();
+        Display { group: props["group"].as_str().map(Group::parse).unwrap_or_default(), show_empty: props["show_empty"].as_bool().unwrap_or(false), folds }
+    }
+
+    /// Writes the display into a Tasks pane's props, leaving out what is the default.
+    pub fn write_props(&self, props: &mut serde_json::Value) {
+        let Some(props) = props.as_object_mut() else { return };
+        for key in ["group", "show_empty", "folds"] {
+            props.remove(key);
+        }
+        if let Some(group) = self.group.stored() {
+            props.insert("group".into(), group.into());
+        }
+        if self.show_empty {
+            props.insert("show_empty".into(), true.into());
+        }
+        if !self.folds.is_empty() {
+            props.insert("folds".into(), serde_json::json!(self.folds));
+        }
+    }
 }
 
 /// Finished work starts out of the way.
@@ -173,6 +196,18 @@ mod tests {
         assert_eq!(Group::known(" status "), Some(Group::Status));
         assert_eq!((Group::None.stored(), Group::Status.stored().as_deref(), tag.stored().as_deref()), (None, Some("status"), Some("tag:stage")));
         assert_eq!(Group::names(), "none, status, epic, repo, machine, session, tag:<namespace>");
+    }
+
+    #[test]
+    fn a_panes_props_keep_the_display_and_leave_out_the_default() {
+        let display = Display { group: Group::Tag("stage".into()), show_empty: true, folds: [("status:done".to_owned(), false)].into() };
+        let mut props = serde_json::json!({ "scope": "session:c-1", "group": "status" });
+        display.write_props(&mut props);
+        assert_eq!(props, serde_json::json!({ "scope": "session:c-1", "group": "tag:stage", "show_empty": true, "folds": { "status:done": false } }));
+        assert_eq!(Display::from_props(&props), display);
+        Display::default().write_props(&mut props);
+        assert_eq!(props, serde_json::json!({ "scope": "session:c-1" }), "the default writes nothing");
+        assert_eq!(Display::from_props(&props), Display::default());
     }
 
     #[test]
