@@ -99,7 +99,9 @@ git fetch --quiet --tags origin
 git merge --quiet --ff-only origin/main || fail "main has commits that origin/main does not: push or drop them first"
 head=$(git rev-parse HEAD)
 # A version commit that reached main in an earlier, failed run is built where it is.
-landed=$(git log --format='%H %s' origin/main | awk -v want="chore: release $tag" 'substr($0, 42) == want { print $1; exit }')
+# awk reads the whole log: an early exit sends git log SIGPIPE, and pipefail
+# then ends the script silently with 141 on exactly this rerun.
+landed=$(git log --format='%H %s' origin/main | awk -v want="chore: release $tag" '!found && substr($0, 42) == want { print $1; found = 1 }')
 if [[ -n $from ]]; then
   from=$(git rev-parse --verify --quiet "$from^{commit}") || fail "$2 is not a commit"
   if [[ -z $landed && $from != "$head" ]]; then
