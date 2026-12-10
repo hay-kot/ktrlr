@@ -15,7 +15,13 @@ Run the install script in a terminal:
 curl -fsSL https://github.com/hay-kot/ktrlr/releases/latest/download/install.sh | sh
 ```
 
-The script downloads the build from the latest [release](https://github.com/hay-kot/ktrlr/releases) and checks its sha256.
+The script installs the newest build of the Stable channel and checks its sha256. Until a first build is on Stable, it installs Dev. To install Dev, add `--channel dev`:
+
+```sh
+curl -fsSL https://github.com/hay-kot/ktrlr/releases/latest/download/install.sh | sh -s -- --channel dev
+```
+
+A picked channel goes into a new `settings.json` and `daemon.json` in `~/.config/ktrlr`. The script does not change a file that is already there.
 
 - On macOS, it installs `Ktrlr.app` in `/Applications`. Releases are signed ad hoc, not notarized.
 - On Linux, it installs the app in `~/.local/share/ktrlr/app` and adds a desktop entry. A reinstall keeps your data in `~/.local/share/ktrlr`.

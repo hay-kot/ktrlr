@@ -75,6 +75,16 @@ Type in the **Reply** box. <kbd>Enter</kbd> sends, <kbd>Shift</kbd>+<kbd>Enter</
 - The model chip, such as **Opus 5**, picks the model and then the effort level.
 - The mode chip, such as **Default**, picks the permission mode. <kbd>Shift</kbd>+<kbd>Tab</kbd> steps through the everyday modes, never into one that skips approvals.
 
+### Commands and dividers
+
+A `/` command you type shows as a command row with its output, not as a chat bubble.
+
+| You type | The conversation shows |
+| --- | --- |
+| `/clear` | A **Context cleared** divider with its time. The rows before it fold, dimmed, behind one row that opens them. The agent no longer sees them. |
+| `/compact` | A **Compacted: earlier turns are a summary now** divider. |
+| A `/word` the agent has no command for | A note: "The agent has no /word command here, so it would read it as a message." Send it again to send it as text. |
+
 While a turn runs, **Stop** ends it. Tool calls fold into one line, such as "Worked for 20s". Click it to open one card per call. A tool that asks to run shows **Allow** and **Decline**. A Claude subagent is one card in its run.
 
 ## Approve a plan

@@ -13,7 +13,8 @@ The generated `ktrlr.d.ts` and `gpui-kit.d.ts` beside your installed guide descr
 
 Start with Settings for fonts, colors and sounds.
 For deeper changes, duplicate a shipped layout or mod from the command palette, then edit the copy.
-Shipped files update on start; personal copies do not.
+Shipped layouts update on start; personal copies do not.
+Shipped mods run from the app, not from files in `~/.config/ktrlr/mods`. A folder in `mods/` with a shipped mod's name runs instead of it.
 A mod can add its own entries to the command palette with a `palette` list in its `mod.json`.
 Save to reload. Check for errors, even when the old screen still looks fine.
 

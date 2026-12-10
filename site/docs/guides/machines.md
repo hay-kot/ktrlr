@@ -99,16 +99,16 @@ local
 
 ## Keep machines up to date
 
-A machine's `ktrl` should match this computer's. After the app updates, or when a machine connects with an older `ktrl`, ktrlr opens **Update your machines**:
+A machine's `ktrl` should match this computer's. After the app updates, or when a machine connects with an older `ktrl`, ktrlr opens **Update your machines**. A machine with a newer `ktrl` than this computer's does not need an update, and the dialog never installs an older `ktrl` there.
 
 - **Update** installs this computer's `ktrl` and herdr-core there. Its terminals keep running.
 - **Later** closes the dialog until another machine needs an update.
 - **Don't ask again** turns the dialog off. **Ask to update machines** in **Settings > Machines** turns it back on.
 
-**Settings > Machines** shows each machine's link state and its `ktrl` and herdr-core versions, with these buttons:
+**Settings > Machines** shows each machine's link state and its `ktrl` and herdr-core versions. Beside the `ktrl` version, `(older)` or `(newer)` compares it with this computer's. These buttons act on a machine:
 
 - **Retry** reconnects now. After a machine was rebuilt, it reads **Accept and connect**.
-- **Update** installs this computer's versions there. It fades when the machine is current.
+- **Update** installs this computer's versions there. It fades when the machine is current. On a machine with a newer `ktrl`, its tooltip says to update Ktrlr here.
 - **Rename** and **Remove**.
 
 A machine that needs a login shows `hc machine login box` with **Copy**. A machine with an untrusted host key shows the `ssh` command that asks about it.
@@ -123,9 +123,21 @@ ktrl machine connect box --accept
 
 - `link`: `connected`, `connecting`, `offline`, `incompatible`, `identity_changed`, `needs_login`, `host_key` or `not_installed`.
 - `error`.
-- `skew`: `same`, `older` or `newer` than this computer's `ktrl`.
+- `outdated`: `true` when **Update** would help. It is `true` for a missing or older `ktrl`, never for a newer one.
+- `skew`: `same`, `older` or `newer` than this computer's `ktrl`. It is absent when the version is unknown.
+- `surface`: a hash of the ops and fields that machine's `ktrl` accepts. It is absent until the machine has connected.
 
-A call that an older machine does not support fails with `unsupported` and sends nothing. `ktrl machine surface box` lists the ops that machine's `ktrl` accepts.
+After Ktrlr updates, a machine stays connected. If the machine lacks this computer's new `ktrl`, ktrlr links to the newest `ktrl` it has and shows the machine as needing an update.
+
+### Older machines
+
+A call that an older machine does not support fails with `unsupported`, names `ktrl machine update`, and sends nothing. `ktrl machine surface` lists the ops and input fields that machine's `ktrl` accepts, also when it is older than this one:
+
+```sh
+ktrl machine surface box
+```
+
+Mods ask `supports(op, { on, field })` and fade what the machine cannot do. The tooltip says to update it. A reopened agent tab on a machine whose `ktrl` cannot resume a conversation starts the agent fresh.
 
 ### Machines that run their own ktrlr
 

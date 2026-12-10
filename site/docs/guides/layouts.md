@@ -43,7 +43,7 @@ To add a theme, put a file in `themes/` in your config home. It has `background`
 
 ## Make your own layout
 
-Shipped layouts and mods are read-only: every start replaces them. To change one, duplicate it.
+Shipped layouts are read-only: every start replaces them. Shipped mods run from the app, so `mods/` holds no copy of them. To change one, duplicate it.
 
 1. Run **Duplicate layout** in the command palette, or `ktrlr do layout.clone '{"name": "code", "as": "my-code"}'`.
 2. Edit the copy, `layouts/my-code.json`.

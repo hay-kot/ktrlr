@@ -151,6 +151,8 @@ The plugin's own workspaces name a skill or a package bare (`release-notes`). Ot
 
 Mods go in `mods/<name>/` and layouts in `layouts/<name>.json`. While the plugin is on, the app loads them as `acme-release-notes:<name>`. For their format, see [Layouts and mods](../docs/mods.md). After each change to a mod, run `ktrlr check <plugin folder>/mods/<name>`.
 
+To fade a button that an older machine cannot use, a mod calls `supports(op, { on, field })`. It returns `{ supported, reason? }`.
+
 ## Check it
 
 Check after each change. `ktrl plugin list` gives the plugin's `state` and `problems`. If one piece is broken, the rest still loads:

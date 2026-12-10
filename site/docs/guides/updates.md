@@ -24,6 +24,17 @@ Pick one under **Channel** in **Settings > Updates**. A new install starts on St
 
 ktrlr never installs an older version. On a newer Dev build, Stable shows that you are ahead, and ktrlr keeps your build.
 
+### Update a ktrl without the app
+
+A machine with no Ktrlr app, such as a server you reach over ssh, updates its `ktrl` with `ktrl update`. It installs the newest build of the channel in `daemon.json` (`updates.channel`, default Stable) and never installs an older version:
+
+```sh
+ktrl update
+ktrl update --channel dev
+```
+
+`--channel` keeps the channel in `daemon.json`. The next `ktrl` call restarts the daemon on the new build. On a machine that runs the app, `ktrl update` refuses: the app updates it.
+
 ## Known issues and withdrawn versions
 
 The **Channel** card lists known issues under **Known issues**. If a Stable version is withdrawn, the card gives the reason. ktrlr stays on your version and takes the next Stable release.
@@ -55,6 +66,7 @@ ktrlr do app.settings '{"section": "updates"}'
 | Setting or file | What it does |
 | --- | --- |
 | `settings.json` `updates.channel` | `stable` or `dev`. |
+| `daemon.json` `updates.channel` | The channel `ktrl update` follows on a machine with no app. |
 | `settings.json` `machine_update_prompt` | `false` stops the "Update your machines" dialog. |
 | `update-notes.json` | Last started version and shown highlights. Written by ktrlr. |
 
