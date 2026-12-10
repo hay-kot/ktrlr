@@ -18,13 +18,13 @@ On an Apple Silicon Mac or on Linux (x86_64 or aarch64, glibc 2.35 or newer, as 
 curl -fsSL https://github.com/hay-kot/ktrlr/releases/latest/download/install.sh | sh
 ```
 
-It downloads the newest Stable [release](https://github.com/hay-kot/ktrlr/releases) (Dev until a first build is promoted; `sh -s -- --channel dev` picks Dev), checks its sha256, puts Ktrlr.app in /Applications and links `ktrlr` and `ktrl` in `~/.local/bin`. Set `KTRLR_INSTALL_DIR=$HOME/Applications` if /Applications is not writable. Releases are signed ad hoc, not notarized. On Linux it puts the app in `~/.local/share/ktrlr/app`, links `ktrlr` and `ktrl` in `~/.local/bin` and adds a desktop entry. The Linux builds reach a release some 10 to 15 minutes after the Mac build. On a server with no app, `ktrl update [--channel dev|stable]` brings ktrl to its channel's newest build. On first start the app asks to install its pinned herdr-core, and then updates itself. On Windows (x64), run this in PowerShell:
+It downloads the newest Stable [release](https://github.com/hay-kot/ktrlr/releases) (`sh -s -- --channel dev` picks Dev), checks its sha256, puts Ktrlr.app in /Applications and links `ktrlr` and `ktrl` in `~/.local/bin`. Set `KTRLR_INSTALL_DIR=$HOME/Applications` if /Applications is not writable. Releases are signed ad hoc, not notarized. On Linux it puts the app in `~/.local/share/ktrlr/app`, links `ktrlr` and `ktrl` in `~/.local/bin` and adds a desktop entry. The Linux builds reach a release some 10 to 15 minutes after the Mac build. On a server with no app, `ktrl update [--channel dev|stable]` brings ktrl to its channel's newest build. On first start the app asks to install its pinned herdr-core, and then updates itself. On Windows (x64), run this in PowerShell:
 
 ```powershell
 powershell -c "irm https://github.com/hay-kot/ktrlr/releases/latest/download/install.ps1 | iex"
 ```
 
-It puts the app in `%LOCALAPPDATA%\Programs\ktrlr`, adds it to your PATH and the Start menu, and needs no admin. It installs Stable (Dev until a first build is promoted); to install Dev, set `$env:KTRLR_CHANNEL='dev'` before `irm`, or run the file with `-Channel dev`. It never replaces a newer installed app. The Windows build is unsigned, so SmartScreen may ask before the first start. Other platforms: build from source (see below).
+It puts the app in `%LOCALAPPDATA%\Programs\ktrlr`, adds it to your PATH and the Start menu, and needs no admin. It installs Stable; to install Dev, set `$env:KTRLR_CHANNEL='dev'` before `irm`, or run the file with `-Channel dev`. It never replaces a newer installed app. The Windows build is unsigned, so SmartScreen may ask before the first start. Other platforms: build from source (see below).
 
 ## Bring any agent
 

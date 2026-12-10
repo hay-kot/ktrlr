@@ -20,7 +20,7 @@ After an update, ktrlr also updates herdr-core to the newest supported release. 
 | **Stable** | Releases picked by hand after they ran on Dev. |
 | **Dev** | Every release, several a day. |
 
-Pick one under **Channel** in **Settings > Updates**. A new install starts on Stable. The choice is `updates.channel` in `settings.json`.
+Pick one under **Channel** in **Settings > Updates**. A new install starts on Stable. The first Stable release is 0.1.224. The choice is `updates.channel` in `settings.json`. The install scripts also take a channel: see [Pick a channel](../start/install.md#pick-a-channel).
 
 ktrlr never installs an older version. On a newer Dev build, Stable shows that you are ahead, and ktrlr keeps your build.
 
