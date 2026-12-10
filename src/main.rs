@@ -73,6 +73,7 @@ mod renames;
 mod run_view;
 mod runs_view;
 mod session_risk;
+mod session_spaces;
 mod session_tags;
 mod sessions;
 mod settings;

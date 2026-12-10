@@ -20,6 +20,7 @@ mod row_window;
 mod section_drag;
 mod section_ops;
 mod section_size;
+mod session_spaces;
 mod session_tree;
 mod titlebar;
 
@@ -904,8 +905,9 @@ pub struct AppWindow {
     failures: HashMap<String, crate::sessions::pending::Failure>,
     /// Sessions whose `session.switch` is running, and the busy toast each one shows until it answers.
     switching: HashMap<String, String>,
-    /// Sessions a recycle or delete removed whose space the window still holds.
-    gone_sessions: HashSet<String>,
+    /// Session spaces the converter removed whose terminals may still run while the daemon ends them: adoption must
+    /// not make the space again from their labels. An id goes once no live terminal names it.
+    pruned_sessions: HashSet<String>,
     /// The daemon's sessions and pins as of the last published model. The spaces and panes mods read carry
     /// session props (notify, color, state) and pins, so a change to either publishes again.
     sessions_published: (u64, u64, u64),
@@ -1161,7 +1163,7 @@ impl AppWindow {
             pending: HashMap::new(),
             failures: HashMap::new(),
             switching: HashMap::new(),
-            gone_sessions: HashSet::new(),
+            pruned_sessions: HashSet::new(),
             sessions_published: (0, 0, 0),
             session_calls: std::sync::Arc::new(crate::sessions::calls::DaemonCalls),
             pending_space: None,
@@ -1283,6 +1285,7 @@ impl AppWindow {
                         this.ask_plugin_roots(window, cx);
                         this.ask_migrations(window, cx);
                         this.settle_sessions(cx);
+                        this.converge_sessions(window, cx);
                         this.open_pending_conversation(window, cx);
                         this.toast_failed_creates(window, cx);
                         this.toast_config_error(window, cx);
@@ -5059,8 +5062,6 @@ impl AppWindow {
     fn publish_model(&mut self, cx: &mut Context<Self>) {
         self.sessions_published = published_daemon_state();
         self.sync_terminal_padding(cx);
-        let model = &self.model;
-        self.gone_sessions.retain(|id| model.space(id).is_some());
         let m = &self.model;
         let home = home();
         let view_kinds = crate::features::views();
@@ -5526,6 +5527,10 @@ impl AppWindow {
             self.model.spaces.retain(|s| s.machine.as_deref().is_none_or(|m| states.contains_key(m)));
             changed |= before != self.model.spaces.len();
         }
+        // A document just read can hold a space whose session ended while no screen ran (bug t-vh32xn7n).
+        if !self.draining {
+            changed |= self.converge_model();
+        }
         if changed {
             self.ask_migrations(window, cx);
         }
@@ -5652,6 +5657,12 @@ impl AppWindow {
             obj.remove(crate::events::AGENT_SINCE);
         }
         self.live = live;
+        let live = &self.live;
+        self.pruned_sessions.retain(|id| {
+            live.iter().any(|(addr, record)| {
+                session_of_terminal(record).or_else(|| record.pointer("/labels/ktrlr.space").and_then(Value::as_str)).is_some_and(|s| crate::mirror::qualify(s, crate::address::machine(addr)) == *id)
+            })
+        });
         self.closing_terminals.retain(|addr, completed| !*completed || self.live.contains_key(addr));
         // A new sub-agent changes only this list; mods that show teams need to redraw.
         let terminals_changed = mods::publish_terminals(list);
@@ -5882,6 +5893,9 @@ impl AppWindow {
             let Some(space) = record.pointer("/labels/ktrlr.space").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
                 continue;
             };
+            if self.pruned_sessions.contains(&crate::mirror::qualify(session_of_terminal(record).unwrap_or(space), machine)) {
+                continue;
+            }
             let tab = record.pointer("/labels/ktrlr.tab").and_then(Value::as_str).filter(|s| !s.is_empty());
             orphans.entry(key.to_owned()).or_default().push((addr.clone(), crate::mirror::qualify(space, machine), tab.map(|t| crate::mirror::qualify(t, machine))));
         }
@@ -7239,10 +7253,9 @@ impl AppWindow {
         .detach();
     }
 
-    /// Whether a session's space stays out of the spaces list: a recycle or
-    /// delete runs, or finished and the window still holds the leftover space.
+    /// Whether a session's space stays out of the spaces list: this window's recycle or delete runs.
     fn space_hidden(&self, id: &str) -> bool {
-        self.pending.get(id).is_some_and(|p| p.verb.removes()) || self.gone_sessions.contains(id)
+        self.pending.get(id).is_some_and(|p| p.verb.removes())
     }
 
     /// Lets the daemon's state retire what the window assumed while a call ran, and publishes the
@@ -7252,7 +7265,6 @@ impl AppWindow {
         let removed =
             crate::daemon::with_sessions(|d| crate::sessions::pending::settle(&mut self.pending, &mut self.failures, |id| d.items.get(id).and_then(|s| s["state"].as_str()).map(str::to_owned)));
         let changed = !removed.is_empty() || before != (self.pending.len(), self.failures.len()) || published_daemon_state() != self.sessions_published;
-        self.gone_sessions.extend(removed);
         if changed {
             self.publish_model(cx);
         }
@@ -13105,6 +13117,11 @@ fn startable_workspaces() -> Value {
     Value::Array(rows)
 }
 
+/// The session a terminal's labels tie it to, as the daemon reads them: `ktrlr.session`, else its `ktrlr.space`.
+fn session_of_terminal(record: &Value) -> Option<&str> {
+    record.pointer("/labels/ktrlr.session").and_then(Value::as_str).filter(|s| !s.is_empty())
+}
+
 fn pending_space(model: &Model, id: &str, waited: std::time::Duration) -> Pending {
     if model.space(id).is_some() {
         Pending::Show
@@ -17757,6 +17774,72 @@ mod tests {
             assert_eq!(this.shown_empty_session(), None, "the empty view closed");
             assert!(this.model.space("s-b").is_some(), "the other chat's space stays");
         });
+    }
+
+    #[test]
+    fn an_ended_sessions_space_goes_with_its_conversation_pane() {
+        in_own_process("ended_session_space_goes");
+    }
+
+    /// t-vh32xn7n: a session whose tab shows its conversation (a view pane, no terminal) kept its space after a delete
+    /// or recycle made anywhere, and the space came back after a restart.
+    #[gpui::test]
+    fn ended_session_space_goes(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("ended_session_space_goes") {
+            return;
+        }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        use crate::layout::{Content, Node};
+        let session = |id: &str| json!({"id": id, "name": format!("conv {id}"), "state": "active", "path": "/r/a", "machine": "local", "props": {"ktrlr.view": "conversation"}, "terminals": []});
+        let conversation_tab = |id: &str| {
+            let content = Content::View { view: crate::conversation_view::VIEW.to_owned(), props: json!({ "session": id }) };
+            crate::model::Tab::with_pane(&format!("tb-{id}"), "", Node::block(format!("p-{id}"), content))
+        };
+        let daemon_tick = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {
+            view.update_in(cx, |this, window, cx| {
+                this.settle_sessions(cx);
+                this.converge_sessions(window, cx);
+            });
+            cx.run_until_parked();
+        };
+        crate::daemon::set_sessions_for_test(vec![session("s-1"), session("s-2")]);
+        view.update(cx, |this, _| {
+            this.documents.entry(String::new()).or_default().available = true;
+            this.model.add_space("s-1", "conv s-1", "/r/a", conversation_tab("s-1"));
+            this.model.add_space("sp1", "plain", "/r/a", conversation_tab("sp1"));
+        });
+        daemon_tick(&view, cx);
+        assert!(view.update(cx, |this, _| this.model.space("s-1").is_some_and(|s| s.session)), "the session's space is marked as its");
+
+        crate::daemon::set_sessions_for_test(vec![session("s-2")]);
+        daemon_tick(&view, cx);
+        view.update(cx, |this, _| {
+            assert!(this.model.space("s-1").is_none(), "deleted elsewhere: its space goes, conversation pane and all");
+            assert!(this.model.space("sp1").is_some(), "a space that was never a session's stays");
+        });
+
+        // A screen that was closed when the session ended reads the space back from the machine's layout.
+        let mut saved = crate::model::Model::default();
+        saved.add_space("s-3", "conv s-3", "/r/a", conversation_tab("s-3"));
+        saved.space_mut("s-3").unwrap().session = true;
+        saved.add_space("s-2", "conv s-2", "/r/a", conversation_tab("s-2"));
+        let document = crate::mirror::Document::capture(&saved, None);
+        view.update_in(cx, |this, window, cx| {
+            let version = this.documents[""].version + 1;
+            this.documents_updated(None, vec![(String::new(), crate::mirror_sync::Outcome::Read(document, version))], window, cx);
+        });
+        cx.run_until_parked();
+        view.update(cx, |this, _| {
+            assert!(this.model.space("s-3").is_none(), "an ended session's saved space goes when the layout is read");
+            assert!(this.model.space("s-2").is_some_and(|s| s.session), "a live session's saved space stays and is marked");
+        });
+
+        // A machine whose rows are not its daemon's own word (here: no snapshot yet) keeps its spaces.
+        crate::daemon::set_machine_sessions_for_test(crate::daemon::LOCAL_MACHINE, None, false);
+        daemon_tick(&view, cx);
+        assert!(view.update(cx, |this, _| this.model.space("s-2").is_some()), "no list is not an empty list");
     }
 
     #[test]

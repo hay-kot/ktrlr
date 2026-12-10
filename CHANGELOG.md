@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Fixes
+
+- A recycled or deleted session's space now closes with it, on every screen and after a restart, whoever ended the session. A session whose tab showed its conversation (or a Diff, Tasks or Drive view) used to keep its space, with a live-looking conversation pane, and the space came back after a restart. A space saved before this version is not closed for you: close a leftover one by hand.
+
 ## [0.1.234] - 2026-12-10
 
 ### Notifications

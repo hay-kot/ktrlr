@@ -163,13 +163,30 @@ pub struct Sessions {
     failed_creates: Vec<String>,
     /// Goes up with every change to `items`, so a reader can tell that what it built from them is out of date.
     pub changes: u64,
+    /// Machines whose last snapshot carried a session list. `seqs` cannot say it: an event sets a seq too.
+    snapshotted: std::collections::HashSet<String>,
 }
 
 impl Sessions {
-    /// Replaces one machine's sessions with its snapshot. The rows of the other machines stay.
-    fn replace(&mut self, machine: &str, seq: u64, items: Vec<Value>) {
+    /// Whether `machine`'s rows (None: this one) are its daemon's own word: its snapshot carried a list and none of
+    /// its rows are the hub's stale copy. Only then may a missing row mean that the session ended. This machine's rows
+    /// stay current across a stream restart (`forget_remote` keeps them) until its next snapshot replaces them.
+    pub fn current(&self, machine: Option<&str>) -> bool {
+        let machine = machine.unwrap_or(LOCAL_MACHINE);
+        self.snapshotted.contains(machine) && !self.items.values().any(|item| machine_of(item) == machine && item["stale"] == true)
+    }
+
+    /// Replaces one machine's sessions with its snapshot. The rows of the other machines stay. None: the snapshot
+    /// carried no list, which is not an empty one, so the machine is not `current`.
+    fn replace(&mut self, machine: &str, seq: u64, items: Option<Vec<Value>>) {
         self.loaded = true;
         self.changes += 1;
+        if items.is_some() {
+            self.snapshotted.insert(machine.to_owned());
+        } else {
+            self.snapshotted.remove(machine);
+        }
+        let items = items.unwrap_or_default();
         self.seqs.insert(machine.to_owned(), seq);
         self.items.retain(|_, item| machine_of(item) != machine);
         self.items.extend(items.into_iter().filter_map(|item| Some((item["id"].as_str()?.to_owned(), item))));
@@ -198,6 +215,7 @@ impl Sessions {
         self.changes += 1;
         self.items.retain(|_, item| machine_of(item) != machine);
         self.seqs.remove(machine);
+        self.snapshotted.remove(machine);
         for mut item in items {
             let Some(id) = item["id"].as_str().map(str::to_owned) else { continue };
             item["stale"] = json!(true);
@@ -211,12 +229,14 @@ impl Sessions {
         self.changes += 1;
         self.items.retain(|_, item| machine_of(item) == LOCAL_MACHINE);
         self.seqs.retain(|machine, _| machine == LOCAL_MACHINE);
+        self.snapshotted.retain(|machine| machine == LOCAL_MACHINE);
     }
 
     fn forget(&mut self, machine: &str) {
         self.changes += 1;
         self.items.retain(|_, item| machine_of(item) != machine);
         self.seqs.remove(machine);
+        self.snapshotted.remove(machine);
     }
 }
 
@@ -942,7 +962,7 @@ impl Shared {
             rows.iter_mut().for_each(own_ids);
         }
         let machine = snapshot.machine;
-        self.sessions.replace(&machine, seq, snapshot.sessions.unwrap_or_default());
+        self.sessions.replace(&machine, seq, snapshot.sessions);
         self.runs.replace(&machine, seq, snapshot.runs.unwrap_or_default());
         self.tasks.replace(&machine, seq, snapshot.tasks.unwrap_or_default());
         // A daemon that predates the topic sends no list: that is not an empty one.
@@ -1687,7 +1707,17 @@ pub fn set_workspaces_for_test(rows: Vec<Value>) {
 pub fn set_sessions_for_test(items: Vec<Value>) {
     change(|s| {
         s.sessions = Sessions::default();
-        s.sessions.replace(LOCAL_MACHINE, 1, items);
+        s.sessions.replace(LOCAL_MACHINE, 1, Some(items));
+    });
+}
+
+/// One machine's sessions as its snapshot sent them (None: a snapshot with no list), each row `stale` when `stale`, for
+/// window tests of remote, stale and not-yet-current machines. Other machines' rows stay.
+#[cfg(test)]
+pub fn set_machine_sessions_for_test(machine: &str, items: Option<Vec<Value>>, stale: bool) {
+    change(|s| match stale {
+        true => s.sessions.replace_stale(machine, None, items.unwrap_or_default()),
+        false => s.sessions.replace(machine, 1, items),
     });
 }
 
@@ -2902,7 +2932,7 @@ mod tests {
     #[test]
     fn sessions_follow_events_and_leave_when_no_longer_active() {
         let mut sessions = Sessions::default();
-        sessions.replace(LOCAL_MACHINE, 3, vec![json!({"id": "s-1", "state": "active"})]);
+        sessions.replace(LOCAL_MACHINE, 3, Some(vec![json!({"id": "s-1", "state": "active"})]));
         sessions.apply(LOCAL_MACHINE, 3, json!({"id": "s-0", "state": "active"}));
         assert!(!sessions.items.contains_key("s-0"), "seq 3 is in the snapshot");
         sessions.apply(LOCAL_MACHINE, 4, json!({"id": "s-2", "state": "active", "name": "b"}));
@@ -2919,6 +2949,26 @@ mod tests {
         sessions.apply(LOCAL_MACHINE, 10, json!({"id": "s-3", "state": "failed"}));
         assert_eq!(std::mem::take(&mut sessions.failed_creates), ["s-3"]);
         assert_eq!(sessions.items.keys().collect::<Vec<_>>(), ["s-3", "s-4"], "creating and failed sessions hold their names too");
+    }
+
+    #[test]
+    fn a_machines_sessions_are_current_only_after_a_snapshot_with_a_list_and_while_not_stale() {
+        let mut sessions = Sessions::default();
+        sessions.apply("box", 1, json!({"id": "box/s-1", "machine": "box", "state": "active"}));
+        assert!(!sessions.current(Some("box")), "events alone are not the machine's whole list");
+        sessions.replace("box", 2, None);
+        assert!(!sessions.current(Some("box")), "a snapshot with no list is not an empty list");
+        sessions.replace("box", 3, Some(vec![json!({"id": "box/s-1", "machine": "box", "state": "active"})]));
+        sessions.replace(LOCAL_MACHINE, 3, Some(vec![]));
+        assert!(sessions.current(Some("box")) && sessions.current(None));
+        sessions.replace_stale("box", None, vec![json!({"id": "box/s-1", "machine": "box", "state": "active"})]);
+        assert!(!sessions.current(Some("box")), "the hub's stale copy says nothing about what ended");
+        sessions.replace("box", 4, Some(vec![]));
+        sessions.forget_remote();
+        assert!(!sessions.current(Some("box")) && sessions.current(None), "a restarted stream waits for the remote snapshots again");
+        sessions.replace("box", 5, Some(vec![]));
+        sessions.forget("box");
+        assert!(!sessions.current(Some("box")));
     }
 
     #[test]

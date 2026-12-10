@@ -19,6 +19,9 @@ pub struct SharedSpace {
     name: String,
     folder: String,
     tabs: Vec<SharedTab>,
+    /// `Space::session`. Left out when false, so a plain space's entry stays as older builds wrote it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    session: bool,
     /// Fields this build doesn't read, kept so a newer build's survive this one's write.
     #[serde(flatten)]
     rest: serde_json::Map<String, serde_json::Value>,
@@ -194,6 +197,7 @@ impl Document {
                             SharedTab { id: map(&t.id), name: t.name.clone(), root, rest: t.rest.clone() }
                         })
                         .collect(),
+                    session: s.session,
                     rest: s.rest.clone(),
                 })
                 .collect(),
@@ -221,6 +225,7 @@ impl Document {
                     Tab { id: map(&t.id), name: t.name.clone(), root, focused: None, before: vec![], zoomed: None, settled: None, unseen: false, rest: t.rest.clone() }
                 })
                 .collect(),
+            session: s.session,
             rest: s.rest.clone(),
         });
         model.spaces.splice(at..at, spaces);
