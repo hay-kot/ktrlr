@@ -2074,12 +2074,10 @@ doesn't show.
   The composer is one box: the text on top, and under it the `+`, the model
   and mode chips and the send button (an up arrow, faded while there is
   nothing to send). A quiet line under the box says where the conversation
-  runs: its repo or workspace, its machine ("Local" for this computer), the
-  branch and Changes +N -N against the branch's base (a click on either
-  opens the diff view), "N subagents" when it has any (a menu, newest first,
-  with how each went; a pick shows its call in the conversation), and on the
-  right the session's folder (`~` for this computer's home; a click opens it
-  in your editor, as `file.edit` with no path does).
+  runs: its repo or workspace, its machine ("Local" for this computer) and
+  "N subagents" when it has any (a menu, newest first, with how each went; a
+  pick shows its call in the conversation). The branch and its changes are in
+  the session's status bar.
   On send, the app uploads each file with `conversation.attach {session, name,
   data}`, which writes it in the `attachments` folder of the data home of the
   session's machine (also for a session on another machine) and answers its

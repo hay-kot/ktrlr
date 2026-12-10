@@ -24,6 +24,7 @@ nav = [
     { "Work" = [
       { "Sessions" = "guides/sessions.md" },
       { "Agents" = "guides/agents.md" },
+      { "Conversation View" = "guides/conversation-view.md" },
     ] },
     { "Drive" = [
       { "Memories" = "guides/memories.md" },
