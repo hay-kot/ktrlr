@@ -135,6 +135,7 @@ import {
   pageSidebar,
   layouts,
   features,
+  supports,
   featureEnabled,
   modEnabled,
   nodeEnabled,
@@ -485,6 +486,7 @@ export default class KitchenSink extends View {
     void layouts();
     void features();
     void featureEnabled("tasks");
+    void supports("session.switch", { on: "local", field: "how", capability: "conversation" }).supported;
     void modEnabled("files");
     void nodeEnabled("sessions");
     void pages();
