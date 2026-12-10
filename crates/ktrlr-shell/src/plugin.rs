@@ -1915,77 +1915,18 @@ mod tests {
     }
 
     #[test]
-    fn a_git_dependency_cannot_select_a_branch_and_a_tag() {
-        let source = r#"{
-            "id": "com.example.third-party-ui",
-            "name": "Third-party UI",
-            "entry": "main.js",
-            "dependencies": {
-                "omarchy-ui": {
-                    "git": "https://github.com/example/omarchy-ui.git",
-                    "branch": "main",
-                    "tag": "v1.2.0"
-                }
-            }
-        }"#;
+    fn a_git_dependency_with_an_unsafe_or_ambiguous_field_is_rejected() {
+        for (case, name, dependency, expected) in [
+            ("the ref is ambiguous", "omarchy-ui", r#""git": "https://github.com/example/omarchy-ui.git", "branch": "main", "tag": "v1.2.0""#, "either `branch` or `tag`"),
+            ("the entry escapes the checkout", "omarchy-ui", r#""git": "https://github.com/example/omarchy-ui.git", "tag": "v1.2.0", "entry": "../private.js""#, "path inside the Git repository"),
+            ("a runtime module name is unreachable", "gpui-kit", r#""git": "https://github.com/example/not-gpui.git", "branch": "main""#, "reserved by gpui-shell"),
+            ("a selector is not a refspec", "omarchy-ui", r#""git": "https://github.com/example/omarchy-ui.git", "branch": "main:refs/heads/injected""#, "valid Git ref name"),
+        ] {
+            let source = format!(r#"{{"id": "com.example.third-party-ui", "name": "Third-party UI", "entry": "main.js", "dependencies": {{"{name}": {{{dependency}}}}}}}"#);
 
-        let error = PluginManifest::parse(source).expect_err("the ref is ambiguous");
-        assert!(error.to_string().contains("either `branch` or `tag`"));
-    }
-
-    #[test]
-    fn a_git_dependency_entry_cannot_escape_its_checkout() {
-        let source = r#"{
-            "id": "com.example.third-party-ui",
-            "name": "Third-party UI",
-            "entry": "main.js",
-            "dependencies": {
-                "omarchy-ui": {
-                    "git": "https://github.com/example/omarchy-ui.git",
-                    "tag": "v1.2.0",
-                    "entry": "../private.js"
-                }
-            }
-        }"#;
-
-        let error = PluginManifest::parse(source).expect_err("the entry escapes the checkout");
-        assert!(error.to_string().contains("path inside the Git repository"));
-    }
-
-    #[test]
-    fn a_git_dependency_cannot_use_a_runtime_module_name() {
-        let source = r#"{
-            "id": "com.example.shadow",
-            "name": "Shadow",
-            "entry": "main.js",
-            "dependencies": {
-                "gpui-kit": {
-                    "git": "https://github.com/example/not-gpui.git",
-                    "branch": "main"
-                }
-            }
-        }"#;
-
-        let error = PluginManifest::parse(source).expect_err("the dependency is unreachable");
-        assert!(error.to_string().contains("reserved by gpui-shell"));
-    }
-
-    #[test]
-    fn a_git_dependency_rejects_refspec_syntax_in_a_branch() {
-        let source = r#"{
-            "id": "com.example.refspec",
-            "name": "Refspec",
-            "entry": "main.js",
-            "dependencies": {
-                "omarchy-ui": {
-                    "git": "https://github.com/example/omarchy-ui.git",
-                    "branch": "main:refs/heads/injected"
-                }
-            }
-        }"#;
-
-        let error = PluginManifest::parse(source).expect_err("a selector is not a refspec");
-        assert!(error.to_string().contains("valid Git ref name"));
+            let error = PluginManifest::parse(&source).expect_err(case);
+            assert!(error.to_string().contains(expected), "{case}: {error}");
+        }
     }
 
     #[test]
@@ -2153,16 +2094,10 @@ mod tests {
     fn an_id_that_could_leave_its_data_directory_is_refused() {
         for id in ["../escape", "com.Example.Inbox", "a/b", "..", ".hidden", "inbox."] {
             let source = VALID.replacen("com.example.inbox", id, 1);
-            assert!(PluginManifest::parse(&source).is_err(), "`{id}` must be refused: it becomes a directory name and a panel prefix");
+            let error = PluginManifest::parse(&source).expect_err("an id becomes a directory name and a panel prefix");
+            assert!(matches!(error.problem(), ManifestProblem::InvalidId { .. }), "`{id}`: {error}");
+            assert!(error.to_string().contains("script:<id>/<panel>"), "`{id}`: {error}");
         }
-    }
-
-    #[test]
-    fn an_invalid_id_explains_the_rule() {
-        let source = VALID.replacen("com.example.inbox", "../escape", 1);
-        let error = PluginManifest::parse(&source).expect_err("an id may not contain a separator");
-        assert!(matches!(error.problem(), ManifestProblem::InvalidId { .. }));
-        assert!(error.to_string().contains("script:<id>/<panel>"));
     }
 
     #[test]

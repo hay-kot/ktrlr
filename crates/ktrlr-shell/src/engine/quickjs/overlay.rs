@@ -673,27 +673,22 @@ mod tests {
     }
 
     #[gpui::test]
-    fn an_unknown_sheet_placement_names_the_valid_ones(cx: &mut TestAppContext) {
+    fn an_unknown_overlay_option_names_the_valid_ones_and_shows_nothing(cx: &mut TestAppContext) {
         let (runtime, root, cx) = shell(cx);
+        let cases: [(&str, &str, &[&str], fn(&ShellRoot) -> bool); 3] = [
+            ("sheet placement", r#"window.open_sheet_at("middle", () => __gpui.text("filters"))"#, &["middle", "left, right, top or bottom"], |root| root.sheet().is_none()),
+            ("toast level", r#"window.push_toast({ title: "Gone", level: "fatal" })"#, &["fatal", "info, success, warning or error"], |root| root.toast_count() == 0),
+            ("HUD anchor", r#"__show_fps_monitor({ anchor: "middle" })"#, &["middle", "bottom_left"], |root| !root.fps_monitor_visible()),
+        ];
+        for (case, source, expected, shows_nothing) in cases {
+            let error = eval::<()>(&runtime, cx, ScopePhase::Event, source).expect_err(case);
 
-        let error = eval::<()>(&runtime, cx, ScopePhase::Event, r#"window.open_sheet_at("middle", () => __gpui.text("filters"))"#).expect_err("an unknown placement must be refused");
-
-        let message = error.to_string();
-        assert!(message.contains("middle"), "{message}");
-        assert!(message.contains("left, right, top or bottom"), "{message}");
-        assert!(root.read_with(cx, |root, _| root.sheet().is_none()));
-    }
-
-    #[gpui::test]
-    fn an_unknown_toast_level_names_the_valid_ones(cx: &mut TestAppContext) {
-        let (runtime, root, cx) = shell(cx);
-
-        let error = eval::<()>(&runtime, cx, ScopePhase::Event, r#"window.push_toast({ title: "Gone", level: "fatal" })"#).expect_err("an unknown level must be refused");
-
-        let message = error.to_string();
-        assert!(message.contains("fatal"), "{message}");
-        assert!(message.contains("info, success, warning or error"), "{message}");
-        assert_eq!(root.read_with(cx, |root, _| root.toast_count()), 0);
+            let message = error.to_string();
+            for text in expected {
+                assert!(message.contains(text), "{case}: {message}");
+            }
+            assert!(root.read_with(cx, |root, _| shows_nothing(root)), "{case}");
+        }
     }
 
     #[gpui::test]
@@ -732,16 +727,6 @@ mod tests {
         assert!(!root.read_with(cx, |root, _| root.fps_monitor_visible()));
         let hidden_again: bool = eval(&runtime, cx, ScopePhase::Event, "__hide_fps_monitor()").expect("hide again");
         assert!(!hidden_again, "nothing was up to take down");
-    }
-
-    #[gpui::test]
-    fn an_unknown_hud_anchor_names_the_valid_ones(cx: &mut TestAppContext) {
-        let (runtime, root, cx) = shell(cx);
-
-        let error = eval::<()>(&runtime, cx, ScopePhase::Event, r#"__show_fps_monitor({ anchor: "middle" })"#).expect_err("an unknown anchor must be refused");
-        let message = error.to_string();
-        assert!(message.contains("middle") && message.contains("bottom_left"), "{message}");
-        assert!(!root.read_with(cx, |root, _| root.fps_monitor_visible()));
     }
 
     /// The render pass is reading the window an overlay would mutate, so the

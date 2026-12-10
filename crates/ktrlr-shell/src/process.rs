@@ -432,16 +432,11 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn kills_a_command_whose_stdout_exceeds_the_limit() {
-        let error = run_bounded("/bin/sh", &["-c".into(), "yes x | head -c 4096".into()], Limits::for_test(Duration::from_secs(2), 128), Cancellation::new()).expect_err("limit");
-        assert!(error.contains("stdout exceeded"), "{error}");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn kills_a_command_whose_stderr_exceeds_the_limit() {
-        let error = run_bounded("/bin/sh", &["-c".into(), "yes x | head -c 4096 >&2".into()], Limits::for_test(Duration::from_secs(2), 128), Cancellation::new()).expect_err("limit");
-        assert!(error.contains("stderr exceeded"), "{error}");
+    fn kills_a_command_whose_output_exceeds_the_limit() {
+        for (script, expected) in [("yes x | head -c 4096", "stdout exceeded"), ("yes x | head -c 4096 >&2", "stderr exceeded")] {
+            let error = run_bounded("/bin/sh", &["-c".into(), script.into()], Limits::for_test(Duration::from_secs(2), 128), Cancellation::new()).expect_err("limit");
+            assert!(error.contains(expected), "{script}: {error}");
+        }
     }
 
     #[cfg(unix)]

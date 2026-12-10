@@ -281,84 +281,75 @@ mod tests {
     }
 
     #[test]
-    fn authorization_never_follows_a_cross_origin_redirect() {
-        let capabilities = crate::Capabilities::new().network_hosts(["api.example.test".to_owned(), "login.example.test".to_owned()]);
-        let current = reqwest::Url::parse("https://api.example.test/v1/quote").expect("URL");
-        let next = reqwest::Url::parse("https://login.example.test/continue").expect("URL");
-        let mut headers = reqwest::header::HeaderMap::new();
-        headers.insert(reqwest::header::AUTHORIZATION, reqwest::header::HeaderValue::from_static("Bearer secret"));
+    fn a_redirect_is_refused_when_it_would_carry_the_request_somewhere_unsafe() {
+        let hosts = |hosts: &[&str]| crate::Capabilities::new().network_hosts(hosts.iter().map(|host| (*host).to_owned()));
+        let http_rule = crate::Capabilities::new().http_requests([crate::HttpRequestGrant::new("api.example.test", ["GET"], ["/allowed"], std::iter::empty::<&str>())]);
+        let get = reqwest::Method::GET;
+        let post = reqwest::Method::POST;
+        let cases: [(&str, crate::Capabilities, &reqwest::Method, &str, &str, Option<(&'static str, &'static str)>, &[&str]); 5] = [
+            (
+                "authorization never crosses origins",
+                hosts(&["api.example.test", "login.example.test"]),
+                &get,
+                "https://api.example.test/v1/quote",
+                "https://login.example.test/continue",
+                Some(("authorization", "Bearer secret")),
+                &["cross-origin redirect"],
+            ),
+            ("HTTPS never downgrades to plain HTTP", hosts(&["api.example.test"]), &get, "https://api.example.test/start", "http://api.example.test/continue", None, &["HTTPS downgrade"]),
+            (
+                "a POST body stays on its origin",
+                hosts(&["api.example.test", "login.example.test"]),
+                &post,
+                "https://api.example.test/token",
+                "https://login.example.test/token",
+                None,
+                &["POST", "cross-origin"],
+            ),
+            (
+                "caller-supplied headers stay on their origin",
+                hosts(&["api.example.test", "cdn.example.test"]),
+                &get,
+                "https://api.example.test/data",
+                "https://cdn.example.test/data",
+                Some(("x-api-key", "secret")),
+                &["request headers"],
+            ),
+            ("the redirect path needs its own HTTP rule", http_rule, &get, "https://api.example.test/allowed", "https://api.example.test/admin", None, &["HTTP request"]),
+        ];
+        for (case, capabilities, method, current, next, header, expected) in cases {
+            let current = reqwest::Url::parse(current).expect("URL");
+            let next = reqwest::Url::parse(next).expect("URL");
+            let mut headers = reqwest::header::HeaderMap::new();
+            if let Some((name, value)) = header {
+                headers.insert(reqwest::header::HeaderName::from_static(name), reqwest::header::HeaderValue::from_static(value));
+            }
 
-        let error = authorize_redirect(&capabilities, &reqwest::Method::GET, &current, &next, &headers).expect_err("authorization must not cross origins");
-        assert!(error.contains("cross-origin redirect"), "{error}");
+            let error = authorize_redirect(&capabilities, method, &current, &next, &headers).expect_err(case);
+            for text in expected {
+                assert!(error.contains(text), "{case}: {error}");
+            }
+        }
     }
 
     #[test]
-    fn https_redirects_never_downgrade_to_plain_http() {
-        let capabilities = crate::Capabilities::new().network_hosts(["api.example.test".to_owned()]);
-        let current = reqwest::Url::parse("https://api.example.test/start").expect("URL");
-        let next = reqwest::Url::parse("http://api.example.test/continue").expect("URL");
-
-        let error =
-            authorize_redirect(&capabilities, &reqwest::Method::GET, &current, &next, &reqwest::header::HeaderMap::new()).expect_err("an HTTPS request must never be redirected onto plaintext HTTP");
-        assert!(error.contains("HTTPS downgrade"), "{error}");
-    }
-
-    #[test]
-    fn a_post_is_never_replayed_across_origins() {
-        let capabilities = crate::Capabilities::new().network_hosts(["api.example.test".to_owned(), "login.example.test".to_owned()]);
-        let current = reqwest::Url::parse("https://api.example.test/token").expect("URL");
-        let next = reqwest::Url::parse("https://login.example.test/token").expect("URL");
-
-        let error = authorize_redirect(&capabilities, &reqwest::Method::POST, &current, &next, &reqwest::header::HeaderMap::new()).expect_err("a credential-bearing POST body must stay on its origin");
-        assert!(error.contains("POST"), "{error}");
-        assert!(error.contains("cross-origin"), "{error}");
-    }
-
-    #[test]
-    fn caller_supplied_headers_never_follow_a_cross_origin_redirect() {
-        let capabilities = crate::Capabilities::new().network_hosts(["api.example.test".to_owned(), "cdn.example.test".to_owned()]);
-        let current = reqwest::Url::parse("https://api.example.test/data").expect("URL");
-        let next = reqwest::Url::parse("https://cdn.example.test/data").expect("URL");
-        let mut headers = reqwest::header::HeaderMap::new();
-        headers.insert(reqwest::header::HeaderName::from_static("x-api-key"), reqwest::header::HeaderValue::from_static("secret"));
-
-        let error = authorize_redirect(&capabilities, &reqwest::Method::GET, &current, &next, &headers).expect_err("caller-supplied headers belong to the original origin");
-        assert!(error.contains("request headers"), "{error}");
-    }
-
-    #[test]
-    fn an_http_rule_cannot_be_bypassed_with_an_unlisted_method_or_path() {
-        let capabilities = crate::Capabilities::new().http_requests([crate::HttpRequestGrant::new("api.example.test", ["GET"], ["/v1/read/profile"], std::iter::empty::<&str>())]);
-        let allowed = reqwest::Url::parse("https://api.example.test/v1/read/profile").expect("allowed URL");
-        let denied = reqwest::Url::parse("https://api.example.test/v1/write/item").expect("denied URL");
-
-        assert!(authorize_request(&capabilities, &reqwest::Method::GET, &allowed).is_ok());
-        assert!(authorize_request(&capabilities, &reqwest::Method::POST, &allowed).is_err());
-        assert!(authorize_request(&capabilities, &reqwest::Method::POST, &denied).is_err());
-    }
-
-    #[test]
-    fn an_http_rule_is_bound_to_scheme_effective_port_and_path_segments() {
-        let capabilities = crate::Capabilities::new().http_requests([crate::HttpRequestGrant::new("api.example.test", ["GET"], std::iter::empty::<&str>(), ["/v1/account"])]);
-        let https = reqwest::Url::parse("https://api.example.test/v1/account/profile").expect("HTTPS URL");
-        let plaintext = reqwest::Url::parse("http://api.example.test/v1/account/profile").expect("HTTP URL");
-        let alternate_port = reqwest::Url::parse("https://api.example.test:8443/v1/account/profile").expect("alternate-port URL");
-        let adjacent = reqwest::Url::parse("https://api.example.test/v1/accounts-delete").expect("adjacent path URL");
-
-        assert!(authorize_request(&capabilities, &reqwest::Method::GET, &https).is_ok());
-        assert!(authorize_request(&capabilities, &reqwest::Method::GET, &plaintext).is_err());
-        assert!(authorize_request(&capabilities, &reqwest::Method::GET, &alternate_port).is_err());
-        assert!(authorize_request(&capabilities, &reqwest::Method::GET, &adjacent).is_err());
-    }
-
-    #[test]
-    fn a_redirect_is_checked_against_http_method_and_path_rules() {
-        let capabilities = crate::Capabilities::new().http_requests([crate::HttpRequestGrant::new("api.example.test", ["GET"], ["/allowed"], std::iter::empty::<&str>())]);
-        let current = reqwest::Url::parse("https://api.example.test/allowed").expect("URL");
-        let next = reqwest::Url::parse("https://api.example.test/admin").expect("URL");
-
-        let error = authorize_redirect(&capabilities, &reqwest::Method::GET, &current, &next, &reqwest::header::HeaderMap::new()).expect_err("redirect path needs its own grant");
-        assert!(error.contains("HTTP request"), "{error}");
+    fn an_http_rule_allows_only_its_method_scheme_effective_port_and_path() {
+        let exact_path = crate::Capabilities::new().http_requests([crate::HttpRequestGrant::new("api.example.test", ["GET"], ["/v1/read/profile"], std::iter::empty::<&str>())]);
+        let path_prefix = crate::Capabilities::new().http_requests([crate::HttpRequestGrant::new("api.example.test", ["GET"], std::iter::empty::<&str>(), ["/v1/account"])]);
+        let get = reqwest::Method::GET;
+        let post = reqwest::Method::POST;
+        for (capabilities, method, url, allowed) in [
+            (&exact_path, &get, "https://api.example.test/v1/read/profile", true),
+            (&exact_path, &post, "https://api.example.test/v1/read/profile", false),
+            (&exact_path, &post, "https://api.example.test/v1/write/item", false),
+            (&path_prefix, &get, "https://api.example.test/v1/account/profile", true),
+            (&path_prefix, &get, "http://api.example.test/v1/account/profile", false),
+            (&path_prefix, &get, "https://api.example.test:8443/v1/account/profile", false),
+            (&path_prefix, &get, "https://api.example.test/v1/accounts-delete", false),
+        ] {
+            let url = reqwest::Url::parse(url).expect("URL");
+            assert_eq!(authorize_request(capabilities, method, &url).is_ok(), allowed, "{method} {url}");
+        }
     }
 
     #[test]
