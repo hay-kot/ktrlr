@@ -9,16 +9,20 @@ site_dir = "build"
 extra_css = ["assets/stylesheets/ktrlr.css", "assets/stylesheets/releases.css"]
 extra_javascript = ["assets/javascripts/releases.js"]
 
-# Top-level sections show as tabs. Page files keep their paths under docs/,
-# so links from the landing page and between pages do not change.
+# Top-level sections show as tabs: Get started, Guides (one page per feature
+# area, grouped), Agents, Concepts, Reference. site/features.yml maps each
+# feature to its page; the docs-page skill adds new pages here. Page files
+# keep their paths under docs/, so links between pages do not change.
 nav = [
-  { "Getting Started" = "start.md" },
+  { "Get started" = [
+    "start/index.md",
+  ] },
   { "Guides" = [
     { "Drive" = [
       { "Memories" = "guides/memories.md" },
     ] },
   ] },
-  { "Reference Guide" = [
+  { "Reference" = [
     { "Commands" = "docs/commands.md" },
     { "The ktrl daemon protocol" = "docs/ktrl-protocol.md" },
     { "Layouts and mods" = "docs/mods.md" },
