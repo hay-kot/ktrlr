@@ -6,6 +6,7 @@
 
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, normalize, posix, relative } from "node:path";
+import { writeLlmsSections } from "./llms.mts";
 import { parseChangelog, renderReleases } from "./releases.mts";
 
 const root = join(import.meta.dirname, "..");
@@ -115,3 +116,5 @@ for (const [src, dest] of Object.entries(assets)) {
 }
 
 console.log(`synced ${Object.keys(pages).length} pages and ${Object.keys(assets).length} assets into ${relative(root, out)}`);
+
+if (writeLlmsSections()) console.log("updated the llms.txt sections in zensical.toml: commit it");

@@ -146,3 +146,68 @@ pymdownx.details = {}
 icon = "fontawesome/brands/discord"
 link = "https://discord.gg/MbjyQj9fGa"
 name = "ktrlr on Discord"
+
+# llms.txt and llms-full.txt for agents. The sections below come from the nav
+# (site/llms.mts, run by sync.mts). The reference pages stay out of
+# llms-full.txt because of their size, so the description links them.
+[project.plugins.llmstxt]
+full_output = "llms-full.txt"
+markdown_description = """
+ktrlr is a desktop control plane for coding agents. The `ktrl` CLI and its MCP tools give an agent the same ops as the window.
+
+Reference pages, too large for llms-full.txt:
+
+- [Commands](https://ktrlr.app/docs/commands/): every app command and its arguments.
+- [The ktrl daemon protocol](https://ktrlr.app/docs/ktrl-protocol/): every daemon op.
+- [App and mod guide](https://ktrlr.app/docs/guide/): the full guide that ktrlr installs for agents as AGENTS.md.
+"""
+
+# BEGIN llms.txt sections: written by site/llms.mts from the nav and page descriptions.
+[project.plugins.llmstxt.sections]
+"Get started" = [
+  { "start/index.md" = "What ktrlr is, how to install it, and how to run your first coding session." },
+  { "start/install.md" = "Install ktrlr on an Apple Silicon Mac or on Linux, pick a release channel, and see what works on Windows." },
+  { "start/first-session.md" = "Go through the welcome, start a coding session in one of your repos, watch the agent work and review what it changed." },
+  { "start/setup-with-an-agent.md" = "Start a chat in the Ktrlr workspace and type /setup, so an agent checks your setup and walks you through the rest." },
+]
+"Agents" = [
+  { "agents/ktrl.md" = "Drive sessions, tasks, Drive and the window from an agent or a script with the ktrl CLI and its MCP server." },
+]
+"Putting it together" = [
+  { "patterns/index.md" = "How coding sessions, chats, tasks, memories, the inbox, workflows and plugins connect, and two patterns that combine them." },
+  { "patterns/orchestrator.md" = "Run an agent in a chat that starts coding sessions, tracks them with tasks, keeps lessons in memories and asks you when it needs a decision." },
+  { "patterns/workflow-agent.md" = "Run an agent in its own workspace on schedules and workflows, next to your coding sessions, on this machine or another one." },
+]
+"Guides" = [
+  { "guides/sessions.md" = "Start a coding session with its own checkout, an agent and shells, then stop, recycle or delete it." },
+  { "guides/terminals.md" = "Work with tabs, panes, plain and session terminals, helper agents, closed tabs and links in terminal text." },
+  { "guides/agents.md" = "Pick the agent CLIs your sessions run, set their permission level, give them ktrl's tools, and switch a session's agent." },
+  { "guides/conversation-view.md" = "Show a session's agent as a conversation instead of its terminal, and answer its plans and questions in place." },
+  { "guides/git.md" = "See a session's branch, changed lines, pull request and checks in its status bar, and commit, push, catch up and switch branches from the branch picker." },
+  { "guides/diff-and-reviews.md" = "Read everything a session changed in one Diff pane, comment on lines and files, and send your comments to the agent." },
+  { "guides/organize.md" = "Find sessions, chats and terminals in the Code sidebar with pins, colours, sections, filters, saved views, tags and runs." },
+  { "guides/chats.md" = "Talk to an agent in an agent workspace, with no repo or checkout, and run its prompts on a schedule." },
+  { "guides/tasks.md" = "Plan work as epics and tasks that you and your agents share, then follow it on the Tasks page as a list or a board." },
+  { "guides/drive.md" = "Read the plans, research and notes agents write, on every machine, in one tree with search, tags and comments." },
+  { "guides/drive-markdown.md" = "What the Drive reader draws from Markdown: front matter, mermaid, links, charts, ktrlr's fences and glossaries." },
+  { "guides/annotate.md" = "Comment on Markdown text, HTML elements and image regions in the Drive reader, then send the comments to an agent." },
+  { "guides/memories.md" = "Save what agents and people learn about a repo, a workspace or yourself, and recall it at the start of later work." },
+  { "guides/cloud.md" = "Push Drive documents to your own Ktrlr Cloud server, share them as read links, and bring the comments people write on the web back to ktrlr." },
+  { "guides/inbox.md" = "Read the pull requests, issues and other items that workflows and agents collect, in inboxes and folders on every machine." },
+  { "guides/workflows.md" = "Poll GitHub searches and commands, route what they find with scripts, and deliver it to inboxes, notifications, chats or sessions." },
+  { "guides/actions.md" = "Add commands, new sessions and links to inbox item menus, session menus and the session status bar with actions.yml." },
+  { "guides/notifications.md" = "See when an agent needs you or finishes, in the bell's history, toasts, desktop notifications and sounds, and choose what reaches you and when." },
+  { "guides/machines.md" = "Add a server, a VM or another laptop over ssh, run sessions and chats on it, and keep it up to date." },
+  { "guides/remote-access.md" = "Reach ktrlr's terminals and agents from a phone or another computer over ssh, through herdr-core's session ktrlr." },
+  { "guides/settings.md" = "What each page of the Settings window holds, which file each setting lives in, and how edits to those files apply while ktrlr runs." },
+  { "guides/keys.md" = "Find any command in the command palette, see the default keys on macOS and Linux, and rebind them in keys.json." },
+  { "guides/layouts.md" = "Pick pages, change the theme and fonts, and make a layout of your own from a copy of a shipped one." },
+  { "guides/plugins.md" = "Install, update, configure and switch plugins on each machine, from Settings or the ktrl command line." },
+  { "guides/write-a-plugin.md" = "Make a plugin, add a workspace, a workflow, skills and commands, check it, and share it from git." },
+  { "guides/updates.md" = "How ktrlr updates itself, how to pick the Stable or Dev channel, where to read release notes and known issues, and how linked machines keep up." },
+]
+"Concepts" = [
+  { "concepts/how-ktrlr-works.md" = "The app, the ktrl daemon, herdr-core and your machines, what each one owns, and where your data lives." },
+  { "concepts/glossary.md" = "The words ktrlr uses for its parts, from agent to workflow, each with what it means here and where to read more." },
+]
+# END llms.txt sections
