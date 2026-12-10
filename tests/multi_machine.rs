@@ -39,6 +39,11 @@ fn without_tests(path: &Path) -> Option<String> {
         return None;
     }
     let mut text = read(path);
+    // A top-level test-only function (a scratch-folder helper in main.rs) is cut up to its closing brace at column 0.
+    while let Some(at) = text.find("\n#[cfg(test)]\nfn ") {
+        let Some(end) = text[at..].find("\n}\n").map(|end| at + end + 2) else { break };
+        text.replace_range(at..end, "");
+    }
     // Only an inline test module is cut; `#[cfg(test)] mod x;` declares one elsewhere.
     let mut from = 0;
     while let Some(at) = text[from..].find("#[cfg(test)]\nmod ").map(|at| at + from) {
