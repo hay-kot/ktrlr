@@ -2031,7 +2031,10 @@ doesn't show.
   leaves one question of several unanswered, Decline answers none and the
   turn goes on, Stop ends the turn. A `ktrl ask` of the session shows as the
   same card, with Decline as `ask.cancel`, and takes the same keys when no
-  agent question waits. `conversation.question {pane?, key?, other?}` sends
+  agent question waits. Over a terminal the card shows only on the terminal
+  that asked (`ktrl` names it from `HC_TERMINAL_ID`); an ask from outside the
+  session's terminals shows in the conversation and the bell only.
+  `conversation.question {pane?, key?, other?}` sends
   one of those keys, or sets the shown question's Other text.
 - `conversation.add_files {pane?, paths}` attaches files of this computer
   (absolute paths) to the message being written in a conversation pane

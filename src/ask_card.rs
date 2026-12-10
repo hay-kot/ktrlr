@@ -1,5 +1,5 @@
 //! The pending asks of one session (`ask.create`) as question cards the person answers in place: in the conversation's
-//! transcript and in a strip over the session's agent terminal. The card is the one question card
+//! transcript and in a strip over the terminal that asked. The card is the one question card
 //! ([`crate::question_card`]); this keeps the asks and sends what the person chose.
 
 use std::collections::HashMap;
@@ -25,7 +25,8 @@ pub enum Shape {
 #[derive(Clone, Debug)]
 pub enum Owner {
     Session(String),
-    /// The session whose main agent runs in this terminal, if any: the terminal's session can show up after its pane.
+    /// The asks that came from this terminal, by its address: an agent's ask shows over its own terminal only, and an
+    /// ask from outside the session's terminals over none (t-rw4h4e61).
     AgentTerminal(String),
 }
 
@@ -112,20 +113,8 @@ impl AskCards {
 fn asks_of(owner: &Owner) -> Vec<Value> {
     match owner {
         Owner::Session(session) => daemon::asks_of(session),
-        Owner::AgentTerminal(address) => main_agent_session(address).map(|session| daemon::asks_of(&session)).unwrap_or_default(),
+        Owner::AgentTerminal(address) => daemon::asks_from_terminal(address),
     }
-}
-
-/// The session whose main agent runs in the terminal at `address`: the agent labelled main, else one with no slot.
-fn main_agent_session(address: &str) -> Option<String> {
-    daemon::with_sessions(|d| {
-        d.items.iter().find_map(|(id, session)| {
-            let terminals = session["terminals"].as_array()?;
-            let agents = || terminals.iter().filter(|t| t["role"] == "agent");
-            let main = agents().find(|t| t["slot"] == "main").or_else(|| agents().find(|t| t["slot"].is_null()))?;
-            (main["address"].as_str() == Some(address)).then(|| id.clone())
-        })
-    })
 }
 
 /// What an answer sends: the picked labels, then the typed text. A one-answer ask takes the typed text over a pick.
@@ -158,8 +147,30 @@ impl Render for AskCards {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::answer_of;
+    use super::{Owner, answer_of, asks_of};
     use crate::question_card::Answers;
+    use serde_json::json;
+
+    /// t-rw4h4e61: after a restart the session's main agent terminal ran a shell, and an extra agent's ask showed over
+    /// that shell. The strip follows the terminal that asked, whatever the session's terminals are labelled.
+    #[test]
+    fn an_ask_shows_over_the_terminal_that_asked_and_an_outside_ask_over_none() {
+        let session = "s-rw4h-ask";
+        let terminal = |address: &str, slot: &str| json!({"name": address, "role": "agent", "address": address, "machine": "local", "slot": slot, "turn": 0});
+        crate::daemon::apply_event_for_test(json!({"seq": 1, "machine": "local", "type": "session.updated",
+            "data": {"id": session, "name": "askdemo", "state": "active", "terminals": [terminal("rw4h-shell", "main"), terminal("rw4h-agent", "extra")]}}));
+        let ask = |id: &str, terminal: Option<&str>| {
+            crate::daemon::apply_event_for_test(json!({"seq": 2, "machine": "local", "type": "ask.changed",
+                "data": {"id": id, "machine": "local", "session": session, "terminal": terminal, "question": "Which repo?", "options": [], "other": true, "status": "pending", "created_at": "2026-12-10T18:00:00Z"}}));
+        };
+        ask("ask-rw4h-agent", Some("rw4h-agent"));
+        ask("ask-rw4h-outside", None);
+        let shown = |address: &str| asks_of(&Owner::AgentTerminal(address.into())).iter().map(|a| a["id"].as_str().unwrap_or_default().to_owned()).collect::<Vec<_>>();
+        assert_eq!(shown("rw4h-agent"), ["ask-rw4h-agent"], "the agent that asked shows its card");
+        assert!(shown("rw4h-shell").is_empty(), "the session's main agent terminal does not take another terminal's ask");
+        let in_conversation = asks_of(&Owner::Session(session.into()));
+        assert_eq!(in_conversation.len(), 2, "the session's own list still holds both");
+    }
 
     #[test]
     fn a_one_answer_ask_sends_the_typed_text_over_a_pick_and_a_multi_ask_sends_both() {

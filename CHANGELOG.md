@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Fixes
+
+- An agent's question card shows over the terminal of the agent that asked, and nowhere else. It used to show over the session's main agent terminal, even when another agent asked or that terminal had gone back to a shell. A `ktrl ask` from outside the session's terminals shows in the conversation and the bell only.
+
 ## [0.1.231] - 2026-12-10
 
 ### Platforms

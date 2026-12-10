@@ -58,6 +58,10 @@ pub struct Ask {
     /// The session that asks, when the caller was one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
+    /// The terminal that asks: its address (`t1a`, `box/t1a` off this machine). The app shows the ask over this terminal
+    /// only. None for an ask from outside the session's terminals.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<String>,
     pub question: String,
     /// A short tag the card and the strip show before the question.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -120,6 +124,11 @@ pub struct AskCreateIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub wait: Option<f64>,
+    /// The terminal that asks, by its address. Kept only for an ask of the caller's own session. `ktrl` fills it from
+    /// `HC_TERMINAL_ID`, so an agent never gives it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long, hide = true)]
+    pub terminal: Option<String>,
 }
 
 fn check_wait(wait: Option<f64>) -> Result<(), RpcError> {

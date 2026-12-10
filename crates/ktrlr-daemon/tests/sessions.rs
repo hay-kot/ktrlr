@@ -11146,6 +11146,15 @@ fn an_agents_ask_waits_for_the_persons_answer_and_raises_a_needs_row_that_the_an
     assert!(rows["notifications"].as_array().unwrap().iter().all(|r| r["source"] != "ask"), "the answer read the row: {rows}");
     assert!(conn.call("ask.list", json!({})).unwrap()["asks"].as_array().unwrap().is_empty());
 
+    // t-rw4h4e61: an agent's ask names the terminal it came from, so the app shows the card over that terminal only. A
+    // terminal can't ask for another session, so an ask that names its session keeps none.
+    let from_terminal = agent.call("ask.create", json!({"question": "Which repo?", "options": [{"label": "api"}, {"label": "web"}], "terminal": "t7", "wait": 0})).unwrap();
+    assert_eq!(from_terminal["terminal"], "t7", "{from_terminal}");
+    conn.call("ask.cancel", json!({"id": from_terminal["id"]})).unwrap();
+    let named = conn.call("ask.create", json!({"question": "Which repo?", "session": id, "options": [{"label": "api"}, {"label": "web"}], "terminal": "t7", "wait": 0})).unwrap();
+    assert!(named.get("terminal").is_none(), "{named}");
+    conn.call("ask.cancel", json!({"id": named["id"]})).unwrap();
+
     let second = agent.call("ask.create", json!({"question": "Ship it?", "options": [{"label": "Yes"}, {"label": "No"}], "wait": 0})).unwrap();
     conn.call("session.stop", json!({"session": id})).unwrap();
     let ended = conn.call("ask.wait", json!({"id": second["id"], "wait": 0})).unwrap();

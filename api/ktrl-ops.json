@@ -1041,6 +1041,13 @@
           },
           "status": {
             "$ref": "#/$defs/AskStatus"
+          },
+          "terminal": {
+            "description": "The terminal that asks: its address (`t1a`, `box/t1a` off this machine). The app shows the ask over this terminal\nonly. None for an ask from outside the session's terminals.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -1193,6 +1200,13 @@
           },
           "status": {
             "$ref": "#/$defs/AskStatus"
+          },
+          "terminal": {
+            "description": "The terminal that asks: its address (`t1a`, `box/t1a` off this machine). The app shows the ask over this terminal\nonly. None for an ask from outside the session's terminals.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -1275,6 +1289,13 @@
           },
           "session": {
             "description": "The session that asks: `s-1a2b`, or with its machine, `box/s-1a2b`. Default: the caller's own session.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "terminal": {
+            "description": "The terminal that asks, by its address. Kept only for an ask of the caller's own session. `ktrl` fills it from\n`HC_TERMINAL_ID`, so an agent never gives it.",
             "type": [
               "string",
               "null"
@@ -1413,6 +1434,13 @@
           },
           "status": {
             "$ref": "#/$defs/AskStatus"
+          },
+          "terminal": {
+            "description": "The terminal that asks: its address (`t1a`, `box/t1a` off this machine). The app shows the ask over this terminal\nonly. None for an ask from outside the session's terminals.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -1533,6 +1561,13 @@
               },
               "status": {
                 "$ref": "#/$defs/AskStatus"
+              },
+              "terminal": {
+                "description": "The terminal that asks: its address (`t1a`, `box/t1a` off this machine). The app shows the ask over this terminal\nonly. None for an ask from outside the session's terminals.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -1751,6 +1786,13 @@
           },
           "status": {
             "$ref": "#/$defs/AskStatus"
+          },
+          "terminal": {
+            "description": "The terminal that asks: its address (`t1a`, `box/t1a` off this machine). The app shows the ask over this terminal\nonly. None for an ask from outside the session's terminals.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [

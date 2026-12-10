@@ -110,10 +110,13 @@ fn create(inner: &Arc<Inner>, caller: Option<&Caller>, input: AskCreateIn) -> Re
             _ => None,
         };
         let asker = session.as_ref().map_or_else(|| "An agent".to_owned(), |s| s.name.clone());
+        // Another session's ask can't come from this caller's terminal: that terminal is in the caller's own session.
+        let terminal = input.terminal.filter(|t| input.session.is_none() && session.is_some() && !t.trim().is_empty());
         let ask = Ask {
             id: ktrlr_kernel::random_id("ask-"),
             machine: LOCAL_MACHINE.to_owned(),
             session: session.map(|s| s.id),
+            terminal,
             question: input.question.trim().to_owned(),
             header: input.header.map(|h| h.trim().to_owned()).filter(|h| !h.is_empty()),
             options: input
@@ -276,6 +279,7 @@ mod tests {
             id: "ask-1".into(),
             machine: "local".into(),
             session: None,
+            terminal: None,
             question: "Which store?".into(),
             header: None,
             options: ["Join table", "JSON column"].map(|label| AskOption { label: label.into(), description: None }).to_vec(),

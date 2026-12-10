@@ -2028,7 +2028,16 @@ fn ask_loop() {
 
 /// The pending asks of `session` (the app's id), oldest first.
 pub fn asks_of(session: &str) -> Vec<Value> {
-    let mut asks: Vec<Value> = shared().asks.values().filter(|ask| ask["session"].as_str() == Some(session)).cloned().collect();
+    pending_asks(|ask| ask["session"].as_str() == Some(session))
+}
+
+/// The pending asks that came from the terminal at `address`, oldest first.
+pub fn asks_from_terminal(address: &str) -> Vec<Value> {
+    pending_asks(|ask| ask["terminal"].as_str() == Some(address))
+}
+
+fn pending_asks(keep: impl Fn(&Value) -> bool) -> Vec<Value> {
+    let mut asks: Vec<Value> = shared().asks.values().filter(|ask| keep(ask)).cloned().collect();
     // The daemon writes `created_at` in one fixed RFC 3339 shape, so the text sorts as the time.
     asks.sort_by(|a, b| a["created_at"].as_str().cmp(&b["created_at"].as_str()));
     asks

@@ -245,6 +245,7 @@ fn run(matches: &clap::ArgMatches) -> Result<Option<Value>, RpcError> {
     {
         input["cwd"] = json!(cwd.to_string_lossy());
     }
+    with_asking_terminal(op.spec.name, &mut input, std::env::var("HC_TERMINAL_ID").ok());
     let waits_for_answer = matches!(op.spec.name, "ask.create" | "ask.wait") && input.get("wait").is_none_or(Value::is_null);
     let mut client = connect(&paths, caller)?;
     let mut reply = client.call(op.spec.name, with_key(input, matches))?;
@@ -258,6 +259,17 @@ fn run(matches: &clap::ArgMatches) -> Result<Option<Value>, RpcError> {
         return Ok(None);
     }
     Ok(Some(reply))
+}
+
+/// Names the terminal an `ask.create` comes from, so the app shows the card over that terminal only. `terminal` is the
+/// caller's `HC_TERMINAL_ID`: core sets it in every terminal it starts.
+pub(crate) fn with_asking_terminal(method: &str, input: &mut Value, terminal: Option<String>) {
+    if method == "ask.create"
+        && input.get("terminal").is_none_or(Value::is_null)
+        && let Some(terminal) = terminal.filter(|t| !t.is_empty())
+    {
+        input["terminal"] = json!(terminal);
+    }
 }
 
 fn with_key(mut input: Value, matches: &clap::ArgMatches) -> Value {
@@ -408,4 +420,25 @@ fn doctor_text(reports: &[Value]) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    #[test]
+    fn an_ask_names_the_terminal_it_comes_from_unless_it_names_one() {
+        let mut ask = json!({"question": "Which repo?"});
+        super::with_asking_terminal("ask.create", &mut ask, Some("t7".into()));
+        assert_eq!(ask["terminal"], "t7");
+        let mut given = json!({"question": "Which repo?", "terminal": "t1"});
+        super::with_asking_terminal("ask.create", &mut given, Some("t7".into()));
+        assert_eq!(given["terminal"], "t1");
+        let mut outside = json!({"question": "Which repo?"});
+        super::with_asking_terminal("ask.create", &mut outside, None);
+        assert!(outside.get("terminal").is_none(), "outside a terminal no terminal asks");
+        let mut other = json!({"id": "ask-1"});
+        super::with_asking_terminal("ask.wait", &mut other, Some("t7".into()));
+        assert!(other.get("terminal").is_none(), "only ask.create names one");
+    }
 }

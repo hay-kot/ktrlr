@@ -95,13 +95,16 @@ pub(crate) fn tag_item(machine: &str, row: &mut Value) {
 }
 
 /// A `tag.list` row of `machine`.
-/// An ask names its machine, and its id and session are that machine's.
+/// An ask names its machine, and its id, session and terminal are that machine's.
 pub(crate) fn ask_row(machine: &str, row: &mut Value) {
     if let Some(slot) = row.get_mut("machine") {
         set_machine(slot, machine);
     }
     qualify_field(machine, row, "id");
     qualify_field(machine, row, "session");
+    if let Some(Value::String(address)) = row.get_mut("terminal") {
+        qualify_address(machine, address);
+    }
 }
 
 /// A `task_group.list` entry of `machine`: it names that machine as the one that declares it.

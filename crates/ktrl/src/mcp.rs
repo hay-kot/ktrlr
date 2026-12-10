@@ -75,6 +75,8 @@ impl Server {
             Some(arguments) => arguments.clone(),
         };
         let method = op.spec.name;
+        let mut arguments = arguments;
+        crate::with_asking_terminal(method, &mut arguments, std::env::var("HC_TERMINAL_ID").ok());
         Ok(match self.call_daemon(method, arguments) {
             Ok(result) => {
                 let mut content = json!({
