@@ -72,7 +72,7 @@ impl CoreInstaller {
     }
 
     fn machine_lock(&self, machine: &str) -> Arc<Mutex<()>> {
-        Arc::clone(self.machines.lock().unwrap_or_else(|e| e.into_inner()).entry(machine.to_owned()).or_default())
+        Arc::clone(crate::lock(&self.machines).entry(machine.to_owned()).or_default())
     }
 
     /// Sends `bytes` to `part` on `machine`, checks that it runs as this version, then moves it to `path`.
@@ -138,7 +138,7 @@ impl CoreInstaller {
 impl Installer for CoreInstaller {
     fn install(&self, machine: &str, log: &dyn Fn(&str)) -> Result<(), RpcError> {
         let lock = self.machine_lock(machine);
-        let _one_at_a_time = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _one_at_a_time = crate::lock(&lock);
         self.install_ktrl(machine, log)?;
         self.link_core(machine, log)
     }
@@ -153,7 +153,7 @@ impl Installer for CoreInstaller {
 
     fn prune(&self, machine: &str, log: &dyn Fn(&str)) -> Result<(), RpcError> {
         let lock = self.machine_lock(machine);
-        let _one_at_a_time = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _one_at_a_time = crate::lock(&lock);
         let listed = self.sh(machine, LIST_KTRL, None, PROBE_SECS)?;
         if listed.code != Some(0) {
             return Err(install_failed(format!("cannot list ktrl on {machine}: {}", listed.stderr.trim())));

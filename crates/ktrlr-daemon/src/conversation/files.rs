@@ -32,7 +32,7 @@ pub(crate) fn find(folder: &str, query: &str, limit: usize) -> (Vec<Conversation
 }
 
 fn listing(folder: &str) -> Listing {
-    let mut cache = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut cache = crate::lock(&CACHE);
     let cache = cache.get_or_insert_with(HashMap::new);
     cache.retain(|_, (at, _)| at.elapsed() < FRESH);
     if let Some((_, listing)) = cache.get(folder) {

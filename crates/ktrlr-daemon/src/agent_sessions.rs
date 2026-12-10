@@ -290,7 +290,7 @@ fn read_git_status(inner: &Arc<Inner>, stopped_every: Duration, reuse: bool) {
     // A checkout's status read reuses one index copy (`git::STATUS_INDEX`): the poll and a branch op's refresh must not
     // read the same checkout at once.
     static ONE_PASS: Mutex<()> = Mutex::new(());
-    let _pass = ONE_PASS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _pass = crate::lock(&ONE_PASS);
     let Some(listed) = sessions_for_pass(inner, "git status") else { return };
     let tracked: Vec<Session> = listed.into_iter().filter(|s| matches!(s.state, SessionState::Active | SessionState::Stopped) && s.kind != Kind::Chat && Path::new(&s.path).is_dir()).collect();
     let previous: BTreeMap<String, git::StatusRead> = {
@@ -827,7 +827,7 @@ pub(crate) fn added_worktree(inner: &Inner, session: &Session) -> Option<(PathBu
 /// shared clone is gone, only the worktree folder is left to delete.
 pub(crate) fn remove_worktree(runner: &dyn GitRunner, session: &Session, base: &Path, branch: &str) -> Result<bool, RpcError> {
     let base_lock = worktree::lock(base);
-    let _held = base_lock.lock().unwrap_or_else(|e| e.into_inner());
+    let _held = crate::lock(&base_lock);
     let existed = Path::new(&session.path).exists();
     if base.join("HEAD").is_file() {
         worktree::remove(runner, base, Path::new(&session.path), Some(branch)).map_err(store_error)?;

@@ -27,7 +27,7 @@ impl OwnerRecord {
     }
 
     pub(crate) fn owner(&self) -> (Owner, Option<String>) {
-        match &*self.app.lock().unwrap_or_else(|e| e.into_inner()) {
+        match &*crate::lock(&self.app) {
             Some(app) => (Owner::App, Some(app.channel.clone())),
             None => (Owner::Ktrl, None),
         }
@@ -39,7 +39,7 @@ impl OwnerRecord {
             return;
         };
         let next = AppOwner { channel: channel.to_owned(), app_version: app_version.to_owned() };
-        let mut app = self.app.lock().unwrap_or_else(|e| e.into_inner());
+        let mut app = crate::lock(&self.app);
         if app.as_ref() == Some(&next) {
             return;
         }

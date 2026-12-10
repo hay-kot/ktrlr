@@ -62,7 +62,7 @@ impl Forwards {
     /// Kills every forward ssh without waiting or taking the `live` lock: the exit path runs it
     /// before `process::exit`, which skips `Drop`, while a stuck stop may hold anything.
     pub(crate) fn kill_now(&self) {
-        let pids = self.pids.lock().unwrap_or_else(|e| e.into_inner());
+        let pids = crate::lock(&self.pids);
         // Each pid is a child this daemon has not reaped yet, so it cannot name another process.
         for &pid in pids.iter() {
             spawn::tree::kill_pid(pid);

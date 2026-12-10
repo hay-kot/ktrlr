@@ -745,7 +745,7 @@ impl Create {
             });
         }
         let base_lock = worktree::lock(base);
-        let _held = base_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _held = crate::lock(&base_lock);
         let default = in_step(run, "Fetch", |step| worktree::ensure_base(&StepGit(step), base, &session.remote).map_err(store_error))?;
         check_cancel(run)?;
         in_step(run, "Add worktree", |step| {

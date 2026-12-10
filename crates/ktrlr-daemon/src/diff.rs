@@ -103,7 +103,7 @@ fn changes(inner: &Arc<Inner>, session: &str, dir: &Path, target: &gitdiff::Targ
     let fingerprint = inner.state().live.diff.get(session).cloned();
     let key = (session.to_owned(), format!("{target:?}"));
     if let Some(fingerprint) = &fingerprint {
-        let read = READ_CHANGES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let read = crate::lock(&READ_CHANGES);
         if let Some((at, changes, range)) = read.as_ref().and_then(|read| read.get(&key))
             && at == fingerprint
         {
@@ -112,7 +112,7 @@ fn changes(inner: &Arc<Inner>, session: &str, dir: &Path, target: &gitdiff::Targ
     }
     let (changes, range) = Repo::new(dir).changes(target)?;
     if let Some(fingerprint) = fingerprint {
-        let mut read = READ_CHANGES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut read = crate::lock(&READ_CHANGES);
         let read = read.get_or_insert_default();
         if read.len() >= KEPT_CHANGES && !read.contains_key(&key) {
             read.clear();

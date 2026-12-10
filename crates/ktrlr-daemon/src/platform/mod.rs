@@ -149,7 +149,7 @@ mod tests {
 
     #[test]
     fn a_running_process_is_alive_and_a_killed_one_is_not() {
-        let _turn = FORKS.lock().unwrap_or_else(|e| e.into_inner());
+        let _turn = crate::lock(&FORKS);
         assert!(os::alive(std::process::id()));
         let mut child = long_child();
         let pid = child.id();
@@ -161,7 +161,7 @@ mod tests {
 
     #[test]
     fn the_watch_exits_the_process_when_a_busy_stop_never_finishes() {
-        let _turn = FORKS.lock().unwrap_or_else(|e| e.into_inner());
+        let _turn = crate::lock(&FORKS);
         let mut parent = long_child();
         let pid = parent.id();
         let (exited, exit_seen) = std::sync::mpsc::channel();
@@ -188,7 +188,7 @@ mod tests {
 
     #[test]
     fn a_second_lock_on_the_same_file_fails() {
-        let _turn = FORKS.lock().unwrap_or_else(|e| e.into_inner());
+        let _turn = crate::lock(&FORKS);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("daemon.lock");
         let first = take_lock(&path).unwrap();

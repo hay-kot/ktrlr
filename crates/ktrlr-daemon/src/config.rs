@@ -495,7 +495,7 @@ static WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Holds the lock of the daemon's own config writes. Do not call `write_key` or `write_keys` while holding it: they take it themselves.
 pub(crate) fn writing() -> std::sync::MutexGuard<'static, ()> {
-    WRITES.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    crate::lock(&WRITES)
 }
 
 /// The config an op wrote to `daemon.json` and applied, by config home, until the home's watcher next reads the file. The
@@ -504,7 +504,7 @@ pub(crate) fn writing() -> std::sync::MutexGuard<'static, ()> {
 static OP_WRITTEN: std::sync::Mutex<BTreeMap<PathBuf, Config>> = std::sync::Mutex::new(BTreeMap::new());
 
 fn op_written() -> std::sync::MutexGuard<'static, BTreeMap<PathBuf, Config>> {
-    OP_WRITTEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    crate::lock(&OP_WRITTEN)
 }
 
 /// Sets the top-level `key` of `daemon.json` in `home` to `value` and returns the config the file now holds.
@@ -519,7 +519,7 @@ pub fn write_key(home: &Path, key: &str, value: &serde_json::Value, apply: impl 
 /// `write_key` for several top-level keys in one read, validation and write, so a refused result leaves the file as it
 /// was and an op that changes more than one key never leaves half of them.
 pub fn write_keys(home: &Path, entries: &[(&str, serde_json::Value)], apply: impl FnOnce(&Config)) -> Result<Config, String> {
-    let _writing = WRITES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _writing = crate::lock(&WRITES);
     let path = home.join(FILE);
     let mut next = match fs::read_to_string(&path) {
         Ok(text) => text,
@@ -701,7 +701,7 @@ fn reloader<F: Fn(Config, Option<String>)>(home: &Path, initial: Config, initial
     move || {
         // Read and apply under the lock an op holds while it writes and applies: a read from before an op's
         // write, applied after the op applied its own, would put the old config back until the next reload.
-        let _no_op_write = WRITES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _no_op_write = crate::lock(&WRITES);
         let op_applied = op_written().remove(&home);
         let (next, error) = load_with_error(&home, &current);
         let runs_another = op_applied.is_some_and(|applied| applied != next);

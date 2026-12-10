@@ -62,7 +62,7 @@ impl Uploads {
     }
 
     fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
-        self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        crate::lock(&self.conn)
     }
 
     pub fn get(&self, server: &str, machine: &str, project: &str, path: &str) -> rusqlite::Result<Option<Upload>> {

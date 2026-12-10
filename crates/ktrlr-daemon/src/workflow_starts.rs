@@ -57,7 +57,7 @@ pub(crate) fn spawn(inner: &Arc<Inner>, pending: Vec<Pending>) {
 fn run(inner: &Arc<Inner>, job: &Pending) {
     let address = job.address();
     let turn = node_turn(inner, &address);
-    let _turn = turn.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _turn = crate::lock(&turn);
     let outcome = start_within_cap(inner, job, &address);
     let mut state = inner.state();
     match outcome {
@@ -124,7 +124,7 @@ fn live_sessions(inner: &Arc<Inner>, machine: &str, address: &str) -> Result<usi
 pub(crate) fn run_now(inner: &Arc<Inner>, job: &Pending) -> Result<(String, String), RpcError> {
     let address = job.address();
     let turn = node_turn(inner, &address);
-    let _turn = turn.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _turn = crate::lock(&turn);
     let Some((id, message)) = job.messages.first() else {
         return Err(RpcError::new(ErrorKind::Internal, "run now has no message to start"));
     };

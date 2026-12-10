@@ -31,7 +31,7 @@ impl Groups {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, BTreeSet<u32>> {
-        self.pids.lock().unwrap_or_else(|e| e.into_inner())
+        crate::lock(&self.pids)
     }
 }
 
