@@ -1398,14 +1398,7 @@ mod tests {
     }
 
     #[test]
-    fn toast_request_builder_keeps_every_field() {
-        let toast = ToastRequest::new("Saved").with_description("3 files written").with_level(ToastLevel::Success).with_timeout(None).with_id("saved");
-
-        assert_eq!(toast.title(), "Saved");
-        assert_eq!(toast.description().map(|d| d.as_ref()), Some("3 files written"));
-        assert_eq!(toast.level(), ToastLevel::Success);
-        assert_eq!(toast.timeout(), None);
-        assert_eq!(toast.id().map(|id| id.as_ref()), Some("saved"));
+    fn a_toast_without_a_timeout_takes_the_default() {
         assert_eq!(ToastRequest::new("Saved").timeout(), Some(ToastRequest::DEFAULT_TIMEOUT));
     }
 

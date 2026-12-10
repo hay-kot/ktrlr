@@ -4509,22 +4509,27 @@ mod tests {
         assert!(declarations.contains("declare var window:"), "`window` must stay a top-level declaration, or it is not a global");
     }
 
+    /// One line each of the `.d.ts` that the runtime relies on: a change to any of them is a change to the mod API.
     #[test]
-    fn websocket_binary_and_text_messages_are_declared() {
+    fn the_mod_api_pins_these_declarations() {
         let declarations = base_declarations();
-        assert!(declarations.contains("export interface WebSocketSocket {"));
-        assert!(declarations.contains("read(): Promise<string | Uint8Array>;"));
-        assert!(declarations.contains("write(data: string | Uint8Array): Promise<void>;"));
-        assert!(declarations.contains("close(): Promise<void>;"));
-        assert!(declarations.contains("export interface WebSocketConnectOptions {"));
-        assert!(declarations.contains("headers?: Readonly<Record<string, string>>;"));
-        assert!(declarations.contains("connect(url: string, options?: WebSocketConnectOptions): Promise<WebSocketSocket>;"));
-    }
-
-    #[test]
-    fn raw_tcp_reads_preserve_bytes_and_expose_eof() {
-        let declarations = base_declarations();
-        assert!(declarations.contains("read(maxBytes?: number): Promise<Uint8Array | null>;"));
+        for (what, expected) in [
+            ("a WebSocket carries text and binary", "export interface WebSocketSocket {"),
+            ("a WebSocket carries text and binary", "read(): Promise<string | Uint8Array>;"),
+            ("a WebSocket carries text and binary", "write(data: string | Uint8Array): Promise<void>;"),
+            ("a WebSocket closes", "close(): Promise<void>;"),
+            ("a WebSocket takes headers", "export interface WebSocketConnectOptions {"),
+            ("a WebSocket takes headers", "headers?: Readonly<Record<string, string>>;"),
+            ("a WebSocket takes headers", "connect(url: string, options?: WebSocketConnectOptions): Promise<WebSocketSocket>;"),
+            ("a raw TCP read keeps bytes and shows EOF as null", "read(maxBytes?: number): Promise<Uint8Array | null>;"),
+            ("render returns every shape the runtime draws", "abstract render(cx: Context): Element | Entity | string;"),
+            ("a nested view is retained", "  export interface Entity {"),
+            ("a nested view takes new props", "    set_props(props?: import(\"gpui-shell\").Props): void;"),
+            ("a nested view is released", "    release(): boolean;"),
+            ("Context.notify can target one entity, as GPUI's does", "    notify(target?: Entity): void;"),
+        ] {
+            assert!(declarations.contains(expected), "{what}: missing `{expected}`");
+        }
     }
 
     #[test]
@@ -4568,12 +4573,6 @@ mod tests {
             assert!(declarations.contains(&format!("    | \"{name}\"\n")), "the role union is missing `{name}`");
         }
         assert!(!declarations.contains(&format!("| \"{}\"", a11y::FILTERED_ROLE)), "a role GPUI filters out of the accessibility tree must not be offerable");
-    }
-
-    #[test]
-    fn render_accepts_every_runtime_renderable_shape() {
-        let declarations = base_declarations();
-        assert!(declarations.contains("abstract render(cx: Context): Element | Entity | string;"));
     }
 
     #[test]
@@ -4656,19 +4655,6 @@ mod tests {
         for name in ["PathBuilder", "Background", "VirtualListScrollHandle", "InputState", "TextareaState", "SliderState", "OtpState"] {
             assert!(declarations.contains(&format!("export interface {name}")), "the instance type `{name}` is not directly nameable");
         }
-    }
-
-    #[test]
-    fn retained_nested_views_are_declared() {
-        let declarations = base_declarations();
-        for expected in ["  export interface Entity {", "    set_props(props?: import(\"gpui-shell\").Props): void;", "    release(): boolean;"] {
-            assert!(declarations.contains(expected), "missing: {expected}");
-        }
-    }
-
-    #[test]
-    fn targeted_notify_is_declared() {
-        assert!(base_declarations().contains("    notify(target?: Entity): void;"), "Context.notify must expose GPUI's targeted entity notification");
     }
 
     #[test]

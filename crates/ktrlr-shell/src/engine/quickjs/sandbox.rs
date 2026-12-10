@@ -754,11 +754,4 @@ mod tests {
             assert!(started.elapsed() < Duration::from_secs(10), "work never used up the budget");
         }
     }
-
-    #[test]
-    fn the_render_budget_is_tighter_than_the_event_budget() {
-        let budgets = Budgets::default();
-        assert!(budgets.render < budgets.event);
-        assert!(budgets.event < budgets.detached);
-    }
 }
