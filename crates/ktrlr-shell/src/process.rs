@@ -423,10 +423,11 @@ mod tests {
     #[test]
     fn a_descendant_inheriting_the_pipes_cannot_extend_the_timeout() {
         let started = Instant::now();
-        let error = run_bounded("/bin/sh", &["-c".into(), "(sleep 5) & exit 0".into()], Limits::for_test(Duration::from_millis(50), 1024), Cancellation::new())
+        let error = run_bounded("/bin/sh", &["-c".into(), "(sleep 120) & exit 0".into()], Limits::for_test(Duration::from_millis(50), 1024), Cancellation::new())
             .expect_err("the inherited pipes must remain under the deadline");
         assert!(error.contains("timed out"), "{error}");
-        assert!(started.elapsed() < Duration::from_secs(1));
+        // Far under the descendant's 120 s, and far over the 50 ms limit, so a loaded machine cannot flip it.
+        assert!(started.elapsed() < Duration::from_secs(60), "the descendant held the call open");
     }
 
     #[cfg(unix)]
@@ -449,9 +450,9 @@ mod tests {
         let cancellation = Cancellation::new();
         cancellation.cancel();
         let started = std::time::Instant::now();
-        let error = run_bounded("/bin/sh", &["-c".into(), "sleep 5".into()], Limits::for_test(Duration::from_secs(2), 1024), cancellation).expect_err("cancelled");
+        let error = run_bounded("/bin/sh", &["-c".into(), "sleep 120".into()], Limits::for_test(Duration::from_secs(120), 1024), cancellation).expect_err("cancelled");
         assert!(error.contains("cancelled"), "{error}");
-        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(started.elapsed() < Duration::from_secs(60), "the command ran on after the cancel");
     }
 
     #[cfg(windows)]

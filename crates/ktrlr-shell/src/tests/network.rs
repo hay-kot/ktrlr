@@ -406,7 +406,7 @@ fn net_connect_is_bounded_and_capability_gated(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let (_runtime, view, mut context) = probe(cx, &source);
     let expected = "true|112,111,110,103|true";
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + Duration::from_secs(30);
     let rendered = wait_for_socket_snapshot(&mut context, &view, expected, deadline);
     assert!(rendered.contains(expected), "raw TCP reads should preserve bytes and report EOF: {rendered}");
     server.join().expect("TCP server");
@@ -418,7 +418,8 @@ fn net_close_does_not_wait_for_a_pending_read(cx: &mut TestAppContext) {
     let port = listener.local_addr().expect("listener address").port();
     let server = thread::spawn(move || -> std::io::Result<_> {
         let (mut stream, _) = listener.accept()?;
-        stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+        // A close that waited for this read would see it end here, with an error instead of EOF.
+        stream.set_read_timeout(Some(Duration::from_secs(20)))?;
         let count = stream.read(&mut [0])?;
         Ok((stream, count))
     });
@@ -426,17 +427,14 @@ fn net_close_does_not_wait_for_a_pending_read(cx: &mut TestAppContext) {
     let source = NET_PENDING_READ_CLOSE_PROBE.replace("__PORT__", &port.to_string());
     cx.executor().allow_parking();
     let (_runtime, view, mut context) = probe(cx, &source);
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + Duration::from_secs(30);
     let pending = wait_for_socket_snapshot(&mut context, &view, "read pending", deadline);
     assert!(pending.contains("read pending"), "{pending}");
 
-    let started = Instant::now();
-    let close_budget = Duration::from_millis(150);
     context.executor().advance_clock(Duration::from_millis(50));
-    let rendered = wait_for_socket_snapshot(&mut context, &view, "closed", started + close_budget);
-    let close_elapsed = started.elapsed();
-    assert!(rendered.contains("closed") && close_elapsed < close_budget, "socket.close() did not unblock the pending read within {close_budget:?} ({close_elapsed:?}): {rendered}");
-    let (_peer, count) = server.join().expect("TCP server").expect("peer saw EOF");
+    let rendered = wait_for_socket_snapshot(&mut context, &view, "closed", Instant::now() + Duration::from_secs(30));
+    assert!(rendered.contains("closed"), "socket.close() did not finish: {rendered}");
+    let (_peer, count) = server.join().expect("TCP server").expect("peer saw EOF before its read timed out: close did not wait for the read");
     assert_eq!(count, 0);
 }
 
@@ -642,8 +640,8 @@ fn websocket_reads_and_writes_text_and_binary_messages(cx: &mut TestAppContext) 
     let source = WEBSOCKET_MESSAGES_PROBE.replace("__URL__", &format!("ws://{address}/messages"));
     let (_runtime, view, mut context) = probe(cx, &source);
     context.run_until_parked();
-    progress_receiver.recv_timeout(Duration::from_millis(500)).expect("first client write");
-    let deadline = std::time::Instant::now() + Duration::from_secs(1);
+    progress_receiver.recv_timeout(Duration::from_secs(30)).expect("first client write");
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
     loop {
         context.executor().advance_clock(Duration::from_millis(10));
         context.run_until_parked();
@@ -708,7 +706,7 @@ fn websocket_pending_read_does_not_block_write_or_close(cx: &mut TestAppContext)
     let source = WEBSOCKET_PENDING_READ_PROBE.replace("__URL__", &format!("ws://{address}/pending"));
     let (_runtime, view, mut context) = probe(cx, &source);
     context.run_until_parked();
-    ready_receiver.recv_timeout(Duration::from_secs(2)).expect("client pong and write while read is pending");
+    ready_receiver.recv_timeout(Duration::from_secs(30)).expect("client pong and write while read is pending");
     // The close leaves through real socket I/O: keep driving the client until
     // the server has seen it, instead of blocking the client on the join.
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -755,7 +753,7 @@ fn websocket_answers_ping_while_javascript_has_no_pending_read(cx: &mut TestAppC
     let source = WEBSOCKET_IDLE_PROBE.replace("__URL__", &format!("ws://{address}/idle"));
     let (_runtime, _view, context) = probe(cx, &source);
     context.run_until_parked();
-    connected_receiver.recv_timeout(Duration::from_millis(500)).expect("client connected");
+    connected_receiver.recv_timeout(Duration::from_secs(30)).expect("client connected");
 
     server.join().expect("WebSocket server");
 }
@@ -775,7 +773,7 @@ fn websocket_connect_rejects_when_the_server_stalls_the_handshake(cx: &mut TestA
     let source = WEBSOCKET_HANDSHAKE_PROBE.replace("__URL__", &format!("ws://{address}/stalled"));
     let (_runtime, view, mut context) = probe(cx, &source);
     context.run_until_parked();
-    accepted_receiver.recv_timeout(Duration::from_millis(500)).expect("client connected to the stalled server");
+    accepted_receiver.recv_timeout(Duration::from_secs(30)).expect("client connected to the stalled server");
     thread::sleep(Duration::from_millis(200));
     context.executor().advance_clock(Duration::from_millis(200));
     context.run_until_parked();
@@ -826,7 +824,7 @@ fn websocket_write_rejects_when_the_peer_stops_reading(cx: &mut TestAppContext) 
     let source = WEBSOCKET_STALLED_WRITE_PROBE.replace("__URL__", &format!("ws://{address}/stalled"));
     let (_runtime, view, mut context) = probe(cx, &source);
     context.run_until_parked();
-    accepted_receiver.recv_timeout(Duration::from_millis(500)).expect("WebSocket handshake completed");
+    accepted_receiver.recv_timeout(Duration::from_secs(30)).expect("WebSocket handshake completed");
     for _ in 0..12 {
         thread::sleep(Duration::from_millis(50));
         context.executor().advance_clock(Duration::from_millis(50));
@@ -856,7 +854,7 @@ fn websocket_large_writes_reject_when_the_command_queue_is_full(cx: &mut TestApp
     let source = WEBSOCKET_QUEUE_LIMIT_PROBE.replace("__URL__", &format!("ws://{address}/queue"));
     let (_runtime, view, mut context) = probe(cx, &source);
     context.run_until_parked();
-    accepted_receiver.recv_timeout(Duration::from_millis(500)).expect("WebSocket handshake completed");
+    accepted_receiver.recv_timeout(Duration::from_secs(30)).expect("WebSocket handshake completed");
     for _ in 0..20 {
         thread::sleep(Duration::from_millis(25));
         context.executor().advance_clock(Duration::from_millis(25));

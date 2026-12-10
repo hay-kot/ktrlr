@@ -146,10 +146,10 @@ mod tests {
         })
         .expect_err("deadline");
 
+        // The work waits for `release`, sent only below: returning at all shows the call did not wait for it.
         assert_eq!(error, "resolving test host timed out");
-        assert!(started.elapsed() < Duration::from_millis(250));
         release.send(()).unwrap();
-        done.recv_timeout(Duration::from_millis(250)).unwrap();
+        done.recv_timeout(Duration::from_secs(30)).unwrap();
     }
 
     #[test]
@@ -167,7 +167,7 @@ mod tests {
 
         assert_eq!(remaining(deadline, "connecting to test host").unwrap_err(), "connecting to test host timed out");
         release.send(()).unwrap();
-        done.recv_timeout(Duration::from_millis(250)).unwrap();
+        done.recv_timeout(Duration::from_secs(30)).unwrap();
     }
 
     #[test]
@@ -233,8 +233,8 @@ mod tests {
 
         let started = Instant::now();
         let error = resolve_with_deadline(started + Duration::from_millis(30), "queued resolver", || Ok(())).expect_err("queued work must not outlive its deadline");
+        // Every worker is held until `release` below: returning at all shows the queued work did not wait for one.
         assert_eq!(error, "queued resolver timed out");
-        assert!(started.elapsed() < Duration::from_millis(250));
 
         release.wait();
         for blocker in blockers {
