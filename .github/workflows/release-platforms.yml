@@ -551,10 +551,11 @@ jobs:
       - name: Check it is this ref's app
         run: |
           want=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          mkdir -p "$RUNNER_TEMP/check"
-          tar -xzf dist/ktrlr-windows-x86_64.tar.gz -C "$RUNNER_TEMP/check"
-          test -f "$RUNNER_TEMP/check/ktrlr/ktrlr.exe"
-          "$RUNNER_TEMP/check/ktrlr/ktrl.exe" --version | tr -d '\r' | grep -qx "ktrl $want" || { "$RUNNER_TEMP/check/ktrlr/ktrl.exe" --version; echo "the build is not $want"; exit 1; }
+          # A relative folder: GNU tar reads the D: of an absolute Windows path as a remote host.
+          mkdir -p check
+          tar -xzf dist/ktrlr-windows-x86_64.tar.gz -C check
+          test -f check/ktrlr/ktrlr.exe
+          check/ktrlr/ktrl.exe --version | tr -d '\r' | grep -qx "ktrl $want" || { check/ktrlr/ktrl.exe --version; echo "the build is not $want"; exit 1; }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ktrlr-windows-x86_64
