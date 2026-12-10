@@ -55,6 +55,14 @@ powershell -c "irm https://github.com/hay-kot/ktrlr/releases/latest/download/ins
 
 It installs the app in `%LOCALAPPDATA%\Programs\ktrlr`, adds that folder to your `PATH` and adds **Ktrlr** to the Start menu. It needs no admin rights, and the app updates itself after that.
 
+It installs the Stable channel, or Dev until a first build is on Stable, and never replaces a newer installed app. To install Dev, set `KTRLR_CHANNEL` first:
+
+```powershell
+powershell -c "$env:KTRLR_CHANNEL='dev'; irm https://github.com/hay-kot/ktrlr/releases/latest/download/install.ps1 | iex"
+```
+
+A downloaded `install.ps1` takes `-Channel dev` instead. As on macOS and Linux, a picked channel goes only into a new `settings.json` and `daemon.json`.
+
 The Windows build is unsigned, so SmartScreen can ask before the first start: click **More info**, then **Run anyway**.
 
 !!! note

@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Platforms
+
+#### Features
+
+- The Windows install script takes a channel like the macOS and Linux one: `$env:KTRLR_CHANNEL='dev'` before `irm ... | iex`, or `-Channel dev`. It installs Stable by default (Dev until a first build is promoted), tries the manifest download a second time when the first fails, and never replaces a newer installed app.
+
 ## [0.1.223] - 2026-12-10
 
 ### Platforms

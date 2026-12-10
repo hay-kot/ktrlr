@@ -24,7 +24,7 @@ It downloads the newest Stable [release](https://github.com/hay-kot/ktrlr/releas
 powershell -c "irm https://github.com/hay-kot/ktrlr/releases/latest/download/install.ps1 | iex"
 ```
 
-It puts the app in `%LOCALAPPDATA%\Programs\ktrlr`, adds it to your PATH and the Start menu, and needs no admin. The Windows build is unsigned, so SmartScreen may ask before the first start. Other platforms: build from source (see below).
+It puts the app in `%LOCALAPPDATA%\Programs\ktrlr`, adds it to your PATH and the Start menu, and needs no admin. It installs Stable (Dev until a first build is promoted); to install Dev, set `$env:KTRLR_CHANNEL='dev'` before `irm`, or run the file with `-Channel dev`. It never replaces a newer installed app. The Windows build is unsigned, so SmartScreen may ask before the first start. Other platforms: build from source (see below).
 
 ## Bring any agent
 

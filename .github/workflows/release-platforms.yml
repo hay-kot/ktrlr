@@ -409,6 +409,11 @@ jobs:
         run: scripts/ci-sources restore
       - name: Build
         run: cargo build --locked -p ktrlr -p ktrl
+      # install.ps1 in Windows PowerShell against file:// releases; the built ktrl.exe answers the version check.
+      - name: Installer tests
+        env:
+          KTRL_EXE: target/debug/ktrl.exe
+        run: python scripts/test_install_ps1.py -v
       # Every crate's test compile errors at once: cargo test stops at the first crate that fails.
       - name: Check tests
         run: cargo check --locked --tests --keep-going $PKGS
