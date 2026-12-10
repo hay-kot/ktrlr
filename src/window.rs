@@ -4986,6 +4986,16 @@ impl AppWindow {
     /// The sidebar `layout.toggle|show|hide` with id `sidebar` folds when it is not a layout node: the focused pane's
     /// own sidebar first, else (when the layout has no `sidebar` node) the Drive page's tree. With `page` (the page
     /// bar's button, t-4cyb9e3y) the focused pane does not count: the button acts on the sidebar its icon shows.
+    /// A call's view `props`, with a session named as the app keeps it: this machine's bare (`local/s-1` is `s-1`), so
+    /// the pane is found by its session and follows the daemon's events (t-u0xhz4by).
+    fn caller_props(a: &Value) -> Value {
+        let mut props = a.get("props").cloned().unwrap_or(Value::Null);
+        if let Some(session) = props.get("session").and_then(Value::as_str).map(crate::daemon::own_id) {
+            props["session"] = json!(session);
+        }
+        props
+    }
+
     fn own_sidebar(&self, page: bool) -> Option<SidebarFold> {
         let shows_tabs = !page && self.shown_chrome().visible_blocks().iter().any(|n| matches!(n.content(), Some(Content::Panes { .. })));
         let focused = self.model.focused_pane().filter(|_| shows_tabs).and_then(|pane| {
@@ -8442,7 +8452,7 @@ impl AppWindow {
             "tab.new" => {
                 let Some(focus) = Self::focus(a) else { return self.fail("tab.new focus is true or false") };
                 let name = Self::arg(a, "name").unwrap_or_default();
-                let props = a.get("props").cloned().unwrap_or(Value::Null);
+                let props = Self::caller_props(a);
                 let space = match (Self::owned(a, "space"), a.get("machine")) {
                     (Some(space), _) => Some(space),
                     (None, Some(_)) => Some(model::terminals_space(Self::arg(a, "machine").filter(|m| !m.is_empty() && *m != "local"))),
@@ -8604,7 +8614,7 @@ impl AppWindow {
                     Some("down") => Axis::Column,
                     other => return self.fail(format!("pane.split direction is \"right\" or \"down\", not {other:?}")),
                 };
-                let props = a.get("props").cloned().unwrap_or(Value::Null);
+                let props = Self::caller_props(a);
                 let r = match (Self::owned(a, "mod"), Self::owned(a, "view")) {
                     (Some(_), Some(_)) => Err("pane.split takes mod or view, not both".into()),
                     (Some(name), None) => self.split_mod(Self::owned(a, "pane"), axis, name, props),
@@ -15555,6 +15565,18 @@ mod tests {
             assert_eq!(saved.get("my-chats").and_then(|t| t.space.as_deref()), Some("s-2"), "saved for a restart");
             assert_eq!(saved.get(&a).and_then(|t| t.space.as_deref()), Some("s-1"));
         });
+    }
+
+    /// t-u0xhz4by: a view's session given qualified (`local/s-1`) is kept bare, as the app keys sessions and as the
+    /// daemon's events name them; another machine's id and the other props stay as given.
+    #[test]
+    fn a_calls_view_props_name_this_machines_session_bare() {
+        use serde_json::{Value, json};
+        let props = |session: &str| super::AppWindow::caller_props(&json!({"props": {"session": session, "terminal": "claude"}}));
+        assert_eq!(props("local/s-1"), json!({"session": "s-1", "terminal": "claude"}));
+        assert_eq!(props("s-1")["session"], "s-1");
+        assert_eq!(props("box/s-1")["session"], "box/s-1");
+        assert_eq!(super::AppWindow::caller_props(&json!({})), Value::Null);
     }
 
     #[test]

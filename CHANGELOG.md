@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Fixes
+
+- A Conversation pane opened on this computer's session by its full id (`local/s-...`, as `tab.new` or a layout can name it) now follows the conversation as it runs. Before, it stayed on its first answer, such as "Starting claude", until the tab was reopened, and `conversation.switch` did not find it.
+
 ## [0.1.215] - 2026-12-10
 
 ### Sessions

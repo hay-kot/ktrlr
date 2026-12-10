@@ -669,7 +669,9 @@ fn input_rows(input: &Value) -> Vec<Div> {
 
 impl ConversationView {
     pub fn from_props(props: &Value, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let session = props["session"].as_str().unwrap_or_default().to_owned();
+        // The daemon's events name this machine's sessions bare; a pane given `local/s-1` would read and draw under a
+        // key no event updates, and stay on its first answer.
+        let session = daemon::own_id(props["session"].as_str().unwrap_or_default());
         let terminal = props["terminal"].as_str().map(str::to_owned);
         // Enter sends and Shift+Enter is a new line. While an input method composes, the platform gives it Enter
         // first, so Enter commits the composition and never sends.
@@ -3839,6 +3841,30 @@ mod tests {
         }
     }
 
+    /// t-u0xhz4by: a pane opened on this machine's session by its qualified id (`local/s-1`) follows the daemon's
+    /// events, which name the session bare, instead of staying on its first answer.
+    #[gpui::test]
+    fn a_pane_opened_with_a_qualified_local_id_follows_the_conversations_events(cx: &mut gpui::TestAppContext) {
+        use crate::daemon;
+        use gpui::AppContext as _;
+        cx.update(gpui_base::init);
+        daemon::set_conversation("s-qualified-test", None, json!({"view": "conversation", "agent": "claude", "status": "starting", "items": []}));
+        let (pane, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| super::ConversationView::from_props(&json!({"session": "local/s-qualified-test"}), window, cx));
+            Pane(view)
+        });
+        redraw(cx);
+        let view = pane.read_with(cx, |p, _| p.0.clone());
+        assert_eq!(view.read_with(cx, |v, _| v.session.clone()), "s-qualified-test", "the pane keeps the id the app keys conversations by");
+        daemon::apply_event_for_test(json!({"seq": 1, "machine": "local", "type": "conversation.item",
+            "data": {"session": "local/s-qualified-test", "machine": "local", "item": {"id": "a1", "kind": "assistant", "text": "Ready."}}}));
+        let drawn = view.update(cx, |view, _| {
+            view.sync_list();
+            view.seen_items.len()
+        });
+        assert_eq!(drawn, 1, "the event's item reaches the pane");
+    }
+
     /// t-pchklviz: the turns before the newest `/clear` fold behind one row that says the agent no longer sees them,
     /// and opened they show dimmed under it; the clear and what follows draw as usual.
     #[test]
@@ -3905,7 +3931,7 @@ mod tests {
         use crate::daemon;
         use gpui::AppContext as _;
         cx.update(gpui_base::init);
-        let session = "local/s-tail-row-test";
+        let session = "s-tail-row-test";
         let reply = |activity: Option<&str>| {
             json!({"view": "conversation", "agent": "claude", "status": if activity.is_some() { "working" } else { "idle" }, "activity": activity,
                    "items": [{"id": "u1", "kind": "user", "text": "Run the tests"}, {"id": "a1", "kind": "assistant", "text": "Running them now."}]})
