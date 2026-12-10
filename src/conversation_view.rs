@@ -127,6 +127,8 @@ pub struct ConversationView {
     pending_send: bool,
     /// Whether the composer was empty when the pane last drew its send button.
     composer_empty: bool,
+    /// Whether the composer's text is a `!` shell command, as the pane last drew it.
+    shell_mode: bool,
     /// The `@` or `/` completions open at the composer's cursor.
     completion: Option<Completion>,
     /// The text Esc closed the completions for; they come back once it changes.
@@ -287,7 +289,13 @@ fn tool_header(tool: &Value) -> (ToolKind, String, String) {
         ToolKind::Shell => {
             let (command, description) = (first_line(s("command")), s("description").trim());
             // Without a description the command is the title already; repeating it as the hint is noise.
-            if description.is_empty() { (command.to_owned(), String::new()) } else { (description.to_owned(), command.to_owned()) }
+            if name == "!" {
+                (format!("! {command}"), String::new())
+            } else if description.is_empty() {
+                (command.to_owned(), String::new())
+            } else {
+                (description.to_owned(), command.to_owned())
+            }
         }
         ToolKind::Read => {
             let (offset, limit) = (input["offset"].as_u64(), input["limit"].as_u64());
@@ -375,7 +383,7 @@ fn clip_lines(text: &str, limit: usize) -> (String, usize) {
 
 /// A subagent's own records belong to the run of the call that started it, whatever their kind.
 fn is_run_item(item: &Value) -> bool {
-    matches!(item["kind"].as_str(), Some("tool" | "thinking")) || is_subagents(item)
+    (matches!(item["kind"].as_str(), Some("tool" | "thinking")) && !is_person_shell(item)) || is_subagents(item)
 }
 
 fn is_subagents(item: &Value) -> bool {
@@ -676,14 +684,7 @@ impl ConversationView {
                 this.pending_send = true;
                 cx.notify();
             }
-            // The pane is drawn cached, so the send button fades in or out only when emptiness flips, not per key.
-            InputEvent::Change => {
-                let empty = composer.read(cx).value().trim().is_empty();
-                if std::mem::replace(&mut this.composer_empty, empty) != empty {
-                    cx.notify();
-                }
-                this.refresh_completion(cx);
-            }
+            InputEvent::Change => this.composer_changed(cx),
             _ => {}
         });
         // The pane is drawn cached: it draws again only when its own conversation or its session's name moved.
@@ -737,7 +738,7 @@ impl ConversationView {
                     return;
                 }
                 let (session, terminal) = this.read(cx).key();
-                if daemon::with_conversation(&session, terminal.as_deref(), |c| c.is_some_and(|c| interrupts_on(&event.keystroke, &c.view))) {
+                if daemon::with_conversation(&session, terminal.as_deref(), |c| c.is_some_and(|c| interrupts_on(&event.keystroke, &c.view, &c.items))) {
                     this.update(cx, |this, cx| this.interrupt(cx));
                     cx.stop_propagation();
                 }
@@ -773,6 +774,7 @@ impl ConversationView {
             composer,
             pending_send: false,
             composer_empty: true,
+            shell_mode: false,
             completion: None,
             completion_closed: None,
             files_asked: 0,
@@ -1060,6 +1062,17 @@ impl ConversationView {
         let field = self.composer.read(cx);
         let message = crate::tasks_view::without_newline_before(&field.value(), field.cursor()).trim().to_owned();
         if message.is_empty() && self.files.is_empty() {
+            return;
+        }
+        if let Some(command) = shell_command(&message) {
+            if !self.files.is_empty() {
+                self.error = Some("A ! command runs without files. Remove them, or take out the ! to send them to the agent.".to_owned());
+                cx.notify();
+                return;
+            }
+            let command = command.to_owned();
+            self.composer.update(cx, |s, cx| s.set_value("", window, cx));
+            self.call("conversation.shell", json!({ "command": command }), cx);
             return;
         }
         if let Some(command) = daemon::with_conversation(&self.session, self.terminal.as_deref(), |c| c.and_then(|c| completions::terminal_command(&c.view["commands"], &message))) {
@@ -2034,7 +2047,7 @@ impl ConversationView {
     fn header(&self, view: &Value, cx: &mut Context<Self>) -> impl IntoElement {
         let name = daemon::with_sessions(|d| d.items.get(&self.session).and_then(|s| s["name"].as_str().map(str::to_owned))).unwrap_or_else(|| self.session.clone());
         let status = view["status"].as_str().unwrap_or("stopped");
-        let can_interrupt = interruptible(view);
+        let can_interrupt = interruptible(view) || self.shell_running();
         let mark = AgentStatus::parse(if status == "starting" { "working" } else { status });
         let words = match (status, mark) {
             ("starting", _) => "Starting",
@@ -2078,8 +2091,40 @@ impl ConversationView {
             )
     }
 
+    /// The pane is drawn cached, so the send button and the shell look change only when emptiness or the `!` flips,
+    /// not per key.
+    fn composer_changed(&mut self, cx: &mut Context<Self>) {
+        let (empty, shell) = {
+            let text = self.composer.read(cx).value();
+            (text.trim().is_empty(), shell_command(&text).is_some())
+        };
+        if std::mem::replace(&mut self.composer_empty, empty) != empty | (std::mem::replace(&mut self.shell_mode, shell) != shell) {
+            cx.notify();
+        }
+        self.refresh_completion(cx);
+    }
+
     fn interrupt(&mut self, cx: &mut Context<Self>) {
         self.call("conversation.interrupt", json!({}), cx);
+    }
+
+    /// Whether a person's `!` command runs now.
+    fn shell_running(&self) -> bool {
+        daemon::with_conversation(&self.session, self.terminal.as_deref(), |c| c.is_some_and(|c| shell_runs(&c.items)))
+    }
+
+    /// The context line's place while the composer holds a `!` command: where it runs and when the agent sees it.
+    fn shell_hint(&self) -> Stateful<Div> {
+        let session = daemon::with_sessions(|d| d.items.get(&self.session).cloned()).unwrap_or_default();
+        div()
+            .id("conversation-shell-hint")
+            .debug_selector(|| "conversation-shell-hint".into())
+            .min_w_0()
+            .px(z(6.0))
+            .truncate()
+            .text_size(z(tokens::text::DETAIL))
+            .text_color(c("dim"))
+            .child(shell_hint_words(&session))
     }
 
     /// Finds the word at the composer's cursor that asks for completions and fills the rows: commands at once from
@@ -2230,7 +2275,7 @@ impl ConversationView {
             .child(self.anchors.track(COMPOSER_ANCHOR))
             .rounded(z(tokens::radius::XL))
             .border_1()
-            .border_color(c("border"))
+            .border_color(c(if self.shell_mode { "accent" } else { "border" }))
             .bg(c("raised"))
             .when(!can_write, |d| d.opacity(tokens::fade::DISABLED))
             .children(self.file_chips(cx))
@@ -2951,9 +2996,31 @@ fn decline_answer(request: &str) -> Value {
     json!({ "request": request, "allow": false, "message": "The person declined to answer." })
 }
 
-/// Esc in the composer interrupts a working agent, as it does in the agent's own terminal.
-fn interrupts_on(keystroke: &Keystroke, view: &Value) -> bool {
-    keystroke.key == "escape" && !keystroke.modifiers.modified() && interruptible(view)
+/// Esc in the composer interrupts a working agent, as it does in the agent's own terminal, and stops a person's
+/// running `!` command first.
+fn interrupts_on(keystroke: &Keystroke, view: &Value, items: &[Value]) -> bool {
+    keystroke.key == "escape" && !keystroke.modifiers.modified() && (interruptible(view) || shell_runs(items))
+}
+
+/// The command of a Reply that starts with `!`, as in Claude Code's bash mode; `!` alone is a message.
+fn shell_command(text: &str) -> Option<&str> {
+    text.trim().strip_prefix('!').map(str::trim).filter(|command| !command.is_empty())
+}
+
+/// Where a `!` command of `session` (a `session.list` record) runs, and when its agent sees it.
+fn shell_hint_words(session: &Value) -> String {
+    let folder = session["path"].as_str().and_then(|p| p.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next()).filter(|f| !f.is_empty()).unwrap_or("the checkout");
+    let machine = session["machine"].as_str().filter(|m| !m.is_empty()).unwrap_or("local");
+    format!("Shell command: runs in {folder} on {machine}. The agent sees it with your next message.")
+}
+
+/// A person's `!` command row (`conversation.shell`), not the agent's own tool call.
+fn is_person_shell(item: &Value) -> bool {
+    item["kind"] == "tool" && item["tool"]["name"] == "!"
+}
+
+fn shell_runs(items: &[Value]) -> bool {
+    items.iter().any(|item| is_person_shell(item) && item["tool"]["status"] == "running")
 }
 
 /// The highlight over the pane while files are dragged onto it: laid over the pane, so nothing moves.
@@ -3036,7 +3103,7 @@ impl Render for ConversationView {
             .flex_col()
             .gap(z(space::STACK))
             .child(self.composer_box(&view, can_write, cx))
-            .child(self.context_line(cx));
+            .child(if self.shell_mode { self.shell_hint() } else { self.context_line(cx) });
         let root = div().id("conversation-view").group(DROP_GROUP).relative().size_full().flex().flex_col().bg(c("surface")).child(measure).child(self.header(&view, cx));
         let root = root.child(body).children(error).child(composer_area);
         root.children(self.chip_menu(&view, cx))
@@ -3051,8 +3118,8 @@ mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
     use super::{
         ChipMenu, PlanAnswer, RunLine, Segment, ToolKind, bubble_segments, edit_counts, edit_files, feed_scrollbar, gap_before, interrupts_on, is_backspace, is_paste, is_shift_tab, jumps_on,
-        known_mode_info, markdown_to_plain, menu_entries, mode_entries, mode_info, model_entries, model_label, next_mode, plan_answer, plan_of, run_bounds, run_overview, shorten_cd, skill_loaded,
-        skill_text, summarize_run, tool_header, tool_summary, words_width, writable,
+        known_mode_info, markdown_to_plain, menu_entries, mode_entries, mode_info, model_entries, model_label, next_mode, plan_answer, plan_of, run_bounds, run_overview, shell_command,
+        shell_hint_words, shorten_cd, skill_loaded, skill_text, summarize_run, tool_header, tool_summary, words_width, writable,
     };
     use gpui::Keystroke;
     use serde_json::json;
@@ -3160,15 +3227,38 @@ mod tests {
         assert!(!is_shift_tab(&Keystroke::parse("tab").unwrap()) && !is_shift_tab(&Keystroke::parse("cmd-shift-tab").unwrap()));
     }
 
+    /// t-gl6xmkls: a Reply that starts with `!` is a shell command, as in Claude Code's bash mode.
+    #[test]
+    fn a_reply_that_starts_with_a_bang_is_a_shell_command() {
+        assert_eq!(shell_command("!git status"), Some("git status"));
+        assert_eq!(shell_command("  ! ls -la \n"), Some("ls -la"));
+        assert_eq!(shell_command("!"), None, "a bang alone is a message");
+        assert_eq!(shell_command("hi !there"), None);
+        let session = json!({"path": "/home/demo/code/api", "machine": "box"});
+        assert_eq!(shell_hint_words(&session), "Shell command: runs in api on box. The agent sees it with your next message.");
+    }
+
+    /// A person's `!` row stands alone with its command as the title; the agent's tool calls around it keep their run.
+    #[test]
+    fn a_persons_shell_row_is_its_own_row_titled_with_the_command() {
+        let bang = json!({"id": "shell-1", "kind": "tool", "tool": {"name": "!", "kind": "shell", "status": "done", "input": {"command": "git status"}}});
+        let bash = json!({"id": "b1", "kind": "tool", "tool": {"name": "Bash", "kind": "shell", "status": "done", "input": {"command": "ls"}}});
+        assert_eq!(tool_header(&bang["tool"]).1, "! git status");
+        let items = [bash.clone(), bang, bash];
+        assert_eq!((run_bounds(&items, 0), run_bounds(&items, 1), run_bounds(&items, 2)), (0..1, 1..2, 2..3));
+    }
+
     #[test]
     fn esc_interrupts_only_a_working_agent_in_the_conversation_view() {
         let esc = Keystroke::parse("escape").unwrap();
-        assert!(interrupts_on(&esc, &json!({"view": "conversation", "status": "working"})));
-        assert!(interrupts_on(&esc, &json!({"view": "conversation", "status": "blocked"})));
-        assert!(!interrupts_on(&esc, &json!({"view": "conversation", "status": "idle"})));
-        assert!(!interrupts_on(&esc, &json!({"view": "terminal", "status": "working"})));
-        assert!(!interrupts_on(&Keystroke::parse("cmd-escape").unwrap(), &json!({"view": "conversation", "status": "working"})));
-        assert!(!interrupts_on(&Keystroke::parse("enter").unwrap(), &json!({"view": "conversation", "status": "working"})));
+        assert!(interrupts_on(&esc, &json!({"view": "conversation", "status": "working"}), &[]));
+        assert!(interrupts_on(&esc, &json!({"view": "conversation", "status": "blocked"}), &[]));
+        assert!(!interrupts_on(&esc, &json!({"view": "conversation", "status": "idle"}), &[]));
+        assert!(!interrupts_on(&esc, &json!({"view": "terminal", "status": "working"}), &[]));
+        assert!(!interrupts_on(&Keystroke::parse("cmd-escape").unwrap(), &json!({"view": "conversation", "status": "working"}), &[]));
+        assert!(!interrupts_on(&Keystroke::parse("enter").unwrap(), &json!({"view": "conversation", "status": "working"}), &[]));
+        let running = [json!({"id": "shell-1", "kind": "tool", "tool": {"name": "!", "kind": "shell", "status": "running", "input": {"command": "sleep 9"}}})];
+        assert!(interrupts_on(&esc, &json!({"view": "conversation", "status": "idle"}), &running), "Esc stops a running ! command while the agent rests");
     }
 
     #[test]
@@ -3672,6 +3762,38 @@ mod tests {
         let view = pane.read_with(cx, |p, _| p.0.clone());
         redraw(cx);
         (view, cx)
+    }
+
+    /// t-gl6xmkls: a `!` in the composer swaps the context line for where the command runs, in the same place, and
+    /// taking it out brings the line back.
+    #[gpui::test]
+    fn a_bang_in_the_composer_shows_where_the_command_runs(cx: &mut gpui::TestAppContext) {
+        use crate::daemon;
+        use gpui::AppContext as _;
+        cx.update(gpui_base::init);
+        let session = "s-bang-test";
+        daemon::set_conversation(session, None, json!({"view": "conversation", "agent": "claude", "status": "idle", "items": []}));
+        let (pane, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| super::ConversationView::from_props(&json!({"session": session}), window, cx));
+            Pane(view)
+        });
+        let view = pane.read_with(cx, |p, _| p.0.clone());
+        redraw(cx);
+        let context = cx.debug_bounds("conversation-context").expect("the context line");
+        assert!(cx.debug_bounds("conversation-shell-hint").is_none());
+        let typed = |text: &'static str, view: &gpui::Entity<super::ConversationView>, cx: &mut gpui::VisualTestContext| {
+            view.update_in(cx, |view, window, cx| {
+                view.composer.update(cx, |s, cx| s.set_value(text, window, cx));
+                view.composer_changed(cx);
+            });
+            redraw(cx);
+        };
+        typed("!ls", &view, cx);
+        let hint = cx.debug_bounds("conversation-shell-hint").expect("the shell hint");
+        assert!(cx.debug_bounds("conversation-context").is_none(), "the hint takes the context line's place");
+        assert_eq!(hint.top(), context.top(), "nothing moves");
+        typed("ls", &view, cx);
+        assert!(cx.debug_bounds("conversation-context").is_some() && cx.debug_bounds("conversation-shell-hint").is_none());
     }
 
     fn question(text: &str, multi: bool) -> serde_json::Value {
