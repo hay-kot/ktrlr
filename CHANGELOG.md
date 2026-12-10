@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.221] - 2026-12-10
+
 ### Platforms
 
 #### Features
