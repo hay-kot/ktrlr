@@ -172,6 +172,8 @@ pub enum Fence {
     },
     /// The reader's own header, which it puts first in the document (`reader::with_header`).
     Header(super::reader::Header),
+    /// The reader's own end block, which it puts last (`reader::document`).
+    End,
 }
 
 pub fn parse(lang: &str, body: &str) -> Option<Fence> {
@@ -296,6 +298,11 @@ pub fn extensions_with(column: ColumnWidth, full_screen: Option<OpenFullScreen>,
                 let header = serde_json::from_str::<super::reader::Header>(&code.value).ok().filter(|_| first)?;
                 return Some(MarkdownNode::new(NODE, Fence::Header(header)).text(String::new()).markdown(String::new()));
             }
+            // Only the reader's own end block, which it puts on the last lines; the same fence further up is code.
+            if code.lang.as_deref() == Some(super::reader::END_LANG) {
+                let last = code.position.as_ref().is_some_and(|p| p.end.line >= cx.source().lines().count());
+                return (last && code.value.is_empty()).then(|| MarkdownNode::new(NODE, Fence::End).text(String::new()).markdown(String::new()));
+            }
             // Column 1: a fence at the top of the document, not inside a list item or a quote.
             if code.position.as_ref().is_some_and(|p| p.start.column != 1) {
                 return None;
@@ -329,6 +336,7 @@ pub fn extensions_with(column: ColumnWidth, full_screen: Option<OpenFullScreen>,
                 }
                 Some(Fence::Invalid { lang, error, source }) => render_invalid(lang, error, source),
                 Some(Fence::Header(header)) => super::reader::render_header(header, window, cx),
+                Some(Fence::End) => super::reader::render_end(),
                 None => div().into_any_element(),
             }
         })

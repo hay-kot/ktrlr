@@ -427,7 +427,7 @@ impl DriveView {
         let (Some(state), Some(Load::Ready(doc))) = (&self.markdown, &self.document) else { return None };
         let prefix = reader::with_header(&header(doc), "").len();
         // The selection belongs to the text of the last parse, which trails a document that was just read again.
-        if state.read(cx).rendered_text().source().len() != prefix + doc.body.len() {
+        if state.read(cx).rendered_text().source().len() != reader::document(&header(doc), &doc.body).len() {
             return None;
         }
         quoted(&doc.body, range, prefix)
@@ -491,11 +491,10 @@ impl DriveView {
         if !self.comments.dirty && self.comments.painted.as_ref() == Some(&rendered) {
             return;
         }
-        let expected = reader::with_header(&header(doc), &doc.body);
-        if rendered.source() != expected {
+        if rendered.source() != reader::document(&header(doc), &doc.body) {
             return;
         }
-        let prefix = expected.len() - doc.body.len();
+        let prefix = reader::with_header(&header(doc), "").len();
         let path = doc.path.clone();
         let finds = match &self.find {
             Some(find) if find.is_for(&path) => search::find_ranges(rendered.as_str(), &find.terms),

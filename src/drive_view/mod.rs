@@ -1244,7 +1244,7 @@ impl DriveView {
             }
             _ => {
                 self.web = None;
-                let text = reader::with_header(&header(&doc), &doc.body);
+                let text = reader::document(&header(&doc), &doc.body);
                 match &self.markdown {
                     Some(state) => state.update(cx, |s, cx| s.set_text(&text, cx)),
                     None => {
@@ -4780,6 +4780,23 @@ mod tests {
         draw(cx);
         draw(cx);
         (shelf, view, cx)
+    }
+
+    /// t-habmgjjo: the reader leaves room after a document's last line, so its end scrolls up off the pane's bottom
+    /// edge. The same fence written in the body is the person's code, not room.
+    #[gpui::test]
+    fn a_document_ends_with_room_after_its_last_line(cx: &mut gpui::TestAppContext) {
+        let body = format!("# Plan\n\n```{0}\nmy code\n```\n\nThe last line.\n", super::reader::END_LANG);
+        let (_, view, cx) = commented(cx, &body, vec![], vec![]);
+        let end = cx.debug_bounds("drive-doc-end").expect("the end block is drawn");
+        let reader = super::reader::settings();
+        let lines = end.size.height / crate::settings::z(reader.text_size * reader.line_spacing);
+        assert!((lines - 10.0).abs() < 0.01, "ten lines of room: {lines}");
+        let title = cx.debug_bounds("drive-doc-title").expect("the header shows the title");
+        assert!(end.top() > title.bottom(), "the room comes after the text");
+        select_all(&view, cx);
+        let text = view.read_with(cx, |v, cx| v.markdown.as_ref().unwrap().read(cx).selected_text());
+        assert!(text.contains("my code") && text.trim_end().ends_with("The last line."), "a fence of that name in the body is the person's code: {text:?}");
     }
 
     fn select_all(view: &gpui::Entity<DriveView>, cx: &mut gpui::VisualTestContext) {

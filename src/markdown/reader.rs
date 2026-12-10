@@ -117,6 +117,14 @@ pub fn view(state: &Entity<TextViewState>, options: Options, cx: &App) -> TextVi
 /// Markdown, so it scrolls away with the text and the long view stays virtualized.
 pub const HEADER_LANG: &str = "ktrlr-doc-header";
 
+/// The fence language of the reader's end block (`document`): room after the last line, so the end of a document
+/// scrolls up off the pane's bottom edge (Hayden, t-habmgjjo), as an editor's scroll-past-end does.
+/// It is part of the Markdown for the same reason as the header: the list scrolls it with the text.
+pub const END_LANG: &str = "ktrlr-doc-end";
+
+/// How much room the end block leaves, in lines of body text.
+const END_LINES: f32 = 10.0;
+
 /// What the header block shows: a Properties row (the front matter rows, folded under it, and
 /// when the file last changed), then the title when the body does not open with it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -135,6 +143,42 @@ pub struct Header {
 pub fn with_header(header: &Header, body: &str) -> String {
     let json = serde_json::to_string(header).expect("a header is JSON");
     format!("```{HEADER_LANG}\n{json}\n```\n\n{body}")
+}
+
+/// The whole document the reader shows: the header block, `body` at `with_header(header, "").len()`, then the
+/// end block.
+pub fn document(header: &Header, body: &str) -> String {
+    let close = open_fence(body).map(|fence| format!("\n{fence}")).unwrap_or_default();
+    format!("{}{close}\n\n```{END_LANG}\n```\n", with_header(header, body))
+}
+
+/// The fence that closes a code block `body` leaves open, if it does. An open block runs to the end of
+/// the document, so closing it after the body reads the same and keeps the end block out of it.
+fn open_fence(body: &str) -> Option<String> {
+    let mut open: Option<(char, usize)> = None;
+    for line in body.lines() {
+        let trimmed = line.trim_start_matches(' ');
+        if line.len() - trimmed.len() > 3 {
+            continue;
+        }
+        let Some(mark) = trimmed.chars().next().filter(|c| *c == '`' || *c == '~') else { continue };
+        let run = trimmed.chars().take_while(|c| *c == mark).count();
+        if run < 3 {
+            continue;
+        }
+        match open {
+            None if mark == '~' || !trimmed[run..].contains('`') => open = Some((mark, run)),
+            Some((open_mark, open_run)) if mark == open_mark && run >= open_run && trimmed[run..].trim().is_empty() => open = None,
+            _ => {}
+        }
+    }
+    open.map(|(mark, run)| mark.to_string().repeat(run))
+}
+
+/// The empty room the end block draws.
+pub fn render_end() -> AnyElement {
+    let reader = settings();
+    div().debug_selector(|| "drive-doc-end".into()).h(z(reader.text_size * reader.line_spacing * END_LINES)).into_any_element()
 }
 
 pub fn render_header(header: &Header, window: &mut Window, cx: &mut App) -> AnyElement {
@@ -336,12 +380,25 @@ mod tests {
     }
 
     #[test]
+    fn an_open_code_block_is_closed_before_the_end_block() {
+        assert_eq!(super::open_fence("text\n\n```mermaid\ngraph TD\n"), Some("```".into()));
+        assert_eq!(super::open_fence("````md\n```\nstill code\n"), Some("````".into()), "a shorter fence does not close it");
+        assert_eq!(super::open_fence("~~~\n```\n"), Some("~~~".into()));
+        assert_eq!(super::open_fence("```rust\nfn a() {}\n```\n"), None);
+        assert_eq!(super::open_fence("    ```\nindented is code, not a fence\n"), None);
+        let doc = super::document(&super::Header::default(), "```\nopen");
+        assert!(doc.ends_with(&format!("```\nopen\n```\n\n```{}\n```\n", super::END_LANG)), "{doc:?}");
+    }
+
+    #[test]
     fn the_header_block_round_trips_and_text_centers() {
         use gpui::px;
         let header = super::Header { title: Some("A `tick` ```".into()), updated: Some("Dec 5".into()), rows: vec![("k".into(), "v\n```".into())] };
         let doc = super::with_header(&header, "# Body\n");
         let (fence, body) = doc.split_once("\n```\n\n").unwrap();
         assert_eq!(body, "# Body\n");
+        let whole = super::document(&header, "# Body\n");
+        assert_eq!(whole.strip_prefix(&doc), Some(format!("\n\n```{}\n```\n", super::END_LANG).as_str()), "the end block follows the body");
         let json = fence.strip_prefix(&format!("```{}\n", super::HEADER_LANG)).unwrap();
         assert!(!json.contains('\n'));
         assert_eq!(serde_json::from_str::<super::Header>(json).unwrap(), header);

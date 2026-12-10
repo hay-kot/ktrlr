@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Drive
+
+#### Fixes
+
+- A Markdown document in Drive ends with room after its last line, so the end scrolls up off the bottom edge instead of sitting against it.
+
 ## [0.1.218] - 2026-12-10
 
 ### Drive
