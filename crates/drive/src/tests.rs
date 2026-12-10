@@ -72,7 +72,11 @@ fn read_splits_front_matter() {
     assert_eq!(doc.kind, EntryKind::Markdown);
     assert_eq!(doc.title.as_deref(), Some("The plan"));
     assert_eq!(doc.front_matter.unwrap(), serde_json::json!({"title": "The plan", "tags": ["a", "b"]}));
-    assert_eq!(doc.body, "# Heading\nbody\n");
+    assert_eq!((doc.body.as_str(), doc.body_offset), ("# Heading\nbody\n", 4));
+
+    write(root.path(), "shared/empty.md", "---\n---\nbody\n");
+    let doc = root.read("shared", "empty.md").unwrap();
+    assert_eq!((doc.front_matter, doc.body.as_str()), (Some(serde_json::json!({})), "body\n"), "an empty block is empty front matter");
 }
 
 #[test]
@@ -121,6 +125,8 @@ fn unsafe_paths_are_invalid() {
         ("workspaces", "x.md"),
         ("shared/extra", "notes.md"),
         ("shared", ""),
+        ("hay-kot/ktrlr", "plans\\x.md"),
+        ("hay-kot/ktrlr", "plans/x\0.md"),
     ] {
         assert!(matches!(root.read(project, path), Err(DriveError::Invalid(_))), "{project} {path}");
     }
@@ -200,6 +206,8 @@ fn a_range_never_splits_a_character() {
     for length in 1..=6 {
         assert_eq!(pages(&root, "wide.md", length).iter().map(|p| p.text.as_str()).collect::<String>(), text, "length {length}");
     }
+    let cuts: Vec<_> = pages(&root, "wide.md", 4).into_iter().take(4).map(|p| p.text).collect();
+    assert_eq!(cuts, ["aé", "€", "😀", "baé"], "a page holds every whole character that fits");
     let inside = root.read_range("shared", "wide.md", 2, 4).unwrap();
     assert_eq!((inside.offset, inside.text.as_str()), (3, "€"), "an offset inside é starts at the next character");
     for offset in 0..text.len() as u64 {
@@ -238,6 +246,7 @@ fn a_changed_path_lands_in_its_project_or_the_project_list() {
     assert_eq!(locate(Path::new("hay-kot/ktrlr")), project("hay-kot/ktrlr", None));
     assert_eq!(locate(Path::new("shared/notes.md")), project("shared", Some("notes.md")));
     assert_eq!(locate(Path::new("shared")), project("shared", None));
+    assert_eq!(locate(Path::new("./shared/notes.md")), project("shared", Some("notes.md")));
     assert_eq!(locate(Path::new("workspaces/home/a.md")), project("workspaces/home", Some("a.md")));
     for above in ["", "hay-kot", "workspaces"] {
         assert_eq!(locate(Path::new(above)), Located::Projects, "{above:?}");
@@ -388,6 +397,24 @@ fn rename_project_moves_the_folder_and_replaces_only_an_empty_target() {
     assert!(!root.rename_project("workspaces/none", "workspaces/other").unwrap(), "no folder, nothing to move");
     assert!(!dir.path().join("workspaces/other").exists());
     assert!(matches!(root.rename_project("workspaces/lab", "workspaces/a/b"), Err(DriveError::Invalid(_))));
+
+    assert!(root.rename_project("workspaces/lab", "workspaces/new").unwrap(), "a target that does not exist is made");
+    assert!(dir.path().join("workspaces/new/plans/a.md").is_file());
+}
+
+#[test]
+fn rename_project_refuses_a_file_on_either_side_and_reports_a_broken_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Root::new(dir.path());
+    write(dir.path(), "workspaces/file", "not a folder");
+    write(dir.path(), "workspaces/home/a.md", "# a\n");
+    assert!(matches!(root.rename_project("workspaces/file", "workspaces/lab"), Err(DriveError::Invalid(m)) if m.contains("not a folder")));
+    assert!(!dir.path().join("workspaces/lab").exists());
+    assert!(matches!(root.rename_project("workspaces/home", "workspaces/file"), Err(DriveError::Invalid(m)) if m.contains("not a folder")));
+
+    write(dir.path(), "shared", "a file where a folder belongs");
+    let under_a_file = Root::new(dir.path().join("shared"));
+    assert!(matches!(under_a_file.rename_project("workspaces/a", "workspaces/b"), Err(DriveError::Io { .. })), "only a missing folder means nothing to move");
 }
 
 #[test]
@@ -432,6 +459,12 @@ fn file_bytes_reads_any_absolute_path_as_bytes_with_its_mime() {
     let file = file_bytes(&dir.path().join("logo.png")).unwrap();
     assert_eq!((file.bytes.as_slice(), file.mime), (&[0x89, b'P', b'N', b'G', 0x00, 0xff][..], "image/png"));
     assert!(matches!(file_bytes(Path::new("logo.png")), Err(DriveError::Invalid(_))));
+    let big = dir.path().join("big.bin");
+    let handle = fs::File::create(&big).unwrap();
+    handle.set_len(MAX_FILE_BYTES).unwrap();
+    assert_eq!(file_bytes(&big).unwrap().bytes.len() as u64, MAX_FILE_BYTES, "a file of exactly the cap is read");
+    handle.set_len(MAX_FILE_BYTES + 1).unwrap();
+    assert!(matches!(file_bytes(&big), Err(DriveError::TooLarge { .. })));
     assert!(matches!(file_bytes(dir.path()), Err(DriveError::Invalid(_))));
     assert!(matches!(file_bytes(&dir.path().join("gone.png")), Err(DriveError::NotFound(_))));
 }
