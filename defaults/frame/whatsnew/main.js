@@ -3,7 +3,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
 import { inkOn, theme, props, closeOverlay, presentUpdateNotes, updates, shell } from "ktrlr";
-import { versionHeader, releaseItems } from "ktrlr-ui";
+import { versionHeader, releaseItems, devReleases } from "ktrlr-ui";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
@@ -12,6 +12,7 @@ const RADIUS = shell().radius;
 export default class WhatsNew extends View {
   init(_props, cx) {
     this.notes = props()?.notes ?? [];
+    this.devOpen = new Set();
     presentUpdateNotes(this.notes.filter(n => n.spotlight).map(n => n.version));
     this.handle = cx.focus_handle();
     this.handle.focus();
@@ -28,9 +29,15 @@ export default class WhatsNew extends View {
       const current = updates().notes?.find(n => n.version === note.version) ?? note;
       const entry = v_flex().gap(16);
       if (i > 0) entry.mt(10).pt(26).border_t(1).border_color(t.border);
+      const dev = devReleases(t, current, { open: this.devOpen.has(note.version), width: this.notesWidth, onToggle: (open, cx) => {
+        if (open) this.devOpen.add(note.version);
+        else this.devOpen.delete(note.version);
+        cx.notify();
+      } });
       entry
         .child(versionHeader(t, note))
         .child(releaseItems(t, current, { width: this.notesWidth, onSizeChange: (size, cx) => { this.notesWidth = size.width; cx.notify(); } }));
+      if (dev) entry.child(dev);
       body.child(entry);
     }
     return body;

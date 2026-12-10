@@ -2276,6 +2276,42 @@ fn the_updates_page_lists_every_release_and_the_whats_new_window_draws_them_alik
     assert!(tree.contains("Oct 26") && !tree.contains("2026-10-26"));
 }
 
+/// Release channels slice 6: on stable, one merged entry per stable release, its dev releases in a fold. Drawn by the real
+/// runtime, folded and open, because each dev release draws the same version's items a second time.
+#[gpui::test]
+fn a_stable_release_draws_its_span_and_folds_its_dev_releases_in_both_views(cx: &mut TestAppContext) {
+    cx.update(ktrlr_shell::init);
+    let staged = Staged::new();
+    let item = |area: &str, text: &str| json!({"area": area, "section": "Features", "markdown": text, "marker": null, "fixed": false, "media": []});
+    let dev = |version: &str, text: &str| json!({"version": version, "date": "2026-10-25", "items": [item("Sessions", text)], "spotlight": false});
+    let stable = json!({
+        "version": "1.8.0", "date": "2026-10-26", "spotlight": true, "state": "installed",
+        "items": [{"area": "", "section": "Known issues", "markdown": "Search misses folders (t-abc)", "marker": null, "fixed": false, "media": []}, item("Sessions", "Merged first"), item("Sessions", "Merged second")],
+        "stable": {"since": "1.5.0", "covers": ["1.7.0", "1.8.0"]},
+        "dev": [dev("1.8.0", "Dev newest"), dev("1.7.0", "Dev older")],
+    });
+    let notes = json!([stable, {"version": "1.5.0", "date": "2026-10-20", "items": [item("", "Old")], "spotlight": false, "stable": {"since": null, "covers": ["1.5.0"]}}]);
+    let update = updates("current", "current");
+    for (open, script) in [(false, ""), (true, "this.devOpen = new Set([\"1.8.0\"]);")] {
+        let mut p = props();
+        p["section"] = json!("updates");
+        let setup = format!("this.releases = {{ notes: {notes} }}; this.releasesShown = 8; {script}");
+        // The same notes from the async read too, so it can't land after the setup and change the page.
+        let mut values = fixture(true, p, update.clone());
+        values.insert("releaseNotes".into(), notes.clone());
+        let tree = describe_with_values(cx, &staged, "frame/settings", values, Some(&setup)).unwrap_or_else(|e| panic!("settings, open {open}: {e:#}"));
+        assert!(tree.contains("Stable 1.8.0") && tree.contains("2 dev releases since 1.5.0") && tree.contains("The first stable release"), "{tree}");
+        assert!(tree.contains("Merged first") && tree.contains("Known issues"), "{tree}");
+        assert_eq!(tree.contains("Show the 2 dev releases"), !open, "{tree}");
+        assert_eq!(tree.contains("Dev newest") && tree.contains("Dev older") && tree.contains("Hide the dev releases"), open, "{tree}");
+        let mut p = props();
+        p["notes"] = json!([notes[0].clone()]);
+        let tree = describe(cx, &staged, "frame/whatsnew", true, p, update.clone(), Some(script)).unwrap_or_else(|e| panic!("whatsnew, open {open}: {e:#}"));
+        assert!(tree.contains("Stable 1.8.0") && tree.contains("Merged second"), "{tree}");
+        assert_eq!(tree.contains("Dev older"), open, "{tree}");
+    }
+}
+
 #[gpui::test]
 fn the_welcome_says_why_next_waits_for_the_daemon(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);

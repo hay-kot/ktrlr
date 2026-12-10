@@ -11,6 +11,32 @@ pub struct Note {
     pub date: String,
     pub items: Vec<Item>,
     pub spotlight: bool,
+    /// A stable release's merged entry (`stable-<version>.md`): the dev releases it covers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stable: Option<Stable>,
+    /// On a stable entry, the notes of the dev releases it covers that this build knows, newest
+    /// first, for the disclosure under it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dev: Vec<Note>,
+}
+
+/// What `<!-- stable since <last>: <versions> -->` (or `<!-- stable first: <version> -->`) says,
+/// as `scripts/changelog.ts` `stableNotes` writes it.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+pub struct Stable {
+    /// The stable before this one; none for the first.
+    pub since: Option<String>,
+    /// The dev versions merged into this entry, oldest first.
+    pub covers: Vec<String>,
+}
+
+fn stable_comment(line: &str) -> Option<Stable> {
+    let (head, versions) = line.strip_prefix("<!-- stable ")?.strip_suffix("-->")?.split_once(':')?;
+    let since = match head.trim() {
+        "first" => None,
+        head => Some(head.strip_prefix("since ")?.trim().to_owned()),
+    };
+    Some(Stable { since, covers: versions.split_whitespace().map(str::to_owned).collect() })
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -96,6 +122,8 @@ fn parse_for_os(text: &str, os: &str) -> Vec<Note> {
         } else if let Some(note) = notes.last_mut() {
             if let Some(platforms) = line.strip_prefix("<!-- spotlight ").and_then(|s| s.strip_suffix("-->")) {
                 note.spotlight |= applies(platforms);
+            } else if let Some(stable) = stable_comment(line) {
+                note.stable = Some(stable);
             } else if let Some(heading) = line.strip_prefix("#### ").or_else(|| line.strip_prefix("### ").filter(|_| !opens_area(lines.clone()))) {
                 fixed = matches!(heading.trim(), "Fixes" | "Fixed");
                 section = if fixed { "Fixes".to_owned() } else { heading.trim().to_owned() };
@@ -165,6 +193,7 @@ impl Launch {
 
 static LAUNCH: Mutex<Option<Launch>> = Mutex::new(None);
 static FETCHED: Mutex<Option<Vec<Note>>> = Mutex::new(None);
+static STABLE: Mutex<Option<Vec<Note>>> = Mutex::new(None);
 static MEDIA: LazyLock<Mutex<MediaCache>> = LazyLock::new(|| Mutex::new(MediaCache::default()));
 
 fn path(name: &str) -> std::path::PathBuf {
@@ -217,15 +246,56 @@ pub fn has(version: &str) -> bool {
     all().iter().any(|note| note.version == version)
 }
 
-fn all() -> Vec<Note> {
-    let mut notes = parse(include_str!("../CHANGELOG.md"));
-    let fetched = FETCHED.lock().unwrap().get_or_insert_with(|| std::fs::read_to_string(path("update-notes-cache.md")).map(|s| parse(&s)).unwrap_or_default()).clone();
-    // The running binary's curated notes win over cached copies of its releases.
-    for note in fetched {
-        if !notes.iter().any(|n| n.version == note.version) {
-            notes.push(note);
-        }
+/// Keeps a fetched `stable-<version>.md`. Each holds one entry, so the cache file is the entries
+/// one after another.
+pub fn cache_stable(text: &str) {
+    let fetched: Vec<Note> = parse(text).into_iter().filter(|note| note.stable.is_some()).collect();
+    if fetched.is_empty() {
+        return;
     }
+    let mut known = stable_notes();
+    if fetched.iter().all(|note| known.iter().any(|k| k.version == note.version)) {
+        return;
+    }
+    let new: Vec<Note> = fetched.into_iter().filter(|note| !known.iter().any(|k| k.version == note.version)).collect();
+    known.extend(new);
+    std::thread::spawn({
+        let notes = known.clone();
+        move || fetch_media(&notes)
+    });
+    *STABLE.lock().unwrap() = Some(known);
+    let file = path("update-notes-stable.md");
+    let previous = std::fs::read_to_string(&file).unwrap_or_default();
+    let joined = if previous.trim().is_empty() { text.to_owned() } else { format!("{}\n\n{text}", previous.trim_end()) };
+    if let Err(e) = std::fs::write(file, joined) {
+        tracing::warn!("stable notes cache: {e}");
+    }
+}
+
+pub fn has_stable(version: &str) -> bool {
+    stable_notes().iter().any(|note| note.version == version)
+}
+
+fn stable_notes() -> Vec<Note> {
+    STABLE.lock().unwrap().get_or_insert_with(|| std::fs::read_to_string(path("update-notes-stable.md")).map(|s| parse(&s)).unwrap_or_default()).clone()
+}
+
+/// The notes as the channel shows them. Dev: one entry per release. Stable: each stable's merged
+/// entry in place of the dev releases it covers, which ride along under it. A dev release no
+/// stable entry covers keeps its own entry (an older release, or a stable whose notes never came),
+/// except one past the running build: on stable it is not coming.
+fn for_channel(dev: Vec<Note>, stable: &[Note], channel: crate::settings::UpdateChannel, running: &str) -> Vec<Note> {
+    if channel == crate::settings::UpdateChannel::Dev {
+        return dev;
+    }
+    let covers = |note: &Note, version: &str| note.stable.as_ref().is_some_and(|s| s.covers.iter().any(|v| v == version));
+    let mut shown: Vec<Note> = stable.iter().map(|entry| Note { dev: dev.iter().filter(|note| covers(entry, &note.version)).cloned().collect(), ..entry.clone() }).collect();
+    shown.extend(dev.into_iter().filter(|note| !stable.iter().any(|entry| covers(entry, &note.version)) && !crate::update::newer(&note.version, running)));
+    newest_first(&mut shown);
+    shown
+}
+
+fn newest_first(notes: &mut [Note]) {
     notes.sort_by(|a, b| {
         if crate::update::newer(&a.version, &b.version) {
             std::cmp::Ordering::Less
@@ -235,6 +305,22 @@ fn all() -> Vec<Note> {
             std::cmp::Ordering::Equal
         }
     });
+}
+
+fn shown(channel: crate::settings::UpdateChannel) -> Vec<Note> {
+    for_channel(all(), &stable_notes(), channel, env!("CARGO_PKG_VERSION"))
+}
+
+fn all() -> Vec<Note> {
+    let mut notes = parse(include_str!("../CHANGELOG.md"));
+    let fetched = FETCHED.lock().unwrap().get_or_insert_with(|| std::fs::read_to_string(path("update-notes-cache.md")).map(|s| parse(&s)).unwrap_or_default()).clone();
+    // The running binary's curated notes win over cached copies of its releases.
+    for note in fetched {
+        if !notes.iter().any(|n| n.version == note.version) {
+            notes.push(note);
+        }
+    }
+    newest_first(&mut notes);
     notes
 }
 
@@ -315,14 +401,14 @@ impl MediaCache {
 }
 
 pub fn notes(target: Option<&str>) -> Vec<Note> {
-    let notes = with_media(all());
+    let notes = with_media(shown(crate::update::picked_channel()));
     LAUNCH.lock().unwrap().as_ref().map(|l| l.range(&notes, target)).unwrap_or_default()
 }
 
 /// Every release's notes, newest first, for Settings > Updates. Only this binary's notes and
 /// the cached feed: it never waits on the network.
 pub fn feed() -> Vec<FeedNote> {
-    marked(with_media(all()), env!("CARGO_PKG_VERSION"))
+    marked(with_media(shown(crate::update::channel())), env!("CARGO_PKG_VERSION"))
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -352,6 +438,7 @@ fn marked(notes: Vec<Note>, running: &str) -> Vec<FeedNote> {
 /// Keeps the media already on disk, as local paths; the rest is still downloading or failed.
 fn with_media(mut notes: Vec<Note>) -> Vec<Note> {
     for note in &mut notes {
+        note.dev = with_media(std::mem::take(&mut note.dev));
         for item in &mut note.items {
             item.media = item
                 .media
@@ -380,7 +467,7 @@ pub fn changed() -> bool {
 }
 
 pub fn presented(versions: &[String]) {
-    let known = all();
+    let known = shown(crate::update::picked_channel());
     if let Some(l) = LAUNCH.lock().unwrap().as_mut() {
         for version in versions {
             if known.iter().any(|n| n.version == *version && n.spotlight) && !l.record.presented.contains(version) {
@@ -611,6 +698,71 @@ mod tests {
         assert_eq!(notes[1].items[0].markdown, "Another thing");
         assert!(!notes[1].items[0].fixed);
         assert_eq!(parse(include_str!("../CHANGELOG.md"))[0].version, env!("CARGO_PKG_VERSION"));
+    }
+
+    fn stable_fixture() -> Vec<Note> {
+        parse(
+            "## [1.8.0] - 2026-10-24\n\n<!-- stable since 1.5.0: 1.7.0 1.8.0 -->\n\n<!-- spotlight -->\n\n### Known issues\n\n- Search misses folders (t-abc)\n\n### Sessions\n\n#### Features\n\n- New thing\n- Another thing\n\n## [1.5.0] - 2026-10-20\n\n<!-- stable first: 1.5.0 -->\n\n### Other\n\n#### Features\n\n- Old thing\n",
+        )
+    }
+    fn versions(notes: &[Note]) -> Vec<&str> {
+        notes.iter().map(|n| n.version.as_str()).collect()
+    }
+
+    #[test]
+    fn a_stable_entry_names_the_dev_releases_it_covers() {
+        let notes = stable_fixture();
+        assert_eq!(notes[0].stable, Some(Stable { since: Some("1.5.0".into()), covers: vec!["1.7.0".into(), "1.8.0".into()] }));
+        assert!(notes[0].spotlight);
+        let shape: Vec<_> = notes[0].items.iter().map(|i| (i.area.as_str(), i.section.as_str(), i.markdown.as_str())).collect();
+        assert_eq!(
+            shape,
+            [("", "Known issues", "Search misses folders (t-abc)"), ("Sessions", "Features", "New thing"), ("Sessions", "Features", "Another thing")],
+            "Known issues has no kind under it, so it is one"
+        );
+        assert_eq!(notes[1].stable, Some(Stable { since: None, covers: vec!["1.5.0".into()] }), "the first stable");
+        assert_eq!(parse(include_str!("../CHANGELOG.md")).iter().filter(|n| n.stable.is_some()).count(), 0, "a dev entry is no stable one");
+        for comment in ["<!-- stable since 1.5.0 1.7.0 -->", "<!-- stable 1.7.0 -->", "<!-- stablefirst: 1.7.0 -->", "<!-- stable since: 1.7.0 -->"] {
+            assert_eq!(parse(&format!("## [1.8.0] - 2026-10-24\n{comment}\n- A thing\n"))[0].stable, None, "{comment}");
+        }
+    }
+
+    #[test]
+    fn dev_shows_every_release_on_its_own() {
+        let shown = for_channel(fixture(), &stable_fixture(), crate::settings::UpdateChannel::Dev, "1.8.0");
+        assert_eq!(versions(&shown), ["1.8.0", "1.7.0", "1.5.0"]);
+        assert!(shown.iter().all(|n| n.stable.is_none() && n.dev.is_empty()));
+    }
+
+    #[test]
+    fn stable_shows_one_entry_per_stable_with_its_dev_releases_under_it() {
+        let shown = for_channel(fixture(), &stable_fixture(), crate::settings::UpdateChannel::Stable, "1.8.0");
+        assert_eq!(versions(&shown), ["1.8.0", "1.5.0"]);
+        assert!(shown.iter().all(|n| n.stable.is_some()));
+        assert_eq!(versions(&shown[0].dev), ["1.8.0", "1.7.0"], "newest first, the dev entries as they shipped");
+        assert_eq!(versions(&shown[1].dev), ["1.5.0"]);
+        let json = serde_json::to_value(&shown[0]).unwrap();
+        assert_eq!((json["stable"]["since"].as_str(), json["dev"].as_array().map(Vec::len)), (Some("1.5.0"), Some(2)));
+        assert!(serde_json::to_value(&fixture()[0]).unwrap().get("dev").is_none(), "a dev entry carries no stable fields");
+    }
+
+    #[test]
+    fn stable_without_a_stables_notes_shows_its_dev_releases_but_none_past_the_running_build() {
+        let first_only: Vec<Note> = stable_fixture().into_iter().filter(|n| n.version == "1.5.0").collect();
+        let shown = for_channel(fixture(), &first_only, crate::settings::UpdateChannel::Stable, "1.7.0");
+        assert_eq!(versions(&shown), ["1.7.0", "1.5.0"], "1.8.0 is past the build and no stable brings it");
+        assert!(shown[0].stable.is_none() && shown[1].stable.is_some());
+        let none = for_channel(fixture(), &[], crate::settings::UpdateChannel::Stable, "1.8.0");
+        assert_eq!(versions(&none), ["1.8.0", "1.7.0", "1.5.0"]);
+    }
+
+    #[test]
+    fn whats_new_on_stable_shows_the_merged_entry_for_the_update() {
+        let shown = for_channel(fixture(), &stable_fixture(), crate::settings::UpdateChannel::Stable, "1.8.0");
+        let launch = from(Some("1.5.0"), "1.8.0", false);
+        let range = launch.range(&shown, None);
+        assert_eq!(versions(&range), ["1.8.0"]);
+        assert!(range[0].spotlight && range[0].stable.is_some());
     }
 
     /// Sessions write notes under [Unreleased] between releases, and scripts/release turns it into the version's entry.

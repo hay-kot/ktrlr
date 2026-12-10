@@ -1,7 +1,7 @@
 // The helpers every shipped mod shares, built in as `import { ... } from "ktrlr-ui"`.
 // One evaluated copy serves every mod in a runtime, so nothing here may hold
 // module-level state: a helper that needs a mod's state takes it as a parameter.
-import { div, image } from "gpui-kit";
+import { div, image, svg } from "gpui-kit";
 import { InputState, Input, v_flex, h_flex, TextView } from "gpui-base";
 import { layout, layoutOptions, run, setShared, settings, shared, theme, window, shell, Chip, SectionLabel } from "ktrlr";
 
@@ -369,10 +369,42 @@ export function releaseDate(date) {
 export function versionHeader(t, note, trailing) {
   const text = shell().text;
   const header = h_flex().gap(10).items_center()
-    .child(div().text_size(text.title).font_semibold().text_color(t.foreground).child(`Ktrlr ${note.version}`))
+    .child(div().text_size(text.title).font_semibold().text_color(t.foreground).child(`${note.stable ? "Stable" : "Ktrlr"} ${note.version}`))
     .child(div().text_size(text.body).text_color(t.dim).child(releaseDate(note.date)));
+  if (note.stable) header.child(div().text_size(text.body).text_color(t.dim).child(stableSpan(note.stable)));
   if (trailing) header.child(trailing);
   return header;
+}
+
+function stableSpan(stable) {
+  if (!stable.since) return "The first stable release";
+  const count = stable.covers.length;
+  return `${count} dev release${count === 1 ? "" : "s"} since ${stable.since}`;
+}
+
+/**
+ * Under a stable release's merged notes: the dev releases it covers, folded until `open`. Null for
+ * a note with none (a dev release, or a stable whose dev notes this build doesn't have).
+ */
+export function devReleases(t, note, { open = false, onToggle, width = 0, onSizeChange } = {}) {
+  const dev = note.dev ?? [];
+  if (!note.stable || !dev.length) return null;
+  const { text } = shell();
+  const label = open ? "Hide the dev releases" : `Show the ${dev.length} dev release${dev.length === 1 ? "" : "s"}`;
+  const toggle = h_flex().id(`rn-${note.version}-dev-toggle`).gap(6).items_center().cursor_pointer()
+    .text_size(text.body).text_color(t.dim).hover((s) => s.text_color(t.foreground))
+    .child(svg(open ? "icons/ui/chevron-down.svg" : "icons/ui/chevron-right.svg").flex_none().size(12).text_color(t.dim))
+    .child(label);
+  if (onToggle) toggle.on_click((_e, cx) => onToggle(!open, cx));
+  const block = v_flex().gap(16).child(toggle);
+  if (!open) return block;
+  const list = v_flex().gap(18).pl(16).border_l(1).border_color(t.border);
+  for (const release of dev) {
+    list.child(v_flex().gap(12)
+      .child(versionHeader(t, release))
+      .child(releaseItems(t, release, { key: `${note.version}-dev-${release.version}`, width, onSizeChange })));
+  }
+  return block.child(list);
 }
 
 /** The items by area, then kind, in the order the notes give them. Releases before v0.1.176 have one area, "". */
@@ -390,9 +422,9 @@ function releaseSections(items) {
   return areas;
 }
 
-function releaseItem(t, note, it, index, mediaWidth) {
+function releaseItem(t, key, it, index, mediaWidth) {
   const { text, radius } = shell();
-  const id = `rn-${note.version}-${index}`;
+  const id = `rn-${key}-${index}`;
   const line = h_flex().items_start().gap(8)
     .child(div().flex_none().mt(1).text_size(text.field).text_color(t.dim).child("\u2022"));
   if (it.marker) line.child(div().flex_none().mt(1).child(Chip.new(`${id}-marker`, { label: it.marker, tone: "neutral" })));
@@ -404,8 +436,8 @@ function releaseItem(t, note, it, index, mediaWidth) {
   return block;
 }
 
-export function releaseItems(t, note, { width = 0, onSizeChange } = {}) {
-  const body = v_flex().id(`release-items-${note.version}`).gap(18);
+export function releaseItems(t, note, { key = note.version, width = 0, onSizeChange } = {}) {
+  const body = v_flex().id(`release-items-${key}`).gap(18);
   if (onSizeChange) body.on_size_change(onSizeChange);
   const mediaWidth = width / settings().zoom;
   let index = 0;
@@ -415,8 +447,8 @@ export function releaseItems(t, note, { width = 0, onSizeChange } = {}) {
     if (area) group.child(div().text_size(text.field).font_semibold().text_color(t.foreground).child(area));
     for (const [name, items] of kinds) {
       const section = v_flex().gap(10);
-      if (name) section.child(SectionLabel.new(area ? `rn-${note.version}-${area}-${name}` : `rn-${note.version}-${name}`, { text: name }));
-      for (const it of items) section.child(releaseItem(t, note, it, index++, mediaWidth));
+      if (name) section.child(SectionLabel.new(area ? `rn-${key}-${area}-${name}` : `rn-${key}-${name}`, { text: name }));
+      for (const it of items) section.child(releaseItem(t, key, it, index++, mediaWidth));
       group.child(section);
     }
     body.child(group);

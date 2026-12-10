@@ -3,7 +3,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, ScrollHandle, InputState, Input, Popup, Switch } from "gpui-base";
 import { hc, exec, run, daemonMachines, daemonCall, knownAgents, openOverlay, theme, themes, features, fonts, updates, settings, layout, pages, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, pickFiles, pickFolder, soundProblem, props, closeOverlay, notify, window, plugins, releaseNotes, tint, TagInput, SwitchFace, SectionLabel, Chip, inkOn, shell } from "ktrlr";
-import { SideWidth, versionHeader, releaseItems } from "ktrlr-ui";
+import { SideWidth, versionHeader, releaseItems, devReleases } from "ktrlr-ui";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
@@ -3276,7 +3276,12 @@ export default class Settings extends View {
         p.updates = { ...(p.updates ?? {}), channel };
       });
       if (failed) notify({ ...failed, level: "needs" });
-      else run("app.check_updates");
+      else {
+        run("app.check_updates");
+        // Stable shows a stable's merged notes and dev each release, so the list follows the channel.
+        this.releases = null;
+        this.loadReleaseNotes(cx);
+      }
       cx.notify();
     });
   }
@@ -3312,16 +3317,27 @@ export default class Settings extends View {
     const mark = (note) => note.state === "installed"
       ? Chip.new(`st-release-installed-${note.version}`, { label: "Installed", tone: "success" })
       : note.state === "newer" ? Chip.new(`st-release-newer-${note.version}`, { label: "Newer", tone: "accent" }) : null;
-    const rows = shown.map((note) => v_flex()
-      .id(`st-release-${note.version}`)
-      .w_full().px(SETTING.padX).py(16).gap(14)
-      .when(note.state === "newer", (el) => el.bg(tint(t.accent, "wash")))
-      .child(versionHeader(t, note, mark(note)))
-      .child(releaseItems(t, note, { width: this.releasesWidth, onSizeChange: (size, cx) => {
-        if (size.width === this.releasesWidth) return;
-        this.releasesWidth = size.width;
+    const onSizeChange = (size, cx) => {
+      if (size.width === this.releasesWidth) return;
+      this.releasesWidth = size.width;
+      cx.notify();
+    };
+    // The stable releases whose dev releases are unfolded.
+    const devOpen = (this.devOpen ??= new Set());
+    const rows = shown.map((note) => {
+      const dev = devReleases(t, note, { open: devOpen.has(note.version), width: this.releasesWidth, onToggle: (open, cx) => {
+        if (open) devOpen.add(note.version);
+        else devOpen.delete(note.version);
         cx.notify();
-      } })));
+      } });
+      return v_flex()
+        .id(`st-release-${note.version}`)
+        .w_full().px(SETTING.padX).py(16).gap(14)
+        .when(note.state === "newer", (el) => el.bg(tint(t.accent, "wash")))
+        .child(versionHeader(t, note, mark(note)))
+        .child(releaseItems(t, note, { width: this.releasesWidth, onSizeChange }))
+        .when(!!dev, (el) => el.child(dev));
+    });
     block.child(this.card(t, rows));
     const left = r.notes.length - shown.length;
     if (left > 0) {

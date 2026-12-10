@@ -95,6 +95,11 @@ fn asset_url(releases: &str, version: &str, file: &str) -> String {
     format!("{releases}/download/v{version}/{file}")
 }
 
+/// A stable's merged notes, which `just promote` uploads beside the channel manifests.
+fn stable_notes_url(releases: &str, version: &str) -> String {
+    format!("{releases}/download/channels/stable-{version}.md")
+}
+
 /// What the last check found on its channel: the channel's version, or `missing` when the channel
 /// has no release yet (no stable before the first promotion).
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
@@ -125,8 +130,19 @@ static CHANNEL: Mutex<Option<ChannelInfo>> = Mutex::new(None);
 /// The channel settings.json names. Read from the file at each check, on the checker's thread:
 /// the app's settings live on the UI thread, and a check an hour apart (or right after a switch,
 /// which runs `app.check_updates`) needs no faster path to follow an edit.
-fn channel() -> UpdateChannel {
-    crate::settings::load_person().ok().and_then(|person| person.updates.channel).unwrap_or_default()
+pub(crate) fn channel() -> UpdateChannel {
+    let channel = crate::settings::load_person().ok().and_then(|person| person.updates.channel).unwrap_or_default();
+    *PICKED.lock().unwrap() = Some(channel);
+    channel
+}
+
+static PICKED: Mutex<Option<UpdateChannel>> = Mutex::new(None);
+
+/// The channel as the last read of settings.json found it, for callers that run often (the
+/// Updates status every frame): the file once, then each check's read.
+pub(crate) fn picked_channel() -> UpdateChannel {
+    let picked = *PICKED.lock().unwrap();
+    picked.unwrap_or_else(channel)
 }
 
 /// The first start of an installed release that has channels writes one: dev for an install an
@@ -333,6 +349,14 @@ fn check_from(root: &Path, releases: &str, channel: UpdateChannel) -> Result<Opt
         return Ok(None);
     };
     let version = version.as_str();
+    // Before the version check: a new stable install runs the channel's version and wants its notes too. Without them the
+    // Updates page shows the dev releases one by one.
+    if channel == UpdateChannel::Stable
+        && !crate::update_notes::has_stable(version)
+        && let Ok(Some(text)) = curl_found(&stable_notes_url(releases, version))
+    {
+        crate::update_notes::cache_stable(&text);
+    }
     // Never an older version: a switch to a channel behind this build waits for it.
     if !newer(version, env!("CARGO_PKG_VERSION")) {
         return Ok(None);
@@ -902,10 +926,14 @@ mod tests {
     #[test]
     fn a_channel_behind_this_build_downloads_nothing() {
         let behind = format!(r#"{{"version":"0.0.1","targets":{{"{}":{{"url":"http://127.0.0.1:9/never","sha256":"00"}}}}}}"#, target());
-        let (url, server) = serve(vec![("/download/channels/stable.json", 200, behind)], 1);
+        let (url, server) = serve(vec![("/download/channels/stable.json", 200, behind)], 2);
         let home = std::env::temp_dir().join(format!("ktrlr-behind-{}", std::process::id()));
         assert_eq!(check_from(&home, &url, UpdateChannel::Stable), Ok(None));
-        assert_eq!(server.join().unwrap(), ["/download/channels/stable.json"], "no notes and no download for an older version");
+        assert_eq!(
+            server.join().unwrap(),
+            ["/download/channels/stable.json", "/download/channels/stable-0.0.1.md"],
+            "the stable's merged notes (missing here, which is no failure), but no changelog and no download for an older version"
+        );
         assert!(!beside(&home, ".download").exists());
     }
 

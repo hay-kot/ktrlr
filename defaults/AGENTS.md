@@ -1817,7 +1817,10 @@ What's about the user, never a look:
   Mods use `updates().notes`, `releaseNotes()` (every release, async, with its
   `state`) and `presentUpdateNotes([version])` only for spotlight entries
   actually shown expanded, not collapsed headlines. `ktrlr-ui` draws them:
-  `versionHeader` and `releaseItems`.
+  `versionHeader`, `releaseItems` and `devReleases`. On the stable channel a
+  note can be a stable release's merged entry: `stable: {since, covers}` names
+  the dev versions it merges, and `dev` holds their own notes (the fold
+  `devReleases` draws). Dev versions no stable entry covers keep their own notes.
   macOS releases require Apple Silicon; Intel Macs must build from source.
   Keep signed macOS bundles unchanged: don't edit their Info.plist or
   re-sign them. On launch, an installed macOS bundle creates or repairs its

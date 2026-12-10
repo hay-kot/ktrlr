@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Settings
+
+#### Features
+
+- On the stable channel, What's New and Settings > Updates > Release notes show one entry per stable release: everything since the last stable merged by area and kind, with its known issues first. "Show the N dev releases" under it opens each dev release's own notes. The dev channel still shows each release on its own.
+
 ## [0.1.211] - 2026-12-10
 
 ### Sessions

@@ -128,6 +128,8 @@ const values: Record<string, any> = {
     return trailing ? header.child(trailing) : header;
   },
   releaseItems: (_t: unknown, note: { items: { markdown: string }[] }) => makeElement().children(note.items.map((it) => it.markdown)),
+  devReleases: (_t: unknown, note: { version: string; dev?: unknown[] }, opts: { open?: boolean; onToggle?: (open: boolean, cx: unknown) => void }) =>
+    note.dev?.length ? Object.assign(makeElement().id(`dev-${note.version}`).child(opts.open ? "dev open" : "dev folded"), { onToggle: opts.onToggle }) : null,
   hc: async () => ({ code: 0, stdout: '{"machines":[]}', stderr: "" }),
   daemonMachines: () => daemonList,
   knownAgents: async () => [
@@ -1948,6 +1950,32 @@ test("Updates reads the release notes only when it shows, once, and lists them i
     view.open("updates", plainCx);
     await drain();
     expect(releaseReads, "the notes are read once per Settings").toBe(1);
+  } finally {
+    record = false;
+    releaseFeed = [];
+  }
+});
+
+test("a stable release's dev releases fold under it, and a channel switch reads the notes again", async () => {
+  const release = (version: string, extra = {}) => ({ version, date: "2026-12-08", items: [{ section: "Fixes", markdown: `Fixed in ${version}`, marker: null, fixed: true, media: [] }], spotlight: false, state: null, ...extra });
+  releaseFeed = [release("0.2.0", { state: "installed", stable: { since: "0.1.9", covers: ["0.1.10", "0.2.0"] }, dev: [release("0.2.0"), release("0.1.10")] }), release("0.1.9")];
+  releaseReads = 0;
+  record = true;
+  try {
+    const view = new Settings();
+    Object.assign(view, { section: "updates", person: { updates: { channel: "stable" } }, handle: { focus: () => {} }, releases: null, releasesShown: 8, releasesWidth: 0, save: async () => null });
+    view.loadReleaseNotes(plainCx);
+    await drain();
+    let block = view.releaseNotesBlock({}, plainCx);
+    expect(texts(control(block, "dev-0.2.0")!)).toEqual(["dev folded"]);
+    expect(control(block, "dev-0.1.9"), "a release with no dev releases under it has no fold").toBeUndefined();
+    (control(block, "dev-0.2.0") as any).onToggle(true, plainCx);
+    block = view.releaseNotesBlock({}, plainCx);
+    expect(texts(control(block, "dev-0.2.0")!)).toEqual(["dev open"]);
+    view.selectChannel("dev", "stable", plainCx);
+    await drain();
+    await drain();
+    expect(releaseReads, "stable and dev show different notes, so a switch reads them again").toBe(2);
   } finally {
     record = false;
     releaseFeed = [];
