@@ -416,6 +416,58 @@ mod tests {
         home
     }
 
+    /// The migration time the tests run at; its backup folder is `backups/20261209T120000Z-renames`.
+    fn at() -> u64 {
+        crate::ui::time::unix_seconds("2026-12-09T12:00:00Z").unwrap() as u64
+    }
+
+    /// A scratch home, removed when the test ends.
+    struct Home(PathBuf);
+
+    impl Home {
+        fn new(name: &str) -> Home {
+            Home(scratch(name))
+        }
+
+        fn write(&self, path: &str, text: &str) {
+            let path = self.0.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+
+        fn text(&self, path: &str) -> String {
+            std::fs::read_to_string(self.0.join(path)).unwrap()
+        }
+
+        fn read(&self, path: &str) -> Value {
+            serde_json::from_str(&self.text(path)).unwrap()
+        }
+
+        /// The copy of `path` that the run at [`at`] kept.
+        fn backup(&self, path: &str) -> String {
+            self.text(&format!("backups/20261209T120000Z-renames/{path}"))
+        }
+
+        /// Runs every rule at [`at`], then checks that a second run a minute later changes nothing and makes no new backup.
+        fn migrate_twice(&self) -> Vec<String> {
+            self.migrate_twice_with(LAYOUT_RULES, STATE_RULES, KEYS_RULES, MANIFEST_RULES)
+        }
+
+        fn migrate_twice_with(&self, layout_rules: &[Rule], state_rules: &[Rule], keys_rules: &[Rule], manifest_rules: &[Rule]) -> Vec<String> {
+            let changed = migrate_home_with(&self.0, layout_rules, state_rules, keys_rules, manifest_rules, at());
+            let later = migrate_home_with(&self.0, layout_rules, state_rules, keys_rules, manifest_rules, at() + 60);
+            assert!(later.is_empty(), "a second run changes nothing: {later:?}");
+            assert_eq!(std::fs::read_dir(self.0.join("backups")).unwrap().count(), 1, "a second run makes no new backup");
+            changed
+        }
+    }
+
+    impl Drop for Home {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     /// A stand-in for a real rule: the node id `old` becomes `new`.
     fn rename_old_id(value: &mut Value) -> Vec<String> {
         match value {
@@ -439,34 +491,22 @@ mod tests {
 
     #[test]
     fn the_backup_folder_is_named_for_the_utc_time() {
-        let at = crate::ui::time::unix_seconds("2026-12-09T12:00:00Z").unwrap() as u64;
-        assert_eq!(utc_stamp(at), "20261209T120000Z");
+        assert_eq!(utc_stamp(at()), "20261209T120000Z");
     }
 
     #[test]
     fn a_home_file_is_rewritten_after_a_backup_and_a_second_run_changes_nothing() {
-        let home = scratch("home");
-        std::fs::create_dir_all(home.join("layouts/.state")).unwrap();
+        let home = Home::new("home");
         let old = r#"{"id": "old", "type": "block", "props": {"id": "kept"}}"#;
-        std::fs::write(home.join("layouts/mine.json"), old).unwrap();
-        std::fs::write(home.join("layouts/broken.json"), "{ not json").unwrap();
-        std::fs::write(home.join("layouts/plain.json"), r#"{"id": "root"}"#).unwrap();
-        let at = crate::ui::time::unix_seconds("2026-12-09T12:00:00Z").unwrap() as u64;
+        home.write("layouts/mine.json", old);
+        home.write("layouts/broken.json", "{ not json");
+        home.write("layouts/plain.json", r#"{"id": "root"}"#);
 
-        let rules: &[Rule] = &[rename_old_id];
-        let changed = migrate_home_with(&home, rules, &[], &[], &[], at);
+        let changed = home.migrate_twice_with(&[rename_old_id], &[], &[], &[]);
         assert_eq!(changed, ["layouts/mine.json: \"old\" is now \"new\""]);
-        let now: Value = serde_json::from_str(&std::fs::read_to_string(home.join("layouts/mine.json")).unwrap()).unwrap();
-        assert_eq!(now, json!({"id": "new", "type": "block", "props": {"id": "kept"}}));
-        let backup = home.join("backups/20261209T120000Z-renames/layouts/mine.json");
-        assert_eq!(std::fs::read_to_string(backup).unwrap(), old);
-        assert_eq!(std::fs::read_to_string(home.join("layouts/broken.json")).unwrap(), "{ not json", "a file that does not parse is left alone");
-
-        let later = migrate_home_with(&home, rules, &[], &[], &[], at + 60);
-        assert!(later.is_empty());
-        let backups: Vec<_> = std::fs::read_dir(home.join("backups")).unwrap().collect();
-        assert_eq!(backups.len(), 1, "a second run makes no new backup");
-        std::fs::remove_dir_all(home).unwrap();
+        assert_eq!(home.read("layouts/mine.json"), json!({"id": "new", "type": "block", "props": {"id": "kept"}}));
+        assert_eq!(home.backup("layouts/mine.json"), old);
+        assert_eq!(home.text("layouts/broken.json"), "{ not json", "a file that does not parse is left alone");
     }
 
     const OLD_LAYOUT: &str = r#"{
@@ -496,30 +536,22 @@ mod tests {
 
     #[test]
     fn the_scope_bar_becomes_the_filter_bar_in_a_home_and_its_clicks() {
-        let home = scratch("scope");
-        std::fs::create_dir_all(home.join("layouts/.state")).unwrap();
-        std::fs::write(home.join("layouts/mine.json"), OLD_LAYOUT).unwrap();
-        std::fs::write(home.join("layouts/.state/mine@mine-2.json"), OLD_STATE).unwrap();
-        let at = crate::ui::time::unix_seconds("2026-12-09T12:00:00Z").unwrap() as u64;
+        let home = Home::new("scope");
+        home.write("layouts/mine.json", OLD_LAYOUT);
+        home.write("layouts/.state/mine@mine-2.json", OLD_STATE);
 
-        let changed = migrate_home_with(&home, LAYOUT_RULES, STATE_RULES, KEYS_RULES, MANIFEST_RULES, at);
+        let changed = home.migrate_twice();
         assert_eq!(changed.len(), 2, "{changed:?}");
-        let read = |path: &str| serde_json::from_str::<Value>(&std::fs::read_to_string(home.join(path)).unwrap()).unwrap();
-        assert_eq!(read("layouts/mine.json"), new_layout());
+        assert_eq!(home.read("layouts/mine.json"), new_layout());
         assert_eq!(
-            read("layouts/.state/mine@mine-2.json"),
+            home.read("layouts/.state/mine@mine-2.json"),
             json!({
               "nodes": { "filter": { "size": { "px": 30 } }, "sidebar": { "order": ["filter", "lists"] } },
               "file": { "id": "filter", "type": "block", "content": { "view": "filter" } }
             })
         );
-        let backups = home.join("backups/20261209T120000Z-renames/layouts");
-        assert_eq!(std::fs::read_to_string(backups.join("mine.json")).unwrap(), OLD_LAYOUT);
-        assert_eq!(std::fs::read_to_string(backups.join(".state/mine@mine-2.json")).unwrap(), OLD_STATE);
-
-        assert!(migrate_home_with(&home, LAYOUT_RULES, STATE_RULES, KEYS_RULES, MANIFEST_RULES, at + 60).is_empty());
-        assert_eq!(std::fs::read_dir(home.join("backups")).unwrap().count(), 1, "a second run makes no new backup");
-        std::fs::remove_dir_all(home).unwrap();
+        assert_eq!(home.backup("layouts/mine.json"), OLD_LAYOUT);
+        assert_eq!(home.backup("layouts/.state/mine@mine-2.json"), OLD_STATE);
     }
 
     const OLD_KEYS: &str = r#"{
@@ -537,15 +569,13 @@ mod tests {
     #[test]
     fn a_keys_file_in_the_home_uses_the_new_command_names_after_a_backup() {
         for file in ["keys.json", "keys.macos.json"] {
-            let home = scratch(&format!("keys-{file}"));
-            std::fs::write(home.join(file), OLD_KEYS).unwrap();
-            let at = crate::ui::time::unix_seconds("2026-12-09T12:00:00Z").unwrap() as u64;
+            let home = Home::new(&format!("keys-{file}"));
+            home.write(file, OLD_KEYS);
 
-            let changed = migrate_home(&home);
+            let changed = migrate_home(&home.0);
             assert_eq!(changed.len(), 1, "{changed:?}");
-            let now: Value = serde_json::from_str(&std::fs::read_to_string(home.join(file)).unwrap()).unwrap();
             assert_eq!(
-                now,
+                home.read(file),
                 json!({
                   "global": {
                     "ctrl-shift-m": "page.machine",
@@ -558,13 +588,12 @@ mod tests {
                   "mod:editor": { "ctrl-s": "editor.save" }
                 })
             );
-            let backups: Vec<_> = std::fs::read_dir(home.join("backups")).unwrap().flatten().collect();
+            let backups: Vec<_> = std::fs::read_dir(home.0.join("backups")).unwrap().flatten().collect();
             assert_eq!(backups.len(), 1);
             assert_eq!(std::fs::read_to_string(backups[0].path().join(file)).unwrap(), OLD_KEYS);
 
-            assert!(migrate_home_with(&home, &[], &[], KEYS_RULES, MANIFEST_RULES, at + 60).is_empty(), "a second run changes nothing");
-            assert_eq!(std::fs::read_dir(home.join("backups")).unwrap().count(), 1);
-            std::fs::remove_dir_all(home).unwrap();
+            assert!(migrate_home(&home.0).is_empty(), "a second run changes nothing");
+            assert_eq!(std::fs::read_dir(home.0.join("backups")).unwrap().count(), 1);
         }
     }
 
@@ -628,24 +657,17 @@ mod tests {
 
     #[test]
     fn a_home_layout_and_a_saved_snapshot_name_the_pane_area_panes_after_a_backup() {
-        let home = scratch("panes");
-        std::fs::create_dir_all(home.join("layouts/.state")).unwrap();
-        std::fs::write(home.join("layouts/mine.json"), OLD_PANES).unwrap();
+        let home = Home::new("panes");
+        home.write("layouts/mine.json", OLD_PANES);
         let state = format!(r#"{{"nodes":{{"main":{{"size":{{"px":3}}}}}},"file":{OLD_PANES}}}"#);
-        std::fs::write(home.join("layouts/.state/mine@mine-2.json"), &state).unwrap();
-        let at = crate::ui::time::unix_seconds("2026-12-09T12:00:00Z").unwrap() as u64;
+        home.write("layouts/.state/mine@mine-2.json", &state);
 
-        let changed = migrate_home_with(&home, LAYOUT_RULES, STATE_RULES, KEYS_RULES, MANIFEST_RULES, at);
+        let changed = home.migrate_twice();
         assert_eq!(changed.len(), 2, "{changed:?}");
-        let read = |path: &str| serde_json::from_str::<Value>(&std::fs::read_to_string(home.join(path)).unwrap()).unwrap();
-        assert_eq!(read("layouts/mine.json"), new_panes());
-        assert_eq!(read("layouts/.state/mine@mine-2.json"), json!({"nodes":{"main":{"size":{"px":3}}},"file":new_panes()}));
-        let backups = home.join("backups/20261209T120000Z-renames/layouts");
-        assert_eq!(std::fs::read_to_string(backups.join("mine.json")).unwrap(), OLD_PANES);
-        assert_eq!(std::fs::read_to_string(backups.join(".state/mine@mine-2.json")).unwrap(), state);
-
-        assert!(migrate_home_with(&home, LAYOUT_RULES, STATE_RULES, KEYS_RULES, MANIFEST_RULES, at + 60).is_empty());
-        std::fs::remove_dir_all(home).unwrap();
+        assert_eq!(home.read("layouts/mine.json"), new_panes());
+        assert_eq!(home.read("layouts/.state/mine@mine-2.json"), json!({"nodes":{"main":{"size":{"px":3}}},"file":new_panes()}));
+        assert_eq!(home.backup("layouts/mine.json"), OLD_PANES);
+        assert_eq!(home.backup("layouts/.state/mine@mine-2.json"), state);
     }
 
     #[test]
@@ -654,15 +676,6 @@ mod tests {
         let before = layout.clone();
         assert!(migrate_layout_in_memory(&mut layout).is_empty());
         assert_eq!(layout, before);
-    }
-
-    #[test]
-    fn a_plugin_layout_with_the_old_pane_area_loads_and_names_the_new_word() {
-        // The exact text of a plugin layout in use (plugins/personal/personal/layouts/test.json).
-        let text = r#"{"id":"root","type":"row","children":[{"id":"main","type":"block","content":{"tab":"active"}}]}"#;
-        let (node, notes) = crate::layout::parse_file("/plugins/personal/layouts/test.json", text).unwrap();
-        assert_eq!(notes, ["/plugins/personal/layouts/test.json: \"tab\" is now \"panes\""]);
-        assert!(matches!(node.find("main").unwrap().content(), Some(crate::layout::Content::Panes { panes, .. }) if panes == "active"));
     }
 
     // The exact shapes of the orchestration plugin's files.
@@ -685,44 +698,30 @@ mod tests {
 
     #[test]
     fn the_page_bar_slot_is_bar_in_a_home_layout_a_saved_snapshot_and_a_mod_manifest_after_a_backup() {
-        let home = scratch("bar");
-        std::fs::create_dir_all(home.join("layouts/.state")).unwrap();
-        std::fs::create_dir_all(home.join("mods/approvals")).unwrap();
-        std::fs::create_dir_all(home.join("mods/plain")).unwrap();
-        std::fs::write(home.join("layouts/mine.json"), ORC_LAYOUT).unwrap();
+        let home = Home::new("bar");
+        home.write("layouts/mine.json", ORC_LAYOUT);
         let state = format!(r#"{{"nodes":{{"top":{{"size":{{"px":3}}}}}},"file":{ORC_LAYOUT}}}"#);
-        std::fs::write(home.join("layouts/.state/mine@mine-2.json"), &state).unwrap();
-        std::fs::write(home.join("mods/approvals/mod.json"), ORC_MANIFEST).unwrap();
+        home.write("layouts/.state/mine@mine-2.json", &state);
+        home.write("mods/approvals/mod.json", ORC_MANIFEST);
         let plain = r#"{"place":"left","slot":"other"}"#;
-        std::fs::write(home.join("mods/plain/mod.json"), plain).unwrap();
-        let at = crate::ui::time::unix_seconds("2026-12-09T12:00:00Z").unwrap() as u64;
+        home.write("mods/plain/mod.json", plain);
 
-        let changed = migrate_home_with(&home, LAYOUT_RULES, STATE_RULES, KEYS_RULES, MANIFEST_RULES, at);
+        let changed = home.migrate_twice();
         assert_eq!(changed.len(), 3, "{changed:?}");
-        let read = |path: &str| serde_json::from_str::<Value>(&std::fs::read_to_string(home.join(path)).unwrap()).unwrap();
-        assert_eq!(read("layouts/mine.json"), bar_layout());
-        assert_eq!(read("layouts/.state/mine@mine-2.json"), json!({"nodes":{"top":{"size":{"px":3}}},"file":bar_layout()}));
+        assert_eq!(home.read("layouts/mine.json"), bar_layout());
+        assert_eq!(home.read("layouts/.state/mine@mine-2.json"), json!({"nodes":{"top":{"size":{"px":3}}},"file":bar_layout()}));
         let mut manifest: Value = serde_json::from_str(ORC_MANIFEST).unwrap();
         manifest["slot"] = json!("bar");
-        assert_eq!(read("mods/approvals/mod.json"), manifest);
-        let backups = home.join("backups/20261209T120000Z-renames");
-        assert_eq!(std::fs::read_to_string(backups.join("layouts/mine.json")).unwrap(), ORC_LAYOUT);
-        assert_eq!(std::fs::read_to_string(backups.join("layouts/.state/mine@mine-2.json")).unwrap(), state);
-        assert_eq!(std::fs::read_to_string(backups.join("mods/approvals/mod.json")).unwrap(), ORC_MANIFEST);
-        assert!(!backups.join("mods/plain").exists(), "a manifest with no old word is not copied");
-        assert_eq!(std::fs::read_to_string(home.join("mods/plain/mod.json")).unwrap(), plain);
-
-        assert!(migrate_home_with(&home, LAYOUT_RULES, STATE_RULES, KEYS_RULES, MANIFEST_RULES, at + 60).is_empty());
-        assert_eq!(std::fs::read_dir(home.join("backups")).unwrap().count(), 1, "a second run makes no new backup");
-        std::fs::remove_dir_all(home).unwrap();
+        assert_eq!(home.read("mods/approvals/mod.json"), manifest);
+        assert_eq!(home.backup("layouts/mine.json"), ORC_LAYOUT);
+        assert_eq!(home.backup("layouts/.state/mine@mine-2.json"), state);
+        assert_eq!(home.backup("mods/approvals/mod.json"), ORC_MANIFEST);
+        assert!(!home.0.join("backups/20261209T120000Z-renames/mods/plain").exists(), "a manifest with no old word is not copied");
+        assert_eq!(home.text("mods/plain/mod.json"), plain);
     }
 
     #[test]
-    fn a_plugin_layout_and_mod_manifest_with_the_old_slot_load_and_name_the_new_word() {
-        let (node, notes) = crate::layout::parse_file("/plugins/orc/layouts/board.json", ORC_LAYOUT).unwrap();
-        assert_eq!(notes, ["/plugins/orc/layouts/board.json: \"status\" is now \"bar\""]);
-        assert!(matches!(node.find("status").unwrap().content(), Some(crate::layout::Content::Slot { slot }) if slot == "bar"));
-
+    fn a_plugin_mod_manifest_with_the_old_slot_names_the_new_word() {
         let mut manifest: Value = serde_json::from_str(ORC_MANIFEST).unwrap();
         assert_eq!(migrate_manifest_in_memory(&mut manifest), [STATUS_IS_BAR]);
         assert_eq!(manifest["slot"], "bar");
@@ -744,42 +743,44 @@ mod tests {
 
     #[test]
     fn the_sheet_mods_are_sidebar_and_pane_header_in_a_home_layout_a_snapshot_and_the_data_folders() {
-        let home = scratch("sheet-mods");
-        std::fs::create_dir_all(home.join("layouts/.state")).unwrap();
-        std::fs::create_dir_all(home.join("data/sheet-side")).unwrap();
-        std::fs::create_dir_all(home.join("data/sheet-pane")).unwrap();
-        std::fs::create_dir_all(home.join("data/pane-header")).unwrap();
-        std::fs::write(home.join("data/sheet-side/pins.json"), "[1]").unwrap();
-        std::fs::write(home.join("data/sheet-pane/x.json"), "old").unwrap();
-        std::fs::write(home.join("data/pane-header/x.json"), "new").unwrap();
-        std::fs::write(home.join("layouts/mine.json"), OLD_SHEET_LAYOUT).unwrap();
+        let home = Home::new("sheet-mods");
+        home.write("data/sheet-side/pins.json", "[1]");
+        home.write("data/sheet-pane/x.json", "old");
+        home.write("data/pane-header/x.json", "new");
+        home.write("layouts/mine.json", OLD_SHEET_LAYOUT);
         let state = format!(r#"{{"nodes":{{"side":{{"size":{{"px":3}}}}}},"file":{OLD_SHEET_LAYOUT}}}"#);
-        std::fs::write(home.join("layouts/.state/mine@mine-2.json"), &state).unwrap();
-        let at = crate::ui::time::unix_seconds("2026-12-09T12:00:00Z").unwrap() as u64;
+        home.write("layouts/.state/mine@mine-2.json", &state);
 
-        let changed = migrate_home_with(&home, LAYOUT_RULES, STATE_RULES, KEYS_RULES, MANIFEST_RULES, at);
+        let changed = home.migrate_twice();
         assert_eq!(changed.len(), 3, "{changed:?}");
-        let read = |path: &str| serde_json::from_str::<Value>(&std::fs::read_to_string(home.join(path)).unwrap()).unwrap();
-        assert_eq!(read("layouts/mine.json"), plain_sheet_layout());
-        assert_eq!(read("layouts/.state/mine@mine-2.json"), json!({"nodes":{"side":{"size":{"px":3}}},"file":plain_sheet_layout()}));
-        let backups = home.join("backups/20261209T120000Z-renames/layouts");
-        assert_eq!(std::fs::read_to_string(backups.join("mine.json")).unwrap(), OLD_SHEET_LAYOUT);
-        assert_eq!(std::fs::read_to_string(backups.join(".state/mine@mine-2.json")).unwrap(), state);
-        assert_eq!(std::fs::read_to_string(home.join("data/sidebar/pins.json")).unwrap(), "[1]");
-        assert!(!home.join("data/sheet-side").exists());
-        assert_eq!(std::fs::read_to_string(home.join("data/pane-header/x.json")).unwrap(), "new", "a new folder that exists wins");
-
-        assert!(migrate_home_with(&home, LAYOUT_RULES, STATE_RULES, KEYS_RULES, MANIFEST_RULES, at + 60).is_empty());
-        assert_eq!(std::fs::read_dir(home.join("backups")).unwrap().count(), 1, "a second run makes no new backup");
-        std::fs::remove_dir_all(home).unwrap();
+        assert_eq!(home.read("layouts/mine.json"), plain_sheet_layout());
+        assert_eq!(home.read("layouts/.state/mine@mine-2.json"), json!({"nodes":{"side":{"size":{"px":3}}},"file":plain_sheet_layout()}));
+        assert_eq!(home.backup("layouts/mine.json"), OLD_SHEET_LAYOUT);
+        assert_eq!(home.backup("layouts/.state/mine@mine-2.json"), state);
+        assert_eq!(home.text("data/sidebar/pins.json"), "[1]");
+        assert!(!home.0.join("data/sheet-side").exists());
+        assert_eq!(home.text("data/pane-header/x.json"), "new", "a new folder that exists wins");
     }
 
     #[test]
-    fn a_plugin_layout_with_the_sheet_mods_loads_and_names_the_new_mods() {
-        let (node, notes) = crate::layout::parse_file("/plugins/a/layouts/board.json", OLD_SHEET_LAYOUT).unwrap();
-        assert_eq!(notes, ["/plugins/a/layouts/board.json: `sheet-pane` is now `pane-header`", "/plugins/a/layouts/board.json: `sheet-side` is now `sidebar`"]);
-        assert!(matches!(node.find("side").unwrap().content(), Some(crate::layout::Content::Mod { name, .. }) if name == "sidebar"));
-        assert!(matches!(node.find("head").unwrap().content(), Some(crate::layout::Content::Mod { name, .. }) if name == "pane-header"));
-        assert!(matches!(node.find("tabs").unwrap().content(), Some(crate::layout::Content::Mod { name, .. }) if name == "sheet-tabs"));
+    fn a_plugin_layout_with_an_old_name_loads_and_names_the_new_word() {
+        use crate::layout::{Content, Node};
+        let mod_named = |node: &Node, id: &str, want: &str| matches!(node.find(id).unwrap().content(), Some(Content::Mod { name, .. }) if name == want);
+        // The pane-area text is the exact plugin layout in use (plugins/personal/personal/layouts/test.json).
+        let pane_area = r#"{"id":"root","type":"row","children":[{"id":"main","type":"block","content":{"tab":"active"}}]}"#;
+        let cases: &[(&str, &str, &[&str], &dyn Fn(&Node) -> bool)] = &[
+            ("pane area", pane_area, &["\"tab\" is now \"panes\""], &|node| matches!(node.find("main").unwrap().content(), Some(Content::Panes { panes, .. }) if panes == "active")),
+            ("page bar slot", ORC_LAYOUT, &["\"status\" is now \"bar\""], &|node| matches!(node.find("status").unwrap().content(), Some(Content::Slot { slot }) if slot == "bar")),
+            ("sheet mods", OLD_SHEET_LAYOUT, &["`sheet-pane` is now `pane-header`", "`sheet-side` is now `sidebar`"], &|node| {
+                mod_named(node, "side", "sidebar") && mod_named(node, "head", "pane-header") && mod_named(node, "tabs", "sheet-tabs")
+            }),
+        ];
+        let label = "/plugins/a/layouts/board.json";
+        for (name, text, notes, check) in cases {
+            let (node, got) = crate::layout::parse_file(label, text).unwrap();
+            let want: Vec<String> = notes.iter().map(|note| format!("{label}: {note}")).collect();
+            assert_eq!(got, want, "{name}");
+            assert!(check(&node), "{name}: the new word loads");
+        }
     }
 }
