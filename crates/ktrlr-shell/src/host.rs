@@ -35,16 +35,12 @@ const ENTRY: &str = "main.js";
 /// 1, which is a runtime that failed to start.
 const EXIT_USAGE: i32 = 2;
 
-/// Runs the shipped command-line host with one frozen component catalog.
+/// Runs the shipped command-line host.
 ///
 /// Embedding binaries use this entry point so command parsing, capabilities,
 /// assets, theming, checking, and diagnostics stay identical to `gpui-shell`.
-pub fn main_with_components(components: crate::FrozenComponentRegistry) {
-    main_with_brand_and_components(HostBrand::gpui_shell(), components);
-}
-
-/// Runs the shared host under an embedding command's public name and version.
-pub fn main_with_brand_and_components(brand: HostBrand, components: crate::FrozenComponentRegistry) {
+pub fn main() {
+    let brand = HostBrand::gpui_shell();
     let arguments = match parse(std::env::args().skip(1), brand) {
         Ok(Invocation::Run(arguments)) => arguments,
         Ok(Invocation::Types(directory)) => {
@@ -52,7 +48,7 @@ pub fn main_with_brand_and_components(brand: HostBrand, components: crate::Froze
             // this command was asked for explicitly, and an empty directory is a
             // reasonable place to start an application. Every other directory
             // that imports `gpui-kit` comes along with it.
-            match crate::write_type_declarations_with_components(&directory, &components) {
+            match crate::typings::write_application(&directory, &crate::typings::declarations()) {
                 Ok(_) => {}
                 Err(error) => {
                     eprintln!("{}: {error}", brand.name());
@@ -65,7 +61,7 @@ pub fn main_with_brand_and_components(brand: HostBrand, components: crate::Froze
             // A check reports diagnostics, not progress, so only warnings and
             // errors reach the terminal.
             install_log_sink(Level::WARN);
-            check(arguments, components);
+            check(arguments);
         }
         Ok(Invocation::Print(text)) => {
             println!("{text}");
@@ -83,7 +79,7 @@ pub fn main_with_brand_and_components(brand: HostBrand, components: crate::Froze
     // and until a subscriber exists every one of them is discarded silently.
     install_log_sink(if arguments.is_development() { Level::DEBUG } else { Level::INFO });
 
-    run(arguments, components, brand);
+    run(arguments, brand);
 }
 
 // ---------------------------------------------------------------------------
@@ -106,32 +102,24 @@ enum Invocation {
     Print(String),
 }
 
-/// The command name and version shown by the reusable CLI host.
-///
-/// Private fields for the same reason the component descriptors have them: an
-/// embedding binary constructs one across the crate boundary, so a later field
-/// should be an added builder method rather than a break.
+/// The command name and version shown by the host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct HostBrand {
+struct HostBrand {
     name: &'static str,
     version: &'static str,
 }
 
 impl HostBrand {
-    pub const fn new(name: &'static str, version: &'static str) -> Self {
-        Self { name, version }
-    }
-
-    pub fn name(&self) -> &'static str {
+    fn name(&self) -> &'static str {
         self.name
     }
 
-    pub fn version(&self) -> &'static str {
+    fn version(&self) -> &'static str {
         self.version
     }
 
     const fn gpui_shell() -> Self {
-        Self::new("gpui-shell", env!("CARGO_PKG_VERSION"))
+        Self { name: "gpui-shell", version: env!("CARGO_PKG_VERSION") }
     }
 }
 
@@ -271,7 +259,7 @@ fn version(brand: HostBrand) -> String {
 // The host
 // ---------------------------------------------------------------------------
 
-fn run(arguments: Arguments, components: crate::FrozenComponentRegistry, brand: HostBrand) {
+fn run(arguments: Arguments, brand: HostBrand) {
     // Assets are served from the application directory, so the source has to be
     // installed on the `Application` before the loop starts. Resolving the root
     // here rather than inside the loop is what makes that possible; a path that
@@ -280,7 +268,7 @@ fn run(arguments: Arguments, components: crate::FrozenComponentRegistry, brand: 
     let asset_root = crate::resolve_app_root(&arguments.directory, ENTRY).unwrap_or_else(|_| arguments.directory.clone());
 
     gpui_platform::application().with_assets(AppAssets::new(asset_root)).run(move |cx| {
-        crate::init_with_components(cx, &components);
+        crate::init(cx);
         install_palette(cx);
 
         if arguments.is_development() {
@@ -290,10 +278,7 @@ fn run(arguments: Arguments, components: crate::FrozenComponentRegistry, brand: 
             tracing::debug!("development mode: eval and the built-in prototypes are open");
         }
 
-        // Read before the catalog is handed to the runtime, which takes it.
-        let window_opener = components.window_opener();
-
-        let runtime = match ShellRuntime::new_with_components(cx, components) {
+        let runtime = match ShellRuntime::new(cx) {
             Ok(runtime) => runtime,
             Err(error) => {
                 eprintln!("failed to start the script runtime: {error}");
@@ -358,18 +343,8 @@ fn run(arguments: Arguments, components: crate::FrozenComponentRegistry, brand: 
             }
         };
 
-        // A catalog whose components require a particular window root opens
-        // the window itself; see `ComponentWindowOpener`. Everything after
-        // this point only wants a `&mut Window`, so the handle is untyped
-        // either way.
         let options = window_options(&root, brand, cx);
-        let window = match window_opener {
-            Some(open) => {
-                let mut build = |window: &mut Window, cx: &mut App| build(window, cx).into();
-                open(cx, options, &mut build).expect("failed to open window")
-            }
-            None => AnyWindowHandle::from(cx.open_window(options, build).expect("failed to open window")),
-        };
+        let window = AnyWindowHandle::from(cx.open_window(options, build).expect("failed to open window"));
 
         let loaded = built.borrow_mut().take().ok_or(());
 
@@ -390,7 +365,7 @@ fn run(arguments: Arguments, components: crate::FrozenComponentRegistry, brand: 
 
 /// Checks the application description and eager native materialization in a
 /// hidden window. This does not draw or validate a complete frame.
-fn check(arguments: CheckArguments, components: crate::FrozenComponentRegistry) -> ! {
+fn check(arguments: CheckArguments) -> ! {
     let directory = arguments.directory.clone();
 
     // Assets are served from the application directory, so the source has to be
@@ -407,13 +382,10 @@ fn check(arguments: CheckArguments, components: crate::FrozenComponentRegistry) 
         .with_assets(AppAssets::new(asset_root))
         .run(move |cx| {
             let mut outcome = CheckOutcome::default();
-            crate::init_with_components(cx, &components);
+            crate::init(cx);
             install_palette(cx);
 
-            // Read before the catalog is handed to the runtime, which takes it.
-            let window_opener = components.window_opener();
-
-            let runtime = match ShellRuntime::new_with_components(cx, components) {
+            let runtime = match ShellRuntime::new(cx) {
                 Ok(runtime) => runtime,
                 Err(error) => {
                     outcome.fail(format!("{error:#}"));
@@ -438,17 +410,9 @@ fn check(arguments: CheckArguments, components: crate::FrozenComponentRegistry) 
             };
             grant_local_access(&root, manifest.as_ref());
 
-            // Finish opening before checking so catalog-owned roots and window
-            // facilities are installed when native materializers use them.
             let build = |_: &mut Window, cx: &mut App| cx.new(|_| gpui::Empty);
             let options = hidden_window_options(cx);
-            let opened = match window_opener {
-                Some(open) => {
-                    let mut build = |window: &mut Window, cx: &mut App| build(window, cx).into();
-                    open(cx, options, &mut build)
-                }
-                None => cx.open_window(options, build).map(Into::into),
-            };
+            let opened: anyhow::Result<AnyWindowHandle> = cx.open_window(options, build).map(Into::into);
 
             let result = opened.and_then(|window| window.update(cx, |_, window, cx| runtime.check(&root, window, cx))?);
             match result {

@@ -227,7 +227,7 @@ fn main() {
                 }
             }
         }
-        ktrlr_shell::host::main_with_components(ktrlr_shell::FrozenComponentRegistry::default());
+        ktrlr_shell::host::main();
         return;
     }
     if matches!(args.get(1).map(String::as_str), Some("do" | "status" | "ls" | "commands" | "shot" | "record")) {

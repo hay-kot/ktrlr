@@ -238,15 +238,6 @@ impl ScriptPanel {
         self.visible = visible;
         self
     }
-
-    /// The interned name this panel persists under.
-    pub fn name(&self) -> &'static str {
-        self.name
-    }
-
-    pub fn view(&self) -> &Entity<ScriptView> {
-        &self.view
-    }
 }
 
 impl Panel for ScriptPanel {

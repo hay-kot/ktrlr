@@ -13,7 +13,7 @@ fn repo_root() -> PathBuf {
 }
 
 fn current_gpui_kit_dts() -> String {
-    ktrlr_shell::type_declarations(&ktrlr_shell::FrozenComponentRegistry::default()).replace("\r\n", "\n")
+    ktrlr_shell::type_declarations().replace("\r\n", "\n")
 }
 
 fn current_ktrlr_dts() -> String {

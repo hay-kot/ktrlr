@@ -55,7 +55,7 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
         globals.set(
             if multiline { "__textarea_token_call" } else { "__input_token_call" },
             Func::from(move |ctx: Ctx<'_>, handle: EntityHandle, method: String, args: super::PlainDataArguments| -> JsResult<super::DataResult> {
-                if !crate::input_tokens::METHODS.iter().any(|(name, _, readonly)| *name == method && *readonly) {
+                if !crate::input_tokens::METHODS.iter().any(|(name, readonly)| *name == method && *readonly) {
                     refuse_mutation_in_render(&ctx, &method)?;
                 }
                 let runtime = alive(&ctx, &token_runtime)?;

@@ -1057,8 +1057,7 @@ impl ShellRuntime {
     ///
     /// Source checks use this with a disposable hidden window. It keeps engine
     /// handles and the `ScriptView` construction protocol inside the shell
-    /// facade while preserving structured load, render, and registered-component
-    /// materialization errors. A check-only root supplies GPUI's render context;
+    /// facade while preserving structured load and render errors. A check-only root supplies GPUI's render context;
     /// the described elements are not laid out or painted. Deferred slots,
     /// nested view renders, and later interaction and asynchronous states do not run.
     pub fn check(self: &Rc<Self>, root: impl AsRef<Path>, window: &mut Window, cx: &mut App) -> Result<String> {
@@ -1072,20 +1071,21 @@ impl ShellRuntime {
         struct CheckView {
             runtime: Rc<ShellRuntime>,
             snapshot: Option<crate::RenderSnapshot>,
-            result: Option<Result<()>>,
+            rendered: bool,
         }
         impl Render for CheckView {
             fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 if let Some(snapshot) = self.snapshot.take() {
-                    self.result = Some(crate::materialize::try_materialize(&self.runtime, &snapshot, window, cx).map(drop));
+                    drop(crate::materialize::materialize_for_check(&self.runtime, &snapshot, window, cx));
+                    self.rendered = true;
                 }
                 gpui::Empty
             }
         }
         let description = snapshot.debug_tree();
-        let check = window.replace_root(cx, |_, _| CheckView { runtime: self.clone(), snapshot: Some(snapshot), result: None });
+        let check = window.replace_root(cx, |_, _| CheckView { runtime: self.clone(), snapshot: Some(snapshot), rendered: false });
         window.draw(cx).clear(cx);
-        check.update(cx, |check, _| check.result.take()).context("check view was not rendered")??;
+        anyhow::ensure!(check.update(cx, |check, _| check.rendered), "check view was not rendered");
         Ok(description)
     }
 }

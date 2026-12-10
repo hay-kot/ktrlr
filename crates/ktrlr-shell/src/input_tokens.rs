@@ -1,5 +1,5 @@
-//! Shared token data conversion for built-in and registered input state bindings.
-use crate::{ComponentDataValue as Data, StateMethodDescriptor};
+//! Token data conversion for the built-in input state bindings.
+use crate::ComponentDataValue as Data;
 use anyhow::{Result, anyhow, bail};
 use gpui::{App, Entity, Window};
 use gpui_base::input::{EditorState, InlineToken, InlineTokenClickEvent, InlineTokenContext, InlineTokenError, InlineTokenHoverEvent, InputContent, InputState, Rope, RopeExt as _, TextareaState};
@@ -138,20 +138,20 @@ pub fn inline_token_hover_data(event: &InlineTokenHoverEvent, text: &Rope) -> Da
     ])
 }
 
-pub(crate) const METHODS: &[(&str, &str, bool)] = &[
-    ("value", "(): string", true),
-    ("set_value", "(value: string | InputContent): void", false),
-    ("content", "(): InputContent", true),
-    ("tokens", "(): InlineTokenSpan[]", true),
-    ("replace_with_token", "(token: InlineToken): void", false),
-    ("replace_range_with_token", "(range: InputRange, token: InlineToken): void", false),
-    ("set_selected_range", "(range: InputRange): void", false),
-    ("selected_range", "(): InputRange", true),
-    ("replace", "(text: string): void", false),
+pub(crate) const METHODS: &[(&str, bool)] = &[
+    ("value", true),
+    ("set_value", false),
+    ("content", true),
+    ("tokens", true),
+    ("replace_with_token", false),
+    ("replace_range_with_token", false),
+    ("set_selected_range", false),
+    ("selected_range", true),
+    ("replace", false),
 ];
 
 macro_rules! state_binding {
-    ($state:ty, $invoke:ident, $methods:ident) => {
+    ($state:ty, $invoke:ident) => {
         pub(crate) fn $invoke(entity: &Entity<$state>, name: &str, args: &[Data], window: &mut Window, cx: &mut App) -> Result<Data> {
             match (name, args) {
                 ("value", []) => Ok(Data::String(entity.read(cx).value().to_string())),
@@ -193,19 +193,10 @@ macro_rules! state_binding {
                 _ => bail!("invalid arguments for input state operation `{name}`"),
             }
         }
-        /// Retained input operations for component adapters. All ranges use UTF-16.
-        pub fn $methods() -> Vec<StateMethodDescriptor> {
-            METHODS
-                .iter()
-                .map(|&(name, signature, readonly)| {
-                    StateMethodDescriptor::new::<Entity<$state>>(name, signature, move |entity, args, window, cx| $invoke(entity, name, args, window, cx)).with_readonly(readonly)
-                })
-                .collect()
-        }
     };
 }
-state_binding!(InputState, invoke_input, input_token_state_methods);
-state_binding!(TextareaState, invoke_textarea, textarea_token_state_methods);
+state_binding!(InputState, invoke_input);
+state_binding!(TextareaState, invoke_textarea);
 /// HERDR: the selection operations of a source editor, so scripts can format
 /// the selection. Editors have no inline tokens.
 pub(crate) const EDITOR_METHODS: &[(&str, bool)] = &[("selected_range", true), ("set_selected_range", false), ("replace", false)];

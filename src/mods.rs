@@ -497,7 +497,7 @@ pub fn write_workspace() -> Vec<String> {
     }
     step("ktrlr.d.ts", write_if_changed(&dir.join("ktrlr.d.ts"), DECLARATIONS));
     step("ktrlr-ui.d.ts", write_if_changed(&dir.join("ktrlr-ui.d.ts"), UI_DECLARATIONS));
-    let types = ktrlr_shell::type_declarations(&ktrlr_shell::FrozenComponentRegistry::default());
+    let types = ktrlr_shell::type_declarations();
     step("gpui-kit.d.ts", write_if_changed(&dir.join("gpui-kit.d.ts"), &types));
     // Older builds wrote the frame mods here; the folder was always ours.
     let _ = std::fs::remove_dir_all(dir.join("frame"));

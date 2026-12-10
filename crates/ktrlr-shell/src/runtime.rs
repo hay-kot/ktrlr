@@ -280,16 +280,6 @@ impl<T: Clone> CallbackArena<T> {
         self.building.is_some()
     }
 
-    pub(crate) fn checkpoint(&self) -> usize {
-        self.building.as_ref().map_or(0, |(_, entries)| entries.len())
-    }
-
-    pub(crate) fn rollback_to(&mut self, checkpoint: usize) {
-        if let Some((_, entries)) = self.building.as_mut() {
-            entries.truncate(checkpoint);
-        }
-    }
-
     /// Opens a generation. Any generation left open by an earlier failed build
     /// is discarded rather than committed.
     pub(crate) fn begin(&mut self) -> u64 {
@@ -398,34 +388,20 @@ impl<T: Clone> CallbackArena<T> {
 /// panel, or its window, or refuse.
 pub type ExitHandler = Rc<dyn Fn(ExitRequest, &mut Window, &mut App)>;
 
-/// Who asked to exit, and with what code.
-///
-/// The handler is installed once by the host and may be reached by any script
-/// the host is running, so "exit" is not answerable without knowing which one
-/// asked: a plugin host closes *that* plugin's panel, and a shell that quit the
-/// window instead would let one plugin end another's work.
+/// The exit status a script asked for.
 #[derive(Clone)]
 pub struct ExitRequest {
     code: i32,
-    view: Option<Entity<ScriptView>>,
 }
 
 impl ExitRequest {
-    pub(crate) fn new(code: i32, view: Option<Entity<ScriptView>>) -> Self {
-        Self { code, view }
+    pub(crate) fn new(code: i32) -> Self {
+        Self { code }
     }
 
     /// The status the script passed, or `0`.
-    pub fn code(self: &ExitRequest) -> i32 {
+    pub fn code(&self) -> i32 {
         self.code
-    }
-
-    /// The view whose script asked.
-    ///
-    /// `None` when the request came from outside any view — a module still
-    /// loading, or a host call the runtime made itself.
-    pub fn view(&self) -> Option<&Entity<ScriptView>> {
-        self.view.as_ref()
     }
 }
 
@@ -447,8 +423,8 @@ pub fn exit_handler() -> Option<ExitHandler> {
     EXIT_HANDLER.with(|installed| installed.borrow().clone())
 }
 
-/// Forgets the installed handler. A host that goes away should not leave one
-/// behind pointing at state it owned.
+/// Forgets the installed handler, so a test does not leave one behind for the next.
+#[cfg(test)]
 pub fn clear_exit_handler() {
     EXIT_HANDLER.with(|installed| *installed.borrow_mut() = None);
 }

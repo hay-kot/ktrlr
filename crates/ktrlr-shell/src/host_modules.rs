@@ -10,11 +10,9 @@
 //! ```no_run
 //! use ktrlr_shell::{HostModule, HostValue};
 //!
-//! ktrlr_shell::export_module(
-//!     HostModule::new("workspace")
-//!         .function("project_name", |_| Ok(HostValue::from("gpui-component"))),
-//! )
-//! .expect("`workspace` is not one of the runtime's own module names");
+//! let policy = ktrlr_shell::policy::Policy::new()
+//!     .with_host_module(HostModule::new("workspace").function("project_name", |_| Ok(HostValue::from("gpui-component"))))
+//!     .expect("`workspace` is not one of the runtime's own module names");
 //! ```
 //!
 //! ```js
@@ -405,7 +403,7 @@ impl HostModule {
     ///
     /// The name is the specifier: `HostModule::new("workspace")` is what makes
     /// `import { … } from "workspace"` resolve. A name the runtime already owns
-    /// is refused by [`Self::validate`], which [`crate::export_module`] calls —
+    /// is refused by [`Self::validate`], which [`crate::policy::Policy::with_host_module`] calls —
     /// see [`RESERVED_SPECIFIERS`].
     pub fn new(name: impl Into<String>) -> Self {
         Self { name: name.into(), functions: BTreeMap::new(), async_functions: BTreeMap::new(), components: BTreeMap::new(), cancellation_values: BTreeMap::new(), declarations: None, source: None }
@@ -621,7 +619,7 @@ impl HostModule {
     /// Refuses a name the runtime owns, and a TypeScript face that disagrees
     /// with what was registered.
     ///
-    /// Called by [`crate::export_module`] and [`crate::policy::Policy::with_host_module`],
+    /// Called by [`crate::policy::Policy::with_host_module`],
     /// which is where a host still has somewhere to put the sentence. Building
     /// a module is infallible on purpose: a builder that returned a `Result`
     /// from every step could not be a chain.
@@ -739,7 +737,7 @@ pub const RESERVED_SPECIFIERS: &[&str] = &[
     "gpui-kit",
     "gpui",
     "gpui-base",
-    "gpui-component",
+    crate::typings::COMPONENT_MODULE,
     "gpui-shell",
     "gpui-fps",
     // The Standard Runtime.
@@ -759,7 +757,7 @@ pub const RESERVED_SPECIFIERS: &[&str] = &[
 /// Every HostModule a host has granted.
 ///
 /// Crate-internal: a host builds [`HostModule`]s and hands them over one at a
-/// time, through [`crate::export_module`] or [`crate::Policy::with_host_module`].
+/// time, through [`crate::policy::Policy::with_host_module`].
 /// Registering several at once is rare enough that a second public type for it
 /// would cost more than it saved.
 ///
@@ -770,10 +768,6 @@ pub(crate) struct HostModules {
 }
 
 impl HostModules {
-    pub(crate) fn new() -> Self {
-        Self::default()
-    }
-
     /// Adds one module. Engines distinguish linked modules by export surface.
     ///
     /// Registering the same name twice replaces the earlier module rather than
@@ -781,14 +775,6 @@ impl HostModules {
     /// merging would hide it behind a module that half works.
     pub(crate) fn insert(&mut self, module: HostModule) {
         self.modules.insert(module.name.clone(), module);
-    }
-
-    /// Whether this host has granted anything at all. Read by the tests that
-    /// check a refusal left nothing installed; `get` asks the map directly, so
-    /// that its two failure sentences stay side by side.
-    #[cfg(test)]
-    pub(crate) fn is_empty(&self) -> bool {
-        self.modules.is_empty()
     }
 
     pub(crate) fn module_names(&self) -> Vec<&str> {
@@ -810,7 +796,7 @@ impl HostModules {
             format!(
                 "HostModule `{name}` is not available: this Host registered none. \
                  HostModule access is granted by the embedding application, with \
-                 gpui_shell::export_module(...)."
+                 Policy::with_host_module(...)."
             )
         } else {
             format!("unknown HostModule `{name}`; this Host registered: {}", list(&self.module_names()))
@@ -842,39 +828,8 @@ fn list(names: &[&str]) -> String {
 }
 
 thread_local! {
-    /// The installed registry.
-    ///
-    /// Thread-local for the same reason the capability grant is: the VM and
     /// Depth guard for [`dispatch`].
     static IN_CALL: Cell<bool> = const { Cell::new(false) };
-}
-
-/// Adds one module to the set a script may import, replacing a same-named one.
-///
-/// Must be called before the application is loaded, because a script's imports
-/// are resolved against this registry while its module graph is linked. Only
-/// the set of names is fixed at that point: an export forwards through
-/// [`dispatch`] on every call, so revoking a module takes effect on the next
-/// call rather than on the next restart.
-pub(crate) fn add_module(module: HostModule) -> Result<(), HostError> {
-    module.validate()?;
-    crate::policy::update_default(move |policy| policy.with_module_unchecked(module));
-    Ok(())
-}
-
-/// Removes every installed module.
-///
-/// A host closure typically captures a GPUI entity handle — that is how a host
-/// function reaches host state at all — so the registry keeps those handles
-/// alive for as long as it holds the closure. A host that goes away without
-/// clearing leaves them registered, which GPUI reports as a leaked handle at
-/// shutdown and which would be a real leak for a plugin host that unloads and
-/// reloads.
-///
-/// So clearing is the installer's job, in the same place it would drop anything
-/// else it owns.
-pub(crate) fn clear_modules() {
-    crate::policy::update_default(|policy| policy.without_host_modules());
 }
 
 /// The registry the code now running may reach.
@@ -947,7 +902,7 @@ mod tests {
     use super::*;
 
     fn registry() -> HostModules {
-        let mut modules = HostModules::new();
+        let mut modules = HostModules::default();
         modules.insert(
             HostModule::new("workspace")
                 .function("project_name", |_| Ok(HostValue::from("gpui-component")))
@@ -977,14 +932,14 @@ mod tests {
 
     #[test]
     fn an_empty_registry_says_the_host_granted_nothing() {
-        let error = HostModules::new().call("workspace", "project_name", &HostArguments::default()).unwrap_err();
+        let error = HostModules::default().call("workspace", "project_name", &HostArguments::default()).unwrap_err();
         // Both halves of the sentence are the invariant, not incidental
         // wording: a host that granted nothing has not wired its extension
         // surface up, and telling that author "unknown module" would send them
         // hunting for a typo that is not there. So the message has to say which
         // of the two failures this is, and where to go to fix it.
         assert!(error.message().contains("this Host registered none"), "an empty registry must not read like an unknown name: {}", error.message());
-        assert!(error.message().contains("export_module"), "the refusal must name the entry point that fixes it: {}", error.message());
+        assert!(error.message().contains("Policy::with_host_module"), "the refusal must name the entry point that fixes it: {}", error.message());
     }
 
     #[test]
@@ -1040,9 +995,9 @@ mod tests {
     }
 
     #[test]
-    fn exporting_a_reserved_name_fails_rather_than_silently_dropping_it() {
-        assert!(add_module(HostModule::new("console").function("log", |_| Ok(HostValue::Null))).is_err());
-        assert!(modules().is_empty(), "the refused module must not be installed");
+    fn granting_a_reserved_name_fails_rather_than_silently_dropping_it() {
+        let refused = crate::policy::Policy::new().with_host_module(HostModule::new("console").function("log", |_| Ok(HostValue::Null)));
+        assert!(refused.is_err());
     }
 
     #[test]
@@ -1078,7 +1033,7 @@ mod tests {
 
     #[test]
     fn registering_a_name_twice_replaces_the_module() {
-        let mut modules = HostModules::new();
+        let mut modules = HostModules::default();
         modules.insert(HostModule::new("workspace").function("first", |_| Ok(HostValue::Null)));
         modules.insert(HostModule::new("workspace").function("second", |_| Ok(HostValue::Null)));
 
@@ -1086,22 +1041,20 @@ mod tests {
     }
 
     #[test]
-    fn the_installed_registry_is_what_dispatch_calls() {
-        add_module(HostModule::new("editor").function("line_count", |_| Ok(HostValue::from(12)))).unwrap();
+    fn the_default_policys_modules_are_what_dispatch_calls() {
+        crate::policy::set_default(crate::policy::Policy::new().with_host_module(HostModule::new("editor").function("line_count", |_| Ok(HostValue::from(12)))).unwrap());
 
         assert_eq!(dispatch("editor", "line_count", &HostArguments::default()).unwrap(), HostValue::Number(12.));
 
-        clear_modules();
-        assert!(
-            modules().is_empty(),
-            "clearing must actually revoke: a module left registered keeps its \
-             closure's GPUI handles alive past the host that installed them"
-        );
+        crate::policy::set_default(crate::policy::Policy::new());
     }
 
     #[test]
     fn a_host_function_cannot_reach_a_second_one() {
-        add_module(HostModule::new("loop").function("outer", |_| dispatch("loop", "inner", &HostArguments::default())).function("inner", |_| Ok(HostValue::Null))).unwrap();
+        let policy = crate::policy::Policy::new()
+            .with_host_module(HostModule::new("loop").function("outer", |_| dispatch("loop", "inner", &HostArguments::default())).function("inner", |_| Ok(HostValue::Null)))
+            .unwrap();
+        crate::policy::set_default(policy);
 
         let error = dispatch("loop", "outer", &HostArguments::default()).unwrap_err();
         assert!(error.message().contains("may not call back into the script engine"), "{}", error.message());
@@ -1109,6 +1062,6 @@ mod tests {
         // The guard is released even after a refusal, so the next call works.
         assert_eq!(dispatch("loop", "inner", &HostArguments::default()).unwrap(), HostValue::Null);
 
-        clear_modules();
+        crate::policy::set_default(crate::policy::Policy::new());
     }
 }

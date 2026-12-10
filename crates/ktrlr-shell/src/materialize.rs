@@ -61,45 +61,6 @@ use std::{
     time::Duration,
 };
 
-// Failures raised by registered components while a subtree is being built.
-//
-// `materialize_node` returns an element rather than a `Result`, because a
-// component that fails still has to leave something on screen for the rest of
-// the frame. A caller that materializes a subtree *on behalf of an adapter* —
-// a deferred slot factory, a temporary build — needs the failure instead, so it
-// opens a frame here and reads back the first error recorded under it. Nothing
-// outside this file may push or pop; `with_error_frame` is the only way in.
-thread_local! {
-    static FACTORY_MATERIALIZE_ERRORS: RefCell<Vec<Option<anyhow::Error>>> = const { RefCell::new(Vec::new()) };
-}
-
-/// Runs `build`, turning the first registered-component failure inside it into
-/// an `Err`.
-fn with_error_frame(build: impl FnOnce() -> AnyElement) -> anyhow::Result<AnyElement> {
-    FACTORY_MATERIALIZE_ERRORS.with(|errors| errors.borrow_mut().push(None));
-    // Pops the frame if `build` unwinds, so a panic cannot leave the stack one
-    // frame deep for every later build on this thread.
-    struct Frame(bool);
-    impl Drop for Frame {
-        fn drop(&mut self) {
-            if !self.0 {
-                FACTORY_MATERIALIZE_ERRORS.with(|errors| {
-                    errors.borrow_mut().pop();
-                });
-            }
-        }
-    }
-    let mut frame = Frame(false);
-    let element = build();
-    let error = FACTORY_MATERIALIZE_ERRORS.with(|errors| errors.borrow_mut().pop().expect("this frame was pushed"));
-    frame.0 = true;
-    error.map_or(Ok(element), Err)
-}
-
-fn materialize_factory_subtree(runtime: &Rc<ShellRuntime>, snapshot: &RenderSnapshot, root: SpecId, inherited: gpui::Hsla, window: &mut Window, cx: &mut App) -> anyhow::Result<AnyElement> {
-    with_error_frame(|| materialize_node(runtime, Some(snapshot), snapshot.arena(), root, inherited, window, cx))
-}
-
 use smallvec::SmallVec;
 
 use gpui::{
@@ -172,7 +133,7 @@ use crate::{
 /// Eight because a quote row is six cells and a wrapper, which is the widest
 /// ordinary shape; past that the spill is one allocation for a node that was
 /// always going to be expensive.
-use crate::component_registry::Children;
+type Children = SmallVec<[AnyElement; 8]>;
 
 /// The named slots a node's ops filled, in the order the script filled them.
 ///
@@ -181,10 +142,10 @@ use crate::component_registry::Children;
 /// trigger and a content, a number input fills three. Two inline covers every
 /// component bound today and every one on the way; a third is one allocation on
 /// a node that already carries whole subtrees.
-use crate::component_registry::Slots;
+type Slots = SmallVec<[(&'static str, AnyElement); 2]>;
 
 /// The same list before the slots are materialized.
-use crate::component_registry::SlotSpecs;
+type SlotSpecs = SmallVec<[(&'static str, SpecId); 2]>;
 
 /// The children of a node whose component takes a *typed* child.
 ///
@@ -668,13 +629,12 @@ pub fn materialize(runtime: &Rc<ShellRuntime>, snapshot: &RenderSnapshot, window
     metrics.time_materialize(|| materialize_node(runtime, Some(snapshot), snapshot.arena(), snapshot.root(), ambient, window, cx))
 }
 
-/// Builds the same eager element tree as a view render, preserving registered
-/// component failures for a source check instead of only showing a fallback.
+/// Builds the same eager element tree as a view render, for a source check.
 /// Deferred slots, nested views, and layout callbacks are not driven here.
-pub(crate) fn try_materialize(runtime: &Rc<ShellRuntime>, snapshot: &RenderSnapshot, window: &mut Window, cx: &mut App) -> anyhow::Result<AnyElement> {
+pub(crate) fn materialize_for_check(runtime: &Rc<ShellRuntime>, snapshot: &RenderSnapshot, window: &mut Window, cx: &mut App) -> AnyElement {
     // HERDR: a check constructs elements once; it must not schedule animation frames.
     CHECKING.with(|c| c.set(true));
-    let built = with_error_frame(|| materialize(runtime, snapshot, window, cx));
+    let built = materialize(runtime, snapshot, window, cx);
     CHECKING.with(|c| c.set(false));
     built
 }
@@ -700,10 +660,6 @@ pub(crate) fn checking() -> bool {
 pub(crate) fn materialize_subtree(runtime: &Rc<ShellRuntime>, arena: &SpecArena, root: SpecId, window: &mut Window, cx: &mut App) -> AnyElement {
     let ambient = window.text_style().color;
     materialize_node(runtime, None, arena, root, ambient, window, cx)
-}
-
-pub(crate) fn try_materialize_subtree(runtime: &Rc<ShellRuntime>, arena: &SpecArena, root: SpecId, window: &mut Window, cx: &mut App) -> anyhow::Result<AnyElement> {
-    with_error_frame(|| materialize_subtree(runtime, arena, root, window, cx))
 }
 
 /// Materializes one node, carrying the text color down the description.
@@ -743,7 +699,7 @@ fn materialize_node(runtime: &Rc<ShellRuntime>, snapshot: Option<&RenderSnapshot
     // [`ChildSpecs`].
     let children: Children = if let Some((current, list)) = frame_text {
         smallvec::smallvec![SharedString::from(list[current].clone()).into_any_element()]
-    } else if takes_typed_children(&component) || matches!(component, Component::Registered(_)) {
+    } else if takes_typed_children(&component) {
         Children::new()
     } else {
         node.children().iter().map(|child| materialize_node(runtime, snapshot, arena, *child, inherited, window, cx)).collect()
@@ -752,9 +708,7 @@ fn materialize_node(runtime: &Rc<ShellRuntime>, snapshot: Option<&RenderSnapshot
     // A slot's element is built here, beside the children, so it inherits the
     // same text color: where the component chooses to put it is the component's
     // business, but what it looks like should not depend on that choice.
-    let slots: Slots = if matches!(component, Component::Registered(_)) {
-        SmallVec::new()
-    } else if materializes_slots(&component, &behavior) {
+    let slots: Slots = if materializes_slots(&component, &behavior) {
         slot_specs
             .iter()
             .filter(|(name, _)| !matches!(component, Component::Popover(_)) || *name != "content" || behavior.open != Some(false))
@@ -765,7 +719,7 @@ fn materialize_node(runtime: &Rc<ShellRuntime>, snapshot: Option<&RenderSnapshot
     };
     // Every component that reads a slot reports its own leftovers, because only
     // it knows which names it read.
-    if !matches!(component, Component::Registered(_) | Component::Collapsible | Component::Popover(_) | Component::HoverCard(_) | Component::Popup(_)) {
+    if !matches!(component, Component::Collapsible | Component::Popover(_) | Component::HoverCard(_) | Component::Popup(_)) {
         warn_unread_slots(&slots, component.name());
     }
 
@@ -780,126 +734,7 @@ fn materialize_node(runtime: &Rc<ShellRuntime>, snapshot: Option<&RenderSnapshot
     components::tooltip::warn_unhonoured_tooltip(&component, &behavior);
     warn_unhonoured_input(&component, &behavior);
 
-    match component {
-        Component::Registered(component) => materialize_registered_component(
-            runtime,
-            snapshot,
-            arena,
-            node,
-            element_id(id, behavior.key.clone()),
-            component,
-            inherited,
-            Box::new(RegisteredMaterializeParts { refinement, behavior, children, slots, slot_specs }),
-            window,
-            cx,
-        ),
-        component => {
-            materialize_component(runtime, snapshot, arena, node, id, component, inherited, Box::new(MaterializeParts { refinement, behavior, states, children, slots, slot_specs }), window, cx)
-        }
-    }
-}
-
-/// Dispatches an already-materialized node to its concrete component.
-///
-/// Keeping this large, monomorphization-heavy match out of `materialize_node`
-/// is not cosmetic: the latter is recursive, so every byte of its stack frame
-/// is multiplied by the depth of the script's element tree. Components can
-/// grow independently without making ordinary nested layouts exhaust Rust's
-/// default test-thread stack.
-struct RegisteredMaterializeParts {
-    refinement: StyleRefinement,
-    behavior: Behavior,
-    children: Children,
-    slots: Slots,
-    slot_specs: SlotSpecs,
-}
-
-#[allow(clippy::too_many_arguments)]
-#[inline(never)]
-fn materialize_registered_component(
-    runtime: &Rc<ShellRuntime>,
-    snapshot: Option<&RenderSnapshot>,
-    arena: &SpecArena,
-    node: &SpecNode,
-    identity: gpui::ElementId,
-    component: crate::spec::RegisteredComponentSpec,
-    inherited: gpui::Hsla,
-    parts: Box<RegisteredMaterializeParts>,
-    window: &mut Window,
-    cx: &mut App,
-) -> AnyElement {
-    let RegisteredMaterializeParts { refinement, behavior, children, slots, slot_specs } = *parts;
-    let Some(descriptor) = runtime.component_registry().descriptor(component.id()) else {
-        tracing::error!("registered component `{}` has an unknown registry id {}", component.name(), component.id().as_u32());
-        return div().child(format!("Unknown component: {}", component.name())).into_any_element();
-    };
-    let mut resolve_element = |element, window: Option<&mut Window>, cx: Option<&mut App>| {
-        let window = window.ok_or_else(|| anyhow::anyhow!("render Window authority is unavailable"))?;
-        let cx = cx.ok_or_else(|| anyhow::anyhow!("render App authority is unavailable"))?;
-        Ok(materialize_node(runtime, snapshot, arena, element, inherited, window, cx))
-    };
-    let child_specs = node
-        .children()
-        .iter()
-        .map(|child| {
-            let name = arena.node(*child).and_then(SpecNode::component).and_then(|component| match component {
-                Component::Registered(component) => Some(component.name()),
-                _ => None,
-            });
-            (*child, name)
-        })
-        .collect();
-    // A factory leases the snapshot and allocates an `Rc` per slot, and most
-    // adapters read their slots eagerly. So the request is handed the recipe
-    // rather than the product, and builds one only for a slot actually asked
-    // for by name.
-    let slot_factory_specs: crate::component_registry::SlotSpecs = match snapshot {
-        Some(_) => slot_specs.iter().copied().collect(),
-        None => SmallVec::new(),
-    };
-    let make_slot_factory = |slot: SpecId| {
-        let snapshot = snapshot.cloned();
-        let runtime = Rc::downgrade(runtime);
-        crate::ComponentElementFactory::new(move |window, cx| {
-            let runtime = runtime.upgrade().ok_or_else(|| anyhow::anyhow!("component element factory runtime has been released"))?;
-            let snapshot = snapshot.as_ref().ok_or_else(|| anyhow::anyhow!("component element factory has no snapshot"))?;
-            anyhow::ensure!(snapshot.belongs_to(&runtime), "component element factory belongs to a different runtime");
-            materialize_factory_subtree(&runtime, snapshot, slot, inherited, window, cx)
-        })
-    };
-    let mut request = crate::MaterializeRequest::new(crate::component_registry::MaterializeRequestInit {
-        component_name: component.name(),
-        element_id: identity,
-        payload: component.payload(),
-        operations: node.ops(),
-        runtime,
-        resolve_element: &mut resolve_element,
-        style: refinement,
-        children,
-        child_specs,
-        slots,
-        slot_factory_specs,
-        make_slot_factory: &make_slot_factory,
-        disabled: behavior.disabled,
-        selected: behavior.selected,
-        on_click: behavior.on_click,
-        application_owner: snapshot.and_then(RenderSnapshot::application_owner),
-    });
-    request.attach_render_authority(window, cx);
-    match descriptor.materializer().materialize(request) {
-        Ok(element) => element,
-        Err(error) => {
-            tracing::error!("failed to materialize `{}`: {error:#}", component.name());
-            FACTORY_MATERIALIZE_ERRORS.with(|frames| {
-                if let Some(held) = frames.borrow_mut().last_mut()
-                    && held.is_none()
-                {
-                    *held = Some(error.context(format!("failed to materialize `{}`", component.name())));
-                }
-            });
-            div().child(format!("Failed to render {}", component.name())).into_any_element()
-        }
-    }
+    materialize_component(runtime, snapshot, arena, node, id, component, inherited, Box::new(MaterializeParts { refinement, behavior, states, children, slots, slot_specs }), window, cx)
 }
 
 struct MaterializeParts {
@@ -934,9 +769,6 @@ fn materialize_component(
     cx: &mut App,
 ) -> AnyElement {
     match component {
-        Component::Registered(_) => {
-            unreachable!("registered components dispatch before the built-in component match")
-        }
         Component::ChildView(child) => child.view().clone().into_any_element(),
         Component::Div | Component::HFlex | Component::VFlex => materialize_flex_component(runtime, id, component, parts, window, cx),
         Component::Module(spec) => materialize_module_component(spec, parts, window, cx),
@@ -2529,7 +2361,6 @@ pub(in crate::materialize) fn resolve_ops(arena: &SpecArena, node: &SpecNode) ->
                 other => tracing::error!("unhandled callback `{other}` reached materialize"),
             },
             SpecOp::ActionCallback(id, callback) => behavior.on_action.push((id.clone(), *callback)),
-            SpecOp::RegisteredMethod(_) => {}
             // Filling the same slot twice replaces it, the way a second
             // `open(...)` replaces the first: the last call in the chain is
             // what the script meant.

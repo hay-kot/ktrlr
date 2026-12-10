@@ -314,23 +314,6 @@ pub(crate) struct EntityCheckpoint {
 }
 
 impl EntityStore {
-    pub(crate) fn kind(&self, handle: EntityHandle) -> Option<&'static str> {
-        match self.record(handle)? {
-            Record::View { .. } => Some("View"),
-            Record::Input { .. } => Some("InputState"),
-            Record::Textarea { .. } => Some("TextareaState"),
-            // HERDR: expose the distinct code-editor handle type.
-            Record::Editor { .. } => Some("EditorState"),
-            Record::Calendar { .. } => Some("CalendarState"),
-            Record::Slider { .. } => Some("SliderState"),
-            Record::Otp { .. } => Some("OtpState"),
-            Record::Focus { .. } => Some("FocusHandle"),
-            Record::Dock { .. } => Some("DockArea"),
-            Record::Scroll { .. } => Some("ScrollHandle"),
-            Record::VirtualScroll { .. } => Some("VirtualListScrollHandle"),
-        }
-    }
-
     /// Creates a store with a process-unique JavaScript-safe namespace.
     ///
     /// Exhaustion is reported instead of wrapping: reusing a namespace could

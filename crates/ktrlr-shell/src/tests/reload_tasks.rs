@@ -187,11 +187,14 @@ fn owner_this_is_the_view_during_a_reloads_init(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_first_command_after_a_reload_reaches_the_new_build(cx: &mut TestAppContext) {
     let (send, inbox) = async_channel::unbounded::<String>();
-    crate::export_module(HostModule::new("inbox").async_function("next", move |_| {
-        let inbox = inbox.clone();
-        Ok(async move { inbox.recv().await.map(HostValue::Str).map_err(|e| crate::HostError::new(e.to_string())) })
-    }))
-    .expect("`inbox` is free");
+    crate::policy::update_default(|policy| {
+        policy
+            .with_host_module(HostModule::new("inbox").async_function("next", move |_| {
+                let inbox = inbox.clone();
+                Ok(async move { inbox.recv().await.map(HostValue::Str).map_err(|e| crate::HostError::new(e.to_string())) })
+            }))
+            .expect("`inbox` is free")
+    });
 
     let source = |build: u32| {
         format!(
@@ -216,7 +219,7 @@ fn the_first_command_after_a_reload_reaches_the_new_build(cx: &mut TestAppContex
     app.settle();
 
     let text = app.text(&view);
-    crate::clear_exported_modules();
+    crate::policy::set_default(crate::policy::Policy::new());
     assert!(text.contains("got:build2:ping"), "the first command was lost: {text}");
 }
 

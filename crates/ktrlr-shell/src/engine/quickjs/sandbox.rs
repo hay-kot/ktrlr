@@ -102,22 +102,18 @@ static DEVELOPMENT_MODE: AtomicBool = AtomicBool::new(false);
 // request — have no caller yet. They become reachable when `engine` re-exports
 // them for the host binary's `--dev` flag and runtime setup.
 
-/// Whether the built-in prototypes are frozen. On by default.
+/// Turns the built-in prototype freeze on or off for a test.
 ///
-/// Freezing is not free of cost to applications: a library that patches
-/// `Array.prototype` — a polyfill, an older utility bundle — stops working, and
-/// it stops working at import time with a `TypeError` that points at the
-/// library rather than at this policy. That is the deliberate trade. One VM
-/// hosts several plugins (§27), so the built-in prototypes are shared mutable
-/// state; one plugin adding an enumerable property to `Object.prototype`
-/// changes `for...in` for every other plugin and for the shell's own prelude.
-/// A host that knowingly runs such a library can turn the freeze off, and keeps
-/// every other part of the sandbox.
+/// The freeze is on in every shipped runtime: one VM hosts several plugins
+/// (§27), so the built-in prototypes are shared mutable state, and one plugin
+/// adding an enumerable property to `Object.prototype` would change `for...in`
+/// for every other plugin and for the shell's own prelude. A library that
+/// patches `Array.prototype` therefore fails at import time with a `TypeError`.
 ///
 /// Read when a context is created, so call this before [`crate::ShellRuntime`]
 /// is constructed.
-#[allow(dead_code)]
-pub fn set_strict_builtins(enabled: bool) {
+#[cfg(test)]
+pub(crate) fn set_strict_builtins(enabled: bool) {
     STRICT_BUILTINS.store(enabled, Ordering::Relaxed);
 }
 
@@ -348,7 +344,7 @@ pub(super) fn install_process(ctx: &Ctx<'_>) -> JsResult<()> {
                 ));
             };
 
-            let request = crate::runtime::ExitRequest::new(code.0.unwrap_or(0), crate::scope::current_view());
+            let request = crate::runtime::ExitRequest::new(code.0.unwrap_or(0));
             crate::scope::with_current(|window, cx| handler(request, window, cx)).ok_or_else(|| {
                 Exception::throw_type(
                     &ctx,

@@ -39,22 +39,6 @@ export default class Probe extends View {
 }
 "#;
 
-const WITHDRAWN_MODULE_PROBE: &str = r#"
-import { View } from "gpui-kit";
-import { v_flex } from "gpui-base";
-import { increment } from "calculator";
-
-export default class Probe extends View {
-  render(cx) {
-    try {
-      return v_flex().child(`answer:${increment(41)}`);
-    } catch (error) {
-      return v_flex().child(`refused:${error.message}`);
-    }
-  }
-}
-"#;
-
 const ASYNC_MODULE_PROBE: &str = r#"
 import { View } from "gpui-kit";
 import { v_flex } from "gpui-base";
@@ -117,7 +101,9 @@ fn cancelling_a_javascript_timer_prevents_its_callback(cx: &mut TestAppContext) 
 #[gpui::test]
 fn javascript_imports_a_host_registered_module(cx: &mut TestAppContext) {
     cx.update(crate::init);
-    crate::export_module(HostModule::new("calculator").function("increment", |arguments| Ok(HostValue::from(arguments.number(0)? + 1.)))).expect("`calculator` is not a reserved name");
+    crate::policy::update_default(|policy| {
+        policy.with_host_module(HostModule::new("calculator").function("increment", |arguments| Ok(HostValue::from(arguments.number(0)? + 1.)))).expect("`calculator` is not a reserved name")
+    });
     let runtime = ShellRuntime::new_isolated().expect("runtime");
     cx.update(|cx| runtime.set_global(cx));
     let view_type = runtime.load_source("host_module.js", HOST_MODULE_PROBE).expect("load script");
@@ -129,7 +115,7 @@ fn javascript_imports_a_host_registered_module(cx: &mut TestAppContext) {
     let rendered = snapshot_text(&mut context, &view);
     assert!(rendered.contains("answer:42"), "the host argument/result bridge did not round-trip: {rendered}");
 
-    crate::clear_exported_modules();
+    crate::policy::set_default(crate::policy::Policy::new());
 }
 
 const SOURCE_MODULE: &str = r#"
@@ -201,20 +187,23 @@ fn a_source_module_cannot_take_a_reserved_name_or_disagree_with_its_declarations
 #[gpui::test]
 fn javascript_awaits_an_asynchronous_host_function(cx: &mut TestAppContext) {
     cx.update(crate::init);
-    crate::export_module(
-        HostModule::new("slow")
-            .async_function("double", |arguments| {
-                let value = arguments.number(0)?;
-                Ok(async move { Ok(HostValue::from(value * 2.)) })
-            })
-            // A failure inside the future rejects the promise, so the script
-            // catches it the way it catches any other async refusal.
-            .async_function("refuse", |arguments| {
-                let reason = arguments.string(0)?.to_owned();
-                Ok(async move { Err(HostError::new(format!("refused: {reason}"))) })
-            }),
-    )
-    .expect("`slow` is not a reserved name");
+    crate::policy::update_default(|policy| {
+        policy
+            .with_host_module(
+                HostModule::new("slow")
+                    .async_function("double", |arguments| {
+                        let value = arguments.number(0)?;
+                        Ok(async move { Ok(HostValue::from(value * 2.)) })
+                    })
+                    // A failure inside the future rejects the promise, so the script
+                    // catches it the way it catches any other async refusal.
+                    .async_function("refuse", |arguments| {
+                        let reason = arguments.string(0)?.to_owned();
+                        Ok(async move { Err(HostError::new(format!("refused: {reason}"))) })
+                    }),
+            )
+            .expect("`slow` is not a reserved name")
+    });
 
     let runtime = ShellRuntime::new_isolated().expect("runtime");
     cx.update(|cx| runtime.set_global(cx));
@@ -232,37 +221,7 @@ fn javascript_awaits_an_asynchronous_host_function(cx: &mut TestAppContext) {
     assert!(rendered.contains("answer:42"), "the promise did not resolve with the future's value: {rendered}");
     assert!(rendered.contains("refused: nope"), "a failing future did not reject its promise: {rendered}");
 
-    crate::clear_exported_modules();
-}
-
-/// An import fixes the *names* a module exports, not the functions behind them.
-///
-/// This is the one semantic an import could plausibly have cost, so it is the
-/// one worth pinning: a script holding a function it imported before the host
-/// withdrew the module gets a refusal on the next call, not the withdrawn
-/// closure. Every export is a stub that resolves through the registry.
-#[gpui::test]
-fn withdrawing_a_module_refuses_a_call_through_an_already_imported_name(cx: &mut TestAppContext) {
-    cx.update(crate::init);
-    crate::export_module(HostModule::new("calculator").function("increment", |arguments| Ok(HostValue::from(arguments.number(0)? + 1.)))).expect("`calculator` is not a reserved name");
-    let runtime = ShellRuntime::new_isolated().expect("runtime");
-    cx.update(|cx| runtime.set_global(cx));
-    let view_type = runtime.load_source("withdrawn.js", WITHDRAWN_MODULE_PROBE).expect("load script");
-    let window = cx.add_window(|_, _| Empty);
-    let mut context = VisualTestContext::from_window(*window.deref(), cx);
-    let view = context.update(|window, cx| runtime.instantiate_view(&view_type, window, cx)).expect("instantiate script view");
-
-    draw(&mut context, &view);
-    assert!(snapshot_text(&mut context, &view).contains("answer:42"), "the module did not answer while it was registered");
-
-    crate::clear_exported_modules();
-    // The view redraws from its cached snapshot unless something asks it to
-    // describe itself again; withdrawing a module is a host act it cannot see.
-    context.update(|_, cx| view.update(cx, |view, cx| view.refresh(cx)));
-    draw(&mut context, &view);
-    let rendered = snapshot_text(&mut context, &view);
-    assert!(rendered.contains("refused:"), "the withdrawn module still answered through the imported name: {rendered}");
-    assert!(rendered.contains("registered none"), "the refusal should say the host has no modules: {rendered}");
+    crate::policy::set_default(crate::policy::Policy::new());
 }
 
 fn script_view(cx: &mut TestAppContext, capabilities: Capabilities, name: &str, source: &str) -> (std::rc::Rc<ShellRuntime>, VisualTestContext, Entity<ScriptView>) {
