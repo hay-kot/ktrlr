@@ -128,7 +128,7 @@ The line under the box has a subagents chip:
 | Green, with a spinner ("2 subagents running") | A subagent runs. A background subagent keeps it green after the turn ends. |
 | Red ("1 failed") | A subagent failed. It stays red until your next message. |
 
-Click the chip to list each subagent with its status, kind, run time and last step. Pick one to go to its card.
+Click the chip to list each subagent with its status, kind, run time, last step and the tokens it used. Pick one to go to its card. A background subagent that was still running when Ktrlr restarted shows as stopped, because nothing can tell Ktrlr how it ended.
 
 ## From an agent or the CLI
 

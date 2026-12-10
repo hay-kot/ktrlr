@@ -203,6 +203,9 @@ pub enum ToolStatus {
     Failed,
     /// The person declined it.
     Denied,
+    /// The agent's process ended before it said how the call ended: a claude background subagent whose end the
+    /// transcript does not have when the daemon reads it again. It may have finished or not; nothing will report it.
+    Lost,
 }
 
 /// What a tool does, as ktrlr groups tools for display.
@@ -258,6 +261,10 @@ pub struct ToolCall {
     /// other, so a view needs no knowledge of an agent's own tool input.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub todos: Vec<TodoStep>,
+    /// The tokens a subagent's call used so far, as the agent reports them (claude's `task_progress` and
+    /// `task_notification`). Absent for any other call and when the agent does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<u64>,
 }
 
 /// One entry of a conversation. Its id is stable: an update replaces the entry with the same id.

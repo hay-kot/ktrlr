@@ -88,6 +88,7 @@ fn entry(item: &Item, out: &mut Vec<String>) {
                 ToolStatus::Done => "",
                 ToolStatus::Failed => " (failed)",
                 ToolStatus::Denied => " (declined)",
+                ToolStatus::Lost => " (ended with its agent)",
             };
             out.push(format!("* {}{state}", tool_step(&tool.name, &tool.input)));
             let output: Vec<&str> = tool.output.lines().collect();
@@ -111,7 +112,7 @@ mod tests {
     }
 
     fn tool(name: &str, input: serde_json::Value, output: &str, status: ToolStatus) -> Item {
-        Item { tool: Some(ToolCall { name: name.to_owned(), input, output: output.to_owned(), status, request: None, kind: None, todos: Vec::new() }), ..item(ItemKind::Tool, "") }
+        Item { tool: Some(ToolCall { name: name.to_owned(), input, output: output.to_owned(), status, request: None, kind: None, todos: Vec::new(), tokens: None }), ..item(ItemKind::Tool, "") }
     }
 
     #[test]

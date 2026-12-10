@@ -401,8 +401,20 @@ pub(super) fn load(text: &str) -> Transcript {
     for record in super::store::json_lines(text).0 {
         fold.apply(&mut transcript, &record);
     }
+    lose_unended(&fold, &mut transcript);
     transcript.items.iter_mut().for_each(adapter::settle);
     transcript
+}
+
+/// A transcript is read again when no process of ours runs its conversation (a daemon restart, a resume), so a background
+/// subagent it started and never ended died with the process that ran it, or runs where nothing will tell us. It is
+/// lost, not done (t-tjw6gzk0).
+fn lose_unended(fold: &Fold, transcript: &mut Transcript) {
+    for id in fold.unended_background() {
+        if let Some(tool) = transcript.get_mut(id).and_then(|i| i.tool.as_mut()).filter(|t| t.status == ToolStatus::Running) {
+            tool.status = ToolStatus::Lost;
+        }
+    }
 }
 
 /// Folds claude's records into items. The same fold reads the live stream and a transcript file: their `user` and
@@ -444,7 +456,7 @@ impl Fold {
         }
         self.report_mode(record);
         let (mut changed, signal) = self.apply_record(items, record);
-        changed.extend(self.background_task(items, record));
+        changed.extend(self.background_task(items, record).filter(|id| !changed.contains(id)));
         self.keep_background_running(items, &changed);
         if let Some(parent) = record["parent_tool_use_id"].as_str() {
             for id in &changed {
@@ -457,31 +469,76 @@ impl Fold {
     }
 
     /// A background subagent's call answers at once ("Async agent launched"), and its subagent goes on past the turn
-    /// that started it. claude says so in `system` records: `task_started` with `is_backgrounded` (before the call's
-    /// result), then `task_notification` with how it ended (claude 2.1.341). Without them the call read as done the
-    /// moment it launched (t-hzkephj5).
+    /// that started it (t-hzkephj5). claude 2.1.341 says so twice over. The stream has `system` records: `task_started`
+    /// with `is_backgrounded` (before the call's result), `task_progress`, then `task_notification` with how it ended.
+    /// The transcript file has the launch result's `toolUseResult.isAsync` and, at the end, a `user` message of origin
+    /// `task-notification` with the same facts as tags. Without them the call read as done the moment it launched.
+    /// Progress and notifications of a subagent in the foreground carry its tokens too.
     fn background_task(&mut self, items: &mut Transcript, record: &Value) -> Option<String> {
-        if record["type"] != "system" {
-            return None;
-        }
-        let id = record["tool_use_id"].as_str()?;
-        match record["subtype"].as_str()? {
-            "task_started" if record["is_backgrounded"] == true => {
-                self.background.insert(id.to_owned());
-                items.get(id).is_some().then(|| id.to_owned())
-            }
-            "task_notification" if self.background.remove(id) => {
-                let item = items.get_mut(id)?;
-                let tool = item.tool.as_mut()?;
-                tool.status = if record["status"] == "completed" { ToolStatus::Done } else { ToolStatus::Failed };
-                if let Some(summary) = record["summary"].as_str().filter(|s| !s.trim().is_empty()) {
-                    tool.output = clip(summary, MAX_OUTPUT);
+        match record["type"].as_str()? {
+            "system" => {
+                let id = record["tool_use_id"].as_str()?;
+                let tokens = record["usage"]["total_tokens"].as_u64();
+                match record["subtype"].as_str()? {
+                    "task_started" if record["is_backgrounded"] == true => {
+                        self.background.insert(id.to_owned());
+                        items.get(id).is_some().then(|| id.to_owned())
+                    }
+                    "task_progress" => self.count_tokens(items, id, tokens),
+                    "task_notification" => {
+                        let ended = self.end_background(items, id, record["status"].as_str().unwrap_or_default(), record["summary"].as_str());
+                        self.count_tokens(items, id, tokens).or(ended)
+                    }
+                    _ => None,
                 }
-                item.ended_at = None;
+            }
+            "user" if record["toolUseResult"]["isAsync"] == true => {
+                let id = record["message"]["content"].as_array()?.iter().find_map(|b| b["tool_use_id"].as_str())?;
+                self.background.insert(id.to_owned());
                 Some(id.to_owned())
+            }
+            "user" if record["origin"]["kind"] == "task-notification" => {
+                let text = record["message"]["content"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .or_else(|| record["message"]["content"].as_array().map(|blocks| blocks.iter().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n")))?;
+                let id = tag(&text, "tool-use-id")?;
+                let tokens = tag(&text, "subagent_tokens").and_then(|t| t.trim().parse().ok());
+                let summary = tag(&text, "result").or_else(|| tag(&text, "summary"));
+                let ended = self.end_background(items, &id, &tag(&text, "status").unwrap_or_default(), summary.as_deref());
+                self.count_tokens(items, &id, tokens).or(ended)
             }
             _ => None,
         }
+    }
+
+    /// Ends a background call that still runs. claude may notify again for one it resumed; that one is no longer ours.
+    fn end_background(&mut self, items: &mut Transcript, id: &str, status: &str, summary: Option<&str>) -> Option<String> {
+        if !self.background.remove(id) {
+            return None;
+        }
+        let item = items.get_mut(id)?;
+        let tool = item.tool.as_mut()?;
+        tool.status = if status == "completed" { ToolStatus::Done } else { ToolStatus::Failed };
+        if let Some(summary) = summary.filter(|s| !s.trim().is_empty()) {
+            tool.output = clip(summary.trim(), MAX_OUTPUT);
+        }
+        item.ended_at = None;
+        Some(id.to_owned())
+    }
+
+    fn count_tokens(&self, items: &mut Transcript, id: &str, tokens: Option<u64>) -> Option<String> {
+        let tokens = tokens?;
+        let tool = items.get_mut(id)?.tool.as_mut()?;
+        (tool.tokens != Some(tokens)).then(|| {
+            tool.tokens = Some(tokens);
+            id.to_owned()
+        })
+    }
+
+    /// Background calls the records read so far started and never ended.
+    pub(crate) fn unended_background(&self) -> impl Iterator<Item = &String> {
+        self.background.iter()
     }
 
     fn keep_background_running(&self, items: &mut Transcript, changed: &[String]) {
@@ -1035,6 +1092,7 @@ impl AgentAdapter for Adapter {
             for record in &records {
                 fold.apply(&mut transcript, record);
             }
+            lose_unended(&fold, &mut transcript);
             transcript.items.iter_mut().for_each(adapter::settle);
         }
         Ok(transcript)
@@ -1431,6 +1489,31 @@ mod tests {
 
         let (items, _) = fold(&[call("fg"), json!({"type": "system", "subtype": "task_started", "tool_use_id": "fg", "is_backgrounded": false}), launched("fg")]);
         assert_eq!(status(&items, "fg"), ToolStatus::Done, "a subagent in the foreground ends with its result");
+    }
+
+    /// t-tjw6gzk0: the transcript file's forms, as claude 2.1.341 wrote them, and the tokens of the stream's progress.
+    #[test]
+    fn a_background_subagent_read_again_from_the_file_ends_as_written_or_is_lost_not_done() {
+        let call = |id: &str| json!({"type": "assistant", "message": {"id": format!("m-{id}"), "content": [{"type": "tool_use", "id": id, "name": "Agent", "input": {"description": "Sleep briefly", "run_in_background": true}}]}});
+        let launched = |id: &str| json!({"type": "user", "toolUseResult": {"isAsync": true, "status": "async_launched"}, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": id, "content": [{"type": "text", "text": "Async agent launched successfully."}]}]}});
+        let notified = |id: &str| {
+            let text = format!(
+                "<task-notification>\n<task-id>a1</task-id>\n<tool-use-id>{id}</tool-use-id>\n<status>completed</status>\n<summary>Agent \"Sleep briefly\" finished</summary>\n<result>done</result>\n<usage><subagent_tokens>22206</subagent_tokens><tool_uses>1</tool_uses></usage>\n</task-notification>"
+            );
+            json!({"type": "user", "uuid": format!("u-{id}"), "origin": {"kind": "task-notification"}, "message": {"role": "user", "content": text}})
+        };
+        let text = |records: &[Value]| records.iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
+        let tool = |t: &Transcript, id: &str| t.get(id).unwrap().tool.clone().unwrap();
+
+        let ended = load(&text(&[call("done"), launched("done"), notified("done")]));
+        let done = tool(&ended, "done");
+        assert_eq!((done.status, done.output.as_str(), done.tokens), (ToolStatus::Done, "done", Some(22206)));
+
+        let cut = load(&text(&[call("cut"), launched("cut")]));
+        assert_eq!(tool(&cut, "cut").status, ToolStatus::Lost, "no process of ours runs it: lost, not done");
+
+        let (items, _) = fold(&[call("fg"), json!({"type": "system", "subtype": "task_progress", "tool_use_id": "fg", "usage": {"total_tokens": 17790, "tool_uses": 1}})]);
+        assert_eq!(tool(&items, "fg").tokens, Some(17790), "a running subagent's tokens so far");
     }
 
     #[test]

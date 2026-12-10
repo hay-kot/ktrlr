@@ -18,7 +18,8 @@ pub(super) enum Run {
     Running,
     Done,
     Failed,
-    /// It still ran when the agent's process ended, so nothing will finish it.
+    /// It still ran when the agent's process ended, so nothing will finish it: the conversation is stopped, or the daemon
+    /// read the call again from a transcript that never says how it ended (`lost`).
     Stopped,
 }
 
@@ -43,6 +44,8 @@ pub(super) struct Subagent {
     /// What it did last: its newest tool call, in the words a tool card's title uses.
     pub newest: Option<String>,
     pub run: Run,
+    /// The tokens it used so far, as the agent reports them.
+    pub tokens: Option<u64>,
     pub started_at: Option<u64>,
     pub ended_at: Option<u64>,
 }
@@ -62,11 +65,12 @@ pub(super) fn lineage(items: &[Value], stopped: bool) -> Vec<Subagent> {
             let run = match (is_live(i), stopped) {
                 (true, false) => Run::Running,
                 (true, true) => Run::Stopped,
+                _ if i["tool"]["status"] == "lost" => Run::Stopped,
                 _ if i["tool"]["status"] == "failed" => Run::Failed,
                 _ => Run::Done,
             };
             let newest = items.iter().rev().find(|c| c["parent"] == id && c["kind"] == "tool").map(|c| super::tool_header(&c["tool"]).1.split_whitespace().collect::<Vec<_>>().join(" "));
-            Subagent { id: id.to_owned(), title: title.to_owned(), kind, newest, run, started_at: i["started_at"].as_u64(), ended_at: i["ended_at"].as_u64() }
+            Subagent { id: id.to_owned(), title: title.to_owned(), kind, newest, run, tokens: i["tool"]["tokens"].as_u64(), started_at: i["started_at"].as_u64(), ended_at: i["ended_at"].as_u64() }
         })
         .collect()
 }
@@ -92,40 +96,45 @@ pub(super) fn failed_lately(items: &[Value], subagents: &[Subagent]) -> usize {
     subagents.iter().filter(|s| s.run == Run::Failed && lately.contains(s.id.as_str())).count()
 }
 
-/// The subagents popover: per subagent its mark, title, kind and time, with its newest tool under it; picking one shows
-/// its call in the feed. `now` is the wall clock in ms, for a running one's elapsed time.
-pub(super) fn subagent_entries(subagents: Vec<Subagent>, now: u64) -> Vec<ui::MenuEntry> {
+/// The subagents popover: per subagent its mark, title, kind and time (a running one's clock counts on its own), with its
+/// newest tool and its tokens under it; picking one shows its call in the feed.
+pub(super) fn subagent_entries(subagents: Vec<Subagent>) -> Vec<ui::MenuEntry> {
     subagents
         .into_iter()
         .map(|s| {
-            let time = how_long(&s, now);
-            let mut entry = ui::MenuEntry::item(s.id, s.title, None, false).run(s.run.status());
-            if let Some(kind) = s.kind {
+            let mut entry = ui::MenuEntry::item(s.id.clone(), s.title.clone(), None, false).run(s.run.status());
+            if let Some(kind) = s.kind.clone() {
                 entry = entry.tag(kind);
             }
-            if let Some(time) = time {
-                entry = entry.hint(time);
-            }
-            match s.newest {
-                Some(newest) => entry.detail(newest),
-                None => entry,
-            }
+            entry = match (s.run, s.started_at) {
+                (Run::Running, Some(start)) => entry.since(start),
+                _ => match how_long(&s) {
+                    Some(time) => entry.hint(time),
+                    None => entry,
+                },
+            };
+            let detail = [s.newest.clone(), s.tokens.map(token_words)].into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ");
+            if detail.is_empty() { entry } else { entry.detail(detail) }
         })
         .collect()
 }
 
-/// A running subagent's clock, a finished one's duration, or why there is none.
-fn how_long(s: &Subagent, now: u64) -> Option<String> {
+/// A finished subagent's duration, or why there is none.
+fn how_long(s: &Subagent) -> Option<String> {
     match (s.run, s.started_at, s.ended_at) {
-        (Run::Running, Some(start), _) => Some(ui::time::running(i64::try_from(now.saturating_sub(start)).unwrap_or(i64::MAX))),
         (Run::Stopped, ..) => Some("Stopped".to_owned()),
         (Run::Done | Run::Failed, Some(start), Some(end)) => Some(super::duration_words(end.saturating_sub(start))),
         _ => None,
     }
 }
 
-pub(super) fn now_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+/// "950 tokens", "17.8k tokens", "1.2M tokens".
+fn token_words(tokens: u64) -> String {
+    match tokens {
+        0..1_000 => format!("{tokens} tokens"),
+        1_000..1_000_000 => format!("{:.1}k tokens", tokens as f64 / 1_000.0).replace(".0k", "k"),
+        _ => format!("{:.1}M tokens", tokens as f64 / 1_000_000.0).replace(".0M", "M"),
+    }
 }
 
 /// Whether the agent's process ended, as `conversation.show` says.
@@ -291,11 +300,14 @@ mod tests {
             agent("c", "", "running", None),
             json!({"id": "x", "kind": "tool", "parent": "c", "tool": {"name": "Bash", "status": "running", "input": {"command": "bun test login"}}}),
         ];
-        let rows: Vec<_> = subagent_entries(lineage(&items, false), 43_000)
+        let mut items = items;
+        items[2]["tool"]["tokens"] = json!(17_790);
+        let rows: Vec<_> = subagent_entries(lineage(&items, false))
             .into_iter()
             .map(|e| match e {
-                MenuEntry::Item { id, label, hint, detail, tag, run, .. } => {
-                    (id.to_string(), label.to_string(), run, tag.map(|t| t.to_string()), hint.map(|h| h.to_string()), detail.map(|d| d.to_string()))
+                MenuEntry::Item { id, label, hint, detail, tag, run, since, .. } => {
+                    let time = hint.map(|h| h.to_string()).or(since.map(|s| format!("since {s}")));
+                    (id.to_string(), label.to_string(), run, tag.map(|t| t.to_string()), time, detail.map(|d| d.to_string()))
                 }
                 other => panic!("only items: {other:?}"),
             })
@@ -304,12 +316,19 @@ mod tests {
         assert_eq!(
             rows,
             vec![
-                ("c".into(), "Explore".into(), Some(RunStatus::Running), s("Explore"), s("0:42"), s("bun test login")),
+                ("c".into(), "Explore".into(), Some(RunStatus::Running), s("Explore"), s("since 1000"), s("bun test login \u{b7} 17.8k tokens")),
                 ("b".into(), "Share link tests".into(), Some(RunStatus::Failed), s("Explore"), s("3s"), None),
                 ("a".into(), "Find the limiter".into(), Some(RunStatus::Succeeded), s("Explore"), s("3s"), None),
             ]
         );
-        assert!(subagent_entries(Vec::new(), 0).is_empty(), "no subagents, no rows: the chip does not show");
+        assert!(subagent_entries(Vec::new()).is_empty(), "no subagents, no rows: the chip does not show");
+        let lost = [agent("l", "Watch the deploy", "lost", None)];
+        assert_eq!(lineage(&lost, false)[0].run, Run::Stopped, "read again with no end: stopped, not done (t-tjw6gzk0)");
+    }
+
+    #[test]
+    fn tokens_read_short() {
+        assert_eq!([950, 17_790, 22_000, 1_240_000].map(super::token_words), ["950 tokens", "17.8k tokens", "22k tokens", "1.2M tokens"]);
     }
 
     /// t-ab80b7bk: the branch, the changes and the checkout folder are the status bar's; the line keeps the place and

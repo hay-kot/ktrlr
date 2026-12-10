@@ -211,6 +211,7 @@ def background_turn(session_id):
         out({"type": "user", "session_id": session_id, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": call, "content": [{"type": "text", "text": "Async agent launched successfully."}]}]}})
         inner = f"toolu_{uuid.uuid4().hex[:12]}"
         out({"type": "assistant", "session_id": session_id, "parent_tool_use_id": call, "message": {"id": f"msg_{uuid.uuid4().hex[:12]}", "content": [{"type": "tool_use", "id": inner, "name": tool, "input": tool_input}]}})
+        out({"type": "system", "subtype": "task_progress", "task_id": call, "tool_use_id": call, "usage": {"total_tokens": 17790 + 4400 * len(running_in_background), "tool_uses": 1}, "session_id": session_id})
         running_in_background.append(call)
         wait(0.3)
     tool_call(session_id, message, "Agent", FOREGROUND, "Retries back off 2x up to 30s.", 1.0)
@@ -219,7 +220,7 @@ def background_turn(session_id):
 
 def finish_background(session_id):
     for call in running_in_background:
-        out({"type": "system", "subtype": "task_notification", "task_id": call, "tool_use_id": call, "status": "completed", "summary": "Done.", "session_id": session_id})
+        out({"type": "system", "subtype": "task_notification", "task_id": call, "tool_use_id": call, "status": "completed", "summary": "Done.", "usage": {"total_tokens": 31200, "tool_uses": 4}, "session_id": session_id})
     running_in_background.clear()
     out({"type": "system", "subtype": "init", "session_id": session_id, "permissionMode": "default", "model": "claude-opus-5"})
     answer_with(session_id, "Both background subagents finished: the rollout settled and the limiter is in src/middleware/rate-limit.ts.".split(" "))

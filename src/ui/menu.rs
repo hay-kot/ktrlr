@@ -25,6 +25,8 @@ pub enum MenuEntry {
         tag: Option<SharedString>,
         /// A run's mark in place of the icon: a spinner while it runs.
         run: Option<crate::status::RunStatus>,
+        /// A clock that counts up from this Unix ms instant, after the hint: how long something has run.
+        since: Option<u64>,
     },
     /// An action that cannot run now: it stays, faded, and `why` is its tooltip.
     Disabled {
@@ -37,7 +39,7 @@ pub enum MenuEntry {
 
 impl MenuEntry {
     pub fn item(id: impl Into<SharedString>, label: impl Into<SharedString>, icon: Option<Icon>, checked: bool) -> Self {
-        MenuEntry::Item { id: id.into(), label: label.into(), icon, checked, hint: None, detail: None, tag: None, run: None }
+        MenuEntry::Item { id: id.into(), label: label.into(), icon, checked, hint: None, detail: None, tag: None, run: None, since: None }
     }
 
     pub fn detail(mut self, text: impl Into<SharedString>) -> Self {
@@ -50,6 +52,13 @@ impl MenuEntry {
     pub fn tag(mut self, text: impl Into<SharedString>) -> Self {
         if let MenuEntry::Item { tag, .. } = &mut self {
             *tag = Some(text.into());
+        }
+        self
+    }
+
+    pub fn since(mut self, started_at_ms: u64) -> Self {
+        if let MenuEntry::Item { since, .. } = &mut self {
+            *since = Some(started_at_ms);
         }
         self
     }
@@ -208,7 +217,7 @@ where
                     .when_some(kind, |d, i| d.child(icon(i, 13.0, c("muted"))))
                     .child(div().flex_1().whitespace_nowrap().child(label))
                     .into_any_element(),
-                MenuEntry::Item { id, label, icon: kind, checked, hint, detail, tag, run } => {
+                MenuEntry::Item { id, label, icon: kind, checked, hint, detail, tag, run, since } => {
                     let (on_select, on_dismiss) = (on_select.clone(), on_dismiss.clone());
                     let line = div()
                         .flex()
@@ -220,6 +229,7 @@ where
                         .child(div().flex_1().min_w_0().whitespace_nowrap().when(detail.is_some(), |d| d.truncate()).child(label))
                         .when_some(tag, |d, tag| d.child(super::chip(tag, None, super::Tone::Neutral).flex_none()))
                         .when_some(hint, |d, hint| d.child(div().flex_none().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(hint)))
+                        .when_some(since, |d, since| d.child(div().flex_none().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(super::time::live_clock(("menu-clock", n), since))))
                         .child(div().flex_none().w(z(14.0)).when(checked, |d| d.child(icon(Icon::Check, MARK, c("accent")))));
                     let lead = run.is_some() || kind.is_some();
                     div()

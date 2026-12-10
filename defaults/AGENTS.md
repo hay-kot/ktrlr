@@ -2077,8 +2077,9 @@ doesn't show.
   its subagents when it has any: "N subagents running" with a spinner on the
   working tint while any runs (a background one too, across turns), "N failed"
   in red after a failure until the person's next message, else "N subagents".
-  It opens a list, newest first: each one's status, kind, clock or duration
-  and newest tool call; a pick shows its call in the conversation. The branch
+  It opens a list, newest first: each one's status, kind, live clock or
+  duration, newest tool call and tokens; a pick shows its call in the
+  conversation. The branch
   and its changes are in
   the session's status bar.
   On send, the app uploads each file with `conversation.attach {session, name,
@@ -2130,7 +2131,8 @@ doesn't show.
   open. While subagents work, the run line reads "Waiting on N subagents".
   A subagent claude runs in the background stays running past its turn (the
   daemon reads claude's task_started and task_notification records) until it
-  ends.
+  ends. Read again from claude's transcript after a daemon restart, one with
+  no end there is `lost` and shows as stopped, not done.
 - A skill's loaded Markdown (SKILL.md) is never a message. A Skill tool call
   is one card ("Skill  review") that opens to it. A skill the person ran with
   its command (`/review 12`, pi's `/skill:wrap`) is an `event` item of kind

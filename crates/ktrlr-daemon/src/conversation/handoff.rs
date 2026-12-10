@@ -250,7 +250,7 @@ mod tests {
 
     fn tool(id: &str, kind: ToolKind, input: serde_json::Value) -> Item {
         Item {
-            tool: Some(ToolCall { name: format!("{kind:?}"), input, output: String::new(), status: ToolStatus::Done, request: None, kind: Some(kind), todos: Vec::new() }),
+            tool: Some(ToolCall { name: format!("{kind:?}"), input, output: String::new(), status: ToolStatus::Done, request: None, kind: Some(kind), todos: Vec::new(), tokens: None }),
             ..item(id, ItemKind::Tool)
         }
     }

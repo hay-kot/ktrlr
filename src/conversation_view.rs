@@ -2080,6 +2080,7 @@ impl ConversationView {
             "running" => ui::status_mark(AgentStatus::Working, sidebar_icons::ROW_ICON),
             "asking" => ui::status_mark(AgentStatus::Blocked, sidebar_icons::ROW_ICON),
             "failed" | "denied" => ui::icon(Icon::Close, sidebar_icons::ROW_ICON, ui::danger()).into_any_element(),
+            "lost" => ui::status_mark::run_mark(crate::status::RunStatus::Cancelled, sidebar_icons::ROW_ICON),
             _ => ui::icon(Icon::Check, sidebar_icons::ROW_ICON, c("dim")).into_any_element(),
         };
         let (kind, mut title, mut hint) = tool_header(tool);
@@ -2958,11 +2959,7 @@ fn divider(label: String) -> Div {
 }
 
 fn turn_clock(id: impl Into<ElementId>, started_at: u64) -> impl IntoElement {
-    let started_at = i64::try_from(started_at).unwrap_or(i64::MAX);
-    div().flex_none().text_color(c("dim")).with_animation(id, Animation::new(std::time::Duration::from_secs(1)).repeat().with_max_fps(1.0), move |d, _| {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |n| i64::try_from(n.as_millis()).unwrap_or(i64::MAX));
-        d.child(ui::time::running(now.saturating_sub(started_at)))
-    })
+    div().flex_none().text_color(c("dim")).child(ui::time::live_clock(id, started_at))
 }
 
 /// Whether the agent in `view` (a `conversation.show` answer) has a turn to interrupt.
@@ -3144,7 +3141,7 @@ fn menu_entries(menu: ChipMenu, view: &Value, items: &[Value]) -> Vec<ui::MenuEn
     match menu {
         ChipMenu::Mode => mode_entries(view),
         ChipMenu::Model => model_entries(view),
-        ChipMenu::Subagents => session_info::subagent_entries(session_info::lineage(items, session_info::stopped(view)), session_info::now_ms()),
+        ChipMenu::Subagents => session_info::subagent_entries(session_info::lineage(items, session_info::stopped(view))),
     }
 }
 

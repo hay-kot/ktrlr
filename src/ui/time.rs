@@ -264,3 +264,14 @@ mod tests {
         assert_eq!(short_secs(at + 5, at), "now");
     }
 }
+
+/// A clock that counts up from `started_at_ms` (Unix ms), as `running` writes it. An animation redraws it once a
+/// second while it is drawn, so its owner keeps no timer and nothing else redraws.
+pub fn live_clock(id: impl Into<gpui::ElementId>, started_at_ms: u64) -> impl gpui::IntoElement {
+    use gpui::{AnimationExt as _, ParentElement as _, Styled as _};
+    let started_at = i64::try_from(started_at_ms).unwrap_or(i64::MAX);
+    gpui::div().flex_none().with_animation(id, gpui::Animation::new(std::time::Duration::from_secs(1)).repeat().with_max_fps(1.0), move |d, _| {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |n| i64::try_from(n.as_millis()).unwrap_or(i64::MAX));
+        d.child(running(now.saturating_sub(started_at)))
+    })
+}

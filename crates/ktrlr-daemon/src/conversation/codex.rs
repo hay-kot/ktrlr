@@ -764,6 +764,7 @@ fn put(items: &mut Transcript, item: &Value, live: bool) -> Option<String> {
                 request: None,
                 kind: None,
                 todos: Vec::new(),
+                tokens: None,
             };
             (ItemKind::Tool, String::new(), Some(call))
         }
@@ -781,6 +782,7 @@ fn put(items: &mut Transcript, item: &Value, live: bool) -> Option<String> {
                 request: None,
                 kind: None,
                 todos: Vec::new(),
+                tokens: None,
             };
             (ItemKind::Tool, String::new(), Some(call))
         }
@@ -802,6 +804,7 @@ fn put(items: &mut Transcript, item: &Value, live: bool) -> Option<String> {
                 request: None,
                 kind: None,
                 todos: Vec::new(),
+                tokens: None,
             };
             (ItemKind::Tool, String::new(), Some(call))
         }

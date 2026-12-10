@@ -8,9 +8,11 @@
 
 - A diff pane in a big checkout opens and scrolls faster: the daemon works out the list of changed files once for each state of the checkout, not again for every block of files the pane reads.
 - In the Conversation view, the subagents chip under the message box turns green with a spinner while any subagent runs, red after one fails until your next message, and opens a list of every subagent with its status, kind, time and the last thing it did.
+- The subagents list in the Conversation view shows how many tokens each subagent used, and a running subagent's clock counts every second.
 
 #### Fixes
 
+- After a daemon restart, a Claude background subagent that never reported its end shows as stopped instead of finished, and one that finished shows its result.
 - A Claude subagent started in the background no longer reads as finished the moment it starts: it stays running, past the end of its turn, until Claude says it ended.
 
 ### Drive

@@ -3396,6 +3396,15 @@
                   "$ref": "#/$defs/TodoStep"
                 },
                 "type": "array"
+              },
+              "tokens": {
+                "description": "The tokens a subagent's call used so far, as the agent reports them (claude's `task_progress` and\n`task_notification`). Absent for any other call and when the agent does not say.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -3439,6 +3448,11 @@
               {
                 "const": "denied",
                 "description": "The person declined it.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.",
                 "type": "string"
               }
             ]
@@ -4080,6 +4094,15 @@
                   "$ref": "#/$defs/TodoStep"
                 },
                 "type": "array"
+              },
+              "tokens": {
+                "description": "The tokens a subagent's call used so far, as the agent reports them (claude's `task_progress` and\n`task_notification`). Absent for any other call and when the agent does not say.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -4123,6 +4146,11 @@
               {
                 "const": "denied",
                 "description": "The person declined it.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.",
                 "type": "string"
               }
             ]
@@ -4850,6 +4878,15 @@
                   "$ref": "#/$defs/TodoStep"
                 },
                 "type": "array"
+              },
+              "tokens": {
+                "description": "The tokens a subagent's call used so far, as the agent reports them (claude's `task_progress` and\n`task_notification`). Absent for any other call and when the agent does not say.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -4893,6 +4930,11 @@
               {
                 "const": "denied",
                 "description": "The person declined it.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.",
                 "type": "string"
               }
             ]
@@ -5475,6 +5517,15 @@
                   "$ref": "#/$defs/TodoStep"
                 },
                 "type": "array"
+              },
+              "tokens": {
+                "description": "The tokens a subagent's call used so far, as the agent reports them (claude's `task_progress` and\n`task_notification`). Absent for any other call and when the agent does not say.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -5518,6 +5569,11 @@
               {
                 "const": "denied",
                 "description": "The person declined it.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.",
                 "type": "string"
               }
             ]
@@ -6109,6 +6165,15 @@
                   "$ref": "#/$defs/TodoStep"
                 },
                 "type": "array"
+              },
+              "tokens": {
+                "description": "The tokens a subagent's call used so far, as the agent reports them (claude's `task_progress` and\n`task_notification`). Absent for any other call and when the agent does not say.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -6152,6 +6217,11 @@
               {
                 "const": "denied",
                 "description": "The person declined it.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.",
                 "type": "string"
               }
             ]
@@ -6741,6 +6811,15 @@
                   "$ref": "#/$defs/TodoStep"
                 },
                 "type": "array"
+              },
+              "tokens": {
+                "description": "The tokens a subagent's call used so far, as the agent reports them (claude's `task_progress` and\n`task_notification`). Absent for any other call and when the agent does not say.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -6784,6 +6863,11 @@
               {
                 "const": "denied",
                 "description": "The person declined it.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.",
                 "type": "string"
               }
             ]
@@ -7361,6 +7445,15 @@
                   "$ref": "#/$defs/TodoStep"
                 },
                 "type": "array"
+              },
+              "tokens": {
+                "description": "The tokens a subagent's call used so far, as the agent reports them (claude's `task_progress` and\n`task_notification`). Absent for any other call and when the agent does not say.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -7404,6 +7497,11 @@
               {
                 "const": "denied",
                 "description": "The person declined it.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.",
                 "type": "string"
               }
             ]
@@ -8007,6 +8105,15 @@
                   "$ref": "#/$defs/TodoStep"
                 },
                 "type": "array"
+              },
+              "tokens": {
+                "description": "The tokens a subagent's call used so far, as the agent reports them (claude's `task_progress` and\n`task_notification`). Absent for any other call and when the agent does not say.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -8050,6 +8157,11 @@
               {
                 "const": "denied",
                 "description": "The person declined it.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.",
                 "type": "string"
               }
             ]
