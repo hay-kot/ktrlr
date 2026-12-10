@@ -44,17 +44,11 @@ impl OwnerRecord {
             return;
         }
         // A failed write keeps the new owner for this run; the next app hello writes it again.
-        if let Err(e) = serde_json::to_vec_pretty(&next).map_err(std::io::Error::other).and_then(|bytes| write_atomic(&self.path, &bytes)) {
+        if let Err(e) = serde_json::to_vec_pretty(&next).map_err(std::io::Error::other).and_then(|bytes| crate::paths::write_atomic(&self.path, &bytes)) {
             tracing::warn!("app owner record: {e}");
         }
         *app = Some(next);
     }
-}
-
-fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let temp = path.with_extension("json.new");
-    std::fs::write(&temp, bytes)?;
-    std::fs::rename(temp, path)
 }
 
 #[cfg(test)]

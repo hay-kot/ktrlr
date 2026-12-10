@@ -862,8 +862,7 @@ fn add_yaml_entry(file: &Path, key: &str, name: &str, definition: serde_yaml::Va
         let without_empty: String = text.lines().filter(|line| line.trim_end() != format!("{key}:") && line.trim_end() != format!("{key}: {{}}")).map(|line| format!("{line}\n")).collect();
         format!("{without_empty}{}", serde_yaml::to_string(&wrapped).map_err(|e| e.to_string())?)
     };
-    let staged = file.with_extension("migrating");
-    std::fs::write(&staged, written).and_then(|()| std::fs::rename(&staged, file)).map_err(|e| format!("cannot write {}: {e}", file.display()))
+    crate::paths::write_atomic(file, written).map_err(|e| format!("cannot write {}: {e}", file.display()))
 }
 
 /// In a moved workspace's manifest, a root MCP server or skill package that moved under another name (`<name>-root`) is named so.

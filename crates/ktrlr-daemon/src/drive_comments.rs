@@ -239,9 +239,7 @@ fn bare(id: &str) -> &str {
 fn save(out: &Path, png: &[u8]) -> Result<(), String> {
     let dir = out.parent().ok_or("no folder")?;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let partial = out.with_extension("png.partial");
-    std::fs::write(&partial, png).map_err(|e| format!("{}: {e}", partial.display()))?;
-    std::fs::rename(&partial, out).map_err(|e| format!("{}: {e}", out.display()))
+    crate::paths::write_atomic(out, png).map_err(|e| format!("{}: {e}", out.display()))
 }
 
 /// The quote's body lines: the ones given, when the quote is in the document, else those of its first occurrence.

@@ -1072,8 +1072,7 @@ fn edit_state_file(inner: &Inner, edit: impl FnOnce(&mut Value)) -> Result<(), R
     edit(&mut document);
     let text = serde_json::to_string_pretty(&document).expect("a JSON value renders") + "\n";
     std::fs::create_dir_all(config_home).map_err(|e| refuse(format!("cannot create {}: {e}", config_home.display())))?;
-    let staged = config_home.join(format!("{STATE_FILE}.tmp"));
-    std::fs::write(&staged, text).and_then(|()| std::fs::rename(&staged, &path)).map_err(|e| refuse(format!("cannot write {}: {e}", path.display())))
+    crate::paths::write_atomic(&path, text).map_err(|e| refuse(format!("cannot write {}: {e}", path.display())))
 }
 
 /// Moves `overrides.<from>` to `overrides.<to>` for each pair. A `to` that has an override keeps it.

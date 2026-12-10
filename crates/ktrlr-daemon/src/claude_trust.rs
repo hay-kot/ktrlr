@@ -111,7 +111,7 @@ fn write_temp(file: &Path, text: &str) -> io::Result<std::path::PathBuf> {
     if let Some(parent) = file.parent() {
         fs::create_dir_all(parent)?;
     }
-    let temp = file.with_extension(format!("ktrlr-{}", std::process::id()));
+    let temp = crate::paths::temporary_beside(file);
     fs::write(&temp, text)?;
     if let Ok(meta) = fs::metadata(file) {
         fs::set_permissions(&temp, meta.permissions())?;

@@ -289,11 +289,7 @@ fn add_to_plugin_yaml(path: &Path, added: &[&KeyedInbox]) -> Result<(), RpcError
                 .hint(format!("add these lines to its inboxes: list, then run the move again:\n{}", lines.join("\n"))));
         }
     };
-    let temporary = path.with_file_name(format!(".{PLUGIN_YAML}.tmp"));
-    std::fs::write(&temporary, new_text).and_then(|()| std::fs::rename(&temporary, path)).map_err(|e| {
-        let _ = std::fs::remove_file(&temporary);
-        RpcError::new(ErrorKind::Unavailable, format!("cannot write {}: {e}; nothing changed", path.display()))
-    })
+    crate::paths::write_atomic(path, new_text).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot write {}: {e}; nothing changed", path.display())))
 }
 
 #[cfg(test)]

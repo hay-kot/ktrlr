@@ -58,8 +58,7 @@ pub(crate) fn edit_index(collection: &Path, change: impl FnOnce(&str) -> Result<
     let text = std::fs::read_to_string(&path).map_err(|e| invalid(format!("cannot read {}: {e}", path.display())))?;
     let written = change(&text).map_err(|e| invalid(format!("{}: {e}", path.display())))?;
     index::parse(&written, &home()).map_err(|e| RpcError::new(ErrorKind::Internal, format!("the edited {INDEX_FILE} would not read ({e}); nothing changed")))?;
-    let staged = collection.join(format!(".{INDEX_FILE}.tmp"));
-    std::fs::write(&staged, written).and_then(|()| std::fs::rename(&staged, &path)).map_err(|e| invalid(format!("cannot write {}: {e}", path.display())))
+    crate::paths::write_atomic(&path, written).map_err(|e| invalid(format!("cannot write {}: {e}", path.display())))
 }
 
 /// A path as the index shows it: under the home folder as `~/...`, so the entry reads the same on another Mac of the person's.

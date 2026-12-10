@@ -147,10 +147,7 @@ impl Peers {
     }
 
     fn save(&self, ids: &BTreeMap<String, String>) {
-        let written = serde_json::to_vec_pretty(ids).map_err(std::io::Error::other).and_then(|bytes| {
-            let part = self.path.with_extension("json.part");
-            std::fs::write(&part, bytes).and_then(|()| std::fs::rename(&part, &self.path))
-        });
+        let written = serde_json::to_vec_pretty(ids).map_err(std::io::Error::other).and_then(|bytes| crate::paths::write_atomic(&self.path, bytes));
         if let Err(e) = written {
             tracing::warn!(error = %e, path = %self.path.display(), "cannot save the machine ids");
         }

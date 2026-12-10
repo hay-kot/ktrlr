@@ -86,8 +86,7 @@ pub(crate) fn write(data_home: &Path) -> io::Result<PathBuf> {
             continue;
         }
         std::fs::create_dir_all(path.parent().expect("a file of the folder has a parent"))?;
-        let staged = path.with_extension("tmp");
-        std::fs::write(&staged, text).and_then(|()| std::fs::rename(&staged, &path))?;
+        crate::paths::write_atomic(&path, text)?;
     }
     Ok(folder)
 }

@@ -91,10 +91,7 @@ fn write_if_changed(path: &Path, text: &str) -> io::Result<()> {
     if fs::read_to_string(path).ok().as_deref() == Some(text) {
         return Ok(());
     }
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let temp = path.with_extension(format!("tmp-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-    fs::write(&temp, text)?;
-    fs::rename(temp, path)
+    crate::paths::write_atomic(path, text)
 }
 
 fn remove_file(path: &Path) -> io::Result<()> {

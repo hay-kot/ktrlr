@@ -61,7 +61,7 @@ fn stage_token(file: &Path, token: &str) -> Result<PathBuf, RpcError> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir).map_err(failed)?;
     }
-    let staged = file.with_extension("new");
+    let staged = crate::paths::temporary_beside(file);
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]

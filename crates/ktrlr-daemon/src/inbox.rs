@@ -1278,11 +1278,7 @@ fn place_file(from: &Path, to: &Path, text: Option<&str>) -> std::io::Result<()>
         std::fs::create_dir_all(folder)?;
     }
     let Some(text) = text else { return std::fs::rename(from, to) };
-    let temporary = temporary_beside(to);
-    if let Err(e) = std::fs::write(&temporary, text).and_then(|()| std::fs::rename(&temporary, to)) {
-        let _ = std::fs::remove_file(&temporary);
-        return Err(e);
-    }
+    crate::paths::write_atomic(to, text)?;
     std::fs::remove_file(from).inspect_err(|_| {
         let _ = std::fs::remove_file(to);
     })
@@ -1338,19 +1334,9 @@ fn undo_inbox_rename(state: &mut State, from: &str, to: &str) {
     }
 }
 
-/// The temporary name starts with a dot and ends in `.tmp`: the reload skips it and the watcher only reacts to `.yaml`.
-fn temporary_beside(path: &Path) -> PathBuf {
-    let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-    path.with_file_name(format!(".{name}.tmp"))
-}
-
 /// Writes a workflow file through a temporary name beside it, so the watcher never reads half of it.
 fn write_workflow_file(path: &Path, text: &str) -> Result<(), RpcError> {
-    let temporary = temporary_beside(path);
-    std::fs::write(&temporary, text).and_then(|()| std::fs::rename(&temporary, path)).map_err(|e| {
-        let _ = std::fs::remove_file(&temporary);
-        RpcError::new(ErrorKind::Unavailable, format!("cannot write the workflow file: {e}"))
-    })
+    crate::paths::write_atomic(path, text).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot write the workflow file: {e}")))
 }
 
 fn make_workflow_folder(path: &Path) -> Result<(), RpcError> {
