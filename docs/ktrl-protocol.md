@@ -327,7 +327,7 @@ Core ops. A run is one piece of background work the daemon does: a command, a se
 - **Status.** `queued`, `running`, `succeeded`, `failed` or `cancelled`. A step has the same set plus `skipped`. A step has `command` (argv; null for a step that runs no process), `cwd`, `env` (only the variables the producer named), `exit_code` (null for a signal or no process), `started_at` and `ended_at`.
 - **Log lines.** `{ id, run_id, step, stream, text, at }`. `step` is the step's `idx`. `stream` is `stdout`, `stderr` or `system`, which the daemon writes: a step's outcome, a cut, a failure. Order between `stdout` and `stderr` follows when the daemon read each line, so lines written at the same instant can swap. A line over 64 KiB is split. `id` rises across all runs: use it as the `after` cursor.
 - **Order.** The outcome line of a step and of a run is written before its final status, so a reader that sees a final status sees the whole log.
-- **Cancel.** The daemon sends SIGTERM to the step's process group, and SIGKILL after 2 s. Windows has no process groups here: only the command itself stops.
+- **Cancel.** The daemon sends SIGTERM to the step's process group, and SIGKILL after 2 s. On Windows it sends Ctrl+Break to the step's process group, and after 2 s ends every process the step started (a job object).
 - **Limits.** A run keeps 8 MiB of log; after that one `system` line says it was cut. The daemon keeps the newest 200 finished runs and deletes the rest with their steps and lines.
 - **Restart.** A run still `queued` or `running` when the daemon starts is marked `failed` with the error `the daemon restarted`. Nothing is started again.
 

@@ -30,10 +30,10 @@ use crate::{Inner, Router, State, lock};
 const COMMAND_KIND: &str = "command";
 const BATCH_INTERVAL: Duration = Duration::from_millis(250);
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
-/// How long a cancelled process gets to end on SIGTERM before its group is killed.
+/// How long a cancelled process gets to end after the polite stop (SIGTERM, or Ctrl+Break on Windows) before its tree is killed.
 const TERM_GRACE: Duration = Duration::from_secs(2);
 /// After the process ends, how long to wait for its pipes to close. A
-/// grandchild that left the process group can hold them open for good.
+/// grandchild that left the process tree can hold them open for good.
 const PIPE_GRACE: Duration = Duration::from_millis(500);
 /// A line this long is split: one unbroken stream of output must not become one huge row.
 const LINE_BYTES: u64 = 64 << 10;
@@ -116,7 +116,7 @@ pub(crate) fn snapshot(state: &State) -> Result<Vec<Value>, RpcError> {
     active.into_iter().map(|run| detail(state, run).map_err(store_error).and_then(|d| serde_json::to_value(d).map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string())))).collect()
 }
 
-/// How long stop waits for cancelled runs to end: their processes get SIGTERM's grace first.
+/// How long stop waits for cancelled runs to end: their processes get the polite stop's grace first.
 const STOP_WAIT: Duration = Duration::from_secs(3);
 
 /// Cancels every run on stop and waits a little for them to end, so their
@@ -392,16 +392,16 @@ impl StepHandle {
         self.sink.push(lock(&self.step).idx, Stream::System, text.to_owned());
     }
 
-    /// Runs `argv` in its own process group and copies its stdout and stderr
+    /// Runs `argv` in its own process tree (`spawn::tree`) and copies its stdout and stderr
     /// into the log line by line. `env` is added to the daemon's environment
     /// and recorded on the step; the daemon's own variables are not recorded.
-    /// Returns the exit code, or -1 when a signal ended the process.
+    /// Returns the exit code, or -1 when a signal ended the process (Unix).
     pub(crate) fn exec(&self, argv: &[String], cwd: Option<&Path>, env: &[(String, String)]) -> Result<i32, ExecError> {
         self.run_process(argv, cwd, env, None, &Limits::default())
     }
 
     /// Like `exec`, with two additions. `hidden_env` reaches the process after `env` and is not recorded on the step: it holds data that can be large
-    /// or private (an inbox item's message). A process still running after `timeout` is stopped like a cancelled one (SIGTERM to its group, SIGKILL
+    /// or private (an inbox item's message). A process still running after `timeout` is stopped like a cancelled one (the polite stop to its tree, then a kill
     /// after `TERM_GRACE`), and the call answers `ExecError::Failed("... did not finish in ...")`.
     pub(crate) fn exec_limited(&self, argv: &[String], cwd: Option<&Path>, env: &[(String, String)], hidden_env: &[(String, String)], timeout: Duration) -> Result<i32, ExecError> {
         self.run_process(argv, cwd, env, None, &Limits { hidden_env, timeout: Some(timeout) })
@@ -432,7 +432,7 @@ impl StepHandle {
         if let Some(cwd) = cwd {
             command.current_dir(cwd);
         }
-        own_process_group(&mut command);
+        spawn::tree::own_tree(&mut command);
         let mut child = match spawn::spawn(&mut command) {
             Ok(child) => child,
             Err(e) => {
@@ -441,6 +441,7 @@ impl StepHandle {
                 return Err(ExecError::Failed(message));
             }
         };
+        let tree = spawn::tree::Tree::attach(&child);
         let (tx, rx) = channel();
         if let Some(out) = child.stdout.take() {
             let tx = tx.clone();
@@ -452,7 +453,7 @@ impl StepHandle {
         }
         drop(tx);
         let deadline = limits.timeout.map(|timeout| Instant::now() + timeout);
-        let (status, timed_out) = self.watch(&mut child, &rx, idx, &mut capture, deadline).map_err(|e| ExecError::Failed(e.to_string()))?;
+        let (status, timed_out) = self.watch(&mut child, &tree, &rx, idx, &mut capture, deadline).map_err(|e| ExecError::Failed(e.to_string()))?;
 
         let cancelled = self.control.cancelled.load(Ordering::SeqCst);
         let code = status.code();
@@ -460,8 +461,7 @@ impl StepHandle {
         let outcome = match (cancelled, timed_out, code) {
             (true, _, _) => "stopped because the run was cancelled".to_owned(),
             (false, true, _) => "stopped because it did not finish in time".to_owned(),
-            (false, false, Some(code)) => format!("exited with code {code}"),
-            (false, false, None) => format!("ended by {}", signal_name(&status)),
+            (false, false, _) => spawn::tree::describe_exit(&status),
         };
         self.sink.push(idx, Stream::System, outcome);
         if !cancelled && code != Some(0) && capture.is_some() {
@@ -487,9 +487,17 @@ impl StepHandle {
     }
 
     /// Feeds the log until the process and both of its pipes have ended, and
-    /// stops the process group when the run is cancelled or `deadline` passes.
+    /// stops the process tree when the run is cancelled or `deadline` passes.
     /// Answers the exit status and whether the deadline stopped the process.
-    fn watch(&self, child: &mut Child, lines: &Receiver<(Stream, String)>, idx: u32, capture: &mut Option<&mut Captured>, deadline: Option<Instant>) -> std::io::Result<(ExitStatus, bool)> {
+    fn watch(
+        &self,
+        child: &mut Child,
+        tree: &spawn::tree::Tree,
+        lines: &Receiver<(Stream, String)>,
+        idx: u32,
+        capture: &mut Option<&mut Captured>,
+        deadline: Option<Instant>,
+    ) -> std::io::Result<(ExitStatus, bool)> {
         let mut timed_out = false;
         let mut exited: Option<(ExitStatus, Instant)> = None;
         let mut pipes_open = true;
@@ -510,16 +518,16 @@ impl StepHandle {
             let mut cancelled = self.control.cancelled.load(Ordering::SeqCst);
             if exited.is_none() {
                 timed_out |= deadline.is_some_and(|deadline| Instant::now() >= deadline);
-                // A deadline is a stop like a cancel: the same signals, in the same order.
+                // A deadline is a stop like a cancel: the same polite stop, then the same kill.
                 cancelled |= timed_out;
                 if cancelled {
                     match stop_sent {
                         None => {
-                            stop_group(child, false);
+                            tree.stop();
                             stop_sent = Some(Instant::now());
                         }
                         Some(at) if !killed && at.elapsed() >= TERM_GRACE => {
-                            stop_group(child, true);
+                            tree.kill();
                             killed = true;
                         }
                         Some(_) => {}
@@ -528,8 +536,8 @@ impl StepHandle {
                 if let Some(status) = child.try_wait()? {
                     exited = Some((status, Instant::now()));
                     if cancelled {
-                        // Members of the group that ignored SIGTERM would keep the pipes open.
-                        stop_group(child, true);
+                        // Members of the tree that ignored the polite stop would keep the pipes open.
+                        tree.kill();
                     }
                 }
             }
@@ -589,45 +597,6 @@ fn copy_lines(source: impl Read, stream: Stream, tx: Sender<(Stream, String)>) {
             return;
         }
     }
-}
-
-// A process group lets cancel end the command's children too, not only the
-// command itself (`sh -c 'make'` runs the real work in a child).
-#[cfg(unix)]
-fn own_process_group(command: &mut Command) {
-    std::os::unix::process::CommandExt::process_group(command, 0);
-}
-
-// Windows has no process group to signal here: cancel ends the command itself
-// and any process it started keeps running.
-#[cfg(not(unix))]
-fn own_process_group(_command: &mut Command) {}
-
-#[cfg(unix)]
-fn stop_group(child: &mut Child, force: bool) {
-    let signal = if force { libc::SIGKILL } else { libc::SIGTERM };
-    // SAFETY: a negative pid signals the process group; the child leads its own group, so its pid is the group id.
-    // A group that no longer exists answers ESRCH, which is fine.
-    unsafe { libc::kill(-(child.id() as libc::pid_t), signal) };
-}
-
-#[cfg(not(unix))]
-fn stop_group(child: &mut Child, _force: bool) {
-    let _ = child.kill();
-}
-
-#[cfg(unix)]
-fn signal_name(status: &ExitStatus) -> String {
-    use std::os::unix::process::ExitStatusExt;
-    match status.signal() {
-        Some(signal) => format!("signal {signal}"),
-        None => "an unknown cause".to_owned(),
-    }
-}
-
-#[cfg(not(unix))]
-fn signal_name(_status: &ExitStatus) -> String {
-    "an unknown cause".to_owned()
 }
 
 /// Starts `argv` as a `command` run on a thread and returns the run as created.

@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Platforms
+
+#### Fixes
+
+- On Windows, cancelling a run, or a step that runs out of time, now ends every process the command started, not only the command itself. The command first gets Ctrl+Break, and 2 seconds later the rest are ended. Its log names known Windows exit codes, such as a crash or Ctrl+Break, instead of showing only a number.
+
 ## [0.1.221] - 2026-12-10
 
 ### Platforms
