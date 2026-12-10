@@ -301,6 +301,11 @@ pub const COMMANDS: &[Command] = &[
         "Delete a memory for good, with its links, feedback and revisions, from the Memories page of a Drive pane: id is a memory id from memory.list (local/mem-1a2b3c4d, box/mem-1a2b3c4d). Answers { id }. A person confirms first unless confirmed is true; an agent's call deletes at once (ktrl memory delete does the same without a window). To keep a memory that no longer holds for the evidence that names it, retire it instead.",
     ),
     cmd(
+        "drive.memory_verdict",
+        &[opt("pane"), req("verdict"), opt("note"), opt("send")],
+        "Pick Accurate or Wrong under the memory a Drive pane shows, as a click does: verdict is accurate or wrong, and the one-line note opens for a reason, with note's text when given. Nothing is sent until send is true (or the person presses Enter or Send); Esc in the note drops the pick. Answers { id, verdict, sent }. ktrl memory feedback gives a verdict without a window.",
+    ),
+    cmd(
         "drive.reveal",
         &[opt("pane"), opt("project"), opt("path")],
         "Show a Drive item in the system's file manager (selected in Finder on macOS, its folder elsewhere). path defaults to the open document, else the project folder. Answers { path } with the absolute path. Only the computer you sit at has the file: a project on another machine fails with \"On <machine>\".",

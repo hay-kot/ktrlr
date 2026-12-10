@@ -2713,6 +2713,18 @@ impl AppWindow {
         }
     }
 
+    /// Picks a verdict on the memory a Drive pane shows: `pane`, else the first Drive view on screen with a memory open.
+    fn drive_memory_verdict(&mut self, args: &Value, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        let view = match Self::arg(args, "pane") {
+            Some(pane) => self.drive_views.get(pane).map(|(view, _)| view.clone()).ok_or_else(|| format!("no Drive pane {pane:?}"))?,
+            None => self.drive_views_on_screen().into_iter().find(|view| view.read(cx).selected_memory().is_some()).ok_or("no Drive pane shows a memory: open one with drive.open {memory}")?,
+        };
+        let verdict = Self::owned(args, "verdict").ok_or("drive.memory_verdict needs verdict: accurate or wrong")?;
+        let note = Self::owned(args, "note");
+        let send = args.get("send").and_then(Value::as_bool) == Some(true);
+        view.update(cx, |view, cx| view.memory_verdict(&verdict, note.as_deref(), send, window, cx))
+    }
+
     /// The Drive view a diagram command means: `pane`, else the first Drive view on screen that shows a Markdown document.
     fn markdown_drive_view(&self, args: &Value, cx: &App) -> Result<Entity<crate::drive_view::DriveView>, String> {
         match Self::arg(args, "pane") {
@@ -8160,6 +8172,10 @@ impl AppWindow {
             }
             "drive.diagram" => {
                 let r = self.drive_diagram(a, window, cx);
+                self.answer(r);
+            }
+            "drive.memory_verdict" => {
+                let r = self.drive_memory_verdict(a, window, cx);
                 self.answer(r);
             }
             "drive.snapshot"

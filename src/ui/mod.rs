@@ -55,7 +55,9 @@ pub struct Tip(pub SharedString);
 
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let text = self.0.clone();
         div()
+            .debug_selector(move || format!("tip: {text}"))
             .px(z(8.0))
             .py(z(4.0))
             .rounded(z(tokens::radius::MD))

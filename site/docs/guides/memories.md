@@ -71,19 +71,19 @@ In a session, the scope is the session's repo. In a chat, the scope is its works
 
 ## Review a memory
 
-Select a memory. These buttons show under its title:
+Select a memory. Its tags, paths and cites sit in one box under the line of facts. These buttons show as icons beside its title. Hover one to see its name, or press <kbd>Tab</kbd> to reach it:
 
-| Button | What it does |
+| Button (icon) | What it does |
 | --- | --- |
-| **Edit** | Change it in place. <kbd>Cmd</kbd>+<kbd>Enter</kbd> saves, <kbd>Esc</kbd> cancels. |
-| **Approve** | Mark it as checked. Recall puts approved memories first. **Remove approval** undoes it. |
-| **Move or copy** | Move it to another scope, or copy it to another machine. |
-| **Retire** | Keep it, but out of recalls. **Restore** brings it back. |
-| **Delete** | Remove it, with its feedback and history. |
+| **Edit** (pencil) | Change it in place. <kbd>Cmd</kbd>+<kbd>Enter</kbd> saves, <kbd>Esc</kbd> cancels. |
+| **Approve** (check) | Mark it as checked. Recall puts approved memories first. **Remove approval** undoes it. |
+| **Move or copy** (copy) | Move it to another scope, or copy it to another machine. |
+| **Retire** (archive) | Keep it, but out of recalls. **Restore** brings it back. |
+| **Delete** (trash, in red) | Remove it, with its feedback and history. |
 
 Under the body:
 
-- **Feedback**: click **Accurate** (+1) or **Wrong** (-2). You can add a note for agents.
+- **Feedback**: pick **Accurate** (+1) or **Wrong** (-2). A one-line note opens for a reason agents can read. <kbd>Enter</kbd> sends the verdict, <kbd>Esc</kbd> drops it.
 - **Uses**: the recalls, searches and shows that returned it, with links to the sessions. Your reads on this page do not count.
 - **History**: every change. **Restore before this** undoes a change and all later changes.
 

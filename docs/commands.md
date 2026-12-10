@@ -669,6 +669,17 @@ Delete a memory for good, with its links, feedback and revisions, from the Memor
 | `id` | yes |
 | `confirmed` | no |
 
+## `drive.memory_verdict`
+
+Pick Accurate or Wrong under the memory a Drive pane shows, as a click does: verdict is accurate or wrong, and the one-line note opens for a reason, with note's text when given. Nothing is sent until send is true (or the person presses Enter or Send); Esc in the note drops the pick. Answers { id, verdict, sent }. ktrl memory feedback gives a verdict without a window.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `verdict` | yes |
+| `note` | no |
+| `send` | no |
+
 ## `drive.reveal`
 
 Show a Drive item in the system's file manager (selected in Finder on macOS, its folder elsewhere). path defaults to the open document, else the project folder. Answers { path } with the absolute path. Only the computer you sit at has the file: a project on another machine fails with "On <machine>".

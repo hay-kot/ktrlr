@@ -1083,13 +1083,17 @@ The main ones:
   workspace, a machine's `global` or their own `user` scope, which alone can be
   Private), on that project's machine, and the page selects it when it lands in
   its list. The
-  selected memory has a person's controls under its title: Edit (title, kind,
+  selected memory has a person's controls as icons beside its title, each
+  named by its tooltip and reached with Tab: Edit (title, kind,
   tags, paths for a repository's memory, and the Markdown body, in place;
   Cmd+Enter saves, Esc cancels), Approve (marks it Approved in every list, and
-  recall ranks it first; Remove approval takes it back), Retire (asks why) or
-  Restore, and Delete. Under its body, Feedback shows the score and every
-  verdict, newest first, and Accurate (+1) or Wrong (-2) records a person's
-  verdict with an optional note (`memory.feedback`). Uses says how often a
+  recall ranks it first; Remove approval takes it back), Move or copy, Retire
+  (asks why) or Restore, and Delete. Its tags, paths and cites sit in one
+  well under the facts line. Under its body, Feedback shows the score, and
+  Accurate (+1) or Wrong (-2) picks a verdict: a one-line note opens, Enter
+  or Send records it with the note (`memory.feedback`), Esc drops it.
+  `drive.memory_verdict {verdict, note?, send?}` does the same from a
+  command. Every verdict so far follows, newest first. Uses says how often a
   recall, search or show returned it and when last, then the newest 20 of those
   calls (`memory.uses`, read on the memory's machine): the op, the session as a
   link that shows it, its repository or workspace, when, and `used` when its

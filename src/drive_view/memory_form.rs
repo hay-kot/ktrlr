@@ -10,7 +10,7 @@ use gpui_base::input::{InputEvent, InputState, TextareaState};
 use super::memory_data::{MemoryDetail, MemoryDraft, ScopeChoice};
 use crate::settings::{color as c, z};
 use crate::ui::form::{error_band, form_field, text_area_field, text_field};
-use crate::ui::{Button, ButtonKind, Select, SelectEvent, SelectItem, Switch, TagInput, TagInputEvent, tag_input, tokens};
+use crate::ui::{Button, ButtonKind, Icon, Select, SelectEvent, SelectItem, Switch, TagInput, TagInputEvent, tag_input, tokens};
 
 const SAVE_KEYS: &str = if cfg!(target_os = "macos") { "\u{2318}\u{21b5}" } else { "Ctrl\u{21b5}" };
 
@@ -422,6 +422,10 @@ pub enum FeedbackEvent {
 /// Accurate or Wrong on the shown memory, with an optional note on why. The note clears once the daemon takes it.
 pub struct FeedbackForm {
     note: Entity<InputState>,
+    /// Accurate or Wrong, picked and not yet sent: the note shows while one is.
+    picked: Option<&'static str>,
+    /// The score and the verdict count, as the shown memory has them.
+    summary: SharedString,
     error: Option<String>,
     sending: bool,
     _subscriptions: Vec<Subscription>,
@@ -429,30 +433,70 @@ pub struct FeedbackForm {
 
 impl EventEmitter<FeedbackEvent> for FeedbackForm {}
 
+const VERDICTS: [(&str, &str, Icon, &str); 2] =
+    [("accurate", "Accurate", Icon::Check, "It holds: adds 1 to its score"), ("wrong", "Wrong", Icon::Close, "It is wrong: takes 2 from its score, and recall ranks it lower")];
+
 impl FeedbackForm {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let note = cx.new(|cx| line("", "Why, for the agents that recall it (optional)", window, cx));
-        let subscriptions = vec![cx.subscribe_in(&note, window, |this, _, event: &InputEvent, _, cx| {
-            if matches!(event, InputEvent::Change) && this.error.take().is_some() {
-                cx.notify();
-            }
-        })];
-        FeedbackForm { note, error: None, sending: false, _subscriptions: subscriptions }
+        let weak = cx.entity().downgrade();
+        let subscriptions = vec![
+            cx.subscribe_in(&note, window, |this, _, event: &InputEvent, _, cx| match event {
+                InputEvent::PressEnter { .. } => this.send(cx),
+                InputEvent::Change if this.error.take().is_some() => cx.notify(),
+                _ => {}
+            }),
+            cx.intercept_keystrokes(move |event, window, cx| {
+                let Some(this) = weak.upgrade() else { return };
+                if event.keystroke.key != "escape" || event.keystroke.modifiers.modified() || !this.read(cx).note.read(cx).focus_handle(cx).is_focused(window) {
+                    return;
+                }
+                this.update(cx, |this, cx| this.cancel(window, cx));
+                cx.stop_propagation();
+            }),
+        ];
+        FeedbackForm { note, picked: None, summary: SharedString::default(), error: None, sending: false, _subscriptions: subscriptions }
     }
 
-    fn send(&mut self, verdict: &'static str, cx: &mut Context<Self>) {
+    pub fn set_summary(&mut self, summary: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.summary = summary.into();
+        cx.notify();
+    }
+
+    /// A pick opens the note and sends nothing yet, so a note can go with the verdict. Picking the other one switches.
+    pub fn pick(&mut self, verdict: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         if self.sending {
             return;
         }
+        self.picked = Some(verdict);
+        self.error = None;
+        self.note.update(cx, |s, cx| s.focus(window, cx));
+        cx.notify();
+    }
+
+    pub fn send(&mut self, cx: &mut Context<Self>) {
+        let Some(verdict) = self.picked.filter(|_| !self.sending) else { return };
         let note = self.note.read(cx).value().trim().to_owned();
         self.sending = true;
         cx.notify();
         cx.emit(FeedbackEvent::Send { verdict, note: (!note.is_empty()).then_some(note) });
     }
 
+    /// Esc: no verdict, and the note goes with it.
+    pub fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sending {
+            return;
+        }
+        self.picked = None;
+        self.error = None;
+        self.note.update(cx, |s, cx| s.set_value(String::new(), window, cx));
+        cx.notify();
+    }
+
     /// The daemon took the verdict: the note was for it.
     pub fn sent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sending = false;
+        self.picked = None;
         self.note.update(cx, |s, cx| s.set_value(String::new(), window, cx));
         cx.notify();
     }
@@ -463,14 +507,28 @@ impl FeedbackForm {
         cx.notify();
     }
 
-    #[cfg(test)]
-    pub fn set_note_for_test(&mut self, note: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn set_note(&mut self, note: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.note.update(cx, |s, cx| s.set_value(note.to_owned(), window, cx));
+    }
+
+    /// `accurate` or `wrong` as the form names them, for `drive.memory_verdict`.
+    pub fn verdict(word: &str) -> Option<&'static str> {
+        VERDICTS.iter().map(|(verdict, ..)| *verdict).find(|v| *v == word)
     }
 
     #[cfg(test)]
     pub fn note_for_test(&self, cx: &App) -> String {
         self.note.read(cx).value().to_string()
+    }
+
+    #[cfg(test)]
+    pub fn picked_for_test(&self) -> Option<&'static str> {
+        self.picked
+    }
+
+    #[cfg(test)]
+    pub fn note_focused_for_test(&self, window: &Window, cx: &App) -> bool {
+        self.note.read(cx).focus_handle(cx).is_focused(window)
     }
 }
 
@@ -478,32 +536,38 @@ impl Render for FeedbackForm {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.note.update(cx, |s, _| s.set_editor_style(crate::ui::input_style()));
         let focused = self.note.read(cx).focus_handle(cx).is_focused(window);
-        let verdict = |id: &'static str, label: &'static str, verdict: &'static str, tip: &'static str, cx: &mut Context<Self>| {
+        let picks = VERDICTS.map(|(verdict, label, glyph, tip)| {
+            Button::new(SharedString::from(format!("drive-memory-{verdict}")), label, ButtonKind::Secondary)
+                .compact()
+                .with_icon(glyph)
+                .selected(self.picked == Some(verdict))
+                .disabled(self.sending)
+                .tip(tip)
+                .on_click(cx.listener(move |this, _, window, cx| this.pick(verdict, window, cx)))
+        });
+        let note = self.picked.map(|_| {
             div()
-                .id(SharedString::from(format!("{id}-tip")))
-                .child(Button::new(id, label, ButtonKind::Secondary).compact().disabled(self.sending).on_click(cx.listener(move |this, _, _, cx| this.send(verdict, cx))))
-                .tooltip(move |_, cx| cx.new(|_| crate::ui::Tip(tip.into())).into())
-        };
+                .flex()
+                .flex_col()
+                .gap(z(4.0))
+                .child(div().flex().items_center().gap(z(8.0)).child(div().flex_1().min_w_0().child(crate::ui::field(&self.note, None).border_color(crate::ui::form::ring(focused)))).child(
+                    Button::new("drive-memory-feedback-send", "Send", ButtonKind::Secondary).compact().kbd("\u{21b5}").disabled(self.sending).on_click(cx.listener(|this, _, _, cx| this.send(cx))),
+                ))
+                .child(div().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child("Why, for the agents that recall it. Esc cancels."))
+        });
         div()
             .debug_selector(|| "drive-memory-feedback-form".into())
             .flex()
             .flex_col()
             .gap(z(8.0))
             .child(
-                div()
-                    .flex()
-                    .items_end()
-                    .gap(z(8.0))
-                    .child(div().flex_1().min_w_0().child(text_field("Note", true, &self.note, focused)))
-                    // The buttons sit level with the field's box, not its label.
-                    .child(div().flex().items_center().gap(z(8.0)).h(z(40.0)).child(verdict("drive-memory-accurate", "Accurate", "accurate", "It holds: adds 1 to its score", cx)).child(verdict(
-                        "drive-memory-wrong",
-                        "Wrong",
-                        "wrong",
-                        "It is wrong: takes 2 from its score, and recall ranks it lower",
-                        cx,
-                    ))),
+                super::memories::section_head("Feedback")
+                    // In a narrow pane the score line and the question give way; the two picks always fit.
+                    .child(div().debug_selector(|| "drive-memory-score".into()).min_w_0().truncate().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(self.summary.clone()))
+                    .child(div().flex_1().min_w_0().truncate().text_right().text_size(z(tokens::text::DETAIL)).text_color(c("muted")).child("Is this still right?"))
+                    .children(picks),
             )
+            .children(note)
             .when_some(self.error.clone(), |d, e| d.child(error_band(e, None).mx(px(0.)).mb(px(0.))))
     }
 }

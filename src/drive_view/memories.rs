@@ -203,7 +203,6 @@ impl DriveView {
         self.memories.open
     }
 
-    #[cfg(test)]
     pub fn selected_memory(&self) -> Option<&str> {
         self.memories.selected.as_deref()
     }
@@ -318,6 +317,10 @@ impl DriveView {
                 // A read again that fails keeps the memory that was shown: the list marks its machine as unreachable.
                 if loaded || !matches!(this.memories.detail, Some(Load::Ready(_))) {
                     this.memories.detail = Some(Load::from_result(result.map_err(SharedString::from)));
+                }
+                if let (Some(memory), Some((form, _))) = (this.shown_memory(), &this.memories.feedback) {
+                    let summary = feedback_summary(memory);
+                    form.update(cx, |f, cx| f.set_summary(summary, cx));
                 }
                 if this.memories.retire_after.as_deref() == Some(asked.as_str()) {
                     this.memories.retire_after = None;
@@ -702,6 +705,24 @@ impl DriveView {
         self.memories.feedback = Some((form, subscription));
     }
 
+    /// `drive.memory_verdict`: picks Accurate or Wrong on the shown memory as a click does, puts `note` in the note,
+    /// and with `send` sends the verdict as Send does.
+    pub fn memory_verdict(&mut self, verdict: &str, note: Option<&str>, send: bool, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        let Some(verdict) = FeedbackForm::verdict(verdict) else { return Err(format!("verdict is accurate or wrong, not {verdict:?}")) };
+        let id = self.shown_memory().map(|m| m.id.clone()).ok_or("no memory is shown: open one with drive.open {memory}")?;
+        let (form, _) = self.memories.feedback.as_ref().ok_or("the shown memory takes no feedback yet")?;
+        form.update(cx, |f, cx| {
+            f.pick(verdict, window, cx);
+            if let Some(note) = note {
+                f.set_note(note, window, cx);
+            }
+            if send {
+                f.send(cx);
+            }
+        });
+        Ok(json!({ "id": id, "verdict": verdict, "sent": send }))
+    }
+
     fn toggle_memory_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.memories.history.take().is_none() {
             self.memories.history = Some(Load::Loading);
@@ -897,66 +918,75 @@ impl DriveView {
         });
     }
 
-    /// The memory's actions, in one row under its title: Edit, then Approve (the one filled button until a person has),
-    /// Retire or Restore, and Delete. They stay in place and fade while a write is with the daemon.
+    /// The memory's actions, icons in one toolbar beside its title, each named by its tooltip: Edit, the one filled
+    /// button, then Approve or Remove approval, Move or copy, Retire or Restore, and Delete set apart in red. They stay in
+    /// place and fade while a write is with the daemon.
     fn memory_actions(&self, memory: &MemoryDetail, cx: &mut Context<Self>) -> Div {
         let busy = self.memories.writing;
         let approve = if memory.approved() {
-            Button::new("drive-memory-unapprove", "Remove approval", ButtonKind::Secondary)
-                .compact()
+            Button::icon("drive-memory-unapprove", Icon::Ban, "Remove approval", ButtonKind::Secondary)
                 .disabled(busy)
                 .on_click(cx.listener(|this, _, window, cx| this.set_memory_approval(false, window, cx)))
         } else {
-            Button::new("drive-memory-approve", "Approve", ButtonKind::Primary).compact().disabled(busy).on_click(cx.listener(|this, _, window, cx| this.set_memory_approval(true, window, cx)))
+            Button::icon("drive-memory-approve", Icon::Check, "Approve: recall ranks it above unapproved memories", ButtonKind::Secondary)
+                .disabled(busy)
+                .on_click(cx.listener(|this, _, window, cx| this.set_memory_approval(true, window, cx)))
         };
         let retire = if memory.status == "retired" {
-            Button::new("drive-memory-restore", "Restore", ButtonKind::Secondary).compact().disabled(busy).on_click(cx.listener(|this, _, window, cx| this.restore_memory(window, cx)))
+            Button::icon("drive-memory-restore", Icon::Retry, "Restore", ButtonKind::Secondary).disabled(busy).on_click(cx.listener(|this, _, window, cx| this.restore_memory(window, cx)))
         } else {
-            Button::new("drive-memory-retire-open", "Retire", ButtonKind::Secondary)
-                .compact()
+            Button::icon("drive-memory-retire-open", Icon::Archive, "Retire", ButtonKind::Secondary)
                 .disabled(busy || self.memories.retire.is_some())
                 .on_click(cx.listener(|this, _, window, cx| this.ask_retire_memory(window, cx)))
         };
         let can_relocate = !self.memory_relocations().is_empty();
-        let relocate = div()
-            .id("drive-memory-relocate-open-tip")
-            .child(
-                Button::new("drive-memory-relocate-open", "Move or copy", ButtonKind::Secondary)
-                    .compact()
-                    .disabled(busy || !can_relocate || self.memories.relocate.is_some())
-                    .on_click(cx.listener(|this, _, window, cx| this.ask_relocate_memory(window, cx))),
-            )
-            .when(!can_relocate, |d| d.tooltip(|_, cx| cx.new(|_| ui::Tip("No other scope on its machine and no other machine to copy it to".into())).into()));
+        let relocate = Button::icon(
+            "drive-memory-relocate-open",
+            Icon::Copy,
+            if can_relocate { "Move or copy" } else { "Move or copy: no other scope on its machine and no other machine to copy it to" },
+            ButtonKind::Secondary,
+        )
+        .disabled(busy || !can_relocate || self.memories.relocate.is_some())
+        .on_click(cx.listener(|this, _, window, cx| this.ask_relocate_memory(window, cx)));
         let id = memory.id.clone();
-        let delete = Button::new("drive-memory-delete", "Delete", ButtonKind::Secondary).compact().disabled(busy).on_click(cx.listener(move |_, _, _, cx| {
+        let delete = Button::icon("drive-memory-delete", Icon::Trash, "Delete", ButtonKind::Secondary).danger_ink().disabled(busy).on_click(cx.listener(move |_, _, _, cx| {
             cx.emit(super::DriveEvent::Run { name: "drive.memory_delete", args: json!({ "id": id }) });
         }));
         div()
             .debug_selector(|| "drive-memory-actions".into())
             .flex()
-            .flex_wrap()
+            .flex_none()
             .items_center()
-            .gap(z(8.0))
-            .child(Button::new("drive-memory-edit", "Edit", ButtonKind::Secondary).compact().disabled(busy).on_click(cx.listener(|this, _, window, cx| this.edit_memory(window, cx))))
+            .gap(z(6.0))
+            .child(Button::icon("drive-memory-edit", Icon::Pencil, "Edit", ButtonKind::Primary).disabled(busy).on_click(cx.listener(|this, _, window, cx| this.edit_memory(window, cx))))
             .child(approve)
             .child(relocate)
             .child(retire)
+            .child(div().w(px(1.0)).h(z(16.0)).mx(z(2.0)).bg(c("border")))
             .child(delete)
     }
 
-    /// The selected memory: its title, who wrote it and where it applies, its actions, its tags and paths, then its body.
+    /// The selected memory: its title with the toolbar, a line of facts, where it applies, its body, then Feedback, Uses
+    /// and History under one kind of header.
     fn memory_detail(&self, memory: &MemoryDetail, cx: &mut Context<Self>) -> AnyElement {
-        let approved = memory.approval_text();
-        let facts = [Some(memory.kind.clone()), Some(memory.author.clone()), approved, Some(format!("updated {}", ui::time::ago(&memory.updated_at))), Some(memory.machine.clone())]
-            .into_iter()
-            .flatten()
-            .filter(|p| !p.is_empty())
-            .collect::<Vec<_>>()
-            .join(" \u{b7} ");
         let mono = crate::settings::get().font_family.clone();
         let quiet = |text: String| div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(text);
-        let tags = (!memory.tags.is_empty()).then(|| div().flex().flex_wrap().gap(z(6.0)).children(memory.tags.iter().map(|t| ui::chip(t.clone(), Some(Icon::Tag), ui::Tone::Neutral))));
-        let paths = (!memory.paths.is_empty()).then(|| div().font_family(mono.clone()).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(memory.paths.join("  ")));
+        let fact = |glyph: Option<Icon>, text: String| div().flex().items_center().gap(z(5.0)).children(glyph.map(|g| ui::icon(g, 12.0, c("dim")))).child(text);
+        let author = [Some(memory.author.clone()).filter(|a| !a.is_empty()), memory.approval_text()].into_iter().flatten().collect::<Vec<_>>().join(", ");
+        let facts = div()
+            .debug_selector(|| "drive-memory-facts".into())
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_x(z(16.0))
+            .gap_y(z(4.0))
+            .text_size(z(tokens::text::DETAIL))
+            .text_color(c("dim"))
+            .child(fact(Some(Icon::Folder), memory.scope.clone()).font_family(mono.clone()))
+            .when(!memory.kind.is_empty(), |d| d.child(fact(None, memory.kind.clone())))
+            .when(!author.is_empty(), |d| d.child(fact(Some(Icon::User), author)))
+            .child(fact(Some(Icon::Clock), ui::time::ago(&memory.updated_at)))
+            .child(fact(Some(Icon::Monitor), memory.machine.clone()));
         let retired = (memory.status != "active").then(|| ui::chip(memory.status.clone(), None, ui::Tone::Neutral));
         let reason = memory.retired_reason.clone().map(|r| quiet(format!("Retired: {r}")));
         let stale_mark = memory.stale.then(|| ui::chip("Stale", Some(Icon::Alert), ui::Tone::Neutral));
@@ -967,9 +997,27 @@ impl DriveView {
                 .text_color(c("foreground"))
                 .child("A quote it cites is gone from its repository's main folder on its machine. Check it, then Edit its cites, or Retire it.")
         });
-        let cites = (!memory.cites.is_empty())
-            .then(|| div().font_family(mono.clone()).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).children(memory.cites.iter().map(|cite| div().truncate().child(cite.clone()))));
         let verified = memory.approved().then(|| verified_mark("drive-memory-verified".into()));
+        let head = div()
+            .flex()
+            .flex_wrap()
+            .items_start()
+            .gap_x(z(16.0))
+            .gap_y(z(8.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(z(8.0))
+                    .min_w(z(220.0))
+                    .child(div().min_w_0().text_size(z(tokens::text::HEADING)).font_weight(FontWeight::SEMIBOLD).child(memory.title.clone()))
+                    .children(verified)
+                    .children(stale_mark)
+                    .children(retired),
+            )
+            .child(self.memory_actions(memory, cx));
         div()
             .id("drive-memory-scroll")
             .size_full()
@@ -978,33 +1026,20 @@ impl DriveView {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(z(10.0))
+                    .gap(z(8.0))
                     .px(z(32.0))
                     .py(z(24.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(z(8.0))
-                            .child(div().min_w_0().text_size(z(tokens::text::HEADING)).font_weight(FontWeight::SEMIBOLD).child(memory.title.clone()))
-                            .children(verified)
-                            .children(stale_mark)
-                            .children(retired),
-                    )
-                    .child(div().font_family(mono).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(memory.scope.clone()))
-                    .child(quiet(facts))
+                    .child(head)
+                    .child(facts)
                     .children(reason)
                     .children(stale_note)
-                    .child(self.memory_actions(memory, cx))
-                    .children(self.memories.retire.as_ref().map(|(form, _)| form.clone()))
-                    .children(self.memories.relocate.as_ref().map(|(form, _)| form.clone()))
-                    .children(tags)
-                    .children(paths)
-                    .children(cites)
-                    // An empty body draws nothing: its rule would sit right over Feedback's.
+                    .children(self.memories.retire.as_ref().map(|(form, _)| div().pt(z(6.0)).child(form.clone())))
+                    .children(self.memories.relocate.as_ref().map(|(form, _)| div().pt(z(6.0)).child(form.clone())))
+                    .children(applies_to(memory, mono.into()))
+                    // An empty body draws nothing.
                     .when(!memory.body.trim().is_empty(), |d| {
                         d.child(
-                            div().pt(z(6.0)).border_t_1().border_color(c("border")).child(
+                            div().pt(z(8.0)).child(
                                 markdown::Body::new(SharedString::from(format!("drive-memory-body-{}", memory.id)), memory.body.clone())
                                     .long_form(markdown::reader::settings_for(markdown::reader::Surface::Memories)),
                             ),
@@ -1017,33 +1052,75 @@ impl DriveView {
             .into_any_element()
     }
 
-    /// Under the body: the score, Accurate and Wrong with a note, and every verdict so far, newest first.
+    /// Under the body: Accurate and Wrong in the section's header with the score, a note once one is picked, and every
+    /// verdict so far, newest first.
     fn memory_feedback(&self, memory: &MemoryDetail) -> Div {
-        let count = match memory.feedback.len() {
-            0 => "no feedback yet".to_owned(),
-            1 => "1 verdict".to_owned(),
-            n => format!("{n} verdicts"),
-        };
-        div()
-            .debug_selector(|| "drive-memory-feedback".into())
-            .flex()
-            .flex_col()
-            .gap(z(10.0))
-            .pt(z(12.0))
-            .border_t_1()
-            .border_color(c("border"))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(z(8.0))
-                    .child(ui::section_label("Feedback"))
-                    .child(div().debug_selector(|| "drive-memory-score".into()).text_size(z(tokens::text::DETAIL)).text_color(c("foreground")).child(score(memory.score)))
-                    .child(div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(count)),
-            )
+        section("drive-memory-feedback")
+            .mt(z(8.0))
             .children(self.memories.feedback.as_ref().map(|(form, _)| form.clone()))
             .children(memory.feedback.iter().rev().enumerate().map(|(i, f)| feedback_row(i, f)))
     }
+}
+
+/// The score and how many verdicts gave it, as the Feedback header says them.
+fn feedback_summary(memory: &MemoryDetail) -> String {
+    let count = match memory.feedback.len() {
+        0 => "no verdicts yet".to_owned(),
+        1 => "1 verdict".to_owned(),
+        n => format!("{n} verdicts"),
+    };
+    format!("{} \u{b7} {count}", score(memory.score))
+}
+
+/// Tags, paths and cites in one labelled well under the header, a row for each that the memory has.
+fn applies_to(memory: &MemoryDetail, mono: SharedString) -> Option<Div> {
+    let row = |label: &'static str, values: Div| {
+        div()
+            .flex()
+            .items_start()
+            .gap(z(12.0))
+            .child(div().flex_none().w(z(56.0)).h(z(20.0)).flex().items_center().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(label))
+            .child(values.flex_1().min_w_0())
+    };
+    let chips = |values: &[String], glyph: Option<Icon>, mono: Option<SharedString>| {
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(z(6.0))
+            .children(values.iter().map(|v| ui::chip(v.clone(), glyph, ui::Tone::Neutral).when_some(mono.clone(), |d, font| d.font_family(font).rounded(z(tokens::radius::CONTROL_SM)))))
+    };
+    let rows: Vec<Div> = [
+        (!memory.tags.is_empty()).then(|| row("Tags", chips(&memory.tags, Some(Icon::Tag), None))),
+        (!memory.paths.is_empty()).then(|| row("Paths", chips(&memory.paths, None, Some(mono.clone())))),
+        (!memory.cites.is_empty()).then(|| {
+            row(
+                "Cites",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(z(2.0))
+                    .font_family(mono.clone())
+                    .text_size(z(tokens::text::DETAIL))
+                    .text_color(c("muted"))
+                    .children(memory.cites.iter().map(|cite| div().truncate().child(cite.clone()))),
+            )
+        }),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!rows.is_empty())
+        .then(|| div().debug_selector(|| "drive-memory-applies".into()).mt(z(6.0)).flex().flex_col().gap(z(8.0)).px(z(12.0)).py(z(10.0)).rounded(z(tokens::radius::LG)).bg(c("chrome")).children(rows))
+}
+
+/// A section under the body: a rule, then its header and rows.
+fn section(selector: &'static str) -> Div {
+    div().debug_selector(move || selector.into()).flex().flex_col().mt(z(6.0)).pt(z(6.0)).border_t_1().border_color(c("border"))
+}
+
+/// A section's header row: its name, then what the caller adds (a count, controls at the right).
+pub(super) fn section_head(name: &'static str) -> Div {
+    div().flex().items_center().gap(z(8.0)).h(z(tokens::size::DETAIL_ROW)).child(ui::section_label(name).flex_none())
 }
 
 impl DriveView {
@@ -1058,30 +1135,18 @@ impl DriveView {
         };
         let body = match &self.memories.uses {
             None | Some(Load::Loading) => Some(ui::empty_hint(ui::load::LOADING).into_any_element()),
-            Some(Load::Ready(rows)) => Some(div().flex().flex_col().gap(z(6.0)).children(rows.iter().enumerate().map(|(i, row)| use_row(i, row, cx))).into_any_element()),
+            Some(Load::Ready(rows)) => Some(div().flex().flex_col().children(rows.iter().enumerate().map(|(i, row)| use_row(i, row, cx))).into_any_element()),
             Some(Load::Failed(e)) if memory.machine != crate::daemon::LOCAL_MACHINE => ui::connection_strip::strip("drive-memory-uses-strip", vec![ui::connection_strip::line(&memory.machine, e)]),
             Some(Load::Failed(e)) => Some(ui::failed_note("drive-memory-uses-failed", e.clone(), ui::Place::List, None)),
         };
-        div()
-            .debug_selector(|| "drive-memory-uses".into())
-            .flex()
-            .flex_col()
-            .gap(z(10.0))
-            .pt(z(12.0))
-            .border_t_1()
-            .border_color(c("border"))
+        section("drive-memory-uses")
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(z(8.0))
-                    .child(ui::section_label("Uses"))
-                    .child(div().debug_selector(|| "drive-memory-use-count".into()).flex_1().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(count)),
+                section_head("Uses").child(div().debug_selector(|| "drive-memory-use-count".into()).flex_1().min_w_0().truncate().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(count)),
             )
             .children(body)
     }
 
-    /// Under the feedback: how many changes the memory has had, and while open each one, newest first, with a
+    /// Under the uses: how many changes the memory has had, and while open each one, newest first, with a
     /// Restore that undoes it and everything after it.
     fn memory_history(&self, memory: &MemoryDetail, cx: &mut Context<Self>) -> Div {
         let count = match memory.revisions {
@@ -1092,23 +1157,17 @@ impl DriveView {
         let open = self.memories.history.is_some();
         let toggle = Button::new("drive-memory-history-toggle", if open { "Hide" } else { "Show" }, ButtonKind::Secondary)
             .compact()
+            .with_icon(if open { Icon::ChevronDown } else { Icon::ChevronRight })
             .disabled(memory.revisions == 0)
             .on_click(cx.listener(|this, _, window, cx| this.toggle_memory_history(window, cx)));
         let body = match &self.memories.history {
             None => None,
-            Some(Load::Ready(rows)) => Some(div().flex().flex_col().gap(z(10.0)).children(rows.iter().map(|row| self.revision_row(row, cx))).into_any_element()),
+            Some(Load::Ready(rows)) => Some(div().flex().flex_col().gap(z(10.0)).pt(z(4.0)).children(rows.iter().map(|row| self.revision_row(row, cx))).into_any_element()),
             Some(Load::Failed(e)) => Some(ui::failed_note("drive-memory-history-failed", e.clone(), ui::Place::List, None)),
             Some(Load::Loading) => Some(ui::empty_hint(ui::load::LOADING).into_any_element()),
         };
-        div()
-            .debug_selector(|| "drive-memory-history".into())
-            .flex()
-            .flex_col()
-            .gap(z(10.0))
-            .pt(z(12.0))
-            .border_t_1()
-            .border_color(c("border"))
-            .child(div().flex().items_center().gap(z(8.0)).child(ui::section_label("History")).child(div().flex_1().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(count)).child(toggle))
+        section("drive-memory-history")
+            .child(section_head("History").child(div().flex_1().min_w_0().truncate().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(count)).child(toggle))
             .children(body)
     }
 
@@ -1147,32 +1206,40 @@ impl DriveView {
     }
 }
 
-/// One use: the op, the session that made it as a link that opens it, its repository or workspace, when, and what came of it.
+/// One use as a table row with fixed columns: the op, the session that made it as a link that opens it (mono), its
+/// repository or workspace, what came of it, and when at the right.
 fn use_row(i: usize, row: &UseRow, cx: &mut Context<DriveView>) -> Div {
-    let session = row.space().map(|space| {
-        let label = row.session.clone();
-        div()
+    let mono = crate::settings::get().font_family.clone();
+    let session = div().flex_none().w(z(USE_SESSION_COLUMN)).min_w_0().truncate().font_family(mono).text_color(c("foreground")).child(row.session.clone());
+    let session = match row.space() {
+        Some(space) => session
             .id(SharedString::from(format!("drive-memory-use-session-{i}")))
             .debug_selector(move || format!("drive-memory-use-session-{i}"))
-            .flex_none()
-            .text_size(z(tokens::text::DETAIL))
-            .text_color(c("accent"))
             .cursor_pointer()
             .hover(|s| s.underline())
-            .child(label)
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(super::DriveEvent::Run { name: "space.select", args: json!({ "id": space }) })))
-    });
-    let facts = [row.place.clone(), ui::time::ago(&row.at)].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
+            .into_any_element(),
+        None => session.into_any_element(),
+    };
     div()
         .debug_selector(move || format!("drive-memory-use-{i}"))
         .flex()
         .items_center()
-        .gap(z(8.0))
-        .child(ui::chip(row.op.clone(), None, ui::Tone::Neutral))
-        .children(session)
-        .child(div().min_w_0().flex_1().truncate().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(facts))
+        .gap(z(10.0))
+        .h(z(tokens::size::DETAIL_ROW))
+        .border_t_1()
+        .border_color(c("border"))
+        .text_size(z(tokens::text::DETAIL))
+        .child(div().flex_none().w(z(USE_OP_COLUMN)).child(ui::chip(row.op.clone(), None, ui::Tone::Neutral)))
+        .child(session)
+        .child(div().flex_1().min_w_0().truncate().text_color(c("dim")).child(row.place.clone()))
         .children(row.acted.iter().map(|verdict| ui::chip(verdict.clone(), None, if verdict == "used" { ui::Tone::Success } else { ui::Tone::Neutral })))
+        .child(div().flex_none().text_color(c("dim")).child(ui::time::ago(&row.at)))
 }
+
+/// The Uses table's fixed columns, wide enough for the longest op chip and a session id.
+const USE_OP_COLUMN: f32 = 56.0;
+const USE_SESSION_COLUMN: f32 = 96.0;
 
 /// One verdict: what it said and did to the score, who gave it and when, then its note.
 fn feedback_row(i: usize, f: &FeedbackRow) -> Div {
@@ -1606,18 +1673,27 @@ mod tests {
     }
 
     #[gpui::test]
-    fn accurate_and_wrong_send_a_verdict_with_the_note_and_move_the_score(cx: &mut TestAppContext) {
+    fn a_pick_opens_the_note_and_send_gives_the_verdict_with_it(cx: &mut TestAppContext) {
         let (store, view, _, cx) = page(cx);
-        assert!(cx.debug_bounds("drive-memory-score").is_some(), "the score shows under the memory");
+        assert!(cx.debug_bounds("drive-memory-score").is_some(), "the score shows in the Feedback header");
+        assert!(cx.debug_bounds("drive-memory-feedback-send").is_none(), "no note at rest");
         assert!(cx.debug_bounds("drive-memory-feedback-0").is_none(), "no verdicts yet");
         click(cx, "drive-memory-accurate");
+        assert!(writes(&store).is_empty(), "a pick sends nothing yet");
+        let form = feedback_form(cx, &view);
+        assert_eq!(form.read_with(cx, |f, _| f.picked_for_test()), Some("accurate"));
+        assert!(cx.update(|window, cx| form.read(cx).note_focused_for_test(window, cx)), "the note takes the keyboard");
+        click(cx, "drive-memory-feedback-send");
         assert_eq!(writes(&store), [("memory.feedback".to_owned(), json!({ "id": "mem-a", "verdict": "accurate" }))], "a note is optional");
         assert_eq!(score_shown(cx, &view), 1);
+        assert!(cx.debug_bounds("drive-memory-feedback-send").is_none(), "a sent verdict closes the note");
 
-        let form = feedback_form(cx, &view);
-        form.update_in(cx, |f, window, cx| f.set_note_for_test("  the recipe was renamed  ", window, cx));
+        click(cx, "drive-memory-accurate");
         click(cx, "drive-memory-wrong");
-        assert_eq!(writes(&store)[1], ("memory.feedback".to_owned(), json!({ "id": "mem-a", "verdict": "wrong", "note": "the recipe was renamed" })));
+        assert_eq!(form.read_with(cx, |f, _| f.picked_for_test()), Some("wrong"), "the other pick switches");
+        form.update_in(cx, |f, window, cx| f.set_note("  the recipe was renamed  ", window, cx));
+        cx.simulate_keystrokes("enter");
+        assert_eq!(writes(&store)[1], ("memory.feedback".to_owned(), json!({ "id": "mem-a", "verdict": "wrong", "note": "the recipe was renamed" })), "Enter sends");
         assert_eq!(score_shown(cx, &view), -1);
         assert_eq!(form.read_with(cx, |f, cx| f.note_for_test(cx)), "", "a sent note clears");
         assert!(cx.debug_bounds("drive-memory-feedback-1").is_some(), "both verdicts are listed");
@@ -1625,15 +1701,55 @@ mod tests {
     }
 
     #[gpui::test]
+    fn esc_closes_the_note_without_a_verdict(cx: &mut TestAppContext) {
+        let (store, view, _, cx) = page(cx);
+        click(cx, "drive-memory-wrong");
+        let form = feedback_form(cx, &view);
+        form.update_in(cx, |f, window, cx| f.set_note("not sure", window, cx));
+        cx.simulate_keystrokes("escape");
+        assert!(writes(&store).is_empty());
+        assert_eq!(form.read_with(cx, |f, _| f.picked_for_test()), None);
+        assert_eq!(form.read_with(cx, |f, cx| f.note_for_test(cx)), "", "the note goes with the pick");
+        assert!(cx.debug_bounds("drive-memory-feedback-send").is_none());
+        assert_eq!(score_shown(cx, &view), 0);
+    }
+
+    #[gpui::test]
     fn a_refused_verdict_keeps_the_note_and_says_why(cx: &mut TestAppContext) {
         let (store, view, _, cx) = page(cx);
-        let form = feedback_form(cx, &view);
-        form.update_in(cx, |f, window, cx| f.set_note_for_test("password = hunter2hunter2", window, cx));
-        *store.refuse.lock().unwrap() = Some("the note looks like it holds a secret".into());
         click(cx, "drive-memory-wrong");
-        assert!(cx.debug_bounds("drive-memory-feedback-form").is_some());
+        let form = feedback_form(cx, &view);
+        form.update_in(cx, |f, window, cx| f.set_note("password = hunter2hunter2", window, cx));
+        *store.refuse.lock().unwrap() = Some("the note looks like it holds a secret".into());
+        click(cx, "drive-memory-feedback-send");
+        assert!(cx.debug_bounds("drive-memory-feedback-send").is_some(), "the note stays open");
         assert_eq!(form.read_with(cx, |f, cx| f.note_for_test(cx)), "password = hunter2hunter2", "what was typed stays");
+        assert_eq!(form.read_with(cx, |f, _| f.picked_for_test()), Some("wrong"));
         assert_eq!(score_shown(cx, &view), 0);
+    }
+
+    #[gpui::test]
+    fn the_toolbar_is_icons_named_by_tooltips_and_tab_reaches_them(cx: &mut TestAppContext) {
+        let (store, _, _, cx) = page(cx);
+        let edit = cx.debug_bounds("drive-memory-edit").expect("Edit shows");
+        assert_eq!(edit.size.width, edit.size.height, "an icon button is square");
+        for id in ["drive-memory-approve", "drive-memory-relocate-open", "drive-memory-retire-open", "drive-memory-delete"] {
+            let b = cx.debug_bounds(id).unwrap_or_else(|| panic!("{id} shows"));
+            assert_eq!((b.size.width, b.origin.y), (edit.size.width, edit.origin.y), "{id} sits in Edit's row at Edit's size");
+        }
+        cx.simulate_mouse_move(edit.center(), None, Modifiers::default());
+        cx.executor().advance_clock(std::time::Duration::from_secs(2));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("tip: Edit").is_some(), "hovering Edit names it");
+        let mut stops = 0;
+        while cx.debug_bounds("drive-memory-form").is_none() && stops < 8 {
+            cx.update(|window, cx| window.focus_next(cx));
+            cx.run_until_parked();
+            stops += 1;
+            crate::ui::switch::tests::press(cx, "enter");
+        }
+        assert!(cx.debug_bounds("drive-memory-form").is_some(), "Tab reaches Edit and Enter opens the form");
+        assert!(writes(&store).is_empty());
     }
 
     #[gpui::test]

@@ -4,6 +4,7 @@ use gpui::*;
 
 use super::warm;
 use crate::settings::{color as c, z};
+use crate::ui::icons::{Icon, icon};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ButtonKind {
@@ -21,6 +22,10 @@ type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 /// a key chip after the label. An enabled primary is the full warm accent with
 /// ink picked for contrast; a disabled button is neutral, ignores clicks and
 /// shows a not-allowed cursor.
+///
+/// `Button::icon` is a toolbar button that shows only an icon: a 28 px square
+/// whose tooltip names it, a Tab stop of its own while enabled (Enter or Space
+/// clicks it), and the same kinds as a labelled one.
 #[derive(IntoElement)]
 pub struct Button {
     id: ElementId,
@@ -30,12 +35,45 @@ pub struct Button {
     disabled: bool,
     grow: bool,
     compact: bool,
+    icon: Option<Icon>,
+    tip: Option<SharedString>,
+    danger_ink: bool,
+    selected: bool,
     on_click: Option<ClickHandler>,
 }
 
 impl Button {
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>, kind: ButtonKind) -> Self {
-        Button { id: id.into(), label: label.into(), kind, kbd: None, disabled: false, grow: false, compact: false, on_click: None }
+        Button { id: id.into(), label: label.into(), kind, kbd: None, disabled: false, grow: false, compact: false, icon: None, tip: None, danger_ink: false, selected: false, on_click: None }
+    }
+
+    /// An icon-only toolbar button named by its tooltip.
+    pub fn icon(id: impl Into<ElementId>, glyph: Icon, tip: impl Into<SharedString>, kind: ButtonKind) -> Self {
+        Button { icon: Some(glyph), tip: Some(tip.into()), compact: true, ..Button::new(id, "", kind) }
+    }
+
+    /// The tooltip, shown enabled or not: a disabled button's says why it can't act.
+    pub fn tip(mut self, tip: impl Into<SharedString>) -> Self {
+        self.tip = Some(tip.into());
+        self
+    }
+
+    /// An icon before the label.
+    pub fn with_icon(mut self, glyph: Icon) -> Self {
+        self.icon = Some(glyph);
+        self
+    }
+
+    /// A secondary picked as one of a few: the `selected` fill in place of the outline.
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    /// A secondary that deletes: its ink is `danger`, its outline stays quiet.
+    pub fn danger_ink(mut self) -> Self {
+        self.danger_ink = true;
+        self
     }
 
     pub fn kbd(mut self, keys: impl Into<SharedString>) -> Self {
@@ -80,17 +118,22 @@ impl Button {
 }
 
 impl RenderOnce for Button {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let primary = self.kind != ButtonKind::Secondary;
         let fill = if self.kind == ButtonKind::Danger { super::danger() } else { warm() };
         let ink = ink_on(fill);
         let (fg, chip_fg, chip_bg) = match (primary, self.disabled) {
             (true, false) => (ink, Hsla { a: 0.72, ..ink }, Hsla { a: 0.14, ..ink }),
             (_, true) => (c("dim"), c("dim"), c("hover")),
+            (false, false) if self.danger_ink => (super::danger(), c("dim"), c("raised")),
             (false, false) => (c("foreground"), c("dim"), c("raised")),
         };
         let shade = |by: f32| Hsla { l: (fill.l + by).clamp(0.0, 1.0), ..fill };
         let selector = self.id.to_string();
+        // A labelled button sits in a form whose fields take Tab; an icon button sits in a toolbar, so it is its own stop.
+        let icon_only = self.icon.is_some() && self.label.is_empty();
+        let focus = (icon_only && !self.disabled).then(|| window.use_keyed_state(SharedString::from(format!("{selector}-focus")), cx, |_, cx| cx.focus_handle().tab_stop(true)).read(cx).clone());
+        let side = z(if self.compact { 28.0 } else { 40.0 });
         div()
             .debug_selector(move || selector)
             .id(self.id)
@@ -98,8 +141,9 @@ impl RenderOnce for Button {
             .items_center()
             .justify_center()
             .gap(z(8.0))
-            .h(z(if self.compact { 28.0 } else { 40.0 }))
-            .px(z(if self.compact { 12.0 } else { 16.0 }))
+            .h(side)
+            .when(icon_only, |d| d.w(side))
+            .when(!icon_only, |d| d.px(z(if self.compact { 12.0 } else { 16.0 })))
             .rounded(z(if self.compact { 8.0 } else { 10.0 }))
             .text_size(z(if self.compact { 12.0 } else { 13.0 }))
             .font_weight(if primary { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
@@ -111,13 +155,18 @@ impl RenderOnce for Button {
             .when(primary && !self.disabled, |d| d.bg(fill).hover(move |s| s.bg(shade(0.06))).active(move |s| s.bg(shade(-0.06))))
             .when(primary && self.disabled, |d| d.bg(c("raised")).border_1().border_color(c("border")))
             .when(!primary, |d| d.border_1().border_color(c("ring")))
+            .when(!primary && self.selected, |d| d.bg(c("selected")).border_color(c("selected")))
+            .when(primary && icon_only, |d| d.border_1().border_color(transparent_black()))
+            .when_some(focus, |d, focus| d.track_focus(&focus).focus_visible(|s| s.border_color(warm())))
             .when(self.disabled, |d| d.cursor(CursorStyle::OperationNotAllowed))
             .when(!self.disabled, |d| {
                 d.cursor_pointer()
                     .when(!primary, |d| d.hover(|s| s.bg(c("hover"))).active(|s| s.bg(c("raised"))))
                     .when_some(self.on_click, |d, handler| d.on_click(move |event, window, cx| handler(event, window, cx)))
             })
-            .child(self.label)
+            .when_some(self.tip, |d, tip| d.tooltip(super::tip(tip)))
+            .when_some(self.icon, |d, glyph| d.child(icon(glyph, 14.0, fg)))
+            .when(!icon_only, |d| d.child(self.label))
             .when_some(self.kbd, |d, keys| d.child(kbd(keys, chip_fg, chip_bg)))
     }
 }
@@ -173,5 +222,36 @@ mod tests {
         assert!(ink_on(hex(0xe5a33a)).l < 0.2, "hive");
         assert!(ink_on(hex(0xf5a524)).l < 0.2, "hive-light");
         assert!(ink_on(hex(0x1d4ed8)).l > 0.9);
+    }
+
+    struct Toolbar {
+        clicks: Vec<&'static str>,
+    }
+
+    impl gpui::Render for Toolbar {
+        fn render(&mut self, _: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+            use gpui::{ParentElement as _, Styled as _};
+            let button = |id: &'static str, disabled: bool, cx: &mut gpui::Context<Self>| {
+                super::Button::icon(id, crate::ui::Icon::Pencil, "Edit", super::ButtonKind::Secondary).disabled(disabled).on_click(cx.listener(move |this, _, _, cx| {
+                    this.clicks.push(id);
+                    cx.notify();
+                }))
+            };
+            gpui::div().flex().child(button("one", false, cx)).child(button("off", true, cx)).child(button("two", false, cx))
+        }
+    }
+
+    #[gpui::test]
+    fn tab_walks_the_enabled_icon_buttons_and_enter_or_space_clicks_one(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let (view, cx) = cx.add_window_view(|_, _| Toolbar { clicks: Vec::new() });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        crate::ui::switch::tests::press(cx, "enter");
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        crate::ui::switch::tests::press(cx, "space");
+        assert_eq!(view.read_with(cx, |t, _| t.clicks.clone()), ["one", "two"], "the disabled button is no stop");
     }
 }

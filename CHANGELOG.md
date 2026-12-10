@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Memory
+
+#### Improvements
+
+- The memory detail view has a new layout. Its actions are icons beside the title, each named by a tooltip and reached with Tab, with Edit the one filled button and Delete set apart in red. A line of facts with icons sits under the title, and tags, paths and cites share one box. Feedback, Uses and History have the same header, and Uses lines up its columns. To give feedback, pick Accurate or Wrong first: a one-line note opens, Enter sends the verdict with the note and Esc drops it. `drive.memory_verdict` does the same from a command.
+
 ## [0.1.227] - 2026-12-10
 
 ### Docs
