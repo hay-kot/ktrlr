@@ -1,0 +1,99 @@
+# Docs coverage: every feature people or agents use, and the ktrlr.app page
+# that documents it. A Features entry in CHANGELOG.md adds or updates a row
+# here in the same commit, so new features show up in the docs as they ship.
+#
+# page:   the page under site/docs/ (#anchor for a section of a page).
+# status: missing    the target page does not exist and nothing documents it
+#         guide-only the target page does not exist; only the agent guide
+#                    (defaults/AGENTS.md), the README or a repo doc covers it
+#         page       the target page or section exists
+#         verified   the page was checked against a real run (docs-verify)
+# media:  none, shot (screenshot) or clip (short video) on its page
+# since:  the release whose changelog first lists it
+#
+# `bun site/coverage.mts` prints this as a table and lists the gaps.
+
+features:
+  # Get started
+  - { id: install, area: Platforms, title: Install on macOS and Linux, page: start/install.md, status: guide-only, media: none, since: 0.1.0 }
+  - { id: windows, area: Platforms, title: Windows status, page: start/install.md#windows, status: missing, media: none, since: 0.1.80 }
+  - { id: welcome, area: Settings, title: Welcome flow on first start, page: start/first-session.md, status: missing, media: none, since: 0.1.61 }
+  - { id: setup-chat, area: Settings, title: /setup in the Ktrlr workspace, page: start/setup-with-an-agent.md, status: guide-only, media: none, since: 0.1.171 }
+  - { id: setup-checks, area: Settings, title: Settings > Setup checks and ktrl doctor, page: guides/machines.md#check-a-machine, status: guide-only, media: none, since: 0.1.56 }
+  - { id: hive-import, area: Settings, title: Import a Hive setup, page: start/first-session.md#coming-from-hive, status: guide-only, media: none, since: 0.1.60 }
+  - { id: updates, area: Settings, title: Updates, What's New and release channels, page: guides/updates.md, status: guide-only, media: none, since: 0.1.210 }
+
+  # Sessions and terminals
+  - { id: sessions, area: Sessions, title: Coding sessions (checkouts, worktrees, recycle), page: guides/sessions.md, status: guide-only, media: none, since: 0.1.32 }
+  - { id: terminals, area: Sessions, title: Tabs, panes, splits, peek and reopen closed tab, page: guides/terminals.md, status: guide-only, media: none, since: 0.1.0 }
+  - { id: agents, area: Sessions, title: Agent presets, status and permission levels, page: guides/agents.md, status: guide-only, media: none, since: 0.1.54 }
+  - { id: agent-switch, area: Sessions, title: Switch a session's agent, page: guides/agents.md#switch-agent, status: guide-only, media: none, since: 0.1.210 }
+  - { id: conversation-view, area: Sessions, title: Conversation View, page: guides/conversation-view.md, status: guide-only, media: none, since: 0.1.124 }
+  - { id: conversation-acp, area: Sessions, title: Conversation View for gemini, copilot and opencode (ACP), page: guides/conversation-view.md#other-agents, status: guide-only, media: none, since: 0.1.197 }
+  - { id: ask, area: Sessions, title: Agents ask the person a question, page: guides/conversation-view.md#questions, status: guide-only, media: none, since: 0.1.197 }
+  - { id: git-statusbar, area: Sessions, title: Session status bar, branch picker, commit, push, catch up, page: guides/git.md, status: guide-only, media: none, since: 0.1.62 }
+  - { id: diff, area: Sessions, title: Diff pane, page: guides/diff-and-reviews.md, status: guide-only, media: none, since: 0.1.68 }
+  - { id: reviews, area: Sessions, title: Agent reviews and diff comments, page: guides/diff-and-reviews.md#reviews, status: guide-only, media: none, since: 0.1.74 }
+  - { id: organize, area: Sessions, title: Pinned, colours, drag to reorder, scope bar and filters, page: guides/organize.md, status: guide-only, media: none, since: 0.1.37 }
+  - { id: saved-views, area: Sessions, title: Saved views, page: guides/organize.md#saved-views, status: guide-only, media: none, since: 0.1.37 }
+  - { id: tags, area: Sessions, title: Tags on every record, page: guides/organize.md#tags, status: guide-only, media: none, since: 0.1.54 }
+  - { id: runs, area: Sessions, title: Runs, page: guides/organize.md#runs, status: guide-only, media: none, since: 0.1.32 }
+  - { id: file-links, area: Sessions, title: ktrlr://file links and open in editor, page: guides/drive.md#file-links, status: guide-only, media: none, since: 0.1.76 }
+
+  # Chats
+  - { id: chats, area: Chats, title: Chats and agent workspaces, page: guides/chats.md, status: guide-only, media: none, since: 0.1.32 }
+  - { id: ktrlr-workspace, area: Chats, title: The built-in Ktrlr workspace, page: guides/chats.md#the-ktrlr-workspace, status: guide-only, media: none, since: 0.1.32 }
+  - { id: schedules, area: Chats, title: Workspace schedules, page: guides/chats.md#schedules, status: guide-only, media: none, since: 0.1.34 }
+
+  # Tasks
+  - { id: tasks, area: Tasks, title: Tasks, epics and blockers, page: guides/tasks.md, status: guide-only, media: none, since: 0.1.32 }
+  - { id: task-board, area: Tasks, title: Tasks board and grouping, page: guides/tasks.md#board-and-groups, status: guide-only, media: none, since: 0.1.199 }
+
+  # Drive
+  - { id: drive, area: Drive, title: Drive documents and projects, page: guides/drive.md, status: guide-only, media: none, since: 0.1.39 }
+  - { id: drive-markdown, area: Drive, title: Markdown reader, fences, mermaid and alerts, page: guides/drive-markdown.md, status: guide-only, media: none, since: 0.1.41 }
+  - { id: charts, area: Drive, title: ktrlr-chart charts, page: guides/drive-markdown.md#charts, status: guide-only, media: none, since: 0.1.189 }
+  - { id: glossary, area: Drive, title: Glossary fences and project glossaries, page: guides/drive-markdown.md#glossary, status: guide-only, media: none, since: 0.1.192 }
+  - { id: html-docs, area: Drive, title: HTML documents, page: guides/drive.md#html-documents, status: guide-only, media: none, since: 0.1.52 }
+  - { id: images, area: Drive, title: Images, zoom and pan, page: guides/drive.md#images, status: guide-only, media: none, since: 0.1.118 }
+  - { id: annotate-markdown, area: Drive, title: Comment on Markdown documents, page: guides/annotate.md#markdown, status: guide-only, media: none, since: 0.1.81 }
+  - { id: annotate-html, area: Drive, title: Comment on HTML text and elements, page: guides/annotate.md#html, status: guide-only, media: none, since: 0.1.147 }
+  - { id: annotate-image, area: Drive, title: Comment on regions of an image, page: guides/annotate.md#images, status: guide-only, media: none, since: 0.1.118 }
+  - { id: send-to-agent, area: Drive, title: Send a document or its comments to an agent, page: guides/annotate.md#send-to-an-agent, status: guide-only, media: none, since: 0.1.68 }
+  - { id: cloud, area: Cloud, title: Ktrlr Cloud sharing, links and comments, page: guides/cloud.md, status: missing, media: none, since: 0.1.163 }
+  - { id: cloud-deploy, area: Cloud, title: Run Ktrlr Cloud on your own server, page: docs/cloud-deploy.md, status: page, media: none, since: 0.1.163 }
+
+  # Memory
+  - { id: memories, area: Memory, title: Memories, scopes and recall, page: guides/memories.md, status: guide-only, media: none, since: 0.1.114 }
+  - { id: memories-page, area: Memory, title: The Memories page, page: guides/memories.md#the-memories-page, status: guide-only, media: none, since: 0.1.122 }
+
+  # Inbox and automation
+  - { id: inbox, area: Inbox, title: Inbox, folders and items, page: guides/inbox.md, status: guide-only, media: none, since: 0.1.81 }
+  - { id: actions, area: Inbox, title: actions.yml actions on items, sessions and the status bar, page: guides/actions.md, status: guide-only, media: none, since: 0.1.120 }
+  - { id: workflows, area: Workflows, title: Workflows (sources, scripts, deliver, notify), page: guides/workflows.md, status: guide-only, media: none, since: 0.1.99 }
+  - { id: workflow-nodes, area: Workflows, title: Cron, chat and session nodes, page: guides/workflows.md#start-work-from-a-workflow, status: guide-only, media: none, since: 0.1.156 }
+  - { id: notifications, area: Notifications, title: Notifications, toasts, quiet hours and sounds, page: guides/notifications.md, status: guide-only, media: none, since: 0.1.59 }
+
+  # Machines
+  - { id: machines, area: Machines, title: Add a machine and work on it, page: guides/machines.md, status: guide-only, media: none, since: 0.1.32 }
+  - { id: machine-updates, area: Machines, title: Update linked machines, skew and channels per machine, page: guides/machines.md#versions, status: guide-only, media: none, since: 0.1.68 }
+  - { id: ports, area: Machines, title: Port forwarding and localhost links, page: guides/machines.md#ports, status: guide-only, media: none, since: 0.1.68 }
+  - { id: remote-access, area: Machines, title: Reach ktrlr from a phone or another computer, page: guides/remote-access.md, status: guide-only, media: none, since: 0.1.39 }
+  - { id: debug, area: Machines, title: ktrl debug stats and profile, page: guides/machines.md#troubleshoot, status: guide-only, media: none, since: 0.1.200 }
+
+  # Plugins and customizing
+  - { id: plugins, area: Plugins, title: Install, update and configure plugins, page: guides/plugins.md, status: guide-only, media: none, since: 0.1.162 }
+  - { id: write-plugin, area: Plugins, title: Write a plugin, page: guides/write-a-plugin.md, status: guide-only, media: none, since: 0.1.163 }
+  - { id: settings, area: Settings, title: Settings pages, page: guides/settings.md, status: guide-only, media: none, since: 0.1.139 }
+  - { id: keys, area: Settings, title: Keys and the command palette, page: guides/keys.md, status: guide-only, media: none, since: 0.1.0 }
+  - { id: layouts, area: Settings, title: Layouts and themes, page: guides/layouts.md, status: guide-only, media: none, since: 0.1.0 }
+  - { id: mods, area: Plugins, title: Mods, page: docs/mods.md, status: page, media: none, since: 0.1.0 }
+
+  # For agents
+  - { id: ktrl-cli, area: CLI, title: ktrl CLI and MCP server for agents, page: agents/ktrl.md, status: guide-only, media: none, since: 0.1.32 }
+  - { id: agent-skills, area: CLI, title: Skills ktrlr gives session agents, page: agents/ktrl.md#skills, status: missing, media: none, since: 0.1.55 }
+  - { id: kv, area: CLI, title: ktrl kv records, page: agents/ktrl.md#records, status: guide-only, media: none, since: 0.1.45 }
+  - { id: drive-for-agents, area: Drive, title: Drive from an agent (ktrl drive, .hive), page: agents/ktrl.md#drive, status: guide-only, media: none, since: 0.1.107 }
+  - { id: app-control, area: CLI, title: Drive the window (ktrlr do, ktrlr --skill), page: docs/commands.md, status: page, media: none, since: 0.1.0 }
+  - { id: protocol, area: CLI, title: The ktrl daemon protocol, page: docs/ktrl-protocol.md, status: page, media: none, since: 0.1.32 }
+  - { id: security, area: Docs, title: Security and privacy, page: docs/security.md, status: page, media: none, since: 0.1.0 }
