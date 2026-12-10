@@ -6067,8 +6067,9 @@ impl AppWindow {
                 return self.sync(window, cx);
             }
             if closed && self.model.address_of(block).as_deref() == Some(t.address.as_str()) {
-                // Core's record says whether the daemon ended an agent for the conversation view.
-                if self.live.get(&t.address).is_some_and(|r| r.pointer("/labels/ktrlr.role").and_then(Value::as_str) == Some("agent")) {
+                // Core's record says whether the daemon ended an agent for the conversation view. A terminal missing
+                // from the listing (it ended while the app was closed) may be one: ask core about it too.
+                if self.live.get(&t.address).is_none_or(|r| r.pointer("/labels/ktrlr.role").and_then(Value::as_str) == Some("agent")) {
                     let (pane, address) = (block.to_owned(), t.address.clone());
                     return self.check_ended_agent(pane, address, window, cx);
                 }
@@ -17883,6 +17884,49 @@ mod tests {
             this.live.insert("t3".into(), json!({"address": "t3", "state": "live", "labels": agent("main")}));
             this.adopt(vec![("t3".into(), "s-1".into(), Some("s-1:claude".into()))]);
             assert_eq!(this.model.space("s-1").map(|s| s.name.clone()).as_deref(), Some("sw1"));
+        });
+    }
+
+    #[test]
+    fn an_agent_that_ended_for_the_conversation_while_the_app_was_closed_keeps_its_pane() {
+        in_own_process("ended_while_closed");
+    }
+
+    /// A switch made while the app was closed: at start the agent terminal is no longer in the listing, so its pane's
+    /// end must still ask core why it ended, or the session loses its tab and space.
+    #[gpui::test]
+    fn ended_while_closed(cx: &mut gpui::TestAppContext) {
+        use crate::layout::Content;
+        use serde_json::json;
+        if !running_alone("ended_while_closed") {
+            return;
+        }
+        let core = core_client::Core::scripted(|method, params| match (method, params["terminal"].as_str()) {
+            ("terminal.get", Some("t1")) => Ok(json!({
+                "address": "t1", "state": "finished", "reason": "killed",
+                "labels": {"ktrlr.role": "agent", "ktrlr.agent_slot": "main", "ktrlr.session": "s-1", "ktrlr.space": "s-1", "ktrlr.ending_view": "conversation"},
+            })),
+            _ => Err(json!({"message": format!("{method}: not in this test")})),
+        });
+        let layout = json!({ "id":"root", "type":"block", "content":{"panes": "active"} });
+        let (view, cx) = open_window_on(cx, core, "unused", "export default class X {}", layout);
+        crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "sw1", "state": "active", "path": "/r", "props": {"ktrlr.view": "conversation"}, "terminals": []})]);
+        view.update_in(cx, |this, window, cx| {
+            this.documents.entry(String::new()).or_default().available = true;
+            this.model.add_space("s-1", "sw1", "/r", crate::model::Tab::new("tb", "claude", "pa", "t1"));
+            this.sync(window, cx);
+        });
+        cx.run_until_parked();
+        view.update_in(cx, |this, window, cx| {
+            assert!(this.terms.contains_key("pa"), "the pane attached its terminal");
+            assert!(!this.live.contains_key("t1"), "the ended terminal is not in the listing");
+            this.terms["pa"].view.update(cx, |v, _| v.ended = Some("killed".into()));
+            this.terminal_ended("pa", window, cx);
+        });
+        cx.run_until_parked();
+        view.update(cx, |this, _| {
+            let pane = this.model.space("s-1").and_then(|s| s.tabs.first()).and_then(|t| t.root.find("pa")).and_then(|n| n.content().cloned());
+            assert!(matches!(&pane, Some(Content::View { view, props }) if view == crate::conversation_view::VIEW && props["session"] == "s-1"), "the pane shows the conversation: {pane:?}");
         });
     }
 

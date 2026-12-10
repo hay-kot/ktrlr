@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Fixes
+
+- Switching an agent between Conversation View and its terminal from anywhere (`ktrl conversation switch`, an agent, another screen) now keeps the session's tab, also when the switch happened while the app was closed: the same pane shows the conversation, then the terminal again. A switch made outside the window used to close the session's tab, and the way back opened a new space named after the folder.
+
 ## [0.1.236] - 2026-12-10
 
 ### Sessions
