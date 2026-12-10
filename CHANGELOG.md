@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.228] - 2026-12-10
+
 ### Notifications
 
 #### Features
