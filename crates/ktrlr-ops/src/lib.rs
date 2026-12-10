@@ -95,6 +95,36 @@ pub struct OpInfo {
     pub cli_input: fn(&clap::ArgMatches) -> Result<Value, RpcError>,
 }
 
+/// The dotted paths of every property an input schema names, through `$ref`s into its `$defs` and through
+/// `allOf`, `anyOf` and `oneOf`, sorted.
+fn field_paths(schema: &Value) -> Vec<String> {
+    fn walk(node: &Value, defs: &Value, prefix: &str, seen: &mut Vec<String>, out: &mut std::collections::BTreeSet<String>) {
+        if let Some(name) = node.get("$ref").and_then(Value::as_str).and_then(|r| r.rsplit('/').next()) {
+            // A recursive type would walk forever.
+            if seen.iter().any(|s| s == name) {
+                return;
+            }
+            seen.push(name.to_owned());
+            walk(&defs[name], defs, prefix, seen, out);
+            seen.pop();
+        }
+        for key in ["allOf", "anyOf", "oneOf"] {
+            for branch in node.get(key).and_then(Value::as_array).into_iter().flatten() {
+                walk(branch, defs, prefix, seen, out);
+            }
+        }
+        for (name, property) in node.get("properties").and_then(Value::as_object).into_iter().flatten() {
+            let path = format!("{prefix}{name}");
+            walk(property, defs, &format!("{path}."), seen, out);
+            out.insert(path);
+        }
+    }
+    let defs = schema.get("$defs").or_else(|| schema.get("definitions")).cloned().unwrap_or(Value::Null);
+    let mut out = std::collections::BTreeSet::new();
+    walk(schema, &defs, "", &mut Vec::new(), &mut out);
+    out.into_iter().collect()
+}
+
 fn schema_value<T: JsonSchema>() -> Value {
     serde_json::to_value(schemars::schema_for!(T)).expect("a schema is JSON")
 }
@@ -401,7 +431,14 @@ impl Catalog {
     /// The published op catalog: the protocol generation and [`Catalog::describe`].
     /// `ktrl ops` prints it and `api/ktrl-ops.json` locks it.
     pub fn document(&self) -> Value {
-        sorted_keys(serde_json::json!({"generation": ktrlr_proto::GENERATION, "ops": self.describe()}))
+        sorted_keys(serde_json::json!({"generation": ktrlr_proto::GENERATION, "capabilities": ktrlr_proto::surface::CAPABILITIES, "ops": self.describe()}))
+    }
+
+    /// What a daemon built with this catalog accepts: each op with the dotted paths of its input fields, and the
+    /// capabilities. A hub checks a forwarded call against the remote's.
+    pub fn surface(&self) -> ktrlr_proto::surface::Surface {
+        let ops = self.ops.iter().map(|op| (op.spec.name.to_owned(), field_paths(&(op.input_schema)()))).collect();
+        ktrlr_proto::surface::Surface { ops, capabilities: ktrlr_proto::surface::CAPABILITIES.iter().map(|c| (*c).to_owned()).collect() }
     }
 
     pub fn get(&self, name: &str) -> Option<&OpInfo> {

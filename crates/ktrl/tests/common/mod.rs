@@ -187,6 +187,12 @@ impl Scratch {
     /// test hands it to the local daemon as a machine's transport, so a second
     /// machine needs no ssh: `run-env` keeps it free of a shell.
     pub fn stdio_argv(&self) -> Vec<String> {
+        self.stdio_argv_with(&[])
+    }
+
+    /// [`Scratch::stdio_argv`] with more variables for the daemon it starts, such as the test hooks
+    /// `KTRLR_TEST_VERSION` and `KTRLR_TEST_SURFACE_DROP`, which make it answer as an older daemon.
+    pub fn stdio_argv_with(&self, env: &[(&str, &str)]) -> Vec<String> {
         let root: &Path = self.dir.path();
         let hc = self.path(&format!("hc{}", std::env::consts::EXE_SUFFIX));
         let var = |key: &str, value: &Path| format!("{key}={}", value.display());
@@ -205,10 +211,11 @@ impl Scratch {
             "KTRLR_HC_SESSION=ktrl-test".into(),
             format!("PATH={}", self.path_with_bin().to_string_lossy()),
             format!("KTRLR_DAEMON_EXIT_WITH={}", std::process::id()),
-            KTRL.into(),
-            "daemon".into(),
-            "stdio".into(),
         ]
+        .into_iter()
+        .chain(env.iter().map(|(key, value)| format!("{key}={value}")))
+        .chain([KTRL.into(), "daemon".into(), "stdio".into()])
+        .collect()
     }
 }
 

@@ -68,6 +68,28 @@ fn a_machine_in_cores_list_links_and_machine_list_shows_it_connected() {
     assert!(linked["last_seen"].is_string() && linked["error"].is_null(), "{linked}");
 }
 
+/// The hub reads each remote's surface hash from its hello, fetches the surface once per hash into its data home, and
+/// says how the remote's version compares with its own (t-duqvynoj).
+#[test]
+fn a_linked_machine_lists_its_surface_and_how_its_version_compares() {
+    let machines = Machines::new();
+    box_listed(&machines.local);
+    let older = [("KTRLR_TEST_VERSION", "0.0.1"), ("KTRLR_TEST_SURFACE_DROP", "session.open.resume")];
+    machines.local.write_daemon_json(&config(&machines.remote.stdio_argv_with(&older), json!({})));
+
+    let linked = wait_for_link(&machines.local, REMOTE, "connected");
+    assert_eq!((linked["version"].as_str(), linked["skew"].as_str()), (Some("0.0.1"), Some("older")), "{linked}");
+    let local = machine(&machines.local, "local");
+    assert_eq!(local["skew"], "same");
+    let hash = linked["surface"].as_str().expect("a linked machine has a surface");
+    assert_ne!(Some(hash), local["surface"].as_str(), "the dropped field changes the hash");
+
+    let cached = machines.local.path("data/machine-surfaces").join(format!("{hash}.json"));
+    let surface: Value = serde_json::from_slice(&std::fs::read(&cached).expect("the hub caches the surface by hash")).unwrap();
+    let open = surface["ops"]["session.open"].as_array().unwrap();
+    assert!(open.contains(&json!("session")) && !open.contains(&json!("resume")), "{open:?}");
+}
+
 /// A machine added with `hc machine add --via '<command>'`: core lists the command as its target.
 /// The hub reaches it the way core does, by running that command with `<remote ktrl> daemon stdio` as its last argument.
 #[test]

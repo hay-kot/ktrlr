@@ -75,13 +75,15 @@ The first call on every connection. Any other call before it fails with `invalid
 { "generation": 1, "client": "acme-board 0.3", "caller": "sess-42" }
 // result
 { "generation": 1, "version": "0.1.0", "machine_id": "m-4k2j9x0ab7c1d3ef", "features": ["events", "inbox", "kv", "memories", "plugins", "reviews", "runs", "sessions", "tags", "tasks", "terminals"],
-  "methods": ["daemon.status", "daemon.stop", "events.subscribe", "hello", "task.comment", "task.create", "..."] }
+  "methods": ["daemon.status", "daemon.stop", "daemon.surface", "events.subscribe", "hello", "task.comment", "task.create", "..."],
+  "surface": "3f9c...e1" }
 ```
 
 - `generation`: send the generation you were written for. A daemon that does not speak it fails with `unsupported_generation`, and the hint names the one it speaks. Leave it out to skip the check.
 - `caller`: who this connection acts for. Ops that assign work (`assign` on `task.create`, `task.update` and `task.next`) use it. `ktrl` and `ktrl mcp` send `$KTRLR_SESSION`. A session's terminals get the token `<machine_id>/<session id>` there, where `machine_id` is the owning daemon's id from `hello`. A daemon reads its own token as the bare session id, and refuses assign for a token that names another machine, so an environment that reaches another machine (ssh, `exec --on`) cannot act there. Any other string is a free name the client chooses, stored as given; the daemon does not look it up.
 - `machine_id`: a random id the daemon makes once and keeps in its data home. A hub stores the id it saw for each machine name, and refuses a link whose id changed until `machine.connect` is told to accept it (see Machines). A daemon from before this field sends no id, and the hub shows it as `incompatible`.
-- `methods` and `features`: read them to see what this daemon offers. There is no negotiation round.
+- `methods` and `features`: read them to see what this daemon offers. There is no negotiation round. `features` are the daemon's capabilities: behavior that no op or input field shows. The list only grows within a generation, and `api/ktrl-ops.json` locks it.
+- `surface`: a SHA-256 of everything the daemon accepts, its surface: each op with the dotted paths of its input fields (`size`, `size.cols`), and its capabilities. Two builds with the same version but other ops differ in it. `daemon.surface` returns the surface itself. A daemon from before surfaces sends none.
 
 ## Ops
 
@@ -809,10 +811,11 @@ After the reply, the connection carries only notifications. Lines you send are r
 
 ## Daemon methods
 
-Four methods are protocol, not ops: `hello`, `events.subscribe`, `daemon.status` and `daemon.stop`. They are not in the catalog, have no JSON Schema, are not MCP tools, and do not relay to other machines. Every other method is a catalog op (`router_methods_are_the_catalog_op_names` checks that).
+Five methods are protocol, not ops: `hello`, `events.subscribe`, `daemon.status`, `daemon.stop` and `daemon.surface`. They are not in the catalog, have no JSON Schema, are not MCP tools, and do not relay to other machines. Every other method is a catalog op (`router_methods_are_the_catalog_op_names` checks that).
 
 - `daemon.status` returns `{ version, machine_id, pid, socket, data_home, config_home, started_at }`.
 - `daemon.stop` replies `{}`, then closes every connection and exits.
+- `daemon.surface` returns `{ hash, surface: { ops: { "<op>": ["<field path>", ...] }, capabilities: [...] } }`, the surface whose hash `hello` sent. A hub fetches it once per hash and keeps it in `<state>/machine-surfaces/<hash>.json`.
 
 `ktrl` and the ktrlr app share one version with the daemon. Each stops and restarts a daemon that is older than itself, so a client never talks to a daemon that lacks its ops. A newer daemon is kept: it speaks the same generation, and other clients may need it. The app says so in its status.
 
@@ -836,5 +839,7 @@ The protocol generation (`ktrlr_proto::GENERATION`, sent in `hello`) is the comp
 
 - **Keeps the generation:** new methods, new ops, new optional input fields, new output fields, new event types and new error kinds. Clients ignore what they do not know.
 - **Moves the generation:** removing or renaming a method, an op, a field or an event type, making an optional input required, or changing the meaning or type of an existing field.
+
+A hub links to machines that may run another version of the same generation. `machine.list` gives each machine's `surface` hash and its `skew`: `same`, `older` or `newer` than the hub's version. A debug build takes two test hooks that make it answer as an older daemon: `KTRLR_TEST_VERSION` sets the version its `hello` reports to a hub's link (other clients see the real one, because they replace an older daemon), and `KTRLR_TEST_SURFACE_DROP` (comma-separated: an op, `prefix.*`, an input field as `op.field`, or a capability) takes part of its surface away. It then refuses those ops as unknown and drops those fields without a word, as an older parser does. A release build ignores both.
 
 `api/ktrl-ops.json` locks the catalog. A test fails on any change to it until `just ops-update` writes the new copy, so every change shows in a diff and someone reviews it against these rules. The wire messages on this page change only with the generation.

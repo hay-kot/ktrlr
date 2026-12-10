@@ -1,4 +1,17 @@
 {
+  "capabilities": [
+    "events",
+    "inbox",
+    "kv",
+    "memories",
+    "plugins",
+    "reviews",
+    "runs",
+    "sessions",
+    "tags",
+    "tasks",
+    "terminals"
+  ],
   "generation": 1,
   "ops": [
     {
@@ -17920,6 +17933,24 @@
                 "description": "`machine.update` would bring it to this daemon's version: its ktrl is missing or of\nanother protocol generation, or it is connected with another version. False while\noffline or connecting, when the version is not known.",
                 "type": "boolean"
               },
+              "skew": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Skew"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "How the machine's ktrl version compares with this daemon's. Absent while the version is not known or does\nnot read as a version (a dev build)."
+              },
+              "surface": {
+                "description": "The hash of what the machine's daemon accepts (its surface), from its last hello. Absent while it is not\nknown, and from a daemon that predates surfaces.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "target": {
                 "description": "How ssh reaches it, from core. Absent for `local`.",
                 "type": [
@@ -17947,6 +17978,15 @@
               "link"
             ],
             "type": "object"
+          },
+          "Skew": {
+            "description": "How a machine's ktrl version compares with the hub's.",
+            "enum": [
+              "same",
+              "older",
+              "newer"
+            ],
+            "type": "string"
           },
           "Timestamp": {
             "format": "date-time",
@@ -18109,6 +18149,24 @@
                 "description": "`machine.update` would bring it to this daemon's version: its ktrl is missing or of\nanother protocol generation, or it is connected with another version. False while\noffline or connecting, when the version is not known.",
                 "type": "boolean"
               },
+              "skew": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Skew"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "How the machine's ktrl version compares with this daemon's. Absent while the version is not known or does\nnot read as a version (a dev build)."
+              },
+              "surface": {
+                "description": "The hash of what the machine's daemon accepts (its surface), from its last hello. Absent while it is not\nknown, and from a daemon that predates surfaces.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "target": {
                 "description": "How ssh reaches it, from core. Absent for `local`.",
                 "type": [
@@ -18136,6 +18194,15 @@
               "link"
             ],
             "type": "object"
+          },
+          "Skew": {
+            "description": "How a machine's ktrl version compares with the hub's.",
+            "enum": [
+              "same",
+              "older",
+              "newer"
+            ],
+            "type": "string"
           },
           "Timestamp": {
             "format": "date-time",
@@ -18269,6 +18336,24 @@
                 "description": "`machine.update` would bring it to this daemon's version: its ktrl is missing or of\nanother protocol generation, or it is connected with another version. False while\noffline or connecting, when the version is not known.",
                 "type": "boolean"
               },
+              "skew": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Skew"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "How the machine's ktrl version compares with this daemon's. Absent while the version is not known or does\nnot read as a version (a dev build)."
+              },
+              "surface": {
+                "description": "The hash of what the machine's daemon accepts (its surface), from its last hello. Absent while it is not\nknown, and from a daemon that predates surfaces.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "target": {
                 "description": "How ssh reaches it, from core. Absent for `local`.",
                 "type": [
@@ -18296,6 +18381,15 @@
               "link"
             ],
             "type": "object"
+          },
+          "Skew": {
+            "description": "How a machine's ktrl version compares with the hub's.",
+            "enum": [
+              "same",
+              "older",
+              "newer"
+            ],
+            "type": "string"
           },
           "Timestamp": {
             "format": "date-time",
@@ -18488,6 +18582,24 @@
                 "description": "`machine.update` would bring it to this daemon's version: its ktrl is missing or of\nanother protocol generation, or it is connected with another version. False while\noffline or connecting, when the version is not known.",
                 "type": "boolean"
               },
+              "skew": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Skew"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "How the machine's ktrl version compares with this daemon's. Absent while the version is not known or does\nnot read as a version (a dev build)."
+              },
+              "surface": {
+                "description": "The hash of what the machine's daemon accepts (its surface), from its last hello. Absent while it is not\nknown, and from a daemon that predates surfaces.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "target": {
                 "description": "How ssh reaches it, from core. Absent for `local`.",
                 "type": [
@@ -18515,6 +18627,15 @@
               "link"
             ],
             "type": "object"
+          },
+          "Skew": {
+            "description": "How a machine's ktrl version compares with the hub's.",
+            "enum": [
+              "same",
+              "older",
+              "newer"
+            ],
+            "type": "string"
           },
           "Timestamp": {
             "format": "date-time",

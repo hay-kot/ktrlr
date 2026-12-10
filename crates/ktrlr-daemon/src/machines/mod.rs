@@ -23,6 +23,7 @@ mod relay;
 mod remote;
 mod route;
 mod session_wait;
+mod surfaces;
 mod tasks;
 mod workspace_route;
 
@@ -36,7 +37,7 @@ use std::time::{Duration, Instant};
 use ktrlr_kernel::Timestamp;
 use ktrlr_ops::core::machines::{
     LOCAL, LinkState, MachineAdd, MachineAddIn, MachineAddOut, MachineConnect, MachineConnectIn, MachineConnectOut, MachineList, MachineListOut, MachineRemove, MachineRemoveIn, MachineRemoveOut,
-    MachineRename, MachineRenameIn, MachineRenameOut, MachineUpdate, MachineUpdateIn, MachineUpdateOut, MachineView, MachineWhich, MachineWhichIn, MachineWhichOut,
+    MachineRename, MachineRenameIn, MachineRenameOut, MachineUpdate, MachineUpdateIn, MachineUpdateOut, MachineView, MachineWhich, MachineWhichIn, MachineWhichOut, Skew,
 };
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use runs::Links;
@@ -84,6 +85,8 @@ pub(crate) struct Entry {
     pub link: LinkState,
     pub version: Option<String>,
     pub machine_id: Option<String>,
+    /// The hash of the machine's surface, from its last hello.
+    pub surface: Option<String>,
     pub last_seen: Option<Timestamp>,
     pub error: Option<String>,
     pub warning: Option<String>,
@@ -175,6 +178,7 @@ pub(crate) struct Hub {
     installer: Option<Arc<dyn Installer>>,
     pub(crate) machine_id: String,
     pub(crate) peers: Peers,
+    pub(crate) surfaces: surfaces::Surfaces,
     workers: Mutex<BTreeMap<String, Worker>>,
     /// The call stream of each machine whose link is up.
     conns: Mutex<BTreeMap<String, Arc<Conn>>>,
@@ -197,6 +201,7 @@ impl Hub {
             installer,
             machine_id: own_machine_id(data_home)?,
             peers: Peers::open(data_home.join("machine-peers.json")),
+            surfaces: surfaces::Surfaces::open(data_home.join("machine-surfaces")),
             workers: Mutex::default(),
             conns: Mutex::default(),
             sync_lock: Mutex::new(()),
@@ -286,7 +291,17 @@ pub(crate) fn view(name: &str, entry: &Entry) -> MachineView {
         error: entry.error.clone(),
         warning: [session_warning(name, entry), entry.warning.clone()].into_iter().flatten().reduce(|a, b| format!("{a}; {b}")),
         outdated: outdated(link, entry.version.as_deref()),
+        surface: entry.surface.clone(),
+        skew: entry.version.as_deref().and_then(skew),
     }
+}
+
+fn skew(version: &str) -> Option<Skew> {
+    Some(match ktrlr_proto::version::order(version, env!("CARGO_PKG_VERSION"))? {
+        std::cmp::Ordering::Less => Skew::Older,
+        std::cmp::Ordering::Equal => Skew::Same,
+        std::cmp::Ordering::Greater => Skew::Newer,
+    })
 }
 
 fn outdated(link: LinkState, version: Option<&str>) -> bool {
@@ -323,6 +338,8 @@ fn local_view(inner: &Inner) -> MachineView {
         error: None,
         warning: None,
         outdated: false,
+        surface: Some(crate::surface::own().hash.clone()),
+        skew: Some(Skew::Same),
     }
 }
 

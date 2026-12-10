@@ -67,26 +67,13 @@ impl Connected {
 /// Whether a daemon at `version` gets replaced by this build: it is older, or
 /// its version does not parse.
 pub fn replaces(version: &str) -> bool {
-    parse(version).is_none() || is_newer(VERSION, version)
+    !ktrlr_proto::version::parses(version) || is_newer(VERSION, version)
 }
 
 /// Whether version `a` is newer than `b`, comparing dotted numbers. False
 /// when either does not parse.
 pub fn is_newer(a: &str, b: &str) -> bool {
-    match (parse(a), parse(b)) {
-        (Some(a), Some(b)) => a > b,
-        _ => false,
-    }
-}
-
-fn parse(version: &str) -> Option<(Vec<u64>, bool)> {
-    let (core, pre) = match version.split_once('-') {
-        Some((core, _)) => (core, true),
-        None => (version, false),
-    };
-    let numbers = core.split('.').map(|n| n.parse().ok()).collect::<Option<Vec<u64>>>()?;
-    // A release sorts after its pre-releases.
-    Some((numbers, !pre))
+    ktrlr_proto::version::order(a, b) == Some(std::cmp::Ordering::Greater)
 }
 
 /// What `events.subscribe` streams after its reply.

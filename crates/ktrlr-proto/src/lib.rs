@@ -14,6 +14,8 @@ pub mod glossary;
 pub mod icons;
 pub mod log;
 mod paths;
+pub mod surface;
+pub mod version;
 pub use paths::Paths;
 
 /// The protocol generation. The API only grows inside a generation; a
@@ -238,6 +240,10 @@ pub struct HelloResult {
     pub machine_id: String,
     pub methods: Vec<String>,
     pub features: Vec<String>,
+    /// `Surface::hash` of what the daemon accepts; `daemon.surface` sends the surface itself. Empty from a daemon that
+    /// predates it.
+    #[serde(default)]
+    pub surface: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

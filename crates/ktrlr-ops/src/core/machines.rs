@@ -133,6 +133,23 @@ pub struct MachineView {
     /// offline or connecting, when the version is not known.
     #[serde(default)]
     pub outdated: bool,
+    /// The hash of what the machine's daemon accepts (its surface), from its last hello. Absent while it is not
+    /// known, and from a daemon that predates surfaces.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<String>,
+    /// How the machine's ktrl version compares with this daemon's. Absent while the version is not known or does
+    /// not read as a version (a dev build).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skew: Option<Skew>,
+}
+
+/// How a machine's ktrl version compares with the hub's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Skew {
+    Same,
+    Older,
+    Newer,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]

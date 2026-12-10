@@ -74,6 +74,7 @@ mod rules_copy;
 mod rules_handlers;
 mod run_service;
 mod scheduler;
+mod surface;
 mod unattended;
 mod user;
 mod workflow_starts;
@@ -540,6 +541,7 @@ pub(crate) fn call(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, mu
     match machines::route(inner, caller, method, params) {
         machines::Routed::Done(result) => result,
         machines::Routed::Here(mut params) => {
+            surface::as_older(method, &mut params)?;
             let key = op_ids::take_key(&mut params)?;
             match key {
                 Some(key) if op_ids::takes_key(method) => inner.op_ids.run(&key, method, &params.clone(), || call_here(inner, caller, method, params)),

@@ -8,6 +8,12 @@
 
 - A status bar or session action can draw a GitHub logo (`icon: github`), or any icon from an `.svg` file: `icon` takes a path, absolute, `~/...` or relative to `actions.yml`. The machine that has the actions file reads the svg, so an action of a session on another machine shows it too.
 
+### Machines
+
+#### Features
+
+- [CLI only] `ktrl machine list` shows each machine's `surface` (a hash of the ops and input fields its ktrl accepts) and its `skew`: whether its ktrl is the same version as this one, older or newer. The hub learns a machine's surface when it connects and keeps a copy per hash, so a later check can tell before a call whether an older machine supports it.
+
 ## [0.1.210] - 2026-12-10
 
 ### Sessions

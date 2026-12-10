@@ -13,7 +13,7 @@ use crate::events::{Subscription, snapshot, write_events};
 use crate::platform::{Listener, READ_POLL, Stream, peer_pid};
 use crate::{Caller, Daemon, Inner, lock};
 
-const DAEMON_METHODS: [&str; 4] = ["hello", "events.subscribe", "daemon.status", "daemon.stop"];
+const DAEMON_METHODS: [&str; 5] = ["hello", "events.subscribe", "daemon.status", "daemon.stop", "daemon.surface"];
 
 /// Clones of the open connection streams, so `stop` can shut them all down.
 #[derive(Default)]
@@ -298,6 +298,10 @@ fn dispatch(inner: &Arc<Inner>, caller: Option<&Caller>, from_hub: bool, method:
     match method {
         "events.subscribe" => subscribe(inner, params),
         "daemon.status" => Outcome::Reply(Ok(status(inner))),
+        "daemon.surface" => {
+            let own = crate::surface::own();
+            Outcome::Reply(Ok(serde_json::json!({"hash": own.hash, "surface": own.surface})))
+        }
         "daemon.stop" => Outcome::Stop,
         _ => Outcome::Reply(crate::call(inner, caller, method, params).map(|mut reply| {
             crate::machines::qualify::reply(ktrlr_ops::core::machines::LOCAL, method, &mut reply);
@@ -318,22 +322,11 @@ fn hello(inner: &Inner, params: Value) -> Result<(Value, HelloParams), RpcError>
     methods.sort_unstable();
     let result = HelloResult {
         generation: GENERATION,
-        version: env!("CARGO_PKG_VERSION").to_string(),
+        version: crate::surface::version_for(params.client.as_deref()),
         machine_id: inner.machines.machine_id.clone(),
         methods,
-        features: vec![
-            "events".into(),
-            "inbox".into(),
-            "kv".into(),
-            "memories".into(),
-            "plugins".into(),
-            "reviews".into(),
-            "runs".into(),
-            "sessions".into(),
-            "tags".into(),
-            "tasks".into(),
-            "terminals".into(),
-        ],
+        features: ktrlr_proto::surface::CAPABILITIES.iter().map(|c| (*c).to_owned()).collect(),
+        surface: crate::surface::own().hash.clone(),
     };
     let result = serde_json::to_value(result).map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string()))?;
     Ok((result, params))

@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use ktrlr_kernel::Timestamp;
 use ktrlr_ops::core::machines::LinkState;
+use ktrlr_proto::surface::Surface;
 use ktrlr_proto::{Snapshot, SubscribeResult, request};
 use serde_json::json;
 
@@ -125,6 +126,8 @@ struct Established {
     initial: (u64, Snapshot),
     version: String,
     machine_id: String,
+    /// The remote's surface with its hash; None from a daemon that predates surfaces.
+    surface: Option<(String, Arc<Surface>)>,
     warning: Option<String>,
 }
 
@@ -189,7 +192,13 @@ fn attempt(weak: &Weak<Inner>, name: &str, settings: &Settings, accept: bool, wa
             error: format!("{name} now answers as machine {machine_id}, not {known}; run machine.connect with accept if the machine was rebuilt"),
         });
     }
+    let cached = Some(greeting.result.surface.as_str()).filter(|h| !h.is_empty()).map(|hash| (hash.to_owned(), inner.machines.surfaces.cached(hash)));
     drop(inner);
+    let surface = match cached {
+        None => None,
+        Some((hash, Some(surface))) => Some((hash, surface)),
+        Some((hash, None)) => Some(fetch_surface(weak, &call, &inbox, &hash, link, &stop)?),
+    };
 
     let events = Relay::spawn(argv, Stream::Events, tx).map_err(|e| offline(e.to_string()))?;
     let second = hello(&events, &inbox, link.connect(), link.write(), &stop).map_err(|e| failure_of(e, &events))?;
@@ -222,7 +231,23 @@ fn attempt(weak: &Weak<Inner>, name: &str, settings: &Settings, accept: bool, wa
         inner.machines.peers.set(name, &machine_id);
     }
     let warning = greeting.noise.or(second.noise);
-    Ok(Established { call: Conn::new(name, call), _events: events, inbox, initial: (initial.seq, initial.snapshot), version: greeting.result.version, machine_id, warning })
+    Ok(Established { call: Conn::new(name, call), _events: events, inbox, initial: (initial.seq, initial.snapshot), version: greeting.result.version, machine_id, surface, warning })
+}
+
+/// The remote's surface by `daemon.surface`, for a hash the hub has not cached.
+fn fetch_surface(weak: &Weak<Inner>, call: &Relay, inbox: &Receiver<Input>, hash: &str, link: &LinkConfig, stop: &dyn Fn() -> bool) -> Result<(String, Arc<Surface>), Failed> {
+    call.send(&request(json!(3), "daemon.surface", json!({})), link.write()).map_err(offline)?;
+    let reply = match reply_to(inbox, Stream::Call, 3, link.read(), stop) {
+        Ok((Ok(reply), _)) => reply,
+        Ok((Err(e), _)) => return Err(offline(format!("daemon.surface refused: {}", e.message))),
+        Err(what) => return Err(transport_failure(&what, call)),
+    };
+    let surface: Surface = serde_json::from_value(reply["surface"].clone()).map_err(|e| offline(format!("daemon.surface answered with something else: {e}")))?;
+    if surface.hash() != hash {
+        return Err(offline("daemon.surface sent a surface whose hash is not the one its hello named"));
+    }
+    let Some(inner) = weak.upgrade() else { return Err(offline("the daemon is stopping")) };
+    Ok(inner.machines.surfaces.store(surface))
 }
 
 /// Why a connected link ended.
@@ -340,6 +365,7 @@ pub(super) fn run(weak: Weak<Inner>, name: String, wake: Arc<Wake>, progress: Ar
                     entry.link = LinkState::Connected;
                     entry.version = Some(link.version.clone());
                     entry.machine_id = Some(link.machine_id.clone());
+                    entry.surface = link.surface.as_ref().map(|(hash, _)| hash.clone());
                     entry.last_seen = Some(Timestamp::now());
                     entry.error = None;
                     entry.warning = link.warning.clone();
@@ -376,7 +402,20 @@ pub(super) fn run(weak: Weak<Inner>, name: String, wake: Arc<Wake>, progress: Ar
 
 impl Entry {
     pub(super) fn new(target: Option<String>, via: bool) -> Self {
-        Entry { target, via, core_state: None, core_version: None, core_session: None, link: LinkState::Connecting, version: None, machine_id: None, last_seen: None, error: None, warning: None }
+        Entry {
+            target,
+            via,
+            core_state: None,
+            core_version: None,
+            core_session: None,
+            link: LinkState::Connecting,
+            version: None,
+            machine_id: None,
+            surface: None,
+            last_seen: None,
+            error: None,
+            warning: None,
+        }
     }
 }
 
