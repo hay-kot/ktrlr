@@ -302,6 +302,7 @@ fn main() {
         launch_prefetch::start(core.clone());
         update::after_update(core.clone());
     }
+    gpui::set_svg_fonts(gpui::SvgFonts { data: settings::BUNDLED_FONTS, sans_serif: settings::DEFAULT_UI_FONT, monospace: settings::DEFAULT_FONT });
     app.run(move |cx| {
         launch_log::mark("app_running", "");
         let fonts = settings::BUNDLED_FONTS.iter().map(|f| std::borrow::Cow::Borrowed(*f)).collect();
@@ -422,7 +423,9 @@ fn init_logging() {
     use tracing_subscriber::util::SubscriberInitExt;
     let filter = tracing_subscriber::EnvFilter::try_from_env("KTRLR_APP_LOG")
         // Keep gpui_shell=info for JS console logs (SCRIPT_TARGET = "gpui_shell::script").
-        .unwrap_or_else(|_| "warn,ktrlr=info,ktrlr_shell=info,gpui_shell=info".into());
+        // usvg and simplecss report each element of an SVG they skip (a zero-width rect, an `@keyframes` rule) every time
+        // one is parsed. The diagrams the app draws carry such elements and look right without them.
+        .unwrap_or_else(|_| "warn,ktrlr=info,ktrlr_shell=info,gpui_shell=info,usvg=error,simplecss=error".into());
     let stderr = tracing_subscriber::fmt::layer().with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr())).with_writer(|| ktrlr_proto::log::OneLine(std::io::stderr()));
     let data_home = mods::daemon_paths().data_home;
     let (file, file_error) = match app_log::open(&data_home) {
