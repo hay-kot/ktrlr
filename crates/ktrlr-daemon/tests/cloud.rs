@@ -1,7 +1,6 @@
 //! Ktrlr Cloud from the daemon: every call `cloud_client` makes, against a real `ktrlr-cloud` server in this process, through the
 //! `cloud.*` ops over the socket. The two-machine push is in `crates/ktrl/tests/two_machines.rs`.
 
-use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -9,11 +8,12 @@ use ktrlr_cloud_server::Server;
 use ktrlr_cloud_server::auth::Scope;
 use ktrlr_cloud_server::store::PageAt;
 use ktrlr_cloud_server::threads::Readers;
-use ktrlr_daemon::{Daemon, DaemonOptions, Listener, Stream};
+use ktrlr_daemon::{Daemon, DaemonOptions};
 use ktrlr_proto::{GENERATION, Paths};
 use serde_json::{Value, json};
 
-const TIMEOUT: Duration = Duration::from_secs(30);
+mod common;
+use common::{Conn, TIMEOUT};
 
 struct Cloud {
     runtime: tokio::runtime::Runtime,
@@ -71,8 +71,7 @@ impl Harness {
 
     /// Runs `seed` on the paths before the daemon opens them.
     fn start_with(seed: impl FnOnce(&Paths)) -> Self {
-        let tmp = if cfg!(windows) { std::env::temp_dir() } else { "/tmp".into() };
-        let dir = tempfile::Builder::new().prefix("kc").tempdir_in(tmp).unwrap();
+        let dir = common::socket_tempdir("kc");
         let paths = Paths::under(dir.path());
         std::fs::create_dir_all(&paths.run_dir).unwrap();
         std::fs::create_dir_all(&paths.config_home).unwrap();
@@ -80,18 +79,12 @@ impl Harness {
         let mut options = DaemonOptions::new(paths.clone());
         options.built_in_plugin = false;
         let daemon = Daemon::open(options).unwrap();
-        let listener = Listener::bind(&paths.socket).unwrap();
-        let serving = daemon.clone();
-        std::thread::spawn(move || serving.serve(listener));
+        common::serve(&daemon, &paths);
         Harness { paths, daemon, _dir: dir }
     }
 
     fn conn(&self) -> Conn {
-        let stream = Stream::connect(&self.paths.socket).unwrap();
-        stream.set_read_timeout(Some(TIMEOUT)).unwrap();
-        let mut conn = Conn { reader: BufReader::new(stream.try_clone().unwrap()), stream, next_id: 0 };
-        conn.call("hello", json!({"generation": GENERATION})).unwrap();
-        conn
+        Conn::greeted(&self.paths.socket)
     }
 
     fn drive(&self, relative: &str, text: &str) {
@@ -115,54 +108,16 @@ impl Drop for Harness {
     }
 }
 
-struct Conn {
-    stream: Stream,
-    reader: BufReader<Stream>,
-    next_id: u64,
-}
-
 impl Conn {
-    fn read(&mut self) -> Value {
-        let mut line = String::new();
-        let n = self.reader.read_line(&mut line).expect("a line before the read timeout");
-        assert!(n > 0, "the connection closed");
-        serde_json::from_str(&line).unwrap()
-    }
-
     /// A connection that proves it runs in session `id` with its `KTRLR_TOKEN`.
     fn as_session(paths: &Paths, id: &str, token: &str) -> Conn {
-        let stream = Stream::connect(&paths.socket).unwrap();
-        stream.set_read_timeout(Some(TIMEOUT)).unwrap();
-        let mut conn = Conn { reader: BufReader::new(stream.try_clone().unwrap()), stream, next_id: 0 };
+        let mut conn = Conn::connect(&paths.socket);
         conn.call("hello", json!({"generation": GENERATION, "caller": id, "token": token})).unwrap();
         conn
     }
 
-    fn call(&mut self, method: &str, params: Value) -> Result<Value, Value> {
-        self.next_id += 1;
-        let id = self.next_id;
-        writeln!(self.stream, "{}", json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})).unwrap();
-        loop {
-            let mut reply = self.read();
-            if reply["id"] != json!(id) {
-                continue;
-            }
-            return match reply.get_mut("error") {
-                Some(error) => Err(error.take()),
-                None => Ok(reply["result"].take()),
-            };
-        }
-    }
-
     fn event_until(&mut self, kind: &str) -> Value {
-        let deadline = Instant::now() + TIMEOUT;
-        while Instant::now() < deadline {
-            let line = self.read();
-            if line["method"] == "event" && line["params"]["type"] == kind {
-                return line["params"]["data"].clone();
-            }
-        }
-        panic!("no {kind} event");
+        self.event_matching(|event, _| event == kind)
     }
 }
 

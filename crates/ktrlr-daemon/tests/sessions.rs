@@ -3,8 +3,7 @@
 #![cfg(unix)]
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,9 +18,8 @@ use ktrlr_daemon::{ChangeStream, Daemon, DaemonOptions, HcOutput, MachineCatalog
 use ktrlr_proto::{ErrorKind, Paths, RpcError};
 use serde_json::{Value, json};
 
-/// Generous on purpose: this file starts 66 daemons at once, and on macOS each one waits seconds (9 s seen) for its FSEvents
-/// streams to start. The workspace tests wait on events that only come once their watcher is live.
-const TIMEOUT: Duration = Duration::from_secs(30);
+mod common;
+use common::{Conn, TIMEOUT, wait_for as wait_until};
 
 #[derive(Default)]
 struct Core {
@@ -270,7 +268,7 @@ impl Harness {
     }
 
     fn start_full(prepare: impl FnOnce(&Paths, &mut sessions::SessionStore), terminals: Vec<Terminal>, built_in_plugin: bool, catalog: Option<Arc<dyn MachineCatalog>>) -> Self {
-        let dir = tempfile::Builder::new().prefix("ks").tempdir_in("/tmp").unwrap();
+        let dir = common::socket_tempdir("ks");
         let paths = Paths::under(dir.path());
         std::fs::create_dir_all(&paths.run_dir).unwrap();
         std::fs::create_dir_all(&paths.data_home).unwrap();
@@ -318,9 +316,7 @@ impl Harness {
             std::fs::rename(path, trash.join(path.file_name().expect("a folder name")))
         });
         let daemon = Daemon::open(options).unwrap();
-        let listener = UnixListener::bind(&paths.socket).unwrap();
-        let serving = daemon.clone();
-        std::thread::spawn(move || serving.serve(listener));
+        common::serve(&daemon, paths);
         daemon
     }
 
@@ -345,11 +341,7 @@ impl Harness {
     }
 
     fn conn(&self) -> Conn {
-        let stream = UnixStream::connect(&self.paths.socket).unwrap();
-        stream.set_read_timeout(Some(TIMEOUT)).unwrap();
-        let mut conn = Conn { reader: BufReader::new(stream.try_clone().unwrap()), stream, next_id: 0 };
-        conn.call("hello", json!({})).unwrap();
-        conn
+        Conn::greeted(&self.paths.socket)
     }
 
     /// A git checkout under the harness folder.
@@ -377,29 +369,7 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(status.success(), "git {args:?}");
 }
 
-struct Conn {
-    stream: UnixStream,
-    reader: BufReader<UnixStream>,
-    next_id: u64,
-}
-
 impl Conn {
-    fn read(&mut self) -> Value {
-        let mut line = String::new();
-        assert!(self.reader.read_line(&mut line).expect("a line in time") > 0, "the connection closed");
-        serde_json::from_str(&line).unwrap()
-    }
-
-    fn call(&mut self, method: &str, params: Value) -> Result<Value, Value> {
-        self.next_id += 1;
-        writeln!(self.stream, "{}", json!({"jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params})).unwrap();
-        let mut reply = self.read();
-        match reply.get_mut("error") {
-            Some(error) => Err(error.take()),
-            None => Ok(reply["result"].take()),
-        }
-    }
-
     fn set_read_timeout(&mut self, within: Duration) {
         self.stream.set_read_timeout(Some(within)).unwrap();
     }
@@ -418,19 +388,6 @@ impl Conn {
                 _ => return None,
             }
         }
-    }
-
-    /// The next session event that `pick` accepts, skipping others.
-    #[track_caller]
-    fn event_until(&mut self, mut pick: impl FnMut(&str, &Value) -> bool) -> Value {
-        let deadline = Instant::now() + TIMEOUT;
-        while Instant::now() < deadline {
-            let line = self.read();
-            if line["method"] == "event" && pick(line["params"]["type"].as_str().unwrap(), &line["params"]["data"]) {
-                return line["params"]["data"].clone();
-            }
-        }
-        panic!("no matching event");
     }
 }
 
@@ -543,7 +500,7 @@ fn status_from_core_reaches_views_and_subscribers() {
     h.changes
         .send(vec![Change::Event(Event { seq: 1, terminal: address.clone(), kind: EventKind::Status { status: Some(blocked), records: BTreeMap::new(), reported: true, status_ms: None } })])
         .unwrap();
-    let updated = sub.event_until(|kind, data| kind == "session.updated" && data["status"] == "blocked");
+    let updated = sub.event_matching(|kind, data| kind == "session.updated" && data["status"] == "blocked");
     assert_eq!(updated["terminals"][0]["report"]["kind"], "permission");
 
     // An ended turn nobody looked at is done; the label says who looked.
@@ -554,7 +511,7 @@ fn status_from_core_reaches_views_and_subscribers() {
             Change::Event(Event { seq: 3, terminal: address.clone(), kind: EventKind::Turn { turn: 1 } }),
         ])
         .unwrap();
-    sub.event_until(|kind, data| kind == "session.updated" && data["status"] == "done");
+    sub.event_matching(|kind, data| kind == "session.updated" && data["status"] == "done");
     assert_eq!(conn.call("session.list", json!({})).unwrap()["sessions"][0]["status"], "done");
 }
 
@@ -751,7 +708,7 @@ fn updating_a_session_renames_it_merges_props_and_tells_subscribers() {
     sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
     let view = conn.call("session.update", json!({"id": id, "name": "renamed", "props": {"b": null, "c": "x"}})).unwrap();
     assert_eq!((view["name"].as_str(), view["props"].clone()), (Some("renamed"), json!({"a": 1, "c": "x"})));
-    sub.event_until(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["name"] == "renamed");
+    sub.event_matching(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["name"] == "renamed");
     assert_eq!(conn.call("session.show", json!({"session": "renamed"})).unwrap()["props"], json!({"a": 1, "c": "x"}));
 
     assert_eq!(kind(&conn.call("session.update", json!({"id": "s-nope", "name": "x"})).unwrap_err()), "not_found");
@@ -768,7 +725,7 @@ fn tag_ops_edit_and_replace_a_sessions_tags_and_list_them() {
     sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
     let edited = conn.call("tag.edit", json!({"kind": "session", "id": id, "add": ["project/hackathon", "bug"], "remove": ["nope"]})).unwrap();
     assert_eq!(edited["tags"], json!(["Bug", "project/hackathon"]));
-    sub.event_until(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["tags"] == json!(["Bug", "project/hackathon"]));
+    sub.event_matching(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["tags"] == json!(["Bug", "project/hackathon"]));
     assert_eq!(conn.call("session.show", json!({"session": id})).unwrap()["tags"], json!(["Bug", "project/hackathon"]));
 
     let bare = id.strip_prefix("local/").unwrap_or(&id);
@@ -783,7 +740,7 @@ fn tag_ops_edit_and_replace_a_sessions_tags_and_list_them() {
     tasks.call("events.subscribe", json!({"topics": ["tasks"]})).unwrap();
     let tagged = conn.call("tag.edit", json!({"kind": "task", "id": task_id, "add": ["project/hackathon"], "remove": ["ui"]})).unwrap();
     assert_eq!(tagged["tags"], json!(["project/hackathon"]));
-    tasks.event_until(|kind, data| kind == "task.updated" && data["tags"] == json!(["project/hackathon"]));
+    tasks.event_matching(|kind, data| kind == "task.updated" && data["tags"] == json!(["project/hackathon"]));
     assert_eq!(conn.call("tag.set", json!({"kind": "task", "id": task_id, "tags": ["ui", "UI"]})).unwrap()["tags"], json!(["ui"]));
     assert_eq!(conn.call("task.show", json!({"id": task_id})).unwrap()["task"]["tags"], json!(["ui"]));
     let listed = conn.call("tag.list", json!({})).unwrap();
@@ -834,7 +791,7 @@ fn a_task_tree_is_created_in_one_call_with_refs_and_blockers() {
     let tests = listed.as_array().unwrap().iter().find(|t| t["title"] == "tests").unwrap();
     assert_eq!((tests["parent_id"].clone(), tests["repo"].as_str()), (refs["build"].clone(), Some("acme/tests")));
     for title in ["ship", "design", "build", "tests"] {
-        sub.event_until(|kind, data| kind == "task.created" && data["title"] == title);
+        sub.event_matching(|kind, data| kind == "task.created" && data["title"] == title);
     }
 
     let before = conn.call("task.list", json!({"status": "all"})).unwrap()["tasks"].as_array().unwrap().len();
@@ -898,7 +855,7 @@ fn a_recycle_deletes_the_oldest_idle_clones_above_max_idle_clones_and_the_cap_re
     let file = h.paths.config_home.join("daemon.json");
     std::fs::create_dir_all(&h.paths.config_home).unwrap();
     std::fs::write(&file, json!({"max_idle_clones": 1}).to_string()).unwrap();
-    sub.event_until(|kind, _| kind == "config.changed");
+    sub.event_matching(|kind, _| kind == "config.changed");
 
     let paths: Vec<String> =
         ["one", "two", "three"].iter().map(|name| create(&mut conn, json!({"name": name, "remote": remote, "no_agent": true})).unwrap()["path"].as_str().unwrap().to_owned()).collect();
@@ -914,9 +871,9 @@ fn a_recycle_deletes_the_oldest_idle_clones_above_max_idle_clones_and_the_cap_re
     // config.changed carries no values, so a refused edit in between marks the change: the config.changed after
     // config.invalid comes from a read of the new cap, never from a late event for the edit before.
     std::fs::write(&file, "{").unwrap();
-    sub.event_until(|kind, _| kind == "config.invalid");
+    sub.event_matching(|kind, _| kind == "config.invalid");
     std::fs::write(&file, json!({"max_idle_clones": 2}).to_string()).unwrap();
-    sub.event_until(|kind, _| kind == "config.changed");
+    sub.event_matching(|kind, _| kind == "config.changed");
     conn.call("session.recycle", json!({"session": "three"})).unwrap();
     let mut kept = recycled(&mut conn);
     kept.sort();
@@ -950,7 +907,7 @@ fn worktree_sessions_share_one_clone_and_recycling_one_removes_only_its_worktree
     let file = h.paths.config_home.join("daemon.json");
     std::fs::create_dir_all(&h.paths.config_home).unwrap();
     std::fs::write(&file, json!({"repos": [{"remote": remote, "clone": "worktree"}]}).to_string()).unwrap();
-    sub.event_until(|kind, _| kind == "config.changed");
+    sub.event_matching(|kind, _| kind == "config.changed");
 
     let one = create(&mut conn, json!({"name": "one", "remote": remote, "no_agent": true})).unwrap();
     let two = create(&mut conn, json!({"name": "two", "remote": remote, "no_agent": true})).unwrap();
@@ -1001,7 +958,7 @@ fn stopping_a_session_ends_its_terminals_and_keeps_its_name_and_checkout() {
     assert_eq!((stopped["state"].as_str(), stopped["terminals"].as_array().unwrap().len()), (Some("stopped"), 0));
     assert!(h.fake.terminals().is_empty());
     assert!(Path::new(&folder).is_dir());
-    sub.event_until(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["state"] == "stopped");
+    sub.event_matching(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["state"] == "stopped");
 
     assert_eq!(kind(&create(&mut conn, json!({"name": "FIX menu", "path": folder})).unwrap_err()), "conflict", "a stopped session keeps its name");
     assert_eq!(kind(&conn.call("session.update", json!({"id": "s-nope", "name": "x"})).unwrap_err()), "not_found");
@@ -1056,7 +1013,7 @@ fn a_session_whose_last_terminal_ends_is_stopped_not_failed_or_deleted() {
     sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
 
     end_all_terminals(&h);
-    sub.event_until(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["state"] == "stopped");
+    sub.event_matching(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["state"] == "stopped");
     let shown = conn.call("session.show", json!({"session": "s"})).unwrap();
     assert_eq!((shown["state"].as_str(), shown["name"].as_str(), shown["path"].as_str()), (Some("stopped"), Some("s"), Some(folder.as_str())));
     assert!(shown["terminals"].as_array().unwrap().is_empty());
@@ -1256,7 +1213,7 @@ fn deleting_a_full_clone_removes_its_folder_ends_its_terminals_and_frees_the_nam
     assert_eq!(out, json!({"id": id, "removed": true}));
     assert!(!path.exists());
     assert!(h.fake.terminals().is_empty());
-    assert_eq!(sub.event_until(|kind, _| kind == "session.deleted"), json!({"id": id}));
+    assert_eq!(sub.event_matching(|kind, _| kind == "session.deleted"), json!({"id": id}));
     assert_eq!(kind(&conn.call("session.show", json!({"session": id})).unwrap_err()), "not_found");
     assert!(conn.call("session.list", json!({"state": "all"})).unwrap()["sessions"].as_array().unwrap().is_empty());
     create(&mut conn, json!({"name": "gone soon", "path": h.folder("again"), "no_agent": true})).expect("the name is free");
@@ -1425,18 +1382,18 @@ fn daemon_json_edits_apply_live_and_a_bad_edit_keeps_the_last_good_config() {
     let file = h.paths.config_home.join("daemon.json");
     std::fs::create_dir_all(&h.paths.config_home).unwrap();
     std::fs::write(&file, json!({"workspaces": [roots.to_str().unwrap()]}).to_string()).unwrap();
-    let changed = sub.event_until(|kind, _| kind == "config.changed");
+    let changed = sub.event_matching(|kind, _| kind == "config.changed");
     assert_eq!(changed["error"], Value::Null);
     assert_eq!(conn.call("repo.list", json!({})).unwrap()["repos"][0]["name"], "acme/app", "applied without a restart");
 
     std::fs::write(&file, r#"{"workspaces": "not a list"}"#).unwrap();
-    let invalid = sub.event_until(|kind, _| kind == "config.invalid");
+    let invalid = sub.event_matching(|kind, _| kind == "config.invalid");
     assert!(invalid["error"].as_str().unwrap().contains("daemon.json"), "{invalid}");
     assert!(std::fs::read_to_string(h.paths.config_home.join("daemon.error")).unwrap().contains("daemon.json"));
     assert_eq!(conn.call("repo.list", json!({})).unwrap()["repos"][0]["name"], "acme/app", "the last good config stays");
 
     std::fs::write(&file, "{}").unwrap();
-    sub.event_until(|kind, _| kind == "config.changed");
+    sub.event_matching(|kind, _| kind == "config.changed");
     assert!(!h.paths.config_home.join("daemon.error").exists());
     assert_eq!(conn.call("repo.list", json!({})).unwrap()["repos"], json!([]));
 }
@@ -1586,7 +1543,7 @@ fn daemon_update_channel_is_written_to_daemon_json_with_the_rest_kept() {
     std::fs::write(&file, "{\"max_idle_clones\": 7}\n").unwrap();
     let mut sub = h.conn();
     sub.call("events.subscribe", json!({"topics": ["config"]})).unwrap();
-    sub.event_until(|kind, _| kind == "config.changed");
+    sub.event_matching(|kind, _| kind == "config.changed");
     h.publish_channel("stable", env!("CARGO_PKG_VERSION"), &fake_ktrl(env!("CARGO_PKG_VERSION")), None);
     h.publish_channel("dev", newer(), &fake_ktrl(newer()), None);
 
@@ -1607,9 +1564,7 @@ fn daemon_update_refuses_a_machine_that_is_not_local_and_an_app_owned_daemon() {
     assert_eq!(kind(&other), "invalid");
     assert!(other["message"].as_str().unwrap().contains("ktrl machine update box"), "{other}");
 
-    let stream = UnixStream::connect(&h.paths.socket).unwrap();
-    stream.set_read_timeout(Some(TIMEOUT)).unwrap();
-    let mut app = Conn { reader: BufReader::new(stream.try_clone().unwrap()), stream, next_id: 0 };
+    let mut app = Conn::connect(&h.paths.socket);
     app.call("hello", json!({"client": "ktrlr 0.0.1", "channel": "stable"})).unwrap();
     let owned = conn.call("daemon.update", json!({})).unwrap_err();
     assert!(owned["message"].as_str().unwrap().contains("app owns its daemon"), "{owned}");
@@ -1633,17 +1588,17 @@ fn updates_channel_in_daemon_json_reloads_live_and_a_bad_value_keeps_the_last_go
     let file = h.paths.config_home.join("daemon.json");
     std::fs::create_dir_all(&h.paths.config_home).unwrap();
     std::fs::write(&file, r#"{"updates": {"channel": "dev"}}"#).unwrap();
-    sub.event_until(|kind, _| kind == "config.changed");
+    sub.event_matching(|kind, _| kind == "config.changed");
     assert_eq!(seen(&mut conn), ("dev".into(), "ahead".into()), "applied without a restart");
 
     std::fs::write(&file, r#"{"updates": {"channel": "beta"}}"#).unwrap();
-    let invalid = sub.event_until(|kind, _| kind == "config.invalid");
+    let invalid = sub.event_matching(|kind, _| kind == "config.invalid");
     assert!(invalid["error"].as_str().unwrap().contains("beta"), "{invalid}");
     assert!(std::fs::read_to_string(h.paths.config_home.join("daemon.error")).unwrap().contains("beta"));
     assert_eq!(seen(&mut conn).0, "dev", "the last good config stays");
 
     std::fs::write(&file, "{}").unwrap();
-    sub.event_until(|kind, _| kind == "config.changed");
+    sub.event_matching(|kind, _| kind == "config.changed");
     assert_eq!(seen(&mut conn).0, "stable");
 }
 
@@ -1687,7 +1642,7 @@ fn finished_tasks_archive_by_hand_and_after_tasks_archive_after_which_reloads_li
     conn.call("task.update", json!({"id": open, "status": "done"})).unwrap();
     let archived = conn.call("task.archive", json!({"id": open})).unwrap();
     assert!(archived["archived_at"].is_string(), "{archived}");
-    sub.event_until(|kind, data| kind == "task.updated" && data["id"] == open.as_str() && data["archived_at"].is_string());
+    sub.event_matching(|kind, data| kind == "task.updated" && data["id"] == open.as_str() && data["archived_at"].is_string());
     assert!(!ids(&mut conn, json!({"status": "all"})).contains(&open), "archived items leave the default list");
     assert!(ids(&mut conn, json!({"status": "all", "archived": true})).contains(&open));
     let restored = conn.call("task.restore", json!({"id": open})).unwrap();
@@ -1696,13 +1651,13 @@ fn finished_tasks_archive_by_hand_and_after_tasks_archive_after_which_reloads_li
     let file = h.paths.config_home.join("daemon.json");
     std::fs::create_dir_all(&h.paths.config_home).unwrap();
     std::fs::write(&file, json!({"tasks": {"archive_after": "soon"}}).to_string()).unwrap();
-    let invalid = sub.event_until(|kind, _| kind == "config.invalid");
+    let invalid = sub.event_matching(|kind, _| kind == "config.invalid");
     assert!(invalid["error"].as_str().unwrap().contains("archive_after"), "{invalid}");
 
     std::thread::sleep(Duration::from_millis(1100));
     std::fs::write(&file, json!({"tasks": {"archive_after": "1s"}}).to_string()).unwrap();
-    sub.event_until(|kind, _| kind == "config.changed");
-    sub.event_until(|kind, data| kind == "task.updated" && data["id"] == open.as_str() && data["archived_at"].is_string());
+    sub.event_matching(|kind, _| kind == "config.changed");
+    sub.event_matching(|kind, data| kind == "task.updated" && data["id"] == open.as_str() && data["archived_at"].is_string());
 }
 
 /// Turns the conversation view on for every agent that has one: terminals are the default.
@@ -1721,13 +1676,13 @@ fn agent_wiring_edits_apply_to_the_next_session_start() {
     };
 
     std::fs::write(&file, json!({"agent_wiring": {"claude": {"mcp": true, "skills": true}}}).to_string()).unwrap();
-    sub.event_until(|kind, _| kind == "config.changed");
+    sub.event_matching(|kind, _| kind == "config.changed");
     let plugin = h.paths.data_home.join("wiring/claude");
     assert!(agent_line(&mut conn, "one").contains(&format!("claude --plugin-dir {}", plugin.display())), "applied without a restart");
     assert!(plugin.join(".mcp.json").is_file() && plugin.join("skills/ktrlr-mcp/SKILL.md").is_file());
 
     std::fs::write(&file, "{}").unwrap();
-    sub.event_until(|kind, _| kind == "config.changed");
+    sub.event_matching(|kind, _| kind == "config.changed");
     assert!(!agent_line(&mut conn, "two").contains("--plugin-dir"), "turned off live");
 }
 
@@ -1743,9 +1698,9 @@ fn an_async_create_answers_creating_then_becomes_active_with_its_run() {
     assert_eq!((view["state"].as_str(), view["terminals"].as_array().unwrap().len()), (Some("creating"), 0));
     let (id, run_id) = (view["id"].as_str().unwrap().to_owned(), view["run_id"].as_str().expect("the run is named at once").to_owned());
 
-    let created = sub.event_until(|kind, data| kind == "session.created" && data["id"] == id.as_str());
+    let created = sub.event_matching(|kind, data| kind == "session.created" && data["id"] == id.as_str());
     assert_eq!((created["state"].as_str(), created["run_id"].as_str()), (Some("creating"), Some(run_id.as_str())));
-    sub.event_until(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["state"] == "active");
+    sub.event_matching(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["state"] == "active");
 
     let detail = wait_for_run(&mut conn, &run_id);
     assert_eq!((detail["run"]["kind"].as_str(), detail["run"]["status"].as_str(), detail["run"]["links"]["session_id"].as_str()), (Some("session.create"), Some("succeeded"), Some(id.as_str())));
@@ -2105,7 +2060,7 @@ fn tags_are_set_at_create_filtered_in_list_and_changed_by_update() {
     sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
     let view = conn.call("session.update", json!({"id": id, "add_tags": ["Flaky", "UI"], "remove_tags": ["bug", "absent"]})).unwrap();
     assert_eq!(view["tags"], json!(["ui", "Flaky"]));
-    let event = sub.event_until(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["tags"] == json!(["ui", "Flaky"]));
+    let event = sub.event_matching(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["tags"] == json!(["ui", "Flaky"]));
     assert_eq!(event["name"], "a");
     assert_eq!(conn.call("session.show", json!({"session": "a"})).unwrap()["tags"], json!(["ui", "Flaky"]));
 }
@@ -2171,21 +2126,21 @@ fn pinning_lists_unpins_and_tells_subscribers_each_change_once() {
     assert_eq!(pinned["pins"][0]["kind"], "terminal");
     assert_eq!(pinned["pins"][0]["target"], "t1");
     assert!(pinned["pins"][0]["pinned_at"].is_string());
-    let event = sub.event_until(|kind, _| kind == "pins");
+    let event = sub.event_matching(|kind, _| kind == "pins");
     assert_eq!(event["pins"], pinned["pins"]);
 
     // The machine defaults to local, and a repeat changes nothing, so it sends nothing and keeps the time.
     let again = conn.call("pin.add", json!({"kind": "terminal", "target": "t1"})).unwrap();
     assert_eq!(again, pinned);
     conn.call("pin.add", json!({"kind": "terminal", "target": "t2"})).unwrap();
-    let event = sub.event_until(|kind, _| kind == "pins");
+    let event = sub.event_matching(|kind, _| kind == "pins");
     assert_eq!(event["pins"].as_array().unwrap().len(), 2, "the repeat sent no event: the next one is t2's");
 
     assert_eq!(pins_of(&mut conn, json!({})), [local("t1"), local("t2")]);
     assert_eq!(pins_of(&mut conn, json!({"machine": "local"})), [local("t1"), local("t2")]);
 
     conn.call("pin.remove", json!({"kind": "terminal", "target": "t1"})).unwrap();
-    let event = sub.event_until(|kind, _| kind == "pins");
+    let event = sub.event_matching(|kind, _| kind == "pins");
     assert_eq!(event["pins"].as_array().unwrap().len(), 1);
     let unpinned = conn.call("pin.remove", json!({"kind": "terminal", "target": "t1"})).unwrap();
     assert_eq!(unpinned["pins"].as_array().unwrap().len(), 1, "unpinning twice is fine");
@@ -2202,21 +2157,21 @@ fn pin_move_reorders_and_sends_one_pins_event() {
     conn.call("pin.add", json!({"kind": "session", "target": "s-1"})).unwrap();
     conn.call("pin.add", json!({"machine": "box", "kind": "terminal", "target": "t7", "before": "terminal:t1"})).unwrap();
     for _ in 0..3 {
-        sub.event_until(|kind, _| kind == "pins");
+        sub.event_matching(|kind, _| kind == "pins");
     }
     let order = |out: &Value| -> Vec<String> { out["pins"].as_array().unwrap().iter().map(|p| p["target"].as_str().unwrap().to_owned()).collect() };
     assert_eq!(pins_of(&mut conn, json!({})).iter().map(|p| p.1.as_str()).collect::<Vec<_>>(), ["t7", "t1", "s-1"]);
 
     let moved = conn.call("pin.move", json!({"kind": "session", "target": "s-1", "before": "terminal:box/t7"})).unwrap();
     assert_eq!(order(&moved), ["s-1", "t7", "t1"]);
-    let event = sub.event_until(|kind, _| kind == "pins");
+    let event = sub.event_matching(|kind, _| kind == "pins");
     assert_eq!(event["pins"], moved["pins"]);
 
     let same = conn.call("pin.move", json!({"kind": "session", "target": "s-1", "before": "terminal:box/t7"})).unwrap();
     assert_eq!(same, moved, "a move to where the pin is changes nothing and sends nothing");
     let end = conn.call("pin.move", json!({"kind": "session", "target": "s-1"})).unwrap();
     assert_eq!(order(&end), ["t7", "t1", "s-1"]);
-    let event = sub.event_until(|kind, _| kind == "pins");
+    let event = sub.event_matching(|kind, _| kind == "pins");
     assert_eq!(event["pins"], end["pins"], "the no-op move sent no event: the next one is the move to the end");
 }
 
@@ -2295,15 +2250,15 @@ fn a_terminal_pin_ends_with_its_terminal() {
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(pins_of(&mut conn, json!({})).len(), 6, "a terminal that exits keeps its address and its pin until core removes it");
     h.changes.send(vec![Change::Event(Event { seq: 2, terminal: "t1".into(), kind: EventKind::Removed })]).unwrap();
-    let event = sub.event_until(|kind, _| kind == "pins");
+    let event = sub.event_matching(|kind, _| kind == "pins");
     let targets: Vec<(&str, &str)> = event["pins"].as_array().unwrap().iter().map(|p| (p["kind"].as_str().unwrap(), p["target"].as_str().unwrap())).collect();
     assert_eq!(targets, [("terminal", "t2"), ("terminal", "t3"), ("terminal", "t5"), ("terminal", "t1"), ("session", "t1")], "one event with the pin of t1 gone");
 
     h.changes.send(vec![Change::Event(Event { seq: 3, terminal: "t2".into(), kind: EventKind::Removed })]).unwrap();
-    sub.event_until(|kind, data| kind == "pins" && data["pins"].as_array().unwrap().len() == 4);
+    sub.event_matching(|kind, data| kind == "pins" && data["pins"].as_array().unwrap().len() == 4);
 
     h.changes.send(vec![Change::Snapshot(Vec::new())]).unwrap();
-    sub.event_until(|kind, data| kind == "pins" && data["pins"].as_array().unwrap().len() == 3);
+    sub.event_matching(|kind, data| kind == "pins" && data["pins"].as_array().unwrap().len() == 3);
     let left: Vec<(String, String)> = pins_of(&mut conn, json!({}));
     assert_eq!(left, [local("t5"), ("box".to_owned(), "t1".to_owned()), local("t1")], "t5 was never seen live, box/t1 is another machine's, and the session pin is not a terminal");
 
@@ -2323,7 +2278,7 @@ fn a_terminal_carries_tags_until_core_no_longer_lists_it() {
 
     let edited = conn.call("tag.edit", json!({"kind": "terminal", "id": "t1", "add": ["hack", "HACK", "docker"]})).unwrap();
     assert_eq!(edited["tags"], json!(["hack", "docker"]));
-    sub.event_until(|kind, data| kind == "tag.changed" && data["id"] == "t1" && data["tags"] == json!(["hack", "docker"]));
+    sub.event_matching(|kind, data| kind == "tag.changed" && data["id"] == "t1" && data["tags"] == json!(["hack", "docker"]));
     assert_eq!(kind(&conn.call("tag.edit", json!({"kind": "terminal", "id": "t9", "add": ["x"]})).unwrap_err()), "not_found");
 
     let mut late = h.conn();
@@ -2336,7 +2291,7 @@ fn a_terminal_carries_tags_until_core_no_longer_lists_it() {
     );
 
     h.changes.send(vec![Change::Snapshot(vec![live("t2")])]).unwrap();
-    sub.event_until(|kind, data| kind == "tag.changed" && data["id"] == "t1" && data["tags"] == json!([]));
+    sub.event_matching(|kind, data| kind == "tag.changed" && data["id"] == "t1" && data["tags"] == json!([]));
     assert!(conn.call("tag.list", json!({})).unwrap()["tags"].as_array().unwrap().is_empty());
 }
 
@@ -2375,11 +2330,11 @@ fn a_terminal_that_opts_out_of_keep_loses_its_pin_when_it_exits() {
     relabeled.labels.insert("ktrlr.keep".into(), "0".into());
     h.changes.send(vec![Change::Event(Event { seq: 1, terminal: "t3".into(), kind: EventKind::Labels { labels: relabeled.labels.clone(), record: Some(relabeled) } })]).unwrap();
     h.changes.send(vec![finished("t1", 2), finished("t2", 3)]).unwrap();
-    let event = sub.event_until(|kind, _| kind == "pins");
+    let event = sub.event_matching(|kind, _| kind == "pins");
     let targets: Vec<&str> = event["pins"].as_array().unwrap().iter().map(|p| p["target"].as_str().unwrap()).collect();
     assert_eq!(targets, ["t2", "t3"], "t1 opted out and exited; t2 is kept, so its exit keeps the pin");
     h.changes.send(vec![finished("t3", 4)]).unwrap();
-    sub.event_until(|kind, data| kind == "pins" && data["pins"].as_array().unwrap().len() == 1);
+    sub.event_matching(|kind, data| kind == "pins" && data["pins"].as_array().unwrap().len() == 1);
     assert_eq!(pins_of(&mut conn, json!({})), [local("t2")], "a label added after the snapshot counts too");
 }
 
@@ -2403,12 +2358,12 @@ fn deleting_or_recycling_a_session_drops_its_pin() {
     assert_eq!(pinned(&mut conn).len(), 4, "a stopped session keeps its pin");
 
     conn.call("session.recycle", json!({"session": ids[0]})).unwrap();
-    let event = sub.event_until(|kind, _| kind == "pins");
+    let event = sub.event_matching(|kind, _| kind == "pins");
     assert_eq!(event["pins"].as_array().unwrap().len(), 3, "recycling drops the pin of that session only; box has a session with the same id");
     assert!(pinned(&mut conn).contains(&("box".to_owned(), ids[0].clone())));
 
     conn.call("session.delete", json!({"session": ids[1]})).unwrap();
-    let event = sub.event_until(|kind, _| kind == "pins");
+    let event = sub.event_matching(|kind, _| kind == "pins");
     assert_eq!(event["pins"].as_array().unwrap().len(), 2);
     assert_eq!(pinned(&mut conn), [local(&ids[2]), ("box".to_owned(), ids[0].clone())]);
 }
@@ -2423,7 +2378,7 @@ fn deleting_a_chat_drops_its_pin() {
     conn.call("pin.add", json!({"kind": "session", "target": id})).unwrap();
     sub.call("events.subscribe", json!({"topics": ["pins"]})).unwrap();
     conn.call("session.delete", json!({"session": id})).unwrap();
-    let event = sub.event_until(|kind, _| kind == "pins");
+    let event = sub.event_matching(|kind, _| kind == "pins");
     assert_eq!(event["pins"], json!([]));
 }
 
@@ -2634,20 +2589,20 @@ fn plugin_workspaces_edits_apply_live_and_a_bad_edit_keeps_the_last_good_config(
 
     let folder = personal(&h.paths.config_home).join("workspaces");
     workspace_folder(&folder, "alpha", "Alpha");
-    let changed = sub.event_until(|kind, _| kind == "workspace.changed");
+    let changed = sub.event_matching(|kind, _| kind == "workspace.changed");
     assert_eq!((changed["machine"].as_str(), changed["ids"].clone()), (Some("local"), json!(["local/workspace/personal:alpha"])));
     assert_eq!(workspace_ids(&mut conn), ["local/workspace/personal:alpha"], "a new folder applies without a restart");
     let snapshot = h.conn().call("events.subscribe", json!({"topics": ["workspaces"]})).unwrap();
     assert_eq!(snapshot["snapshot"]["workspaces"][0]["id"], "local/workspace/personal:alpha");
 
     workspace_folder(&folder, "beta", "Beta");
-    let added = sub.event_until(|kind, _| kind == "workspace.changed");
+    let added = sub.event_matching(|kind, _| kind == "workspace.changed");
     assert_eq!(added["ids"], json!(["local/workspace/personal:beta"]), "the watcher sees a folder added to the plugin");
     assert_eq!(workspace_ids(&mut conn), ["local/workspace/personal:alpha", "local/workspace/personal:beta"]);
 
     let file = h.paths.config_home.join("daemon.json");
     std::fs::write(&file, r#"{"agent_workspaces": {"root": "relative/path"}}"#).unwrap();
-    let invalid = sub.event_until(|kind, _| kind == "config.invalid");
+    let invalid = sub.event_matching(|kind, _| kind == "config.invalid");
     assert!(invalid["error"].as_str().unwrap().contains("agent_workspaces.root"), "{invalid}");
     assert_eq!(workspace_ids(&mut conn), ["local/workspace/personal:alpha", "local/workspace/personal:beta"], "the last good config stays");
 
@@ -2959,7 +2914,7 @@ fn deleting_a_chat_ends_its_terminal_and_leaves_the_folder() {
     assert_eq!(std::fs::read_to_string(std::path::Path::new(&folder).join("notes.md")).unwrap(), "keep");
     assert_eq!(kind(&conn.call("session.show", json!({"session": &id})).unwrap_err()), "not_found");
     assert_eq!(conn.call("workspace.show", json!({"workspace": "local/workspace/personal:home"})).unwrap()["chats"], 0);
-    let changed = sub.event_until(|kind, data| kind == "workspace.changed" && data["workspaces"][0]["chats"] == 0);
+    let changed = sub.event_matching(|kind, data| kind == "workspace.changed" && data["workspaces"][0]["chats"] == 0);
     assert_eq!(changed["ids"], json!(["local/workspace/personal:home"]));
 
     let again = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/personal:home"}));
@@ -3034,7 +2989,7 @@ fn workspace_create_writes_the_folder_lists_it_and_refuses_what_is_invalid() {
     assert_eq!(workspace_ids(&mut conn), ["local/workspace/personal:plan"], "the next read sees the write");
     let shown = conn.call("workspace.show", json!({"workspace": "local/workspace/personal:plan"})).unwrap();
     assert_eq!(shown["context"], "Be brief.");
-    let event = sub.event_until(|kind, data| kind == "workspace.changed" && data["ids"] == json!(["local/workspace/personal:plan"]));
+    let event = sub.event_matching(|kind, data| kind == "workspace.changed" && data["ids"] == json!(["local/workspace/personal:plan"]));
     assert_eq!(event["workspaces"][0]["id"], "local/workspace/personal:plan");
 
     let unplaced = conn.call("workspace.create", json!({"dir": "elsewhere", "name": "Elsewhere", "command": PROMPT_COMMAND})).unwrap_err();
@@ -3222,9 +3177,7 @@ fn an_agent_can_make_a_plugin_and_add_an_outside_folder() {
 
 /// A connection whose `hello` names `session` and sends `token`.
 fn conn_as(h: &Harness, session: Option<&str>, token: Option<&str>) -> Conn {
-    let stream = UnixStream::connect(&h.paths.socket).unwrap();
-    stream.set_read_timeout(Some(TIMEOUT)).unwrap();
-    let mut conn = Conn { reader: BufReader::new(stream.try_clone().unwrap()), stream, next_id: 0 };
+    let mut conn = Conn::connect(&h.paths.socket);
     let mut params = json!({});
     if let Some(session) = session {
         params["caller"] = json!(bare(session));
@@ -3391,7 +3344,7 @@ fn a_code_session_start_after_a_stop_mints_a_new_token() {
 fn set_config(h: &Harness, sub: &mut Conn, config: Value) -> Value {
     std::fs::create_dir_all(&h.paths.config_home).unwrap();
     std::fs::write(h.paths.config_home.join("daemon.json"), config.to_string()).unwrap();
-    sub.event_until(|kind, _| kind == "config.changed" || kind == "config.invalid")
+    sub.event_matching(|kind, _| kind == "config.changed" || kind == "config.invalid")
 }
 
 fn config_sub(h: &Harness) -> Conn {
@@ -3422,7 +3375,7 @@ fn rules_and_agents_edits_apply_live_and_a_bad_edit_keeps_the_last_good_config()
 
     for bad in [r#"{"rules": [{"pattern": "", "branch_template": "{bogus}"}]}"#, r#"{"rules": [{"setup": ["x"]}]}"#, r#"{"agents": {"profiles": {"x": {"command": " "}}}}"#] {
         std::fs::write(h.paths.config_home.join("daemon.json"), bad).unwrap();
-        let invalid = sub.event_until(|kind, _| kind == "config.invalid");
+        let invalid = sub.event_matching(|kind, _| kind == "config.invalid");
         assert!(invalid["error"].as_str().unwrap().contains("daemon.json"), "{invalid}");
         assert!(std::fs::read_to_string(h.paths.config_home.join("daemon.error")).unwrap().contains("daemon.json"));
         assert_eq!(resolved(&mut conn), got, "the last good rules stay: {bad}");
@@ -4196,16 +4149,16 @@ fn drive_root_edits_apply_live_and_a_bad_edit_keeps_the_last_good_config() {
     let file = h.paths.config_home.join("daemon.json");
 
     std::fs::write(&file, json!({"drive": {"root": first.to_str().unwrap()}}).to_string()).unwrap();
-    sub.event_until(|kind, _| kind == "config.changed");
+    sub.event_matching(|kind, _| kind == "config.changed");
     wait_for_drive_projects(&mut conn, &["local/drive/shared", "local/drive/personal"]);
 
     std::fs::write(&file, json!({"drive": {"root": second.to_str().unwrap()}}).to_string()).unwrap();
-    sub.event_until(|kind, _| kind == "config.changed");
+    sub.event_matching(|kind, _| kind == "config.changed");
     wait_for_drive_projects(&mut conn, &["local/drive/hay-kot/ktrlr", "local/drive/shared", "local/drive/personal"]);
     assert!(second.join("shared").is_dir(), "a new root gets shared too");
 
     std::fs::write(&file, r#"{"drive": {"root": "relative/path"}}"#).unwrap();
-    let invalid = sub.event_until(|kind, _| kind == "config.invalid");
+    let invalid = sub.event_matching(|kind, _| kind == "config.invalid");
     assert!(invalid["error"].as_str().unwrap().contains("drive.root"), "{invalid}");
     assert_eq!(drive_project_ids(&mut conn), ["local/drive/hay-kot/ktrlr", "local/drive/shared", "local/drive/personal"], "the last good root stays");
 }
@@ -4219,7 +4172,7 @@ fn shared_and_each_agent_workspace_are_drive_projects_without_a_folder_made_by_h
 
     conn.call("workspace.create", json!({"plugin": "personal", "dir": "plan", "name": "Plan", "command": PROMPT_COMMAND})).unwrap();
     wait_for_drive_projects(&mut conn, &["local/drive/shared", "local/drive/workspaces/personal--plan", "local/drive/personal"]);
-    sub.event_until(|kind, event| kind == "drive.changed" && event["project"].is_null() && event["paths"] == json!(["*"]));
+    sub.event_matching(|kind, event| kind == "drive.changed" && event["project"].is_null() && event["paths"] == json!(["*"]));
 
     let outside = tempfile::tempdir().unwrap();
     workspace_folder(outside.path(), "gtm", "GTM");
@@ -4247,12 +4200,12 @@ fn a_drive_root_that_cannot_be_watched_does_not_stop_a_later_root_from_being_wat
     let file = h.paths.config_home.join("daemon.json");
     let unwatchable = h.dir.path().join("no-parent").join("vault");
     std::fs::write(&file, json!({"drive": {"root": unwatchable.to_str().unwrap()}}).to_string()).unwrap();
-    sub.event_until(|kind, event| kind == "drive.changed" && event["paths"] == json!(["*"]));
+    sub.event_matching(|kind, event| kind == "drive.changed" && event["paths"] == json!(["*"]));
 
     let root = h.dir.path().join("vault");
     drive_doc(&root, "shared/a.md", "# A\n");
     std::fs::write(&file, json!({"drive": {"root": root.to_str().unwrap()}}).to_string()).unwrap();
-    let moved = sub.event_until(|kind, event| kind == "drive.changed" && event["paths"] == json!(["*"]));
+    let moved = sub.event_matching(|kind, event| kind == "drive.changed" && event["paths"] == json!(["*"]));
     assert_eq!(moved["machine"], "local");
 }
 
@@ -4264,7 +4217,7 @@ fn a_document_written_under_the_drive_root_sends_drive_changed() {
     drive_doc(&root, "hay-kot/ktrlr/plans/old.md", "# Old\n");
     std::fs::write(h.paths.config_home.join("daemon.json"), json!({"drive": {"root": root.to_str().unwrap()}}).to_string()).unwrap();
     // The first-run personal plugin can announce its own Drive project after startup, so wait for the root's event.
-    let moved = sub.event_until(|kind, event| kind == "drive.changed" && event["project"].is_null());
+    let moved = sub.event_matching(|kind, event| kind == "drive.changed" && event["project"].is_null());
     assert_eq!(moved, json!({"machine": "local", "project": null, "paths": ["*"]}), "a new root reads everything again");
 
     // Written right after the root's event: a client reads the Drive again on that event, so a write after it must be
@@ -4274,7 +4227,7 @@ fn a_document_written_under_the_drive_root_sends_drive_changed() {
         writes += 1;
         drive_doc(&root, "hay-kot/ktrlr/plans/new.md", &format!("# New {writes}\n"));
         drive_doc(&root, "hay-kot/ktrlr/.venv/skipped.py", "");
-        let event = sub.event_until(|kind, event| kind == "drive.changed" && (event["project"].is_null() || event["project"] == "local/drive/hay-kot/ktrlr"));
+        let event = sub.event_matching(|kind, event| kind == "drive.changed" && (event["project"].is_null() || event["project"] == "local/drive/hay-kot/ktrlr"));
         if !event["project"].is_null() {
             break event;
         }
@@ -4384,7 +4337,7 @@ fn a_document_written_outside_the_daemon_is_counted_and_resolved_once_its_event_
     assert_eq!(drive_document_count(&mut conn, project), 1);
 
     drive_doc(&root, "hay-kot/ktrlr/plans/outside.md", "# Outside\n");
-    sub.event_until(|kind, event| kind == "drive.changed" && event["project"] == project && event["paths"].as_array().is_some_and(|p| p.contains(&json!("plans/outside.md")) || p == &[json!("*")]));
+    sub.event_matching(|kind, event| kind == "drive.changed" && event["project"] == project && event["paths"].as_array().is_some_and(|p| p.contains(&json!("plans/outside.md")) || p == &[json!("*")]));
     assert_eq!(drive_document_count(&mut conn, project), 2);
     assert_eq!(drive_resolved_path(&mut conn, project, "outside").as_deref(), Some("plans/outside.md"));
     assert_eq!(drive_resolved_path(&mut conn, "local/drive/shared", "outside").as_deref(), Some("plans/outside.md"), "another project's names reach it too");
@@ -4435,7 +4388,7 @@ fn drive_search_follows_edits_deletes_and_a_root_change_under_a_running_daemon()
     let deadline = Instant::now() + TIMEOUT;
     loop {
         drive_doc(&first, "hay-kot/ktrlr/plans/probe.md", "# Probe\n");
-        if sub.event_until(|kind, _| kind == "drive.changed")["project"] == project {
+        if sub.event_matching(|kind, _| kind == "drive.changed")["project"] == project {
             break;
         }
         assert!(Instant::now() < deadline, "no drive.changed for the project");
@@ -4475,7 +4428,7 @@ fn drive_write_harness() -> (Harness, PathBuf) {
     // drive.projects answers from the new root as soon as the config applies, but the watcher
     // switches on another thread and sends its root-change event after that. Under load the
     // event otherwise reaches a test's own subscription as if a write sent it.
-    sub.event_until(|kind, event| kind == "drive.changed" && event["project"].is_null() && event["paths"] == json!(["*"]));
+    sub.event_matching(|kind, event| kind == "drive.changed" && event["project"].is_null() && event["paths"] == json!(["*"]));
     wait_for_drive_project(&mut conn, "local/drive/hay-kot/ktrlr");
     (h, root)
 }
@@ -4600,7 +4553,7 @@ fn discarding_a_drive_draft_keeps_it_as_a_dismissed_review() {
 
     let after = conn.call("drive.discard_comments", json!({"project": project, "path": "plans/x.md"})).unwrap();
     assert!(after.get("draft").is_none_or(Value::is_null), "{after}");
-    sub.event_until(|kind, event| kind == "drive.comments_changed" && event["path"] == "plans/x.md");
+    sub.event_matching(|kind, event| kind == "drive.comments_changed" && event["path"] == "plans/x.md");
 
     let read = conn.call("drive.comments", json!({"project": project, "path": "plans/x.md", "status": ["dismissed"]})).unwrap();
     assert_eq!(read["reviews"][0]["id"], review.as_str(), "{read}");
@@ -4668,11 +4621,11 @@ fn a_drive_edit_on_disk_is_seen_without_file_events() {
     let root = h.paths.data_home.join("drive");
 
     drive_doc(&root, "shared/notes.md", "# Notes\n");
-    let made = sub.event_until(|kind, event| kind == "drive.changed" && event["project"] == "local/drive/shared" && event["paths"].as_array().is_some_and(|p| p.contains(&json!("notes.md"))));
+    let made = sub.event_matching(|kind, event| kind == "drive.changed" && event["project"] == "local/drive/shared" && event["paths"].as_array().is_some_and(|p| p.contains(&json!("notes.md"))));
     assert_eq!(made["machine"], "local", "{made}");
 
     drive_doc(&root, "shared/notes.md", "# Notes\n\nA second line.\n");
-    sub.event_until(|kind, event| kind == "drive.changed" && event["project"] == "local/drive/shared" && event["paths"] == json!(["notes.md"]));
+    sub.event_matching(|kind, event| kind == "drive.changed" && event["project"] == "local/drive/shared" && event["paths"] == json!(["notes.md"]));
 }
 
 #[test]
@@ -4686,7 +4639,7 @@ fn a_watched_file_edit_on_disk_is_seen_without_file_events() {
     h.conn().call("file.watch", json!({"path": path.to_str().unwrap()})).unwrap();
 
     std::fs::write(&path, "second, longer\n").unwrap();
-    let changed = sub.event_until(|kind, _| kind == "file.changed");
+    let changed = sub.event_matching(|kind, _| kind == "file.changed");
     assert_eq!(changed, json!({"machine": "local", "path": path.to_str().unwrap()}));
 }
 
@@ -4744,21 +4697,21 @@ fn a_drive_write_sends_drive_changed_before_the_watcher_does_and_a_move_carries_
     let project = "local/drive/hay-kot/ktrlr";
 
     conn.call("drive.move", json!({"project": project, "path": "plans/x.md", "to": "moved/x.md"})).unwrap();
-    let first = sub.event_until(|kind, _| kind == "drive.changed");
+    let first = sub.event_matching(|kind, _| kind == "drive.changed");
     assert_eq!(first, json!({"machine": "local", "project": project, "paths": ["plans/x.md", "moved/x.md"], "moves": [{"from": "plans/x.md", "to": "moved/x.md"}]}));
     assert!(root.join("hay-kot/ktrlr/moved/x.md").is_file());
 
     conn.call("drive.mkdir", json!({"project": project, "path": "a/b"})).unwrap();
-    let made = sub.event_until(|kind, event| kind == "drive.changed" && event.get("moves").is_none() && event["paths"] == json!(["a", "a/b"]));
+    let made = sub.event_matching(|kind, event| kind == "drive.changed" && event.get("moves").is_none() && event["paths"] == json!(["a", "a/b"]));
     assert_eq!(made["project"], project);
 
     conn.call("drive.delete", json!({"project": project, "path": "a/b"})).unwrap();
-    let deleted = sub.event_until(|kind, event| kind == "drive.changed" && event["paths"] == json!(["a/b"]));
+    let deleted = sub.event_matching(|kind, event| kind == "drive.changed" && event["paths"] == json!(["a/b"]));
     assert!(deleted.get("moves").is_none(), "{deleted}");
 
     conn.call("drive.move", json!({"project": project, "path": "moved/x.md", "to": "moved/x.md"})).unwrap();
     conn.call("drive.mkdir", json!({"project": project, "path": "after"})).unwrap();
-    let next = sub.event_until(|kind, event| kind == "drive.changed" && event["paths"] == json!(["after"]));
+    let next = sub.event_matching(|kind, event| kind == "drive.changed" && event["paths"] == json!(["after"]));
     assert!(next.get("moves").is_none(), "a no-op move sent no moves event: {next}");
 }
 
@@ -4771,7 +4724,7 @@ fn a_drive_write_after_a_root_edit_lands_in_the_new_root() {
     let second = h.dir.path().join("second");
     drive_doc(&second, "shared/z.md", "# Z\n");
     std::fs::write(h.paths.config_home.join("daemon.json"), json!({"drive": {"root": second.to_str().unwrap()}}).to_string()).unwrap();
-    sub.event_until(|kind, _| kind == "config.changed");
+    sub.event_matching(|kind, _| kind == "config.changed");
 
     conn.call("drive.mkdir", json!({"project": "local/drive/shared", "path": "made"})).unwrap();
     assert!(second.join("shared/made").is_dir() && !first.join("shared/made").exists());
@@ -4867,12 +4820,12 @@ fn drive_show_from_a_session_sends_the_event_with_the_sessions_own_project() {
     let shown = agent.call("drive.show", json!({"path": "plans/x.md"})).unwrap();
     let want = json!({"session": id, "project": "local/drive/acme/app", "path": "plans/x.md", "title": "The plan"});
     assert_eq!(shown, want);
-    let event = sub.event_until(|kind, _| kind == "drive.show");
+    let event = sub.event_matching(|kind, _| kind == "drive.show");
     assert_eq!(event, json!({"machine": "local", "session": id, "project": "local/drive/acme/app", "path": "plans/x.md", "title": "The plan"}));
 
     let named = h.conn().call("drive.show", json!({"session": "s", "project": "local/drive/shared", "path": "y.md"})).unwrap();
     assert_eq!((named["session"].as_str(), named["project"].as_str(), named["title"].as_str()), (Some(id.as_str()), Some("local/drive/shared"), Some("Y")));
-    let event = sub.event_until(|kind, _| kind == "drive.show");
+    let event = sub.event_matching(|kind, _| kind == "drive.show");
     assert_eq!(event["path"], "y.md");
 }
 
@@ -4903,7 +4856,7 @@ fn drive_show_errors_publish_nothing() {
     fails(&mut conn, json!({"session": bare["id"], "path": "plans/x.md"}), "invalid");
 
     foreign.call("drive.show", json!({"session": id, "path": "plans/x.md"})).unwrap();
-    let first = sub.event_until(|kind, _| kind == "drive.show");
+    let first = sub.event_matching(|kind, _| kind == "drive.show");
     assert_eq!(first["path"], "plans/x.md", "the first event is the successful call: {first}");
 }
 
@@ -5073,7 +5026,7 @@ fn a_session_view_carries_its_checkouts_git_status_through_session_updated() {
     let mut sub = h.conn();
     sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
     std::fs::write(Path::new(&folder).join("new.txt"), "x").unwrap();
-    let data = sub.event_until(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["git"]["dirty"] == 1);
+    let data = sub.event_matching(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["git"]["dirty"] == 1);
     assert_eq!((data["git"]["ahead"].clone(), data["git"]["behind"].clone()), (Value::Null, Value::Null), "no upstream");
     assert_eq!(data["git"]["next"], "commit");
 }
@@ -5141,7 +5094,7 @@ fn a_session_view_carries_its_branchs_pull_request_and_the_forges_key_reloads_li
     assert_eq!(shown["pr"], Value::Null, "a host with no forges entry gets no lookup");
 
     set_config(&h, &mut cfg, json!({"forges": {"code.example.com": "github"}}));
-    let data = sub.event_until(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["pr"]["number"] == 7);
+    let data = sub.event_matching(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["pr"]["number"] == 7);
     assert_eq!(data["pr"], json!({"number": 7, "url": "https://code.example.com/o/r/pull/7", "state": "open", "draft": true, "checks": "failing", "title": "Fix it", "additions": 12, "deletions": 3}));
 
     // A lookup that fails keeps the pull request the session showed.
@@ -5152,12 +5105,12 @@ fn a_session_view_carries_its_branchs_pull_request_and_the_forges_key_reloads_li
     std::fs::remove_file(h.paths.data_home.join("gh-fail")).unwrap();
 
     std::fs::write(h.paths.config_home.join("daemon.json"), json!({"forges": {"code.example.com": "gitlab"}}).to_string()).unwrap();
-    let invalid = cfg.event_until(|kind, _| kind == "config.invalid");
+    let invalid = cfg.event_matching(|kind, _| kind == "config.invalid");
     assert!(invalid["error"].as_str().unwrap().contains("forges.code.example.com"), "{invalid}");
     assert_eq!(conn.call("session.show", json!({"session": "s"})).unwrap()["pr"]["number"], 7, "the last good forges stay");
 
     set_config(&h, &mut cfg, json!({}));
-    sub.event_until(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["pr"].is_null());
+    sub.event_matching(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["pr"].is_null());
 }
 
 #[test]
@@ -5221,14 +5174,14 @@ fn a_gitea_forge_reads_the_pull_request_through_the_tea_login_and_reloads_live()
     sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
 
     set_config(&h, &mut cfg, json!({"forges": {"code.example.com": "gitea"}}));
-    let data = sub.event_until(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["pr"]["number"] == 3);
+    let data = sub.event_matching(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["pr"]["number"] == 3);
     assert_eq!(
         data["pr"],
         json!({"number": 3, "url": "https://code.example.com/o/r/pulls/3", "state": "open", "draft": true, "checks": "pending", "title": "WIP: thing", "additions": 4, "deletions": 1})
     );
 
     std::fs::write(h.paths.data_home.join("tea.yml"), "logins: []\n").unwrap();
-    sub.event_until(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["pr"].is_null());
+    sub.event_matching(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["pr"].is_null());
 }
 
 fn agent_report(h: &Harness, address: &str, state: &str, msg: Option<&str>) {
@@ -5260,16 +5213,16 @@ fn every_terminals_agent_alerts_reach_the_history_even_with_no_session() {
     agent_report(&h, &plain, "working", None);
     agent_report(&h, &gone, "working", None);
     agent_report(&h, &plain, "blocked", Some("approve rm"));
-    let appended = sub.event_until(|kind, _| kind == "notification");
+    let appended = sub.event_matching(|kind, _| kind == "notification");
     assert_eq!(appended, json!({"machine": "local", "op": "appended", "ids": [1]}));
     agent_report(&h, &plain, "idle", None);
-    sub.event_until(|kind, _| kind == "notification");
+    sub.event_matching(|kind, _| kind == "notification");
 
     h.changes.send(vec![Change::Event(Event { seq: 0, terminal: gone.clone(), kind: EventKind::Removed })]).unwrap();
     agent_report(&h, &gone, "blocked", None);
     agent_report(&h, &sentinel, "working", None);
     agent_report(&h, &sentinel, "blocked", None);
-    sub.event_until(|kind, _| kind == "notification");
+    sub.event_matching(|kind, _| kind == "notification");
 
     let rows = conn.call("notification.list", json!({})).unwrap();
     let rows: Vec<(&str, &str, &str, Option<&str>)> =
@@ -5295,12 +5248,12 @@ fn a_raised_notification_is_listed_announced_and_cleared_by_a_read() {
     );
     assert_eq!((raised["session"].as_str(), raised["terminal"].as_str(), raised["source"].as_str()), (Some("s-1"), Some("t7"), Some("ktrl")), "ids are bare on the row's machine");
     assert!(raised["at"].is_string() && raised.get("read_at").is_none());
-    let event = sub.event_until(|kind, _| kind == "notification");
+    let event = sub.event_matching(|kind, _| kind == "notification");
     assert_eq!(event, json!({"machine": "box", "op": "appended", "ids": [1]}));
 
     let defaulted = conn.call("notification.raise", json!({"title": "Plain"})).unwrap();
     assert_eq!((defaulted["machine"].as_str(), defaulted["level"].as_str(), defaulted["kind"].as_str()), (Some("local"), Some("info"), Some("system")));
-    sub.event_until(|kind, _| kind == "notification");
+    sub.event_matching(|kind, _| kind == "notification");
 
     let listed = conn.call("notification.list", json!({})).unwrap();
     let titles: Vec<&str> = listed["notifications"].as_array().unwrap().iter().map(|n| n["title"].as_str().unwrap()).collect();
@@ -5311,14 +5264,14 @@ fn a_raised_notification_is_listed_announced_and_cleared_by_a_read() {
 
     let read = conn.call("notification.read", json!({"machine": "box", "session": "s-1"})).unwrap();
     assert_eq!(read, json!({"changed": 1}));
-    let event = sub.event_until(|kind, _| kind == "notification");
+    let event = sub.event_matching(|kind, _| kind == "notification");
     assert_eq!(event, json!({"machine": "box", "op": "read", "ids": [1]}));
     let unread = conn.call("notification.list", json!({"unread": true})).unwrap();
     assert_eq!((unread["notifications"].as_array().unwrap().len(), unread["unread"].as_u64()), (1, Some(1)));
     assert_eq!(conn.call("notification.read", json!({"ids": [1]})).unwrap(), json!({"changed": 0}), "a read row does not change twice");
 
     assert_eq!(conn.call("notification.read", json!({"all": true})).unwrap(), json!({"changed": 1}));
-    sub.event_until(|kind, _| kind == "notification");
+    sub.event_matching(|kind, _| kind == "notification");
     assert_eq!(conn.call("notification.list", json!({})).unwrap()["unread"], 0);
     assert!(conn.call("notification.read", json!({})).is_err(), "a read needs a way to choose rows");
     assert!(conn.call("notification.raise", json!({"title": " "})).is_err());
@@ -5458,7 +5411,7 @@ fn every_put_adds_a_review_with_quoted_rows_and_publishes_review_changed() {
     assert_eq!(put["comments"][0]["severity"], "issue");
     assert_eq!(put["comments"][1]["severity"], "suggestion");
 
-    let event = sub.event_until(|kind, _| kind == "review.changed");
+    let event = sub.event_matching(|kind, _| kind == "review.changed");
     assert_eq!(event, json!({"machine": "local", "session": id, "review": put["id"], "open": 4, "unseen": true}));
 
     let second = conn.call("review.put", json!({"session": id, "summary": "A second look."})).unwrap();
@@ -5501,21 +5454,21 @@ fn dismiss_and_clear_change_a_status_and_keep_the_rows() {
     let two = json!([{"path": "keep.txt", "start_line": 2, "text": "a"}, {"path": "keep.txt", "start_line": 3, "text": "b"}]);
     let first = conn.call("review.put", json!({"session": id, "author": "claude", "comments": two})).unwrap();
     let second = conn.call("review.put", json!({"session": id, "author": "codex", "comments": [{"path": "new.txt", "kind": "file", "text": "c"}]})).unwrap();
-    sub.event_until(|_, data| data["review"] == second["id"]);
+    sub.event_matching(|_, data| data["review"] == second["id"]);
 
     let state = conn.call("review.dismiss", json!({"session": id, "comment": first["comments"][0]["id"]})).unwrap();
     assert_eq!(state["open"].as_array().unwrap().len(), 2);
     assert_eq!(state["open"][0]["comments"][0]["status"], "dismissed");
-    let event = sub.event_until(|kind, _| kind == "review.changed");
+    let event = sub.event_matching(|kind, _| kind == "review.changed");
     assert_eq!((event["open"].as_u64(), event["review"].clone()), (Some(2), Value::Null));
 
     let state = conn.call("review.dismiss", json!({"session": id, "review": second["id"]})).unwrap();
     assert_eq!(state["open"].as_array().unwrap().len(), 1);
-    assert_eq!(sub.event_until(|kind, _| kind == "review.changed")["review"], second["id"]);
+    assert_eq!(sub.event_matching(|kind, _| kind == "review.changed")["review"], second["id"]);
 
     let cleared = conn.call("review.clear", json!({"session": id, "author": "claude"})).unwrap();
     assert_eq!((cleared["cleared"].as_u64(), cleared["session"].as_str(), cleared["machine"].as_str()), (Some(1), Some(id.as_str()), Some("local")));
-    assert_eq!(sub.event_until(|kind, _| kind == "review.changed")["open"], 0);
+    assert_eq!(sub.event_matching(|kind, _| kind == "review.changed")["open"], 0);
     assert_eq!(conn.call("review.clear", json!({"session": id})).unwrap()["cleared"], 0);
 
     let history = conn.call("review.list", json!({"session": id})).unwrap();
@@ -5535,16 +5488,16 @@ fn seen_clears_unseen_and_announces_it_once() {
     let mut sub = h.conn();
     sub.call("events.subscribe", json!({"topics": ["reviews"]})).unwrap();
     let put = conn.call("review.put", json!({"session": id, "author": "claude", "comments": [{"path": "keep.txt", "start_line": 2, "text": "a"}]})).unwrap();
-    sub.event_until(|_, data| data["review"] == put["id"]);
+    sub.event_matching(|_, data| data["review"] == put["id"]);
 
     let state = conn.call("review.seen", json!({"session": id})).unwrap();
     assert_eq!((state["unseen"].as_bool(), state["open"].as_array().unwrap().len()), (Some(false), 1), "{state}");
-    let event = sub.event_until(|kind, _| kind == "review.changed");
+    let event = sub.event_matching(|kind, _| kind == "review.changed");
     assert_eq!((event["open"].as_u64(), event["unseen"].as_bool()), (Some(1), Some(false)));
 
     conn.call("review.seen", json!({"session": id})).unwrap();
     conn.call("review.dismiss", json!({"session": id, "review": put["id"]})).unwrap();
-    let next = sub.event_until(|kind, _| kind == "review.changed");
+    let next = sub.event_matching(|kind, _| kind == "review.changed");
     assert_eq!(next["review"], put["id"], "a second seen announced nothing: {next}");
     assert_eq!(kind(&conn.call("review.seen", json!({"session": "nope"})).unwrap_err()), "not_found");
 }
@@ -5578,7 +5531,7 @@ fn a_person_comments_replies_and_sends_the_review_to_the_agent() {
     sub.call("events.subscribe", json!({"topics": ["reviews"]})).unwrap();
     let put = conn.call("review.put", json!({"session": id, "author": "claude", "comments": [{"path": "keep.txt", "start_line": 2, "severity": "issue", "text": "why TWO?"}]})).unwrap();
     let agent_comment = put["comments"][0]["id"].clone();
-    sub.event_until(|_, data| data["review"] == put["id"]);
+    sub.event_matching(|_, data| data["review"] == put["id"]);
 
     let files = conn.call("diff.files", json!({"session": id, "paths": ["keep.txt"]})).unwrap();
     let version = files["files"][0]["version"].clone();
@@ -5591,7 +5544,7 @@ fn a_person_comments_replies_and_sends_the_review_to_the_agent() {
     assert_eq!((mine["quote"].as_str(), mine["text"].as_str(), mine["version"].clone()), (Some(" one\n-two\n+TWO"), Some("keep the case"), version.clone()));
     assert_eq!(mine["target"]["base"], "branch");
     assert_eq!(state["open"].as_array().unwrap().len(), 1, "the agent review stays open beside the draft");
-    sub.event_until(|kind, data| kind == "review.changed" && data["session"] == json!(id));
+    sub.event_matching(|kind, data| kind == "review.changed" && data["session"] == json!(id));
 
     let mine_id = mine["id"].clone();
     conn.call("review.comment", json!({"session": id, "kind": "file", "path": "new.txt", "text": "needs a test"})).unwrap();
@@ -5626,7 +5579,7 @@ fn a_person_comments_replies_and_sends_the_review_to_the_agent() {
     let agent = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent").unwrap();
     assert_eq!(sent["address"].as_str(), Some(agent.address.as_str()));
     assert_eq!(h.fake.core.lock().unwrap().sent.last().cloned(), Some((agent.address.clone(), text.to_owned())), "typed through session.send's path");
-    sub.event_until(|kind, data| kind == "review.changed" && data["open"] == 0);
+    sub.event_matching(|kind, data| kind == "review.changed" && data["open"] == 0);
 
     let after = conn.call("review.state", json!({"session": id})).unwrap();
     assert_eq!((after["draft"].clone(), after["open"].as_array().unwrap().len()), (Value::Null, 0), "{after}");
@@ -5648,14 +5601,14 @@ fn a_diff_read_after_an_outside_edit_shows_the_edit_once_diff_changed_says_so() 
     let id = create_id(&mut conn, json!({"name": "Edited", "path": folder, "agent": "claude"}));
     // The poll's first read of a checkout only records its fingerprint; diff.changed goes out when a later read moves it.
     // Once it has one, a read is kept for that fingerprint.
-    sub.event_until(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && !data["git"].is_null());
+    sub.event_matching(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && !data["git"].is_null());
     let files = |conn: &mut Conn| conn.call("diff.files", json!({"session": id, "paths": ["notes.txt"]})).unwrap().to_string();
     let before = files(&mut conn);
     assert!(before.contains("second") && !before.contains("third"), "{before}");
     assert_eq!(files(&mut conn), before, "an unchanged checkout reads the same");
 
     std::fs::write(std::path::Path::new(&folder).join("notes.txt"), "third and longer\n").unwrap();
-    sub.event_until(|kind, data| kind == "diff.changed" && data["session"].as_str().is_some_and(|session| id.ends_with(session)));
+    sub.event_matching(|kind, data| kind == "diff.changed" && data["session"].as_str().is_some_and(|session| id.ends_with(session)));
     let after = files(&mut conn);
     assert!(after.contains("third and longer"), "the read after diff.changed has the edit: {after}");
 }
@@ -5715,7 +5668,7 @@ fn an_agent_reply_brings_a_sent_comment_back_and_the_next_send_holds_the_whole_t
     let mut sub = h.conn();
     sub.call("events.subscribe", json!({"topics": ["reviews"]})).unwrap();
     let state = conn.call("review.reply", json!({"session": id, "comment": root, "text": " it is a constant now "})).unwrap();
-    sub.event_until(|kind, data| kind == "review.changed" && data["review"] == put["id"] && data["open"] == 1);
+    sub.event_matching(|kind, data| kind == "review.changed" && data["review"] == put["id"] && data["open"] == 1);
     assert_eq!((state["open"].as_array().unwrap().len(), state["open"][0]["comments"].as_array().unwrap().len(), state["open"][0]["comments"][0]["status"].as_str()), (1, 1, Some("open")), "{state}");
     let replies: Vec<(&str, &str, &str)> =
         state["replies"].as_array().unwrap().iter().map(|r| (r["author_kind"].as_str().unwrap(), r["status"].as_str().unwrap(), r["text"].as_str().unwrap())).collect();
@@ -5870,15 +5823,6 @@ fn sources(conn: &mut Conn) -> Value {
     conn.call("workflow.list", json!({})).unwrap()["sources"].clone()
 }
 
-#[track_caller]
-fn wait_until(what: &str, mut probe: impl FnMut() -> bool) {
-    let deadline = Instant::now() + TIMEOUT;
-    while !probe() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
 fn item_titles(conn: &mut Conn, inbox: &str) -> Vec<String> {
     let listed = conn.call("inbox_item.list", json!({"inbox": inbox})).unwrap();
     listed["items"].as_array().unwrap().iter().map(|i| i["title"].as_str().unwrap().to_owned()).collect()
@@ -5899,8 +5843,8 @@ fn a_workflow_file_fills_its_inbox_from_a_gh_search_and_a_bad_edit_keeps_the_las
     assert!(qualified.starts_with("local/in-") && qualified.len() == "local/in-".len() + 8, "{made}");
     let mine = qualified.strip_prefix("local/").unwrap().to_owned();
     write_workflow(&h, "work", &work_workflow(&mine));
-    sub.event_until(|kind, data| kind == "workflow.changed" && data["workflow"] == "local/personal:work" && data["error"].is_null());
-    let changed = sub.event_until(|kind, data| kind == "inbox.changed" && data["inbox"] == qualified.as_str() && data["open"] == 2);
+    sub.event_matching(|kind, data| kind == "workflow.changed" && data["workflow"] == "local/personal:work" && data["error"].is_null());
+    let changed = sub.event_matching(|kind, data| kind == "inbox.changed" && data["inbox"] == qualified.as_str() && data["open"] == 2);
     assert_eq!((changed["machine"].clone(), changed["unread"].clone()), (json!("local"), json!(2)), "{changed}");
 
     let listed = conn.call("inbox.list", json!({})).unwrap();
@@ -5958,14 +5902,14 @@ fn a_workflow_file_fills_its_inbox_from_a_gh_search_and_a_bad_edit_keeps_the_las
 
     let seen = conn.call("inbox.seen", json!({"inbox": mine})).unwrap();
     assert_eq!((seen["unread"].clone(), seen["open"].clone()), (json!(0), json!(2)), "{seen}");
-    sub.event_until(|kind, data| kind == "inbox.changed" && data["inbox"] == qualified.as_str() && data["unread"] == 0);
+    sub.event_matching(|kind, data| kind == "inbox.changed" && data["inbox"] == qualified.as_str() && data["unread"] == 0);
     assert_eq!(kind(&conn.call("inbox.seen", json!({"inbox": "in-nowhere0"})).unwrap_err()), "not_found");
     let earlier = conn.call("inbox.seen", json!({"inbox": mine, "up_to": 1_796_464_800_000_i64})).unwrap();
     assert_eq!(earlier["unread"], 1, "a mark before the newer item makes it unread again: {earlier}");
 
     // A bad edit keeps the last good workflow, writes the error beside the file and says so on the config topic.
     write_workflow(&h, "work", "nodes:\n  - {id: prs, type: bogus}\n");
-    let invalid = sub.event_until(|kind, data| kind == "config.invalid" && data["file"] == workflow_file(&h, "work").to_str().unwrap());
+    let invalid = sub.event_matching(|kind, data| kind == "config.invalid" && data["file"] == workflow_file(&h, "work").to_str().unwrap());
     assert!(invalid["error"].as_str().unwrap().contains("bogus"), "{invalid}");
     let error_file = h.paths.data_home.join("workflows/personal--work.error");
     assert!(std::fs::read_to_string(&error_file).unwrap().contains("bogus"));
@@ -5974,7 +5918,7 @@ fn a_workflow_file_fills_its_inbox_from_a_gh_search_and_a_bad_edit_keeps_the_las
     assert_eq!((listed["workflows"][0]["title"].as_str(), conn.call("inbox.list", json!({})).unwrap()["inboxes"][0]["open"].clone()), (Some("Work"), json!(2)), "the last good workflow still runs");
 
     write_workflow(&h, "work", &work_workflow(&mine));
-    sub.event_until(|kind, data| kind == "workflow.changed" && data["workflow"] == "local/personal:work" && data["error"].is_null());
+    sub.event_matching(|kind, data| kind == "workflow.changed" && data["workflow"] == "local/personal:work" && data["error"].is_null());
     assert!(!error_file.exists());
     assert_eq!(conn.call("workflow.list", json!({})).unwrap()["workflows"][0]["error"], Value::Null);
 
@@ -6011,12 +5955,12 @@ fn a_workflow_that_never_read_lists_with_its_error_and_an_unchanged_poll_publish
     sub.call("events.subscribe", json!({"topics": ["inbox"]})).unwrap();
 
     write_workflow(&h, "broken", "nodes: [");
-    sub.event_until(|kind, data| kind == "workflow.changed" && data["workflow"] == "local/personal:broken" && data["error"].is_string());
+    sub.event_matching(|kind, data| kind == "workflow.changed" && data["workflow"] == "local/personal:broken" && data["error"].is_string());
     let listed = conn.call("workflow.list", json!({})).unwrap();
     assert_eq!((listed["workflows"][0]["id"].as_str(), listed["workflows"][0]["error"].is_string(), listed["sources"].clone()), (Some("local/personal:broken"), true, json!([])));
 
     let mine = start_work(&h, &mut conn);
-    sub.event_until(|kind, data| kind == "inbox.item" && data["inboxes"] == json!([format!("local/{mine}")]));
+    sub.event_matching(|kind, data| kind == "inbox.item" && data["inboxes"] == json!([format!("local/{mine}")]));
     conn.call("workflow.refresh", json!({})).unwrap();
     wait_until("a second poll", || std::fs::read_to_string(h.paths.data_home.join("gh-args.log")).unwrap().matches("api -i graphql").count() >= 2);
     sub.set_read_timeout(Duration::from_millis(600));
@@ -6076,14 +6020,14 @@ fn a_merged_pr_archives_and_fires_events_and_a_reopened_one_comes_back() {
     let mut sub = h.conn();
     sub.call("events.subscribe", json!({"topics": ["inbox"]})).unwrap();
     let mine = start_work(&h, &mut conn);
-    sub.event_until(|kind, data| kind == "inbox.changed" && data["inbox"] == format!("local/{mine}") && data["open"] == 1);
+    sub.event_matching(|kind, data| kind == "inbox.changed" && data["inbox"] == format!("local/{mine}") && data["open"] == 1);
     let id = conn.call("inbox_item.list", json!({"inbox": mine})).unwrap()["items"][0]["id"].as_str().unwrap().to_owned();
 
     set_search_answer(&h, &state_answer(&[(7, "MERGED", "2026-12-05T11:00:00Z", &[])]));
     conn.call("workflow.refresh", json!({})).unwrap();
-    let item_event = sub.event_until(|kind, data| kind == "inbox.item" && data["item"] == id.as_str());
+    let item_event = sub.event_matching(|kind, data| kind == "inbox.item" && data["item"] == id.as_str());
     assert_eq!(item_event["inboxes"], json!([format!("local/{mine}")]));
-    let changed = sub.event_until(|kind, data| kind == "inbox.changed" && data["inbox"] == format!("local/{mine}") && data["open"] == 0);
+    let changed = sub.event_matching(|kind, data| kind == "inbox.changed" && data["inbox"] == format!("local/{mine}") && data["open"] == 0);
     assert_eq!(changed["unread"], 0, "{changed}");
     assert_eq!(item_titles(&mut conn, &mine), Vec::<String>::new());
     assert_eq!(archived_titles(&mut conn, &mine), ["PR 7"]);
@@ -6096,7 +6040,7 @@ fn a_merged_pr_archives_and_fires_events_and_a_reopened_one_comes_back() {
 
     set_search_answer(&h, &state_answer(&[(7, "OPEN", "2026-12-05T12:00:00Z", &[])]));
     conn.call("workflow.refresh", json!({})).unwrap();
-    sub.event_until(|kind, data| kind == "inbox.changed" && data["inbox"] == format!("local/{mine}") && data["open"] == 1);
+    sub.event_matching(|kind, data| kind == "inbox.changed" && data["inbox"] == format!("local/{mine}") && data["open"] == 1);
     assert_eq!(item_titles(&mut conn, &mine), ["PR 7"]);
     let shown = conn.call("inbox_item.show", json!({"item": id})).unwrap();
     let kinds: Vec<&str> = shown["events"].as_array().unwrap().iter().map(|e| e["kind"].as_str().unwrap()).collect();
@@ -6205,13 +6149,13 @@ fn a_manual_archive_fires_events_stays_through_new_activity_and_unarchive_clears
     let mut sub = h.conn();
     sub.call("events.subscribe", json!({"topics": ["inbox"]})).unwrap();
     let mine = start_work(&h, &mut conn);
-    sub.event_until(|kind, data| kind == "inbox.changed" && data["inbox"] == format!("local/{mine}") && data["open"] == 1);
+    sub.event_matching(|kind, data| kind == "inbox.changed" && data["inbox"] == format!("local/{mine}") && data["open"] == 1);
     let id = conn.call("inbox_item.list", json!({"inbox": mine})).unwrap()["items"][0]["id"].as_str().unwrap().to_owned();
 
     let archived = conn.call("inbox_item.archive", json!({"item": id})).unwrap();
     assert_eq!((archived["archived"].clone(), archived["archived_actor"].as_str(), archived["archived_reason"].as_str()), (json!(true), Some("manual"), Some("manual")), "{archived}");
-    sub.event_until(|kind, data| kind == "inbox.item" && data["item"] == id.as_str());
-    sub.event_until(|kind, data| kind == "inbox.changed" && data["inbox"] == format!("local/{mine}") && data["open"] == 0);
+    sub.event_matching(|kind, data| kind == "inbox.item" && data["item"] == id.as_str());
+    sub.event_matching(|kind, data| kind == "inbox.changed" && data["inbox"] == format!("local/{mine}") && data["open"] == 0);
 
     set_search_answer(&h, &state_answer(&[(7, "OPEN", "2026-12-05T13:00:00Z", &["bug"])]));
     refresh_and_wait(&h, &mut conn, &mine);
@@ -6256,11 +6200,11 @@ fn an_inbox_and_a_folder_take_tags_through_the_tag_ops_and_inbox_list_shows_them
 
     let edited = conn.call("tag.edit", json!({"kind": "inbox", "id": inbox, "add": ["Work", "ui"]})).unwrap();
     assert_eq!((edited["id"].as_str(), edited["tags"].clone()), (Some(inbox.as_str()), json!(["Work", "ui"])), "{edited}");
-    let event = sub.event_until(|kind, data| kind == "tag.changed" && data["kind"] == "inbox");
+    let event = sub.event_matching(|kind, data| kind == "tag.changed" && data["kind"] == "inbox");
     assert_eq!((event["id"].as_str(), event["tags"].clone()), (Some(inbox.as_str()), json!(["Work", "ui"])), "{event}");
     let set = conn.call("tag.set", json!({"kind": "folder", "id": folder, "tags": ["team"]})).unwrap();
     assert_eq!((set["id"].as_str(), set["tags"].clone()), (Some(folder.as_str()), json!(["team"])), "{set}");
-    let event = sub.event_until(|kind, data| kind == "tag.changed" && data["kind"] == "folder");
+    let event = sub.event_matching(|kind, data| kind == "tag.changed" && data["kind"] == "folder");
     assert_eq!(event["id"], folder.as_str());
 
     let listed = conn.call("inbox.list", json!({})).unwrap();
@@ -6334,7 +6278,7 @@ fn inbox_folders_nest_move_and_hand_their_contents_up_on_delete() {
     let prs = conn.call("inbox_folder.create", json!({"name": "PRs", "parent": work})).unwrap();
     assert_eq!(prs["parent"], work.as_str(), "{prs}");
     let prs = id(&prs);
-    sub.event_until(|kind, data| kind == "inbox.folder.changed" && data["folder"] == prs.as_str() && data["parent"] == work.as_str());
+    sub.event_matching(|kind, data| kind == "inbox.folder.changed" && data["folder"] == prs.as_str() && data["parent"] == work.as_str());
     let bots = id(&conn.call("inbox_folder.create", json!({"name": "Bots", "parent": prs})).unwrap());
     conn.call("tag.edit", json!({"kind": "folder", "id": work, "add": ["work"]})).unwrap();
     conn.call("inbox.create", json!({"title": "Renovate", "folder": bots})).unwrap();
@@ -6352,7 +6296,7 @@ fn inbox_folders_nest_move_and_hand_their_contents_up_on_delete() {
 
     let folded = conn.call("inbox_folder.update", json!({"folder": work, "collapsed": true})).unwrap();
     assert_eq!(folded["collapsed"], true, "{folded}");
-    sub.event_until(|kind, data| kind == "inbox.folder.changed" && data["folder"] == work.as_str() && data["collapsed"] == true);
+    sub.event_matching(|kind, data| kind == "inbox.folder.changed" && data["folder"] == work.as_str() && data["collapsed"] == true);
     let listed = conn.call("inbox.list", json!({})).unwrap();
     let collapsed_of = |listed: &Value, folder: &str| listed["folders"].as_array().unwrap().iter().find(|f| f["id"] == folder).unwrap()["collapsed"].clone();
     assert_eq!((collapsed_of(&listed, &work), collapsed_of(&listed, &prs)), (json!(true), json!(false)), "{listed}");
@@ -6363,7 +6307,7 @@ fn inbox_folders_nest_move_and_hand_their_contents_up_on_delete() {
 
     let deleted = conn.call("inbox_folder.delete", json!({"folder": prs})).unwrap();
     assert_eq!((deleted["moved"].clone(), deleted["moved_folders"].clone()), (json!([]), json!([bots])), "{deleted}");
-    sub.event_until(|kind, data| kind == "inbox.folder.deleted" && data["folder"] == prs.as_str() && data["moved_folders"] == json!([bots]));
+    sub.event_matching(|kind, data| kind == "inbox.folder.deleted" && data["folder"] == prs.as_str() && data["moved_folders"] == json!([bots]));
     let listed = conn.call("inbox.list", json!({})).unwrap();
     assert_eq!(parent_of(&listed, &bots), json!(work), "its folder moved up into the deleted folder's parent: {listed}");
     assert_eq!(listed["inboxes"][0]["folder"], bots.as_str(), "the inbox stays in its folder");
@@ -6379,14 +6323,14 @@ fn inboxes_and_folders_are_made_changed_and_deleted_through_their_ops_and_say_so
     let folder = conn.call("inbox_folder.create", json!({"name": "Review"})).unwrap();
     let folder_id = folder["id"].as_str().unwrap().to_owned();
     assert_eq!((folder["machine"].as_str(), folder["name"].as_str()), (Some("local"), Some("Review")), "{folder}");
-    sub.event_until(|kind, data| kind == "inbox.folder.changed" && data["folder"] == folder_id.as_str());
+    sub.event_matching(|kind, data| kind == "inbox.folder.changed" && data["folder"] == folder_id.as_str());
 
     let first = conn.call("inbox.create", json!({"title": "First", "folder": folder_id})).unwrap();
     let second = conn.call("inbox.create", json!({"title": "Second"})).unwrap();
     let (first_id, second_id) = (first["id"].as_str().unwrap().to_owned(), second["id"].as_str().unwrap().to_owned());
     assert_ne!(first_id, second_id);
     assert_eq!(first["folder"], folder_id.as_str());
-    sub.event_until(|kind, data| kind == "inbox.changed" && data["inbox"] == first_id.as_str() && data["title"] == "First");
+    sub.event_matching(|kind, data| kind == "inbox.changed" && data["inbox"] == first_id.as_str() && data["title"] == "First");
 
     let renamed = conn.call("inbox.update", json!({"inbox": first_id, "title": "Renamed"})).unwrap();
     assert_eq!((renamed["id"].as_str(), renamed["title"].as_str(), renamed["folder"].clone()), (Some(first_id.as_str()), Some("Renamed"), json!(folder_id)), "the id stays: {renamed}");
@@ -6403,13 +6347,13 @@ fn inboxes_and_folders_are_made_changed_and_deleted_through_their_ops_and_say_so
     // Deleting a folder moves its inboxes out of it and keeps them.
     let deleted = conn.call("inbox_folder.delete", json!({"folder": folder_id})).unwrap();
     assert_eq!(deleted["moved"], json!([second_id]), "{deleted}");
-    sub.event_until(|kind, data| kind == "inbox.folder.deleted" && data["folder"] == folder_id.as_str());
+    sub.event_matching(|kind, data| kind == "inbox.folder.deleted" && data["folder"] == folder_id.as_str());
     let listed = conn.call("inbox.list", json!({})).unwrap();
     assert_eq!((listed["inboxes"].as_array().unwrap().len(), listed["folders"].clone()), (2, json!([])), "{listed}");
     assert!(listed["inboxes"].as_array().unwrap().iter().all(|row| row["folder"].is_null()));
 
     conn.call("inbox.delete", json!({"inbox": second_id})).unwrap();
-    sub.event_until(|kind, data| kind == "inbox.deleted" && data["inbox"] == second_id.as_str());
+    sub.event_matching(|kind, data| kind == "inbox.deleted" && data["inbox"] == second_id.as_str());
     assert_eq!(kind(&conn.call("inbox.delete", json!({"inbox": second_id})).unwrap_err()), "not_found");
     assert_eq!(kind(&conn.call("inbox_folder.delete", json!({"folder": folder_id})).unwrap_err()), "not_found");
 }
@@ -6740,7 +6684,7 @@ fn a_script_that_throws_drops_its_message_and_a_script_that_does_not_compile_nev
 
     // A file edit with a script that does not compile: the last good workflow stays, and the error file and config.invalid say why.
     write_workflow(&h, "work", &split_workflow(&app, &other, "return (;"));
-    let invalid = sub.event_until(|kind, data| kind == "config.invalid" && data["file"] == workflow_file(&h, "work").to_str().unwrap());
+    let invalid = sub.event_matching(|kind, data| kind == "config.invalid" && data["file"] == workflow_file(&h, "work").to_str().unwrap());
     assert!(invalid["error"].as_str().unwrap().contains("by-repo"), "{invalid}");
     assert!(std::fs::read_to_string(h.paths.data_home.join("workflows/personal--work.error")).unwrap().contains("by-repo"));
     assert_eq!(inbox_count(&mut conn, &app), 2, "the last good workflow still runs");
@@ -8430,7 +8374,7 @@ fn the_user_in_daemon_json_reloads_live_and_owns_private_memories() {
     std::fs::write(&file, json!({"user": "hayden-home"}).to_string()).unwrap();
     // user.set wrote the file too, and the watcher's event for that write can come after this edit: take events until one
     // carries the edit.
-    sub.event_until(|kind, _| kind == "config.changed" && conn.call("user.show", json!({})).unwrap()["user"] == "hayden-home");
+    sub.event_matching(|kind, _| kind == "config.changed" && conn.call("user.show", json!({})).unwrap()["user"] == "hayden-home");
     assert_eq!(ids(&mut conn, json!({})), [shared["id"].as_str().unwrap()], "another user's private memory is left out");
     assert_eq!(ids(&mut conn, json!({"include_private": true})).len(), 2);
     let recalled = conn.call("memory.recall", json!({"repo": "acme/app"})).unwrap();
@@ -8438,7 +8382,7 @@ fn the_user_in_daemon_json_reloads_live_and_owns_private_memories() {
     assert_eq!(conn.call("memory.show", json!({"id": mine["id"]})).unwrap()["memory"]["title"], "I like short commits", "an id still reads it");
 
     std::fs::write(&file, r#"{"user": ""}"#).unwrap();
-    sub.event_until(|kind, _| kind == "config.invalid");
+    sub.event_matching(|kind, _| kind == "config.invalid");
     assert_eq!(conn.call("user.show", json!({})).unwrap()["user"], "hayden-home", "a bad edit keeps the last good user");
 }
 
@@ -8517,12 +8461,12 @@ fn actions_yml_edits_apply_live_and_a_bad_edit_keeps_the_last_good_actions() {
     let error_file = h.paths.config_home.join("actions.error");
 
     write_actions_json(&h, json!([{"id": "one", "label": "One", "type": "shell", "command": "true"}]));
-    let changed = sub.event_until(|kind, _| kind == "action.changed");
+    let changed = sub.event_matching(|kind, _| kind == "action.changed");
     assert_eq!((changed["machine"].as_str(), changed["error"].clone()), (Some("local"), Value::Null));
     assert_eq!(action_ids(&mut conn, json!({})), ["one"], "applied without a restart");
 
     write_actions(&h, "actions:\n  - {id: two, label: Two, type: run, command: x}\n");
-    let invalid = sub.event_until(|kind, _| kind == "config.invalid");
+    let invalid = sub.event_matching(|kind, _| kind == "config.invalid");
     assert_eq!(invalid["file"], "actions.yml");
     assert!(invalid["error"].as_str().unwrap().contains("type"), "{invalid}");
     assert!(std::fs::read_to_string(&error_file).unwrap().contains("actions.yml"));
@@ -8530,7 +8474,7 @@ fn actions_yml_edits_apply_live_and_a_bad_edit_keeps_the_last_good_actions() {
     assert!(conn.call("action.list", json!({})).unwrap()["error"].as_str().unwrap().contains("actions.yml"));
 
     write_actions_json(&h, json!([{"id": "two", "label": "Two", "type": "shell", "command": "true"}]));
-    let fixed = sub.event_until(|kind, data| kind == "action.changed" && data["error"].is_null());
+    let fixed = sub.event_matching(|kind, data| kind == "action.changed" && data["error"].is_null());
     assert_eq!(fixed["error"], Value::Null);
     assert!(!error_file.exists(), "a good file removes the error file");
     assert_eq!(action_ids(&mut conn, json!({})), ["two"]);
@@ -8865,7 +8809,7 @@ fn a_turns_status_changes_carry_no_items_so_the_streamed_feed_survives_them() {
     let bare = bare(&id).to_owned();
     let mut feed: Vec<Value> = Vec::new();
     let mut statuses = Vec::new();
-    sub.event_until(|kind, data| {
+    sub.event_matching(|kind, data| {
         if !data["session"].as_str().is_some_and(|s| s.ends_with(&bare)) {
             return false;
         }
@@ -9111,7 +9055,7 @@ fn an_extra_agent_terminal_has_its_own_conversation_that_survives_a_daemon_resta
         }
     };
     conn.call("conversation.send", json!({"session": id, "terminal": "claude-2", "text": "make a file"})).unwrap();
-    let item = sub.event_until(|kind, data| kind == "conversation.item" && data["item"]["kind"] == "user");
+    let item = sub.event_matching(|kind, data| kind == "conversation.item" && data["item"]["kind"] == "user");
     assert_eq!(item["terminal"], "claude-2", "{item}");
     extra_until(&mut conn, &|v| v["status"] == "blocked");
     conn.call("conversation.answer", json!({"session": id, "terminal": "claude-2", "request": "r1", "allow": true})).unwrap();
@@ -9504,9 +9448,9 @@ fn the_last_deltas_of_a_burst_go_out_without_waiting_for_the_next_record() {
     let mut sub = h.conn();
     sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
     conn.call("conversation.send", json!({"session": id, "text": "go"})).unwrap();
-    let whole = sub.event_until(|kind, data| kind == "conversation.item" && data["item"]["text"] == "abcd");
+    let whole = sub.event_matching(|kind, data| kind == "conversation.item" && data["item"]["text"] == "abcd");
     assert_eq!(whole["item"]["streaming"], true, "the whole burst went out while the answer still streams: {whole}");
-    let settled = sub.event_until(|kind, data| kind == "conversation.item" && data["item"]["kind"] == "assistant" && data["item"]["streaming"].is_null());
+    let settled = sub.event_matching(|kind, data| kind == "conversation.item" && data["item"]["kind"] == "assistant" && data["item"]["streaming"].is_null());
     assert_eq!(settled["item"]["text"], "abcd", "the turn's end settles the answer for clients too: {settled}");
 }
 
@@ -10239,7 +10183,7 @@ fn stopping_a_session_ends_each_agents_conversation_process_and_what_it_started(
         sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
         conn.call("session.stop", json!({"session": id})).unwrap();
         let bare = id.rsplit('/').next().unwrap().to_owned();
-        sub.event_until(|kind, data| kind == "conversation.changed" && data["session"].as_str().is_some_and(|s| s.ends_with(&bare)) && data["status"] == "stopped");
+        sub.event_matching(|kind, data| kind == "conversation.changed" && data["session"].as_str().is_some_and(|s| s.ends_with(&bare)) && data["status"] == "stopped");
         let stopped = conn.call("conversation.show", json!({"session": id})).unwrap();
         assert_eq!(stopped["status"], "stopped", "{name}: the conversation shows the stop: {stopped}");
         assert!(stopped["turn_started_at"].is_null() && stopped["activity"].is_null(), "{name}: a stopped conversation has no live turn: {stopped}");
@@ -11470,7 +11414,7 @@ fn an_acp_agent_offers_its_own_modes_models_and_commands_and_gets_ktrls_mcp_serv
     sub.call("events.subscribe", json!({"topics": ["config"]})).unwrap();
     std::fs::create_dir_all(&h.paths.config_home).unwrap();
     std::fs::write(h.paths.config_home.join("daemon.json"), json!({"agent_wiring": {"gemini": {"mcp": true}}}).to_string()).unwrap();
-    sub.event_until(|kind, _| kind == "config.changed");
+    sub.event_matching(|kind, _| kind == "config.changed");
     let folder = h.folder("acpmodes");
     let bin = h.dir.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -11537,7 +11481,7 @@ fn an_agents_open_in_setting_picks_the_view_its_new_sessions_and_tabs_start_in()
     let file = h.paths.config_home.join("daemon.json");
     std::fs::create_dir_all(&h.paths.config_home).unwrap();
     std::fs::write(&file, json!({"agents": {"open_in": {"claude": "conversation"}}}).to_string()).unwrap();
-    sub.event_until(|kind, _| kind == "config.changed");
+    sub.event_matching(|kind, _| kind == "config.changed");
     let detected = conn.call("agent.detect", json!({"commands": ["claude", "aider"]})).unwrap();
     assert_eq!(detected["agents"][0]["view"], json!({"current": "conversation"}), "a daemon.json edit applies live");
     assert!(detected["agents"][1]["view"]["unavailable"].as_str().is_some_and(|why| why.contains("no conversation view")), "{detected}");
@@ -11584,7 +11528,7 @@ fn a_session_whose_agent_starts_in_the_conversation_view_has_its_checkout_truste
     std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::create_dir_all(&h.paths.config_home).unwrap();
     std::fs::write(h.paths.config_home.join("daemon.json"), json!({"agents": {"open_in": {"claude": "conversation"}}}).to_string()).unwrap();
-    sub.event_until(|kind, _| kind == "config.changed");
+    sub.event_matching(|kind, _| kind == "config.changed");
     let config = h.paths.data_home.join("claude/.claude.json");
     std::fs::create_dir_all(config.parent().unwrap()).unwrap();
     std::fs::write(&config, json!({"numStartups": 3}).to_string()).unwrap();

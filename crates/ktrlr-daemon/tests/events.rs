@@ -1,13 +1,14 @@
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::Write;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use ktrlr_daemon::{Daemon, DaemonOptions, Listener, Stream};
+use ktrlr_daemon::{Daemon, DaemonOptions};
 use ktrlr_proto::{GENERATION, Paths};
 use serde_json::{Value, json};
 
-const TIMEOUT: Duration = Duration::from_secs(5);
+mod common;
+use common::Conn;
 
 struct Harness {
     _dir: tempfile::TempDir,
@@ -22,9 +23,7 @@ impl Harness {
     }
 
     fn start_with(tune: impl FnOnce(&mut DaemonOptions)) -> Self {
-        // /tmp keeps the socket path under sun_path's limit; Windows' temp folder is short enough.
-        let tmp = if cfg!(windows) { std::env::temp_dir() } else { "/tmp".into() };
-        let dir = tempfile::Builder::new().prefix("kd").tempdir_in(tmp).unwrap();
+        let dir = common::socket_tempdir("kd");
         let paths = Paths::under(dir.path());
         std::fs::create_dir_all(&paths.run_dir).unwrap();
         // The Drive watch starts on a thread of its own at no set time, and it publishes drive.changed when it makes the
@@ -37,17 +36,12 @@ impl Harness {
         let mut options = DaemonOptions::new(paths.clone());
         tune(&mut options);
         let daemon = Daemon::open(options).unwrap();
-        let listener = Listener::bind(&paths.socket).unwrap();
-        let serving = daemon.clone();
-        let server = Some(std::thread::spawn(move || serving.serve(listener)));
+        let server = Some(common::serve(&daemon, &paths));
         Harness { _dir: dir, paths, daemon, server }
     }
 
     fn connect(&self) -> Conn {
-        let stream = Stream::connect(&self.paths.socket).unwrap();
-        stream.set_read_timeout(Some(TIMEOUT)).unwrap();
-        stream.set_write_timeout(Some(TIMEOUT)).unwrap();
-        Conn { reader: BufReader::new(stream.try_clone().unwrap()), stream, next_id: 0 }
+        Conn::connect(&self.paths.socket)
     }
 
     fn greeted(&self, caller: Option<&str>) -> Conn {
@@ -71,42 +65,7 @@ impl Drop for Harness {
     }
 }
 
-struct Conn {
-    stream: Stream,
-    reader: BufReader<Stream>,
-    next_id: u64,
-}
-
 impl Conn {
-    fn send(&mut self, value: &Value) {
-        writeln!(self.stream, "{value}").unwrap();
-    }
-
-    fn read(&mut self) -> Value {
-        let mut line = String::new();
-        let n = self.reader.read_line(&mut line).expect("a line before the read timeout");
-        assert!(n > 0, "the connection closed");
-        serde_json::from_str(&line).unwrap()
-    }
-
-    fn at_eof(&mut self) -> bool {
-        let mut line = String::new();
-        matches!(self.reader.read_line(&mut line), Ok(0))
-    }
-
-    /// The `result`, or the `error` object as `Err`.
-    fn call(&mut self, method: &str, params: Value) -> Result<Value, Value> {
-        self.next_id += 1;
-        let id = self.next_id;
-        self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
-        let mut reply = self.read();
-        assert_eq!(reply["id"], json!(id));
-        match reply.get_mut("error") {
-            Some(error) => Err(error.take()),
-            None => Ok(reply["result"].take()),
-        }
-    }
-
     /// Every line up to the one that shows the task `end` was created: its `task.created` event, or a `missed` snapshot that holds it.
     /// Events arrive in order, so a test writes `end` last and knows it has seen everything before it, however slow the daemon is.
     fn lines_until_created(&mut self, end: &str) -> Vec<Value> {

@@ -3,8 +3,6 @@
 
 #![cfg(unix)]
 
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -13,7 +11,8 @@ use ktrlr_proto::Paths;
 use runs::{Links, Run, RunStore, Status, Step, StepStatus, Timestamp};
 use serde_json::{Value, json};
 
-const TIMEOUT: Duration = Duration::from_secs(10);
+mod common;
+use common::{Conn, TIMEOUT};
 
 struct Harness {
     _dir: tempfile::TempDir,
@@ -28,7 +27,7 @@ impl Harness {
 
     /// Starts a daemon after `prepare` has written to the data folder's run store, as an earlier daemon would have.
     fn start_with(prepare: impl FnOnce(&mut RunStore)) -> Self {
-        let dir = tempfile::Builder::new().prefix("kr").tempdir_in("/tmp").unwrap();
+        let dir = common::socket_tempdir("kr");
         let paths = Paths::under(dir.path());
         std::fs::create_dir_all(&paths.run_dir).unwrap();
         std::fs::create_dir_all(&paths.data_home).unwrap();
@@ -36,18 +35,12 @@ impl Harness {
         prepare(&mut store);
         drop(store);
         let daemon = Daemon::open(DaemonOptions::new(paths.clone())).unwrap();
-        let listener = UnixListener::bind(&paths.socket).unwrap();
-        let serving = daemon.clone();
-        std::thread::spawn(move || serving.serve(listener));
+        common::serve(&daemon, &paths);
         Harness { _dir: dir, paths, daemon }
     }
 
     fn conn(&self) -> Conn {
-        let stream = UnixStream::connect(&self.paths.socket).unwrap();
-        stream.set_read_timeout(Some(TIMEOUT)).unwrap();
-        let mut conn = Conn { reader: BufReader::new(stream.try_clone().unwrap()), stream, next_id: 0 };
-        conn.call("hello", json!({})).unwrap();
-        conn
+        Conn::greeted(&self.paths.socket)
     }
 }
 
@@ -57,41 +50,7 @@ impl Drop for Harness {
     }
 }
 
-struct Conn {
-    stream: UnixStream,
-    reader: BufReader<UnixStream>,
-    next_id: u64,
-}
-
 impl Conn {
-    fn read(&mut self) -> Value {
-        let mut line = String::new();
-        assert!(self.reader.read_line(&mut line).expect("a line in time") > 0, "the connection closed");
-        serde_json::from_str(&line).unwrap()
-    }
-
-    fn call(&mut self, method: &str, params: Value) -> Result<Value, Value> {
-        self.next_id += 1;
-        writeln!(self.stream, "{}", json!({"jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params})).unwrap();
-        let mut reply = self.read();
-        match reply.get_mut("error") {
-            Some(error) => Err(error.take()),
-            None => Ok(reply["result"].take()),
-        }
-    }
-
-    /// The next event that `pick` accepts, skipping others.
-    fn event_until(&mut self, mut pick: impl FnMut(&str, &Value) -> bool) -> Value {
-        let deadline = Instant::now() + TIMEOUT;
-        while Instant::now() < deadline {
-            let line = self.read();
-            if line["method"] == "event" && pick(line["params"]["type"].as_str().unwrap(), &line["params"]["data"]) {
-                return line["params"]["data"].clone();
-            }
-        }
-        panic!("no matching event");
-    }
-
     fn exec(&mut self, argv: &[&str]) -> Value {
         self.call("run.exec", json!({"argv": argv})).unwrap()["run"].clone()
     }
@@ -156,14 +115,14 @@ fn a_failing_command_keeps_both_streams_in_order_and_sends_log_events_while_it_r
     assert_eq!((run["kind"].as_str(), run["machine"].as_str(), run["status"].as_str()), (Some("command"), Some("local"), Some("running")));
     assert_eq!(run["title"], format!("sh -c {script}"));
 
-    let created = sub.event_until(|kind, _| kind == "run.created");
+    let created = sub.event_matching(|kind, _| kind == "run.created");
     assert_eq!(created["run"]["id"], id.as_str());
-    let first = sub.event_until(|kind, data| kind == "run.log" && data["lines"].as_array().unwrap().iter().any(|l| l["text"] == "out1"));
+    let first = sub.event_matching(|kind, data| kind == "run.log" && data["lines"].as_array().unwrap().iter().any(|l| l["text"] == "out1"));
     assert_eq!(first["run_id"], id.as_str());
     let while_running = conn.call("run.show", json!({"run": id})).unwrap();
     assert_eq!(while_running["run"]["status"], "running", "the first lines arrive before the command ends");
 
-    let ended = sub.event_until(|kind, data| kind == "run.updated" && data["run"]["status"] == "failed");
+    let ended = sub.event_matching(|kind, data| kind == "run.updated" && data["run"]["status"] == "failed");
     assert_eq!(ended["run"]["error"], "the command exited with code 3");
     assert_eq!(ended["steps"][0]["exit_code"], 3);
 
@@ -255,7 +214,7 @@ fn cancel_ends_a_run_quickly_and_kills_the_whole_process_group() {
         assert!(Instant::now() < gone, "the background process is still there");
         std::thread::sleep(Duration::from_millis(20));
     }
-    sub.event_until(|kind, data| kind == "run.updated" && data["run"]["status"] == "cancelled");
+    sub.event_matching(|kind, data| kind == "run.updated" && data["run"]["status"] == "cancelled");
 
     assert_eq!(kind(&conn.call("run.cancel", json!({"run": id})).unwrap_err()), "conflict");
     assert_eq!(kind(&conn.call("run.cancel", json!({"run": "r-nope"})).unwrap_err()), "not_found");

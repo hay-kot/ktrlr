@@ -1,14 +1,14 @@
 //! Plugin collections, their problems and the per-machine switches, over the socket.
 
-use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use ktrlr_daemon::{Daemon, DaemonOptions, Listener, Stream};
-use ktrlr_proto::{GENERATION, Paths};
+use ktrlr_daemon::{Daemon, DaemonOptions};
+use ktrlr_proto::Paths;
 use serde_json::{Value, json};
 
-const TIMEOUT: Duration = Duration::from_secs(30);
+mod common;
+use common::{Conn, wait_for};
 
 struct Harness {
     dir: tempfile::TempDir,
@@ -24,9 +24,7 @@ impl Harness {
 
     /// Like `start`, with `setup` run on the paths before the daemon opens, so its first read sees the files.
     fn start_with(config: Option<Value>, setup: impl FnOnce(&Paths)) -> Self {
-        // /tmp keeps the socket path under sun_path's limit; Windows' temp folder is short enough.
-        let tmp = if cfg!(windows) { std::env::temp_dir() } else { "/tmp".into() };
-        let dir = tempfile::Builder::new().prefix("kp").tempdir_in(tmp).unwrap();
+        let dir = common::socket_tempdir("kp");
         let paths = Paths::under(dir.path());
         std::fs::create_dir_all(&paths.run_dir).unwrap();
         std::fs::create_dir_all(&paths.config_home).unwrap();
@@ -37,19 +35,12 @@ impl Harness {
         let mut options = DaemonOptions::new(paths.clone());
         options.built_in_plugin = false;
         let daemon = Daemon::open(options).unwrap();
-        let listener = Listener::bind(&paths.socket).unwrap();
-        let serving = daemon.clone();
-        std::thread::spawn(move || serving.serve(listener));
+        common::serve(&daemon, &paths);
         Harness { dir, paths, daemon }
     }
 
     fn conn(&self) -> Conn {
-        let stream = Stream::connect(&self.paths.socket).unwrap();
-        stream.set_read_timeout(Some(TIMEOUT)).unwrap();
-        stream.set_write_timeout(Some(TIMEOUT)).unwrap();
-        let mut conn = Conn { reader: BufReader::new(stream.try_clone().unwrap()), stream, next_id: 0 };
-        conn.call("hello", json!({"generation": GENERATION})).unwrap();
-        conn
+        Conn::greeted(&self.paths.socket)
     }
 
     fn dir(&self, name: &str) -> PathBuf {
@@ -69,53 +60,9 @@ impl Drop for Harness {
     }
 }
 
-struct Conn {
-    stream: Stream,
-    reader: BufReader<Stream>,
-    next_id: u64,
-}
-
 impl Conn {
-    fn read(&mut self) -> Value {
-        let mut line = String::new();
-        let n = self.reader.read_line(&mut line).expect("a line before the read timeout");
-        assert!(n > 0, "the connection closed");
-        serde_json::from_str(&line).unwrap()
-    }
-
-    fn call(&mut self, method: &str, params: Value) -> Result<Value, Value> {
-        self.next_id += 1;
-        let id = self.next_id;
-        writeln!(self.stream, "{}", json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})).unwrap();
-        loop {
-            let mut reply = self.read();
-            if reply["id"] != json!(id) {
-                continue;
-            }
-            return match reply.get_mut("error") {
-                Some(error) => Err(error.take()),
-                None => Ok(reply["result"].take()),
-            };
-        }
-    }
-
     fn event_until(&mut self, kind: &str) -> Value {
-        let deadline = Instant::now() + TIMEOUT;
-        while Instant::now() < deadline {
-            let line = self.read();
-            if line["method"] == "event" && line["params"]["type"] == kind {
-                return line["params"]["data"].clone();
-            }
-        }
-        panic!("no {kind} event");
-    }
-}
-
-fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + TIMEOUT;
-    while !done() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(50));
+        self.event_matching(|event, _| event == kind)
     }
 }
 

@@ -1,0 +1,110 @@
+//! What every daemon test binary shares: a socket-safe temp folder, a serving thread and a JSON-RPC connection.
+
+// Each `tests/*.rs` file is its own binary and uses a different part of this module.
+#![allow(dead_code)]
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use ktrlr_daemon::{Daemon, Listener, Stream};
+use ktrlr_proto::{GENERATION, Paths};
+use serde_json::{Value, json};
+
+/// Generous on purpose: tests run while other sessions build, and on macOS a daemon waits seconds for its FSEvents streams.
+pub const TIMEOUT: Duration = Duration::from_secs(30);
+
+/// A temp folder whose socket path stays under `sun_path`'s limit: macOS' own temp folder is too long for it, Windows' is short enough.
+pub fn socket_tempdir(prefix: &str) -> tempfile::TempDir {
+    let tmp = if cfg!(windows) { std::env::temp_dir() } else { "/tmp".into() };
+    tempfile::Builder::new().prefix(prefix).tempdir_in(tmp).unwrap()
+}
+
+/// Binds the daemon's socket and serves it on a thread of its own.
+pub fn serve(daemon: &Daemon, paths: &Paths) -> JoinHandle<anyhow::Result<()>> {
+    let listener = Listener::bind(&paths.socket).unwrap();
+    let serving = daemon.clone();
+    std::thread::spawn(move || serving.serve(listener))
+}
+
+/// Polls `done` until it holds, panicking with `what` after `TIMEOUT`.
+#[track_caller]
+pub fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + TIMEOUT;
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+pub struct Conn {
+    pub stream: Stream,
+    pub reader: BufReader<Stream>,
+    pub next_id: u64,
+}
+
+impl Conn {
+    /// A connection that has not said hello yet.
+    pub fn connect(socket: &Path) -> Conn {
+        let stream = Stream::connect(socket).unwrap();
+        stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+        stream.set_write_timeout(Some(TIMEOUT)).unwrap();
+        Conn { reader: BufReader::new(stream.try_clone().unwrap()), stream, next_id: 0 }
+    }
+
+    /// A connection that has said hello with the current generation.
+    pub fn greeted(socket: &Path) -> Conn {
+        let mut conn = Conn::connect(socket);
+        conn.call("hello", json!({"generation": GENERATION})).unwrap();
+        conn
+    }
+
+    pub fn send(&mut self, value: &Value) {
+        writeln!(self.stream, "{value}").unwrap();
+    }
+
+    #[track_caller]
+    pub fn read(&mut self) -> Value {
+        let mut line = String::new();
+        let n = self.reader.read_line(&mut line).expect("a line before the read timeout");
+        assert!(n > 0, "the connection closed");
+        serde_json::from_str(&line).unwrap()
+    }
+
+    pub fn at_eof(&mut self) -> bool {
+        let mut line = String::new();
+        matches!(self.reader.read_line(&mut line), Ok(0))
+    }
+
+    /// The `result`, or the `error` object as `Err`. Events that arrive before the reply are dropped.
+    #[track_caller]
+    pub fn call(&mut self, method: &str, params: Value) -> Result<Value, Value> {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        loop {
+            let mut reply = self.read();
+            if reply["id"] != json!(id) {
+                continue;
+            }
+            return match reply.get_mut("error") {
+                Some(error) => Err(error.take()),
+                None => Ok(reply["result"].take()),
+            };
+        }
+    }
+
+    /// The data of the next event that `pick` accepts, skipping the others.
+    #[track_caller]
+    pub fn event_matching(&mut self, mut pick: impl FnMut(&str, &Value) -> bool) -> Value {
+        let deadline = Instant::now() + TIMEOUT;
+        while Instant::now() < deadline {
+            let line = self.read();
+            if line["method"] == "event" && pick(line["params"]["type"].as_str().unwrap(), &line["params"]["data"]) {
+                return line["params"]["data"].clone();
+            }
+        }
+        panic!("no matching event");
+    }
+}
