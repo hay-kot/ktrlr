@@ -260,7 +260,7 @@ fn install_failed(message: impl Into<String>) -> RpcError {
 }
 
 /// A platform name as the app updater writes it (`<os>-<arch>`), for this build.
-fn own_platform() -> Option<&'static str> {
+pub(crate) fn own_platform() -> Option<&'static str> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("macos", "aarch64") => Some("macos-aarch64"),
         ("macos", "x86_64") => Some("macos-x86_64"),
@@ -282,17 +282,20 @@ fn platform_of(uname: &str) -> Option<&'static str> {
     }
 }
 
-/// The part of a release's `latest.json` that names its ktrl builds.
+/// The part of a release's `latest.json` or a channel's manifest that names its ktrl builds.
 #[derive(Deserialize)]
-struct Manifest {
+pub(crate) struct Manifest {
+    /// The release's version. A channel manifest always has it.
     #[serde(default)]
-    ktrl: std::collections::BTreeMap<String, Asset>,
+    pub(crate) version: Option<String>,
+    #[serde(default)]
+    pub(crate) ktrl: std::collections::BTreeMap<String, Asset>,
 }
 
 #[derive(Deserialize)]
-struct Asset {
-    url: String,
-    sha256: String,
+pub(crate) struct Asset {
+    pub(crate) url: String,
+    pub(crate) sha256: String,
 }
 
 /// `hc exec --json`'s answer, as it prints it (output in base64).

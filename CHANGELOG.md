@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### CLI
+
+#### Features
+
+- [CLI only] `ktrl update` brings a ktrl on a computer with no Ktrlr app to the newest build of its release channel. It never installs an older version, and `--channel dev|stable` picks the channel and keeps it in daemon.json. Try it: `ktrl update --channel dev`
+
+### Platforms
+
+#### Features
+
+- The install script takes `--channel dev|stable` and installs Stable by default (Dev until a first build is promoted). It tries the download of the channel's manifest a second time when the first fails.
+
 ## [0.1.217] - 2026-12-10
 
 ### Plugins

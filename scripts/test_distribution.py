@@ -4,6 +4,7 @@ Run: uv run --no-project python -m unittest discover -s scripts -p test_distribu
 """
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -90,7 +91,7 @@ for a; do
   if [ "$prev" = -o ]; then out=$a; else case $a in -*) ;; *) url=$a ;; esac; fi
   prev=$a
 done
-case $url in */latest.json) cp "{manifest}" "$out" ;; release) cp "{archive}" "$out" ;; *) exit 97 ;; esac''')
+case $url in */download/channels/stable.json) cp "{manifest}" "$out" ;; release) cp "{archive}" "$out" ;; *) exit 97 ;; esac''')
         installed = home / "Applications/Ktrlr.app/Contents/Info.plist"
         installed.parent.mkdir(parents=True)
         installed.write_bytes(b"previous installed app")
@@ -120,8 +121,9 @@ printf 'dev PATH added' >> "$3"''')
                                 capture_output=True, text=True, check=False)
         return result, installed.read_bytes(), log.read_text().splitlines(), plist_log.exists(), plist
 
-    def linux_installer(self, prepare):
-        """Runs install.sh as Linux in a scratch HOME after `prepare(data)` set up ~/.local/share."""
+    def linux_installer(self, prepare, args=(), channels=("stable",), flaky=0):
+        """Runs install.sh as Linux in a scratch HOME after `prepare(data)` set up ~/.local/share. Only the `channels`
+        manifests exist, and the first `flaky` manifest fetches fail."""
         home = self.bin / "home"
         data = home / ".local/share"
         data.mkdir(parents=True)
@@ -147,10 +149,21 @@ for a; do
   if [ "$prev" = -o ]; then out=$a; else case $a in -*) ;; *) url=$a ;; esac; fi
   prev=$a
 done
-case $url in */latest.json) cp "{manifest}" "$out" ;; release) cp "{archive}" "$out" ;; *) exit 97 ;; esac''')
+echo "$url" >> "{self.bin}/curl.log"
+case $url in
+  */download/channels/*.json)
+    fails=$(cat "{self.bin}/flaky" 2>/dev/null || echo 0)
+    if [ "$fails" -gt 0 ]; then echo $((fails - 1)) > "{self.bin}/flaky"; exit 22; fi
+    channel=${{url##*/}}
+    case " {' '.join(channels)} " in *" ${{channel%.json}} "*) cp "{manifest}" "$out" ;; *) exit 22 ;; esac ;;
+  release) cp "{archive}" "$out" ;;
+  *) exit 97 ;;
+esac''')
+        (self.bin / "flaky").write_text(str(flaky))
         env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", TEST_OS="Linux", TEST_ARCH="x86_64", HOME=str(home))
         env.pop("XDG_DATA_HOME", None)
-        result = subprocess.run(["sh", str(ROOT / "distribution/install.sh")], cwd=ROOT, env=env,
+        env.pop("XDG_CONFIG_HOME", None)
+        result = subprocess.run(["sh", str(ROOT / "distribution/install.sh"), *args], cwd=ROOT, env=env,
                                 capture_output=True, text=True, check=False)
         return result, home, data
 
@@ -178,6 +191,54 @@ case $url in */latest.json) cp "{manifest}" "$out" ;; release) cp "{archive}" "$
         desktop = (data / "applications/ktrlr.desktop").read_text()
         self.assertIn(f"Exec={home}/.local/bin/ktrlr %u", desktop)
         self.assertIn("MimeType=x-scheme-handler/ktrlr;", desktop, "ktrlr:// links open the app")
+
+    def curl_log(self):
+        return (self.bin / "curl.log").read_text().splitlines()
+
+    def test_linux_installer_reads_stable_by_default_and_writes_no_channel(self):
+        result, home, data = self.linux_installer(lambda data: None)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(self.curl_log()[0].endswith("/download/channels/stable.json"))
+        self.assertFalse((home / ".config/ktrlr").exists(), "the app settles its own channel")
+
+    def test_linux_installer_takes_dev_while_nothing_is_stable(self):
+        result, home, data = self.linux_installer(lambda data: None, channels=("dev",))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("No Stable release", result.stdout)
+        self.assertEqual([u.rsplit("/", 1)[1] for u in self.curl_log()[:3]], ["stable.json", "stable.json", "dev.json"])
+        self.assertFalse((home / ".config/ktrlr").exists())
+
+    def test_linux_installer_never_swaps_a_picked_channel(self):
+        result, home, data = self.linux_installer(lambda data: None, args=("--channel", "stable"), channels=("dev",))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("cannot read the stable channel", result.stderr)
+        self.assertNotIn("dev.json", " ".join(self.curl_log()))
+
+    def test_linux_installer_retries_the_manifest_once(self):
+        result, home, data = self.linux_installer(lambda data: None, flaky=1)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual([u.rsplit("/", 1)[1] for u in self.curl_log()[:2]], ["stable.json", "stable.json"])
+
+    def test_linux_installer_writes_a_picked_channel_only_into_new_files(self):
+        def prepare(data):
+            config = data.parent.parent / ".config/ktrlr"
+            config.mkdir(parents=True)
+            (config / "settings.json").write_text('{"theme": "mine"}')
+        result, home, data = self.linux_installer(prepare, args=("--channel=dev",), channels=("dev",))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        config = home / ".config/ktrlr"
+        self.assertEqual((config / "settings.json").read_text(), '{"theme": "mine"}', "an existing file keeps its channel")
+        self.assertIn("settings.json exists", result.stdout)
+        self.assertEqual(json.loads((config / "daemon.json").read_text()), {"updates": {"channel": "dev"}})
+
+    def test_linux_installer_refuses_an_unknown_channel_or_argument(self):
+        for args, message in [(("--channel", "beta"), "no channel beta"), (("--channel",), "--channel needs"), (("--yes",), "unknown argument --yes")]:
+            with self.subTest(args=args):
+                self.setUp()
+                result, home, data = self.linux_installer(lambda data: None, args=args)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(message, result.stderr)
+                self.assertFalse((self.bin / "curl.log").exists(), "it stops before any download")
 
     def test_linux_installer_refuses_an_app_folder_that_holds_daemon_data_or_a_core(self):
         for kept in ["machine_id", "sessions.db", "core", "bin"]:
@@ -267,7 +328,7 @@ case $url in */latest.json) cp "{manifest}" "$out" ;; release) cp "{archive}" "$
         self.assertIsNotNone(ps1_default)
         self.assertEqual(ps1_default.group(1), sh_default.group(1))
         self.assertIn('"$releases/latest/download/latest.json"', ps1)
-        self.assertIn('"$releases/latest/download/latest.json"', sh)
+        self.assertIn('"$releases/download/channels/$1.json"', sh, "install.sh reads a channel's manifest (release channels, section 6)")
         release = (ROOT / "scripts/release").read_text()
         repo = re.search(r"repo=\$\{KTRLR_RELEASE_REPO:-([^}]+)\}", release).group(1)
         self.assertEqual(ps1_default.group(1), f"https://github.com/{repo}/releases", "the release the gate publishes")

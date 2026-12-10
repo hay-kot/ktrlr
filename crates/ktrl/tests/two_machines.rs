@@ -26,6 +26,7 @@ const PENDING: &[(&str, &str)] = &[
     ("diff.files", "the same routing as diff.changes (BY_SESSION), proven by two_machines_diff_changes; a git-backed fixture on two machines is hc-jtfeobb8"),
     ("diff.context", "the same routing as diff.changes (BY_SESSION), proven by two_machines_diff_changes; a git-backed fixture on two machines is hc-jtfeobb8"),
     ("diff.branches", "the same routing as diff.changes (BY_SESSION), proven by two_machines_diff_changes; a git-backed fixture on two machines is hc-jtfeobb8"),
+    ("daemon.update", "home-only: it updates this computer's standalone ktrl and refuses another machine, whose hub updates it with machine.update; covered in crates/ktrlr-daemon/tests/sessions.rs"),
     ("machine.add", "acts on this hub's machine list, not on a machine's data; covered in tests/machines.rs"),
     ("machine.connect", "acts on this hub's link to a machine; covered in tests/machines.rs"),
     ("machine.list", "reads this hub's machine list; covered in tests/machines.rs"),

@@ -8335,6 +8335,133 @@
       "toolset": "machines"
     },
     {
+      "effect": "write",
+      "guidance": "Only for a machine whose daemon no Ktrlr app owns: an app updates its own daemon. Reads the channel manifest, downloads the build for this platform, checks its sha256 and that it runs, then puts it in the data folder and repoints ~/.local/bin/ktrl when that is a link. Never downgrades: a channel older than this build answers status ahead. channel is written to updates.channel in daemon.json and stays. The running daemon keeps its old build until the next ktrl call, which restarts it on the new one. Another machine is refused: its hub updates it with machine.update.",
+      "input_schema": {
+        "$defs": {
+          "UpdateChannel": {
+            "description": "A release channel: `stable` moves by hand, `dev` follows every release.",
+            "enum": [
+              "stable",
+              "dev"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "channel": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/UpdateChannel"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The channel to follow from now on, written to `updates.channel` in daemon.json. Default: the one daemon.json names, else stable."
+          },
+          "machine": {
+            "default": "local",
+            "description": "The machine to update. Only local works: a machine with no app follows its hub's version (`ktrl machine update <name>`).",
+            "type": "string"
+          }
+        },
+        "title": "DaemonUpdateIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "daemon.update",
+      "output_schema": {
+        "$defs": {
+          "UpdateChannel": {
+            "description": "A release channel: `stable` moves by hand, `dev` follows every release.",
+            "enum": [
+              "stable",
+              "dev"
+            ],
+            "type": "string"
+          },
+          "UpdateStatus": {
+            "description": "What an update did.",
+            "oneOf": [
+              {
+                "const": "updated",
+                "description": "A newer build is installed.",
+                "type": "string"
+              },
+              {
+                "const": "up_to_date",
+                "description": "This build is the channel's version.",
+                "type": "string"
+              },
+              {
+                "const": "ahead",
+                "description": "The channel's version is older than this build. Nothing is downgraded.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "available": {
+            "description": "The channel's ktrl version.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "channel": {
+            "$ref": "#/$defs/UpdateChannel"
+          },
+          "current": {
+            "description": "The ktrl version of the daemon that answered.",
+            "type": "string"
+          },
+          "linked": {
+            "default": null,
+            "description": "The `~/.local/bin/ktrl` link that now points at `path`, when the update repointed one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "description": "The machine that answered.",
+            "type": "string"
+          },
+          "note": {
+            "description": "A sentence for a person: what happens next, or what to do by hand.",
+            "type": "string"
+          },
+          "path": {
+            "default": null,
+            "description": "The installed binary, when status is `updated`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/$defs/UpdateStatus"
+          }
+        },
+        "required": [
+          "machine",
+          "channel",
+          "current",
+          "status",
+          "note"
+        ],
+        "title": "DaemonUpdateOut",
+        "type": "object"
+      },
+      "summary": "Update this machine's standalone ktrl to the newest build of its release channel",
+      "toolset": "machines"
+    },
+    {
       "effect": "read",
       "guidance": "Answers for one machine: the hub forwards a call with another machine to that machine's daemon, and the capture runs and stays there. macOS only. kind cpu samples every thread's stack every millisecond for `seconds` (macOS `sample`); cpu_percent counts the samples not waiting in the kernel, top_self ranks the innermost functions of those samples and top_own the process's own functions (not the standard library's) anywhere on their stacks. kind heap reads `vmmap --summary` and `heap`: footprint, the regions that hold the most dirty memory and the malloc sizes that hold the most bytes. heap pauses the process while it walks the heap, about a second for a large app. file is the full capture on that machine; read it with file.read.",
       "input_schema": {

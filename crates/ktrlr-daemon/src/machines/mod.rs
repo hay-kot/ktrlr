@@ -10,11 +10,11 @@
 //! A daemon serves only its own data. This daemon never relays what another
 //! machine's daemon reaches through links of its own.
 
-mod catalog;
+pub(crate) mod catalog;
 mod conn;
 pub(crate) mod drive_route;
 pub(crate) mod inputs;
-mod install;
+pub(crate) mod install;
 mod link;
 pub(crate) mod memory_route;
 pub(crate) mod owner;

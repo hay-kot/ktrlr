@@ -21,6 +21,7 @@ mod config_file;
 mod contain;
 mod conversation;
 mod daemon_paths;
+mod daemon_update;
 mod debug_profile;
 mod debug_stats;
 mod default_migrate;
@@ -131,6 +132,7 @@ pub fn all_handlers(router: &mut Router) {
     memories::memory_handlers(router);
     user::user_handlers(router);
     daemon_paths::daemon_paths_handlers(router);
+    daemon_update::daemon_update_handlers(router);
     debug_stats::handlers(router);
     debug_profile::handlers(router);
     inbox::inbox_handlers(router);
@@ -189,6 +191,10 @@ pub struct DaemonOptions {
     pub machines: Option<Arc<dyn MachineCatalog>>,
     /// Puts ktrl on a machine for `machine.add`. Unset: copy over ssh.
     pub installer: Option<Arc<dyn Installer>>,
+    /// Where `daemon.update` reads channel manifests and builds. Tests put a folder here.
+    pub releases: Arc<dyn ReleaseSource>,
+    /// The folder of the `ktrl` link on this machine's PATH, which `daemon.update` repoints. Default: `~/.local/bin`. Tests put a temp folder here, so none touches the real home.
+    pub local_bin: PathBuf,
     /// Where claude keeps its conversations, for the check that decides whether a restarted chat can resume. Unset: `$CLAUDE_CONFIG_DIR`, else `~/.claude`.
     pub claude_config_dir: Option<PathBuf>,
     /// Where codex keeps its threads, for the conversation view. Unset: `$CODEX_HOME`, else `~/.codex`.
@@ -234,6 +240,8 @@ impl DaemonOptions {
             terminals: None,
             machines: None,
             installer: None,
+            releases: Arc::new(GithubReleases),
+            local_bin: std::env::home_dir().unwrap_or_default().join(".local/bin"),
             claude_config_dir: None,
             codex_home: None,
             pi_sessions_dir: None,
@@ -512,6 +520,7 @@ impl Daemon {
         options.gh_program = paths.data_home.join("fake-gh");
         options.curl_program = paths.data_home.join("fake-curl");
         options.tea_config = paths.data_home.join("tea.yml");
+        options.local_bin = paths.data_home.join("local-bin");
         Daemon::open(options).unwrap()
     }
 

@@ -45,6 +45,12 @@ fn root() -> Command {
                 ),
         )
         .subcommand(
+            Command::new("update")
+                .about("Update this machine's ktrl to the newest build of its release channel: short for `daemon update`")
+                .long_about("Downloads the newest ktrl of the channel, checks it, installs it in the data folder and repoints ~/.local/bin/ktrl when that is a link. Never downgrades. The next ktrl call restarts the daemon on the new build. A machine whose Ktrlr app owns its daemon is refused: the app updates it. --channel is kept in daemon.json (`updates.channel`).")
+                .arg(Arg::new("channel").long("channel").value_parser(ktrlr_proto::CHANNELS).help("The channel to follow from now on (default: the one daemon.json names, else stable)")),
+        )
+        .subcommand(
             Command::new("notify")
                 .about("Raise a notification: short for `notification raise --source ktrl`")
                 .arg(Arg::new("title").long("title").required(true).help("One line that says what happened"))
@@ -158,7 +164,7 @@ fn report_error(e: &RpcError) -> ExitCode {
 fn run(matches: &clap::ArgMatches) -> Result<Option<Value>, RpcError> {
     let paths = Paths::from_env();
     if let Some(("daemon", daemon)) = matches.subcommand()
-        && daemon.subcommand_name() != Some("paths")
+        && matches!(daemon.subcommand_name(), Some("run" | "stdio" | "status" | "stop"))
     {
         return match daemon.subcommand_name() {
             Some("run") => ktrlr_daemon::run(paths).map(|()| None).map_err(internal),
@@ -181,6 +187,13 @@ fn run(matches: &clap::ArgMatches) -> Result<Option<Value>, RpcError> {
             }
         }
         return connect(&paths, caller)?.call("notification.raise", with_key(input, matches)).map(Some);
+    }
+    if let Some(("update", update)) = matches.subcommand() {
+        let mut input = json!({});
+        if let Some(channel) = update.get_one::<String>("channel") {
+            input["channel"] = json!(channel);
+        }
+        return connect(&paths, caller)?.call("daemon.update", with_key(input, matches)).map(Some);
     }
     if let Some(("events", events)) = matches.subcommand() {
         let topics = events.get_many::<String>("topic").into_iter().flatten().map(|t| serde_json::from_value(json!(t)).expect("clap checked the topic")).collect();

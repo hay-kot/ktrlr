@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use core_client::types::{KeysResult, Labels, ReadResult, RunSpec, SendOptions, SendResult, Status, Terminal};
 use core_client::watch::{Change, Event, EventKind};
 use jiff::ZonedDateTime;
-use ktrlr_daemon::{ChangeStream, Daemon, DaemonOptions, HcOutput, MachineCatalog, Terminals};
+use ktrlr_daemon::{ChangeStream, Daemon, DaemonOptions, HcOutput, MachineCatalog, ReleaseSource, Terminals};
 use ktrlr_proto::{ErrorKind, Paths, RpcError};
 use serde_json::{Value, json};
 
@@ -306,6 +306,8 @@ impl Harness {
         options.gh_program = paths.data_home.join("fake-gh");
         options.curl_program = paths.data_home.join("fake-curl");
         options.tea_config = paths.data_home.join("tea.yml");
+        options.releases = Arc::new(ReleaseFolder(paths.data_home.join("releases")));
+        options.local_bin = paths.data_home.join("local-bin");
         options.pr_poll = Duration::from_millis(200);
         // A test that wants to run `workflow.migrate` itself drops this marker in `prepare`.
         options.migrate_workflows = !paths.data_home.join("manual-migration").exists();
@@ -1437,6 +1439,212 @@ fn daemon_json_edits_apply_live_and_a_bad_edit_keeps_the_last_good_config() {
     sub.event_until(|kind, _| kind == "config.changed");
     assert!(!h.paths.config_home.join("daemon.error").exists());
     assert_eq!(conn.call("repo.list", json!({})).unwrap()["repos"], json!([]));
+}
+
+/// A release server that is a folder: `<root>/download/channels/<channel>.json` and the files its manifests name by absolute path.
+struct ReleaseFolder(PathBuf);
+
+impl ReleaseSource for ReleaseFolder {
+    fn base(&self) -> String {
+        self.0.to_string_lossy().into_owned()
+    }
+
+    fn fetch(&self, url: &str) -> Result<Vec<u8>, String> {
+        std::fs::read(url).map_err(|e| format!("{url}: {e}"))
+    }
+}
+
+fn own_release_platform() -> String {
+    let os = if cfg!(target_os = "macos") { "macos" } else { "linux" };
+    let arch = if cfg!(target_arch = "aarch64") { "aarch64" } else { "x86_64" };
+    format!("{os}-{arch}")
+}
+
+fn sha256_of(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A `ktrl` that prints its version, for `--version`.
+fn fake_ktrl(version: &str) -> Vec<u8> {
+    format!("#!/bin/sh\necho \"ktrl {version}\"\n").into_bytes()
+}
+
+impl Harness {
+    /// Publishes `bytes` as the ktrl build for this platform on `channel`, at `version`. `sha256` replaces the right sum when given.
+    fn publish_channel(&self, channel: &str, version: &str, bytes: &[u8], sha256: Option<&str>) {
+        let root = self.paths.data_home.join("releases");
+        let build = root.join(format!("build-{channel}-{version}"));
+        std::fs::create_dir_all(root.join("download/channels")).unwrap();
+        std::fs::write(&build, bytes).unwrap();
+        let manifest = json!({
+            "version": version,
+            "ktrl": { own_release_platform(): { "url": build.to_str().unwrap(), "sha256": sha256.map_or_else(|| sha256_of(bytes), str::to_owned) } },
+        });
+        std::fs::write(root.join(format!("download/channels/{channel}.json")), manifest.to_string()).unwrap();
+    }
+
+    fn installed(&self, version: &str) -> PathBuf {
+        self.paths.data_home.join("bin").join(format!("ktrl-{version}"))
+    }
+
+    fn local_ktrl(&self) -> PathBuf {
+        self.paths.data_home.join("local-bin/ktrl")
+    }
+}
+
+fn newer() -> &'static str {
+    "999.0.0"
+}
+
+#[test]
+fn daemon_update_installs_a_newer_channel_build_and_repoints_the_link() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    h.publish_channel("stable", newer(), &fake_ktrl(newer()), None);
+    let old = h.paths.data_home.join("old-ktrl");
+    std::fs::write(&old, "old").unwrap();
+    std::fs::create_dir_all(h.local_ktrl().parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&old, h.local_ktrl()).unwrap();
+
+    let out = conn.call("daemon.update", json!({})).unwrap();
+    assert_eq!(out["status"], "updated", "{out}");
+    assert_eq!((out["machine"].clone(), out["channel"].clone(), out["available"].clone()), (json!("local"), json!("stable"), json!(newer())));
+    assert_eq!(out["current"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(out["path"], h.installed(newer()).to_str().unwrap());
+    assert_eq!(out["linked"], h.local_ktrl().to_str().unwrap());
+    assert!(out["note"].as_str().unwrap().contains("next ktrl call"), "{out}");
+    assert_eq!(std::fs::read_link(h.local_ktrl()).unwrap(), h.installed(newer()), "the link moved");
+    assert_eq!(std::fs::read(h.installed(newer())).unwrap(), fake_ktrl(newer()));
+    let leftovers: Vec<_> = std::fs::read_dir(h.paths.data_home.join("bin")).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(leftovers.len(), 1, "no part file stays: {leftovers:?}");
+}
+
+#[test]
+fn daemon_update_creates_a_missing_link_and_leaves_a_regular_file_alone() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    h.publish_channel("stable", newer(), &fake_ktrl(newer()), None);
+    let out = conn.call("daemon.update", json!({})).unwrap();
+    assert_eq!(std::fs::read_link(h.local_ktrl()).unwrap(), h.installed(newer()), "{out}");
+
+    std::fs::remove_file(h.local_ktrl()).unwrap();
+    std::fs::write(h.local_ktrl(), "mine").unwrap();
+    std::fs::remove_file(h.installed(newer())).unwrap();
+    let out = conn.call("daemon.update", json!({})).unwrap();
+    assert_eq!((out["status"].clone(), out["linked"].clone()), (json!("updated"), Value::Null), "{out}");
+    assert_eq!(std::fs::read_to_string(h.local_ktrl()).unwrap(), "mine");
+    assert!(out["note"].as_str().unwrap().contains(h.local_ktrl().to_str().unwrap()), "{out}");
+    assert!(h.installed(newer()).exists());
+}
+
+#[test]
+fn daemon_update_never_installs_the_same_or_an_older_version() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    h.publish_channel("stable", env!("CARGO_PKG_VERSION"), &fake_ktrl(env!("CARGO_PKG_VERSION")), None);
+    let same = conn.call("daemon.update", json!({})).unwrap();
+    assert_eq!((same["status"].clone(), same["path"].clone(), same["linked"].clone()), (json!("up_to_date"), Value::Null, Value::Null), "{same}");
+
+    h.publish_channel("stable", "0.0.1", &fake_ktrl("0.0.1"), None);
+    let older = conn.call("daemon.update", json!({})).unwrap();
+    assert_eq!((older["status"].clone(), older["available"].clone()), (json!("ahead"), json!("0.0.1")), "{older}");
+    assert!(!h.paths.data_home.join("bin").exists(), "nothing was installed");
+    assert!(std::fs::symlink_metadata(h.local_ktrl()).is_err(), "no link was made");
+}
+
+#[test]
+fn daemon_update_refuses_a_wrong_sha256_and_leaves_no_part_file() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    h.publish_channel("stable", newer(), &fake_ktrl(newer()), Some(&"0".repeat(64)));
+    let error = conn.call("daemon.update", json!({})).unwrap_err();
+    assert!(error["message"].as_str().unwrap().contains("sha256"), "{error}");
+    let left: Vec<_> = std::fs::read_dir(h.paths.data_home.join("bin")).map(|d| d.map(|e| e.unwrap().file_name()).collect()).unwrap_or_default();
+    assert!(left.is_empty(), "{left:?}");
+    assert!(std::fs::symlink_metadata(h.local_ktrl()).is_err());
+}
+
+#[test]
+fn daemon_update_refuses_a_build_that_does_not_run_as_its_version() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    h.publish_channel("stable", newer(), &fake_ktrl("1.2.3"), None);
+    let error = conn.call("daemon.update", json!({})).unwrap_err();
+    assert!(error["message"].as_str().unwrap().contains("did not run as"), "{error}");
+    assert!(!h.installed(newer()).exists());
+    let left: Vec<_> = std::fs::read_dir(h.paths.data_home.join("bin")).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
+fn daemon_update_channel_is_written_to_daemon_json_with_the_rest_kept() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let file = h.paths.config_home.join("daemon.json");
+    std::fs::create_dir_all(&h.paths.config_home).unwrap();
+    std::fs::write(&file, "{\"max_idle_clones\": 7}\n").unwrap();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["config"]})).unwrap();
+    sub.event_until(|kind, _| kind == "config.changed");
+    h.publish_channel("stable", env!("CARGO_PKG_VERSION"), &fake_ktrl(env!("CARGO_PKG_VERSION")), None);
+    h.publish_channel("dev", newer(), &fake_ktrl(newer()), None);
+
+    let out = conn.call("daemon.update", json!({"channel": "dev"})).unwrap();
+    assert_eq!((out["channel"].clone(), out["status"].clone()), (json!("dev"), json!("updated")), "{out}");
+    let written: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(written, json!({"max_idle_clones": 7, "updates": {"channel": "dev"}}));
+    let next = conn.call("daemon.update", json!({})).unwrap();
+    assert_eq!(next["channel"], "dev", "the choice stays: {next}");
+}
+
+#[test]
+fn daemon_update_refuses_a_machine_that_is_not_local_and_an_app_owned_daemon() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    h.publish_channel("stable", newer(), &fake_ktrl(newer()), None);
+    let other = conn.call("daemon.update", json!({"machine": "box"})).unwrap_err();
+    assert_eq!(kind(&other), "invalid");
+    assert!(other["message"].as_str().unwrap().contains("ktrl machine update box"), "{other}");
+
+    let stream = UnixStream::connect(&h.paths.socket).unwrap();
+    stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+    let mut app = Conn { reader: BufReader::new(stream.try_clone().unwrap()), stream, next_id: 0 };
+    app.call("hello", json!({"client": "ktrlr 0.0.1", "channel": "stable"})).unwrap();
+    let owned = conn.call("daemon.update", json!({})).unwrap_err();
+    assert!(owned["message"].as_str().unwrap().contains("app owns its daemon"), "{owned}");
+    assert!(!h.paths.data_home.join("bin").exists());
+}
+
+#[test]
+fn updates_channel_in_daemon_json_reloads_live_and_a_bad_value_keeps_the_last_good_one() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["config"]})).unwrap();
+    h.publish_channel("stable", env!("CARGO_PKG_VERSION"), &fake_ktrl(env!("CARGO_PKG_VERSION")), None);
+    h.publish_channel("dev", "0.0.1", &fake_ktrl("0.0.1"), None);
+    let seen = |conn: &mut Conn| {
+        let out = conn.call("daemon.update", json!({})).unwrap();
+        (out["channel"].as_str().unwrap().to_owned(), out["status"].as_str().unwrap().to_owned())
+    };
+    assert_eq!(seen(&mut conn), ("stable".into(), "up_to_date".into()), "a missing key means stable");
+
+    let file = h.paths.config_home.join("daemon.json");
+    std::fs::create_dir_all(&h.paths.config_home).unwrap();
+    std::fs::write(&file, r#"{"updates": {"channel": "dev"}}"#).unwrap();
+    sub.event_until(|kind, _| kind == "config.changed");
+    assert_eq!(seen(&mut conn), ("dev".into(), "ahead".into()), "applied without a restart");
+
+    std::fs::write(&file, r#"{"updates": {"channel": "beta"}}"#).unwrap();
+    let invalid = sub.event_until(|kind, _| kind == "config.invalid");
+    assert!(invalid["error"].as_str().unwrap().contains("beta"), "{invalid}");
+    assert!(std::fs::read_to_string(h.paths.config_home.join("daemon.error")).unwrap().contains("beta"));
+    assert_eq!(seen(&mut conn).0, "dev", "the last good config stays");
+
+    std::fs::write(&file, "{}").unwrap();
+    sub.event_until(|kind, _| kind == "config.changed");
+    assert_eq!(seen(&mut conn).0, "stable");
 }
 
 #[test]

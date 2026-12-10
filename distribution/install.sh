@@ -1,7 +1,12 @@
 #!/bin/sh
-# Installs the latest Ktrlr release:
+# Installs the latest Ktrlr release of a channel, Stable unless you pick Dev:
 #
 #   curl -fsSL https://github.com/hay-kot/ktrlr/releases/latest/download/install.sh | sh
+#   curl -fsSL https://github.com/hay-kot/ktrlr/releases/latest/download/install.sh | sh -s -- --channel dev
+#
+# A picked channel goes into a new settings.json (the app's updates) and a new
+# daemon.json (`ktrl update` without the app); existing files keep theirs.
+# Until a first build is promoted to Stable, a default install takes Dev.
 #
 # macOS: Ktrlr.app into /Applications (KTRLR_INSTALL_DIR to pick another
 # folder), keeping a certificate signature intact; ad hoc and unsigned builds
@@ -18,6 +23,20 @@ bin="$HOME/.local/bin"
 
 say() { printf '%s\n' "$*"; }
 fail() { say "ktrlr: $*" >&2; exit 1; }
+
+channel=stable
+picked=
+while [ $# -gt 0 ]; do
+  case $1 in
+    --channel) [ $# -ge 2 ] || fail "--channel needs dev or stable"; channel=$2; picked=1; shift 2 ;;
+    --channel=*) channel=${1#--channel=}; picked=1; shift ;;
+    *) fail "unknown argument $1 (usage: install.sh [--channel dev|stable])" ;;
+  esac
+done
+case $channel in
+  stable | dev) ;;
+  *) fail "no channel $channel: pick dev or stable" ;;
+esac
 need() { command -v "$1" >/dev/null 2>&1 || fail "needs $1"; }
 need curl
 need tar
@@ -51,7 +70,14 @@ sha256() {
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-curl -fsSL "$releases/latest/download/latest.json" -o "$tmp/latest.json" || fail "cannot reach $releases"
+# One retry: a GitHub download hiccup should not end an install.
+manifest() { curl -fsSL "$releases/download/channels/$1.json" -o "$tmp/latest.json" || curl -fsSL "$releases/download/channels/$1.json" -o "$tmp/latest.json"; }
+if ! manifest "$channel"; then
+  [ "$channel" = stable ] && [ -z "$picked" ] || fail "cannot read the $channel channel from $releases"
+  say "No Stable release to read yet; installing the Dev channel's latest."
+  channel=dev
+  manifest dev || fail "cannot reach $releases"
+fi
 # Read without jq: the manifest is flat enough for sed once spaces are gone.
 # Only "targets": "ktrl" names the same platforms, for the bare daemon. Its
 # entries are flat, so the first "}}" closes "targets".
@@ -154,3 +180,17 @@ case ":$PATH:" in
   *":$bin:"*) ;;
   *) say "Add $bin to your PATH to use ktrlr from a terminal." ;;
 esac
+
+# Only a picked channel is written, and only into a file that is not there yet:
+# without one, the app settles its own (Stable for a new install).
+if [ -n "$picked" ]; then
+  config=${XDG_CONFIG_HOME:-$HOME/.config}/ktrlr
+  mkdir -p "$config"
+  for file in settings.json daemon.json; do
+    if [ -e "$config/$file" ]; then
+      say "$config/$file exists: set \"updates\": {\"channel\": \"$channel\"} there to change its channel."
+    else
+      printf '{\n  "updates": { "channel": "%s" }\n}\n' "$channel" > "$config/$file"
+    fi
+  done
+fi

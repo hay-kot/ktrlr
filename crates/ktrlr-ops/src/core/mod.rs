@@ -19,5 +19,6 @@ pub mod runs;
 pub mod tags;
 pub mod tasks;
 pub mod terminals;
+pub mod update;
 pub mod user;
 pub mod workflow;

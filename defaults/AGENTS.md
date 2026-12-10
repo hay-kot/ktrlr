@@ -4033,7 +4033,9 @@ unavailable (exit 5) with the reason and both paths.
   (`{ "claude": { "mcp": true, "skills": true }, "codex": { "mcp": true } }`:
   what `ktrl agent wire` sets; applies at each session start),
   `max_idle_clones` (default 5: the recycled clones of one repository this
-  machine keeps for reuse; a recycle deletes the oldest above it), `tasks`
+  machine keeps for reuse; a recycle deletes the oldest above it), `updates`
+  (`{ "channel": "dev" }`: the release channel `ktrl update` follows, `stable`
+  by default; any other value makes the file invalid), `tasks`
   (`{ "archive_after": "7d" }`: a finished epic or root task, with everything
   under it finished and untouched for that long, is archived by the daemon;
   `90s`, `30m`, `12h`, `7d` or `never`, default `7d`), `forges`
@@ -4809,6 +4811,17 @@ its own. Its run shows which: `Add to herdr-core`, `Check the core session`,
   missing one stays in the list with `exists: false`. The Drive row's `watch`
   is `live` once a change under the root is seen (within about a second), and
   `starting` before that.
+- `ktrl update [--channel dev|stable]` (the op `daemon.update`, also
+  `ktrl daemon update`) brings this computer's standalone ktrl to the newest
+  build of its channel: it downloads the build for the platform, checks its
+  sha256 and that it runs, puts it at `<data folder>/bin/ktrl-<version>` and
+  repoints `~/.local/bin/ktrl` when that is a link or missing (a regular file
+  stays, and `note` says which path to run). It never downgrades: a channel
+  older than this build answers `ahead`. `--channel` is written to
+  `updates.channel` in daemon.json. The daemon keeps its old build until the
+  next ktrl call, which restarts it on the new one. A machine whose Ktrlr app
+  owns its daemon is refused: the app updates it (Settings > Updates). Another
+  machine is refused too: `ktrl machine update box` updates it from its hub.
 - `ktrl debug stats --machine box` shows how much memory (`rss`, and on
   macOS `footprint`, the Activity Monitor number), CPU (`cpu_percent` of
   one core), threads and open files that machine's daemon, the ktrlr apps

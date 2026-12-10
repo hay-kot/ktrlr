@@ -49,6 +49,8 @@ pub struct Config {
     pub plugins: PluginsConfig,
     /// The Ktrlr Cloud server this machine pushes Drive documents to.
     pub cloud: CloudConfig,
+    /// How this machine's standalone ktrl updates itself.
+    pub updates: UpdatesConfig,
 }
 
 impl Config {
@@ -203,6 +205,13 @@ pub fn check_cloud_url(url: &str) -> Result<(), String> {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
+pub struct UpdatesConfig {
+    /// The release channel `ktrl update` follows: `stable` (default) or `dev`. Any other value makes the whole file invalid.
+    pub channel: ktrlr_ops::core::update::UpdateChannel,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
 pub struct DriveConfig {
     /// The folder that holds `shared`, `workspaces/<name>` and `<owner>/<repo>`. Default: `drive` in the data home. `~` expands.
     pub root: Option<String>,
@@ -319,6 +328,7 @@ impl Default for Config {
             user: None,
             plugins: PluginsConfig::default(),
             cloud: CloudConfig::default(),
+            updates: UpdatesConfig::default(),
         }
     }
 }

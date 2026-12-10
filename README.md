@@ -18,7 +18,7 @@ On an Apple Silicon Mac or on Linux (x86_64 or aarch64, glibc 2.35 or newer, as 
 curl -fsSL https://github.com/hay-kot/ktrlr/releases/latest/download/install.sh | sh
 ```
 
-It downloads the latest [release](https://github.com/hay-kot/ktrlr/releases), checks its sha256, puts Ktrlr.app in /Applications and links `ktrlr` and `ktrl` in `~/.local/bin`. Set `KTRLR_INSTALL_DIR=$HOME/Applications` if /Applications is not writable. Releases are signed ad hoc, not notarized. On Linux it puts the app in `~/.local/share/ktrlr/app`, links `ktrlr` and `ktrl` in `~/.local/bin` and adds a desktop entry. The Linux builds reach a release some 30 to 60 minutes after the Mac build. The app installs its pinned herdr-core on first start and then updates itself. Other platforms: build from source (see below).
+It downloads the newest Stable [release](https://github.com/hay-kot/ktrlr/releases) (Dev until a first build is promoted; `sh -s -- --channel dev` picks Dev), checks its sha256, puts Ktrlr.app in /Applications and links `ktrlr` and `ktrl` in `~/.local/bin`. Set `KTRLR_INSTALL_DIR=$HOME/Applications` if /Applications is not writable. Releases are signed ad hoc, not notarized. On Linux it puts the app in `~/.local/share/ktrlr/app`, links `ktrlr` and `ktrl` in `~/.local/bin` and adds a desktop entry. The Linux builds reach a release some 10 to 15 minutes after the Mac build. On a server with no app, `ktrl update [--channel dev|stable]` brings ktrl to its channel's newest build. The app installs its pinned herdr-core on first start and then updates itself. Other platforms: build from source (see below).
 
 ## Bring any agent
 
