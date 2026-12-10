@@ -123,6 +123,8 @@ pub enum ErrorKind {
     Conflict,
     Unavailable,
     UnsupportedGeneration,
+    /// The machine a hub forwards to runs a ktrl whose surface lacks the op or an input field the call sets.
+    Unsupported,
 }
 
 impl ErrorKind {
@@ -158,6 +160,7 @@ impl ErrorKind {
             ErrorKind::Invalid => "invalid",
             ErrorKind::NotFound => "not_found",
             ErrorKind::Conflict => "conflict",
+            ErrorKind::Unsupported => "unsupported",
             ErrorKind::Unavailable => "unavailable",
             ErrorKind::UnsupportedGeneration => "unsupported_generation",
         }

@@ -8,6 +8,12 @@
 
 - A session whose agent starts in the Conversation view now has its folder marked trusted for claude, as a chat's folder is. Before, switching that agent to a terminal stopped on claude's "Do you trust the files in this folder?" question.
 
+### Machines
+
+#### Features
+
+- A call to a machine whose ktrl is too old for it now fails with an `unsupported` error that names the machine, its version and the op or field it lacks, and nothing is sent. Before, an older machine ran the call without any field it did not know, without a word. A merged list shows such a machine without rows, with the reason.
+
 ### Settings
 
 #### Features

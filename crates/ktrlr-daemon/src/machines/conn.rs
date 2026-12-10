@@ -7,6 +7,7 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use ktrlr_proto::surface::{Missing, Surface};
 use ktrlr_proto::{ErrorKind, Message, RpcError, request};
 use serde_json::{Value, json};
 
@@ -31,6 +32,10 @@ pub(crate) struct Conn {
     pending: Mutex<Option<(u64, Sender<Answer>)>>,
     next_id: AtomicU64,
     closed: AtomicBool,
+    /// What the machine accepts, from its hello; None from a daemon that predates surfaces, whose calls go unchecked.
+    surface: Option<Arc<Surface>>,
+    /// The machine's ktrl version, for the error of a call its surface lacks.
+    version: String,
 }
 
 /// How long a call may take, and what a failure tells the caller.
@@ -58,8 +63,25 @@ fn unanswered(what: String, deadline: Deadline) -> RpcError {
 }
 
 impl Conn {
-    pub(super) fn new(machine: &str, relay: Relay) -> Arc<Conn> {
-        Arc::new(Conn { machine: machine.to_owned(), relay, gate: Mutex::new(()), pending: Mutex::new(None), next_id: AtomicU64::new(FIRST_CALL_ID), closed: AtomicBool::new(false) })
+    pub(super) fn new(machine: &str, relay: Relay, surface: Option<Arc<Surface>>, version: String) -> Arc<Conn> {
+        Arc::new(Conn { machine: machine.to_owned(), relay, gate: Mutex::new(()), pending: Mutex::new(None), next_id: AtomicU64::new(FIRST_CALL_ID), closed: AtomicBool::new(false), surface, version })
+    }
+
+    /// Refuses a call the machine's surface lacks, before it is sent: an older daemon refuses an op it does not know,
+    /// but its parser drops an input field it does not know without a word, and the call would run without it.
+    fn supports(&self, method: &str, params: &Value) -> Result<(), RpcError> {
+        let Some(missing) = self.surface.as_ref().and_then(|surface| surface.missing(method, params)) else { return Ok(()) };
+        let (machine, version) = (&self.machine, &self.version);
+        let (message, field) = match &missing {
+            Missing::Op => (format!("{machine} runs ktrl {version}, which has no {method}; nothing was sent"), None),
+            Missing::Field(field) => (format!("{machine} runs ktrl {version}, whose {method} has no {field}; nothing was sent"), Some(field.as_str())),
+        };
+        let own = env!("CARGO_PKG_VERSION");
+        let hint = match ktrlr_proto::version::order(version, own) {
+            Some(std::cmp::Ordering::Less) => format!("ktrl machine update {machine} brings it to {own}"),
+            _ => format!("{machine}'s ktrl is a build without it; leave the field out or run this ktrl there"),
+        };
+        Err(RpcError::new(ErrorKind::Unsupported, message).hint(hint).detail(json!({ "machine": machine, "version": version, "op": method, "field": field })))
     }
 
     /// Hands a line of the call stream to the call that waits for it. Noise and late replies are dropped.
@@ -87,6 +109,7 @@ impl Conn {
     /// Sends `method` and waits for its reply. The remote's own error comes back as it is.
     /// Every other failure is `unavailable` and says whether the change may have applied.
     pub(crate) fn call(&self, method: &str, params: Value, deadline: Deadline) -> Result<Value, RpcError> {
+        self.supports(method, &params)?;
         let until = Instant::now() + deadline.within;
         let _turn = loop {
             if self.closed.load(Ordering::SeqCst) {

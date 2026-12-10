@@ -55,6 +55,7 @@ Errors use herdr-core's shape. `hint` is always present, and empty when there is
 | -32000 | `conflict` | the change would break an invariant, for example a blocker cycle |
 | -32000 | `unavailable` | the daemon or a resource it needs is not there |
 | -32000 | `unsupported_generation` | `hello` asked for another protocol generation |
+| -32000 | `unsupported` | the machine the hub forwards to runs a ktrl that lacks the op or an input field the call sets; nothing was sent. `detail` has `machine`, `version`, `op` and `field` |
 
 Branch on `kind`, not on `code` or `message`. `ktrl` turns kinds into exit codes:
 
@@ -840,6 +841,8 @@ The protocol generation (`ktrlr_proto::GENERATION`, sent in `hello`) is the comp
 - **Keeps the generation:** new methods, new ops, new optional input fields, new output fields, new event types and new error kinds. Clients ignore what they do not know.
 - **Moves the generation:** removing or renaming a method, an op, a field or an event type, making an optional input required, or changing the meaning or type of an existing field.
 
-A hub links to machines that may run another version of the same generation. `machine.list` gives each machine's `surface` hash and its `skew`: `same`, `older` or `newer` than the hub's version. A debug build takes two test hooks that make it answer as an older daemon: `KTRLR_TEST_VERSION` sets the version its `hello` reports to a hub's link (other clients see the real one, because they replace an older daemon), and `KTRLR_TEST_SURFACE_DROP` (comma-separated: an op, `prefix.*`, an input field as `op.field`, or a capability) takes part of its surface away. It then refuses those ops as unknown and drops those fields without a word, as an older parser does. A release build ignores both.
+A hub links to machines that may run another version of the same generation. `machine.list` gives each machine's `surface` hash and its `skew`: `same`, `older` or `newer` than the hub's version. Before it forwards a call, the hub checks it against the machine's surface. An op the surface lacks, or an input field the call sets that the surface lacks, fails with `unsupported` and nothing is sent: an older daemon would refuse the op, but its parser would drop the field without a word and run the call without it. A merged list shows such a machine without rows, with the reason. A machine whose daemon predates surfaces sends no hash, and the hub forwards its calls unchecked.
+
+A debug build takes two test hooks that make it answer as an older daemon: `KTRLR_TEST_VERSION` sets the version its `hello` reports to a hub's link (other clients see the real one, because they replace an older daemon), and `KTRLR_TEST_SURFACE_DROP` (comma-separated: an op, `prefix.*`, an input field as `op.field`, or a capability) takes part of its surface away. It then refuses those ops as unknown and drops those fields without a word, as an older parser does. A release build ignores both.
 
 `api/ktrl-ops.json` locks the catalog. A test fails on any change to it until `just ops-update` writes the new copy, so every change shows in a diff and someone reviews it against these rules. The wire messages on this page change only with the generation.

@@ -231,7 +231,8 @@ fn attempt(weak: &Weak<Inner>, name: &str, settings: &Settings, accept: bool, wa
         inner.machines.peers.set(name, &machine_id);
     }
     let warning = greeting.noise.or(second.noise);
-    Ok(Established { call: Conn::new(name, call), _events: events, inbox, initial: (initial.seq, initial.snapshot), version: greeting.result.version, machine_id, surface, warning })
+    let conn = Conn::new(name, call, surface.as_ref().map(|(_, s)| Arc::clone(s)), greeting.result.version.clone());
+    Ok(Established { call: conn, _events: events, inbox, initial: (initial.seq, initial.snapshot), version: greeting.result.version, machine_id, surface, warning })
 }
 
 /// The remote's surface by `daemon.surface`, for a hash the hub has not cached.

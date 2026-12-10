@@ -230,7 +230,10 @@ fn by_id(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, mut params: 
             Ok(id) => id,
             Err(e) => return Routed::Done(Err(e)),
         };
-        with_author(inner, caller, &mut params);
+        // memory.delete records no author: a remote whose surface comes from the catalog refuses a field it does not take.
+        if crate::surface::own().surface.has_field(method, "author") {
+            with_author(inner, caller, &mut params);
+        }
         if let Err(e) = targets_in(inner, &to, &mut params) {
             return Routed::Done(Err(e));
         }
@@ -633,7 +636,6 @@ fn ask(inner: &Arc<Inner>, name: &str, method: &str, params: Value, deadline: Du
             super::qualify::reply(name, method, &mut reply);
             Ok(reply)
         }
-        Err(e) if e.kind() == ErrorKind::UnknownMethod => Err(format!("ktrl on {name} has no memories; update it with ktrl machine update {name}")),
         Err(e) => Err(e.message),
     }
 }

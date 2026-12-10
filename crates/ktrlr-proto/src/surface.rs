@@ -59,7 +59,8 @@ impl Surface {
 
     /// What `params` of a call to `op` sets that this surface lacks: the op itself, or the first input field (sorted)
     /// it does not take. A field under one that names no fields of its own (a free-form map such as `props`) is the
-    /// map's content, not a field, so it is never missing.
+    /// map's content, not a field, so it is never missing. A top-level `op_id` is the call's idempotency key, which
+    /// every daemon takes outside the op's schema.
     pub fn missing(&self, op: &str, params: &serde_json::Value) -> Option<Missing> {
         let Some(fields) = self.ops.get(op) else { return Some(Missing::Op) };
         let mut set = Vec::new();
@@ -101,6 +102,9 @@ pub enum Missing {
 fn set_paths(value: &serde_json::Value, prefix: &str, fields: &[String], out: &mut Vec<String>) {
     let Some(object) = value.as_object() else { return };
     for (key, child) in object {
+        if prefix.is_empty() && key == OP_ID {
+            continue;
+        }
         let path = format!("{prefix}{key}");
         let nested = format!("{path}.");
         if fields.iter().any(|f| f.starts_with(&nested)) {
@@ -109,6 +113,8 @@ fn set_paths(value: &serde_json::Value, prefix: &str, fields: &[String], out: &m
         out.push(path);
     }
 }
+
+const OP_ID: &str = "op_id";
 
 /// `session.open.resume` as the op `session.open` and the field `resume`: the longest op name that starts the entry.
 fn split_field(ops: &BTreeMap<String, Vec<String>>, entry: &str) -> Option<(String, String)> {
@@ -154,5 +160,6 @@ mod tests {
         assert_eq!(old.missing("memory.add", &serde_json::json!({})), Some(Missing::Op));
         assert_eq!(surface().missing("session.open", &serde_json::json!({"size": {"cols": 1, "depth": 2}})), Some(Missing::Field("size.depth".into())));
         assert_eq!(surface().missing("session.open", &serde_json::json!({"session": {"free": 1}})), None, "a field with no fields of its own holds any content");
+        assert_eq!(surface().missing("session.open", &serde_json::json!({"op_id": "k"})), None, "the idempotency key is no field");
     }
 }

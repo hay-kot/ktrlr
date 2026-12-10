@@ -90,6 +90,33 @@ fn a_linked_machine_lists_its_surface_and_how_its_version_compares() {
     assert!(open.contains(&json!("session")) && !open.contains(&json!("resume")), "{open:?}");
 }
 
+/// The hub checks a call against the machine's surface before it sends it: an op or an input field the machine's ktrl
+/// lacks is `unsupported`, with nothing sent, where the older daemon would have refused the op or run the call without
+/// the field (t-zvzkndlp). A merged list shows such a machine without rows, with the reason.
+#[test]
+fn a_call_that_an_older_machines_surface_lacks_is_unsupported_and_nothing_is_sent() {
+    let machines = Machines::new();
+    box_listed(&machines.local);
+    let older = [("KTRLR_TEST_VERSION", "0.0.1"), ("KTRLR_TEST_SURFACE_DROP", "task.create.tags, memory.*")];
+    machines.local.write_daemon_json(&config(&machines.remote.stdio_argv_with(&older), json!({})));
+    wait_for_link(&machines.local, REMOTE, "connected");
+
+    let tagged = machines.local.run(&["task", "create", "Tagged on box", "--type", "epic", "--machine", REMOTE, "--tag", "urgent"]);
+    let said = String::from_utf8_lossy(&tagged.stderr);
+    assert_ne!(tagged.status.code(), Some(0), "{said}");
+    for part in ["unsupported", "box runs ktrl 0.0.1, whose task.create has no tags", "ktrl machine update box"] {
+        assert!(said.contains(part), "the error says {part:?}: {said}");
+    }
+    let plain = machines.local.json(&["task", "create", "Plain on box", "--type", "epic", "--machine", REMOTE]);
+    assert_eq!(plain["machine"], REMOTE, "{plain}");
+    let titles: Vec<String> = machines.remote.json(&["task", "list"])["tasks"].as_array().unwrap().iter().map(|t| t["title"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(titles, ["Plain on box"], "the refused call reached nothing");
+
+    let merged = machines.local.json(&["memory", "list"]);
+    let there = merged["machines"].as_array().unwrap().iter().find(|m| m["name"] == REMOTE).cloned().unwrap();
+    assert!(there["error"].as_str().is_some_and(|e| e.contains("has no memory.list")), "{merged}");
+}
+
 /// A machine added with `hc machine add --via '<command>'`: core lists the command as its target.
 /// The hub reaches it the way core does, by running that command with `<remote ktrl> daemon stdio` as its last argument.
 #[test]
