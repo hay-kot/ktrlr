@@ -24,7 +24,7 @@ A coding session is a checkout of a repo plus the terminals that work in it: an 
 
     The dialog shows **Creating...** until the daemon takes the session, then the session opens with the agent's tab and a shell tab beside it. If the create fails, the dialog keeps every field, shows why, and offers **Try again**.
 
-The repo list holds the repos in your repo folders and the `repos` entries of `daemon.json`, plus repos you used before. The **Chat** segment at the top of the dialog starts a chat instead, which has no repo or checkout.
+The repo list holds the repos in your repo folders and the `repos` entries of `daemon.json`, plus repos you used before. The **Chats** segment at the top of the dialog starts a chat instead, which has no repo or checkout (see [Chats and workspaces](chats.md)).
 
 From a terminal, `ktrl session create` does the same. `--remote` takes a git remote, `--prompt` the first message and `--agent` the agent's command line:
 

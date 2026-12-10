@@ -40,13 +40,13 @@ features:
   - { id: file-links, area: Sessions, title: ktrlr://file links and open in editor, page: guides/drive.md#file-links, status: guide-only, media: none, since: 0.1.76 }
 
   # Chats
-  - { id: chats, area: Chats, title: Chats and agent workspaces, page: guides/chats.md, status: guide-only, media: none, since: 0.1.32 }
-  - { id: ktrlr-workspace, area: Chats, title: The built-in Ktrlr workspace, page: guides/chats.md#the-ktrlr-workspace, status: guide-only, media: none, since: 0.1.32 }
-  - { id: schedules, area: Chats, title: Workspace schedules, page: guides/chats.md#schedules, status: guide-only, media: none, since: 0.1.34 }
+  - { id: chats, area: Chats, title: Chats and agent workspaces, page: guides/chats.md, status: page, media: none, since: 0.1.32 }
+  - { id: ktrlr-workspace, area: Chats, title: The built-in Ktrlr workspace, page: guides/chats.md#use-the-ktrlr-workspace, status: page, media: none, since: 0.1.32 }
+  - { id: schedules, area: Chats, title: Workspace schedules, page: guides/chats.md#run-a-prompt-on-a-schedule, status: page, media: none, since: 0.1.34 }
 
   # Tasks
-  - { id: tasks, area: Tasks, title: Tasks, epics and blockers, page: guides/tasks.md, status: guide-only, media: none, since: 0.1.32 }
-  - { id: task-board, area: Tasks, title: Tasks board and grouping, page: guides/tasks.md#board-and-groups, status: guide-only, media: none, since: 0.1.199 }
+  - { id: tasks, area: Tasks, title: Tasks, epics and blockers, page: guides/tasks.md, status: page, media: none, since: 0.1.32 }
+  - { id: task-board, area: Tasks, title: Tasks board and grouping, page: guides/tasks.md#group-the-list-and-the-board, status: page, media: none, since: 0.1.199 }
 
   # Drive
   - { id: drive, area: Drive, title: Drive documents and projects, page: guides/drive.md, status: guide-only, media: none, since: 0.1.39 }

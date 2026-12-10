@@ -28,6 +28,12 @@ nav = [
       { "Git and the status bar" = "guides/git.md" },
       { "Diff and reviews" = "guides/diff-and-reviews.md" },
     ] },
+    { "Chats" = [
+      { "Chats and workspaces" = "guides/chats.md" },
+    ] },
+    { "Tasks" = [
+      { "Tasks" = "guides/tasks.md" },
+    ] },
     { "Drive" = [
       { "Memories" = "guides/memories.md" },
     ] },

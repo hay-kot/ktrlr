@@ -13,11 +13,11 @@ A program that works in a terminal for you, such as Claude Code, Codex or pi. kt
 
 ## Agent workspace
 
-A folder with an `agent-workspace.yaml` that sets up an agent for one job: its command, MCP servers, skills, context files and schedules. You talk to it in a [chat](#chat). Every workspace belongs to a [plugin](#plugin), and every machine has the built-in **Ktrlr** workspace. See [Set up with an agent](../start/setup-with-an-agent.md).
+A folder with an `agent-workspace.yaml` that sets up an agent for one job: its command, MCP servers, skills, context files and schedules. You talk to it in a [chat](#chat). Every workspace belongs to a [plugin](#plugin), and every machine has the built-in **Ktrlr** workspace. See [Chats and workspaces](../guides/chats.md) and [Set up with an agent](../start/setup-with-an-agent.md).
 
 ## Chat
 
-A [session](#session) in an [agent workspace](#agent-workspace): one agent terminal in the workspace's folder, with no repo and no checkout. Chats list under their workspace in the **Chats** section of the Code page.
+A [session](#session) in an [agent workspace](#agent-workspace): one agent terminal in the workspace's folder, with no repo and no checkout. Chats list under their workspace in the **Chats** section of the Code page. See [Chats and workspaces](../guides/chats.md).
 
 ## Coding session
 
@@ -45,7 +45,7 @@ One folder of Drive: one per repo (`acme/api`), one per agent workspace, `shared
 
 ## Epic
 
-A [task](#task) at the root of a tree, which holds the tasks of one piece of work. `ktrl task next <epic>` hands out its tasks one at a time. See [Split work with tasks](../agents/ktrl.md#split-work-with-tasks).
+A [task](#task) at the root of a tree, which holds the tasks of one piece of work. `ktrl task next <epic>` hands out its tasks one at a time. See [Tasks](../guides/tasks.md).
 
 ## herdr-core
 
@@ -93,7 +93,7 @@ One piece of background work the daemon does, such as a session's checkout, addi
 
 ## Schedule
 
-A cron entry in an [agent workspace](#agent-workspace) that starts a chat with a prompt. The machine that holds the workspace fires it, when the schedule's job switch is on there.
+A cron entry in an [agent workspace](#agent-workspace) that starts a chat with a prompt. The machine that holds the workspace fires it, when the schedule's job switch is on there. See [Run a prompt on a schedule](../guides/chats.md#run-a-prompt-on-a-schedule).
 
 ## Scope
 
@@ -109,7 +109,7 @@ A session's tab: a split tree of [panes](#pane), shown in the tab bar above them
 
 ## Task
 
-A piece of work that you and your agents share: a title, a status (`open`, `in_progress`, `done` or `cancelled`), comments, blockers and tags. Tasks form a tree under an [epic](#epic), and live on one machine. See [Split work with tasks](../agents/ktrl.md#split-work-with-tasks).
+A piece of work that you and your agents share: a title, a status (`open`, `in_progress`, `done` or `cancelled`), comments, blockers and tags. Tasks form a tree under an [epic](#epic), and live on one machine. See [Tasks](../guides/tasks.md) and [Split work with tasks](../agents/ktrl.md#split-work-with-tasks).
 
 ## Terminal
 

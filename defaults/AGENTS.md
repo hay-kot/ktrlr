@@ -2229,7 +2229,8 @@ There is no Chats page: a saved Chats tab loads as Code, and `page.open {kind:
 "chats"}` shows the open Code tab. A
 chat is a session of kind `chat` that talks to an agent in a workspace folder
 (see "The ktrl daemon"). Workspaces come from `workspace.list` on every
-machine, so a workspace with no chat still has a row; its + starts a chat in it.
+machine. A workspace row's + starts a chat in it; a workspace with no chat has
+no row, so its first chat starts from the dialog or the palette.
 The sidebar's + opens the new-session dialog on its Chats segment.
 
 - The tree is the `{"view": "chats"}` view. A Code tab's Sessions tree lists code
@@ -3775,8 +3776,8 @@ unavailable (exit 5) with the reason and both paths.
   (names the machine cannot resolve; nothing is written). A bare key is refused: the
   id names its machine. `ktrl workspace library [--machine box]` lists the MCP servers,
   skill packages and command presets that machine offers.
-  `ktrl workspace create <dir> --name N --command C [--machine box] [--plugin NAME] [--mcp ID] [--skill PKG] [--context TEXT]`
-  makes the folder under that machine's root (with `--plugin`, under the plugin's `workspaces/`, and its key is `<plugin>:<dir>`), writes its manifest and an `AGENTS.md`
+  `ktrl workspace create <dir> --plugin NAME --name N --command C [--machine box] [--mcp ID] [--skill PKG] [--context TEXT]`
+  makes the folder under the plugin's `workspaces/` (`--plugin` is required: one of that machine's own plugins; the key is `<plugin>:<dir>`), writes its manifest and an `AGENTS.md`
   stub and generates the agent files (a bad folder name, command template or
   schedule is refused, as is a folder that exists). Schedules go in the JSON
   input of the op. `ktrl workspace update <id> [--name N] [--command C] [--mcp ID]
