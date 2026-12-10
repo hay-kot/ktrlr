@@ -25,7 +25,7 @@ A [session](#session) in a repo: a checkout on one machine plus its terminals, u
 
 ## Collection
 
-A list of [plugins](#plugin), in a `ktrlr-plugins.yaml`. A machine loads your own collection, collections other people share with you, and the copies of plugins you installed from git.
+A list of [plugins](#plugin), in a `ktrlr-plugins.yaml`. A machine loads your own collection, collections other people share with you, and the copies of plugins you installed from git. See [Plugins](../guides/plugins.md#collections-and-sources).
 
 ## Conversation view
 
@@ -81,7 +81,7 @@ One terminal, view or mod in a [tab](#tab)'s splits. A view is pane content that
 
 ## Plugin
 
-A folder that bundles agent workspaces, workflows, mods, layouts, skills and commands, so one idea lives in one place. You turn a plugin on per machine. Plugins come in [collections](#collection).
+A folder that bundles agent workspaces, workflows, mods, layouts, skills and commands, so one idea lives in one place. You turn a plugin on per machine. Plugins come in [collections](#collection). See [Plugins](../guides/plugins.md).
 
 ## Review
 

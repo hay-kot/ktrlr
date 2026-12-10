@@ -29,6 +29,11 @@ nav = [
     { "Drive" = [
       { "Memories" = "guides/memories.md" },
     ] },
+    { "Customize" = [
+      { "Plugins" = "guides/plugins.md" },
+      { "Write a plugin" = "guides/write-a-plugin.md" },
+      { "Layouts and mods" = "docs/mods.md" },
+    ] },
   ] },
   { "Agents" = [
     { "Use ktrlr from an agent" = "agents/ktrl.md" },

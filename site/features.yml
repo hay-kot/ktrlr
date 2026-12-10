@@ -81,8 +81,8 @@ features:
   - { id: debug, area: Machines, title: ktrl debug stats and profile, page: guides/machines.md#troubleshoot, status: guide-only, media: none, since: 0.1.200 }
 
   # Plugins and customizing
-  - { id: plugins, area: Plugins, title: Install, update and configure plugins, page: guides/plugins.md, status: guide-only, media: none, since: 0.1.162 }
-  - { id: write-plugin, area: Plugins, title: Write a plugin, page: guides/write-a-plugin.md, status: guide-only, media: none, since: 0.1.163 }
+  - { id: plugins, area: Plugins, title: Install, update and configure plugins, page: guides/plugins.md, status: page, media: none, since: 0.1.162 }
+  - { id: write-plugin, area: Plugins, title: Write a plugin, page: guides/write-a-plugin.md, status: page, media: none, since: 0.1.163 }
   - { id: settings, area: Settings, title: Settings pages, page: guides/settings.md, status: guide-only, media: none, since: 0.1.139 }
   - { id: keys, area: Settings, title: Keys and the command palette, page: guides/keys.md, status: guide-only, media: none, since: 0.1.0 }
   - { id: layouts, area: Settings, title: Layouts and themes, page: guides/layouts.md, status: guide-only, media: none, since: 0.1.0 }
