@@ -9139,6 +9139,10 @@ fn an_extra_agent_terminal_has_its_own_conversation_that_survives_a_daemon_resta
     assert!(agent(&h, "claude-2").is_none(), "its terminal closed");
     assert_eq!(conn.call("session.show", json!({"session": id})).unwrap()["props"].get("conversations"), None);
 
+    // Since the restart nothing runs the main agent: opening the agent opens its conversation again, no extra
+    // (t-l1iw411l). Beside the main agent that now runs, the next one is an extra.
+    let reopened = conn.call("session.open", json!({"session": id, "terminal": "agent"})).unwrap();
+    assert_eq!((reopened.get("terminal"), reopened["conversation"]["terminal"].as_str()), (None, None), "{reopened}");
     // A stop ends every extra: the next start brings back only the main agent, in the view it was stopped in.
     conn.call("session.open", json!({"session": id, "terminal": "agent"})).unwrap();
     let name = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent").unwrap().labels["ktrlr.terminal"].clone();
@@ -11500,6 +11504,38 @@ fn a_session_whose_agent_starts_in_the_conversation_view_has_its_checkout_truste
     let resolved = std::fs::canonicalize(&folder).unwrap();
     assert_eq!(file["projects"][resolved.to_string_lossy().as_ref()]["hasTrustDialogAccepted"], true, "{file}");
     assert_eq!(file["numStartups"], 3, "the rest of the person's config stays");
+}
+
+/// t-l1iw411l: opening the agent of a session whose main agent is in the conversation view but does not run (a stopped
+/// session, a restarted daemon) started an extra agent, claude-2, with an empty conversation. It opens the main agent's
+/// conversation again; an extra comes only beside a main agent that runs.
+#[test]
+fn opening_the_agent_of_a_conversation_view_session_whose_agent_does_not_run_reopens_its_conversation() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["config"]})).unwrap();
+    let bin = h.dir.path().join("bin");
+    let claude = executable(&bin.join("claude"), STUB_CLAUDE);
+    std::fs::create_dir_all(&h.paths.config_home).unwrap();
+    std::fs::write(h.paths.config_home.join("daemon.json"), json!({"agents": {"open_in": {"claude": "conversation"}}}).to_string()).unwrap();
+    sub.event_matching(|kind, _| kind == "config.changed");
+    let id = create_id(&mut conn, json!({"name": "reopen", "path": h.folder("reopen"), "agent": claude.to_string_lossy()}));
+    let extras = |conn: &mut Conn| conn.call("session.show", json!({"session": id})).unwrap()["props"]["conversations"].as_object().map_or(0, |c| c.len());
+
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    let opened = conn.call("session.open", json!({"session": id, "terminal": "agent"})).unwrap();
+    assert_eq!((opened.get("terminal"), opened["conversation"]["terminal"].as_str()), (None, None), "the main agent's conversation, no claude-2: {opened}");
+    assert_eq!(extras(&mut conn), 0, "no extra agent beside it");
+    assert_eq!(opened["session"]["state"], "active");
+    assert_eq!(conn.call("conversation.show", json!({"session": id})).unwrap()["view"], "conversation");
+
+    // With terminals the default again, the main agent's own view still decides: its conversation, not a new terminal.
+    conn.call("agent.view", json!({"agent": "claude", "view": "terminal"})).unwrap();
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    let opened = conn.call("session.open", json!({"session": id, "terminal": "agent"})).unwrap();
+    assert_eq!((opened.get("terminal"), opened["conversation"]["terminal"].as_str()), (None, None), "{opened}");
+    assert_eq!(extras(&mut conn), 0);
 }
 
 #[test]

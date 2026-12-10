@@ -763,6 +763,12 @@ pub(crate) fn opens_in_conversation(inner: &Inner, command: &str) -> bool {
     Agent::named(&program).is_some() && crate::lock(&inner.config).agents.open_in.get(&program) == Some(&AgentView::Conversation)
 }
 
+/// Whether the session's main agent runs in the conversation view: a process is up for its conversation. A stop ends
+/// it and a daemon restart forgets it, while the view stays.
+pub(crate) fn main_runs(inner: &Inner, session: &str) -> bool {
+    inner.state().conversations.by_key.get(&ConvKey::main(session)).is_some_and(|c| c.status != ConversationStatus::Stopped)
+}
+
 /// Puts a new agent in the conversation view before anything starts it: the session's main agent (`terminal` None),
 /// whose terminal `spawn_terminals` then leaves out, or an extra agent named `terminal` running `command`.
 pub(crate) fn place_new(inner: &Arc<Inner>, session: &str, terminal: Option<&str>, command: &str) -> Result<(), RpcError> {

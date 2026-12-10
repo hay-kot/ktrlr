@@ -1027,10 +1027,14 @@ fn open(inner: &Arc<Inner>, input: &SessionOpenIn) -> Result<SessionOpenOut, Rpc
     }
     let taken = live_terminals(inner, &session);
     let terminal = input.terminal.as_str();
-    // A second agent is an extra: the main one runs, or shows its conversation and has no terminal.
-    let extra_agent = main_agent(&taken).is_some() || AgentView::of(&session.props) == AgentView::Conversation;
+    // A second agent is an extra only beside a main agent that runs, in its terminal or its conversation. A main agent
+    // left in the conversation view with nothing running it (a stop, a daemon restart) opens again, in that view
+    // whatever agents.open_in says: otherwise every reopen added a claude-2 (t-l1iw411l).
+    let main_in_conversation = AgentView::of(&session.props) == AgentView::Conversation;
+    let extra_agent = main_agent(&taken).is_some() || (main_in_conversation && crate::conversation::main_runs(inner, &session.id));
     let agent = session.launch.agent.as_deref().unwrap_or(DEFAULT_AGENT);
-    if input.argv.is_empty() && terminal == "agent" && session.kind.allows("session.open:agent") && crate::conversation::opens_in_conversation(inner, agent) {
+    let in_conversation = crate::conversation::opens_in_conversation(inner, agent) || (main_in_conversation && !extra_agent);
+    if input.argv.is_empty() && terminal == "agent" && session.kind.allows("session.open:agent") && in_conversation {
         return open_in_conversation(inner, &session, &taken, extra_agent);
     }
     let mut launch_id = None;
