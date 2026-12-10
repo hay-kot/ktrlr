@@ -84,6 +84,8 @@ The server is the one at the address you gave; [Deploying Ktrlr Cloud](cloud-dep
 
 ## Usage data
 
-ktrlr collects no usage data and has no analytics or telemetry. Its only contact with herdr is the download of the pinned herdr-core from releases.herdr.dev (on WSL, through core's own `install.sh` from there). The app's update checks read ktrlr's GitHub releases, and mods can make their own network requests.
+The ktrlr app collects no usage data and has no analytics or telemetry. Its only contact with herdr is the download of the pinned herdr-core from releases.herdr.dev (on WSL, through core's own `install.sh` from there). The app's update checks read ktrlr's GitHub releases, and mods can make their own network requests.
+
+The website, ktrlr.app, uses Plausible: a cookieless analytics script, self-hosted by the ktrlr author, that counts page views. It runs on the website only. The app sends nothing to it.
 
 [Back to Ktrlr](../README.md)

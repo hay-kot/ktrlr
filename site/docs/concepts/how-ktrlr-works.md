@@ -96,7 +96,7 @@ Both run with your access, like a shell script. See [Layouts and mods](../docs/m
 
 ## What talks to the network
 
-ktrlr has no analytics or telemetry, and it sends nothing to herdr. What does reach the network:
+The ktrlr app has no analytics or telemetry, and it sends nothing to herdr. (The website, ktrlr.app, counts page views with Plausible; see [Security and privacy](../docs/security.md#usage-data).) What does reach the network:
 
 - **herdr-core download:** the app fetches the pinned herdr-core from `releases.herdr.dev`. That is the only herdr server ktrlr contacts.
 - **Updates:** an installed app checks ktrlr's GitHub releases and downloads new versions from there. Adding a machine can download `ktrl` from the same releases.
