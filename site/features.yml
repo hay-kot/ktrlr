@@ -89,10 +89,10 @@ features:
   - { id: mods, area: Plugins, title: Mods, page: docs/mods.md, status: page, media: none, since: 0.1.0 }
 
   # For agents
-  - { id: ktrl-cli, area: CLI, title: ktrl CLI and MCP server for agents, page: agents/ktrl.md, status: guide-only, media: none, since: 0.1.32 }
-  - { id: agent-skills, area: CLI, title: Skills ktrlr gives session agents, page: agents/ktrl.md#skills, status: missing, media: none, since: 0.1.55 }
-  - { id: kv, area: CLI, title: ktrl kv records, page: agents/ktrl.md#records, status: guide-only, media: none, since: 0.1.45 }
-  - { id: drive-for-agents, area: Drive, title: Drive from an agent (ktrl drive, .hive), page: agents/ktrl.md#drive, status: guide-only, media: none, since: 0.1.107 }
+  - { id: ktrl-cli, area: CLI, title: ktrl CLI and MCP server for agents, page: agents/ktrl.md, status: verified, media: none, since: 0.1.32 }
+  - { id: agent-skills, area: CLI, title: Skills ktrlr gives session agents, page: agents/ktrl.md#skills, status: verified, media: none, since: 0.1.55 }
+  - { id: kv, area: CLI, title: ktrl kv records, page: agents/ktrl.md#keep-shared-records, status: verified, media: none, since: 0.1.45 }
+  - { id: drive-for-agents, area: Drive, title: Drive from an agent (ktrl drive, .hive), page: agents/ktrl.md#write-documents-to-drive, status: verified, media: none, since: 0.1.107 }
   - { id: app-control, area: CLI, title: Drive the window (ktrlr do, ktrlr --skill), page: docs/commands.md, status: page, media: none, since: 0.1.0 }
   - { id: protocol, area: CLI, title: The ktrl daemon protocol, page: docs/ktrl-protocol.md, status: page, media: none, since: 0.1.32 }
   - { id: security, area: Docs, title: Security and privacy, page: docs/security.md, status: page, media: none, since: 0.1.0 }

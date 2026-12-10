@@ -25,6 +25,13 @@ nav = [
       { "Memories" = "guides/memories.md" },
     ] },
   ] },
+  { "Agents" = [
+    { "Use ktrlr from an agent" = "agents/ktrl.md" },
+  ] },
+  { "Concepts" = [
+    { "How ktrlr works" = "concepts/how-ktrlr-works.md" },
+    { "Glossary" = "concepts/glossary.md" },
+  ] },
   { "Reference" = [
     { "Commands" = "docs/commands.md" },
     { "The ktrl daemon protocol" = "docs/ktrl-protocol.md" },
