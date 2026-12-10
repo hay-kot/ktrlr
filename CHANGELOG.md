@@ -39,6 +39,10 @@
 
 - A pane that shows a shipped mod (such as the sidebar) whose install failed now says why, for example "the shipped mod sidebar could not be installed in ~/.config/ktrlr/mods/sidebar: Permission denied", instead of asking to fix files Ktrlr writes itself. The failed install is also in app.log. A mod folder without main.js says so instead of "no mod folder".
 
+#### Improvements
+
+- `ktrlr status` lists an old name in a mod.json (such as the `status` slot, now `bar`) under a new `warnings` list instead of `errors`: the mod still loads.
+
 ## [0.1.211] - 2026-12-10
 
 ### Sessions

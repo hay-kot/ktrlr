@@ -1600,7 +1600,7 @@ From a shell:
 ktrlr do tab.new --name "fix login" --argv '["claude"]' --task "look at the login bug"
 ktrlr do pane.split:right
 ktrlr ls          # spaces, their tabs and terminals (sub-agents under their parent)
-ktrlr status      # what's on screen: layout, focus, overlays, zoom, errors from files and mods
+ktrlr status      # what's on screen: layout, focus, overlays, zoom, errors from files and mods, warnings (old names in a mod.json)
 ktrlr commands    # every command and its arguments
 ```
 

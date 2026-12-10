@@ -10412,7 +10412,6 @@ impl AppWindow {
                 .filter_map(|w| std::fs::read_to_string(file(&format!("{w}.error"))).ok())
                 .chain(self.copies.values().filter_map(|c| Some(format!("mod {}: {}", c.inst.name, c.error.as_ref()?))))
                 .chain(self.folders.iter().filter_map(|(id, f)| Some(format!("mod {id}: {}", f.manifest_error.as_ref()?))))
-                .chain(self.folders.iter().flat_map(|(id, f)| f.renamed.iter().map(move |note| format!("mod {id}: {note}"))))
                 .chain(self.link_errors.iter().map(|(id, err)| format!("mod {id}: link.js: {err}")))
                 .chain(self.documents.iter().filter_map(|(m, s)| s.error.as_ref().map(|e| format!("layout {}: {e}", if m.is_empty() { "local" } else { m }))))
                 .collect();
@@ -10429,6 +10428,8 @@ impl AppWindow {
                 "overlays": self.overlays.iter().map(|o| self.overlay_name(o)).collect::<Vec<_>>(),
                 "dialogs": self.open_dialogs(cx),
                 "errors": errors,
+                // An old name in a mod.json still loads: it is a warning until the mod is updated.
+                "warnings": self.folders.iter().flat_map(|(id, f)| f.renamed.iter().map(move |note| format!("mod {id}: {note}"))).collect::<Vec<_>>(),
                 "daemon": crate::daemon::report(),
             });
         }
@@ -20621,6 +20622,34 @@ export default class TestSettings extends Settings {
         std::fs::write(crate::mods::app_dir().join("layouts/no-options.json"), r#"{"id":"probe","type":"block","content":{"mod":"probe"}}"#).unwrap();
         cx.update(|window, cx| view.update(cx, |this, cx| this.switch_layout(Some("no-options"), window, cx)));
         assert_eq!(read(cx), serde_json::json!([null, null]));
+    }
+
+    #[test]
+    fn an_old_name_in_a_mod_json_is_a_status_warning() {
+        in_own_process("old_mod_json_name");
+    }
+
+    #[gpui::test]
+    fn old_mod_json_name(cx: &mut gpui::TestAppContext) {
+        if !running_alone("old_mod_json_name") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", serde_json::json!({ "id": "root", "type": "block", "content": { "tab": "active" } }));
+        let dir = crate::mods::mods_dir().join("approvals");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("main.js"), "export default class {}").unwrap();
+        std::fs::write(dir.join("mod.json"), r#"{ "place": "none", "slot": "status" }"#).unwrap();
+        let status = cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.sync_folders(window, cx);
+                this.control(serde_json::json!({ "status": true }), window, cx)
+            })
+        });
+        let warnings = status["warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), 1, "{status}");
+        let warning = warnings[0].as_str().unwrap();
+        assert!(warning.starts_with("mod approvals: ") && warning.ends_with("\"status\" is now \"bar\""), "{status}");
+        assert!(!status["errors"].to_string().contains("is now"), "a mod that still loads is no error: {status}");
     }
 
     /// t-p33p1meo: a layout that shows a shipped mod whose install failed says why, and does not ask to fix files.
