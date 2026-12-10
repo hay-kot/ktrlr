@@ -683,6 +683,20 @@ test("a machine that runs its own Ktrlr shows its channel and never offers Updat
   expect(control(machineCard([]).tree, "st-m-channel-local"), "a build from source has no channel").toBeUndefined();
 });
 
+test("a row says whether its ktrl is older or newer, and Update stays faded for a newer one", () => {
+  const { tree } = machineCard([
+    machine("old", "connected", { version: "0.1.20", skew: "older", outdated: true }),
+    machine("new", "connected", { version: "0.1.30", skew: "newer", outdated: false }),
+    machine("same", "connected", { skew: "same" }),
+  ]);
+  const text = textOf(tree);
+  expect(text).toContain("ktrl 0.1.20 (older)");
+  expect(text).toContain("ktrl 0.1.30 (newer)");
+  expect(text).toContain("me@same · connected · ktrl 0.1.22 · hc 0.1.22");
+  expect(isFaded(tree, "st-m-update-old")).toBe(false);
+  expect(isFaded(tree, "st-m-update-new")).toBe(true);
+});
+
 test("Update is offered for an older herdr-core too", () => {
   const { tree } = machineCard([machine("old", "connected", { core_version: "0.1.1" })]);
   expect(isFaded(tree, "st-m-update-old")).toBe(false);

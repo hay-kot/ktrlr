@@ -159,6 +159,9 @@ const LINK_LABELS = {
   not_installed: "ktrl not installed",
 };
 
+// How a machine's ktrl compares with this computer's (`skew` in machine.list); the same version says nothing.
+const SKEW_WORDS = { older: "older", newer: "newer" };
+
 const NOTIFY_DESKTOP = [
   { value: "background", label: "In the back" },
   { value: "always", label: "Always" },
@@ -2846,7 +2849,8 @@ export default class Settings extends View {
     const color = m.link === "connected" ? t.ansi2 : m.link === "connecting" ? t.working : m.link === "offline" ? t.dim : t.blocked;
     const result = this.machineResults[m.name];
     const fix = this.fixFor(m);
-    const facts = [m.target, LINK_LABELS[m.link] ?? m.link, m.version ? `ktrl ${m.version}` : null, m.core_version ? `hc ${m.core_version}` : "hc version unknown"].filter(Boolean).join(" · ");
+    const skew = SKEW_WORDS[m.skew] ? ` (${SKEW_WORDS[m.skew]})` : "";
+    const facts = [m.target, LINK_LABELS[m.link] ?? m.link, m.version ? `ktrl ${m.version}${skew}` : null, m.core_version ? `hc ${m.core_version}` : "hc version unknown"].filter(Boolean).join(" · ");
     const canConnect = !busy && !["connected", "connecting"].includes(m.link);
     const appOwned = m.owner === "app";
     const chip = appOwned ? this.channelChip(m.name, m.channel) : null;
@@ -2856,7 +2860,8 @@ export default class Settings extends View {
     const controls = h_flex().max_w_full().flex_wrap().gap(6).items_center()
       .child(this.button(t, `st-m-connect-${m.name}`, m.link === "identity_changed" ? "Accept and connect" : "Retry", (_e, cx) => this.machineAction(m.name, "connect", cx), !canConnect))
       .child(this.button(t, `st-m-update-${m.name}`, "Update", (_e, cx) => this.machineAction(m.name, "update", cx), !canUpdate)
-        .when(appOwned, (el) => el.tooltip(`${m.name} updates itself with its own Ktrlr`)))
+        .when(appOwned, (el) => el.tooltip(`${m.name} updates itself with its own Ktrlr`))
+        .when(!appOwned && m.skew === "newer", (el) => el.tooltip(`${m.name} runs a newer ktrl than this computer: update Ktrlr here to match`)))
       .child(this.button(t, `st-m-rename-${m.name}`, "Rename", (_e, cx) => {
         this.machineEdit = { machine: m.name, action: "rename", name: m.name };
         this.renameInput.set_value(m.name);

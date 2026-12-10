@@ -314,10 +314,16 @@ fn skew(version: &str) -> Option<Skew> {
     })
 }
 
+/// Only an older ktrl needs this daemon's: a newer one stays, since installing this daemon's would downgrade it
+/// (design doc 2026-12-09-daemon-compatibility, section 6). A version that does not read as one (a dev build) counts
+/// as older whenever it differs.
 fn outdated(link: LinkState, version: Option<&str>) -> bool {
     match link {
         LinkState::Incompatible | LinkState::NotInstalled => true,
-        LinkState::Connected => version.is_some_and(|v| v != env!("CARGO_PKG_VERSION")),
+        LinkState::Connected => version.is_some_and(|v| match skew(v) {
+            Some(skew) => skew == Skew::Older,
+            None => v != env!("CARGO_PKG_VERSION"),
+        }),
         _ => false,
     }
 }

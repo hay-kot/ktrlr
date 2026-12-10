@@ -129,8 +129,9 @@ pub struct MachineView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
     /// `machine.update` would bring it to this daemon's version: its ktrl is missing or of
-    /// another protocol generation, or it is connected with another version. False while
-    /// offline or connecting, when the version is not known.
+    /// another protocol generation, or it is connected with an older version. A newer ktrl is
+    /// not outdated (`skew` says newer). False while offline or connecting, when the version is
+    /// not known, and for an app-owned machine.
     #[serde(default)]
     pub outdated: bool,
     /// The hash of what the machine's daemon accepts (its surface), from its last hello. Absent while it is not
@@ -193,7 +194,9 @@ impl Op for MachineList {
         summary: "List the machines and the state of the link to each",
         guidance: "Reads herdr-core's machine list, then answers each machine with the state of this daemon's link to its ktrl daemon: \
                    connecting, connected, offline, incompatible, identity_changed, needs_login, host_key or not_installed. \
-                   Temporary machines are left out. A machine that is not connected has an error that says why.",
+                   Temporary machines are left out. A machine that is not connected has an error that says why. \
+                   skew says whether its ktrl is older, the same or newer than this daemon's; outdated (machine.update would help) \
+                   is true only for an older or missing ktrl, or one of another generation, on a machine whose ktrl this daemon installs.",
     };
     type In = MachineListIn;
     type Out = MachineListOut;

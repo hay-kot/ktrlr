@@ -8,6 +8,12 @@
 
 - A Conversation pane opened on this computer's session by its full id (`local/s-...`, as `tab.new` or a layout can name it) now follows the conversation as it runs. Before, it stayed on its first answer, such as "Starting claude", until the tab was reopened, and `conversation.switch` did not find it.
 
+### Machines
+
+#### Improvements
+
+- A machine whose ktrl is newer than this computer's no longer counts as needing an update, so "Update your machines" no longer offers to install an older ktrl there. Settings > Machines says beside each machine's ktrl version whether it is older or newer than this computer's.
+
 ## [0.1.215] - 2026-12-10
 
 ### Sessions

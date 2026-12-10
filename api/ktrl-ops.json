@@ -18026,7 +18026,7 @@
               },
               "outdated": {
                 "default": false,
-                "description": "`machine.update` would bring it to this daemon's version: its ktrl is missing or of\nanother protocol generation, or it is connected with another version. False while\noffline or connecting, when the version is not known.",
+                "description": "`machine.update` would bring it to this daemon's version: its ktrl is missing or of\nanother protocol generation, or it is connected with an older version. A newer ktrl is\nnot outdated (`skew` says newer). False while offline or connecting, when the version is\nnot known, and for an app-owned machine.",
                 "type": "boolean"
               },
               "owner": {
@@ -18262,7 +18262,7 @@
               },
               "outdated": {
                 "default": false,
-                "description": "`machine.update` would bring it to this daemon's version: its ktrl is missing or of\nanother protocol generation, or it is connected with another version. False while\noffline or connecting, when the version is not known.",
+                "description": "`machine.update` would bring it to this daemon's version: its ktrl is missing or of\nanother protocol generation, or it is connected with an older version. A newer ktrl is\nnot outdated (`skew` says newer). False while offline or connecting, when the version is\nnot known, and for an app-owned machine.",
                 "type": "boolean"
               },
               "owner": {
@@ -18348,7 +18348,7 @@
     },
     {
       "effect": "read",
-      "guidance": "Reads herdr-core's machine list, then answers each machine with the state of this daemon's link to its ktrl daemon: connecting, connected, offline, incompatible, identity_changed, needs_login, host_key or not_installed. Temporary machines are left out. A machine that is not connected has an error that says why.",
+      "guidance": "Reads herdr-core's machine list, then answers each machine with the state of this daemon's link to its ktrl daemon: connecting, connected, offline, incompatible, identity_changed, needs_login, host_key or not_installed. Temporary machines are left out. A machine that is not connected has an error that says why. skew says whether its ktrl is older, the same or newer than this daemon's; outdated (machine.update would help) is true only for an older or missing ktrl, or one of another generation, on a machine whose ktrl this daemon installs.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "MachineListIn",
@@ -18469,7 +18469,7 @@
               },
               "outdated": {
                 "default": false,
-                "description": "`machine.update` would bring it to this daemon's version: its ktrl is missing or of\nanother protocol generation, or it is connected with another version. False while\noffline or connecting, when the version is not known.",
+                "description": "`machine.update` would bring it to this daemon's version: its ktrl is missing or of\nanother protocol generation, or it is connected with an older version. A newer ktrl is\nnot outdated (`skew` says newer). False while offline or connecting, when the version is\nnot known, and for an app-owned machine.",
                 "type": "boolean"
               },
               "owner": {
@@ -18735,7 +18735,7 @@
               },
               "outdated": {
                 "default": false,
-                "description": "`machine.update` would bring it to this daemon's version: its ktrl is missing or of\nanother protocol generation, or it is connected with another version. False while\noffline or connecting, when the version is not known.",
+                "description": "`machine.update` would bring it to this daemon's version: its ktrl is missing or of\nanother protocol generation, or it is connected with an older version. A newer ktrl is\nnot outdated (`skew` says newer). False while offline or connecting, when the version is\nnot known, and for an app-owned machine.",
                 "type": "boolean"
               },
               "owner": {

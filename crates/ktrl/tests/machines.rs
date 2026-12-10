@@ -79,6 +79,7 @@ fn a_linked_machine_lists_its_surface_and_how_its_version_compares() {
 
     let linked = wait_for_link(&machines.local, REMOTE, "connected");
     assert_eq!((linked["version"].as_str(), linked["skew"].as_str()), (Some("0.0.1"), Some("older")), "{linked}");
+    assert_eq!(linked["outdated"], true, "an older ktrl needs this one's: {linked}");
     let local = machine(&machines.local, "local");
     assert_eq!(local["skew"], "same");
     let hash = linked["surface"].as_str().expect("a linked machine has a surface");
@@ -88,6 +89,17 @@ fn a_linked_machine_lists_its_surface_and_how_its_version_compares() {
     let surface: Value = serde_json::from_slice(&std::fs::read(&cached).expect("the hub caches the surface by hash")).unwrap();
     let open = surface["ops"]["session.open"].as_array().unwrap();
     assert!(open.contains(&json!("session")) && !open.contains(&json!("resume")), "{open:?}");
+}
+
+/// A newer ktrl on a machine is not outdated: updating it from here would install an older one (t-roqixcfe).
+#[test]
+fn a_machine_with_a_newer_ktrl_is_not_outdated() {
+    let machines = Machines::new();
+    box_listed(&machines.local);
+    let newer = [("KTRLR_TEST_VERSION", "999.0.0")];
+    machines.local.write_daemon_json(&config(&machines.remote.stdio_argv_with(&newer), json!({})));
+    let linked = wait_for_link(&machines.local, REMOTE, "connected");
+    assert_eq!((linked["skew"].as_str(), &linked["outdated"]), (Some("newer"), &json!(false)), "{linked}");
 }
 
 /// The hub checks a call against the machine's surface before it sends it: an op or an input field the machine's ktrl

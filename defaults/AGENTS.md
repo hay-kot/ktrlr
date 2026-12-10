@@ -1854,11 +1854,12 @@ What's about the user, never a look:
   Clipboard reads (`?`) are never allowed.
 - `machine_update_prompt`: `false` stops the "Update your machines" dialog (default
   `true`). It opens when `ktrl machine list` marks a machine `outdated` (its ktrl is
-  missing, incompatible or another version than this app's daemon; never one its own app
-  owns), on the first start
+  missing, incompatible or older than this app's daemon; never a newer one, and never one
+  its own app owns), on the first start
   after an update and when such a machine connects. Update runs `machine.update`; Later
   closes it until another machine needs one or the app starts again; Don't ask again
-  writes this key. Settings > Machines keeps every machine's Update button either way.
+  writes this key. Settings > Machines keeps every machine's Update button either way,
+  and says beside its ktrl version whether that is older or newer than this computer's.
 - `updates`: `{"channel": "stable" | "dev"}`, the release channel an installed app updates
   from. `dev` gets every release (several a day); `stable` gets the releases picked by hand
   after they ran on dev. The first start of an installed release writes it: `dev` where an
