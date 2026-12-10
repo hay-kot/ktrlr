@@ -15150,8 +15150,17 @@ mod tests {
     /// The constructor leaves the menus built with the layout it shows checked, with no menus built before it: the
     /// launch builds them once, when the window reads its keys.
     #[cfg(target_os = "macos")]
+    #[test]
+    fn the_window_builds_the_menus_with_its_layout_checked() {
+        in_own_process("menus_with_layout_checked");
+    }
+
+    #[cfg(target_os = "macos")]
     #[gpui::test]
-    fn the_window_builds_the_menus_with_its_layout_checked(cx: &mut gpui::TestAppContext) {
+    fn menus_with_layout_checked(cx: &mut gpui::TestAppContext) {
+        if !running_alone("menus_with_layout_checked") {
+            return;
+        }
         use gpui::{OwnedMenu, OwnedMenuItem};
         fn checked(menus: &[OwnedMenu]) -> Vec<String> {
             menus
