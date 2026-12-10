@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.211] - 2026-12-10
+
 ### Sessions
 
 #### Features
@@ -12,7 +14,7 @@
 
 #### Features
 
-- [CLI only] `ktrl machine list` shows each machine's `surface` (a hash of the ops and input fields its ktrl accepts) and its `skew`: whether its ktrl is the same version as this one, older or newer. The hub learns a machine's surface when it connects and keeps a copy per hash, so a later check can tell before a call whether an older machine supports it.
+- [CLI only] `ktrl machine list` shows each machine's `surface` (a hash of the ops and input fields its ktrl accepts) and its `skew`: whether its ktrl is the same version as this one, older or newer. The hub learns a machine's surface when it connects and keeps a copy per hash, so a later check can tell before a call whether an older machine supports it. Try it: `ktrl machine list`
 
 ## [0.1.210] - 2026-12-10
 
