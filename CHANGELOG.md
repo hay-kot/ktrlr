@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Features
+
+- In the Conversation View, a reply that starts with `!` runs a shell command instead of going to the agent, as in Claude Code. The command runs in the session's folder on the session's machine, its output shows in the conversation as it runs, and Esc stops it. The agent gets the command and its output with your next message. Works with claude, codex and pi. `ktrl conversation shell <session> "command"` does the same.
+
 ## [0.1.235] - 2026-12-10
 
 ### Sessions

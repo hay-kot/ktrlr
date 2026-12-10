@@ -67,13 +67,23 @@ Gemini, Copilot and OpenCode run as `gemini --acp`, `copilot --acp` and `opencod
 
 ## Write a message
 
-Type in the **Reply** box. <kbd>Enter</kbd> sends, <kbd>Shift</kbd>+<kbd>Enter</kbd> starts a new line, and <kbd>Esc</kbd> stops a working turn.
+Type in the **Reply** box. <kbd>Enter</kbd> sends, <kbd>Shift</kbd>+<kbd>Enter</kbd> starts a new line, and <kbd>Esc</kbd> stops a working turn. Start with `!` to [run a shell command](#run-a-shell-command).
 
 - Type `@` to insert the path of a file or folder of the session.
 - Type `/` as the first word to list the agent's commands and skills. Codex skills run as `$name`. A command tagged **Terminal**, such as `/login`, switches the pane to the terminal and runs there.
 - To attach files or images, click **+**, drop them on the conversation, or paste with <kbd>Cmd</kbd>+<kbd>V</kbd>. To remove one, click its x. ktrlr refuses files over 8 MiB and folders.
 - The model chip, such as **Opus 5**, picks the model and then the effort level.
 - The mode chip, such as **Default**, picks the permission mode. <kbd>Shift</kbd>+<kbd>Tab</kbd> steps through the everyday modes, never into one that skips approvals.
+
+### Run a shell command
+
+Start the reply with `!` to run a shell command, such as `!git status`. It does not go to the agent.
+
+- The command runs in the session's folder, on the session's machine, with your login shell. It gets no input, so a program that asks for keys does not work.
+- While the reply starts with `!`, the box has an accent border, and the line under it says where the command runs.
+- The command and its output show as one `!` row. The output grows while the command runs.
+- <kbd>Esc</kbd> stops a running command. The agent's turn continues.
+- The agent gets the command and its output with your next message, up to 30,000 characters. A command does not start a turn.
 
 ### Commands and dividers
 
@@ -147,8 +157,9 @@ Click the chip to list each subagent with its status, kind, run time, last step 
 | `ktrl conversation show <session>` | Show the view, status, mode, model and items. |
 | `ktrl conversation switch <session> conversation\|terminal` | Switch the agent's view. |
 | `ktrl conversation send <session> "text"` | Send a message. `--attach <path>` adds a file. |
+| `ktrl conversation shell <session> "command"` | Run a shell command in the session's folder, as `!` in the reply does. |
 | `ktrl conversation answer <session> <request> --allow` | Allow a tool that asks. Without `--allow`, decline it. |
-| `ktrl conversation interrupt <session>` | Stop the current turn. |
+| `ktrl conversation interrupt <session>` | Stop a running shell command, else the current turn. |
 | `ktrl conversation mode <session> <mode>` | Set the permission mode. |
 | `ktrl conversation model <session> --model <model> --effort <level>` | Set the model and effort. |
 | `ktrl session read <session>` | Read the last lines and status as text. |
