@@ -787,6 +787,30 @@ mod tests {
     }
 
     #[test]
+    fn a_step_dropped_without_finish_fails() {
+        let (_dir, daemon) = open_daemon();
+        let inner = &daemon.inner;
+        let handle = start(inner, spec()).unwrap();
+        let id = handle.run().id.clone();
+        drop(handle.step("work"));
+        let (_, steps, _) = ended(inner, &id);
+        assert_eq!(steps, [StepStatus::Failed]);
+        handle.finish(Ok(()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_process_that_ignores_the_polite_stop_is_killed_after_the_grace() {
+        let (_dir, daemon) = open_daemon();
+        let handle = start(&daemon.inner, spec()).unwrap();
+        let step = handle.step("stubborn");
+        let argv: Vec<String> = ["sh", "-c", "trap \"\" TERM; while :; do sleep 0.1; done"].map(str::to_owned).to_vec();
+        let answer = step.exec_limited(&argv, None, &[], &[], Duration::from_millis(100));
+        assert_eq!(answer, Err(ExecError::Failed("the command did not finish in 100ms and was stopped".to_owned())));
+        handle.finish(Ok(()));
+    }
+
+    #[test]
     fn a_timeout_reads_in_the_largest_whole_unit() {
         let cases = [(0, "0ms"), (500, "500ms"), (1500, "1500ms"), (5_000, "5s"), (59_000, "59s"), (60_000, "1m"), (90_000, "90s"), (120_000, "2m")];
         for (ms, want) in cases {
