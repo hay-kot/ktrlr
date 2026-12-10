@@ -41,6 +41,12 @@ nav = [
       { "Memories" = "guides/memories.md" },
       { "Ktrlr Cloud" = "guides/cloud.md" },
     ] },
+    { "Automation" = [
+      { "Inbox" = "guides/inbox.md" },
+      { "Workflows" = "guides/workflows.md" },
+      { "Actions" = "guides/actions.md" },
+      { "Notifications" = "guides/notifications.md" },
+    ] },
     { "Machines" = [
       { "Machines" = "guides/machines.md" },
     ] },

@@ -53,7 +53,7 @@ The program that runs every terminal and agent and keeps them alive when the win
 
 ## Inbox
 
-An experimental list of items, such as pull requests and issues, that [workflows](#workflow) deliver for you to read. An inbox lives on one machine and can sit in a folder. The **Inbox** section of the Code sidebar lists the inboxes of every machine.
+An experimental list of items, such as pull requests and issues, that [workflows](#workflow) deliver for you to read. An inbox lives on one machine and can sit in a folder. The **Inbox** section of the Code sidebar lists the inboxes of every machine. See [Inbox](../guides/inbox.md).
 
 ## Layout
 
@@ -117,7 +117,7 @@ A terminal that [herdr-core](#herdr-core) runs: a shell, an agent or any program
 
 ## Workflow
 
-A YAML file of nodes that polls sources, such as GitHub searches or commands, and delivers what they find into [inboxes](#inbox). Nodes can also start a chat or a session on a cron. Every workflow belongs to a plugin, and runs on a machine only when its job switch is on there.
+A YAML file of nodes that polls sources, such as GitHub searches or commands, and delivers what they find into [inboxes](#inbox). Nodes can also start a chat or a session on a cron. Every workflow belongs to a plugin, and runs on a machine only when its job switch is on there. See [Workflows](../guides/workflows.md).
 
 ## Related
 

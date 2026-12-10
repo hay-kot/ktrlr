@@ -4527,7 +4527,7 @@ inboxes with no folder, then each folder with its inboxes, each with its
 unread count. An empty folder shows until a filter is on. The section takes the keyboard on a click, and on a Code page
 whose sidebar shows Inbox but no Sessions or Chats (unless the pane shows an inbox or workflow view): Up and Down
 move a cursor, Home, End, PageUp and PageDown jump, Left goes to the folder, and Enter or Space opens the inbox.
-A button in the sidebar's top bar swaps the sidebar between the
+`inbox.panel` (`cmd-shift-i` through `inbox.go`, or the palette) swaps the sidebar between the
 sessions' sections and the Inbox and Workflows sections alone, and puts the sections back
 (each Code tab keeps its own). Workflows have a section of their own beside Inbox: each machine is a label, then its
 workflows by title, and a row shows an alert mark with the error on hover when the workflow's file was refused or one of its

@@ -67,11 +67,11 @@ features:
   - { id: memories-page, area: Memory, title: The Memories page, page: guides/memories.md#see-a-projects-memories, status: verified, media: shot, since: 0.1.122 }
 
   # Inbox and automation
-  - { id: inbox, area: Inbox, title: Inbox, folders and items, page: guides/inbox.md, status: guide-only, media: none, since: 0.1.81 }
-  - { id: actions, area: Inbox, title: actions.yml actions on items, sessions and the status bar, page: guides/actions.md, status: guide-only, media: none, since: 0.1.120 }
-  - { id: workflows, area: Workflows, title: Workflows (sources, scripts, deliver, notify), page: guides/workflows.md, status: guide-only, media: none, since: 0.1.99 }
-  - { id: workflow-nodes, area: Workflows, title: Cron, chat and session nodes, page: guides/workflows.md#start-work-from-a-workflow, status: guide-only, media: none, since: 0.1.156 }
-  - { id: notifications, area: Notifications, title: Notifications, toasts, quiet hours and sounds, page: guides/notifications.md, status: guide-only, media: none, since: 0.1.59 }
+  - { id: inbox, area: Inbox, title: Inbox, folders and items, page: guides/inbox.md, status: verified, media: none, since: 0.1.81 }
+  - { id: actions, area: Inbox, title: actions.yml actions on items, sessions and the status bar, page: guides/actions.md, status: verified, media: none, since: 0.1.120 }
+  - { id: workflows, area: Workflows, title: Workflows (sources, scripts, deliver, notify), page: guides/workflows.md, status: page, media: none, since: 0.1.99 }
+  - { id: workflow-nodes, area: Workflows, title: Cron, chat and session nodes, page: guides/workflows.md#start-work-from-a-workflow, status: page, media: none, since: 0.1.156 }
+  - { id: notifications, area: Notifications, title: Notifications, toasts, quiet hours and sounds, page: guides/notifications.md, status: verified, media: none, since: 0.1.59 }
 
   # Machines
   - { id: machines, area: Machines, title: Add a machine and work on it, page: guides/machines.md, status: page, media: none, since: 0.1.32 }
