@@ -16,6 +16,9 @@ extra_javascript = ["assets/javascripts/releases.js"]
 nav = [
   { "Get started" = [
     "start/index.md",
+    { "Install" = "start/install.md" },
+    { "Your first session" = "start/first-session.md" },
+    { "Set up with an agent" = "start/setup-with-an-agent.md" },
   ] },
   { "Guides" = [
     { "Drive" = [

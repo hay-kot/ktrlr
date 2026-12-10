@@ -15,12 +15,11 @@
 
 features:
   # Get started
-  - { id: install, area: Platforms, title: Install on macOS and Linux, page: start/install.md, status: guide-only, media: none, since: 0.1.0 }
-  - { id: windows, area: Platforms, title: Windows status, page: start/install.md#windows, status: missing, media: none, since: 0.1.80 }
-  - { id: welcome, area: Settings, title: Welcome flow on first start, page: start/first-session.md, status: missing, media: none, since: 0.1.61 }
-  - { id: setup-chat, area: Settings, title: /setup in the Ktrlr workspace, page: start/setup-with-an-agent.md, status: guide-only, media: none, since: 0.1.171 }
+  - { id: install, area: Platforms, title: Install on macOS and Linux, page: start/install.md, status: page, media: none, since: 0.1.0 }
+  - { id: windows, area: Platforms, title: Windows status, page: start/install.md#windows, status: page, media: none, since: 0.1.80 }
+  - { id: welcome, area: Settings, title: Welcome flow on first start, page: start/first-session.md, status: verified, media: shot, since: 0.1.61 }
+  - { id: setup-chat, area: Settings, title: /setup in the Ktrlr workspace, page: start/setup-with-an-agent.md, status: page, media: none, since: 0.1.171 }
   - { id: setup-checks, area: Settings, title: Settings > Setup checks and ktrl doctor, page: guides/machines.md#check-a-machine, status: guide-only, media: none, since: 0.1.56 }
-  - { id: hive-import, area: Settings, title: Import a Hive setup, page: start/first-session.md#coming-from-hive, status: guide-only, media: none, since: 0.1.60 }
   - { id: updates, area: Settings, title: Updates, What's New and release channels, page: guides/updates.md, status: guide-only, media: none, since: 0.1.210 }
 
   # Sessions and terminals
