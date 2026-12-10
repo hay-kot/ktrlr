@@ -285,11 +285,21 @@ pub struct Reloader {
     current: Arc<Config>,
     applied: mpsc::UnboundedSender<Applied>,
     shared: watch::Sender<Arc<Config>>,
+    /// Reloads that found the current config and sent nothing, so a test can wait for one instead of for time.
+    #[cfg(test)]
+    unchanged_reloads: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Reloader {
     pub fn new(dir: &Path, current: Arc<Config>, applied: mpsc::UnboundedSender<Applied>, shared: watch::Sender<Arc<Config>>) -> Self {
-        Reloader { dir: dir.to_path_buf(), current, applied, shared }
+        Reloader {
+            dir: dir.to_path_buf(),
+            current,
+            applied,
+            shared,
+            #[cfg(test)]
+            unchanged_reloads: Arc::default(),
+        }
     }
 
     /// Starts the watch, which reloads once per burst of edits: within about a second also when FSEvents is slow to
@@ -329,6 +339,8 @@ impl Reloader {
         };
         clear_error(&error_file);
         if next == *self.current {
+            #[cfg(test)]
+            self.unchanged_reloads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             return true;
         }
         tracing::info!("cloud.json applied");
@@ -368,7 +380,9 @@ mod tests {
         let current = Arc::new(load(dir.path()).unwrap());
         let (applied_tx, mut applied) = mpsc::unbounded_channel();
         let (shared, _) = watch::channel(current.clone());
-        let _watch = Reloader::new(dir.path(), current, applied_tx, shared).watch_files(false).unwrap();
+        let reloader = Reloader::new(dir.path(), current, applied_tx, shared);
+        let unchanged_reloads = Arc::clone(&reloader.unchanged_reloads);
+        let _watch = reloader.watch_files(false).unwrap();
         let next = |applied: &mut mpsc::UnboundedReceiver<Applied>| {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
             loop {
@@ -383,8 +397,15 @@ mod tests {
             std::fs::write(dir.path().join(FILE), format!(r#"{{"listen": "127.0.0.1:0", "public_url": "{url}"}}"#)).unwrap();
             assert_eq!(next(&mut applied).public_url.as_deref(), Some(url));
         }
-        // Two stat checks later: a second reload of the same content would have sent by now.
-        std::thread::sleep(std::time::Duration::from_millis(2500));
+        // A new modified time with the same content makes the stat check reload it again, as a late file event would.
+        let before = unchanged_reloads.load(std::sync::atomic::Ordering::SeqCst);
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(10);
+        std::fs::File::options().write(true).open(dir.path().join(FILE)).unwrap().set_modified(later).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while unchanged_reloads.load(std::sync::atomic::Ordering::SeqCst) == before {
+            assert!(std::time::Instant::now() < deadline, "the stat check never read the touched file again");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         assert!(applied.try_recv().is_err(), "one edit applies once");
     }
 

@@ -36,11 +36,17 @@ mod tests {
 
     #[test]
     fn reads_this_process() {
-        let started = std::time::Instant::now();
-        while started.elapsed() < std::time::Duration::from_millis(50) {
-            std::hint::black_box(0u64.wrapping_add(1));
-        }
-        let reading = read(std::process::id()).expect("this process can read itself");
+        // Busy until the CPU time shows, not for a wall time: a process descheduled under load gets little CPU in 50 ms.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let reading = loop {
+            for _ in 0..100_000 {
+                std::hint::black_box(0u64.wrapping_add(1));
+            }
+            let reading = read(std::process::id()).expect("this process can read itself");
+            if reading.cpu >= std::time::Duration::from_millis(10) || std::time::Instant::now() >= deadline {
+                break reading;
+            }
+        };
         assert!(!reading.name.is_empty(), "{reading:?}");
         assert!(reading.rss > 1 << 20, "a test binary uses more than 1 MiB: {reading:?}");
         assert!(reading.cpu >= std::time::Duration::from_millis(10), "the busy loop counts as CPU time: {reading:?}");
