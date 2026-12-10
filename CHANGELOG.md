@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.226] - 2026-12-10
+
 ### Docs
 
 #### Improvements
