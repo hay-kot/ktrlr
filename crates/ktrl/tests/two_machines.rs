@@ -5350,6 +5350,23 @@ fn two_machines_conversation_interrupt() {
     wait_for("the remote claude to read the interrupt", || c.remote_stdin().contains(r#""subtype":"interrupt""#));
 }
 
+/// Only the box's session is in its conversation view: the local session with the same id would refuse the command
+/// with `conflict`, so a run proves the hub sent it to the box.
+#[cfg(unix)]
+#[test]
+fn two_machines_conversation_shell() {
+    let c = Conversations::new();
+    c.switch("conversation");
+    let ran = c.ktrl("shell", &[&Fixture::qualified(), "echo ran-on-the-box"]);
+    assert_eq!(ran["session"], "box/s-same0001", "{ran}");
+    let shown = c.until(|v| v["items"].as_array().unwrap().iter().any(|i| i["tool"]["name"] == "!" && i["tool"]["status"] == "done"));
+    let row = shown["items"].as_array().unwrap().iter().find(|i| i["tool"]["name"] == "!").unwrap();
+    assert!(row["tool"]["output"].as_str().unwrap().contains("ran-on-the-box"), "{row}");
+
+    let here = c.f.machines.local.json(&["conversation", "show", "s-same0001"]);
+    assert!(!here["items"].as_array().is_some_and(|items| items.iter().any(|i| i["tool"]["name"] == "!")), "the local session ran nothing: {here}");
+}
+
 #[cfg(unix)]
 #[test]
 fn two_machines_conversation_mode() {
