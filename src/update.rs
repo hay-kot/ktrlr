@@ -138,6 +138,12 @@ pub(crate) fn channel() -> UpdateChannel {
 
 static PICKED: Mutex<Option<UpdateChannel>> = Mutex::new(None);
 
+/// The channel an installed release updates from, for its daemon's hello: the daemon then belongs to this app, and a
+/// hub never installs ktrl over it. None from a build from source, which updates with git.
+pub(crate) fn app_channel() -> Option<UpdateChannel> {
+    checks_app().map(|_| channel())
+}
+
 /// The channel as the last read of settings.json found it, for callers that run often (the
 /// Updates status every frame): the file once, then each check's read.
 pub(crate) fn picked_channel() -> UpdateChannel {

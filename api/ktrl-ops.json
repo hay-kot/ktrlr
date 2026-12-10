@@ -17912,8 +17912,23 @@
               }
             ]
           },
+          "MachineOwner": {
+            "description": "Who updates a machine's ktrl.",
+            "enum": [
+              "app",
+              "ktrl"
+            ],
+            "type": "string"
+          },
           "MachineView": {
             "properties": {
+              "channel": {
+                "description": "The owning app's release channel, `stable` or `dev`; absent when `ktrl` owns the daemon.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "core_state": {
                 "description": "Core's own state for the machine: connecting, connected, needs_login or unreachable.",
                 "type": [
@@ -17965,6 +17980,11 @@
                 "default": false,
                 "description": "`machine.update` would bring it to this daemon's version: its ktrl is missing or of\nanother protocol generation, or it is connected with another version. False while\noffline or connecting, when the version is not known.",
                 "type": "boolean"
+              },
+              "owner": {
+                "$ref": "#/$defs/MachineOwner",
+                "default": "ktrl",
+                "description": "Who updates the machine's ktrl: `app` when an installed Ktrlr app on it owns its daemon (that app updates it\nfrom its own channel, so `outdated` stays false and `machine.update` refuses), `ktrl` otherwise."
               },
               "skew": {
                 "anyOf": [
@@ -18128,8 +18148,23 @@
               }
             ]
           },
+          "MachineOwner": {
+            "description": "Who updates a machine's ktrl.",
+            "enum": [
+              "app",
+              "ktrl"
+            ],
+            "type": "string"
+          },
           "MachineView": {
             "properties": {
+              "channel": {
+                "description": "The owning app's release channel, `stable` or `dev`; absent when `ktrl` owns the daemon.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "core_state": {
                 "description": "Core's own state for the machine: connecting, connected, needs_login or unreachable.",
                 "type": [
@@ -18181,6 +18216,11 @@
                 "default": false,
                 "description": "`machine.update` would bring it to this daemon's version: its ktrl is missing or of\nanother protocol generation, or it is connected with another version. False while\noffline or connecting, when the version is not known.",
                 "type": "boolean"
+              },
+              "owner": {
+                "$ref": "#/$defs/MachineOwner",
+                "default": "ktrl",
+                "description": "Who updates the machine's ktrl: `app` when an installed Ktrlr app on it owns its daemon (that app updates it\nfrom its own channel, so `outdated` stays false and `machine.update` refuses), `ktrl` otherwise."
               },
               "skew": {
                 "anyOf": [
@@ -18315,8 +18355,23 @@
               }
             ]
           },
+          "MachineOwner": {
+            "description": "Who updates a machine's ktrl.",
+            "enum": [
+              "app",
+              "ktrl"
+            ],
+            "type": "string"
+          },
           "MachineView": {
             "properties": {
+              "channel": {
+                "description": "The owning app's release channel, `stable` or `dev`; absent when `ktrl` owns the daemon.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "core_state": {
                 "description": "Core's own state for the machine: connecting, connected, needs_login or unreachable.",
                 "type": [
@@ -18368,6 +18423,11 @@
                 "default": false,
                 "description": "`machine.update` would bring it to this daemon's version: its ktrl is missing or of\nanother protocol generation, or it is connected with another version. False while\noffline or connecting, when the version is not known.",
                 "type": "boolean"
+              },
+              "owner": {
+                "$ref": "#/$defs/MachineOwner",
+                "default": "ktrl",
+                "description": "Who updates the machine's ktrl: `app` when an installed Ktrlr app on it owns its daemon (that app updates it\nfrom its own channel, so `outdated` stays false and `machine.update` refuses), `ktrl` otherwise."
               },
               "skew": {
                 "anyOf": [
@@ -18561,8 +18621,23 @@
               }
             ]
           },
+          "MachineOwner": {
+            "description": "Who updates a machine's ktrl.",
+            "enum": [
+              "app",
+              "ktrl"
+            ],
+            "type": "string"
+          },
           "MachineView": {
             "properties": {
+              "channel": {
+                "description": "The owning app's release channel, `stable` or `dev`; absent when `ktrl` owns the daemon.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "core_state": {
                 "description": "Core's own state for the machine: connecting, connected, needs_login or unreachable.",
                 "type": [
@@ -18614,6 +18689,11 @@
                 "default": false,
                 "description": "`machine.update` would bring it to this daemon's version: its ktrl is missing or of\nanother protocol generation, or it is connected with another version. False while\noffline or connecting, when the version is not known.",
                 "type": "boolean"
+              },
+              "owner": {
+                "$ref": "#/$defs/MachineOwner",
+                "default": "ktrl",
+                "description": "Who updates the machine's ktrl: `app` when an installed Ktrlr app on it owns its daemon (that app updates it\nfrom its own channel, so `outdated` stays false and `machine.update` refuses), `ktrl` otherwise."
               },
               "skew": {
                 "anyOf": [
@@ -18692,7 +18772,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Moves core's entry to the ktrlr session when it is in another, runs `hc machine update`, installs ktrl in ~/.local/share/ktrlr/bin there with hc and herdr-core linked beside it, then reconnects the link. Offer it when a machine reports incompatible or an older version. Terminals on the machine keep running.",
+      "guidance": "Moves core's entry to the ktrlr session when it is in another, runs `hc machine update`, installs ktrl in ~/.local/share/ktrlr/bin there with hc and herdr-core linked beside it, then reconnects the link. Offer it when a machine reports incompatible or an older version. Terminals on the machine keep running. Refused for a machine whose own Ktrlr app owns its daemon (`owner: app` in machine.list): that app updates it.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {

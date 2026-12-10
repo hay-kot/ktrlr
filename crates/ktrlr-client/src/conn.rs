@@ -40,8 +40,8 @@ impl Client {
         Ok(Client { reader: BufReader::new(stream), writer, next_id: 1, hello: None })
     }
 
-    fn greet(&mut self, client: &str, caller: Option<String>, token: Option<String>) -> Result<(), RpcError> {
-        let params = HelloParams { generation: Some(GENERATION), client: Some(client.to_string()), caller, token };
+    fn greet(&mut self, params: HelloParams) -> Result<(), RpcError> {
+        let params = HelloParams { generation: Some(GENERATION), ..params };
         let result = self.call("hello", serde_json::to_value(params).expect("hello params serialize"))?;
         self.hello = Some(serde_json::from_value(result).map_err(|e| unavailable(format!("bad hello reply: {e}")))?);
         Ok(())
@@ -135,7 +135,12 @@ impl Events {
 /// build. A newer daemon is kept: it may serve clients that need it, and it
 /// speaks this build's protocol as long as `hello` accepted the generation.
 pub fn connect(paths: &Paths, launcher: Option<&Launcher>, client: &str, caller: Option<String>, token: Option<String>) -> Result<(Client, Connected), RpcError> {
-    let (mut conn, started) = greeted(paths, launcher, client, caller.clone(), token.clone())?;
+    connect_with(paths, launcher, HelloParams { client: Some(client.to_owned()), caller, token, ..HelloParams::default() })
+}
+
+/// Like [`connect`], with the whole `hello` to send (`generation` is always this build's).
+pub fn connect_with(paths: &Paths, launcher: Option<&Launcher>, hello: HelloParams) -> Result<(Client, Connected), RpcError> {
+    let (mut conn, started) = greeted(paths, launcher, hello.clone())?;
     let mut connected = Connected { version: conn.hello().version.clone(), started, replaced: None };
     if launcher.is_some() && replaces(&connected.version) {
         let old = connected.version.clone();
@@ -143,7 +148,7 @@ pub fn connect(paths: &Paths, launcher: Option<&Launcher>, client: &str, caller:
         let _ = conn.call("daemon.stop", json!({}));
         drop(conn);
         wait_until_stopped(paths, pid, STOP_TIMEOUT)?;
-        let (again, started) = greeted(paths, launcher, client, caller, token)?;
+        let (again, started) = greeted(paths, launcher, hello)?;
         conn = again;
         connected = Connected { version: conn.hello().version.clone(), started, replaced: Some(old) };
     }
@@ -152,7 +157,7 @@ pub fn connect(paths: &Paths, launcher: Option<&Launcher>, client: &str, caller:
 
 /// Like [`connect`], but never starts or replaces a daemon.
 pub fn connect_existing(paths: &Paths, client: &str) -> Result<Client, RpcError> {
-    greeted(paths, None, client, None, None).map(|(client, _)| client)
+    greeted(paths, None, HelloParams { client: Some(client.to_owned()), ..HelloParams::default() }).map(|(client, _)| client)
 }
 
 /// Connects without `hello`, starting the daemon when absent and replacing one
@@ -183,10 +188,10 @@ pub fn stop(paths: &Paths, client: &str) -> Result<bool, RpcError> {
     Ok(true)
 }
 
-fn greeted(paths: &Paths, launcher: Option<&Launcher>, client: &str, caller: Option<String>, token: Option<String>) -> Result<(Client, bool), RpcError> {
+fn greeted(paths: &Paths, launcher: Option<&Launcher>, hello: HelloParams) -> Result<(Client, bool), RpcError> {
     let (stream, started) = stream_to(paths, launcher)?;
     let mut conn = Client::new(stream)?;
-    conn.greet(client, caller, token)?;
+    conn.greet(hello)?;
     Ok((conn, started))
 }
 
@@ -291,7 +296,7 @@ fn answering_pid(paths: &Paths, patience: Duration) -> Option<u32> {
     let mut conn = Client::new(stream).ok()?;
     conn.writer.set_write_timeout(Some(patience)).ok()?;
     conn.reader.get_ref().set_read_timeout(Some(patience)).ok()?;
-    conn.greet("ktrl stop wait", None, None).ok()?;
+    conn.greet(HelloParams { client: Some("ktrl stop wait".into()), ..HelloParams::default() }).ok()?;
     daemon_pid(&mut conn)
 }
 

@@ -1580,7 +1580,10 @@ The main ones:
   `needs_login`, `host_key`, `not_installed`) from the daemon, with Retry (`machine.connect`;
   an `identity_changed` link offers Accept and connect), Update (`machine.update`, for an
   `incompatible` or `not_installed` link or an older herdr-core; it follows its run),
-  Rename and Remove. The buttons stay and fade when they can't act. A machine that needs a
+  Rename and Remove. The buttons stay and fade when they can't act. A machine whose own
+  Ktrlr app owns its daemon (`owner: app` in `ktrl machine list`) shows its app's channel
+  (Stable or Dev) and "Updates itself with its own Ktrlr", and its Update stays faded:
+  `machine.update` refuses it, because that app updates it. A machine that needs a
   login shows `hc machine login <name>` with Copy, and one with an untrusted host key shows
   the `ssh` command that asks about it, in Settings > Machines; the login command also shows
   in its sidebar group and the failed New terminal toast. If a remote machine was rebuilt
@@ -1851,7 +1854,8 @@ What's about the user, never a look:
   Clipboard reads (`?`) are never allowed.
 - `machine_update_prompt`: `false` stops the "Update your machines" dialog (default
   `true`). It opens when `ktrl machine list` marks a machine `outdated` (its ktrl is
-  missing, incompatible or another version than this app's daemon), on the first start
+  missing, incompatible or another version than this app's daemon; never one its own app
+  owns), on the first start
   after an update and when such a machine connects. Update runs `machine.update`; Later
   closes it until another machine needs one or the app starts again; Don't ask again
   writes this key. Settings > Machines keeps every machine's Update button either way.

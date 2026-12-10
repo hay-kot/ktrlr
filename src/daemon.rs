@@ -16,7 +16,7 @@ use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
 use ktrlr_client::{Client, Launcher, Notice};
-use ktrlr_proto::{ErrorKind, Event, Paths, RpcError, Snapshot, Topic};
+use ktrlr_proto::{ErrorKind, Event, HelloParams, Paths, RpcError, Snapshot, Topic};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -1732,7 +1732,8 @@ fn supervise() {
 fn follow(paths: &Paths, launcher: Option<&Launcher>) -> Result<(), RpcError> {
     change(|s| s.status.state = "starting");
     crate::launch_log::mark("daemon_connect", "");
-    let (client, connected) = ktrlr_client::connect(paths, launcher, &client_name(), None, None)?;
+    let hello = HelloParams { client: Some(client_name()), channel: crate::update::app_channel().map(|c| c.as_str().to_owned()), ..HelloParams::default() };
+    let (client, connected) = ktrlr_client::connect_with(paths, launcher, hello)?;
     crate::launch_log::mark("daemon_connected", if connected.replaced.is_some() { "replaced" } else { "" });
     if let Some(old) = &connected.replaced {
         tracing::info!("replaced ktrl daemon {old} with {}", connected.version);

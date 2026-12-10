@@ -444,6 +444,28 @@ fn machine_update_runs_core_update_and_reconnects() {
     assert_eq!(machine(&machines.local, REMOTE)["link"], "connected");
 }
 
+/// A machine whose own Ktrlr app owns its daemon keeps its app's channel: the hub lists it as the app's, never as
+/// outdated, and does not install its ktrl there (release channels, doc section 7).
+#[test]
+fn a_machine_its_own_app_owns_shows_its_channel_and_refuses_machine_update() {
+    let machines = Machines::new();
+    box_listed(&machines.local);
+    std::fs::create_dir_all(machines.remote.path("data")).unwrap();
+    machines.remote.write_file("data/app-owner.json", &json!({"channel": "stable", "app_version": "0.0.1"}).to_string());
+    machines.local.write_daemon_json(&config(&machines.remote.stdio_argv_with(&[("KTRLR_TEST_VERSION", "0.0.1")]), json!({})));
+
+    let linked = wait_for_link(&machines.local, REMOTE, "connected");
+    assert_eq!((linked["owner"].as_str(), linked["channel"].as_str(), linked["skew"].as_str()), (Some("app"), Some("stable"), Some("older")), "{linked}");
+    assert_eq!(linked["outdated"], false, "an older ktrl its app owns is that app's to update: {linked}");
+    let local = machine(&machines.local, "local");
+    assert_eq!((local["owner"].as_str(), local.get("channel")), (Some("ktrl"), None), "no app said hello to the hub: {local}");
+
+    let refused = machines.local.run(&["machine", "update", REMOTE, "--wait"]);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success() && stderr.contains("runs its own Ktrlr app") && stderr.contains("stable"), "{stderr}");
+    assert!(!machines.local.hc_calls().contains("machine update box"), "nothing ran on the machine");
+}
+
 #[test]
 fn an_unreadable_core_list_is_reported_and_local_still_lists() {
     let machines = Machines::new();

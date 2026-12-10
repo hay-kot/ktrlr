@@ -231,7 +231,25 @@ pub struct HelloParams {
     /// The secret `KTRLR_TOKEN` holds. The daemon checks it against the session's stored hash; without a match `caller` stays a plain claim.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
+    /// From an installed ktrlr app (`client` starting with [`APP_CLIENT`]): the release channel it updates from,
+    /// `stable` or `dev`. The daemon then belongs to that app ([`Owner::App`]) and keeps the channel. Absent from a
+    /// build from source, from `ktrl` and from a hub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
 }
+
+/// Who installs and updates a daemon's ktrl: an installed ktrlr app on its machine, or `ktrl` alone (a hub's
+/// `machine.update`, `ktrl update`, install.sh).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Owner {
+    App,
+    #[default]
+    Ktrl,
+}
+
+/// The release channels an app can name in `hello`.
+pub const CHANNELS: [&str; 2] = ["stable", "dev"];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HelloResult {
@@ -247,6 +265,13 @@ pub struct HelloResult {
     /// predates it.
     #[serde(default)]
     pub surface: String,
+    /// Who updates this daemon. A hub never installs ktrl on a machine whose app owns it: that app updates it, and
+    /// a newer ktrl would move its stores past the app. `ktrl` from a daemon that predates it.
+    #[serde(default)]
+    pub owner: Owner,
+    /// The owning app's release channel (`stable` or `dev`); absent when `ktrl` owns the daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -2787,6 +2787,28 @@ fn machine_update_lists_each_outdated_machine_with_its_version_and_the_hubs(cx: 
 }
 
 #[gpui::test]
+fn settings_machines_show_the_channel_of_a_machine_that_runs_its_own_ktrlr(cx: &mut TestAppContext) {
+    cx.update(ktrlr_shell::init);
+    let staged = Staged::new();
+    let mut p = props();
+    p["section"] = json!("machines");
+    let mut values = fixture(true, p, updates("current", "current"));
+    values.insert(
+        "daemonMachines".into(),
+        json!([
+            {"name": "linux-desk", "target": "me@linux-desk", "link": "connected", "version": "0.1.210", "owner": "app", "channel": "stable", "outdated": false},
+            {"name": "vps", "target": "me@vps", "link": "connected", "version": "0.0.9", "owner": "ktrl", "outdated": true},
+        ]),
+    );
+    let tree = describe_with_values(cx, &staged, "frame/settings", values, Some("this.loaded = true;")).unwrap();
+    assert!(tree.contains("st-m-channel-linux-desk") && tree.contains("Stable"), "an app-owned machine shows its channel: {tree}");
+    assert!(tree.contains("st-m-channel-local"), "This computer shows this app's channel: {tree}");
+    assert!(tree.contains("Updates itself with its own Ktrlr."), "{tree}");
+    assert!(!tree.contains("st-m-channel-vps"), "a ktrl-owned machine has no channel: {tree}");
+    assert!(tree.contains("st-m-update-vps"), "{tree}");
+}
+
+#[gpui::test]
 fn a_mod_markdown_code_block_gets_the_apps_copy_button(cx: &mut TestAppContext) {
     use std::hash::{Hash, Hasher};
 

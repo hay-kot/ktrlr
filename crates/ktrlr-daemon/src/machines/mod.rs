@@ -17,6 +17,7 @@ pub(crate) mod inputs;
 mod install;
 mod link;
 pub(crate) mod memory_route;
+pub(crate) mod owner;
 mod plugin_route;
 pub(crate) mod qualify;
 mod relay;
@@ -36,8 +37,8 @@ use std::time::{Duration, Instant};
 
 use ktrlr_kernel::Timestamp;
 use ktrlr_ops::core::machines::{
-    LOCAL, LinkState, MachineAdd, MachineAddIn, MachineAddOut, MachineConnect, MachineConnectIn, MachineConnectOut, MachineList, MachineListOut, MachineRemove, MachineRemoveIn, MachineRemoveOut,
-    MachineRename, MachineRenameIn, MachineRenameOut, MachineUpdate, MachineUpdateIn, MachineUpdateOut, MachineView, MachineWhich, MachineWhichIn, MachineWhichOut, Skew,
+    LOCAL, LinkState, MachineAdd, MachineAddIn, MachineAddOut, MachineConnect, MachineConnectIn, MachineConnectOut, MachineList, MachineListOut, MachineOwner, MachineRemove, MachineRemoveIn,
+    MachineRemoveOut, MachineRename, MachineRenameIn, MachineRenameOut, MachineUpdate, MachineUpdateIn, MachineUpdateOut, MachineView, MachineWhich, MachineWhichIn, MachineWhichOut, Skew,
 };
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use runs::Links;
@@ -87,6 +88,9 @@ pub(crate) struct Entry {
     pub machine_id: Option<String>,
     /// The hash of the machine's surface, from its last hello.
     pub surface: Option<String>,
+    /// Who updates the machine's ktrl, and its app's channel, from its last hello.
+    pub owner: ktrlr_proto::Owner,
+    pub channel: Option<String>,
     pub last_seen: Option<Timestamp>,
     pub error: Option<String>,
     pub warning: Option<String>,
@@ -179,6 +183,8 @@ pub(crate) struct Hub {
     pub(crate) machine_id: String,
     pub(crate) peers: Peers,
     pub(crate) surfaces: surfaces::Surfaces,
+    /// Whether an installed app on this machine owns this daemon.
+    pub(crate) owner: owner::OwnerRecord,
     workers: Mutex<BTreeMap<String, Worker>>,
     /// The call stream of each machine whose link is up.
     conns: Mutex<BTreeMap<String, Arc<Conn>>>,
@@ -202,6 +208,7 @@ impl Hub {
             machine_id: own_machine_id(data_home)?,
             peers: Peers::open(data_home.join("machine-peers.json")),
             surfaces: surfaces::Surfaces::open(data_home.join("machine-surfaces")),
+            owner: owner::OwnerRecord::open(data_home),
             workers: Mutex::default(),
             conns: Mutex::default(),
             sync_lock: Mutex::new(()),
@@ -290,9 +297,12 @@ pub(crate) fn view(name: &str, entry: &Entry) -> MachineView {
         last_seen: entry.last_seen,
         error: entry.error.clone(),
         warning: [session_warning(name, entry), entry.warning.clone()].into_iter().flatten().reduce(|a, b| format!("{a}; {b}")),
-        outdated: outdated(link, entry.version.as_deref()),
+        // Its app updates it, so machine.update never would.
+        outdated: entry.owner == ktrlr_proto::Owner::Ktrl && outdated(link, entry.version.as_deref()),
         surface: entry.surface.clone(),
         skew: entry.version.as_deref().and_then(skew),
+        owner: owner_of(entry.owner),
+        channel: entry.channel.clone(),
     }
 }
 
@@ -325,7 +335,15 @@ fn session_warning(name: &str, entry: &Entry) -> Option<String> {
     })
 }
 
+fn owner_of(owner: ktrlr_proto::Owner) -> MachineOwner {
+    match owner {
+        ktrlr_proto::Owner::App => MachineOwner::App,
+        ktrlr_proto::Owner::Ktrl => MachineOwner::Ktrl,
+    }
+}
+
 fn local_view(inner: &Inner) -> MachineView {
+    let (owner, channel) = inner.machines.owner.owner();
     MachineView {
         name: LOCAL.to_owned(),
         target: None,
@@ -340,6 +358,8 @@ fn local_view(inner: &Inner) -> MachineView {
         outdated: false,
         surface: Some(crate::surface::own().hash.clone()),
         skew: Some(Skew::Same),
+        owner: owner_of(owner),
+        channel,
     }
 }
 
@@ -696,6 +716,7 @@ fn add(inner: &Arc<Inner>, input: MachineAddIn) -> Result<MachineAddOut, RpcErro
 fn update_machine(inner: &Arc<Inner>, input: MachineUpdateIn) -> Result<MachineUpdateOut, RpcError> {
     let catalog = needs_core(inner)?;
     require_listed(inner, &input.machine)?;
+    refuse_app_owned(inner, &input.machine)?;
     let name = input.machine.clone();
     let worker_inner = Arc::clone(inner);
     let (run_id, outcome) = run_in_thread(inner, UPDATE_KIND, format!("Update machine {name}"), {
@@ -715,6 +736,16 @@ fn update_machine(inner: &Arc<Inner>, input: MachineUpdateIn) -> Result<MachineU
         outcome.recv().map_err(|_| RpcError::new(ErrorKind::Internal, "internal error"))??;
     }
     Ok(MachineUpdateOut { machine: name, run_id })
+}
+
+/// A machine whose own ktrlr app owns its daemon updates itself from its channel. A ktrl from here would move its stores
+/// past that app, and no downgrade undoes it (release channels, doc section 7).
+fn refuse_app_owned(inner: &Inner, name: &str) -> Result<(), RpcError> {
+    let state = inner.state();
+    let Some(entry) = state.links.entries.get(name).filter(|entry| entry.owner == ktrlr_proto::Owner::App) else { return Ok(()) };
+    let channel = entry.channel.as_deref().map(|c| format!(" from its {c} channel")).unwrap_or_default();
+    Err(RpcError::new(ErrorKind::Conflict, format!("{name} runs its own Ktrlr app, which updates it{channel}: this machine does not install ktrl there"))
+        .hint(format!("update Ktrlr on {name} itself (Settings > Updates there)")))
 }
 
 /// Refreshes core's list and refuses a name it does not hold.

@@ -318,6 +318,8 @@ fn hello(inner: &Inner, params: Value) -> Result<(Value, HelloParams), RpcError>
     if let Some(generation) = params.generation.filter(|g| *g != GENERATION) {
         return Err(RpcError::new(ErrorKind::UnsupportedGeneration, format!("protocol generation {generation} not supported")).hint(format!("this daemon speaks generation {GENERATION}")));
     }
+    inner.machines.owner.hello(params.client.as_deref(), params.channel.as_deref());
+    let (owner, channel) = inner.machines.owner.owner();
     let mut methods: Vec<String> = DAEMON_METHODS.iter().copied().chain(inner.router.methods()).map(str::to_string).collect();
     methods.sort_unstable();
     let result = HelloResult {
@@ -327,6 +329,8 @@ fn hello(inner: &Inner, params: Value) -> Result<(Value, HelloParams), RpcError>
         methods,
         features: ktrlr_proto::surface::CAPABILITIES.iter().map(|c| (*c).to_owned()).collect(),
         surface: crate::surface::own().hash.clone(),
+        owner,
+        channel,
     };
     let result = serde_json::to_value(result).map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string()))?;
     Ok((result, params))

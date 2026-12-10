@@ -278,9 +278,10 @@ fn main() {
     #[cfg(target_os = "macos")]
     core_bin::install_cli_link();
     launch_log::mark("cli_link", "");
+    // Before the daemon thread: its hello names the channel, and the first start of an installed release writes one.
+    update::settle_channel();
     daemon::start();
     launch_log::mark("daemon_thread", "");
-    update::settle_channel();
     update::start();
     launch_log::mark("update_start", "");
     bench::start();

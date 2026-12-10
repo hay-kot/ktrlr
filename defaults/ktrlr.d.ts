@@ -44,7 +44,9 @@ export function hc(args: string[]): Promise<ExecResult>;
  *  not_installed. `core_state`, `target` and `core_version` are herdr-core's facts; `version` is
  *  the machine's ktrl. `error` says why a link is not connected. `outdated`: `machine.update` would
  *  bring it to this daemon's version (no ktrl, incompatible, or connected with another version);
- *  false while offline or connecting. */
+ *  false while offline or connecting, and for a machine its own app owns. `owner`: `app` when an
+ *  installed Ktrlr app on the machine owns its daemon and updates it from `channel` (`stable` or
+ *  `dev`); `machine.update` refuses such a machine. `ktrl` otherwise. */
 export function daemonMachines(): {
   name: string;
   target?: string;
@@ -57,6 +59,8 @@ export function daemonMachines(): {
   error?: string;
   warning?: string;
   outdated: boolean;
+  owner?: "app" | "ktrl";
+  channel?: "stable" | "dev";
 }[];
 
 /** The agent workspaces a chat can start in now, on every machine, live from the daemon's

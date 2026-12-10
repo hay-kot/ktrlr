@@ -73,11 +73,11 @@ The first call on every connection. Any other call before it fails with `invalid
 
 ```jsonc
 // params, all optional
-{ "generation": 1, "client": "acme-board 0.3", "caller": "sess-42" }
+{ "generation": 1, "client": "acme-board 0.3", "caller": "sess-42", "channel": "stable" }
 // result
 { "generation": 1, "version": "0.1.0", "machine_id": "m-4k2j9x0ab7c1d3ef", "features": ["events", "inbox", "kv", "memories", "plugins", "reviews", "runs", "sessions", "tags", "tasks", "terminals"],
   "methods": ["daemon.status", "daemon.stop", "daemon.surface", "events.subscribe", "hello", "task.comment", "task.create", "..."],
-  "surface": "3f9c...e1" }
+  "surface": "3f9c...e1", "owner": "app", "channel": "stable" }
 ```
 
 - `generation`: send the generation you were written for. A daemon that does not speak it fails with `unsupported_generation`, and the hint names the one it speaks. Leave it out to skip the check.
@@ -85,6 +85,8 @@ The first call on every connection. Any other call before it fails with `invalid
 - `machine_id`: a random id the daemon makes once and keeps in its data home. A hub stores the id it saw for each machine name, and refuses a link whose id changed until `machine.connect` is told to accept it (see Machines). A daemon from before this field sends no id, and the hub shows it as `incompatible`.
 - `methods` and `features`: read them to see what this daemon offers. There is no negotiation round. `features` are the daemon's capabilities: behavior that no op or input field shows. The list only grows within a generation, and `api/ktrl-ops.json` locks it.
 - `surface`: a SHA-256 of everything the daemon accepts, its surface: each op with the dotted paths of its input fields (`size`, `size.cols`), and its capabilities. Two builds with the same version but other ops differ in it. `daemon.surface` returns the surface itself. A daemon from before surfaces sends none.
+- `channel` (params): an installed ktrlr app (`client` `ktrlr <version>`) names the release channel it updates from, `stable` or `dev`. The daemon then belongs to that app and keeps the channel in its data home (`app-owner.json`), since the app is often not running when a hub connects. Only another app hello with a channel changes it; a build from source, `ktrl` and a hub send none. A switch of channel reaches the daemon at the app's next connection.
+- `owner` and `channel` (result): `app` when an installed app owns the daemon, with that app's channel; `ktrl` otherwise (and from a daemon that predates the field). A hub never installs ktrl on an `app` machine: its app updates it, and a newer ktrl would move its stores past that app, which no downgrade undoes.
 
 ## Ops
 
@@ -417,9 +419,9 @@ Core ops. herdr-core owns the list of machines (`hc machine ls`); the daemon kee
 
 | Method | What it does |
 | --- | --- |
-| `machine.list` | `{ machines, core_error? }`: `local` first, then core's machines by name, each with `link`, `target`, `core_state`, `version`, `core_version`, `machine_id`, `last_seen`, `error` and `warning`. `warning` names a machine that core reaches in another herdr-core session than `ktrlr`, the one ktrl there runs its terminals in: the hub cannot see those terminals until `machine.update` fixes it |
+| `machine.list` | `{ machines, core_error? }`: `local` first, then core's machines by name, each with `link`, `target`, `core_state`, `version`, `core_version`, `machine_id`, `last_seen`, `error`, `warning`, `owner` and `channel` (from the machine's `hello`; `outdated` is false for an `app` machine). `warning` names a machine that core reaches in another herdr-core session than `ktrlr`, the one ktrl there runs its terminals in: the hub cannot see those terminals until `machine.update` fixes it |
 | `machine.add` | `hc machine add --session ktrlr`, then installs `ktrl` at `~/.local/share/ktrlr/bin/ktrl-<version>` on the machine through core (`hc exec --on`): this build when `uname -sm` matches, otherwise that platform's ktrl from this version's release (`latest.json` key `ktrl`). No matching release fails with `install_failed` and the path to install by hand. Then it opens the link. A `machine.add` run does it, with the steps `Add to herdr-core`, `Check the core session`, `Install ktrl`, `Open the link` and `Remove older ktrl`. That last step removes the machine's `ktrl-<version>` files older than this build, except one a process runs (`ps`); newer ones stay, since they may serve another hub. It is skipped with a `machines.<name>.argv` override, and its failure leaves the run succeeded. Core keeps one entry per machine and session: when it already had the machine in another session, the new entry takes over the name (`hc machine rm` of the old one, then `hc machine rename`). When it already has the machine in session `ktrlr`, the add goes on with that entry. `Open the link` waits for a link attempt that starts after the install, since the link tries as soon as core lists the machine. Answers `{ name, run_id, machine? }` at once, or when the run ends with `wait` |
-| `machine.update` | `Check the core session` first: an entry in another session is removed and added again with `--session ktrlr` (core has no command to change it; the machine's terminals keep running, and a failed add puts the old entry back). Then `hc machine update`, the same install, then a reconnect and `Remove older ktrl`, as a `machine.update` run |
+| `machine.update` | `Check the core session` first: an entry in another session is removed and added again with `--session ktrlr` (core has no command to change it; the machine's terminals keep running, and a failed add puts the old entry back). Then `hc machine update`, the same install, then a reconnect and `Remove older ktrl`, as a `machine.update` run. Refused with `conflict` for a machine whose own app owns its daemon (`owner: app`): that app updates it |
 | `machine.remove` | `hc machine rm`, then closes the link and forgets the machine's id |
 | `machine.connect` | Reconnects now, skipping the backoff, and answers `{ machine }` when the attempt has ended. `accept` takes a changed `machine_id` |
 | `machine.rename` | `hc machine rename`, then moves the link and the machine's id to the new name |

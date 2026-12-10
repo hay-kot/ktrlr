@@ -141,6 +141,22 @@ pub struct MachineView {
     /// not read as a version (a dev build).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skew: Option<Skew>,
+    /// Who updates the machine's ktrl: `app` when an installed Ktrlr app on it owns its daemon (that app updates it
+    /// from its own channel, so `outdated` stays false and `machine.update` refuses), `ktrl` otherwise.
+    #[serde(default)]
+    pub owner: MachineOwner,
+    /// The owning app's release channel, `stable` or `dev`; absent when `ktrl` owns the daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
+}
+
+/// Who updates a machine's ktrl.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MachineOwner {
+    App,
+    #[default]
+    Ktrl,
 }
 
 /// How a machine's ktrl version compares with the hub's.
@@ -278,7 +294,8 @@ impl Op for MachineUpdate {
         toolset: TOOLSET,
         summary: "Update herdr-core and ktrl on a machine to this daemon's versions",
         guidance: "Moves core's entry to the ktrlr session when it is in another, runs `hc machine update`, installs ktrl in ~/.local/share/ktrlr/bin there with hc and herdr-core linked beside it, then reconnects the link. \
-                   Offer it when a machine reports incompatible or an older version. Terminals on the machine keep running.",
+                   Offer it when a machine reports incompatible or an older version. Terminals on the machine keep running. \
+                   Refused for a machine whose own Ktrlr app owns its daemon (`owner: app` in machine.list): that app updates it.",
     };
     type In = MachineUpdateIn;
     type Out = MachineUpdateOut;

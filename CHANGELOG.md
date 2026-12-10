@@ -26,6 +26,7 @@
 #### Features
 
 - A call to a machine whose ktrl is too old for it now fails with an `unsupported` error that names the machine, its version and the op or field it lacks, and nothing is sent. Before, an older machine ran the call without any field it did not know, without a word. A merged list shows such a machine without rows, with the reason.
+- A machine that runs its own Ktrlr app keeps its own update channel. Settings > Machines shows its channel (Stable or Dev) and "Updates itself with its own Ktrlr", its Update stays faded, and the "Update your machines" dialog skips it. `machine.update` refuses it, so a Mac on Dev never puts a newer ktrl over a Linux desktop on Stable, which would move that machine's data past its app. `ktrl machine list` shows each machine's `owner` (`app` or `ktrl`) and `channel`.
 
 ### Settings
 

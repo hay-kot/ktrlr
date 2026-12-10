@@ -128,6 +128,8 @@ struct Established {
     machine_id: String,
     /// The remote's surface with its hash; None from a daemon that predates surfaces.
     surface: Option<(String, Arc<Surface>)>,
+    owner: ktrlr_proto::Owner,
+    channel: Option<String>,
     warning: Option<String>,
 }
 
@@ -232,7 +234,18 @@ fn attempt(weak: &Weak<Inner>, name: &str, settings: &Settings, accept: bool, wa
     }
     let warning = greeting.noise.or(second.noise);
     let conn = Conn::new(name, call, surface.as_ref().map(|(_, s)| Arc::clone(s)), greeting.result.version.clone());
-    Ok(Established { call: conn, _events: events, inbox, initial: (initial.seq, initial.snapshot), version: greeting.result.version, machine_id, surface, warning })
+    Ok(Established {
+        call: conn,
+        _events: events,
+        inbox,
+        initial: (initial.seq, initial.snapshot),
+        version: greeting.result.version,
+        machine_id,
+        surface,
+        owner: greeting.result.owner,
+        channel: greeting.result.channel,
+        warning,
+    })
 }
 
 /// The remote's surface by `daemon.surface`, for a hash the hub has not cached.
@@ -367,6 +380,8 @@ pub(super) fn run(weak: Weak<Inner>, name: String, wake: Arc<Wake>, progress: Ar
                     entry.version = Some(link.version.clone());
                     entry.machine_id = Some(link.machine_id.clone());
                     entry.surface = link.surface.as_ref().map(|(hash, _)| hash.clone());
+                    entry.owner = link.owner;
+                    entry.channel = link.channel.clone();
                     entry.last_seen = Some(Timestamp::now());
                     entry.error = None;
                     entry.warning = link.warning.clone();
@@ -413,6 +428,8 @@ impl Entry {
             version: None,
             machine_id: None,
             surface: None,
+            owner: ktrlr_proto::Owner::Ktrl,
+            channel: None,
             last_seen: None,
             error: None,
             warning: None,

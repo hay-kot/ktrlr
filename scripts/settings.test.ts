@@ -619,12 +619,12 @@ function settledAction(invoke: (cx: unknown) => void) {
 const machine = (name: string, link: string, more: Record<string, unknown> = {}) => ({ name, target: `me@${name}`, link, core_version: "0.1.22", version: "0.1.22", outdated: ["incompatible", "not_installed"].includes(link), ...more });
 
 // A rendered machines card, as strings and controls: what a person sees and can click.
-function machineCard(list: any[]) {
+function machineCard(list: any[], person: any = {}) {
   daemonList = list;
   record = true;
   try {
     const view = new Settings();
-    Object.assign(view, { person: {}, handle: { focus() {} }, machineBusy: {}, machineResults: {}, machineRuns: {}, linger: {}, machineEdit: null, machineNotice: null, wslDistros: [] });
+    Object.assign(view, { person, handle: { focus() {} }, machineBusy: {}, machineResults: {}, machineRuns: {}, linger: {}, machineEdit: null, machineNotice: null, wslDistros: [] });
     return { view, tree: view.machines({}) };
   } finally {
     record = false;
@@ -659,6 +659,28 @@ test("a row keeps every control and fades the ones that cannot act", () => {
   expect(isFaded(tree, "st-m-update-vps")).toBe(true);
   expect(isFaded(tree, "st-m-update-nas")).toBe(false);
   expect(isFaded(tree, "st-m-rm-box")).toBe(false);
+});
+
+test("a machine that runs its own Ktrlr shows its channel and never offers Update, and the local row shows its own channel", () => {
+  const shown = updatesState;
+  updatesState = { ...shown, app: { ...shown.app, updates: true } };
+  const { tree } = machineCard([
+    machine("linux-desk", "connected", { owner: "app", channel: "stable", version: "0.1.210", outdated: false }),
+    machine("old", "connected", { owner: "ktrl", outdated: true }),
+  ], { updates: { channel: "dev" } });
+  updatesState = shown;
+  const text = textOf(tree);
+  expect(text).toContain("\nstable\n");
+  expect(text).toContain("\ndev\n");
+  expect(text).toContain("Updates itself with its own Ktrlr.");
+  expect(text.match(/updates itself/gi)).toHaveLength(1);
+  expect(control(tree, "st-m-channel-linux-desk")).toBeDefined();
+  expect(control(tree, "st-m-channel-old")).toBeUndefined();
+  expect(control(tree, "st-m-channel-local"), "This computer's chip is this app's own channel").toBeDefined();
+  expect(control(tree, "st-m-update-linux-desk")).toBeDefined();
+  expect(isFaded(tree, "st-m-update-linux-desk")).toBe(true);
+  expect(isFaded(tree, "st-m-update-old")).toBe(false);
+  expect(control(machineCard([]).tree, "st-m-channel-local"), "a build from source has no channel").toBeUndefined();
 });
 
 test("Update is offered for an older herdr-core too", () => {

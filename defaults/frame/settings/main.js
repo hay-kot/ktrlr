@@ -2834,6 +2834,12 @@ export default class Settings extends View {
     return null;
   }
 
+  // The update channel of the Ktrlr app that owns a machine's daemon, drawn as the Updates page draws its own.
+  channelChip(name, channel) {
+    const spec = shell().status.channel[channel];
+    return spec ? Chip.new(`st-m-channel-${name}`, { label: spec.label, tone: spec.tone }) : null;
+  }
+
   machineRow(t, m, localVersion) {
     const busy = this.machineBusy[m.name];
     const edit = this.machineEdit?.machine === m.name ? this.machineEdit : null;
@@ -2842,12 +2848,15 @@ export default class Settings extends View {
     const fix = this.fixFor(m);
     const facts = [m.target, LINK_LABELS[m.link] ?? m.link, m.version ? `ktrl ${m.version}` : null, m.core_version ? `hc ${m.core_version}` : "hc version unknown"].filter(Boolean).join(" · ");
     const canConnect = !busy && !["connected", "connecting"].includes(m.link);
-    const canUpdate = !busy && (m.outdated || this.olderCore(m.core_version, localVersion));
+    const appOwned = m.owner === "app";
+    const chip = appOwned ? this.channelChip(m.name, m.channel) : null;
+    const canUpdate = !busy && !appOwned && (m.outdated || this.olderCore(m.core_version, localVersion));
     const progress = busy === "update" ? (this.machineRuns[m.name]?.step ?? "Starting") : busy === "connect" ? "Connecting" : busy === "rename" ? "Renaming" : null;
     // Every control stays, faded when it can't act: the row never changes size.
     const controls = h_flex().max_w_full().flex_wrap().gap(6).items_center()
       .child(this.button(t, `st-m-connect-${m.name}`, m.link === "identity_changed" ? "Accept and connect" : "Retry", (_e, cx) => this.machineAction(m.name, "connect", cx), !canConnect))
-      .child(this.button(t, `st-m-update-${m.name}`, "Update", (_e, cx) => this.machineAction(m.name, "update", cx), !canUpdate))
+      .child(this.button(t, `st-m-update-${m.name}`, "Update", (_e, cx) => this.machineAction(m.name, "update", cx), !canUpdate)
+        .when(appOwned, (el) => el.tooltip(`${m.name} updates itself with its own Ktrlr`)))
       .child(this.button(t, `st-m-rename-${m.name}`, "Rename", (_e, cx) => {
         this.machineEdit = { machine: m.name, action: "rename", name: m.name };
         this.renameInput.set_value(m.name);
@@ -2861,8 +2870,11 @@ export default class Settings extends View {
       .child(h_flex().gap(10).items_center().flex_wrap()
         .child(div().w(7).h(7).flex_none().rounded(RADIUS.sm).bg(color))
         .child(v_flex().flex_grow(1).flex_basis(130).min_w(0).gap(3)
-          .child(div().text_size(TEXT.field).text_color(t.foreground).child(m.name))
-          .child(div().text_size(TEXT.body).line_height("17px").text_color(t.muted).child(facts)))
+          .child(h_flex().gap(8).items_center()
+            .child(div().text_size(TEXT.field).text_color(t.foreground).child(m.name))
+            .when(Boolean(chip), (el) => el.child(chip)))
+          .child(div().text_size(TEXT.body).line_height("17px").text_color(t.muted).child(facts))
+          .when(appOwned, (el) => el.child(div().text_size(TEXT.body).line_height("17px").text_color(t.muted).child("Updates itself with its own Ktrlr."))))
         .when(this.linger[m.name] !== undefined, el => el.child(div().id(`st-m-logout-${m.name}`)
           .text_color(t.blocked).cursor_pointer().tooltip("Agents stop when you disconnect. Click for the fix.")
           .on_click(() => run("mod.open", { name: "machine-add" })).child("⚠")))
@@ -2978,6 +2990,8 @@ export default class Settings extends View {
   machines(t) {
     const version = updates().core.version;
     const machines = daemonMachines();
+    // This computer's channel is this app's own, as the Updates page's Channel card reads it; a build from source has none.
+    const localChip = updates().app?.updates ? this.channelChip("local", this.person?.updates?.channel ?? "stable") : null;
     const activeWsl = settings()?.wsl ?? null;
     const selectedWsl = this.person.wsl ?? null;
     const hasWsl = window()?.platform === "windows" && (this.wslDistros.length > 0 || Boolean(selectedWsl) || Boolean(activeWsl));
@@ -3007,7 +3021,7 @@ export default class Settings extends View {
           .when(connected, (el) => el.child(statusDot))
       : statusDot;
     const rows = [
-      this.row(t, "This computer", localAbout, localControl).id("st-local-machine"),
+      this.row(t, localChip ? h_flex().gap(8).items_center().child("This computer").child(localChip) : "This computer", localAbout, localControl).id("st-local-machine"),
       ...(hasWsl && this.wslListError ? [this.row(t, "WSL", this.wslListError, div())] : []),
       ...machines.map((m) => this.machineRow(t, m, version)),
       this.row(
