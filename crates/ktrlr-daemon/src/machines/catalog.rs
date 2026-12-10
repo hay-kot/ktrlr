@@ -359,7 +359,15 @@ mod tests {
     #[test]
     fn a_via_machine_runs_cores_command_with_the_remote_ktrl_line_last() {
         let argv = transport_argv("fly ssh console -a app --pty=false -C", true);
-        assert_eq!(argv, ["sh", "-c", &format!("fly ssh console -a app --pty=false -C '{} daemon stdio'", remote_ktrl())]);
+        // Each platform's local shell, with the quotes that shell reads, so `$HOME` stays for the machine's shell.
+        let expected: &[&str] = if cfg!(windows) { &["cmd", "/d", "/s", "/c"] } else { &["sh", "-c"] };
+        let line = if cfg!(windows) {
+            format!("fly ssh console -a app --pty=false -C \"{} daemon stdio\"", remote_ktrl())
+        } else {
+            format!("fly ssh console -a app --pty=false -C '{} daemon stdio'", remote_ktrl())
+        };
+        let expected: Vec<String> = expected.iter().map(|s| (*s).to_owned()).chain([line]).collect();
+        assert_eq!(argv, expected);
         assert_eq!(transport_argv("can@10.0.0.7", false), default_argv("can@10.0.0.7"));
     }
 
