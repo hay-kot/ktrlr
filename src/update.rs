@@ -234,6 +234,7 @@ pub fn status() -> serde_json::Value {
         "checked": *CHECKED.lock().unwrap(),
         "checks": RUNNING.load(Ordering::Relaxed),
         "checking": CHECKING.load(Ordering::Relaxed),
+        "daily_count": crate::daily_count::status(),
     })
 }
 

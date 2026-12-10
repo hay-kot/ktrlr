@@ -513,6 +513,66 @@ test("two switch clicks before reload flip the latest saved value twice", async 
   expect(disk.toasts).toEqual([]);
 });
 
+// Settings > Updates' daily count switch (t-er7y05w2): off writes updates.daily_count false, on deletes the key
+// (unset means on), and either way the rest of settings.json stays.
+function dailyCount(view: InstanceType<typeof Settings>, u: any) {
+  const switches: { on: boolean; action: (event: unknown, cx: unknown) => void; disabled: boolean }[] = [];
+  view.toggle = (_t: unknown, _id: string, on: boolean, action: (event: unknown, cx: unknown) => void, disabled = false) => {
+    switches.push({ on, action, disabled });
+    return makeElement();
+  };
+  view.row = (_t: unknown, title: unknown, about: unknown, control: unknown) => {
+    const row = record ? recordElement() : element;
+    return row.child(title).child(about).child(control);
+  };
+  const tree = view.dailyCountRow({}, u);
+  return { tree, switch: switches[0] };
+}
+
+const installed = (daily_count: any) => ({ app: { version: "0.2.0", updates: true }, daily_count });
+
+test("the daily count switch saves false, and on again removes the key, keeping the rest of settings.json", async () => {
+  resetDisk('{"zoom": 1.1, "updates": {"channel": "dev"}}');
+  const view = new Settings();
+  view.person = JSON.parse(disk.raw!);
+  const first = dailyCount(view, installed({ sends: true, off: null }));
+  expect(first.switch.on).toBe(true);
+  expect(first.switch.disabled).toBe(false);
+  await settled((cx) => first.switch.action(null, cx));
+  expect(JSON.parse(disk.raw!)).toEqual({ zoom: 1.1, updates: { channel: "dev", daily_count: false } });
+
+  const second = dailyCount(view, installed({ sends: true, off: null }));
+  expect(second.switch.on).toBe(false);
+  await settled((cx) => second.switch.action(null, cx));
+  expect(JSON.parse(disk.raw!)).toEqual({ zoom: 1.1, updates: { channel: "dev" } });
+
+  resetDisk('{"updates": {"daily_count": false}}');
+  view.person = JSON.parse(disk.raw!);
+  const lone = dailyCount(view, installed({ sends: true, off: null }));
+  await settled((cx) => lone.switch.action(null, cx));
+  expect(JSON.parse(disk.raw!)).toEqual({});
+  expect(disk.toasts).toEqual([]);
+});
+
+test("the daily count row says when it does not send, and a source build fades the switch in place", () => {
+  record = true;
+  try {
+    const view = new Settings();
+    view.person = {};
+    const text = (u: any) => [...renderedItems(dailyCount(view, u).tree)].filter((item) => typeof item === "string").join(" ");
+    expect(text(installed({ sends: true, off: null }))).toContain("No id, name, path or repo.");
+    expect(text(installed({ sends: true, off: null }))).not.toContain("Off for this run");
+    expect(text(installed({ sends: true, off: "CI is set" }))).toContain("Off for this run: CI is set.");
+    expect(text(installed({ sends: false, off: null }))).toContain("Not sent yet");
+    const source = dailyCount(view, { app: { version: "0.2.0", updates: false }, daily_count: { sends: false, off: null } });
+    expect(source.switch.disabled).toBe(true);
+    expect([...renderedItems(source.tree)].some((item) => typeof item !== "string" && item.tip === "A build from source never sends it")).toBe(true);
+    expect(text({ app: { version: "0.2.0", updates: false }, daily_count: { sends: false, off: null } })).toContain("A build from source never sends it.");
+  } finally {
+    record = false;
+  }
+});
+
 test("an option click leaves malformed settings maps alone", async () => {
   for (const raw of ['{"layouts":[]}', '{"layouts":{"example":[]}}']) {
     await clickFirstOption(raw);
@@ -2125,7 +2185,7 @@ test("Updates lists Ktrlr, herdr-core and the daemon in one Versions card under 
     expect(words.filter((w) => w === "Versions")).toHaveLength(1);
     for (const name of ["Ktrlr", "herdr-core", "ktrl daemon"]) expect(words, `${name} is a heading only inside its row`).not.toContain(name);
     expect(words).toEqual(expect.arrayContaining(["Ktrlr 0.2.0", "herdr-core 0.1.22", "ktrl daemon 0.2.0"]));
-    expect(Array.from(renderedItems(page)).filter((i) => typeof i !== "string" && typeof i.id === "string" && i.id.startsWith("st-h-")).map((i) => i.id)).toEqual(["st-h-channel", "st-h-versions"]);
+    expect(Array.from(renderedItems(page)).filter((i) => typeof i !== "string" && typeof i.id === "string" && i.id.startsWith("st-h-")).map((i) => i.id)).toEqual(["st-h-channel", "st-h-versions", "st-h-daily-count"]);
   } finally {
     record = false;
   }

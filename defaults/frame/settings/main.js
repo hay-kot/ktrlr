@@ -27,6 +27,7 @@ const BELOW = { below: true };
 const JOB_COLUMN = 92;
 // The room between a plugin page's sections, each a child of the scrolling body.
 const GROUP_GAP = 24;
+const DAILY_COUNT_DOC = "https://ktrlr.app/docs/security/#usage-data";
 const SETUP_DOT = 7;
 const SETUP_DOT_GAP = 10;
 const PIECE_GAP = GROUP_GAP;
@@ -528,10 +529,11 @@ export default class Settings extends View {
   }
 
   // The app's switch (ui::switch): Switch owns the click, Enter, Space and the focus ring.
-  toggle(t, id, on, onClick) {
-    return Switch.new(id).checked(on).on_change((_next, cx) => onClick(null, cx))
+  toggle(t, id, on, onClick, disabled = false) {
+    return Switch.new(id).checked(on).disabled(disabled).on_change((_next, cx) => onClick(null, cx))
       .flex_none().cursor_pointer().rounded_full().border_1().border_color("#00000000")
       .focus((el) => el.border_color(t.blocked))
+      .when(disabled, (el) => el.opacity(FADE.disabled))
       .child(SwitchFace.new(`${id}-face`, { on }));
   }
 
@@ -3235,7 +3237,36 @@ export default class Settings extends View {
           .when(Boolean(app[1]), (el) => el.child(app[1]))),
         this.row(t, `herdr-core ${c.version ?? ""}`, core[0], core[1] ?? div()),
         this.row(t, `ktrl daemon ${d.version ?? ""}`, daemon, div()),
-      ], "Ktrlr looks for updates every hour and tells you in the corner. herdr-core runs your terminals, so they keep running through its updates. The ktrl daemon keeps tasks for the app, the ktrl command and agents; Ktrlr starts it and updates it with the app, and it keeps running when Ktrlr quits."));
+      ], "Ktrlr looks for updates every hour and tells you in the corner. herdr-core runs your terminals, so they keep running through its updates. The ktrl daemon keeps tasks for the app, the ktrl command and agents; Ktrlr starts it and updates it with the app, and it keeps running when Ktrlr quits."))
+      .child(this.group(t, "Daily count", [this.dailyCountRow(t, u)]));
+  }
+
+  // The daily active count (settings.json `updates.daily_count`, src/daily_count.rs, t-c8v1udtj). On when the key is
+  // unset, so turning it back on deletes the key. A build from source never sends: the switch stays, faded.
+  dailyCountRow(t, u) {
+    const count = u.daily_count ?? { sends: false, off: null };
+    const on = this.person?.updates?.daily_count !== false;
+    const what = "Once a day, this app's version, OS, architecture and channel go to ktrlr's own Plausible, so we can count active installs. No id, name, path or repo.";
+    const state = !u.app.updates
+      ? "A build from source never sends it."
+      : !count.sends
+        ? "Not sent yet: a coming release turns it on."
+        : count.off
+          ? `Off for this run: ${count.off}.`
+          : null;
+    const about = v_flex().gap(2)
+      .child(div().child(state ? `${what} ${state}` : what))
+      .child(div().id("st-daily-count-doc").text_color(t.accent).cursor_pointer().hover((s) => s.underline()).on_click((_e, cx) => cx.open_url(DAILY_COUNT_DOC)).child("What is sent"));
+    const toggle = this.toggle(t, "st-daily-count", on, (_e, cx) =>
+      this.change((p) => {
+        const updates = { ...(p.updates ?? {}) };
+        if (updates.daily_count === false) delete updates.daily_count;
+        else updates.daily_count = false;
+        if (Object.keys(updates).length) p.updates = updates;
+        else delete p.updates;
+      }, cx), !u.app.updates);
+    const control = u.app.updates ? toggle : div().tooltip("A build from source never sends it").child(toggle);
+    return this.row(t, "Send a daily count", about, control).id("st-daily-count");
   }
 
 

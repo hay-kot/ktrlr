@@ -133,7 +133,8 @@ fn updates(app: &str, core: &str) -> Value {
         "app": {"version":"0.1.0", "updates":app != "source", "ready": (app == "ready").then_some("0.1.1")},
         "core": {"version":"0.1.5", "ready":(core == "ready").then_some("0.1.6"), "managed":(core == "managed").then_some("homebrew"), "error":(core == "error").then_some("offline"), "updating":core == "updating"},
         "daemon": {"state":"connected", "version":"0.1.0", "newer":false, "replaced":null, "error":null, "hint":null},
-        "checked":1700000000, "checks":app != "source", "checking":false
+        "checked":1700000000, "checks":app != "source", "checking":false,
+        "daily_count": {"sends":false, "off":null}
     })
 }
 
@@ -2100,6 +2101,9 @@ fn settings_sections_and_updates(cx: &mut TestAppContext) {
             if app == "current" && core == "current" {
                 assert!(tree.contains("check-app") && tree.contains("check-core"), "both update buttons must exist: {tree}");
             }
+            // The daily count's row stays in a build from source, its switch faded there (t-er7y05w2).
+            assert!(tree.contains("Send a daily count") && tree.contains("st-daily-count"), "updates/{app}/{core}: {tree}");
+            assert_eq!(tree.contains("A build from source never sends it."), app == "source", "updates/{app}/{core}: {tree}");
         }
     }
     // The Channel card's rows, as the real runtime draws them: the Bun stub of the elements lets an
@@ -2336,6 +2340,21 @@ fn the_welcome_says_why_next_waits_for_the_daemon(cx: &mut TestAppContext) {
     assert!(tree.contains("The ktrl daemon did not start: version mismatch"), "{tree}");
     let tree = welcome(cx, with_daemon(json!({"state":"starting", "version":null, "newer":false, "replaced":null, "error":null, "hint":null})), 4);
     assert!(!tree.contains("w-next-why"), "step 4 saves nothing through the daemon: {tree}");
+}
+
+/// The Ready page says the app sends a daily count only when this build sends it and no environment switch
+/// turned it off, so the sentence is never false (t-er7y05w2).
+#[gpui::test]
+fn the_welcome_names_the_daily_count_only_when_it_is_sent(cx: &mut TestAppContext) {
+    cx.update(ktrlr_shell::init);
+    let staged = Staged::new();
+    for (daily_count, said) in [(json!({"sends":true, "off":null}), true), (json!({"sends":true, "off":"CI is set"}), false), (json!({"sends":false, "off":null}), false)] {
+        let mut update = updates("current", "current");
+        update["daily_count"] = daily_count.clone();
+        let tree = describe(cx, &staged, "frame/welcome", true, props(), update, Some("this.page = 5;")).unwrap();
+        assert!(tree.contains("Ready"), "{tree}");
+        assert_eq!(tree.contains("Ktrlr sends one anonymous count a day") && tree.contains("w-daily-count-settings"), said, "{daily_count}: {tree}");
+    }
 }
 
 #[gpui::test]

@@ -114,6 +114,15 @@ fn post(event: &Value) -> Result<(), String> {
     if out.status.success() && code.starts_with('2') { Ok(()) } else { Err(format!("HTTP {code}: {}", String::from_utf8_lossy(&out.stderr).trim())) }
 }
 
+/// For Settings > Updates: whether this build sends at all, and the environment switch that
+/// turned it off for this run, if any. The settings.json key is the page's own to read.
+pub fn status() -> Value {
+    json!({
+        "sends": SENDING && crate::update::checks_app().is_some(),
+        "off": off_reason(true, |key| std::env::var(key).ok()),
+    })
+}
+
 /// Starts the hourly look on an installed release. A source build, or a run with the count off
 /// for good, starts nothing.
 pub fn start() {

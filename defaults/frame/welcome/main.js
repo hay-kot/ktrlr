@@ -16,6 +16,8 @@ const PAGES = 5;
 const PAGE_REPOS = 3;
 const LEVEL_LABELS = { ask: "Ask", auto: "Auto-edit", full: "Full access" };
 const ASK = "Read ~/.config/ktrlr/AGENTS.md, then tell me what you can change in Ktrlr.";
+// Said only when this build sends the daily active count (src/daily_count.rs) and no environment switch turned it off.
+const dailyCountSends = () => Boolean(updates().daily_count?.sends) && !updates().daily_count?.off;
 const DISCORD = "https://discord.gg/MbjyQj9fGa";
 const APPEARANCES = [
   [null, "System"],
@@ -982,7 +984,16 @@ export default class Welcome extends View {
           .child(div().id("w-discord").text_color(t.accent).cursor_pointer().hover((s) => s.underline()).on_click((_e, cx) => cx.open_url(DISCORD)).child("Join the Discord")),
       )
       .child(this.para(t, `${pal ? `${pal} opens every command. ` : ""}Your agent can change this window or add launchers; give it this line:`))
-      .child(this.copyLine(t, ASK));
+      .child(this.copyLine(t, ASK))
+      .when(dailyCountSends(), (el) => el.child(
+        h_flex()
+          .id("w-daily-count")
+          .flex_wrap()
+          .gap(6)
+          .text_size(TEXT.body)
+          .child(div().text_color(t.dim).child("Ktrlr sends one anonymous count a day: its version, OS, architecture and channel."))
+          .child(div().id("w-daily-count-settings").text_color(t.accent).cursor_pointer().hover((s) => s.underline()).on_click(() => run("app.settings", { section: "updates" })).child("Turn it off in Settings > Updates")),
+      ));
   }
 
   render() {
