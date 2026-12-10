@@ -2103,6 +2103,53 @@ test("the Channel row picks stable or dev, and says when this build is ahead of 
   }
 });
 
+test("Updates shows the known issues of the version this install runs, with Show for more than one", () => {
+  record = true;
+  const shown = updatesState;
+  try {
+    const view = new Settings();
+    Object.assign(view, { person: {}, handle: { focus: () => {} } });
+    const issues = [{ task: "t-abc", title: "Drive search misses folders with a space." }, { task: "t-def", title: "A second one." }];
+    updatesState = { ...shown, app: { ...shown.app, updates: true }, channel: { name: "stable", version: "0.2.0", missing: false, known_issues: issues.slice(0, 1), withdrawn: [] } };
+    let page = view.updates({});
+    expect(texts(control(page, "st-channel-issues")!)).toContain("1 in 0.2.0: Drive search misses folders with a space.");
+    expect(control(page, "st-channel-issues-show"), "one issue needs no Show").toBeUndefined();
+
+    updatesState = { ...updatesState, channel: { ...updatesState.channel, known_issues: issues } };
+    page = view.updates({});
+    control(page, "st-channel-issues-show")!.click!({}, plainCx);
+    page = view.updates({});
+    expect(texts(control(page, "st-channel-issues")!)).toEqual(expect.arrayContaining(["Drive search misses folders with a space. (t-abc)", "A second one. (t-def)"]));
+
+    updatesState = { ...updatesState, channel: { ...updatesState.channel, version: "0.1.190" } };
+    expect(control(view.updates({}), "st-channel-issues"), "issues of an older stable are not this build's").toBeUndefined();
+  } finally {
+    record = false;
+    updatesState = shown;
+  }
+});
+
+test("a withdrawn running version says why, waits for the next stable and turns the Updates dot to the error tone", () => {
+  record = true;
+  const shown = updatesState;
+  try {
+    const view = new Settings();
+    Object.assign(view, { person: {}, handle: { focus: () => {} } });
+    updatesState = { ...shown, app: { ...shown.app, updates: true }, checks: true, checked: 1796860800, channel: { name: "stable", version: "0.1.190", missing: false, known_issues: [], withdrawn: [{ version: "0.2.0", reason: "Remote terminals drop after a reconnect." }] } };
+    const page = view.updates({});
+    const row = control(page, "st-channel-withdrawn")!;
+    expect(texts(row)).toContain("0.2.0 was withdrawn");
+    expect(texts(row).join(" ")).toContain("Remote terminals drop after a reconnect.");
+    expect(control(page, "st-channel-ahead"), "stable points back at 0.1.190, but the row says withdrawn, not ahead").toBeUndefined();
+    expect(texts(page).join(" ")).toContain("Waiting for the next stable.");
+    expect(control(view.navList({}, false, true), "st-nav-updates-dot")).toBeTruthy();
+    expect(control(view.navList({}, false, false), "st-nav-updates-dot")).toBeUndefined();
+  } finally {
+    record = false;
+    updatesState = shown;
+  }
+});
+
 test("a setup check's dot sits on its title line and says its state in words on hover", () => {
   record = true;
   try {

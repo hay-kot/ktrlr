@@ -1859,7 +1859,9 @@ What's about the user, never a look:
   `releases/download/channels/<channel>.json` at each check and never installs an older
   version: after a switch from `dev` to `stable` it stays on its build until stable passes it,
   and with no stable release yet it stays put. Settings > Updates picks it (the Channel
-  card) and checks at once. A build from source has no channel.
+  card) and checks at once; the card also lists the known issues of the version you run and
+  says when that version was withdrawn from stable, with why (nothing to do: the app takes
+  the next stable). A build from source has no channel.
 - `editor`: where `file.edit` opens a file: `"terminal"` (default: `$VISUAL`
   or `$EDITOR` in a pane beside, on the file's machine), `"zed"` or `"code"`
   (through their URL; a file on another machine opens in their ssh remote mode,

@@ -47,6 +47,7 @@
 #### Features
 
 - Settings > Updates has a Channel row: Stable gets the releases picked by hand after they ran on dev, Dev gets every release. A new install starts on Stable, and an install that already ran an earlier release starts on Dev. Ktrlr never installs an older version: when you switch to a channel that is behind your build, it says so and waits for that channel to pass it. With no stable release out yet, a Stable install stays on its build. The choice is settings.json `updates.channel`.
+- Settings > Updates lists the known issues of the stable version you run, and says when that version was withdrawn from stable, with the reason. A withdrawn version also puts a red dot on Updates in the Settings sidebar. There is nothing to press: Ktrlr takes the next stable when it ships.
 
 #### Fixes
 

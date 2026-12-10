@@ -66,6 +66,11 @@ const CHANNEL_ABOUT = {
   dev: "Every release, several a day. The newest features and the newest bugs.",
 };
 
+// The withdrawn entry for the version this install runs, from the last look at its channel.
+function withdrawnHere(u) {
+  return (u.channel?.withdrawn ?? []).find((w) => w.version === u.app.version) ?? null;
+}
+
 // `a` is a later x.y.z version than `b`.
 function versionAbove(a, b) {
   const [x, y] = [a, b].map((v) => v.split("-")[0].split(".").map(Number));
@@ -3181,7 +3186,7 @@ export default class Settings extends View {
       ? ["A build from source: it updates with git, not here.", null]
       : u.app.ready
         ? [`${u.app.ready} is ready. Restart to switch now; it also switches when you quit.`, primary("st-app-update", "Restart to update", () => run("app.update"))]
-        : [result, check("st-check-app")];
+        : [withdrawnHere(u) && u.checked && !u.checking ? `Waiting for the next stable.${checked}` : result, check("st-check-app")];
     const c = u.core;
     const core = c.managed
       ? [`Managed by ${c.managed}: update it there.${c.ready ? ` ${c.ready} is available.` : ""}`, u.checks ? check("st-check-core") : null]
@@ -3235,10 +3240,28 @@ export default class Settings extends View {
     const rows = [this.row(t, title, u.app.updates ? CHANNEL_ABOUT[chosen] : "A build from source: it updates with git, not from a channel.", control)];
     // What the last check found, once it looked at the channel chosen now.
     const seen = u.channel?.name === chosen ? u.channel : null;
-    if (u.app.updates && seen?.missing) {
+    const pulled = u.app.updates ? withdrawnHere(u) : null;
+    if (pulled) {
+      // Mockup D: nothing to press. stable.json points back at an older build and the app never moves back,
+      // so this install takes the next stable when it ships.
+      rows.push(this.row(t, `${u.app.version} was withdrawn`, `${pulled.reason} Ktrlr stays on ${u.app.version} and takes the next ${spec[chosen].label.toLowerCase()} release when it ships.`, div())
+        .id("st-channel-withdrawn").bg(tint(t[LEVEL.error.token], "wash")));
+    } else if (u.app.updates && seen?.missing) {
       rows.push(this.row(t, `No ${spec[chosen].label.toLowerCase()} release yet`, `Ktrlr stays on ${u.app.version} until the first one comes out.`, div()).id("st-channel-missing"));
     } else if (u.app.updates && seen?.version && versionAbove(u.app.version, seen.version)) {
       rows.push(this.row(t, `You're ahead of ${spec[chosen].label.toLowerCase()}`, `Ktrlr stays on ${u.app.version} and takes the first ${spec[chosen].label.toLowerCase()} release after it. ${spec[chosen].label} is ${seen.version} now.`, div()).id("st-channel-ahead"));
+    }
+    // Mockup A: the problems known in the version this install runs or is about to run.
+    const issues = seen?.version && [u.app.version, u.app.ready].includes(seen.version) ? seen.known_issues ?? [] : [];
+    if (u.app.updates && issues.length) {
+      const open = Boolean(this.issuesOpen);
+      const more = issues.length > 1
+        ? this.button(t, "st-channel-issues-show", open ? "Hide" : "Show", (_e, cx) => { this.issuesOpen = !open; cx.notify(); })
+        : div();
+      const about = open
+        ? v_flex().gap(2).children(issues.map((issue, i) => div().id(`st-channel-issue-${i}`).child(`${issue.title} (${issue.task})`)))
+        : `${issues.length} in ${seen.version}: ${issues[0].title}`;
+      rows.push(this.row(t, "Known issues", about, more).id("st-channel-issues"));
     }
     return rows;
   }
@@ -3471,7 +3494,8 @@ export default class Settings extends View {
   }
 
   // The page list: a heading per group, then its pages. The Plugins group lists a page per plugin under All plugins.
-  navList(t, waiting) {
+  // `pulled`: the running version was withdrawn from its channel, so the Updates dot turns to the error tone.
+  navList(t, waiting, pulled = false) {
     const page = pluginPageId(this.section);
     const listed = this.pluginEntries().some((e) => e.id === page);
     const groups = this.navGroups();
@@ -3500,7 +3524,7 @@ export default class Settings extends View {
           // Browse sources, and a plugin page with no entry of its own (off everywhere), keep All plugins selected.
           const on = s.id === this.section || (s.id === "plugins" && ((Boolean(page) && !listed) || this.section === BROWSE));
           return this.navRow(t, s.id, on, s.title, s.icon)
-            .when(s.id === "updates" && waiting, (el) => el.child(div().w(7).h(7).rounded(RADIUS.sm).bg(t.accent)));
+            .when(s.id === "updates" && (waiting || pulled), (el) => el.child(div().id("st-nav-updates-dot").w(7).h(7).rounded(RADIUS.sm).bg(pulled ? t[LEVEL.error.token] : t.accent)));
         }))));
   }
 
@@ -3526,11 +3550,12 @@ export default class Settings extends View {
     const t = theme();
     const u = updates();
     const waiting = Boolean(u.app.ready || (u.core.ready && !u.core.managed));
+    const pulled = u.app.updates && Boolean(withdrawnHere(u));
     const viewport = globalThis.window.viewport_size();
     const zoom = settings().zoom;
     const compact = viewport.width / zoom < 700;
     this.keepPluginsFresh(cx);
-    const nav = this.navList(t, waiting);
+    const nav = this.navList(t, waiting, pulled);
     const pieces = this.pagePieces(t, cx);
     return h_flex()
       .id("settings")

@@ -97,11 +97,27 @@ fn asset_url(releases: &str, version: &str, file: &str) -> String {
 
 /// What the last check found on its channel: the channel's version, or `missing` when the channel
 /// has no release yet (no stable before the first promotion).
-#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
 pub struct ChannelInfo {
     pub name: &'static str,
     pub version: Option<String>,
     pub missing: bool,
+    /// Problems known in the channel's version (stable.json `known_issues`, `just promote --known`).
+    pub known_issues: Vec<KnownIssue>,
+    /// Versions pulled from the channel, with why (stable.json `withdrawn`, `just promote --withdraw`).
+    pub withdrawn: Vec<Withdrawn>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct KnownIssue {
+    pub task: String,
+    pub title: String,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Withdrawn {
+    pub version: String,
+    pub reason: String,
 }
 
 static CHANNEL: Mutex<Option<ChannelInfo>> = Mutex::new(None);
@@ -298,11 +314,16 @@ fn channel_manifest(releases: &str, channel: UpdateChannel) -> Result<Option<Str
 fn read_channel(releases: &str, channel: UpdateChannel) -> Result<(ChannelInfo, Option<serde_json::Value>), String> {
     let path = format!("{}.json", channel.as_str());
     let Some(text) = channel_manifest(releases, channel)? else {
-        return Ok((ChannelInfo { name: channel.as_str(), version: None, missing: true }, None));
+        return Ok((ChannelInfo { name: channel.as_str(), missing: true, ..ChannelInfo::default() }, None));
     };
     let manifest: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
     let version = manifest["version"].as_str().ok_or(format!("{path}: no version"))?.to_owned();
-    Ok((ChannelInfo { name: channel.as_str(), version: Some(version), missing: false }, Some(manifest)))
+    // A list the app cannot read is left out, never a failed check: the update itself still works.
+    fn list<T: serde::de::DeserializeOwned>(manifest: &serde_json::Value, key: &str) -> Vec<T> {
+        manifest.get(key).cloned().and_then(|value| serde_json::from_value(value).ok()).unwrap_or_default()
+    }
+    let info = ChannelInfo { name: channel.as_str(), version: Some(version), missing: false, known_issues: list(&manifest, "known_issues"), withdrawn: list(&manifest, "withdrawn") };
+    Ok((info, Some(manifest)))
 }
 
 fn check_from(root: &Path, releases: &str, channel: UpdateChannel) -> Result<Option<String>, String> {
@@ -841,8 +862,8 @@ mod tests {
         let (url, server) = serve(vec![("/download/channels/stable.json", 200, body("0.1.210")), ("/download/channels/dev.json", 200, body("0.1.214"))], 2);
         let (stable, _) = read_channel(&url, UpdateChannel::Stable).unwrap();
         let (dev, _) = read_channel(&url, UpdateChannel::Dev).unwrap();
-        assert_eq!(stable, ChannelInfo { name: "stable", version: Some("0.1.210".into()), missing: false });
-        assert_eq!(dev, ChannelInfo { name: "dev", version: Some("0.1.214".into()), missing: false });
+        assert_eq!(stable, ChannelInfo { name: "stable", version: Some("0.1.210".into()), ..ChannelInfo::default() });
+        assert_eq!(dev, ChannelInfo { name: "dev", version: Some("0.1.214".into()), ..ChannelInfo::default() });
         assert_eq!(server.join().unwrap(), ["/download/channels/stable.json", "/download/channels/dev.json"]);
     }
 
@@ -853,7 +874,20 @@ mod tests {
         assert_eq!(check_from(&home, &url, UpdateChannel::Stable), Ok(None));
         assert_eq!(server.join().unwrap(), ["/download/channels/stable.json"], "no request for dev's latest.json");
         let (url, server) = serve(vec![], 1);
-        assert_eq!(read_channel(&url, UpdateChannel::Stable).unwrap().0, ChannelInfo { name: "stable", version: None, missing: true });
+        assert_eq!(read_channel(&url, UpdateChannel::Stable).unwrap().0, ChannelInfo { name: "stable", missing: true, ..ChannelInfo::default() });
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn the_channel_names_its_known_issues_and_withdrawn_versions_and_ignores_a_list_it_cannot_read() {
+        let manifest = r#"{"version":"0.1.209","targets":{},"known_issues":[{"task":"t-abc","title":"Drive search misses folders with a space."}],"withdrawn":[{"version":"0.1.210","reason":"Remote terminals drop.","at":"2026-12-10T10:00:00Z"}]}"#;
+        let (url, server) =
+            serve(vec![("/download/channels/stable.json", 200, manifest.into()), ("/download/channels/dev.json", 200, r#"{"version":"0.1.214","known_issues":"not a list"}"#.into())], 2);
+        let (stable, _) = read_channel(&url, UpdateChannel::Stable).unwrap();
+        assert_eq!(stable.known_issues, [KnownIssue { task: "t-abc".into(), title: "Drive search misses folders with a space.".into() }]);
+        assert_eq!(stable.withdrawn, [Withdrawn { version: "0.1.210".into(), reason: "Remote terminals drop.".into() }]);
+        let (dev, _) = read_channel(&url, UpdateChannel::Dev).unwrap();
+        assert_eq!((dev.version.as_deref(), dev.known_issues.len()), (Some("0.1.214"), 0));
         server.join().unwrap();
     }
 

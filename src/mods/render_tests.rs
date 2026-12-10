@@ -2101,6 +2101,23 @@ fn settings_sections_and_updates(cx: &mut TestAppContext) {
             }
         }
     }
+    // The Channel card's rows, as the real runtime draws them: the Bun stub of the elements lets an
+    // element into two parents, which the runtime refuses (8f9971bd).
+    let issues = json!([{"task":"t-a", "title":"Search misses folders with a space."}, {"task":"t-b", "title":"A second one."}]);
+    for (app, channel, shown) in [
+        ("current", json!({"name":"stable", "version":"0.1.0", "missing":false, "known_issues":issues, "withdrawn":[]}), "Known issues"),
+        ("current", json!({"name":"stable", "version":"0.0.9", "missing":false, "known_issues":[], "withdrawn":[{"version":"0.1.0", "reason":"Remote terminals drop."}]}), "Remote terminals drop."),
+        ("current", json!({"name":"stable", "version":"0.0.9", "missing":false, "known_issues":[], "withdrawn":[]}), "ahead of stable"),
+        ("current", json!({"name":"stable", "version":null, "missing":true, "known_issues":[], "withdrawn":[]}), "No stable release yet"),
+        ("source", json!(null), "has no channel"),
+    ] {
+        let mut p = props();
+        p["section"] = json!("updates");
+        let mut update = updates(app, "current");
+        update["channel"] = channel;
+        let tree = describe(cx, &staged, "frame/settings", true, p, update, None).unwrap_or_else(|e| panic!("channel {shown}: {e:#}"));
+        assert!(tree.contains(shown), "{shown}: {tree}");
+    }
     for (checking, checked, asked) in [
         (false, None, false),
         (false, None, true),

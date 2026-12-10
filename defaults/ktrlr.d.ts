@@ -834,8 +834,10 @@ export function fonts(): string[];
 export function updates(): {
   app: { version: string; ready: string | null; updates: boolean; path: string };
   /** What the last check found on the release channel it read (settings.json `updates.channel`):
-   *  the channel's version, or `missing` when it has no release yet. Null before the first check. */
-  channel: { name: "stable" | "dev"; version: string | null; missing: boolean } | null;
+   *  the channel's version, or `missing` when it has no release yet, the problems known in that
+   *  version (`known_issues`) and the versions pulled from the channel with why (`withdrawn`).
+   *  Null before the first check. */
+  channel: { name: "stable" | "dev"; version: string | null; missing: boolean; known_issues: { task: string; title: string }[]; withdrawn: { version: string; reason: string }[] } | null;
   notes: { version: string; date: string; items: { headline: string; detail: string; fixed: boolean; media: { path: string; width: number; height: number }[] }[]; spotlight: boolean }[];
   core: { version: string | null; managed: string | null; ready: string | null; updating: boolean; error: string | null };
   daemon: { state: "starting" | "connected" | "failed" | "off"; version: string | null; newer: boolean; replaced: string | null; error: string | null; hint: string | null };
