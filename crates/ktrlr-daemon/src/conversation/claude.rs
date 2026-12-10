@@ -1041,6 +1041,12 @@ impl AgentAdapter for Adapter {
         Some(format!("{} --session-id {id}", super::without_resume_flags(line, Agent::Claude)))
     }
 
+    /// A fork of the conversation that is never saved, with no tools: the original file does not change and the
+    /// resume list gains no entry. `--tools` takes a list, so it goes last.
+    fn summary_line(&self, line: &str, id: &str, prompt: &str, _file: Option<&Path>, _scratch: &Path) -> Option<String> {
+        Some(format!("{} --resume {id} --fork-session --no-session-persistence -p {} --tools ''", super::without_resume_flags(line, Agent::Claude), super::shell_word(prompt)))
+    }
+
     fn sets_mode_live(&self) -> bool {
         true
     }

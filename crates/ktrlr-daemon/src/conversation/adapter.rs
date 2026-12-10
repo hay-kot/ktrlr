@@ -144,6 +144,15 @@ pub(crate) trait AgentAdapter: Sync {
         Err(format!("{} has no transcript writer", self.name()))
     }
 
+    /// The line that runs the agent once, with no terminal and no tools, to answer `prompt` as text on stdout from
+    /// conversation `id`'s history, for a handoff summary. `line` is the session's own command, `file` the
+    /// conversation's transcript when known, and `scratch` an empty folder the run may write in and that goes after
+    /// it. The daemon cuts the transcript back to its length before the run, so a switch back finds it as it was.
+    /// None for an agent with no such run: the handoff then sends a digest the daemon builds.
+    fn summary_line(&self, _line: &str, _id: &str, _prompt: &str, _file: Option<&std::path::Path>, _scratch: &std::path::Path) -> Option<String> {
+        None
+    }
+
     /// The command line that starts the structured process for `slot`, and the fold for its protocol. Holds on to
     /// the conversation id for the agents that pick it up front.
     fn launch(&self, inner: &Arc<Inner>, slot: &Slot, settings: &Settings) -> Result<(String, Box<dyn Fold>), RpcError>;

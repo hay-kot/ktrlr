@@ -17,6 +17,7 @@ pub(crate) mod claude;
 pub(crate) mod codex;
 pub(crate) mod files;
 pub(crate) mod group;
+pub(crate) mod handoff;
 pub(crate) mod images;
 pub(crate) mod pi;
 pub(crate) mod read;

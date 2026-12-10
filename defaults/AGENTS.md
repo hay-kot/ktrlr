@@ -2151,24 +2151,45 @@ ktrlr do conversation.switch --view terminal
 ```
 
 A coding session can change its main agent and keep its conversation:
-`ktrl session switch <session> --to <agent> [--how transcript] [--force]`
+`ktrl session switch <session> --to <agent> [--how transcript|handoff] [--force]`
 (`session.switch {session, to, how?, force?}`; the id may carry its machine,
 `box/s-1a2b`, and the daemon on that machine does the work). `to` is the new
-agent's command line (`pi`, `claude --model opus`); its program picks the agent.
-The daemon reads the old agent's own transcript, writes the conversation as the
-new agent's transcript under a new conversation id (`agent_session_id`), ends
+agent's command line (`pi`, `claude --model opus`); its program picks the agent:
+claude, codex, pi, or an ACP agent (gemini, copilot, opencode). The daemon ends
 the old agent and starts the new one in the same view (terminal or
-conversation) resumed on that id. The session's `launch.agent` then names the
-new agent. The old agent's transcript file stays where it is. Text, tool calls
-and their results carry over, each tool under the new agent's name and
-arguments. Thinking, notices, harness events, images and a subagent's own steps
-do not, and the new agent starts on its own default mode, model and effort.
-`how` transcript works between claude, codex and pi; `handoff` is not built and
-is refused, as is an ACP agent on either end. codex reads and writes its own
-rollout file under `~/.codex/sessions`, where a read or an edit becomes a shell
-`cat -n` or an `apply_patch` call, as codex itself works. A chat, a session with
-no conversation yet and a working agent (without `force`) are refused with the
-reason.
+conversation). The session's `launch.agent` then names the new agent. The old
+agent's transcript file stays where it is. The new agent starts on its own
+default mode, model and effort. A chat, a session with no conversation yet and a
+working agent (without `force`) are refused with the reason.
+
+`how` picks the way the conversation moves. The default is `transcript` when
+both agents keep their conversation in a file (claude, codex, pi) and `handoff`
+otherwise, so an ACP agent on either end gets a handoff.
+
+- `transcript` writes the conversation as the new agent's own transcript under a
+  new conversation id (`agent_session_id`) and starts the new agent resumed on
+  it. Text, tool calls and their results carry over, each tool under the new
+  agent's name and arguments. Thinking, notices, harness events, images and a
+  subagent's own steps do not. codex reads and writes its own rollout file under
+  `~/.codex/sessions`, where a read or an edit becomes a shell `cat -n` or an
+  `apply_patch` call, as codex itself works. An explicit `--how transcript` to
+  an agent with no writer, or from one with no readable file (ACP), is refused.
+- `handoff` starts the new agent as a new conversation (no resume id) whose
+  first message is a summary of the old one, with the path of the old
+  transcript so the new agent can read it. claude, codex and pi write the
+  summary themselves, in one one-shot run (about 40 seconds at most) that leaves
+  their transcript alone: what was asked, what was done, files touched,
+  decisions, open questions and next steps. An ACP agent has no such run, and a
+  summary that fails or times out is replaced by a digest the daemon builds from
+  the conversation (the asks, the files touched, the last turns). An ACP source
+  needs its conversation view open, since only its process holds the history.
+  In a terminal the message is typed once the new agent shows idle.
+
+The answer is the session as `session.show` gives it, plus `how` (the mode that
+ran), `summary` (`agent` or `digest`, handoff only) and `fallback` (only when
+the daemon did less than asked: a transcript it could not write, so it sent a
+handoff; a summary that failed, so it sent the digest; a handoff message the new
+agent did not take).
 
 ### Chats
 

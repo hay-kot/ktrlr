@@ -770,8 +770,34 @@ impl Op for SessionStop {
 pub enum SwitchHow {
     /// Rewrite the conversation into the other agent's own transcript and resume it there.
     Transcript,
-    /// Start the other agent on a summary of the conversation. Not built yet.
+    /// Start the other agent as a new conversation whose first message is a summary of the old one. Works for every
+    /// agent with a conversation view, the ACP ones included.
     Handoff,
+}
+
+/// Who wrote the summary a handoff sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SwitchSummary {
+    /// The agent that was left, asked once for a summary.
+    Agent,
+    /// The daemon's own digest of the conversation: the person's asks, the files touched and the last turns.
+    Digest,
+}
+
+/// What `session.switch` did: the session as `session.show` gives it, and how the conversation moved.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SessionSwitched {
+    #[serde(flatten)]
+    pub session: SessionView,
+    /// How the conversation moved: the mode asked for, or the one the daemon chose, or `handoff` after a fallback.
+    pub how: SwitchHow,
+    /// For a handoff, who wrote the summary the new agent got as its first message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<SwitchSummary>,
+    /// Why the daemon did less than it set out to: a transcript it could not write (the switch became a handoff), a summary that failed (the digest went instead), or a handoff message the new agent did not take.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
@@ -779,10 +805,10 @@ pub struct SessionSwitchIn {
     /// The session's id, or an active session's name or slug.
     #[arg(index = 1)]
     pub session: String,
-    /// The agent to switch to, as a command line (`pi`, `claude --model opus`). Its program picks the agent: claude or pi.
+    /// The agent to switch to, as a command line (`pi`, `claude --model opus`). Its program picks the agent: claude, codex, pi, or an ACP agent (gemini, copilot, opencode).
     #[arg(long)]
     pub to: String,
-    /// How the conversation moves: `transcript` (the default) or `handoff`.
+    /// How the conversation moves: `transcript` or `handoff`. The default is `transcript` when both agents keep their conversation in a file (claude, codex, pi) and `handoff` otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long, value_enum)]
     pub how: Option<SwitchHow>,
@@ -810,17 +836,19 @@ impl Op for SessionSwitch {
         layer: Layer::Agent,
         toolset: TOOLSET,
         summary: "Move a coding session's main agent to another agent, with its conversation",
-        guidance: "Read the agent's conversation from its own transcript on the session's machine, write it as the target agent's own transcript under a new conversation id, stop the old agent and start the target in the same place, \
-                   in the view the session was in (terminal or conversation), resumed on the new id. \
-                   The session then names the target as its agent and holds the new id. The old transcript file stays where it is, untouched. \
-                   Text, tool calls and their results carry over, with each tool's name and arguments mapped to the target's. Thinking, notices, harness events, images and a subagent's own steps do not. \
+        guidance: "Move the session's main agent to another agent and stop the old one, in the same place and view (terminal or conversation), on the session's machine. The session then names the target as its agent. \
+                   how transcript reads the agent's conversation from its own transcript, writes it as the target agent's own transcript under a new conversation id, and starts the target resumed on that id. \
+                   The old transcript file stays where it is, untouched. Text, tool calls and their results carry over, with each tool's name and arguments mapped to the target's. Thinking, notices, harness events, images and a subagent's own steps do not. \
+                   how handoff starts the target as a new conversation, in the same slot, whose first message is a summary of the old one: what was asked, what was done, the files touched, decisions, open questions and next steps, with the path of the old transcript. \
+                   The old agent writes the summary when it can (claude, codex and pi, in a one-shot run of about 40 seconds at most that leaves its transcript alone); otherwise the daemon builds a digest of the asks, the files touched and the last turns, and `summary` says which. \
+                   The default how is transcript when both agents keep their conversation in a file (claude, codex, pi) and handoff otherwise, so an ACP agent (gemini, copilot, opencode) on either end gets a handoff. An ACP source needs its conversation view open, since only its process holds the history. \
+                   how transcript to an agent that has no transcript writer, or from one that has no readable transcript, fails with kind invalid. A transcript the daemon cannot write falls back to a handoff, and `fallback` says why. \
                    The target starts on its own default mode, model and effort. \
-                   how transcript (the default) works between claude, codex and pi. how handoff is not built yet and fails with kind invalid, as does an ACP agent on either end. \
                    A chat, a session that is not active, and one with no conversation yet fail. A working agent fails with kind conflict unless force. \
-                   Answers the session as session.show gives it.",
+                   Answers the session as session.show gives it, with how (the mode used), summary (handoff only) and fallback (only when the daemon did less than asked).",
     };
     type In = SessionSwitchIn;
-    type Out = SessionView;
+    type Out = SessionSwitched;
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]

@@ -656,6 +656,14 @@ impl AgentAdapter for Adapter {
         terminal_line(line, id)
     }
 
+    /// `exec resume` prints the answer on stdout. `--ephemeral` keeps the thread's rollout file as it is, and the
+    /// read-only sandbox keeps a prompt that wanders from changing files.
+    /// codex 0.174 has no one-shot fork, and `exec resume` appends the run to the rollout even with `--ephemeral`
+    /// (tested live), so the daemon cuts the rollout back after it.
+    fn summary_line(&self, line: &str, id: &str, prompt: &str, _file: Option<&std::path::Path>, _scratch: &std::path::Path) -> Option<String> {
+        Some(format!("{} exec resume {id} --skip-git-repo-check -c 'sandbox_mode=\"read-only\"' {}", super::without_resume_flags(line, Agent::Codex), super::shell_word(prompt)))
+    }
+
     fn names_own_thread(&self) -> bool {
         true
     }

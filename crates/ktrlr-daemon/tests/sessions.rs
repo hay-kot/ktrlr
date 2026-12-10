@@ -9536,9 +9536,11 @@ fn session_switch_refuses_what_it_cannot_carry_and_changes_nothing() {
     let claude_to = |to: &str, how: Value| conn_call(&mut h.conn(), &id, to, how);
 
     let handoff = claude_to(&pi.to_string_lossy(), json!("handoff")).unwrap_err();
-    assert_eq!((kind(&handoff), handoff["message"].as_str().is_some_and(|m| m.contains("later version"))), ("invalid", true), "{handoff}");
+    assert_eq!(kind(&handoff), "conflict", "a handoff has nothing to carry before the session holds a conversation: {handoff}");
     assert_eq!(kind(&claude_to("codex", Value::Null).unwrap_err()), "conflict", "codex has a writer, and the session has no conversation yet");
-    assert_eq!(kind(&claude_to("gemini", Value::Null).unwrap_err()), "invalid", "an ACP agent has no transcript to write");
+    assert_eq!(kind(&claude_to("gemini", Value::Null).unwrap_err()), "conflict", "an ACP agent takes a handoff by default, and there is no conversation yet");
+    let acp_transcript = claude_to("gemini", json!("transcript")).unwrap_err();
+    assert_eq!((kind(&acp_transcript), message(&acp_transcript).contains("no transcript writer")), ("invalid", true), "an ACP agent has no transcript to write: {acp_transcript}");
     assert_eq!(kind(&claude_to("nothing-like-an-agent", Value::Null).unwrap_err()), "invalid");
     assert_eq!(kind(&claude_to(&claude.to_string_lossy(), Value::Null).unwrap_err()), "invalid", "it runs claude already");
     let empty = claude_to(&pi.to_string_lossy(), Value::Null).unwrap_err();
@@ -9668,6 +9670,202 @@ fn session_switch_reads_a_codex_sessions_rollout_without_starting_its_app_server
     assert!(text.contains("FIG-9") && text.contains("\"toolName\":\"write\"") && text.contains("Wrote it.") && !text.contains("environment_context"), "{text}");
     assert!(!text.contains("anthropic"), "carried turns are not labelled as claude's: {text}");
     assert!(std::fs::read_to_string(bin.join("codex.args")).is_err(), "the switch read the rollout and did not start codex");
+}
+
+/// A `claude` for a handoff test. A one-shot summary run (`--fork-session`, the old agent asked to write its note) logs
+/// its arguments to `$0.summary`, reads its stdin to the end (it hangs if stdin is open) and answers `summary` or fails
+/// with `no login` when `summary` is empty. Any other run is the stream-json agent: it logs its pid, its arguments and each
+/// line it reads, after it has read the line.
+fn handoff_claude(bin: &Path, summary: &str) -> PathBuf {
+    let answer = if summary.is_empty() { "echo 'no login' >&2; exit 1".to_owned() } else { format!("echo '{summary}'; exit 0") };
+    stub_agent(
+        bin,
+        "claude",
+        &format!(
+            r#"#!/bin/sh
+case "$*" in
+  *--fork-session*)
+    printf '%s\n' "$*" >> "$0.summary"
+    cat > /dev/null
+    {answer} ;;
+esac
+printf '%s\n' "$$" >> "$0.pids"
+printf '%s\n' "$*" >> "$0.args"
+printf '%s\n' '{{"type":"system","subtype":"init","session_id":"stub"}}'
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$0.lines"
+done
+"#
+        ),
+    )
+}
+
+/// The conversation view of a claude session that holds `claude_conversation`, started and written to disk. Answers the
+/// session id, claude's conversation id and its file.
+fn claude_session_with_a_conversation(h: &Harness, conn: &mut Conn, name: &str, claude: &Path) -> (String, String, PathBuf) {
+    let folder = h.folder(name);
+    let id = create_id(conn, json!({"name": name, "path": folder, "agent": claude.to_string_lossy()}));
+    let started = conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    let claude_id = started["agent_session_id"].as_str().unwrap().to_owned();
+    let file = claude_project(h, &folder).join(format!("{claude_id}.jsonl"));
+    std::fs::write(&file, claude_conversation(&claude_id, &folder)).unwrap();
+    // Under load the stub's shell can still be starting when the switch stops it, and then it never logs its args.
+    args_until(&claude.with_extension("args"), |a| a.contains(&format!("--session-id {claude_id}")));
+    (id, claude_id, file)
+}
+
+/// The `session/prompt` line a stub ACP agent logged first, once it has one.
+fn first_acp_prompt(gemini: &Path) -> String {
+    let lines = args_until(&gemini.with_extension("lines"), |l| l.contains(r#""method":"session/prompt""#));
+    lines.lines().find(|l| l.contains(r#""method":"session/prompt""#)).unwrap().to_owned()
+}
+
+#[test]
+fn session_switch_hands_a_claude_conversation_to_an_acp_agent_as_the_old_agents_own_summary() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let bin = h.dir.path().join("bin");
+    let claude = handoff_claude(&bin, "SUMMARY-FROM-CLAUDE the codeword is in notes.txt");
+    let gemini = stub_agent(&bin, "gemini", STUB_ACP);
+    let (id, claude_id, claude_file) = claude_session_with_a_conversation(&h, &mut conn, "handoff-acp", &claude);
+    let before = std::fs::read(&claude_file).unwrap();
+
+    let switched = conn.call("session.switch", json!({"session": id, "to": gemini.to_string_lossy()})).unwrap();
+    assert_eq!((switched["how"].as_str(), switched["summary"].as_str(), switched["fallback"].as_str()), (Some("handoff"), Some("agent"), None), "an ACP target gets a handoff by default: {switched}");
+    assert_eq!(switched["launch"]["agent"], gemini.to_string_lossy().as_ref(), "the record names the target: {switched}");
+    assert_eq!(switched["props"]["ktrlr.view"], "conversation", "it stays in the view it was in");
+
+    let summary = args_until(&claude.with_extension("summary"), |a| a.contains("--fork-session"));
+    assert!(
+        summary.contains(&format!("--resume {claude_id} --fork-session --no-session-persistence -p ")) && summary.contains("--tools"),
+        "the summary run forks the conversation and saves nothing: {summary}"
+    );
+    let structured = std::fs::read_to_string(claude.with_extension("args")).unwrap();
+    assert!(!structured.contains("--fork-session"), "the summary run is not the agent's process: {structured}");
+
+    let prompt = first_acp_prompt(&gemini);
+    for part in ["SUMMARY-FROM-CLAUDE the codeword is in notes.txt", "continues a conversation the person had with claude", &format!("{claude_id}.jsonl")] {
+        assert!(prompt.contains(part), "the first prompt holds {part:?}: {prompt}");
+    }
+    let lines = std::fs::read_to_string(gemini.with_extension("lines")).unwrap();
+    assert!(lines.contains(r#""method":"session/new""#) && !lines.contains(r#""method":"session/load""#), "the target starts a new conversation: {lines}");
+    assert_eq!(std::fs::read_to_string(gemini.with_extension("args")).unwrap().trim(), "--acp", "and has no resume flag");
+    let view = conversation_until(&mut conn, &id, |v| v["agent"] == "gemini" && v["agent_session_id"] == "acp-s1");
+    assert_eq!(view["items"][0]["kind"], "user", "{view}");
+    assert!(view["items"][0]["text"].as_str().unwrap().contains("SUMMARY-FROM-CLAUDE"), "{view}");
+    assert_eq!(std::fs::read(&claude_file).unwrap(), before, "the old transcript is untouched");
+
+    let pid: String = args_until(&claude.with_extension("pids"), |p| !p.trim().is_empty()).lines().next().unwrap().to_owned();
+    let deadline = Instant::now() + TIMEOUT;
+    while runs(&pid) {
+        assert!(Instant::now() < deadline, "the old agent still runs");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_handoff_whose_summary_fails_sends_the_digest_and_says_why() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let bin = h.dir.path().join("bin");
+    let claude = handoff_claude(&bin, "");
+    let gemini = stub_agent(&bin, "gemini", STUB_ACP);
+    let (id, _, _) = claude_session_with_a_conversation(&h, &mut conn, "handoff-digest", &claude);
+
+    let switched = conn.call("session.switch", json!({"session": id, "to": gemini.to_string_lossy(), "how": "handoff"})).unwrap();
+    assert_eq!((switched["how"].as_str(), switched["summary"].as_str()), (Some("handoff"), Some("digest")), "{switched}");
+    let why = switched["fallback"].as_str().unwrap_or_default();
+    assert!(why.contains("claude could not write a summary") && why.contains("no login"), "{switched}");
+    let prompt = first_acp_prompt(&gemini);
+    assert!(prompt.contains("a digest of it") && prompt.contains("What the person asked, in order") && prompt.contains("write the codeword KIWI-3 to notes.txt"), "{prompt}");
+    assert!(prompt.contains("wrote notes.txt") && prompt.contains("The last answer of the agent:") && prompt.contains("Wrote it."), "the files and the last answer are in the digest: {prompt}");
+}
+
+#[test]
+fn a_transcript_switch_that_cannot_write_falls_back_to_a_handoff_and_says_so() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let bin = h.dir.path().join("bin");
+    let claude = handoff_claude(&bin, "SUMMARY-FOR-PI");
+    let pi = stub_agent(&bin, "pi", STUB_PI);
+    let (id, _, _) = claude_session_with_a_conversation(&h, &mut conn, "handoff-fallback", &claude);
+    // pi's session folder is a file, so its writer cannot make the folder of the new session.
+    std::fs::create_dir_all(h.paths.data_home.join("pi")).unwrap();
+    std::fs::write(h.paths.data_home.join("pi/sessions"), "in the way").unwrap();
+
+    let switched = conn.call("session.switch", json!({"session": id, "to": pi.to_string_lossy()})).unwrap();
+    assert_eq!((switched["how"].as_str(), switched["summary"].as_str()), (Some("handoff"), Some("agent")), "{switched}");
+    let why = switched["fallback"].as_str().unwrap_or_default();
+    assert!(why.contains("cannot write pi's transcript, so the conversation went as a handoff"), "{switched}");
+    assert_eq!(switched["launch"]["agent"], pi.to_string_lossy().as_ref());
+    let args = args_until(&pi.with_extension("args"), |a| a.contains("--mode rpc"));
+    assert!(args.contains("--session-id ") && !args.contains("--resume"), "pi starts a new conversation: {args}");
+}
+
+#[test]
+fn an_acp_conversation_hands_off_to_claude_as_a_new_conversation_with_a_digest() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("handoff-from-acp");
+    let bin = h.dir.path().join("bin");
+    let gemini = stub_agent(&bin, "gemini", STUB_ACP);
+    let claude = handoff_claude(&bin, "never asked");
+    let id = create_id(&mut conn, json!({"name": "handoff-from-acp", "path": folder, "agent": gemini.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && v["agent_session_id"] == "acp-s1");
+
+    let empty = conn_call(&mut conn, &id, &claude.to_string_lossy(), Value::Null).unwrap_err();
+    assert_eq!(kind(&empty), "conflict", "an ACP agent with no turns has nothing to hand off: {empty}");
+    conn.call("conversation.send", json!({"session": id, "text": "make a file"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    let transcript = conn_call(&mut conn, &id, &claude.to_string_lossy(), json!("transcript")).unwrap_err();
+    assert_eq!((kind(&transcript), message(&transcript).contains("in its own process")), ("invalid", true), "{transcript}");
+
+    let switched = conn_call(&mut conn, &id, &claude.to_string_lossy(), Value::Null).unwrap_err();
+    assert_eq!(kind(&switched), "conflict", "the agent is waiting on an approval, which is a working turn: {switched}");
+    let switched = conn.call("session.switch", json!({"session": id, "to": claude.to_string_lossy(), "force": true})).unwrap();
+    assert_eq!((switched["how"].as_str(), switched["summary"].as_str(), switched["fallback"].as_str()), (Some("handoff"), Some("digest"), None), "{switched}");
+    let lines = args_until(&claude.with_extension("lines"), |l| l.contains("continues a conversation the person had with gemini"));
+    assert!(lines.contains("make a file") && lines.contains("What the person asked, in order"), "{lines}");
+    assert!(!lines.contains("transcript is at"), "an ACP agent has no transcript file to name: {lines}");
+    let args = args_until(&claude.with_extension("args"), |a| a.contains("--session-id "));
+    assert!(!args.contains("--resume"), "{args}");
+    assert!(!claude.with_extension("summary").exists(), "an ACP agent is never asked for a summary");
+    let seen = conn.call("session.show", json!({"session": id})).unwrap();
+    assert_eq!(seen["launch"]["agent"], claude.to_string_lossy().as_ref());
+    assert!(seen["agent_session_id"].is_string(), "claude holds the conversation id it started under: {seen}");
+}
+
+#[test]
+fn session_switch_hands_a_terminal_view_session_off_by_typing_the_summary_once_the_new_agent_is_idle() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("handoff-terminal");
+    let bin = h.dir.path().join("bin");
+    let claude = handoff_claude(&bin, "SUMMARY-FOR-THE-TERMINAL");
+    let gemini = stub_agent(&bin, "gemini", STUB_ACP);
+    let id = create_id(&mut conn, json!({"name": "handoff-terminal", "path": folder, "agent": claude.to_string_lossy()}));
+    let claude_id = "11111111-2222-4333-8444-555555555555";
+    std::fs::write(claude_project(&h, &folder).join(format!("{claude_id}.jsonl")), claude_conversation(claude_id, &folder)).unwrap();
+
+    let switched = conn.call("session.switch", json!({"session": id, "to": gemini.to_string_lossy()})).unwrap();
+    assert_eq!((switched["how"].as_str(), switched["summary"].as_str()), (Some("handoff"), Some("agent")), "{switched}");
+    assert_eq!(switched["props"].get("ktrlr.view"), None, "it stays in its terminal");
+    let agents: Vec<Terminal> = h.fake.terminals().into_iter().filter(|t| t.labels["ktrlr.role"] == "agent").collect();
+    assert_eq!(agents.len(), 1, "the old agent's terminal is gone: {agents:?}");
+    assert!(agents[0].argv.iter().any(|a| a.contains("gemini")) && agents[0].argv.iter().all(|a| !a.contains("--resume")), "the new agent starts fresh: {:?}", agents[0].argv);
+    assert!(h.fake.core.lock().unwrap().sent.is_empty(), "nothing is typed before the agent reports ready");
+    h.fake.core.lock().unwrap().terminals.get_mut(&agents[0].address).unwrap().status = Some(Status { state: "idle".into(), ..Status::default() });
+    let deadline = Instant::now() + TIMEOUT;
+    let typed = loop {
+        let sent = h.fake.core.lock().unwrap().sent.clone();
+        if let Some((_, text)) = sent.into_iter().find(|(address, _)| *address == agents[0].address) {
+            break text;
+        }
+        assert!(Instant::now() < deadline, "the handoff never reached the new agent's terminal");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(typed.contains("SUMMARY-FOR-THE-TERMINAL") && typed.contains("continues a conversation the person had with claude"), "{typed}");
 }
 
 fn conn_call(conn: &mut Conn, session: &str, to: &str, how: Value) -> Result<Value, Value> {

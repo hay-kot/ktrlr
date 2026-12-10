@@ -754,6 +754,15 @@ impl AgentAdapter for Adapter {
         Some(terminal_line(line, id))
     }
 
+    /// pi forks the session into a file of its own, so the original stays as it is.
+    /// pi 1.7.0 refuses `--fork` with `--no-session`, and `--no-session` alone drops the history, so the fork is saved
+    /// into the scratch folder, which goes after the run. `--fork` takes the file: with `--session-dir` pi would look
+    /// for an id there.
+    fn summary_line(&self, line: &str, _id: &str, prompt: &str, file: Option<&Path>, scratch: &Path) -> Option<String> {
+        let (file, scratch) = (super::shell_word(&file?.to_string_lossy()), super::shell_word(&scratch.to_string_lossy()));
+        Some(format!("{} --fork {file} --session-dir {scratch} --no-tools -p {}", super::without_resume_flags(line, Agent::Pi), super::shell_word(prompt)))
+    }
+
     fn launch(&self, inner: &Arc<Inner>, slot: &Slot, settings: &Settings) -> Result<(String, Box<dyn FoldApi>), RpcError> {
         let (id, _) = adapter::held_id(inner, slot)?;
         // pi opens the folder's session with that id or creates it, so every launch resumes.
