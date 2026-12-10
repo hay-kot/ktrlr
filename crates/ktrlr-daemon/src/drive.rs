@@ -1,17 +1,18 @@
 //! The `drive.*` handlers: this machine's Drive root, read from disk on every call, and the
 //! watcher that sends `drive.changed` when documents change under it.
 //!
-//! Nothing is cached, so an edit of `drive.root` in daemon.json applies to the next call.
+//! The only cache is the watcher's last scan, which `drive.projects` and `drive.resolve` use while no write has made it stale
+//! and it is of the current root, so an edit of `drive.root` in daemon.json applies to the next call.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak, mpsc};
 use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use ktrlr_drive::{DriveError, Index, Located, Root};
+use ktrlr_drive::{DriveError, EntryKind as DriveKind, Index, Located, ProjectFiles, Root};
 use ktrlr_ops::agent::drive::{DriveInit, DriveInitOut, DrivePath, DrivePathOut, DriveShow, DriveShowOut, LinkState};
 use ktrlr_ops::core::drive::{
     DriveDelete, DriveDeleteOut, DriveEntry, DriveFile, DriveFileOut, DriveHit, DriveList, DriveListOut, DriveMkdir, DriveMkdirOut, DriveMove, DriveMoveOut, DriveProject, DriveProjects,
@@ -44,6 +45,17 @@ pub(crate) struct DriveWatch {
     current: Mutex<Option<Watching>>,
     /// Makes watch setups run one after the other.
     setup: Mutex<()>,
+    /// The watcher's latest scan, which `drive.projects` and `drive.resolve` read instead of walking the tree.
+    scanned: Mutex<Option<Scanned>>,
+    /// How many op writes finished. A scan holds the count read before it began, so a write that finished after that makes it
+    /// stale, with no window where a scan that missed a write counts as fresh.
+    writes: AtomicU64,
+}
+
+struct Scanned {
+    root: PathBuf,
+    files: Arc<BTreeMap<PathBuf, Stamp>>,
+    writes: u64,
 }
 
 struct Watching {
@@ -197,7 +209,7 @@ fn start(root: &Path, inner: Weak<Inner>, file_events: bool) -> Option<RootWatch
         return None;
     }
     let (signals, received) = mpsc::channel::<Signal>();
-    let seen = scan(root);
+    let seen = scan_and_share(root, &inner);
     let followed = root.to_owned();
     if let Err(e) = std::thread::Builder::new().name("drive-watch".into()).spawn(move || follow(&followed, seen, &received, &inner)) {
         tracing::warn!(error = %e, "cannot start the drive watcher");
@@ -239,7 +251,7 @@ fn file_watch(root: &Path, signals: mpsc::Sender<Signal>) -> Option<RecommendedW
     Some(watcher)
 }
 
-fn follow(root: &Path, mut seen: BTreeMap<PathBuf, Stamp>, signals: &mpsc::Receiver<Signal>, inner: &Weak<Inner>) {
+fn follow(root: &Path, mut seen: Arc<BTreeMap<PathBuf, Stamp>>, signals: &mpsc::Receiver<Signal>, inner: &Weak<Inner>) {
     // Events carry resolved paths, so a root behind a symlink (/tmp on macOS) is matched by both spellings.
     let roots: Vec<PathBuf> = [Some(root.to_owned()), dunce::canonicalize(root).ok()].into_iter().flatten().collect();
     let mut watcher: Option<RecommendedWatcher> = None;
@@ -265,7 +277,8 @@ fn follow(root: &Path, mut seen: BTreeMap<PathBuf, Stamp>, signals: &mpsc::Recei
             }
         }
         let started = std::time::Instant::now();
-        let now = scan(root);
+        // Stored before the changes are published: a client that reads on the event must see this scan.
+        let now = scan_and_share(root, inner);
         wait = (started.elapsed() * SCAN_SPACING).clamp(SCAN_EVERY, SCAN_AT_MOST);
         let changed: Vec<PathBuf> =
             seen.iter().filter(|(path, stamp)| now.get(*path) != Some(*stamp)).map(|(path, _)| path.clone()).chain(now.keys().filter(|path| !seen.contains_key(*path)).cloned()).collect();
@@ -280,7 +293,7 @@ fn follow(root: &Path, mut seen: BTreeMap<PathBuf, Stamp>, signals: &mpsc::Recei
         }
         let Some(inner) = inner.upgrade() else { return };
         for (project, paths) in changes(&roots, &changed) {
-            publish(&inner, project, paths);
+            announce(&inner, project, paths, &[]);
         }
     }
 }
@@ -289,7 +302,58 @@ fn follow(root: &Path, mut seen: BTreeMap<PathBuf, Stamp>, signals: &mpsc::Recei
 /// report the folder instead of the document that changed.
 type Stamp = Option<(Option<std::time::SystemTime>, u64)>;
 
-/// Every shown file and folder under `dir`, without following links.
+/// Scans `root` and keeps the result for the handlers that would otherwise walk the tree.
+fn scan_and_share(root: &Path, inner: &Weak<Inner>) -> Arc<BTreeMap<PathBuf, Stamp>> {
+    let writes = inner.upgrade().map_or(0, |inner| inner.drive_watch.writes.load(Ordering::Acquire));
+    let files = Arc::new(scan(root));
+    if let Some(inner) = inner.upgrade() {
+        *lock(&inner.drive_watch.scanned) = Some(Scanned { root: root.to_owned(), files: Arc::clone(&files), writes });
+    }
+    files
+}
+
+/// The watcher's scan of `root`, when it is of this root and no op write has finished since it began.
+fn shared_scan(inner: &Inner, root: &Path) -> Option<Arc<BTreeMap<PathBuf, Stamp>>> {
+    let scanned = lock(&inner.drive_watch.scanned);
+    let scanned = scanned.as_ref().filter(|s| s.root == root && s.writes == inner.drive_watch.writes.load(Ordering::Acquire))?;
+    Some(Arc::clone(&scanned.files))
+}
+
+/// The scanned entries below a project folder with their paths relative to it. None when the scan has no such folder, such as
+/// a project made after it, so the caller walks it.
+fn project_entries<'a>(files: &'a BTreeMap<PathBuf, Stamp>, root: &'a Path, project: &'a str) -> Option<impl Iterator<Item = (String, &'a PathBuf, &'a Stamp)> + 'a> {
+    let dir = root.join(project);
+    if !matches!(files.get(&dir), Some(None)) {
+        return None;
+    }
+    // A path sorts right after its folder and before anything outside it, so a folder's entries are one range.
+    Some(files.range(dir.clone()..).skip(1).take_while(move |(path, _)| path.starts_with(&dir)).map(move |(path, stamp)| {
+        let relative = path.strip_prefix(root.join(project)).unwrap_or(path);
+        let relative = relative.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+        (relative, path, stamp)
+    }))
+}
+
+fn scanned_documents(files: &BTreeMap<PathBuf, Stamp>, root: &Path, project: &str) -> Option<u32> {
+    let count = project_entries(files, root, project)?.filter(|(_, path, stamp)| stamp.is_some() && matches!(ktrlr_drive::kind_of(path), DriveKind::Markdown | DriveKind::Html)).count();
+    Some(u32::try_from(count).unwrap_or(u32::MAX))
+}
+
+fn scanned_files(files: &BTreeMap<PathBuf, Stamp>, root: &Path, project: &str) -> Option<ProjectFiles> {
+    let mut found = ProjectFiles { project: project.to_owned(), files: Vec::new(), documents: Vec::new() };
+    for (relative, path, stamp) in project_entries(files, root, project)? {
+        if stamp.is_none() {
+            continue;
+        }
+        if matches!(ktrlr_drive::kind_of(path), DriveKind::Markdown | DriveKind::Html) {
+            found.documents.push(relative.clone());
+        }
+        found.files.push(relative);
+    }
+    Some(found)
+}
+
+/// Every shown file and folder under `dir`. A link is left out, as the walks leave it out.
 fn scan(dir: &Path) -> BTreeMap<PathBuf, Stamp> {
     let mut found = BTreeMap::new();
     let mut pending = vec![dir.to_owned()];
@@ -299,6 +363,9 @@ fn scan(dir: &Path) -> BTreeMap<PathBuf, Stamp> {
                 continue;
             }
             let Ok(meta) = entry.metadata() else { continue };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
             if meta.is_dir() {
                 pending.push(entry.path());
                 found.insert(entry.path(), None);
@@ -351,6 +418,13 @@ fn publish(inner: &Inner, project: Option<String>, paths: Vec<String>) {
 
 /// `moves` is added only for a move: a client cannot tell a rename from a delete and a create by the paths alone.
 fn publish_with(inner: &Inner, project: Option<String>, paths: Vec<String>, moves: &[(String, String)]) {
+    // The write is done, and the watcher's last scan may predate it.
+    inner.drive_watch.writes.fetch_add(1, Ordering::AcqRel);
+    announce(inner, project, paths, moves);
+}
+
+/// What the watcher publishes after it stored the scan that holds the change, so the scan stays fresh.
+fn announce(inner: &Inner, project: Option<String>, paths: Vec<String>, moves: &[(String, String)]) {
     // Op writes, the watcher and a root change all publish here, so the index follows the same stream a client sees.
     inner.drive_index.queue(project.as_deref().and_then(|id| id.strip_prefix(&format!("{LOCAL}/drive/"))));
     crate::drive_tags::follow_changes(inner, project.as_deref(), &paths, moves);
@@ -687,7 +761,8 @@ pub fn drive_handlers(router: &mut Router) {
             only_local(machine)?;
         }
         let drive = root(inner);
-        let found = drive.projects().map_err(error)?;
+        let scan = shared_scan(inner, drive.path());
+        let found = drive.projects_counted(|project| scanned_documents(scan.as_deref()?, drive.path(), project)).map_err(error)?;
         let tags: Vec<Vec<String>> = {
             let state = inner.state();
             found.iter().map(|p| crate::drive_tags::of_project(&state, &p.path).0).collect()
@@ -832,7 +907,11 @@ pub fn drive_handlers(router: &mut Router) {
 
     router.bind_free::<DriveResolve>(|inner, _, input| {
         let project = local_project(&input.project)?;
-        let resolved = root(inner).resolve_links(project, input.from.as_deref(), &input.names, &input.paths).map_err(error_at(project, input.from.as_deref().unwrap_or_default()))?;
+        let drive = root(inner);
+        let scan = shared_scan(inner, drive.path());
+        let resolved = drive
+            .resolve_links_with(project, input.from.as_deref(), &input.names, &input.paths, |project| scanned_files(scan.as_deref()?, drive.path(), project))
+            .map_err(error_at(project, input.from.as_deref().unwrap_or_default()))?;
         let targets = |links: Vec<String>, found: Vec<Option<ktrlr_drive::Found>>| -> Vec<DriveTarget> {
             links.into_iter().zip(found).map(|(link, found)| DriveTarget { link, project: found.as_ref().map(|f| project_id(&f.project)), path: found.map(|f| f.path) }).collect()
         };

@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Drive
+
+#### Improvements
+
+- The Drive project list and the links in a Drive document load faster on a large Drive: the daemon answers from the scan its file watcher already makes, not from a new walk of every folder.
+
+#### Fixes
+
+- A link in an open Drive document to a document that someone makes later now shows as found when that document appears, without a reopen.
+
 ### Chats
 
 #### Fixes

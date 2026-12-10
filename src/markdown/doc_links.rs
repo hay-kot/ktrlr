@@ -34,7 +34,7 @@ impl Links {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).extend(answers);
     }
 
-    fn get(&self, url: &str) -> Option<Option<Target>> {
+    pub(crate) fn get(&self, url: &str) -> Option<Option<Target>> {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).get(url).cloned()
     }
 }

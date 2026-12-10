@@ -28,8 +28,18 @@ impl Root {
     /// Resolves wikilink `names` against the documents of every project and relative `paths` against
     /// the file `from` of `project`, one answer per input in the same order.
     pub fn resolve_links(&self, project: &str, from: Option<&str>, names: &[String], paths: &[String]) -> Result<Resolved, DriveError> {
-        let own = self.project_files(project)?;
-        let others = if names.is_empty() { Vec::new() } else { self.project_paths()?.into_iter().filter(|path| path != project).map(|path| self.project_files(&path)).collect::<Result<_, _>>()? };
+        self.resolve_links_with(project, from, names, paths, |_| None)
+    }
+
+    /// `resolve_links`, taking a project's file lists from `files` when it has them. None walks that project, so the answers
+    /// match `resolve_links` whenever `files` lists a project as the walk would.
+    pub fn resolve_links_with(&self, project: &str, from: Option<&str>, names: &[String], paths: &[String], files: impl Fn(&str) -> Option<ProjectFiles>) -> Result<Resolved, DriveError> {
+        let files_of = |project: &str| match files(project) {
+            Some(found) => Ok(found),
+            None => self.project_files(project),
+        };
+        let own = files_of(project)?;
+        let others = if names.is_empty() { Vec::new() } else { self.project_paths()?.into_iter().filter(|path| path != project).map(|path| files_of(&path)).collect::<Result<_, _>>()? };
         let ordered: Vec<&ProjectFiles> = std::iter::once(&own).chain(others.iter()).collect();
         Ok(Resolved {
             names: names.iter().map(|name| resolve_name(name, &ordered)).collect(),

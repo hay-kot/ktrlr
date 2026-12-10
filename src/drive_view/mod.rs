@@ -1603,7 +1603,8 @@ impl DriveView {
         let Some(project) = self.project.clone() else { return };
         // A read that failed (the daemon was still starting, a machine was offline) is tried again on the next change.
         let document_failed = matches!(self.document, Some(Load::Failed(_)));
-        if document_failed || matches!(self.entries, Load::Failed(_)) || crate::daemon::drive_changes(Some(&project)) != self.seen.1 || root_moved {
+        let project_moved = crate::daemon::drive_changes(Some(&project)) != self.seen.1 || root_moved;
+        if document_failed || matches!(self.entries, Load::Failed(_)) || project_moved {
             self.load_entries(window, cx);
             self.run_search(window, cx);
         }
@@ -1613,6 +1614,14 @@ impl DriveView {
             && (document_failed || crate::daemon::drive_document_changes(&project, &path) != self.document_seen)
         {
             self.read(path, window, cx);
+        } else if project_moved
+            && let Some(Load::Ready(doc)) = &self.document
+            && doc.kind == Kind::Markdown
+        {
+            // A document made or moved elsewhere in the project can be what a link of the shown document names, and the
+            // document's own text did not change.
+            let doc = doc.clone();
+            self.resolve_links(&doc, window, cx);
         }
     }
 
@@ -2477,6 +2486,93 @@ mod tests {
         assert_eq!(reads(), read_once + 1, "the shown document changed");
         change(Some(ONE_DOCUMENT), &[], cx);
         assert_eq!(reads(), read_once + 2, "an event that names no paths counts for the whole project");
+    }
+
+    /// A project whose shown document links to `[[later]]`, which exists once `later_exists` is set. It counts its reads and resolves.
+    struct LinkedDocument {
+        reads: std::sync::atomic::AtomicUsize,
+        resolves: std::sync::atomic::AtomicUsize,
+        later_exists: std::sync::atomic::AtomicBool,
+    }
+
+    const LINKED_DOCUMENT: &str = "local/drive/linked-document";
+
+    impl Backend for LinkedDocument {
+        fn projects(&self) -> Result<Projects, String> {
+            let project = Project { id: LINKED_DOCUMENT.into(), machine: "local".into(), kind: super::data::ProjectKind::Repo, name: "linked-document".into(), documents: 1, root: None };
+            Ok(Projects { projects: vec![project], unreachable: vec![] })
+        }
+
+        fn list(&self, _: &str) -> Result<Vec<Entry>, String> {
+            Ok(vec![entry("plan.md", Kind::Markdown)])
+        }
+
+        fn read(&self, project: &str, path: &str) -> Result<Document, ReadError> {
+            self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(Document { project: project.into(), path: path.into(), kind: Kind::Markdown, title: None, front_matter: None, body: "See [[later]]\n".into(), modified: String::new(), pixels: None })
+        }
+
+        fn resolve(&self, project: &str, _: &str, names: &[String], paths: &[String]) -> Result<super::data::Resolved, ReadError> {
+            self.resolves.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let found = self.later_exists.load(std::sync::atomic::Ordering::SeqCst);
+            let target = |name: &String| (name.clone(), (found && name == "later").then(|| crate::markdown::doc_links::Target { project: project.to_owned(), path: "later.md".into() }));
+            Ok(super::data::Resolved { names: names.iter().map(target).collect(), paths: paths.iter().map(target).collect() })
+        }
+
+        fn terms(&self, _: &str, _: &str) -> Result<Vec<super::data::Term>, ReadError> {
+            Ok(Vec::new())
+        }
+
+        fn file(&self, _: &str, path: &str) -> Result<FileBytes, FileError> {
+            Err(FileError::NotFound(path.into()))
+        }
+
+        fn mkdir(&self, _: &str, _: &str) -> Result<Vec<String>, WriteError> {
+            unreachable!()
+        }
+
+        fn move_to(&self, _: &str, _: &str, _: &str, _: bool) -> Result<Moved, WriteError> {
+            unreachable!()
+        }
+
+        fn delete(&self, _: &str, _: &str) -> Result<(), WriteError> {
+            unreachable!()
+        }
+    }
+
+    #[gpui::test]
+    fn a_link_to_a_document_made_later_resolves_after_a_project_change_without_a_new_read(cx: &mut gpui::TestAppContext) {
+        use std::sync::atomic::Ordering::SeqCst;
+        cx.update(ktrlr_shell::init);
+        let fake = Arc::new(LinkedDocument { reads: Default::default(), resolves: Default::default(), later_exists: Default::default() });
+        let backend: Arc<dyn Backend> = fake.clone();
+        let (view, cx) = cx.add_window_view(|window, cx| DriveView::new(backend, &json!({}), window, cx));
+        cx.run_until_parked();
+        view.update_in(cx, |v, window, cx| v.read("plan.md".into(), window, cx));
+        cx.run_until_parked();
+        let shown = |cx: &mut gpui::VisualTestContext| view.read_with(cx, |v, _| v.links.get(&crate::markdown::doc_links::wiki_url("later")));
+        assert_eq!(shown(cx), Some(None), "the link points nowhere yet");
+        // Another test's daemon connect counts for every view, and a reconnect reads the document again.
+        let changed = |cx: &mut gpui::VisualTestContext| {
+            view.update_in(cx, |v, window, cx| {
+                v.connects = crate::daemon::connects();
+                v.changed(window, cx);
+            });
+            cx.run_until_parked();
+        };
+        let (reads, resolves) = (fake.reads.load(SeqCst), fake.resolves.load(SeqCst));
+
+        fake.later_exists.store(true, SeqCst);
+        crate::daemon::count_drive_paths_change_for_test(Some(LINKED_DOCUMENT), &["later.md"]);
+        changed(cx);
+        assert_eq!(fake.reads.load(SeqCst), reads, "the shown document did not change");
+        assert_eq!(fake.resolves.load(SeqCst), resolves + 1, "its links are asked again");
+        assert_eq!(shown(cx).flatten().map(|t| t.path), Some("later.md".to_owned()));
+
+        crate::daemon::count_drive_paths_change_for_test(Some(LINKED_DOCUMENT), &["plan.md"]);
+        changed(cx);
+        assert_eq!(fake.reads.load(SeqCst), reads + 1, "a change that names the document reads it");
+        assert_eq!(fake.resolves.load(SeqCst), resolves + 2, "and the read resolves once, not twice");
     }
 
     #[gpui::test]

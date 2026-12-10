@@ -152,7 +152,19 @@ impl Root {
 
     /// Every project folder. A root that does not exist yet has none.
     pub fn projects(&self) -> Result<Vec<Project>, DriveError> {
-        self.project_folders()?.into_iter().map(|(path, kind, name)| self.project(path, kind, name)).collect()
+        self.projects_counted(|_| None)
+    }
+
+    /// `projects`, taking a project's document count from `count` when it knows it. A project that `count` answers None for is
+    /// walked, so a caller with a scan that does not hold every folder still gets the same answer.
+    pub fn projects_counted(&self, count: impl Fn(&str) -> Option<u32>) -> Result<Vec<Project>, DriveError> {
+        self.project_folders()?
+            .into_iter()
+            .map(|(path, kind, name)| match count(&path) {
+                Some(documents) => Ok(Project { path, kind, name, documents }),
+                None => self.project(path, kind, name),
+            })
+            .collect()
     }
 
     /// Every project folder as (path, kind, name), in `projects` order, without counting their documents: the count walks
@@ -655,7 +667,8 @@ fn walk(dir: &Path, rel: &str, visit: &mut impl FnMut(&Walked)) -> Result<(), Dr
     Ok(())
 }
 
-fn kind_of(path: &Path) -> EntryKind {
+/// What a file is, by its extension.
+pub fn kind_of(path: &Path) -> EntryKind {
     match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
         Some("md") => EntryKind::Markdown,
         Some("html") => EntryKind::Html,

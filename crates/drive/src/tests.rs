@@ -453,3 +453,70 @@ fn a_full_path_splits_at_its_project_and_stat_says_what_is_there() {
     assert!(matches!(root.stat("hay-kot/ktrlr", "gone.md"), Err(DriveError::NotFound(_))));
     assert!(matches!(root.stat("hay-kot/ktrlr", "../recipinned"), Err(DriveError::Invalid(_))));
 }
+
+/// A project's files as a scan holds them, listed without `walk`: every shown file, in path order.
+fn listed_files(dir: &Path, rel: &str, out: &mut Vec<String>) {
+    let mut children: Vec<_> = fs::read_dir(dir).unwrap().map(|c| c.unwrap()).collect();
+    children.sort_by_key(|c| c.file_name());
+    for child in children {
+        let name = child.file_name().to_string_lossy().into_owned();
+        if is_skipped(&name) {
+            continue;
+        }
+        let rel = if rel.is_empty() { name } else { format!("{rel}/{name}") };
+        if child.file_type().unwrap().is_dir() {
+            listed_files(&child.path(), &rel, out);
+        } else {
+            out.push(rel);
+        }
+    }
+}
+
+fn precomputed(root: &Root, project: &str) -> Option<ProjectFiles> {
+    let mut files = Vec::new();
+    listed_files(&root.path().join(project), "", &mut files);
+    let documents = files.iter().filter(|f| matches!(kind_of(Path::new(f)), EntryKind::Markdown | EntryKind::Html)).cloned().collect();
+    Some(ProjectFiles { project: project.to_owned(), files, documents })
+}
+
+#[test]
+fn counted_and_precomputed_answers_match_the_walking_ones() {
+    let (dir, root) = vault();
+    write(dir.path(), "hay-kot/ktrlr/plans/deep/er/y.md", "# Y\n");
+    write(dir.path(), "hay-kot/ktrlr/plans/deep/data.json", "{}");
+    write(dir.path(), "hay-kot/ktrlr/plans/deep/.secret/z.md", "# skipped\n");
+    write(dir.path(), "shared/a.md/b.md", "# a folder named like a document\n");
+    write(dir.path(), "shared/a.md.html", "<p>x</p>");
+
+    let counts = |from: Option<u32>| {
+        root.projects_counted(|project| {
+            // One project answers with a wrong number to prove the answer is used, the rest fall back to the walk.
+            (project == "personal").then_some(from?)
+        })
+        .unwrap()
+    };
+    let walked = root.projects().unwrap();
+    let all: Vec<_> = root
+        .projects_counted(|project| {
+            let mut files = Vec::new();
+            listed_files(&root.path().join(project), "", &mut files);
+            Some(files.iter().filter(|f| matches!(kind_of(Path::new(f)), EntryKind::Markdown | EntryKind::Html)).count() as u32)
+        })
+        .unwrap();
+    assert_eq!(all, walked);
+    assert_eq!(counts(None), walked, "None walks the project");
+    let overridden = counts(Some(41));
+    assert_eq!(overridden.iter().find(|p| p.path == "personal").unwrap().documents, 41);
+    assert_eq!(overridden.iter().filter(|p| p.path != "personal").map(|p| p.documents).sum::<u32>(), walked.iter().filter(|p| p.path != "personal").map(|p| p.documents).sum::<u32>());
+
+    let names = ["y", "x", "notes", "a", "a.md", "page", "er/y", "nope", "z", "about-me"].map(String::from);
+    let paths = ["../notes.md", "deep/er/y.md", "deep/data.json", "x.md", "../image.png", "deep/.secret/z.md"].map(String::from);
+    for (project, from) in [("hay-kot/ktrlr", "plans/x.md"), ("shared", "a.md.html"), ("personal", "about-me.md")] {
+        let walked = root.resolve_links(project, Some(from), &names, &paths).unwrap();
+        let given = root.resolve_links_with(project, Some(from), &names, &paths, |p| precomputed(&root, p)).unwrap();
+        assert_eq!(given, walked, "{project}");
+        let mixed = root.resolve_links_with(project, Some(from), &names, &paths, |p| (p != project).then(|| precomputed(&root, p)).flatten()).unwrap();
+        assert_eq!(mixed, walked, "{project}, the own project walked");
+    }
+    assert!(root.resolve_links_with("shared/none", None, &[], &[], |_| None).is_err());
+}

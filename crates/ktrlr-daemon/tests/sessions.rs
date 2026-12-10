@@ -4347,6 +4347,49 @@ fn drive_resolve_answers_qualified_targets_and_refuses_a_bare_or_unlinked_projec
     assert_eq!(kind(&conn.call("drive.resolve", json!({"project": "box/drive/shared", "names": ["x"]})).unwrap_err()), "not_found");
 }
 
+fn drive_document_count(conn: &mut Conn, project: &str) -> u64 {
+    let listed = conn.call("drive.projects", json!({})).unwrap();
+    listed["projects"].as_array().unwrap().iter().find(|p| p["id"] == project).unwrap()["documents"].as_u64().unwrap()
+}
+
+fn drive_resolved_path(conn: &mut Conn, project: &str, name: &str) -> Option<String> {
+    let got = conn.call("drive.resolve", json!({"project": project, "names": [name]})).unwrap();
+    got["names"][0]["path"].as_str().map(str::to_owned)
+}
+
+#[test]
+fn a_document_made_by_a_drive_op_is_counted_and_resolved_at_once() {
+    let (h, _root) = drive_write_harness();
+    let mut conn = h.conn();
+    let project = "local/drive/hay-kot/ktrlr";
+    assert_eq!(drive_document_count(&mut conn, project), 1);
+    assert_eq!(drive_resolved_path(&mut conn, project, "fresh"), None);
+
+    conn.call("drive.upload", json!({"project": project, "path": "plans/fresh.md", "data": "IyBGcmVzaAo="})).unwrap();
+    assert_eq!(drive_document_count(&mut conn, project), 2);
+    assert_eq!(drive_resolved_path(&mut conn, project, "fresh").as_deref(), Some("plans/fresh.md"));
+
+    conn.call("drive.delete", json!({"project": project, "path": "plans/fresh.md"})).unwrap();
+    assert_eq!(drive_document_count(&mut conn, project), 1);
+    assert_eq!(drive_resolved_path(&mut conn, project, "fresh"), None);
+}
+
+#[test]
+fn a_document_written_outside_the_daemon_is_counted_and_resolved_once_its_event_arrives() {
+    let (h, root) = drive_write_harness();
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["drive"]})).unwrap();
+    let project = "local/drive/hay-kot/ktrlr";
+    assert_eq!(drive_document_count(&mut conn, project), 1);
+
+    drive_doc(&root, "hay-kot/ktrlr/plans/outside.md", "# Outside\n");
+    sub.event_until(|kind, event| kind == "drive.changed" && event["project"] == project && event["paths"].as_array().is_some_and(|p| p.contains(&json!("plans/outside.md")) || p == &[json!("*")]));
+    assert_eq!(drive_document_count(&mut conn, project), 2);
+    assert_eq!(drive_resolved_path(&mut conn, project, "outside").as_deref(), Some("plans/outside.md"));
+    assert_eq!(drive_resolved_path(&mut conn, "local/drive/shared", "outside").as_deref(), Some("plans/outside.md"), "another project's names reach it too");
+}
+
 fn drive_hit_paths(conn: &mut Conn, params: Value) -> Vec<String> {
     let found = conn.call("drive.search", params).unwrap();
     found["hits"].as_array().unwrap().iter().map(|h| format!("{}:{}", h["project"].as_str().unwrap(), h["path"].as_str().unwrap())).collect()
