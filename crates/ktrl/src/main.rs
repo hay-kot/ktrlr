@@ -56,7 +56,7 @@ fn root() -> Command {
                 .arg(Arg::new("title").long("title").required(true).help("One line that says what happened"))
                 .arg(Arg::new("body").long("body").help("More detail"))
                 .arg(Arg::new("session").long("session").help("The session it is about: `s-1a2b` or `box/s-1a2b`"))
-                .arg(Arg::new("level").long("level").value_parser(["info", "needs"]).help("`needs` asks the person to act (default: info)")),
+                .arg(Arg::new("level").long("level").value_parser(["info", "needs", "error", "success"]).help("`needs` asks the person to act, `error` says something failed, `success` that it worked (default: info)")),
         )
         .subcommand(
             <TerminalHcIn as clap::Args>::augment_args(

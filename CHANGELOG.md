@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### CLI
+
+#### Fixes
+
+- `ktrl notify --level` takes `error` and `success`, as `ktrl notification raise` already does.
+
 ### Workflows
 
 #### Features

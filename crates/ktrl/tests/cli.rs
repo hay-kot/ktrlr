@@ -113,3 +113,14 @@ fn daemon_status_and_stop() {
     assert_eq!(s.json(&["daemon", "stop"]), json!({"stopped": true}));
     assert_eq!(s.run(&["daemon", "status"]).status.code(), Some(5));
 }
+
+#[test]
+fn notify_takes_every_level_and_refuses_an_unknown_one() {
+    let s = Scratch::new();
+    for level in ["info", "needs", "error", "success"] {
+        let row = s.json(&["notify", "--title", "Built", "--level", level]);
+        assert_eq!(row["level"], json!(level), "{row}");
+    }
+    let loud = s.run(&["notify", "--title", "Built", "--level", "loud"]);
+    assert_eq!(loud.status.code(), Some(2), "{}", String::from_utf8_lossy(&loud.stderr));
+}
