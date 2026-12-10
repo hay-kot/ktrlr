@@ -17,6 +17,7 @@ const ALLOWED_HOSTS: &[(&str, &str, &str)] = &[
     ("src/core_bin.rs", "\"https://releases.herdr.dev\"", "the pinned herdr-core download, the one allowed contact"),
     ("src/setup.rs", "releases.herdr.dev/core/install.sh", "the Linux setup's herdr-core install, the same download"),
     ("docs/security.md", "releases.herdr.dev", "says which herdr server ktrlr reaches"),
+    ("site/docs/concepts/how-ktrlr-works.md", "releases.herdr.dev", "says which herdr server ktrlr reaches"),
     ("site/overrides/home.html", "https://herdr.dev", "the site credits herdr with a link to its home page"),
     ("site/overrides/home.html", ">herdr.dev<", "the site credits herdr with a link to its home page"),
     ("scripts/test_distribution.py", "assertNotIn(\"herdr.dev\"", "the installer test checks that no herdr server is named"),
@@ -36,6 +37,7 @@ const GTM_WHY_FORK: &str = "plugins/ktrlr-gtm/workspaces/gtm/docs/why-fork.md";
 /// `(file, text on the line, why)`: a line that names analytics to say ktrlr has none.
 const ALLOWED_WORDS: &[(&str, &str, &str)] = &[
     ("docs/security.md", "has no analytics or telemetry", "says ktrlr collects nothing"),
+    ("site/docs/concepts/how-ktrlr-works.md", "has no analytics or telemetry", "says ktrlr collects nothing"),
     (GTM_MESSAGING, "- No telemetry.", "the marketing copy says ktrlr collects nothing, and contrasts herdr-app"),
     (GTM_MESSAGING, "Telemetry stance: there is none", "the marketing copy says ktrlr collects nothing"),
     (GTM_WHY_FORK, "Usage telemetry is on by default in its releases", "the fork story describes herdr-app"),
