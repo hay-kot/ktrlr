@@ -3,6 +3,9 @@
 # "Outside CI"): a Docker container with sshd, reached over real ssh.
 #
 #   scripts/box up      build Linux ktrl, start the container, print its env
+#   scripts/box up --stable
+#                       the same with the last stable release's ktrl
+#                       (channels/stable.json) in place of this build's
 #   scripts/box env     print the env the tests read (KTRLR_BOX_*)
 #   scripts/box ssh     a shell on it, as the tests log in
 #   scripts/box down    stop and remove the container
@@ -17,7 +20,10 @@
 #
 # Linux ktrl comes from a builder container capped at 6 CPUs, with its target
 # and cargo registry in Docker volumes, and goes to the path the hub installs
-# to. Releases carry no Linux ktrl yet (approval #181).
+# to. With --stable it is the stable release's ktrl-linux-<arch> instead,
+# checked against that release's latest.json, so the box tests run a hub of
+# this build against the ktrl people have (daemon-compatibility design,
+# section 8). `scripts/box env` says which one the box runs.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -44,6 +50,25 @@ print_env() {
   echo "KTRLR_BOX_BIN=$root/bin"
   echo "KTRLR_BOX_SSH=$root/ssh"
   echo "KTRLR_BOX_CONTAINER=$name"
+  echo "KTRLR_BOX_KTRL=$(cat "$root/ktrl-from")"
+  echo "KTRLR_BOX_KTRL_VERSION=$(cat "$root/ktrl-version")"
+}
+
+releases=https://github.com/hay-kot/ktrlr/releases/download
+
+# The stable release's ktrl for the box's platform, to $root/ktrl-stable; prints its version.
+fetch_stable_ktrl() {
+  local stable arch want got
+  stable=$(curl -fsSL "$releases/channels/stable.json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])') || fail "cannot read channels/stable.json"
+  arch=$(docker run --rm "$image" uname -m)
+  [[ $arch == x86_64 ]] || arch=aarch64
+  say "fetching stable ktrl $stable for linux-$arch"
+  want=$(curl -fsSL "$releases/v$stable/latest.json" | python3 -c "import json,sys; print(json.load(sys.stdin)['ktrl']['linux-$arch']['sha256'])") || fail "v$stable lists no ktrl for linux-$arch"
+  mkdir -p "$root"
+  curl -fsSL -o "$root/ktrl-stable" "$releases/v$stable/ktrl-linux-$arch" || fail "cannot download ktrl-linux-$arch of v$stable"
+  got=$(shasum -a 256 "$root/ktrl-stable" | cut -d' ' -f1)
+  [[ $got == "$want" ]] || fail "ktrl-linux-$arch of v$stable has sha256 $got, its latest.json says $want"
+  echo "$stable"
 }
 
 build_ktrl() {
@@ -63,16 +88,22 @@ build_ktrl() {
 }
 
 up() {
+  local from=${1:-build} ktrl=$root/ktrl-linux
   mkdir -p "$root/ssh"
   chmod 700 "$root/ssh"
   [[ -f $root/ssh/id_ed25519 ]] || ssh-keygen -q -t ed25519 -N '' -C ktrlr-box -f "$root/ssh/id_ed25519"
   docker build -q -t "$image" -f "$here/box.Dockerfile" "$here" >/dev/null
-  build_ktrl
+  if [[ $from == stable ]]; then
+    version=$(fetch_stable_ktrl)
+    ktrl=$root/ktrl-stable
+  else
+    build_ktrl
+  fi
   docker rm -f "$name" >/dev/null 2>&1 || true
   docker run -d --name "$name" --cpus 2 -p 127.0.0.1::22 "$image" >/dev/null
   docker exec "$name" sh -c 'install -d -o can -g can -m 700 /home/can/.ssh /home/can/.local/share/ktrlr/bin'
   docker cp "$root/ssh/id_ed25519.pub" "$name:/home/can/.ssh/authorized_keys"
-  docker cp "$root/ktrl-linux" "$name:/home/can/.local/share/ktrlr/bin/ktrl-$version"
+  docker cp "$ktrl" "$name:/home/can/.local/share/ktrlr/bin/ktrl-$version"
   docker exec "$name" sh -c "chown -R can:can /home/can && chmod 600 /home/can/.ssh/authorized_keys && chmod 755 /home/can/.local/share/ktrlr/bin/ktrl-$version"
   local p
   p=$(port)
@@ -91,12 +122,20 @@ EOF
   chmod 755 "$root/bin/ssh"
   # The tests start without the host key and add it themselves: an unknown key is one of the cases.
   : > "$root/ssh/known_hosts"
-  say "up: $name"
+  echo "$from" > "$root/ktrl-from"
+  echo "$version" > "$root/ktrl-version"
+  say "up: $name, ktrl $version ($from)"
   print_env
 }
 
 case ${1:-} in
-  up) up ;;
+  up)
+    case ${2:-} in
+      '') up build ;;
+      --stable) up stable ;;
+      *) fail "usage: scripts/box up [--stable]" ;;
+    esac
+    ;;
   env) print_env ;;
   ssh)
     p=$(port) || true
@@ -106,5 +145,5 @@ case ${1:-} in
   down)
     docker rm -f "$name" >/dev/null 2>&1 && say "removed $name" || say "$name was not running"
     ;;
-  *) fail "usage: scripts/box up|env|ssh|down" ;;
+  *) fail "usage: scripts/box up [--stable]|env|ssh|down" ;;
 esac

@@ -1,6 +1,8 @@
 //! A hub against a real machine over real ssh, through a real herdr-core: the
 //! container `scripts/box up` starts (remote-machines design, "Outside CI").
 //! Manual only: `just box-test`. Without the box every test here is ignored.
+//! A box started with `scripts/box up --stable` runs the last stable release's
+//! ktrl: then only the compatibility test runs, and the others skip.
 //!
 //! The hub runs in a scratch daemon with its own core session. Its ssh is the
 //! box's wrapper (`ssh -F <box config>`): first on PATH for the daemon, and
@@ -26,6 +28,9 @@ struct TheBox {
     ssh: PathBuf,
     container: String,
     hc: PathBuf,
+    /// `stable` when the box runs the last stable release's ktrl, `build` for this build's.
+    ktrl: String,
+    ktrl_version: String,
 }
 
 impl TheBox {
@@ -33,7 +38,14 @@ impl TheBox {
         let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} is not set: run `scripts/box up`, then `just box-test`"));
         let home = PathBuf::from(std::env::var_os("HOME").unwrap());
         let hc = std::env::var_os("KTRLR_TEST_HC").map_or_else(|| core_client::pin::pinned_dir(&home).join("hc"), PathBuf::from);
-        TheBox { bin: var("KTRLR_BOX_BIN").into(), ssh: var("KTRLR_BOX_SSH").into(), container: var("KTRLR_BOX_CONTAINER"), hc }
+        TheBox {
+            bin: var("KTRLR_BOX_BIN").into(),
+            ssh: var("KTRLR_BOX_SSH").into(),
+            container: var("KTRLR_BOX_CONTAINER"),
+            hc,
+            ktrl: var("KTRLR_BOX_KTRL"),
+            ktrl_version: var("KTRLR_BOX_KTRL_VERSION"),
+        }
     }
 
     fn known_hosts(&self) -> PathBuf {
@@ -46,7 +58,7 @@ impl TheBox {
     }
 
     fn remote_ktrl(&self) -> String {
-        format!("/home/can/.local/share/ktrlr/bin/ktrl-{VERSION}")
+        format!("/home/can/.local/share/ktrlr/bin/ktrl-{}", self.ktrl_version)
     }
 
     /// The box's sshd host key, as `ssh-keyscan` reads it through the wrapper's port.
@@ -121,6 +133,26 @@ impl Hub<'_> {
     fn machine(&self) -> Value {
         self.json(&["machine", "list"])["machines"].as_array().unwrap().iter().find(|m| m["name"] == BOX).cloned().unwrap_or(Value::Null)
     }
+
+    /// Calls any op with any input through `ktrl mcp`, which hands both to the daemon unchecked, as an older client
+    /// would. The error is `<kind>: <message>`.
+    fn call(&self, op: &str, input: Value) -> Result<Value, String> {
+        use std::io::Write;
+        let mut command = self.command(&["mcp"]);
+        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let initialize = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "box", "version": "1"}}});
+        let call = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": op.replace('.', "_"), "arguments": input}});
+        writeln!(child.stdin.take().unwrap(), "{initialize}\n{call}").unwrap();
+        let output = child.wait_with_output().unwrap();
+        let replies = String::from_utf8_lossy(&output.stdout).into_owned();
+        let reply: Value = replies
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .find(|r| r["id"] == 2)
+            .unwrap_or_else(|| panic!("ktrl mcp gave no reply to {op}: {replies} {}", String::from_utf8_lossy(&output.stderr)));
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap_or_else(|| panic!("{reply}")).to_owned();
+        if reply["result"]["isError"] == true { Err(text) } else { Ok(serde_json::from_str(&text).unwrap_or(Value::String(text))) }
+    }
 }
 
 impl Drop for Hub<'_> {
@@ -137,13 +169,18 @@ impl Drop for Hub<'_> {
 }
 
 /// The box as a machine nobody has added yet: no host key here, no herdr-core there, its ktrl daemon stopped.
-fn the_box() -> TheBox {
+/// None, with a note, when the box runs another ktrl than `ktrl` (`build` or `stable`).
+fn the_box_running(ktrl: &str) -> Option<TheBox> {
     let the_box = TheBox::from_env();
+    if the_box.ktrl != ktrl {
+        eprintln!("skipped: the box runs the {} ktrl and this test needs the {ktrl} one (scripts/box up{})", the_box.ktrl, if ktrl == "stable" { " --stable" } else { "" });
+        return None;
+    }
     std::fs::write(the_box.known_hosts(), "").unwrap();
     let ktrl = the_box.remote_ktrl();
     let reset = the_box.exec(&["sh", "-c", &format!("\"{ktrl}\" daemon stop >/dev/null 2>&1; pkill -u can herdr-core; rm -rf ~/.local/bin/hc ~/.local/bin/herdr-core ~/.local/share/ktrlr/bin/hc ~/.local/share/ktrlr/bin/herdr-core ~/.local/state/herdr-core ~/.local/share/herdr-core; exit 0")]);
     assert!(reset.status.success(), "resetting the box: {}", String::from_utf8_lossy(&reset.stderr));
-    the_box
+    Some(the_box)
 }
 
 fn error_of(output: &Output) -> Value {
@@ -159,7 +196,7 @@ fn wait_for(what: &str, mut probe: impl FnMut() -> bool) {
 #[test]
 #[ignore = "needs scripts/box up; run with just box-test"]
 fn machine_add_over_real_ssh_refuses_an_unknown_host_key_then_links_once_it_is_known() {
-    let the_box = the_box();
+    let Some(the_box) = the_box_running("build") else { return };
     let hub = Hub::new(&the_box);
 
     let refused = hub.run(&["machine", "add", BOX, "--wait"]);
@@ -261,7 +298,7 @@ impl Drop for Releases {
 #[test]
 #[ignore = "needs scripts/box up; run with just box-test"]
 fn machine_update_installs_the_release_ktrl_for_the_boxs_platform_through_core() {
-    let the_box = the_box();
+    let Some(the_box) = the_box_running("build") else { return };
     the_box.trust_host_key();
     let uname = String::from_utf8(the_box.exec(&["uname", "-m"]).stdout).unwrap();
     let platform = format!("linux-{}", if uname.trim() == "x86_64" { "x86_64" } else { "aarch64" });
@@ -315,7 +352,7 @@ fn machine_update_installs_the_release_ktrl_for_the_boxs_platform_through_core()
 #[test]
 #[ignore = "needs scripts/box up; run with just box-test"]
 fn machine_add_installs_and_links_a_machine_core_already_knows() {
-    let the_box = the_box();
+    let Some(the_box) = the_box_running("build") else { return };
     the_box.trust_host_key();
     let uname = String::from_utf8(the_box.exec(&["uname", "-m"]).stdout).unwrap();
     let platform = format!("linux-{}", if uname.trim() == "x86_64" { "x86_64" } else { "aarch64" });
@@ -345,4 +382,60 @@ fn machine_add_installs_and_links_a_machine_core_already_knows() {
     let logs = serde_json::to_string(&hub.json(&["run", "logs", added["run_id"].as_str().unwrap()])).unwrap();
     assert!(logs.contains("core reached box in session default: box-2 replaces it") && logs.contains(&format!("installed ktrl {VERSION}")), "{logs}");
     assert_eq!(hub.core_row()["session"], "ktrlr", "{}", hub.core_row());
+}
+
+/// t-lxpvrwhp, the last row of the daemon-compatibility design's test matrix: a hub of this build links the last
+/// stable release's ktrl over real ssh, as it finds it on the machine. The hub lists that ktrl's version and how it
+/// compares, refuses each op and input field the stable surface lacks before it sends anything, and still runs the
+/// calls both surfaces have. While the two surfaces match, the refusals have no case to check.
+#[test]
+#[ignore = "needs scripts/box up --stable; run with just box-test"]
+fn a_hub_links_the_last_stable_ktrl_and_refuses_only_what_its_surface_lacks() {
+    let Some(the_box) = the_box_running("stable") else { return };
+    the_box.trust_host_key();
+    let hub = Hub::new(&the_box);
+    let added = hub.hc(&["machine", "add", BOX, "--install", "--json"]);
+    assert!(added.status.success(), "hc machine add --install: {} {}", String::from_utf8_lossy(&added.stdout), String::from_utf8_lossy(&added.stderr));
+    wait_for("the hub to link the box's stable ktrl", || hub.machine()["link"] == "connected");
+
+    let linked = hub.machine();
+    let stable = the_box.ktrl_version.as_str();
+    let skew = match ktrlr_proto::version::order(stable, VERSION) {
+        Some(std::cmp::Ordering::Less) => "older",
+        Some(std::cmp::Ordering::Greater) => "newer",
+        _ => "same",
+    };
+    assert_eq!((linked["version"].as_str(), linked["skew"].as_str(), &linked["outdated"]), (Some(stable), Some(skew), &json!(skew == "older")), "{linked}");
+
+    let ours = hub.json(&["machine", "surface", "local"]);
+    let theirs = hub.json(&["machine", "surface", BOX]);
+    assert_eq!(linked["surface"], theirs["hash"], "{linked}");
+    let mut gaps = Vec::new();
+    for (op, fields) in ours["ops"].as_object().unwrap() {
+        let Some(have) = theirs["ops"].get(op).and_then(Value::as_array) else {
+            gaps.push((op.clone(), json!({ "machine": BOX })));
+            continue;
+        };
+        for field in fields.as_array().unwrap().iter().filter(|f| !have.contains(f)) {
+            let mut input = json!({ "machine": BOX });
+            let mut at = &mut input;
+            for part in field.as_str().unwrap().split('.') {
+                at = at.as_object_mut().unwrap().entry(part).or_insert_with(|| json!({}));
+            }
+            *at = json!("from the hub");
+            gaps.push((op.clone(), input));
+        }
+    }
+    eprintln!("ktrl {stable} lacks {} ops and fields of this build ({VERSION}), surfaces {} and {}", gaps.len(), theirs["hash"], ours["hash"]);
+    assert_eq!(gaps.is_empty(), theirs["hash"] == ours["hash"], "the hash differs exactly when the surfaces do");
+    for (op, input) in gaps {
+        let refused = hub.call(&op, input.clone());
+        assert!(refused.as_ref().is_err_and(|e| e.starts_with("unsupported: ") && e.contains(&op) && e.contains(stable)), "{op} {input}: {refused:?}");
+    }
+
+    let title = format!("From the hub {}", std::process::id());
+    let created = hub.json(&["task", "create", &title, "--type", "epic", "--machine", BOX]);
+    assert_eq!(created["machine"], BOX, "{created}");
+    let listed = the_box.exec(&[&the_box.remote_ktrl(), "task", "list"]);
+    assert!(String::from_utf8_lossy(&listed.stdout).contains(&title), "the stable ktrl stored the hub's task: {}", String::from_utf8_lossy(&listed.stderr));
 }
