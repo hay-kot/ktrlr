@@ -20,6 +20,12 @@ A message that contains "plan" gets a turn that first writes a todo list (a Todo
 one subagent (a Task call), each with its result, then answers. The conversation rail's Plan and
 Subagents sections draw from them.
 
+A message that contains "background" starts two subagents in the background, as claude 2.1.341 does
+(`task_started` with `is_backgrounded`, an at-once "Async agent launched" result, the subagent's own
+calls with `parent_tool_use_id`), runs one more in the foreground, and ends its turn while the two
+still run. "finish" ends them (`task_notification`) and answers in a turn of its own, as claude does
+when a background subagent ends. "fail" runs a subagent whose call fails.
+
 A message that contains "summary" gets only a Markdown answer with nested headings, bold, inline
 code and a link.
 
@@ -185,6 +191,51 @@ def plan_turn(session_id):
     answer_with(session_id, PLAN_ANSWER)
 
 
+BACKGROUND = [
+    ({"description": "Watch the deploy", "subagent_type": "general-purpose", "prompt": "Watch the rollout and report when it settles.", "run_in_background": True},
+     ("Bash", {"command": "kubectl rollout status deploy/api --watch", "description": "Watch the api rollout"})),
+    ({"description": "Find the rate limiter", "subagent_type": "Explore", "prompt": "Find where requests get rate limited.", "run_in_background": True},
+     ("Grep", {"pattern": "rateLimit", "path": "src/"})),
+]
+FOREGROUND = {"description": "Read the retry docs", "subagent_type": "Explore", "prompt": "Summarise docs/retry.md."}
+running_in_background = []
+
+
+def background_turn(session_id):
+    message = f"msg_{uuid.uuid4().hex[:12]}"
+    event({"type": "message_start", "message": {"id": message}})
+    for task_input, (tool, tool_input) in BACKGROUND:
+        call = f"toolu_{uuid.uuid4().hex[:12]}"
+        out({"type": "assistant", "session_id": session_id, "message": {"id": message, "content": [{"type": "tool_use", "id": call, "name": "Agent", "input": task_input}]}})
+        out({"type": "system", "subtype": "task_started", "task_id": call, "tool_use_id": call, "description": task_input["description"], "is_backgrounded": True, "task_type": "local_agent", "session_id": session_id})
+        out({"type": "user", "session_id": session_id, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": call, "content": [{"type": "text", "text": "Async agent launched successfully."}]}]}})
+        inner = f"toolu_{uuid.uuid4().hex[:12]}"
+        out({"type": "assistant", "session_id": session_id, "parent_tool_use_id": call, "message": {"id": f"msg_{uuid.uuid4().hex[:12]}", "content": [{"type": "tool_use", "id": inner, "name": tool, "input": tool_input}]}})
+        running_in_background.append(call)
+        wait(0.3)
+    tool_call(session_id, message, "Agent", FOREGROUND, "Retries back off 2x up to 30s.", 1.0)
+    answer_with(session_id, "Two subagents run in the background: one watches the deploy, one looks for the limiter.".split(" "))
+
+
+def finish_background(session_id):
+    for call in running_in_background:
+        out({"type": "system", "subtype": "task_notification", "task_id": call, "tool_use_id": call, "status": "completed", "summary": "Done.", "session_id": session_id})
+    running_in_background.clear()
+    out({"type": "system", "subtype": "init", "session_id": session_id, "permissionMode": "default", "model": "claude-opus-5"})
+    answer_with(session_id, "Both background subagents finished: the rollout settled and the limiter is in src/middleware/rate-limit.ts.".split(" "))
+
+
+def fail_turn(session_id):
+    message = f"msg_{uuid.uuid4().hex[:12]}"
+    event({"type": "message_start", "message": {"id": message}})
+    call = f"toolu_{uuid.uuid4().hex[:12]}"
+    out({"type": "assistant", "session_id": session_id, "message": {"id": message, "content": [{"type": "tool_use", "id": call, "name": "Agent", "input": {"description": "Check the login tests", "subagent_type": "general-purpose", "prompt": "Run the login tests."}}]}})
+    out({"type": "assistant", "session_id": session_id, "parent_tool_use_id": call, "message": {"id": f"msg_{uuid.uuid4().hex[:12]}", "content": [{"type": "tool_use", "id": f"toolu_{uuid.uuid4().hex[:12]}", "name": "Bash", "input": {"command": "bun test login"}}]}})
+    wait(1.0)
+    out({"type": "user", "session_id": session_id, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": call, "content": "2 login tests failed.", "is_error": True}]}})
+    answer_with(session_id, "The login tests subagent failed: two tests fail on the new limit.".split(" "))
+
+
 QUESTIONS = [{"question": "Which store should the limiter use?", "header": "Store", "multiSelect": False, "options": [
     {"label": "In memory", "description": "Simplest; resets on restart and is per process."},
     {"label": "Redis", "description": "Shared across instances; needs the Redis client."},
@@ -295,6 +346,12 @@ def main():
                 answer_with(session_id, NOTES)
             elif "wordy" in content.lower():
                 asking = ask(session_id, WORDY_QUESTIONS)
+            elif "background" in content.lower():
+                background_turn(session_id)
+            elif content.strip().lower() == "finish":
+                finish_background(session_id)
+            elif content.strip().lower() == "fail":
+                fail_turn(session_id)
             elif "summary" in content.lower():
                 answer_with(session_id, SUMMARY)
             elif "skill" in content.lower():

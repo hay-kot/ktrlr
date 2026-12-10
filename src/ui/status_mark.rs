@@ -6,7 +6,7 @@ use gpui::*;
 
 use super::tokens::motion;
 use crate::settings::{color as c, z};
-use crate::status::AgentStatus;
+use crate::status::{AgentStatus, RunStatus};
 
 const CHECK: &[u8] = include_bytes!("../../assets/sessions/check.svg");
 const SPINNER: &[u8] = include_bytes!("../../assets/sessions/spinner.svg");
@@ -19,6 +19,17 @@ pub fn status_mark(status: AgentStatus, size: f32) -> AnyElement {
         AgentStatus::Working => spinner(size, color).into_any_element(),
         AgentStatus::Blocked => glyph(ALERT, size, color).into_any_element(),
         AgentStatus::Done | AgentStatus::Idle => glyph(CHECK, size, color).into_any_element(),
+    }
+}
+
+/// A run's mark at `size`: a spinner while it waits or runs, a check when it succeeded, a cross when it failed or was
+/// stopped, in the status's own colour.
+pub fn run_mark(status: RunStatus, size: f32) -> AnyElement {
+    let color = c(status.token());
+    match status {
+        RunStatus::Queued | RunStatus::Running => spinner(size, color).into_any_element(),
+        RunStatus::Succeeded => glyph(CHECK, size, color).into_any_element(),
+        RunStatus::Failed | RunStatus::Cancelled => super::icon(super::Icon::Close, size, color).into_any_element(),
     }
 }
 

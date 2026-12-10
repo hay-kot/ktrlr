@@ -120,7 +120,7 @@ Other commands settle an ask from a script: `ktrl ask list` lists the pending on
 
 ## Follow subagents
 
-A Claude subagent (its Task or Agent tool) is one card in its run. Open it to see the subagent's own steps and its report. While subagents work, the run line reads "Waiting on 2 subagents". The line under the box lists them with how each went; pick one to jump to its card.
+A Claude subagent (its Task or Agent tool) is one card in its run. Open it to see the subagent's own steps and its report. While subagents work, the run line reads "Waiting on 2 subagents". The line under the box has a subagents chip. While any of them runs, the chip turns green with a spinner, for example "2 subagents running". A subagent that runs in the background keeps the chip green after its turn ends, until it finishes. If one fails, the chip turns red ("1 failed") until you send your next message. Click the chip for the list: each subagent with its status, its kind, how long it has run or ran, and the last thing it did. Pick one to jump to its card.
 
 ## From an agent or the CLI
 

@@ -19,6 +19,12 @@ pub enum MenuEntry {
         icon: Option<Icon>,
         checked: bool,
         hint: Option<SharedString>,
+        /// A second, quieter line under the label. The row grows to fit it.
+        detail: Option<SharedString>,
+        /// A neutral pill after the label, such as a kind.
+        tag: Option<SharedString>,
+        /// A run's mark in place of the icon: a spinner while it runs.
+        run: Option<crate::status::RunStatus>,
     },
     /// An action that cannot run now: it stays, faded, and `why` is its tooltip.
     Disabled {
@@ -31,7 +37,28 @@ pub enum MenuEntry {
 
 impl MenuEntry {
     pub fn item(id: impl Into<SharedString>, label: impl Into<SharedString>, icon: Option<Icon>, checked: bool) -> Self {
-        MenuEntry::Item { id: id.into(), label: label.into(), icon, checked, hint: None }
+        MenuEntry::Item { id: id.into(), label: label.into(), icon, checked, hint: None, detail: None, tag: None, run: None }
+    }
+
+    pub fn detail(mut self, text: impl Into<SharedString>) -> Self {
+        if let MenuEntry::Item { detail, .. } = &mut self {
+            *detail = Some(text.into());
+        }
+        self
+    }
+
+    pub fn tag(mut self, text: impl Into<SharedString>) -> Self {
+        if let MenuEntry::Item { tag, .. } = &mut self {
+            *tag = Some(text.into());
+        }
+        self
+    }
+
+    pub fn run(mut self, status: crate::status::RunStatus) -> Self {
+        if let MenuEntry::Item { run, .. } = &mut self {
+            *run = Some(status);
+        }
+        self
     }
 
     /// A quiet note after the label, such as the key that does the same.
@@ -129,6 +156,10 @@ impl MenuList {
     }
 }
 
+const MARK: f32 = 13.0;
+/// A menu whose rows have a second line is this wide (Hayden's subagent list, t-hzkephj5).
+const DETAILED_WIDTH: f32 = 320.0;
+
 /// A popover menu at a window position. A pick, by click or by Enter in `MenuList::handle_key`, calls
 /// `on_select` with the item's id and then `on_dismiss`; a click outside calls `on_dismiss` alone.
 pub fn menu<Id, Select, Dismiss>(id: Id, at: MenuAt, list: &MenuList, entries: Vec<MenuEntry>, on_select: Select, on_dismiss: Dismiss) -> impl IntoElement + use<Id, Select, Dismiss>
@@ -141,12 +172,15 @@ where
     let on_dismiss = Rc::new(on_dismiss);
     let cursor = list.cursor;
     let dismiss_outside = on_dismiss.clone();
+    // A second line can be long (a command, a path): it cuts at this width instead of widening the menu to it.
+    let has_details = entries.iter().any(|e| matches!(e, MenuEntry::Item { detail: Some(_), .. }));
     let body = div()
         .id(id.into())
         .occlude()
         .flex()
         .flex_col()
         .min_w(z(180.0))
+        .when(has_details, |d| d.w(z(DETAILED_WIDTH)))
         .max_h(z(420.0))
         .overflow_y_scroll()
         .p(z(4.0))
@@ -174,24 +208,33 @@ where
                     .when_some(kind, |d, i| d.child(icon(i, 13.0, c("muted"))))
                     .child(div().flex_1().whitespace_nowrap().child(label))
                     .into_any_element(),
-                MenuEntry::Item { id, label, icon: kind, checked, hint } => {
+                MenuEntry::Item { id, label, icon: kind, checked, hint, detail, tag, run } => {
                     let (on_select, on_dismiss) = (on_select.clone(), on_dismiss.clone());
-                    div()
-                        .id(("menu-item", n))
+                    let line = div()
                         .flex()
                         .items_center()
                         .gap(z(8.0))
                         .h(z(tokens::size::MENU_ROW))
+                        .when_some(run, |d, run| d.child(super::status_mark::run_mark(run, MARK)))
+                        .when_some(kind.filter(|_| run.is_none()), |d, i| d.child(icon(i, MARK, c("muted"))))
+                        .child(div().flex_1().min_w_0().whitespace_nowrap().when(detail.is_some(), |d| d.truncate()).child(label))
+                        .when_some(tag, |d, tag| d.child(super::chip(tag, None, super::Tone::Neutral).flex_none()))
+                        .when_some(hint, |d, hint| d.child(div().flex_none().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(hint)))
+                        .child(div().flex_none().w(z(14.0)).when(checked, |d| d.child(icon(Icon::Check, MARK, c("accent")))));
+                    let lead = run.is_some() || kind.is_some();
+                    div()
+                        .id(("menu-item", n))
+                        .flex()
+                        .flex_col()
                         .px(z(8.0))
+                        .when(detail.is_some(), |d| d.pb(z(6.0)))
                         .rounded(z(tokens::radius::CONTROL_SM))
                         .cursor_pointer()
                         .text_color(c("foreground"))
                         .when(cursor == Some(n), |d| d.bg(c("selected")))
                         .hover(|s| s.bg(c("hover")))
-                        .when_some(kind, |d, i| d.child(icon(i, 13.0, c("muted"))))
-                        .child(div().flex_1().whitespace_nowrap().child(label))
-                        .when_some(hint, |d, hint| d.child(div().flex_none().text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(hint)))
-                        .child(div().w(z(14.0)).when(checked, |d| d.child(icon(Icon::Check, 13.0, c("accent")))))
+                        .child(line)
+                        .when_some(detail, |d, detail| d.child(div().mt(z(-4.0)).when(lead, |d| d.pl(z(MARK + 8.0))).text_size(z(tokens::text::CAPTION)).text_color(c("dim")).truncate().child(detail)))
                         .on_click(move |_, window, cx| {
                             on_select(&id, window, cx);
                             on_dismiss(window, cx);

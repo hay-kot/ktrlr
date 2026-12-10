@@ -428,6 +428,8 @@ pub(crate) struct Fold {
     stop_hooks_running: usize,
     /// What the person typed for each slash command record, by its uuid, until the skill body that answers it comes.
     commands: std::collections::HashMap<String, String>,
+    /// Subagent calls claude runs in the background, by tool use id, until their `task_notification`.
+    background: std::collections::HashSet<String>,
 }
 
 impl Fold {
@@ -441,7 +443,9 @@ impl Fold {
             }
         }
         self.report_mode(record);
-        let (changed, signal) = self.apply_record(items, record);
+        let (mut changed, signal) = self.apply_record(items, record);
+        changed.extend(self.background_task(items, record));
+        self.keep_background_running(items, &changed);
         if let Some(parent) = record["parent_tool_use_id"].as_str() {
             for id in &changed {
                 if let Some(item) = items.get_mut(id).filter(|i| i.id != parent) {
@@ -450,6 +454,44 @@ impl Fold {
             }
         }
         (changed, signal)
+    }
+
+    /// A background subagent's call answers at once ("Async agent launched"), and its subagent goes on past the turn
+    /// that started it. claude says so in `system` records: `task_started` with `is_backgrounded` (before the call's
+    /// result), then `task_notification` with how it ended (claude 2.1.341). Without them the call read as done the
+    /// moment it launched (t-hzkephj5).
+    fn background_task(&mut self, items: &mut Transcript, record: &Value) -> Option<String> {
+        if record["type"] != "system" {
+            return None;
+        }
+        let id = record["tool_use_id"].as_str()?;
+        match record["subtype"].as_str()? {
+            "task_started" if record["is_backgrounded"] == true => {
+                self.background.insert(id.to_owned());
+                items.get(id).is_some().then(|| id.to_owned())
+            }
+            "task_notification" if self.background.remove(id) => {
+                let item = items.get_mut(id)?;
+                let tool = item.tool.as_mut()?;
+                tool.status = if record["status"] == "completed" { ToolStatus::Done } else { ToolStatus::Failed };
+                if let Some(summary) = record["summary"].as_str().filter(|s| !s.trim().is_empty()) {
+                    tool.output = clip(summary, MAX_OUTPUT);
+                }
+                item.ended_at = None;
+                Some(id.to_owned())
+            }
+            _ => None,
+        }
+    }
+
+    fn keep_background_running(&self, items: &mut Transcript, changed: &[String]) {
+        for id in changed.iter().filter(|id| self.background.contains(*id)) {
+            let Some(item) = items.get_mut(id) else { continue };
+            if let Some(tool) = item.tool.as_mut().filter(|t| t.status == ToolStatus::Done) {
+                tool.status = ToolStatus::Running;
+                item.ended_at = None;
+            }
+        }
     }
 
     /// claude names its mode at start and after each change, and refuses a `set_permission_mode` or `set_model` with an
@@ -1355,6 +1397,40 @@ mod tests {
         ]);
         assert_eq!(items.get("task1").unwrap().parent, None);
         assert_eq!(items.get("g1").unwrap().parent.as_deref(), Some("task1"));
+    }
+
+    /// t-hzkephj5: the records claude 2.1.341 sent for a subagent run in the background.
+    #[test]
+    fn a_background_subagent_runs_past_its_launch_result_until_claude_says_it_ended() {
+        let call = |id: &str| json!({"type": "assistant", "message": {"id": format!("m-{id}"), "content": [{"type": "tool_use", "id": id, "name": "Agent", "input": {"description": "Watch the deploy", "run_in_background": true}}]}});
+        let started = |id: &str| json!({"type": "system", "subtype": "task_started", "task_id": "a1", "tool_use_id": id, "is_backgrounded": true, "task_type": "local_agent"});
+        let launched = |id: &str| json!({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": id, "content": [{"type": "text", "text": "Async agent launched successfully."}]}]}});
+        let ended = |id: &str, status: &str| json!({"type": "system", "subtype": "task_notification", "task_id": "a1", "tool_use_id": id, "status": status, "summary": "Rollout finished"});
+        let status = |items: &Transcript, id: &str| items.get(id).unwrap().tool.as_ref().unwrap().status;
+
+        let mut items = Transcript::default();
+        let mut stream = Fold::default();
+        stream.apply(&mut items, &call("bg"));
+        stream.apply(&mut items, &started("bg"));
+        let (changed, _) = stream.apply(&mut items, &launched("bg"));
+        assert_eq!((changed, status(&items, "bg")), (vec!["bg".to_owned()], ToolStatus::Running), "the launch result does not end it");
+        let (_, signal) = stream.apply(&mut items, &json!({"type": "result", "subtype": "success", "result": "ok"}));
+        assert!(matches!(signal, Signal::TurnDone { .. }));
+        assert_eq!(status(&items, "bg"), ToolStatus::Running, "it outlives its turn");
+        stream.apply(&mut items, &json!({"type": "system", "subtype": "task_notification", "task_id": "b1", "tool_use_id": "inner", "status": "completed"}));
+        let (changed, _) = stream.apply(&mut items, &ended("bg", "completed"));
+        assert_eq!(changed, vec!["bg".to_owned()]);
+        let tool = items.get("bg").unwrap().tool.clone().unwrap();
+        assert_eq!((tool.status, tool.output.as_str()), (ToolStatus::Done, "Rollout finished"));
+
+        stream.apply(&mut items, &call("bad"));
+        stream.apply(&mut items, &started("bad"));
+        stream.apply(&mut items, &launched("bad"));
+        stream.apply(&mut items, &ended("bad", "failed"));
+        assert_eq!(status(&items, "bad"), ToolStatus::Failed);
+
+        let (items, _) = fold(&[call("fg"), json!({"type": "system", "subtype": "task_started", "tool_use_id": "fg", "is_backgrounded": false}), launched("fg")]);
+        assert_eq!(status(&items, "fg"), ToolStatus::Done, "a subagent in the foreground ends with its result");
     }
 
     #[test]

@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Improvements
+
+- In the Conversation view, the subagents chip under the message box turns green with a spinner while any subagent runs, red after one fails until your next message, and opens a list of every subagent with its status, kind, time and the last thing it did.
+
+#### Fixes
+
+- A Claude subagent started in the background no longer reads as finished the moment it starts: it stays running, past the end of its turn, until Claude says it ended.
+
 ### Drive
 
 #### Fixes

@@ -5,9 +5,10 @@
 use gpui::*;
 use serde_json::Value;
 
-use super::{ChipMenu, ConversationView, ToolKind, first_line, is_live, plural, tool_kind};
+use super::{ChipLook, ChipMenu, ConversationView, ToolKind, first_line, is_live, plural, tool_kind};
 use crate::daemon;
 use crate::settings::{color as c, z};
+use crate::status::RunStatus;
 use crate::ui::{self, Icon, tokens};
 
 const ICON: f32 = 13.0;
@@ -17,6 +18,19 @@ pub(super) enum Run {
     Running,
     Done,
     Failed,
+    /// It still ran when the agent's process ended, so nothing will finish it.
+    Stopped,
+}
+
+impl Run {
+    fn status(self) -> RunStatus {
+        match self {
+            Run::Running => RunStatus::Running,
+            Run::Done => RunStatus::Succeeded,
+            Run::Failed => RunStatus::Failed,
+            Run::Stopped => RunStatus::Cancelled,
+        }
+    }
 }
 
 /// One subagent call of the conversation.
@@ -24,59 +38,99 @@ pub(super) enum Run {
 pub(super) struct Subagent {
     pub id: String,
     pub title: String,
+    /// Its kind (`Explore`, `general-purpose`), when the call names one.
+    pub kind: Option<String>,
+    /// What it did last: its newest tool call, in the words a tool card's title uses.
+    pub newest: Option<String>,
     pub run: Run,
     pub started_at: Option<u64>,
     pub ended_at: Option<u64>,
 }
 
-/// The conversation's subagent calls (claude's Task or Agent tool), newest first, and how many of them run. A
-/// subagent's own nested calls are its records, not subagents of the conversation.
-pub(super) fn lineage(items: &[Value]) -> (Vec<Subagent>, usize) {
-    let calls: Vec<&Value> = items.iter().filter(|i| i["kind"] == "tool" && i["parent"].is_null() && tool_kind(&i["tool"]) == ToolKind::Agent).collect();
-    let running = calls.iter().filter(|i| is_live(i)).count();
-    let shown = calls
-        .iter()
+/// The conversation's subagent calls (claude's Task or Agent tool), newest first. A subagent's own nested calls are its
+/// records, not subagents of the conversation. A background subagent outlives the turn that started it, so the list
+/// spans every turn. `stopped`: the agent's process ended, and a call it left running is stopped, not running.
+pub(super) fn lineage(items: &[Value], stopped: bool) -> Vec<Subagent> {
+    let calls = items.iter().filter(|i| i["kind"] == "tool" && i["parent"].is_null() && tool_kind(&i["tool"]) == ToolKind::Agent);
+    calls
         .rev()
         .map(|i| {
+            let id = i["id"].as_str().unwrap_or_default();
             let input = &i["tool"]["input"];
-            let title = [input["description"].as_str(), input["subagent_type"].as_str()].into_iter().flatten().map(first_line).find(|t| !t.trim().is_empty()).unwrap_or("Subagent");
-            let run = if is_live(i) {
-                Run::Running
-            } else if i["tool"]["status"] == "failed" {
-                Run::Failed
-            } else {
-                Run::Done
+            let kind = input["subagent_type"].as_str().map(str::trim).filter(|k| !k.is_empty()).map(str::to_owned);
+            let title = input["description"].as_str().map(first_line).map(str::trim).filter(|t| !t.is_empty()).or(kind.as_deref()).unwrap_or("Subagent");
+            let run = match (is_live(i), stopped) {
+                (true, false) => Run::Running,
+                (true, true) => Run::Stopped,
+                _ if i["tool"]["status"] == "failed" => Run::Failed,
+                _ => Run::Done,
             };
-            Subagent { id: i["id"].as_str().unwrap_or_default().to_owned(), title: title.trim().to_owned(), run, started_at: i["started_at"].as_u64(), ended_at: i["ended_at"].as_u64() }
+            let newest = items.iter().rev().find(|c| c["parent"] == id && c["kind"] == "tool").map(|c| super::tool_header(&c["tool"]).1.split_whitespace().collect::<Vec<_>>().join(" "));
+            Subagent { id: id.to_owned(), title: title.to_owned(), kind, newest, run, started_at: i["started_at"].as_u64(), ended_at: i["ended_at"].as_u64() }
         })
-        .collect();
-    (shown, running)
+        .collect()
 }
 
-/// The subagents menu: one row per subagent with how it went; picking one shows its call in the feed.
-pub(super) fn subagent_entries(items: &[Value]) -> Vec<ui::MenuEntry> {
-    lineage(items)
-        .0
+/// What the subagents chip says and how it looks, for the list `lineage` gives: live while any runs, red while a
+/// subagent of the latest turn failed and none runs, else quiet (Hayden's option D, t-hzkephj5). It counts across turns,
+/// so a background subagent keeps the chip live after the turn that started it.
+pub(super) fn chip_face(subagents: &[Subagent], failed_lately: usize) -> (String, Option<RunStatus>) {
+    let running = subagents.iter().filter(|s| s.run == Run::Running).count();
+    if running > 0 {
+        (format!("{} running", plural(running, "subagent", "subagents")), Some(RunStatus::Running))
+    } else if failed_lately > 0 {
+        (format!("{failed_lately} failed"), Some(RunStatus::Failed))
+    } else {
+        (plural(subagents.len(), "subagent", "subagents"), None)
+    }
+}
+
+/// The subagents that failed since the person last wrote: a failure stays red until the next turn they start.
+pub(super) fn failed_lately(items: &[Value], subagents: &[Subagent]) -> usize {
+    let since = items.iter().rposition(|i| i["kind"] == "user").unwrap_or(0);
+    let lately: std::collections::HashSet<&str> = items[since..].iter().filter_map(|i| i["id"].as_str()).collect();
+    subagents.iter().filter(|s| s.run == Run::Failed && lately.contains(s.id.as_str())).count()
+}
+
+/// The subagents popover: per subagent its mark, title, kind and time, with its newest tool under it; picking one shows
+/// its call in the feed. `now` is the wall clock in ms, for a running one's elapsed time.
+pub(super) fn subagent_entries(subagents: Vec<Subagent>, now: u64) -> Vec<ui::MenuEntry> {
+    subagents
         .into_iter()
         .map(|s| {
-            let (icon, hint) = how_it_went(&s);
-            let entry = ui::MenuEntry::item(s.id, s.title, Some(icon), false);
-            match hint {
-                Some(hint) => entry.hint(hint),
+            let time = how_long(&s, now);
+            let mut entry = ui::MenuEntry::item(s.id, s.title, None, false).run(s.run.status());
+            if let Some(kind) = s.kind {
+                entry = entry.tag(kind);
+            }
+            if let Some(time) = time {
+                entry = entry.hint(time);
+            }
+            match s.newest {
+                Some(newest) => entry.detail(newest),
                 None => entry,
             }
         })
         .collect()
 }
 
-/// A subagent's mark and a word on how it went, in the menu.
-pub(super) fn how_it_went(s: &Subagent) -> (Icon, Option<String>) {
+/// A running subagent's clock, a finished one's duration, or why there is none.
+fn how_long(s: &Subagent, now: u64) -> Option<String> {
     match (s.run, s.started_at, s.ended_at) {
-        (Run::Running, ..) => (Icon::Clock, Some("Running".to_owned())),
-        (Run::Failed, ..) => (Icon::Close, Some("Failed".to_owned())),
-        (Run::Done, Some(start), Some(end)) => (Icon::Check, Some(super::duration_words(end.saturating_sub(start)))),
-        (Run::Done, ..) => (Icon::Check, None),
+        (Run::Running, Some(start), _) => Some(ui::time::running(i64::try_from(now.saturating_sub(start)).unwrap_or(i64::MAX))),
+        (Run::Stopped, ..) => Some("Stopped".to_owned()),
+        (Run::Done | Run::Failed, Some(start), Some(end)) => Some(super::duration_words(end.saturating_sub(start))),
+        _ => None,
     }
+}
+
+pub(super) fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// Whether the agent's process ended, as `conversation.show` says.
+pub(super) fn stopped(view: &Value) -> bool {
+    view["status"] == "stopped"
 }
 
 impl ConversationView {
@@ -98,11 +152,12 @@ impl ConversationView {
     pub(super) fn context_line(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let session = daemon::with_sessions(|d| d.items.get(&self.session).cloned()).unwrap_or_default();
         let facts = context_facts(&session);
-        let items = daemon::with_conversation(&self.session, self.terminal.as_deref(), |c| c.map(|c| c.items.clone())).unwrap_or_default();
-        let (subagents, running) = lineage(&items);
+        let (items, view) = daemon::with_conversation(&self.session, self.terminal.as_deref(), |c| c.map(|c| (c.items.clone(), c.view.clone()))).unwrap_or_default();
+        let subagents = lineage(&items, stopped(&view));
         let chip = (!subagents.is_empty()).then(|| {
-            let label = if running > 0 { format!("{} \u{b7} {running} running", plural(subagents.len(), "subagent", "subagents")) } else { plural(subagents.len(), "subagent", "subagents") };
-            self.chip(ChipMenu::Subagents, label, "The conversation's subagents: pick one to show it".to_owned(), false, true, cx).into_any_element()
+            let (label, status) = chip_face(&subagents, failed_lately(&items, &subagents));
+            let look = status.map_or(ChipLook::Quiet, ChipLook::Status);
+            self.chip(ChipMenu::Subagents, label, "The conversation's subagents: pick one to show it".to_owned(), look, true, cx).into_any_element()
         });
         context_row(facts, chip)
     }
@@ -178,7 +233,8 @@ fn place(session: &Value) -> Option<(String, String)> {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::{ContextFacts, Run, context_facts, lineage, subagent_entries};
+    use super::{ContextFacts, Run, chip_face, context_facts, failed_lately, lineage, subagent_entries};
+    use crate::status::RunStatus;
     use crate::ui::MenuEntry;
     use serde_json::{Value, json};
 
@@ -187,36 +243,73 @@ mod tests {
                "tool": {"name": "Task", "status": status, "input": {"description": description, "subagent_type": "Explore"}}})
     }
 
-    #[test]
-    fn lineage_lists_the_conversations_subagents_newest_first_and_counts_the_running_ones() {
-        let items = vec![
-            agent("a", "Find the limiter", "completed", None),
-            json!({"id": "t", "kind": "tool", "tool": {"name": "Bash", "status": "completed", "input": {}}}),
-            agent("b", "Share link tests", "failed", None),
-            agent("c", "", "running", None),
-            agent("n", "nested", "running", Some("c")),
-        ];
-        let (shown, running) = lineage(&items);
-        assert_eq!(running, 1, "a subagent's own call is not the conversation's");
-        assert_eq!(
-            shown.iter().map(|s| (s.id.as_str(), s.title.as_str(), s.run)).collect::<Vec<_>>(),
-            vec![("c", "Explore", Run::Running), ("b", "Share link tests", Run::Failed), ("a", "Find the limiter", Run::Done)]
-        );
+    fn said(id: &str) -> Value {
+        json!({"id": id, "kind": "user", "text": "go on"})
     }
 
     #[test]
-    fn the_subagents_menu_says_how_each_went_and_picks_by_call_id() {
-        let items = vec![agent("a", "Find the limiter", "completed", None), agent("b", "Share link tests", "failed", None), agent("c", "", "running", None)];
-        let rows: Vec<(String, String, Option<String>)> = subagent_entries(&items)
+    fn lineage_lists_the_conversations_subagents_newest_first_with_what_each_did_last() {
+        let items = vec![
+            agent("a", "Find the limiter", "done", None),
+            json!({"id": "t", "kind": "tool", "tool": {"name": "Bash", "status": "done", "input": {}}}),
+            agent("b", "Share link tests", "failed", None),
+            agent("c", "", "running", None),
+            json!({"id": "g", "kind": "tool", "parent": "c", "tool": {"name": "Grep", "status": "done", "input": {"pattern": "rateLimit", "path": "src/"}}}),
+            agent("n", "nested", "running", Some("c")),
+        ];
+        let shown = lineage(&items, false);
+        assert_eq!(
+            shown.iter().map(|s| (s.id.as_str(), s.title.as_str(), s.kind.as_deref(), s.run)).collect::<Vec<_>>(),
+            vec![("c", "Explore", Some("Explore"), Run::Running), ("b", "Share link tests", Some("Explore"), Run::Failed), ("a", "Find the limiter", Some("Explore"), Run::Done)],
+            "a subagent's own calls are not the conversation's"
+        );
+        assert_eq!(shown[0].newest.as_deref(), Some("Subagent nested"), "its newest call, in a tool card's words");
+        assert_eq!(shown[2].newest, None);
+        assert_eq!(lineage(&items, true)[0].run, Run::Stopped, "the process ended: nothing will finish it");
+    }
+
+    /// t-hzkephj5, Hayden's option D: live while any runs, in any turn; red after a failure until the next message.
+    #[test]
+    fn the_chip_is_live_while_any_subagent_runs_across_turns_and_red_after_a_failure() {
+        let background = vec![agent("bg", "Watch the deploy", "running", None), said("u2"), json!({"id": "r", "kind": "assistant", "text": "Done."})];
+        let subagents = lineage(&background, false);
+        assert_eq!(chip_face(&subagents, failed_lately(&background, &subagents)), ("1 subagent running".to_owned(), Some(RunStatus::Running)), "a turn later");
+
+        let failed = vec![said("u1"), agent("a", "Find", "done", None), agent("b", "Test", "failed", None)];
+        let subagents = lineage(&failed, false);
+        assert_eq!(chip_face(&subagents, failed_lately(&failed, &subagents)), ("1 failed".to_owned(), Some(RunStatus::Failed)));
+        let next = [failed.clone(), vec![said("u2")]].concat();
+        let subagents = lineage(&next, false);
+        assert_eq!(chip_face(&subagents, failed_lately(&next, &subagents)), ("2 subagents".to_owned(), None), "quiet once the person wrote again");
+    }
+
+    #[test]
+    fn the_popover_rows_carry_the_mark_kind_time_and_newest_tool_and_pick_by_call_id() {
+        let items = vec![
+            agent("a", "Find the limiter", "done", None),
+            agent("b", "Share link tests", "failed", None),
+            agent("c", "", "running", None),
+            json!({"id": "x", "kind": "tool", "parent": "c", "tool": {"name": "Bash", "status": "running", "input": {"command": "bun test login"}}}),
+        ];
+        let rows: Vec<_> = subagent_entries(lineage(&items, false), 43_000)
             .into_iter()
             .map(|e| match e {
-                MenuEntry::Item { id, label, hint, .. } => (id.to_string(), label.to_string(), hint.map(|h| h.to_string())),
+                MenuEntry::Item { id, label, hint, detail, tag, run, .. } => {
+                    (id.to_string(), label.to_string(), run, tag.map(|t| t.to_string()), hint.map(|h| h.to_string()), detail.map(|d| d.to_string()))
+                }
                 other => panic!("only items: {other:?}"),
             })
             .collect();
-        let hint = |h: &str| Some(h.to_owned());
-        assert_eq!(rows, vec![("c".into(), "Explore".into(), hint("Running")), ("b".into(), "Share link tests".into(), hint("Failed")), ("a".into(), "Find the limiter".into(), hint("3s"))]);
-        assert!(subagent_entries(&[]).is_empty(), "no subagents, no rows: the chip does not show");
+        let s = |t: &str| Some(t.to_owned());
+        assert_eq!(
+            rows,
+            vec![
+                ("c".into(), "Explore".into(), Some(RunStatus::Running), s("Explore"), s("0:42"), s("bun test login")),
+                ("b".into(), "Share link tests".into(), Some(RunStatus::Failed), s("Explore"), s("3s"), None),
+                ("a".into(), "Find the limiter".into(), Some(RunStatus::Succeeded), s("Explore"), s("3s"), None),
+            ]
+        );
+        assert!(subagent_entries(Vec::new(), 0).is_empty(), "no subagents, no rows: the chip does not show");
     }
 
     /// t-ab80b7bk: the branch, the changes and the checkout folder are the status bar's; the line keeps the place and

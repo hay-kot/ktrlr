@@ -2568,9 +2568,14 @@ impl ConversationView {
 
     /// A composer chip: its label and a chevron, which open `menu`. A chip that is not `interactive` is a faded label.
     /// `warn` puts it in the warning tone.
-    fn chip(&self, menu: ChipMenu, label: impl IntoElement, tip: String, warn: bool, interactive: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn chip(&self, menu: ChipMenu, label: impl IntoElement, tip: String, look: ChipLook, interactive: bool, cx: &mut Context<Self>) -> AnyElement {
         let name = menu.anchor();
-        let ink = if warn { c("warning") } else { c("dim") };
+        let ink = match look {
+            ChipLook::Quiet => c("dim"),
+            ChipLook::Warn => c("warning"),
+            ChipLook::Status(status) => c(status.token()),
+        };
+        let tinted = matches!(look, ChipLook::Status(_));
         let chip = div()
             .id(name)
             .relative()
@@ -2583,9 +2588,11 @@ impl ConversationView {
             .rounded(z(tokens::radius::CONTROL_SM))
             .text_size(z(tokens::text::CAPTION))
             .text_color(ink)
+            .when(tinted, |d| d.bg(tokens::tint(ink, tokens::Tint::Wash)))
             .when(self.chip_menu == Some(menu), |d| d.bg(c("hover")))
             .tooltip(ui::tip(tip))
-            .when(warn, |d| d.child(ui::icon(Icon::Alert, 12.0, ink)))
+            .when(look == ChipLook::Warn, |d| d.child(ui::icon(Icon::Alert, 12.0, ink)))
+            .when_some(if let ChipLook::Status(status) = look { Some(status) } else { None }, |d, status| d.child(ui::status_mark::run_mark(status, 12.0)))
             .child(label)
             .child(ui::icon(Icon::ChevronDown, 12.0, ink))
             .child(self.anchors.track(name));
@@ -2644,7 +2651,7 @@ impl ConversationView {
             (true, None) => "Permission mode: the agent's own setting (Shift+Tab cycles)".to_owned(),
         };
         let label = info.map_or(SharedString::from("Default mode"), |i| i.label);
-        Some(self.chip(ChipMenu::Mode, label, tip, risky, can_write, cx))
+        Some(self.chip(ChipMenu::Mode, label, tip, if risky { ChipLook::Warn } else { ChipLook::Quiet }, can_write, cx))
     }
 
     /// The composer's model chip: the agent's model and effort, which opens the menu of its models and the effort
@@ -2652,7 +2659,7 @@ impl ConversationView {
     /// and its tooltip says why.
     fn model_chip(&self, view: &Value, can_write: bool, cx: &mut Context<Self>) -> AnyElement {
         let listed = !model_choices(view).is_empty();
-        self.chip(ChipMenu::Model, model_label(view), model_tip(view, can_write), false, can_write && listed, cx)
+        self.chip(ChipMenu::Model, model_label(view), model_tip(view, can_write), ChipLook::Quiet, can_write && listed, cx)
     }
 
     fn chip_menu(&self, view: &Value, cx: &mut Context<Self>) -> Option<impl IntoElement> {
@@ -3097,6 +3104,15 @@ fn modes_of(view: &Value) -> Vec<&str> {
     view["modes"].as_array().into_iter().flatten().filter_map(Value::as_str).collect()
 }
 
+/// How a composer chip draws: quiet, the risky mode's warning, or a run's status with its mark on the status's wash
+/// (the subagents chip while one runs or after one failed, t-hzkephj5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChipLook {
+    Quiet,
+    Warn,
+    Status(crate::status::RunStatus),
+}
+
 /// The composer menus that hang from a chip.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ChipMenu {
@@ -3128,7 +3144,7 @@ fn menu_entries(menu: ChipMenu, view: &Value, items: &[Value]) -> Vec<ui::MenuEn
     match menu {
         ChipMenu::Mode => mode_entries(view),
         ChipMenu::Model => model_entries(view),
-        ChipMenu::Subagents => session_info::subagent_entries(items),
+        ChipMenu::Subagents => session_info::subagent_entries(session_info::lineage(items, session_info::stopped(view)), session_info::now_ms()),
     }
 }
 

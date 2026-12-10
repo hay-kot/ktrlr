@@ -2074,8 +2074,12 @@ doesn't show.
   and mode chips and the send button (an up arrow, faded while there is
   nothing to send). A quiet line under the box says where the conversation
   runs: its repo or workspace, its machine ("Local" for this computer) and
-  "N subagents" when it has any (a menu, newest first, with how each went; a
-  pick shows its call in the conversation). The branch and its changes are in
+  its subagents when it has any: "N subagents running" with a spinner on the
+  working tint while any runs (a background one too, across turns), "N failed"
+  in red after a failure until the person's next message, else "N subagents".
+  It opens a list, newest first: each one's status, kind, clock or duration
+  and newest tool call; a pick shows its call in the conversation. The branch
+  and its changes are in
   the session's status bar.
   On send, the app uploads each file with `conversation.attach {session, name,
   data}`, which writes it in the `attachments` folder of the data home of the
@@ -2124,6 +2128,9 @@ doesn't show.
 - A claude subagent (Task or Agent tool) is one card in its run; its own
   records carry `parent` (the call's id) and show under that card when it is
   open. While subagents work, the run line reads "Waiting on N subagents".
+  A subagent claude runs in the background stays running past its turn (the
+  daemon reads claude's task_started and task_notification records) until it
+  ends.
 - A skill's loaded Markdown (SKILL.md) is never a message. A Skill tool call
   is one card ("Skill  review") that opens to it. A skill the person ran with
   its command (`/review 12`, pi's `/skill:wrap`) is an `event` item of kind
