@@ -6,7 +6,8 @@
 
 #### Fixes
 
-- Switching an agent between Conversation View and its terminal from anywhere (`ktrl conversation switch`, an agent, another screen) now keeps the session's tab, also when the switch happened while the app was closed: the same pane shows the conversation, then the terminal again. A switch made outside the window used to close the session's tab, and the way back opened a new space named after the folder.
+- A switch between Conversation View and the terminal made while the app was closed no longer closes the session's tab at the next start: its pane shows the agent's conversation.
+- Starting the agent of a stopped session whose agent was in Conversation View (Start agent, `ktrl session open <session> agent`) now opens that agent's conversation again. It used to start a second agent, claude-2, with an empty conversation. A claude-2 made this way stays until you close it or stop the session.
 
 ### Notifications
 
