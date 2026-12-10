@@ -490,6 +490,91 @@ jobs:
           path: ${{ runner.temp }}/app-smoke
           if-no-files-found: ignore
 
+  # The Windows app for a release (t-v627p6r0, unsigned for now: Hayden, 2026-12-08). It is not part of the Linux
+  # prebuild, and it publishes in its own job after publish, so a slow or failed Windows build never holds back the
+  # dev channel for macOS and Linux. A build-only dispatch builds it too, and one on main saves its cache.
+  app-windows:
+    name: app (windows-x86_64)
+    if: (github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v')) || (github.event_name == 'workflow_dispatch' && !inputs.linux_only)
+    runs-on: windows-2022
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    env:
+      LIBCLANG_PATH: C:\Program Files\LLVM\bin
+      ZIG_SHA256: 68659eb5f1e4eb1437a722f1dd889c5a322c9954607f5edcf337bc3684a75a7e
+      JUST_SHA256: 9c5463e2d0974e31bee71346aa5cbf19167de1585a4abc1bae7b3b04604ea9c0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.REF }}
+          submodules: true
+          persist-credentials: false
+      - name: Rust
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+      - name: Zig
+        run: |
+          name="zig-x86_64-windows-$ZIG_VERSION"
+          curl -fsSL --retry 3 "https://ziglang.org/download/$ZIG_VERSION/$name.zip" -o "$RUNNER_TEMP/zig.zip"
+          echo "$ZIG_SHA256  $RUNNER_TEMP/zig.zip" | sha256sum -c -
+          7z x -y -o"$RUNNER_TEMP" "$RUNNER_TEMP/zig.zip" >/dev/null
+          echo "$RUNNER_TEMP\\$name" >> "$GITHUB_PATH"
+      - name: just
+        run: |
+          name="just-$JUST_VERSION-x86_64-pc-windows-msvc.zip"
+          curl -fsSL --retry 3 "https://github.com/casey/just/releases/download/$JUST_VERSION/$name" -o "$RUNNER_TEMP/just.zip"
+          echo "$JUST_SHA256  $RUNNER_TEMP/just.zip" | sha256sum -c -
+          7z x -y -o"$RUNNER_TEMP\\just" "$RUNNER_TEMP/just.zip" just.exe >/dev/null
+          echo "$RUNNER_TEMP\\just" >> "$GITHUB_PATH"
+      - name: Cache key
+        id: lock
+        run: echo "hash=$(scripts/ci-lock-hash)" >> "$GITHUB_OUTPUT"
+      - name: Restore build cache
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: rust-release-v1-app-windows-x86_64-${{ env.RUST_TOOLCHAIN }}-zig${{ env.ZIG_VERSION }}-${{ steps.lock.outputs.hash }}
+          restore-keys: rust-release-v1-app-windows-x86_64-${{ env.RUST_TOOLCHAIN }}-zig${{ env.ZIG_VERSION }}-
+      - name: Keep unchanged sources fresh
+        run: scripts/ci-sources restore
+      - name: Package
+        run: scripts/package
+      # ktrlr.exe is a GUI program and prints to a console only when it can attach one; ktrl.exe comes from the same build.
+      - name: Check it is this ref's app
+        run: |
+          want=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          mkdir -p "$RUNNER_TEMP/check"
+          tar -xzf dist/ktrlr-windows-x86_64.tar.gz -C "$RUNNER_TEMP/check"
+          test -f "$RUNNER_TEMP/check/ktrlr/ktrlr.exe"
+          "$RUNNER_TEMP/check/ktrlr/ktrl.exe" --version | tr -d '\r' | grep -qx "ktrl $want" || { "$RUNNER_TEMP/check/ktrlr/ktrl.exe" --version; echo "the build is not $want"; exit 1; }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ktrlr-windows-x86_64
+          path: dist/ktrlr-windows-x86_64.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - name: Prune the cache
+        if: env.SAVE_CACHE == 'true' && steps.cache.outputs.cache-hit != 'true'
+        run: scripts/ci-prune-workspace target/release
+      - if: env.SAVE_CACHE == 'true' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
   cloud-image:
     name: cloud image (linux-${{ matrix.arch }})
     if: (github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v')) && !inputs.linux_only
@@ -609,6 +694,44 @@ jobs:
           sparse-checkout-cone-mode: false
       # Dev moves only now, with every platform's asset in latest.json. A rerun of an
       # older release leaves it where it is (scripts/channel-publish).
+      - name: Point the dev channel at this release
+        if: ${{ !contains(env.REF, '-') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: src/scripts/channel-publish dev latest.json
+
+  # Adds the Windows app to the release and its latest.json after publish has put macOS and Linux there, then moves
+  # the dev channel again: channel-publish writes the same version anew, now with windows-x86_64.
+  publish-windows:
+    needs: [publish, app-windows]
+    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.app-windows.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ktrlr-windows-x86_64
+          path: built
+      - name: Upload to the release and add to latest.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          file=ktrlr-windows-x86_64.tar.gz
+          gh release download "$REF" -R "$GITHUB_REPOSITORY" -p latest.json -D release
+          gh release upload "$REF" "built/$file" --clobber -R "$GITHUB_REPOSITORY"
+          jq --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/$REF/$file" --arg sha "$(sha256sum "built/$file" | cut -d' ' -f1)" \
+            '.targets += {"windows-x86_64": {url: $url, sha256: $sha}}' release/latest.json > latest.json
+          jq -e --arg v "${REF#v}" '.version == $v and .targets["windows-x86_64"].sha256 and .targets["linux-x86_64"].sha256' latest.json >/dev/null
+          gh release upload "$REF" latest.json --clobber -R "$GITHUB_REPOSITORY"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: src
+          sparse-checkout: scripts/channel-publish
+          sparse-checkout-cone-mode: false
       - name: Point the dev channel at this release
         if: ${{ !contains(env.REF, '-') }}
         env:
