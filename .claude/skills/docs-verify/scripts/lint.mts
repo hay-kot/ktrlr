@@ -3,6 +3,7 @@
 // every `ktrl` command and flag in a code block against `ktrl ... --help`.
 //
 // Usage: bun .claude/skills/docs-verify/scripts/lint.mts <page.md>...
+// It asks this checkout's target/debug/ktrl when built, else the ktrl on PATH.
 // Exits 1 when a page has a problem. It does not prove a claim true: run the
 // commands (scripts/sandbox) and read the code for that.
 
@@ -17,13 +18,18 @@ const banned = [
 ];
 const helpCache = new Map<string, string | null>();
 
+// Pages document the checkout's code, which can be ahead of the installed
+// ktrl: prefer this checkout's build when there is one. KTRL_BIN overrides.
+const checkout = join(import.meta.dirname, "..", "..", "..", "..");
+const ktrl = process.env.KTRL_BIN ?? (existsSync(join(checkout, "target/debug/ktrl")) ? join(checkout, "target/debug/ktrl") : "ktrl");
+
 // ktrl's help lists subcommands under "Commands:"; the deepest path whose help
 // exists is the command, and the rest of the words are arguments.
 function help(path: string[]): string | null {
   const key = path.join(" ");
   if (!helpCache.has(key)) {
     try {
-      helpCache.set(key, execFileSync("ktrl", [...path, "--help"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }));
+      helpCache.set(key, execFileSync(ktrl, [...path, "--help"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }));
     } catch {
       helpCache.set(key, null);
     }
