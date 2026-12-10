@@ -4,6 +4,10 @@
 
 ### Platforms
 
+#### Features
+
+- Releases now carry the Windows app (x64, unsigned): install it with `install.ps1`, and it updates itself like the Mac and Linux apps. The Windows build reaches a release after the Mac and Linux builds.
+
 #### Fixes
 
 - On Windows, a folder dropped into a terminal on another machine now copies over when its name or a file in it uses characters outside the system's ANSI code page.

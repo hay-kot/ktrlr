@@ -1829,6 +1829,8 @@ What's about the user, never a look:
   the dev versions it merges, and `dev` holds their own notes (the fold
   `devReleases` draws). Dev versions no stable entry covers keep their own notes.
   macOS releases require Apple Silicon; Intel Macs must build from source.
+  Windows releases are x64 and unsigned: `install.ps1` puts the app in
+  `%LOCALAPPDATA%\Programs\ktrlr`, and it updates itself like the others.
   Keep signed macOS bundles unchanged: don't edit their Info.plist or
   re-sign them. On launch, an installed macOS bundle creates or repairs its
   own `~/.local/bin/ktrlr` symlink, leaving personal files and other

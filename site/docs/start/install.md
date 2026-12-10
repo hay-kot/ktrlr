@@ -1,11 +1,11 @@
 ---
 title: Install
-description: Install ktrlr on an Apple Silicon Mac or on Linux, pick a release channel, and see what works on Windows.
+description: Install ktrlr on an Apple Silicon Mac, on Linux or on Windows, and pick a release channel.
 ---
 
 # Install
 
-ktrlr runs on Apple Silicon Macs and on Linux (x86_64 and aarch64, glibc 2.35 or newer).
+ktrlr runs on Apple Silicon Macs, on Linux (x86_64 and aarch64, glibc 2.35 or newer) and on Windows (x64).
 
 ## Install on macOS or Linux
 
@@ -34,7 +34,7 @@ curl -fsSL https://github.com/hay-kot/ktrlr/releases/latest/download/install.sh 
 ```
 
 !!! note
-    Linux builds reach a release 30 to 60 minutes after the Mac build. If the script says `no build for linux-x86_64 yet`, try again later.
+    Linux builds reach a release 10 to 15 minutes after the Mac build. If the script says `no build for linux-x86_64 yet`, try again later.
 
 ## Start it for the first time
 
@@ -47,7 +47,18 @@ For updates and channels, see [Updates](../guides/updates.md).
 
 ## Windows
 
-There is no Windows release yet. `install.ps1` stops with `no build for windows-x86_64 yet`. To try ktrlr on Windows (x64 only), build it from source.
+Run the installer in PowerShell (x64 only):
+
+```powershell
+powershell -c "irm https://github.com/hay-kot/ktrlr/releases/latest/download/install.ps1 | iex"
+```
+
+It installs the app in `%LOCALAPPDATA%\Programs\ktrlr`, adds that folder to your `PATH` and adds **Ktrlr** to the Start menu. It needs no admin rights, and the app updates itself after that.
+
+The Windows build is unsigned, so SmartScreen can ask before the first start: click **More info**, then **Run anyway**.
+
+!!! note
+    The Windows build reaches a release after the Mac and Linux builds. If the script says `no build for windows-x86_64 yet`, try again later.
 
 ## Build from source
 
