@@ -49,15 +49,22 @@ fn inspect(path: &str) -> RepoInfoOut {
         paths.push(one_line(&out));
     }
     let [top, common] = <[String; 2]>::try_from(paths).expect("one path per flag");
-    // symbolic-ref reads HEAD without resolving it, so it also works before the first commit.
-    let branch = git(path, &["symbolic-ref", "-q", "HEAD"]).filter(|(ok, _, _)| *ok).map(|(_, out, _)| out.trim().trim_start_matches("refs/heads/").to_owned());
-    let counts = git(path, &["rev-list", "--left-right", "--count", "HEAD...@{upstream}"]).filter(|(ok, _, _)| *ok).and_then(|(_, out, _)| {
-        let mut numbers = out.split_whitespace().map(|n| n.parse::<u32>().ok());
-        Some((numbers.next()??, numbers.next()??))
+    // The branch, upstream counts and origin do not depend on each other: they run at once, so a call waits for one git
+    // run, not three (t-9vcsgazv: the app asks each repo folder again after every agent turn).
+    let (branch, counts, origin) = std::thread::scope(|scope| {
+        // symbolic-ref reads HEAD without resolving it, so it also works before the first commit.
+        let branch = scope.spawn(|| git(path, &["symbolic-ref", "-q", "HEAD"]).filter(|(ok, _, _)| *ok).map(|(_, out, _)| out.trim().trim_start_matches("refs/heads/").to_owned()));
+        let counts = scope.spawn(|| {
+            git(path, &["rev-list", "--left-right", "--count", "HEAD...@{upstream}"]).filter(|(ok, _, _)| *ok).and_then(|(_, out, _)| {
+                let mut numbers = out.split_whitespace().map(|n| n.parse::<u32>().ok());
+                Some((numbers.next()??, numbers.next()??))
+            })
+        });
+        let origin = git(path, &["remote", "get-url", "origin"]).filter(|(ok, _, _)| *ok).map(|(_, out, _)| out.trim().to_owned()).filter(|url| !url.is_empty());
+        (branch.join().unwrap_or_default(), counts.join().unwrap_or_default(), origin)
     });
     // git before 2.31 echoes --path-format back and gives a relative common dir.
     let common_dir = (common.starts_with('/') || common.get(1..2) == Some(":")).then_some(common);
-    let origin = git(path, &["remote", "get-url", "origin"]).filter(|(ok, _, _)| *ok).map(|(_, out, _)| out.trim().to_owned()).filter(|url| !url.is_empty());
     answer(FolderStatus::Repo, Some(top), branch, common_dir, origin, counts.map(|c| c.0), counts.map(|c| c.1))
 }
 
