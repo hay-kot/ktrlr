@@ -212,6 +212,8 @@ exec tar "$@"
     def test_a_real_install_adds_the_start_menu_entry_and_the_path(self):
         self.release("stable", "1.0.0", "stable app")
         self.env.pop("KTRLR_INSTALL_SKIP_SYSTEM")
+        # Windows finds the Start menu from the real profile: a made-up USERPROFILE leaves it empty.
+        self.env["USERPROFILE"] = os.environ["USERPROFILE"]
         result = self.run_file()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         menu = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs/Ktrlr.lnk"
