@@ -63,8 +63,9 @@ impl Forwards {
     /// before `process::exit`, which skips `Drop`, while a stuck stop may hold anything.
     pub(crate) fn kill_now(&self) {
         let pids = self.pids.lock().unwrap_or_else(|e| e.into_inner());
+        // Each pid is a child this daemon has not reaped yet, so it cannot name another process.
         for &pid in pids.iter() {
-            kill(pid);
+            spawn::tree::kill_pid(pid);
         }
     }
 
@@ -78,18 +79,6 @@ impl Forwards {
         lock(&self.pids).remove(&child.id());
     }
 }
-
-/// The pid is a child this daemon has not reaped yet, so it cannot name another process.
-#[cfg(unix)]
-fn kill(pid: u32) {
-    if let Ok(pid) = libc::pid_t::try_from(pid) {
-        // SAFETY: kill only sends a signal.
-        unsafe { libc::kill(pid, libc::SIGKILL) };
-    }
-}
-
-#[cfg(not(unix))]
-fn kill(_pid: u32) {}
 
 impl Drop for Forwards {
     fn drop(&mut self) {
@@ -223,14 +212,15 @@ pub(crate) fn port_handlers(router: &mut Router) {
     router.bind_free::<PortClose>(|inner, _, input| Ok(close(inner, &input.machine, input.port)));
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn kill_now_ends_every_ssh_without_the_live_lock() {
         let forwards = Forwards::default();
-        let mut child = Command::new("sleep").arg("60").spawn().unwrap();
+        // A long-running stand-in for ssh that every OS has.
+        let mut child = if cfg!(windows) { Command::new("ping").args(["-n", "60", "127.0.0.1"]).stdout(Stdio::null()).spawn() } else { Command::new("sleep").arg("60").spawn() }.unwrap();
         forwards.spawned(&child);
         let _held = lock(&forwards.live);
         forwards.kill_now();
