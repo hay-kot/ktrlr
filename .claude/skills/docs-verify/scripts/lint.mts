@@ -111,7 +111,7 @@ for (const file of process.argv.slice(2)) {
     for (const m of line.matchAll(/!\[([^\]]*)\]\(([^)\s]+)/g)) {
       if (m[1].trim().length < 10) problems.push(`${at}: image needs alt text that says what it shows`);
     }
-    for (const m of line.matchAll(/(?<!!)\[[^\]]*\]\(([^)\s#]+)(#[^)\s]*)?\)/g)) {
+    for (const m of line.replace(/`[^`]*`/g, "").matchAll(/(?<!!)\[[^\]]*\]\(([^)\s#]+)(#[^)\s]*)?\)/g)) {
       const target = m[1];
       if (/^[a-z][a-z0-9+.-]*:/i.test(target)) continue;
       if (target.includes("assets/shots/")) continue;

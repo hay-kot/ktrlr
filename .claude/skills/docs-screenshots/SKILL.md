@@ -45,6 +45,8 @@ scripts/capture shot /tmp/shot.png
 scripts/capture record 8 /tmp/clip.mp4 10
 ```
 
+HTML documents render in a web view, which comes out blank in a capture. `$KTRLR_APP_BIN do drive.snapshot` renders the open page the same way; composite it into the blank area (`magick shot.png snapshot.png -geometry +X+Y -composite out.png`) only when it matches the area's size and position exactly, and say so in your report. The reader cannot be scrolled from a script: pick content near the top of a document for a shot.
+
 Read the PNG back and look at it: no welcome or toast in the way, the feature in view, nothing real on screen (paths, names, hosts). Crop to the part that matters with `magick /tmp/shot.png -crop WxH+X+Y +repage /tmp/crop.png`. The site's text column is about 760 CSS px wide, so a full 2560 px window reads too small: drop the page bar and sidebars unless the page is about them, and cut empty space at the bottom.
 
 Convert for the site, 1600 px wide at most:
