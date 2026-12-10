@@ -87,6 +87,10 @@ In this tutorial you start a coding session in a repo, give an agent a small job
 
 Each step ends with what the reader sees now. No "you could also" branches; link alternatives at the end under "Next".
 
+## Diagrams
+
+The site has no mermaid fence configured, so a diagram is a plain text box drawing in a `text` block, or an image made with `docs-screenshots`. Keep it under 80 columns.
+
 ## Concept template
 
 ````markdown
