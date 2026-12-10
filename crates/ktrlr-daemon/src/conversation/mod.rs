@@ -54,6 +54,9 @@ use self::adapter::{AgentAdapter, Fold};
 use self::attachments::Attachments;
 use crate::agent_sessions::{self, agent_name, publish, resolve, run_spec, update_record};
 use crate::{Inner, Router, State, lock};
+// The lines built here run in the login shell, as a profile's line does (`agent_sessions::command_argv`): PowerShell on
+// Windows, so they quote the same way. Model ids carry brackets (`claude-opus-4-8[1m]`), which a shell reads as a glob.
+use crate::rules::shell_word;
 
 /// How often a growing text item goes out while it streams. A turn streams hundreds of deltas; clients only need to keep up with reading.
 const STREAM_PUBLISH: Duration = Duration::from_millis(50);
@@ -227,11 +230,6 @@ fn with_flag_values(line: &str, set: &[(&str, &[&str], Option<&str>)]) -> String
         line.push_str(&format!(" {flag} {}", shell_word(value)));
     }
     line
-}
-
-/// `word` as one shell word: model ids carry brackets (`claude-opus-4-8[1m]`), which a shell reads as a glob.
-fn shell_word(word: &str) -> String {
-    if word.chars().all(|c| c.is_ascii_alphanumeric() || "._:/@=,+-".contains(c)) { word.to_owned() } else { format!("'{}'", word.replace('\'', "'\\''")) }
 }
 
 fn word_ranges(line: &str) -> Vec<std::ops::Range<usize>> {
@@ -2094,6 +2092,14 @@ pub fn conversation_handlers(router: &mut Router) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_flag_value_is_one_word_of_the_login_shell_even_when_empty_or_quoted() {
+        let model = |value| with_flag_values("claude --model opus", &[("--model", &["--model"], Some(value))]);
+        assert_eq!(model(""), "claude --model ''", "an empty value keeps its argument");
+        let quoted = if cfg!(windows) { "'it''s'" } else { r"'it'\''s'" };
+        assert_eq!(model("it's"), format!("claude --model {quoted}"), "PowerShell doubles a quote; POSIX closes and reopens");
+    }
 
     #[test]
     fn a_codex_terminal_starts_without_the_shared_app_server_daemon() {

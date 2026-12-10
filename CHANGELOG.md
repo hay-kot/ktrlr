@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Platforms
+
+#### Fixes
+
+- On Windows, switching a session's agent now asks the old agent for its summary with PowerShell quoting, so a model, path or prompt with a `'` in it no longer breaks the command. On every OS, an empty model or effort value now passes as an empty argument instead of leaving its flag without one.
+
 ## [0.1.222] - 2026-12-10
 
 ### Platforms
