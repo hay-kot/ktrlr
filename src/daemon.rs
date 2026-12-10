@@ -1179,8 +1179,60 @@ impl Shared {
 
 static SHARED: LazyLock<Mutex<Shared>> = LazyLock::new(|| Mutex::new(Shared::new()));
 
-/// The connection `call` uses; none until the first call.
-static CALLS: Mutex<Option<Client>> = Mutex::new(None);
+/// The connections `call` uses. A connection answers one call at a time, so one slow call (a Drive read on a
+/// cloud-synced folder, a git read in a big checkout) queues every call behind it on the same connection, and a click
+/// that waits on a call does nothing until that queue drains: 21 s on one machine (t-gok1gqo6). The daemon serves each
+/// connection on its own thread, and the slow ops take no state lock, so calls on different connections run side by
+/// side.
+static CALLS: Pool = Pool::new();
+
+/// Which connections a call may use.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Lane {
+    /// Reads that can take seconds and come in bursts: they share `BULK` connections and never take another lane's.
+    Bulk,
+    /// Everything else, which a click or a mod waits on: it has connections of its own and borrows an idle bulk one.
+    Interactive,
+}
+
+const BULK: usize = 2;
+const INTERACTIVE: usize = 2;
+
+/// Ops whose calls take the bulk lane: the ones that queued the others on a slow Drive or a big checkout (t-gok1gqo6).
+const BULK_OPS: &[&str] = &["repo.info", "memory.list", "glossary.match"];
+
+fn lane(method: &str) -> Lane {
+    if method.starts_with("drive.") || method.starts_with("diff.") || BULK_OPS.contains(&method) { Lane::Bulk } else { Lane::Interactive }
+}
+
+/// `BULK` connections for the bulk lane, then `INTERACTIVE` for the interactive one; each none until a call needs it.
+struct Pool {
+    slots: [Mutex<Option<Client>>; BULK + INTERACTIVE],
+    next: std::sync::atomic::AtomicUsize,
+}
+
+impl Pool {
+    const fn new() -> Pool {
+        Pool { slots: [const { Mutex::new(None) }; BULK + INTERACTIVE], next: std::sync::atomic::AtomicUsize::new(0) }
+    }
+
+    /// An idle connection of the lane, else (interactive only) an idle bulk one, else the lane's next in turn to wait for.
+    fn checkout(&self, lane: Lane) -> (usize, MutexGuard<'_, Option<Client>>) {
+        let (own, spare) = match lane {
+            Lane::Bulk => (0..BULK, 0..0),
+            Lane::Interactive => (BULK..BULK + INTERACTIVE, 0..BULK),
+        };
+        for i in own.clone().chain(spare) {
+            match self.slots[i].try_lock() {
+                Ok(idle) => return (i, idle),
+                Err(std::sync::TryLockError::Poisoned(e)) => return (i, e.into_inner()),
+                Err(std::sync::TryLockError::WouldBlock) => {}
+            }
+        }
+        let i = own.start + self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % own.len();
+        (i, self.slots[i].lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+}
 
 fn shared() -> MutexGuard<'static, Shared> {
     SHARED.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -2067,7 +2119,13 @@ fn strip_local(field: &mut Value) {
 pub fn call(method: &str, params: Value) -> Result<Value, RpcError> {
     let held = ktrlr_proto::held_reply(method, &params).is_some();
     let asked = std::time::Instant::now();
-    let mut slot = CALLS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    // A held reply (session.wait, ask.wait) can take minutes: it gets a connection of its own, not one of the pool's.
+    if held {
+        let result = call_on(&mut None, method, params);
+        log_call(method, Duration::ZERO, asked.elapsed(), held, &result);
+        return result;
+    }
+    let (_, mut slot) = CALLS.checkout(lane(method));
     let waited = asked.elapsed();
     let result = call_on(&mut slot, method, params);
     drop(slot);
@@ -2075,7 +2133,7 @@ pub fn call(method: &str, params: Value) -> Result<Value, RpcError> {
     result
 }
 
-/// A call this slow, counting its wait for the shared connection, is logged.
+/// A call this slow, counting its wait for a free connection, is logged.
 const SLOW_CALL: Duration = Duration::from_secs(2);
 
 #[derive(Debug, PartialEq)]
@@ -2086,7 +2144,7 @@ enum CallLevel {
 }
 
 /// As the daemon's own op log (`log_op`): a fault or an op the daemon does not know is news, and so is a slow call,
-/// which `waited` splits into time spent behind other calls on the shared connection and time in the daemon. Any
+/// which `waited` splits into time spent waiting for a free connection and time in the daemon. Any
 /// other error is an answer the caller handles, or a daemon that is not up yet, which the status thread reports.
 fn call_level(result: &Result<Value, RpcError>, took: Duration, held: bool) -> CallLevel {
     match result {
@@ -2135,6 +2193,37 @@ pub fn report() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drive_git_and_memory_reads_take_the_bulk_lane() {
+        for method in ["drive.projects", "drive.resolve", "diff.files", "repo.info", "memory.list", "glossary.match"] {
+            assert_eq!(lane(method), Lane::Bulk, "{method}");
+        }
+        for method in ["session.list", "terminal.label", "events.subscribe", "plugin.mod_roots"] {
+            assert_eq!(lane(method), Lane::Interactive, "{method}");
+        }
+        let catalog = include_str!("../api/ktrl-ops.json");
+        for op in BULK_OPS {
+            assert!(catalog.contains(&format!("\"{op}\"")), "{op} is no op in api/ktrl-ops.json");
+        }
+    }
+
+    #[test]
+    fn bulk_calls_never_take_the_connections_an_interactive_call_needs() {
+        let pool = Pool::new();
+        let bulk: Vec<_> = (0..BULK).map(|_| pool.checkout(Lane::Bulk)).collect();
+        assert!(bulk.iter().all(|(i, _)| *i < BULK), "bulk calls stay in their lane");
+        let (i, _interactive) = pool.checkout(Lane::Interactive);
+        assert!(i >= BULK, "a full bulk lane leaves the interactive connections idle");
+    }
+
+    #[test]
+    fn an_interactive_call_borrows_an_idle_bulk_connection() {
+        let pool = Pool::new();
+        let _busy: Vec<_> = (0..INTERACTIVE).map(|_| pool.checkout(Lane::Interactive)).collect();
+        let (i, _guard) = pool.checkout(Lane::Interactive);
+        assert!(i < BULK, "an idle bulk connection takes the call");
+    }
 
     /// What the log writer puts down for the events `log` sends, at debug.
     fn logged(log: impl FnOnce()) -> String {

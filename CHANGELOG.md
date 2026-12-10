@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Improvements
+
+- A slow Drive or git read no longer holds up the app's other calls to the daemon. The app talks to the daemon over several connections, and Drive, diff, repo, memory and glossary reads share two of them, so clicks, tabs and mods stay quick while those reads run. On one machine, calls waited 8.6 s on average and up to 21 s behind such reads after a launch.
+
 ## [0.1.212] - 2026-12-10
 
 ### Sessions
