@@ -1205,3 +1205,190 @@ impl Op for SessionPrune {
     type In = SessionPruneIn;
     type Out = SessionPruneOut;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde::de::DeserializeOwned;
+    use serde_json::json;
+
+    fn from<T: DeserializeOwned>(value: Value) -> T {
+        serde_json::from_value(value).expect("test input deserializes")
+    }
+
+    fn spec(value: Value) -> Result<(), RpcError> {
+        from::<SessionSpec>(value).validate()
+    }
+
+    #[test]
+    fn terminal_names_take_letters_digits_dash_and_underscore() {
+        for name in ["shell", "dev-server", "log_tail", "a1"] {
+            assert!(valid_terminal_name(name), "{name}");
+        }
+        for name in ["", "a b", "a/b", &"x".repeat(41)] {
+            assert!(!valid_terminal_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn item_ids_are_bare_or_name_their_machine() {
+        for id in ["i-1a2b3c4d", "i-abc", "i-123", "box/i-1a2b3c4d"] {
+            assert!(check_item_id(id).is_ok(), "{id}");
+        }
+        for id in ["", "i-", "i-ABC", "i-1a-2b", "x-1a2b", "/i-1a2b", "box/", "box/i-", "a/b/i-1a2b"] {
+            assert!(check_item_id(id).is_err(), "{id}");
+        }
+    }
+
+    #[test]
+    fn a_branch_must_be_one_git_argument() {
+        for branch in ["main", "feat/login", "v1.2-fix"] {
+            assert!(check_branch_name(branch).is_ok(), "{branch}");
+        }
+        for branch in ["", "-x", "/x", "x/", "x.", "a..b", "a b", "a\u{7}b", "a~b", "a:b", "a[b"] {
+            assert!(check_branch_name(branch).is_err(), "{branch:?}");
+        }
+    }
+
+    #[test]
+    fn a_session_takes_remote_or_path() {
+        assert!(spec(json!({"name": "fix", "remote": "git@example.com:o/r.git"})).is_ok());
+        assert!(spec(json!({"name": "fix", "path": "/code/r"})).is_ok());
+        assert!(spec(json!({"name": "fix"})).is_err());
+        assert!(spec(json!({"name": "fix", "remote": "r", "path": "/code/r"})).is_err());
+        assert!(spec(json!({"name": "fix", "remote": "  "})).is_err());
+        assert!(spec(json!({"name": "fix", "path": "  "})).is_err());
+    }
+
+    #[test]
+    fn clone_and_branch_apply_to_a_remote() {
+        assert!(spec(json!({"name": "fix", "remote": "r", "clone": "worktree", "branch": "feat/x"})).is_ok());
+        assert!(spec(json!({"name": "fix", "path": "/code/r", "clone": "worktree"})).is_err());
+        assert!(spec(json!({"name": "fix", "path": "/code/r", "branch": "feat/x"})).is_err());
+        assert!(spec(json!({"name": "fix", "remote": "r", "branch": "-x"})).is_err());
+    }
+
+    #[test]
+    fn a_session_checks_its_agent_terminals_and_item() {
+        let ok = |extra: Value| {
+            let mut v = json!({"name": "fix", "path": "/code/r"});
+            v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            spec(v)
+        };
+        assert!(ok(json!({"agent": "claude", "prompt": "go"})).is_ok());
+        assert!(ok(json!({"no_agent": true})).is_ok());
+        assert!(ok(json!({"no_agent": true, "agent": "claude"})).is_err());
+        assert!(ok(json!({"no_agent": true, "prompt": "go"})).is_err());
+        assert!(ok(json!({"agent": " "})).is_err());
+        assert!(ok(json!({"terminal": ["shell", "logs"]})).is_ok());
+        assert!(ok(json!({"terminal": ["a b"]})).is_err());
+        assert!(ok(json!({"terminal": ["shell", "shell"]})).is_err());
+        assert!(ok(json!({"source_item": "box/i-1a2b"})).is_ok());
+        assert!(ok(json!({"source_item": "nope"})).is_err());
+    }
+
+    #[test]
+    fn a_chat_takes_everything_from_its_workspace() {
+        let chat = |extra: Value| {
+            let mut v = json!({"name": "ask", "workspace": "box/workspace/homelab"});
+            v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            spec(v)
+        };
+        assert!(chat(json!({})).is_ok());
+        assert!(chat(json!({"prompt": "hi", "tags": ["x"]})).is_ok());
+        assert!(chat(json!({"machine": "box"})).is_ok());
+        assert!(chat(json!({"machine": "local"})).is_err());
+        for clash in [json!({"remote": "r"}), json!({"path": "/p"}), json!({"clone": "full"}), json!({"branch": "b"}), json!({"agent": "pi"}), json!({"no_agent": true}), json!({"terminal": ["t"]})] {
+            assert!(chat(clash.clone()).is_err(), "{clash}");
+        }
+        assert!(spec(json!({"name": "ask", "workspace": "homelab"})).is_err());
+    }
+
+    #[test]
+    fn a_single_create_checks_its_one_session() {
+        assert!(from::<SessionCreateIn>(json!({"name": "fix", "path": "/code/r"})).validate().is_ok());
+        assert!(from::<SessionCreateIn>(json!({"name": "fix"})).validate().is_err());
+        assert!(from::<SessionCreateIn>(json!({"path": "/code/r"})).validate().is_err());
+    }
+
+    #[test]
+    fn a_list_create_keeps_every_field_in_its_entries() {
+        let entry = json!({"name": "fix", "path": "/code/r"});
+        assert!(from::<SessionCreateIn>(json!({"sessions": [entry.clone()], "wait": true})).validate().is_ok());
+        assert!(from::<SessionCreateIn>(json!({"sessions": []})).validate().is_err());
+        let both = from::<SessionCreateIn>(json!({"sessions": [entry], "name": "x", "tags": ["t"], "no_agent": true}));
+        assert_eq!(both.single_fields_given(), vec!["name", "no_agent", "tags"]);
+        let err = both.validate().unwrap_err();
+        assert!(err.message.contains("name, no_agent, tags"), "{}", err.message);
+        let all = from::<SessionCreateIn>(json!({
+            "name": "n", "machine": "m", "remote": "r", "path": "p", "clone": "full", "branch": "b", "workspace": "w",
+            "agent": "a", "no_agent": true, "prompt": "p", "terminal": ["t"], "props": {}, "tags": ["t"], "source_item": "i-1",
+        }));
+        assert_eq!(all.single_fields_given().len(), 14);
+    }
+
+    #[test]
+    fn list_entries_are_checked_together() {
+        let good: SessionSpec = from(json!({"name": "a", "path": "/p"}));
+        let bad: SessionSpec = from(json!({"name": "b"}));
+        assert!(validate_entries(&[good.clone(), good.clone()]).is_ok());
+        let err = validate_entries(&[good, bad.clone(), bad]).unwrap_err();
+        assert!(err.message.starts_with("2 of 3 sessions"), "{}", err.message);
+    }
+
+    #[test]
+    fn open_checks_its_terminal_and_resume() {
+        let open = |v: Value| from::<SessionOpenIn>(v).validate();
+        assert!(open(json!({"session": "s", "terminal": "agent"})).is_ok());
+        assert!(open(json!({"session": "s", "terminal": "a b"})).is_err());
+        assert!(open(json!({"session": "s", "terminal": "t", "argv": [""]})).is_err());
+        assert!(open(json!({"session": "s", "terminal": "t", "tab": " "})).is_err());
+        assert!(open(json!({"session": "s", "terminal": "agent", "resume": "c-1"})).is_ok());
+        assert!(open(json!({"session": "s", "terminal": "agent", "resume": " "})).is_err());
+        assert!(open(json!({"session": "s", "terminal": "shell", "resume": "c-1"})).is_err());
+        assert!(open(json!({"session": "s", "terminal": "agent", "argv": ["claude"], "resume": "c-1"})).is_err());
+    }
+
+    #[test]
+    fn switch_names_an_agent() {
+        assert!(from::<SessionSwitchIn>(json!({"session": "s", "to": "pi"})).validate().is_ok());
+        assert!(from::<SessionSwitchIn>(json!({"session": "s", "to": " "})).validate().is_err());
+    }
+
+    #[test]
+    fn send_takes_text_or_keys_and_text_options_only_with_text() {
+        let send = |v: Value| from::<SessionSendIn>(v).validate();
+        assert!(send(json!({"session": "s", "text": "hi", "wait": true})).is_ok());
+        assert!(send(json!({"session": "s", "key": ["esc"]})).is_ok());
+        assert!(send(json!({"session": "s"})).is_err());
+        assert!(send(json!({"session": "s", "text": "hi", "key": ["esc"]})).is_err());
+        for option in [json!({"wait": true}), json!({"if": "idle"}), json!({"force": true})] {
+            let mut v = json!({"session": "s", "key": ["esc"]});
+            v.as_object_mut().unwrap().extend(option.as_object().unwrap().clone());
+            assert!(send(v).is_err(), "{option}");
+        }
+    }
+
+    #[test]
+    fn wait_checks_its_sessions_statuses_and_timeout() {
+        let wait = |sessions: usize, until: &[&str], timeout: Option<f64>| {
+            let sessions: Vec<String> = (0..sessions).map(|i| format!("s-{i}")).collect();
+            SessionWaitIn { sessions, until: until.iter().map(|s| s.to_string()).collect(), timeout }.validate()
+        };
+        assert!(wait(1, &[], None).is_ok());
+        assert!(wait(MAX_WAIT_SESSIONS, &["ready", "blocked"], Some(0.0)).is_ok());
+        assert!(wait(1, &[], Some(86_400.0)).is_ok());
+        assert!(wait(0, &[], None).is_err());
+        assert!(wait(MAX_WAIT_SESSIONS + 1, &[], None).is_err());
+        assert!(wait(1, &["asleep"], None).is_err());
+        assert!(wait(1, &[], Some(-1.0)).is_err());
+        assert!(wait(1, &[], Some(86_401.0)).is_err());
+    }
+
+    #[test]
+    fn prune_checks_its_age() {
+        assert!(from::<SessionPruneIn>(json!({})).validate().is_ok());
+        assert!(from::<SessionPruneIn>(json!({"older_than": "12h"})).validate().is_ok());
+        assert!(from::<SessionPruneIn>(json!({"older_than": "soon"})).validate().is_err());
+    }
+}
