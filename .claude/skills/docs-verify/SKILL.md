@@ -36,7 +36,7 @@ Check that the output matches what the page says it shows. When the page shows o
 
 For each UI label, menu path, key and default on the page:
 
-- Labels and menus: search the app source for the exact string (`rg -F '"Add machine"' src defaults/mods`). A label that is not in the source is wrong.
+- Labels and menus: search the app source for the exact string (`grep -rnF '"Add machine"' src defaults`; `rg` here is ugrep and can choke on complex patterns). A label that is not in the source is wrong.
 - Keys: `defaults/keys.macos.json` and `defaults/keys.json`, or `ktrlr commands`.
 - Settings: the key and default in `src/settings.rs` (settings.json), `crates/ktrlr-daemon/src/config.rs` (daemon.json), `defaults/features.json`, or the plugin schemas in `api/schemas/`.
 - Feature flags: `defaults/features.json` (`default` per feature).

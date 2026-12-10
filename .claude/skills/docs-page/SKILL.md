@@ -50,7 +50,7 @@ Run the `docs-verify` steps on the page. Then build:
 cd site && node sync.mts && uv run --locked zensical build --clean
 ```
 
-The build must print "No issues found". To check the rendering, serve the build (`python3 -m http.server 8765 --directory site/build`, in the background), then in the Playwright browser navigate to `http://127.0.0.1:8765/<section>/<name>/`, take a screenshot without a `filename` (only the repo is writable for it), and call `browser_close`. Run these one at a time, not in parallel, or the close lands first. Stop the server (`pkill -f 'http.server 8765'`).
+The build must print "No issues found". To check the rendering, serve the build (`python3 -m http.server 8765 --directory site/build`, in the background), then in the Playwright browser navigate to `http://127.0.0.1:8765/<section>/<name>/`, take a screenshot without a `filename` (only the repo is writable for it), and call `browser_close`. Run these one at a time, not in parallel, or the close lands first. Stop the server (`pkill -f 'http.server 8765'`) and delete the screenshots the browser left in `.playwright-mcp/`.
 
 ## 6. Commit
 

@@ -23,12 +23,16 @@ export KTRLR_APP_HOME=<printed home>
 unset KTRLR_TOKEN KTRLR_SESSION HC_SESSION HC_TERMINAL_ID HC_TERMINAL_SOCKET HC_SCOPE
 ```
 
+The scratch home under `/var/tmp/ktrlr-<id>` survives `down`, with the sessions, tasks and `features.json` of earlier captures. For a clean scene (the welcome, an empty list), run `scripts/capture down`, delete `/var/tmp/ktrlr-<id>` (the id is the first 8 hex of `printf %s "$PWD" | shasum`), then `up` again.
+
 The first start shows the welcome. Close it: `$KTRLR_APP_BIN do overlay.close`. Check `$KTRLR_APP_BIN status` for `overlays: []`.
 
 ## 2. Set the scene
 
 - Turn on the feature: `$KTRLR_APP_BIN do feature.set '{"id": "drive", "enabled": true}'`.
 - Seed data with `ktrl` (tasks, memories, inboxes). For Drive documents, `ktrl drive path --project local/drive/acme/api` makes the repo's project folder and prints it; write Markdown files there. Keep your own `HOME`: tools such as mise break under the demo home, and the app already runs on it. Make it look like real work on the acme repos, never lorem ipsum. `scripts/demo/seed` makes sessions and an epic.
+- Agents: the demo home's `claude`, `codex` and `pi` are stubs. For an agent that looks alive, use the fake agent and transcripts from `scripts/demo/` (its README: `fake-agent`, `transcripts/`, directives `@go`, `@state`, `@pace`).
+- Pages: `$KTRLR_APP_BIN do page.open '{"kind": "code"}'` (or `drive`, `tasks`, `inbox`) switches page; `space.select` alone stays on the page that shows.
 - Drive the window with `ktrlr do <command>` (`ktrlr commands` lists them; `src/SKILL.md` is the manual). `ktrlr status` and `ktrlr ls` show where you are.
 - Light and dark: the site follows the reader's scheme, so capture the default theme. For a dark shot, set the theme in Settings > Look and add `-dark` to the file name.
 
