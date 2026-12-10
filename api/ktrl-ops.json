@@ -25431,7 +25431,6 @@
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "description": "One pin: a terminal or session on a machine.",
         "properties": {
           "before": {
             "description": "Put the pin before this one, as `kind:target` (`terminal:box/t7`). Default: at the end.",
@@ -25624,7 +25623,6 @@
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "description": "One pin: a terminal or session on a machine.",
         "properties": {
           "before": {
             "description": "Put the pin before this one, as `kind:target` (`terminal:box/t7`). Default: at the end.",
@@ -25738,7 +25736,6 @@
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "description": "One pin: a terminal or session on a machine.",
         "properties": {
           "kind": {
             "$ref": "#/$defs/PinKind",
@@ -46688,7 +46685,6 @@
       "guidance": "Type text into the session's agent (or the named terminal) and press enter, or press keys. An agent that is blocked gets no text unless force is set: it is waiting on a person. With wait the answer comes when the agent finishes the turn, so an orchestrator can send, wait, then session.read. A session in the conversation view has no agent terminal: its agent gets the text as a conversation message, and esc or ctrl+c interrupts it.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "description": "How `terminal.send` and `session.send` type text: shared so both read the same.",
         "properties": {
           "force": {
             "description": "Type even when the program reports blocked.",
@@ -53850,7 +53846,6 @@
       "guidance": "Paste the text and press enter. A program that reports blocked gets nothing unless force is set: it is waiting on a person. A person's unsent draft in the box holds the text until they send or clear it. if (idle or working) types only when the status matches; else the call is a conflict and nothing is typed. wait holds the answer until the turn the text starts has ended.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "description": "How `terminal.send` and `session.send` type text: shared so both read the same.",
         "properties": {
           "force": {
             "description": "Type even when the program reports blocked.",

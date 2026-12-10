@@ -242,3 +242,25 @@ fn every_command_group_has_a_description_and_no_description_is_stale() {
     let stale: Vec<_> = cli::GROUP_ABOUT.iter().map(|(key, _)| *key).filter(|key| !groups.iter().any(|(path, _)| path == key)).collect();
     assert!(stale.is_empty(), "cli::GROUP_ABOUT keys that match no group: {stale:?}");
 }
+
+#[test]
+fn every_op_command_says_its_own_summary() {
+    let root = cli::command(&Catalog::all(), Command::new("ktrl").subcommand(Command::new("daemon").about("Run and inspect the ktrl daemon")));
+    let wrong: Vec<_> = Catalog::all()
+        .iter()
+        .filter_map(|op| {
+            let command = cli::cli_path(op.spec.name).iter().try_fold(&root, |command, part| command.find_subcommand(part))?;
+            let about = command.get_about().map(|about| about.to_string());
+            (about.as_deref() != Some(op.spec.summary)).then(|| format!("{}: {about:?}", op.spec.name))
+        })
+        .collect();
+    assert!(wrong.is_empty(), "op commands whose about is not the op's summary: {wrong:?}");
+}
+
+#[test]
+fn no_op_input_schema_has_a_description_of_its_own() {
+    // The op's summary describes it. A description here comes from the doc
+    // comment of a struct the input flattens, which several ops share.
+    let described: Vec<_> = Catalog::all().iter().filter(|op| (op.input_schema)().get("description").is_some()).map(|op| op.spec.name).collect();
+    assert!(described.is_empty(), "op input schemas with a top-level description: {described:?}");
+}

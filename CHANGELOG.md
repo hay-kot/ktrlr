@@ -14,6 +14,10 @@
 
 - `ktrl --help` gives every command group a one-line description, such as `task` and `plugin job`. Before, most groups showed only a name.
 
+#### Fixes
+
+- `ktrl pin add`, `pin move`, `pin remove`, `session send` and `terminal send` now describe themselves in `--help` and in their MCP tool schemas. Before, each showed the note of a shared input, such as "One pin: a terminal or session on a machine".
+
 ### Platforms
 
 #### Fixes

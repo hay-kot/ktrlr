@@ -125,7 +125,9 @@ impl Op for TerminalRead {
     type Out = TerminalReadOut;
 }
 
-/// How `terminal.send` and `session.send` type text: shared so both read the same.
+// How `terminal.send` and `session.send` type text: shared so both read the same.
+// A plain comment, not a doc comment: clap and schemars would give a doc
+// comment to every op that flattens this struct as its summary.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, Args)]
 pub struct SendText {
     /// Type only when the program's status is exactly this, as herdr-core checks it with the send: idle or working.

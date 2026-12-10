@@ -33,7 +33,9 @@ impl From<PinKind> for ktrlr_kernel::pins::PinKind {
     }
 }
 
-/// One pin: a terminal or session on a machine.
+// One pin: a terminal or session on a machine. A plain comment, not a doc
+// comment: clap and schemars would give a doc comment to every op that
+// flattens this struct as its summary.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct PinTarget {
     /// The machine the target is on. Default: local, the daemon's own machine.

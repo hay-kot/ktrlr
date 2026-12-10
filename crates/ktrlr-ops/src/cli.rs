@@ -75,11 +75,12 @@ impl Node<'_> {
         let name = path.last().copied().expect("a command path has a name");
         match self.op {
             Some(op) => {
-                let mut command = Command::new(name).about(op.spec.summary);
+                // After cli_args: clap gives a command the doc comment of a struct its input flattens as its about.
+                let mut command = (op.cli_args)(Command::new(name)).about(op.spec.summary);
                 if !op.spec.guidance.is_empty() {
                     command = command.long_about(format!("{}.\n\n{}", op.spec.summary, op.spec.guidance));
                 }
-                (op.cli_args)(command)
+                command
             }
             None => {
                 let mut command = Command::new(name).subcommand_required(true).arg_required_else_help(true);
