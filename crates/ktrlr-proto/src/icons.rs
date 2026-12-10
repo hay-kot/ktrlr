@@ -5,6 +5,7 @@
 pub const UI_ICONS: &[&str] = &[
     "archive",
     "arrow-down",
+    "arrow-left-right",
     "arrow-up",
     "ban",
     "bell",
