@@ -29,7 +29,7 @@ impl Root {
     /// the file `from` of `project`, one answer per input in the same order.
     pub fn resolve_links(&self, project: &str, from: Option<&str>, names: &[String], paths: &[String]) -> Result<Resolved, DriveError> {
         let own = self.project_files(project)?;
-        let others = if names.is_empty() { Vec::new() } else { self.projects()?.into_iter().filter(|p| p.path != project).map(|p| self.project_files(&p.path)).collect::<Result<_, _>>()? };
+        let others = if names.is_empty() { Vec::new() } else { self.project_paths()?.into_iter().filter(|path| path != project).map(|path| self.project_files(&path)).collect::<Result<_, _>>()? };
         let ordered: Vec<&ProjectFiles> = std::iter::once(&own).chain(others.iter()).collect();
         Ok(Resolved {
             names: names.iter().map(|name| resolve_name(name, &ordered)).collect(),

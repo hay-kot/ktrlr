@@ -152,26 +152,36 @@ impl Root {
 
     /// Every project folder. A root that does not exist yet has none.
     pub fn projects(&self) -> Result<Vec<Project>, DriveError> {
-        let mut projects = Vec::new();
+        self.project_folders()?.into_iter().map(|(path, kind, name)| self.project(path, kind, name)).collect()
+    }
+
+    /// Every project folder as (path, kind, name), in `projects` order, without counting their documents: the count walks
+    /// every folder of the project, which a caller that needs only the paths does not pay for.
+    fn project_folders(&self) -> Result<Vec<(String, ProjectKind, String)>, DriveError> {
+        let mut folders = Vec::new();
         for owner in visible_dirs(&self.path)? {
             match owner.as_str() {
-                SHARED => projects.push(self.project(SHARED.into(), ProjectKind::Shared, SHARED.into())?),
-                PERSONAL => projects.push(self.project(PERSONAL.into(), ProjectKind::Personal, PERSONAL.into())?),
+                SHARED => folders.push((SHARED.into(), ProjectKind::Shared, SHARED.into())),
+                PERSONAL => folders.push((PERSONAL.into(), ProjectKind::Personal, PERSONAL.into())),
                 WORKSPACES => {
                     for name in visible_dirs(&self.path.join(WORKSPACES))? {
-                        projects.push(self.project(format!("{WORKSPACES}/{name}"), ProjectKind::Workspace, name)?);
+                        folders.push((format!("{WORKSPACES}/{name}"), ProjectKind::Workspace, name));
                     }
                 }
                 _ => {
                     for repo in visible_dirs(&self.path.join(&owner))? {
                         let path = format!("{owner}/{repo}");
-                        projects.push(self.project(path.clone(), ProjectKind::Repo, path)?);
+                        folders.push((path.clone(), ProjectKind::Repo, path));
                     }
                 }
             }
         }
-        projects.sort_by(|a, b| (a.kind as u8, &a.path).cmp(&(b.kind as u8, &b.path)));
-        Ok(projects)
+        folders.sort_by(|a, b| (a.1 as u8, &a.0).cmp(&(b.1 as u8, &b.0)));
+        Ok(folders)
+    }
+
+    pub(crate) fn project_paths(&self) -> Result<Vec<String>, DriveError> {
+        Ok(self.project_folders()?.into_iter().map(|(path, _, _)| path).collect())
     }
 
     /// Makes each project folder that is missing and returns the ids it made. `shared` and
