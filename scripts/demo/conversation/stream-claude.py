@@ -13,7 +13,8 @@ the skill's Markdown as claude streams it (a `user` record with `isSynthetic`). 
 
 A message that contains "ask" gets a question instead: an AskUserQuestion call that waits on the
 person's answer (a can_use_tool control request), then a short reply that names the answer. A
-message that contains "questions" asks three at once (`MORE_QUESTIONS`), the last one multi-select.
+message that contains "questions" asks three at once (`MORE_QUESTIONS`), the last one multi-select,
+and one that contains "wordy" asks a long question with long option descriptions (`WORDY_QUESTIONS`).
 
 A message that contains "plan" gets a turn that first writes a todo list (a TodoWrite call) and runs
 one subagent (a Task call), each with its result, then answers. The conversation rail's Plan and
@@ -203,6 +204,13 @@ MORE_QUESTIONS = QUESTIONS + [
 ]
 
 
+WORDY_QUESTIONS = [{"question": "The settings editor puts a \"Counts toward the limit\" switch under every route. Login and reset routes also keep their own toggle, so one route can show two switches that disagree. Which shape should the editor take?", "header": "Limits UX", "multiSelect": False, "options": [
+    {"label": "One control per route (Recommended)", "description": "Replace both toggles with one per-route choice: Off / Show only / Enforced. Existing configs keep what they enforce today, and the editor explains the three choices once at the top."},
+    {"label": "Set value = enforced", "description": "No switch: a route with a limit value is enforced, a blank one isn't. Existing configs that enforce a route with no value get the default value filled in."},
+    {"label": "Keep both", "description": "Leave the editor as it is and add a note."},
+]}]
+
+
 def ask(session_id, questions=QUESTIONS):
     """Starts a question turn; answers it with `answered` once the control response arrives."""
     message = f"msg_{uuid.uuid4().hex[:12]}"
@@ -285,6 +293,8 @@ def main():
                 local_command(session_id, "Compacted")
             elif content.lstrip().startswith("/release-notes"):
                 answer_with(session_id, NOTES)
+            elif "wordy" in content.lower():
+                asking = ask(session_id, WORDY_QUESTIONS)
             elif "summary" in content.lower():
                 answer_with(session_id, SUMMARY)
             elif "skill" in content.lower():

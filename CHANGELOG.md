@@ -15,6 +15,10 @@
 
 - When several parts of the app ask the daemon for the same Drive, memory, glossary or repo read while it waits for a connection, the app sends one call and gives its answer to all of them.
 
+#### Fixes
+
+- A long question in the Conversation view's question card wraps inside the card instead of running past its edge, and each option's description shows in full: beside its label when there is room, under it otherwise.
+
 ### Machines
 
 #### Fixes

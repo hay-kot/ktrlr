@@ -86,6 +86,8 @@ mod space {
 /// The least height of every one-line dim row (run lines, events, card headers, the interrupt divider): about the
 /// text's own line height, so the space around a row is the gap that `gap_before` gives it, not slack inside the row.
 const DIM_ROW: f32 = 22.0;
+/// The room an option's description needs beside its label; with less it goes under the label.
+const DESCRIPTION_BESIDE: f32 = 240.0;
 /// The send button: a 28 px control, as `radius::CONTROL` is drawn for.
 const SEND: f32 = 28.0;
 
@@ -1675,7 +1677,9 @@ impl ConversationView {
         let step = self.step(&request, questions.len());
         let (n, question) = (step, &questions[step]);
         let picked = self.picked.get(&request).and_then(|p| p.get(&question.id)).cloned().unwrap_or_default();
-        let mut card = div().flex().flex_col().gap(z(space::TIGHT)).p(z(space::ASK)).rounded(z(tokens::radius::LG)).border_1().border_color(c("border"));
+        let card_selector = format!("conversation-question-card-{id}");
+        let mut card =
+            div().debug_selector(move || card_selector).flex().flex_col().min_w_0().gap(z(space::TIGHT)).p(z(space::ASK)).rounded(z(tokens::radius::LG)).border_1().border_color(c("border"));
 
         let mut top = div().flex().items_center().gap(z(space::TIGHT)).px(z(space::HAIR)).text_size(z(tokens::text::DETAIL)).text_color(c("muted"));
         if !question.header.is_empty() {
@@ -1706,16 +1710,18 @@ impl ConversationView {
                     .child(key_hint("S")),
             );
         }
+        let question_selector = format!("conversation-question-{id}");
         card = card.when(!question.header.is_empty() || stepped, |d| d.child(top)).child(
             div()
                 .flex()
-                .flex_wrap()
                 .items_baseline()
+                .gap(z(space::TIGHT))
                 .px(z(space::HAIR))
                 .pb(z(space::TIGHT))
                 .text_size(z(tokens::text::TITLE))
-                .child(question.question.clone())
-                .when(question.multi, |d| d.child(div().pl(z(space::TIGHT)).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child("pick any"))),
+                // A bare string in a flex row lays out at its one-line width and runs past the card (t-cnjj6smh).
+                .child(div().debug_selector(move || question_selector).flex_1().min_w_0().child(question.question.clone()))
+                .when(question.multi, |d| d.child(div().flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child("pick any"))),
         );
         let row = |n: usize, o: usize, on: bool| {
             let selector = format!("conversation-option-{id}-{n}-{o}");
@@ -1723,9 +1729,11 @@ impl ConversationView {
                 .id(SharedString::from(selector.clone()))
                 .debug_selector(move || selector)
                 .flex()
-                .items_center()
+                // Top, not centre: a label and its number stay on the first line of a description that wraps.
+                .items_start()
                 .gap(z(space::ROW))
-                .h(z(tokens::size::MENU_ROW))
+                .min_h(z(tokens::size::MENU_ROW))
+                .py(z(space::TIGHT))
                 .px(z(space::STACK))
                 .rounded(z(tokens::radius::MD))
                 .text_size(z(tokens::text::BODY))
@@ -1740,16 +1748,24 @@ impl ConversationView {
                 row(n, o, on)
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| this.pick(&item, &request, &qid, &label, multi, cx)))
-                    .child(div().flex_none().child(option.label.clone()))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(z(tokens::text::DETAIL))
-                            .text_color(c("dim"))
-                            .when(!option.description.is_empty(), |d| d.child(format!("\u{b7} {}", option.description))),
-                    )
+                    // The description sits beside the label while it has room and goes under it otherwise; both wrap, so the
+                    // whole choice reads (t-cnjj6smh).
+                    .child(div().flex().flex_1().min_w_0().flex_wrap().items_start().gap_x(z(space::ROW)).child(div().min_w_0().child(option.label.clone())).when(
+                        !option.description.is_empty(),
+                        |d| {
+                            let selector = format!("conversation-option-text-{id}-{n}-{o}");
+                            d.child(
+                                div()
+                                    .debug_selector(move || selector)
+                                    .flex_1()
+                                    .flex_basis(z(DESCRIPTION_BESIDE))
+                                    .min_w_0()
+                                    .text_size(z(tokens::text::DETAIL))
+                                    .text_color(c("dim"))
+                                    .child(option.description.clone()),
+                            )
+                        },
+                    ))
                     .when(on, |d| d.child(ui::icon(Icon::Check, sidebar_icons::ROW_ICON, c("foreground")))),
             );
         }
@@ -4090,6 +4106,28 @@ mod tests {
         assert_eq!(sent["allow"], false);
         assert!(sent.get("answers").is_none(), "a decline carries no answers: {sent}");
         assert!(sent.get("mode").is_none(), "and never a mode, so it can't read as an interrupt: {sent}");
+    }
+
+    /// t-cnjj6smh: a long question wraps inside the card instead of running past its edge, and a long option
+    /// description wraps under its label instead of ending in an ellipsis. A short option stays one menu row.
+    #[gpui::test]
+    fn a_long_question_and_long_descriptions_wrap_inside_the_card(cx: &mut gpui::TestAppContext) {
+        let long =
+            "#2268's model editor puts a \"Counts toward pass/fail\" switch under every target. Mineral and vitamin rows also keep their own toggle, so a row can show two switches that disagree.";
+        let description =
+            "Replace both toggles with one per-row choice: Off / Show only / Graded. Existing models keep what they show today, and the editor explains the three choices once at the top.";
+        let questions = json!([{"question": long, "header": "2268 UX", "multiSelect": false, "options": [{"label": "One control per row (Recommended)", "description": description}, {"label": "Short", "description": "Fits."}]}]);
+        let (_view, cx) = ask_view(cx, "s-ask-wrap-test", questions);
+        let card = cx.debug_bounds("conversation-question-card-q1").expect("the card");
+        let text = cx.debug_bounds("conversation-question-q1").expect("the question");
+        assert!(text.right() <= card.right(), "the question stays inside the card: {text:?} in {card:?}");
+        assert!(f32::from(text.size.height) > crate::ui::tokens::text::TITLE * 1.5, "and wraps onto more lines: {text:?}");
+
+        let row = cx.debug_bounds("conversation-option-q1-0-0").expect("the long option");
+        let described = cx.debug_bounds("conversation-option-text-q1-0-0").expect("its description");
+        assert!(described.right() <= card.right() && f32::from(row.size.height) > crate::ui::tokens::size::MENU_ROW, "the description wraps in the card: {described:?} in {card:?}");
+        let short = cx.debug_bounds("conversation-option-q1-0-1").expect("the short option");
+        assert_eq!(f32::from(short.size.height), crate::ui::tokens::size::MENU_ROW, "a one-line option is still a menu row");
     }
 
     /// t-uld14ueb: the compact list's rows are menu rows, and the number after the last option goes to Other.
