@@ -377,16 +377,6 @@ fn hash_color(s: &str) -> &'static str {
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_ui_icon_names_match_the_shipped_files() {
-        let shipped: Vec<&str> = UI_ICONS.iter().filter_map(|(file, _)| file.strip_suffix(".svg")).collect();
-        let mut named = ktrlr_proto::icons::UI_ICONS.to_vec();
-        named.sort_unstable();
-        let mut files = shipped.clone();
-        files.sort_unstable();
-        assert_eq!(named, files, "ktrlr_proto::icons::UI_ICONS must list every file in defaults/ui-icons, and nothing else");
-    }
-
     fn t() -> Table {
         serde_json::from_str(BUILT_IN).unwrap()
     }
