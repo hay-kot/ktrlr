@@ -504,6 +504,9 @@ pub(crate) fn reload(runtime: &Rc<ShellRuntime>, view: &Entity<ScriptView>, dire
     if let Some(previous) = previous
         && replacement.as_ref().is_none_or(|replacement| !Rc::ptr_eq(&previous, replacement))
     {
+        if let Some(stranded) = runtime.stranded_application_tasks(&previous) {
+            tracing::warn!("reloading {} stranded script tasks that will never settle ({stranded}); re-register background work from init()", directory.display());
+        }
         runtime.release_application_generation(&previous, cx);
     }
 

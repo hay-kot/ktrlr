@@ -347,9 +347,15 @@ pub(crate) fn cancel_policy(policy: &Rc<Policy>) {
 /// Cancels work owned by exactly one evaluated application incarnation.
 pub(crate) fn cancel_application_generation(generation: &Rc<ApplicationGeneration>) {
     generation.retire();
-    // A pending sleep or awaited task of this generation will never settle
-    // now. Naming them before the drop turns a silent starvation into a log
-    // line; the application re-registers its background work from init().
+    cancel_where(|task| task.application.as_ref().is_some_and(|candidate| Rc::ptr_eq(candidate, generation)));
+}
+
+/// The pending tasks of an application incarnation, by API, as `"2 cx.timer.every(ms, fn)"`; `None` when there are none.
+///
+/// A reload cancels them and they never settle. Naming them turns a silent starvation into a log line, so the
+/// application re-registers its background work from init(). Closing a copy cancels them too, and that is expected,
+/// so only the reload path asks.
+pub(crate) fn stranded_tasks(generation: &Rc<ApplicationGeneration>) -> Option<String> {
     let mut stranded = std::collections::BTreeMap::<&'static str, usize>::new();
     TASKS.with_borrow(|tasks| {
         for task in tasks.values() {
@@ -358,11 +364,7 @@ pub(crate) fn cancel_application_generation(generation: &Rc<ApplicationGeneratio
             }
         }
     });
-    if !stranded.is_empty() {
-        let summary = stranded.iter().map(|(api, n)| format!("{n} {api}")).collect::<Vec<_>>().join(", ");
-        tracing::warn!("a reload stranded script tasks that will never settle ({summary}); re-register background work from init()");
-    }
-    cancel_where(|task| task.application.as_ref().is_some_and(|candidate| Rc::ptr_eq(candidate, generation)));
+    (!stranded.is_empty()).then(|| stranded.iter().map(|(api, n)| format!("{n} {api}")).collect::<Vec<_>>().join(", "))
 }
 
 /// Cancels tasks owned by exactly one retained script view.

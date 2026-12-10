@@ -1737,6 +1737,11 @@ impl ShellRuntime {
         true
     }
 
+    /// What a reload of `application` would leave pending forever, by API; see `scheduler::stranded_tasks`.
+    pub(crate) fn stranded_application_tasks(&self, application: &Rc<ApplicationGeneration>) -> Option<String> {
+        scheduler::stranded_tasks(application)
+    }
+
     pub(crate) fn release_application_generation(&self, application: &Rc<ApplicationGeneration>, cx: &mut impl gpui::AppContext) {
         self.retire_component_app_effects(application, cx);
         self.release_component_states(application);

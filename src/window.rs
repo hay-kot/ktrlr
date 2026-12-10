@@ -10648,6 +10648,10 @@ impl AppWindow {
         if edited.is_empty() {
             return;
         }
+        for name in &edited {
+            let files: Vec<String> = changed.iter().filter(|p| crate::files::mod_of(p).as_deref() == Some(name.as_str())).take(5).map(|p| p.display().to_string()).collect();
+            tracing::info!("mod {name} changed on disk ({}): loading it again", files.join(", "));
+        }
         self.failed_loads.retain(|name| !edited.contains(name));
         // Copies that load now (a new folder, a fixed failed load) already run the
         // saved code: reloading them too would start them twice.

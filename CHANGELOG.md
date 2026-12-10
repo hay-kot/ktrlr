@@ -6,6 +6,7 @@
 
 #### Fixes
 
+- Closing a menu, popup or other mod with a timer running no longer logs "a reload stranded script tasks". A real reload still says what it stranded and now names the mod, and the log says which files made a mod reload.
 - Shipped mods (the sidebar, page bar, menus and the rest) and the app's own screens now run from the app itself instead of copies in `~/.config/ktrlr/mods`. A layout that names a shipped mod always finds it, also on the first start after a mod is renamed. Old copies are removed once if untouched; an edited one becomes `<name>-edited`. A folder in `mods/` with a shipped mod's name runs instead of it, so a clone stays yours.
 
 ### Machines

@@ -219,3 +219,49 @@ fn the_first_command_after_a_reload_reaches_the_new_build(cx: &mut TestAppContex
     crate::clear_exported_modules();
     assert!(text.contains("got:build2:ping"), "the first command was lost: {text}");
 }
+
+/// A copy that closes with a timer running is expected to leave it: only a reload, where the new build must start its
+/// work again from init(), says what it stranded, and names the application. One closing menu or popup once logged
+/// "a reload stranded" each time.
+#[gpui::test]
+fn only_a_reload_reports_stranded_tasks_and_names_the_application(cx: &mut TestAppContext) {
+    let source = "import { View } from \"gpui-kit\";\n\
+                  export default class Ticker extends View {\n\
+                    init(_props, cx) { cx.timer.every(1000, () => {}); }\n\
+                    render() { return \"tick\"; }\n\
+                  }\n";
+    let mut app = App::new(cx, "stranded-log", source);
+    let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let writer = LogWriter(lines.clone());
+    let subscriber = tracing_subscriber::fmt().with_writer(move || writer.clone()).with_ansi(false).finish();
+    let directory = app.directory.clone();
+    tracing::subscriber::with_default(subscriber, || {
+        let closed = app.copies(1).remove(0);
+        app.settle();
+        drop(closed);
+        app.settle();
+        assert!(!String::from_utf8(lines.lock().unwrap().clone()).unwrap().contains("stranded"), "closing a copy is not a reload");
+
+        let view = app.copies(1).remove(0);
+        app.settle();
+        app.save(&view, &source.replace("tick", "tock")).expect("reload");
+        app.settle();
+    });
+    let logged = String::from_utf8(lines.lock().unwrap().clone()).unwrap();
+    assert_eq!(logged.matches("stranded script tasks").count(), 1, "{logged}");
+    assert!(logged.contains(&format!("reloading {} stranded", directory.display())) && logged.contains("cx.timer.every"), "{logged}");
+}
+
+#[derive(Clone)]
+struct LogWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
