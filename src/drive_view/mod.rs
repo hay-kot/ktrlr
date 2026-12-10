@@ -2472,9 +2472,13 @@ mod tests {
         cx.run_until_parked();
         let reads = || fake.reads.load(std::sync::atomic::Ordering::SeqCst);
         let read_once = reads();
+        // Another test's daemon connect counts for every view, and a reconnect reads the document again.
         let change = |project: Option<&str>, paths: &[&str], cx: &mut gpui::VisualTestContext| {
             crate::daemon::count_drive_paths_change_for_test(project, paths);
-            view.update_in(cx, |v, window, cx| v.changed(window, cx));
+            view.update_in(cx, |v, window, cx| {
+                v.connects = crate::daemon::connects();
+                v.changed(window, cx);
+            });
             cx.run_until_parked();
         };
 
