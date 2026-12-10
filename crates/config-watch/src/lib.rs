@@ -172,4 +172,38 @@ mod tests {
             }
         }
     }
+
+    /// The thread owns `reload`, so the closure's sender drops, and the receiver disconnects, only when the thread ends.
+    fn wait_for_the_thread_to_end(rx: &mpsc::Receiver<()>) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(()) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                Err(mpsc::RecvTimeoutError::Timeout) => panic!("the reload thread still runs"),
+            }
+        }
+    }
+
+    #[test]
+    fn dropping_the_watch_ends_its_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let watch = start("config-drop-test", dir.path(), "daemon.json", false, move || tx.send(()).is_ok()).unwrap();
+        rx.recv_timeout(Duration::from_secs(60)).expect("the first read");
+        drop(watch);
+        wait_for_the_thread_to_end(&rx);
+    }
+
+    #[test]
+    fn a_reload_that_returns_false_ends_the_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let _watch = start("config-stop-test", dir.path(), "daemon.json", false, move || {
+            let _ = tx.send(());
+            false
+        })
+        .unwrap();
+        wait_for_the_thread_to_end(&rx);
+    }
 }
