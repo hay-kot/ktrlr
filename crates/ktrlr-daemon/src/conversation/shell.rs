@@ -202,6 +202,43 @@ pub(crate) fn for_agent(agent: Agent, runs: &[Run]) -> String {
         .collect()
 }
 
+/// A run as claude's history keeps it: the command, its output and its error output.
+pub(crate) type ReadRun = (String, String, String);
+
+/// The runs `for_agent` put before a message to claude, read back from its history: each run's row, and the person's
+/// words after them. None when the text does not start with a run. A run of claude's own bash mode is two records,
+/// the input alone and then the output, and stays with `claude::harness_event`.
+pub(crate) fn read_back(text: &str) -> Option<(Vec<ReadRun>, &str)> {
+    let mut runs = Vec::new();
+    let mut rest = text;
+    while let Some(after) = rest.trim_start().strip_prefix("<bash-input>") {
+        let (command, after) = after.split_once("</bash-input>")?;
+        let (stdout, after) = after.trim_start().strip_prefix("<bash-stdout>")?.split_once("</bash-stdout>")?;
+        let (stderr, after) = match after.strip_prefix("<bash-stderr>") {
+            Some(after) => after.split_once("</bash-stderr>")?,
+            None => ("", after),
+        };
+        runs.push((command.to_owned(), stdout.to_owned(), stderr.to_owned()));
+        rest = after;
+    }
+    (!runs.is_empty()).then(|| (runs, rest.trim_start()))
+}
+
+/// The row of a run read back from history: `for_agent` ends the error output with how a run ended when it did not
+/// end well.
+pub(crate) fn history_row(id: &str, command: &str, stdout: &str, stderr: &str) -> Item {
+    let failed = ["(stopped)", "(ended by a signal)"].iter().any(|end| stderr.ends_with(end)) || stderr.rsplit('\n').next().is_some_and(|last| last.starts_with("(exit code "));
+    let output = [stdout.trim_end(), stderr.trim_end()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
+    let mut item = row(id, command);
+    item.streaming = false;
+    item.started_at = None;
+    if let Some(tool) = item.tool.as_mut() {
+        tool.output = output;
+        tool.status = if failed { ToolStatus::Failed } else { ToolStatus::Done };
+    }
+    item
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -231,5 +268,18 @@ mod tests {
         assert_eq!(for_agent(Agent::Codex, &runs[1..]), "Ran `false`\n```\n\n```\n(exit code 1)\n\n");
         let long = run("yes", &"y\n".repeat(TO_AGENT), "", Some(0));
         assert!(for_agent(Agent::Claude, &[long]).contains("characters cut"), "the agent gets at most TO_AGENT characters of a run");
+    }
+
+    #[test]
+    fn claudes_history_gives_back_the_runs_and_the_words_after_them() {
+        let runs = [run("git status", "clean\n", "", Some(0)), run("false", "", "", Some(1))];
+        let text = format!("{}what now?", for_agent(Agent::Claude, &runs));
+        let (read, words) = read_back(&text).unwrap();
+        assert_eq!(read, [("git status".into(), "clean\n".into(), String::new()), ("false".into(), String::new(), "(exit code 1)".into())]);
+        assert_eq!(words, "what now?");
+        let status = |(command, stdout, stderr): &ReadRun| history_row("x", command, stdout, stderr).tool.unwrap().status;
+        assert_eq!((status(&read[0]), status(&read[1])), (ToolStatus::Done, ToolStatus::Failed));
+        assert_eq!(read_back("<bash-input>ls</bash-input>"), None, "claude's own bash mode keeps its input record apart");
+        assert_eq!(read_back("just words"), None);
     }
 }

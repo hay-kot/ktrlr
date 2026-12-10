@@ -872,6 +872,18 @@ fn meta(items: &mut Transcript, record: &Value, content: &Value) -> Vec<String> 
 /// A user record's words: the person's message, or a harness event when claude wrote it (`origin`, or the text's
 /// own markers when the record has no origin).
 fn said(items: &mut Transcript, id: &str, origin: Option<&str>, text: &str, mut images: Vec<ImageRef>) -> Vec<String> {
+    if let Some((runs, words)) = super::shell::read_back(text) {
+        let mut changed = Vec::new();
+        for (n, (command, stdout, stderr)) in runs.iter().enumerate() {
+            let row = format!("{id}-shell-{n}");
+            items.entry(&row, || super::shell::history_row(&row, command, stdout, stderr));
+            changed.push(row);
+        }
+        if !words.is_empty() || !images.is_empty() {
+            changed.extend(said(items, id, origin, words, images));
+        }
+        return changed;
+    }
     if let Some(event) = harness_event(origin, text) {
         items.entry(id, || Item { text: text.to_owned(), event: Some(event), images, ..item(id.to_owned(), ItemKind::Event) });
         return vec![id.to_owned()];
@@ -1600,6 +1612,18 @@ mod tests {
             let kinds: Vec<_> = items.items.iter().map(|i| (i.id.as_str(), i.kind)).collect();
             assert_eq!(kinds, [("toolu_r", ItemKind::Tool)], "{line}");
         }
+    }
+
+    /// t-gl6xmkls: a message that carried the person's `!command` runs reads back as their rows, then the words.
+    #[test]
+    fn a_message_with_shell_runs_reads_back_as_the_runs_and_the_words() {
+        let content = "<bash-input>git status</bash-input>\n<bash-stdout>clean</bash-stdout><bash-stderr></bash-stderr>\n\nwhat now?";
+        let (items, _) = fold(&[json!({"type":"user","uuid":"u1","message":{"role":"user","content":content}})]);
+        let rows: Vec<_> = items.items.iter().map(|i| (i.id.as_str(), i.kind)).collect();
+        assert_eq!(rows, [("u1-shell-0", ItemKind::Tool), ("u1", ItemKind::User)]);
+        let tool = items.items[0].tool.clone().unwrap();
+        assert_eq!((tool.name.as_str(), tool.input["command"].as_str(), tool.output.as_str(), tool.status), ("!", Some("git status"), "clean", ToolStatus::Done));
+        assert_eq!(items.items[1].text, "what now?");
     }
 
     #[test]
