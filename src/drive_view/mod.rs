@@ -4844,7 +4844,7 @@ mod tests {
 
     #[gpui::test]
     fn the_delete_key_in_the_tree_asks_the_window_to_delete_the_cursor_row_and_refuses_a_full_folder(cx: &mut gpui::TestAppContext) {
-        let (shelf, view, events, cx) = shelved(cx, "plans/a.md", &["empty/", "plans/", "plans/a.md", "plans/b.md"]);
+        let (shelf, _, events, cx) = shelved(cx, "plans/a.md", &["empty/", "plans/", "plans/a.md", "plans/b.md"]);
         draw(cx);
         let key = if cfg!(target_os = "macos") { "cmd-backspace" } else { "delete" };
         let last_run = |events: &Events| {

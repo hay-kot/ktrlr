@@ -680,7 +680,7 @@ impl ConversationView {
         // Enter sends and Shift+Enter is a new line. While an input method composes, the platform gives it Enter
         // first, so Enter commits the composition and never sends.
         let composer = cx.new(|cx| TextareaState::new(window, cx).placeholder("Reply").auto_grow(1, 10).submit_on_enter(true));
-        let subscription = cx.subscribe(&composer, |this, composer, event: &InputEvent, cx| match event {
+        let subscription = cx.subscribe(&composer, |this, _, event: &InputEvent, cx| match event {
             InputEvent::PressEnter { secondary: false, shift: false } => {
                 this.pending_send = true;
                 cx.notify();

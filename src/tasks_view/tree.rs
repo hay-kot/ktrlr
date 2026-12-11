@@ -150,7 +150,8 @@ impl<'a> Index<'a> {
 /// The list in display order. A task shows when it matches the segment and
 /// the query, or when something under it does, so a done epic with open work
 /// keeps its place. Collapsed tasks hide their children.
-pub fn rows(items: &BTreeMap<String, Value>, segment: Segment, query: &Query, collapsed: &HashSet<String>) -> Vec<Row> {
+#[cfg(test)]
+fn rows(items: &BTreeMap<String, Value>, segment: Segment, query: &Query, collapsed: &HashSet<String>) -> Vec<Row> {
     rows_of(&Index::new(items), segment, query, collapsed)
 }
 
