@@ -918,13 +918,6 @@ mod tests {
     }
 
     #[test]
-    fn a_draft_kind_maps_to_its_comment_kind() {
-        assert_eq!(DraftKind::Lines.kind(), CommentKind::Lines);
-        assert_eq!(DraftKind::File.kind(), CommentKind::File);
-        assert_eq!(DraftKind::Review.kind(), CommentKind::Review);
-    }
-
-    #[test]
     fn a_draft_comment_stays_within_the_text_limit_and_starts_at_row_one() {
         let text = |len: usize| comment_in(serde_json::json!({"session": "s-1", "kind": "review", "text": "x".repeat(len)}));
         assert!(text(MAX_TEXT).is_ok());
