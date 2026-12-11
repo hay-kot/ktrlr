@@ -50,24 +50,189 @@ pub fn cards(workflow: &Workflow) -> Value {
 }
 
 fn card(kind: &NodeKind) -> (&'static str, &'static str, String) {
-    match kind {
-        NodeKind::Source(Source::Github(github)) => ("pull-request", "GitHub search", format!("{} \u{b7} {}", github.query, short_duration(github.interval))),
-        NodeKind::Source(Source::Exec(exec)) => ("terminal", "Command", format!("{} \u{b7} {}", exec.command, short_duration(exec.interval))),
-        NodeKind::Source(Source::Cron(cron)) => ("clock", "Schedule", cron.schedule.clone()),
+    let summary = match kind {
+        NodeKind::Source(Source::Github(github)) => format!("{} \u{b7} {}", github.query, short_duration(github.interval)),
+        NodeKind::Source(Source::Exec(exec)) => format!("{} \u{b7} {}", exec.command, short_duration(exec.interval)),
+        NodeKind::Source(Source::Cron(cron)) => cron.schedule.clone(),
         NodeKind::Script(script) => {
             let lines = script.code.lines().filter(|line| !line.trim().is_empty()).count();
             let outputs = if script.outputs == 1 { "1 output".to_owned() } else { format!("{} outputs", script.outputs) };
-            ("code", "Script", format!("{outputs} \u{b7} {lines} {}", if lines == 1 { "line" } else { "lines" }))
+            format!("{outputs} \u{b7} {lines} {}", if lines == 1 { "line" } else { "lines" })
         }
-        NodeKind::Deliver(deliver) => ("inbox", "Inbox", deliver.inbox.clone()),
-        NodeKind::Notify(notify) => ("bell", "Notification", notify.title.clone()),
-        NodeKind::Start(Start::Chat(chat)) => ("chat", "Chat", on_machine(&chat.workspace, chat.machine.as_deref())),
+        NodeKind::Deliver(deliver) => deliver.inbox.clone(),
+        NodeKind::Notify(notify) => notify.title.clone(),
+        NodeKind::Start(Start::Chat(chat)) => on_machine(&chat.workspace, chat.machine.as_deref()),
         NodeKind::Start(Start::Session(session)) => {
             let what = match &session.agent {
                 Some(agent) => format!("{agent} \u{b7} {}", session.remote),
                 None => session.remote.clone(),
             };
-            ("play", "Session", on_machine(&what, session.machine.as_deref()))
+            on_machine(&what, session.machine.as_deref())
+        }
+    };
+    let info = node_type(type_name(kind)).expect("every node kind is in NODE_TYPES");
+    (info.icon, info.label, summary)
+}
+
+fn type_name(kind: &NodeKind) -> &'static str {
+    match kind {
+        NodeKind::Source(source) => source.type_name(),
+        NodeKind::Script(_) => "script",
+        NodeKind::Deliver(_) => "deliver",
+        NodeKind::Notify(_) => "notify",
+        NodeKind::Start(Start::Chat(_)) => "chat",
+        NodeKind::Start(Start::Session(_)) => "session",
+    }
+}
+
+/// A node type as a palette lists it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NodeType {
+    /// The `type` a workflow file writes.
+    pub name: &'static str,
+    pub label: &'static str,
+    /// The card's icon name (see `cards`).
+    pub icon: &'static str,
+    /// `Sources`, `Logic`, `Deliver` or `Start work`, in that order.
+    pub group: &'static str,
+    /// What the node does, in one sentence.
+    pub about: &'static str,
+    pub inputs: usize,
+}
+
+/// Every node type this version reads, grouped as a palette shows them.
+pub const NODE_TYPES: &[NodeType] = &[
+    NodeType { name: "github", label: "GitHub search", icon: "pull-request", group: "Sources", about: "Polls a GitHub search.", inputs: 0 },
+    NodeType { name: "exec", label: "Command", icon: "terminal", group: "Sources", about: "Runs a command and reads JSON items from it.", inputs: 0 },
+    NodeType { name: "cron", label: "Schedule", icon: "clock", group: "Sources", about: "Sends one message each time a cron schedule comes due.", inputs: 0 },
+    NodeType { name: "script", label: "Script", icon: "code", group: "Logic", about: "Runs JavaScript over each message to drop, change or route it.", inputs: 1 },
+    NodeType { name: "deliver", label: "Inbox", icon: "inbox", group: "Deliver", about: "Puts each message into an inbox.", inputs: 1 },
+    NodeType { name: "notify", label: "Notification", icon: "bell", group: "Deliver", about: "Raises a notification for each new item.", inputs: 1 },
+    NodeType { name: "chat", label: "Chat", icon: "chat", group: "Start work", about: "Starts an unattended chat in a workspace.", inputs: 1 },
+    NodeType { name: "session", label: "Session", icon: "play", group: "Start work", about: "Clones a repo and starts a code session.", inputs: 1 },
+];
+
+pub fn node_type(name: &str) -> Option<&'static NodeType> {
+    NODE_TYPES.iter().find(|t| t.name == name)
+}
+
+/// The fields a new node of `name` starts with: the least that passes the checks, so a node dropped on a canvas runs, or says
+/// what is missing on its card. `inbox` is the inbox a new deliver node names.
+pub fn default_fields(name: &str, inbox: &str) -> Map<String, Value> {
+    let fields = match name {
+        "github" => json!({"query": "is:open is:pr author:@me", "interval": "5m"}),
+        "exec" => json!({"command": "echo '[]'", "timeout": "30s", "interval": "5m"}),
+        "cron" => json!({"schedule": "0 9 * * 1-5"}),
+        "script" => json!({"code": "return msg;\n"}),
+        "deliver" => json!({"inbox": inbox}),
+        "notify" => json!({"title": crate::workflow::DEFAULT_NOTIFY_TITLE}),
+        "chat" => json!({"workspace": "personal", "prompt": "{{ title }}"}),
+        "session" => json!({"remote": "git@github.com:{{ repo }}.git", "prompt": "{{ title }}"}),
+        _ => json!({}),
+    };
+    fields.as_object().cloned().unwrap_or_default()
+}
+
+/// One change to a workflow's graph (`workflow.change`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Change {
+    /// A new node. `id` defaults to `<type>-<n>`, the first free one; `fields` default to `default_fields`.
+    AddNode {
+        kind: String,
+        id: Option<String>,
+        pos: Option<[f64; 2]>,
+        fields: Option<Map<String, Value>>,
+    },
+    /// A node and every wire to or from it.
+    RemoveNode {
+        id: String,
+    },
+    AddWire {
+        from: String,
+        out: u32,
+        to: String,
+    },
+    RemoveWire {
+        from: String,
+        out: u32,
+        to: String,
+    },
+    MoveNode {
+        id: String,
+        pos: [f64; 2],
+    },
+}
+
+/// Applies `change` to a graph as `from_text` answers it. Answers the id of a node it added. `inbox` is what a new deliver node
+/// names. The caller checks the whole workflow after: this only refuses what it can tell from the graph.
+pub fn apply(graph: &mut Value, change: &Change, inbox: &str) -> Result<Option<String>, String> {
+    let nodes = graph["nodes"].as_array().cloned().unwrap_or_default();
+    let find = |id: &str| nodes.iter().find(|n| n["id"] == id).cloned();
+    let outputs_of = |node: &Value| -> usize {
+        match node_type(node["type"].as_str().unwrap_or_default()) {
+            Some(t) if t.group == "Sources" => 1,
+            Some(t) if t.name == "script" => node["fields"]["outputs"].as_u64().map_or(1, |n| n as usize),
+            _ => 0,
+        }
+    };
+    let wire_eq = |wire: &Value, from: &str, out: u32, to: &str| wire["from"] == from && wire["to"] == to && wire["out"].as_u64().unwrap_or(0) == u64::from(out);
+    if !graph["wires"].is_array() {
+        graph["wires"] = json!([]);
+    }
+    match change {
+        Change::AddNode { kind, id, pos, fields } => {
+            if node_type(kind).is_none() {
+                return Err(format!("{kind:?} is not a node type: {}", NODE_TYPES.iter().map(|t| t.name).collect::<Vec<_>>().join(", ")));
+            }
+            let id = match id {
+                Some(id) if find(id).is_some() => return Err(format!("node {id:?} exists")),
+                Some(id) => id.clone(),
+                None => (1..).map(|n| format!("{kind}-{n}")).find(|id| find(id).is_none()).expect("a free id"),
+            };
+            let fields = fields.clone().unwrap_or_else(|| default_fields(kind, inbox));
+            let node = json!({"id": id, "type": kind, "description": null, "pos": pos.map(|p| json!([p[0].round(), p[1].round()])), "fields": fields});
+            graph["nodes"].as_array_mut().ok_or("graph.nodes is a list")?.push(node);
+            Ok(Some(id))
+        }
+        Change::RemoveNode { id } => {
+            find(id).ok_or_else(|| format!("no node {id:?}"))?;
+            graph["nodes"].as_array_mut().ok_or("graph.nodes is a list")?.retain(|n| n["id"] != id.as_str());
+            graph["wires"].as_array_mut().expect("wires is a list").retain(|w| w["from"] != id.as_str() && w["to"] != id.as_str());
+            Ok(None)
+        }
+        Change::AddWire { from, out, to } => {
+            let source = find(from).ok_or_else(|| format!("no node {from:?}"))?;
+            let target = find(to).ok_or_else(|| format!("no node {to:?}"))?;
+            let outputs = outputs_of(&source);
+            if *out as usize >= outputs {
+                return Err(if outputs == 0 { format!("node {from:?} has no output") } else { format!("node {from:?} has outputs 0 to {}", outputs - 1) });
+            }
+            if node_type(target["type"].as_str().unwrap_or_default()).is_none_or(|t| t.inputs == 0) {
+                return Err(format!("node {to:?} takes no input"));
+            }
+            if from == to {
+                return Err("a wire joins two nodes".into());
+            }
+            let wires = graph["wires"].as_array_mut().expect("wires is a list");
+            if wires.iter().any(|w| wire_eq(w, from, *out, to)) {
+                return Err(format!("{from} already wires to {to}"));
+            }
+            wires.push(if *out == 0 { json!({"from": from, "to": to}) } else { json!({"from": from, "out": out, "to": to}) });
+            Ok(None)
+        }
+        Change::RemoveWire { from, out, to } => {
+            let wires = graph["wires"].as_array_mut().expect("wires is a list");
+            let before = wires.len();
+            wires.retain(|w| !wire_eq(w, from, *out, to));
+            if wires.len() == before {
+                return Err(format!("no wire from {from} (output {out}) to {to}"));
+            }
+            Ok(None)
+        }
+        Change::MoveNode { id, pos } => {
+            let node = graph["nodes"].as_array_mut().ok_or("graph.nodes is a list")?.iter_mut().find(|n| n["id"] == id.as_str()).ok_or_else(|| format!("no node {id:?}"))?;
+            node["pos"] = json!([pos[0].round(), pos[1].round()]);
+            Ok(None)
         }
     }
 }
@@ -118,7 +283,7 @@ pub fn from_text(id: &str, text: &str) -> Result<Value, String> {
 }
 
 /// The YAML of a graph: `name`, `description`, then the nodes in the given order (`id`, `type`, `description`, the fields in the order of their definition, `pos`
-/// inline), a script's `code` as a `|` block, then the wires as flow mappings. Only the shape is checked here; `workflow::parse` checks
+/// inline), a script's `code` and any other text over several lines as a `|` block, then the wires as flow mappings. Only the shape is checked here; `workflow::parse` checks
 /// the rest when the caller reads the text back.
 pub fn to_text(graph: &Value) -> Result<String, String> {
     let graph = graph.as_object().ok_or("graph is an object: {name, nodes, wires}")?;
@@ -213,7 +378,7 @@ fn write_node(out: &mut String, node: &Value) -> Result<(), String> {
         let Some(value) = fields.get(key).filter(|value| !value.is_null()) else { continue };
         let is_code = kind == "script" && key == "code";
         match value {
-            Value::String(code) if is_code && block_safe(code) => write_block(out, "    ", key, code),
+            Value::String(text) if (is_code || text.contains('\n')) && block_safe(text) => write_block(out, "    ", key, text),
             Value::String(text) => out.push_str(&format!("    {key}: {}\n", scalar(text))),
             other => out.push_str(&format!("    {key}: {other}\n")),
         }
@@ -516,5 +681,83 @@ mod tests {
         assert_eq!(drawn["builds"]["summary"], "./list.sh \u{b7} 90s");
         assert_eq!((drawn["morning"]["icon"].as_str(), drawn["morning"]["summary"].as_str()), (Some("clock"), Some("0 9 * * 1-5")));
         assert_eq!((drawn["ping"]["icon"].as_str(), drawn["ping"]["summary"].as_str()), (Some("bell"), Some("{{ title }}")));
+    }
+    fn graph_of(text: &str) -> Value {
+        from_text("work", text).unwrap()
+    }
+
+    /// The graph's text after the changes, checked as a workflow.
+    fn changed(changes: &[Change]) -> (String, Vec<Option<String>>) {
+        let mut graph = graph_of(WORKFLOW);
+        let added = changes.iter().map(|c| apply(&mut graph, c, "in-new").unwrap()).collect();
+        let text = to_text(&graph).unwrap();
+        workflow::parse("work", &text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        (text, added)
+    }
+
+    #[test]
+    fn a_new_node_gets_a_free_id_its_type_defaults_and_its_place() {
+        let add = |kind: &str| Change::AddNode { kind: kind.into(), id: None, pos: Some([240.4, 96.0]), fields: None };
+        let (text, added) = changed(&[add("deliver"), add("deliver"), add("script")]);
+        assert_eq!(added, [Some("deliver-1".into()), Some("deliver-2".into()), Some("script-1".into())]);
+        assert!(text.contains("  - id: deliver-2\n    type: deliver\n    inbox: in-new\n    pos: [240, 96]\n"), "{text}");
+        assert!(text.contains("  - id: script-1\n    type: script\n    code: |\n      return msg;\n"), "{text}");
+    }
+
+    #[test]
+    fn every_node_type_starts_with_fields_that_pass_the_checks() {
+        for t in NODE_TYPES {
+            let mut graph = json!({"name": "New", "nodes": [], "wires": []});
+            apply(&mut graph, &Change::AddNode { kind: t.name.into(), id: None, pos: None, fields: None }, "in-new").unwrap();
+            let text = to_text(&graph).unwrap();
+            workflow::parse("new", &text).unwrap_or_else(|e| panic!("{}: {e}\n{text}", t.name));
+            assert_eq!(cards(&workflow::parse("new", &text).unwrap())[format!("{}-1", t.name)]["icon"], t.icon);
+        }
+    }
+
+    #[test]
+    fn wires_join_an_output_to_an_input_once_and_go_with_their_node() {
+        let wire = |from: &str, out: u32, to: &str| Change::AddWire { from: from.into(), out, to: to.into() };
+        let add = Change::AddNode { kind: "notify".into(), id: Some("ping".into()), pos: None, fields: None };
+        let (text, _) = changed(&[add.clone(), wire("split", 1, "ping")]);
+        assert!(text.contains("  - { from: split, out: 1, to: ping }\n"), "{text}");
+
+        let mut graph = graph_of(WORKFLOW);
+        apply(&mut graph, &add, "in-new").unwrap();
+        for (change, error) in [
+            (wire("split", 2, "ping"), "node \"split\" has outputs 0 to 1"),
+            (wire("mine", 0, "ping"), "node \"mine\" has no output"),
+            (wire("split", 0, "prs"), "node \"prs\" takes no input"),
+            (wire("prs", 0, "split"), "prs already wires to split"),
+            (wire("prs", 0, "ghost"), "no node \"ghost\""),
+        ] {
+            assert_eq!(apply(&mut graph, &change, "in-new").unwrap_err(), error);
+        }
+        apply(&mut graph, &wire("split", 1, "ping"), "in-new").unwrap();
+        apply(&mut graph, &Change::RemoveNode { id: "ping".into() }, "in-new").unwrap();
+        assert!(graph["wires"].as_array().unwrap().iter().all(|w| w["to"] != "ping"), "a node's wires go with it");
+        apply(&mut graph, &Change::RemoveWire { from: "prs".into(), out: 0, to: "split".into() }, "in-new").unwrap();
+        assert!(apply(&mut graph, &Change::RemoveWire { from: "prs".into(), out: 0, to: "split".into() }, "in-new").is_err());
+    }
+
+    #[test]
+    fn a_change_round_trips_the_rest_of_the_file_and_keeps_scripts_as_blocks() {
+        let (text, _) = changed(&[Change::MoveNode { id: "split".into(), pos: [300.0, 48.0] }]);
+        let before = workflow::parse("work", WORKFLOW).unwrap();
+        let after = workflow::parse("work", &text).unwrap();
+        assert_eq!(after.wires, before.wires);
+        assert_eq!(after.nodes.len(), before.nodes.len());
+        assert_eq!(after.node("split").unwrap().pos, Some([300.0, 48.0]));
+        assert!(text.contains("    code: |\n      if (msg.draft) return null;\n\n      return [msg, null];\n"), "{text}");
+        assert_eq!(to_text(&graph_of(&text)).unwrap(), text, "a second write changes nothing");
+    }
+
+    #[test]
+    fn text_over_several_lines_is_a_block_in_any_field() {
+        let mut graph = json!({"name": "New", "nodes": [], "wires": []});
+        let fields = json!({"workspace": "personal", "prompt": "Look at {{ title }}.\nThen fix it.\n"}).as_object().cloned();
+        apply(&mut graph, &Change::AddNode { kind: "chat".into(), id: None, pos: None, fields }, "").unwrap();
+        let text = to_text(&graph).unwrap();
+        assert!(text.contains("    prompt: |\n      Look at {{ title }}.\n      Then fix it.\n"), "{text}");
     }
 }

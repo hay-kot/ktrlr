@@ -176,6 +176,8 @@ Every command but `list` takes `--machine`. For the input of each op, see the [p
 | `ktrl workflow create <title> --plugin <plugin>` | Make an empty workflow. |
 | `ktrl workflow get <workflow>` | Text, path and graph. |
 | `ktrl workflow put <workflow> --text <yaml>` | Check, write and apply. |
+| `ktrl workflow change <workflow> --changes <json>` | Add, remove, wire or move nodes in one write. The file is written again from its graph: scripts and other text over several lines stay `|` blocks, and comments go. |
+| `ktrl workflow node_types` | The node types a machine runs, with the fields a new node starts with. |
 | `ktrl workflow preview <workflow>` | Run without a save. `--input` replaces a source's messages. |
 | `ktrl workflow refresh --workflow <workflow>` | Poll now. `--inbox` polls the workflows of an inbox. |
 | `ktrl workflow run <workflow> <node>` | Run a chat or session node that a cron feeds. |

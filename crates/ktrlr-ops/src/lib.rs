@@ -245,6 +245,8 @@ impl Catalog {
                 info::<core::workflow::WorkflowRename>(),
                 info::<core::workflow::WorkflowGet>(),
                 info::<core::workflow::WorkflowPut>(),
+                info::<core::workflow::WorkflowChange>(),
+                info::<core::workflow::WorkflowNodeTypes>(),
                 info::<core::workflow::WorkflowRefresh>(),
                 info::<core::workflow::WorkflowRun>(),
                 info::<core::workflow::WorkflowPreview>(),

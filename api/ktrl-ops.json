@@ -57023,6 +57023,219 @@
     },
     {
       "effect": "write",
+      "guidance": "Applies the changes in order to the workflow's graph and writes the file once, with the same checks as workflow.put: a change that fails, or a result that fails the checks, writes nothing. The file is written again from its graph: keys keep a fixed order, text over several lines (a script's code, a prompt) stays a | block, and comments are dropped. Answers the ids of the nodes it added. To undo, send the opposite change: remove_node for an add_node, remove_wire for an add_wire.",
+      "input_schema": {
+        "$defs": {
+          "WorkflowChangeItem": {
+            "description": "One change to a workflow's graph.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "Add a node. `id` defaults to `<type>-<n>`, the first free one. `fields` default to what `workflow.node_types` says a new node starts with. `pos` is `[x, y]` on the canvas.",
+                "properties": {
+                  "fields": {
+                    "additionalProperties": true,
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "op": {
+                    "const": "add_node",
+                    "type": "string"
+                  },
+                  "pos": {
+                    "items": {
+                      "format": "double",
+                      "type": "number"
+                    },
+                    "maxItems": 2,
+                    "minItems": 2,
+                    "type": [
+                      "array",
+                      "null"
+                    ]
+                  },
+                  "type": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "op",
+                  "type"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Remove a node and every wire to or from it.",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "op": {
+                    "const": "remove_node",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "op",
+                  "id"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Wire output `out` (default 0) of `from` to the input of `to`.",
+                "properties": {
+                  "from": {
+                    "type": "string"
+                  },
+                  "op": {
+                    "const": "add_wire",
+                    "type": "string"
+                  },
+                  "out": {
+                    "default": 0,
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "to": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "op",
+                  "from",
+                  "to"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "from": {
+                    "type": "string"
+                  },
+                  "op": {
+                    "const": "remove_wire",
+                    "type": "string"
+                  },
+                  "out": {
+                    "default": 0,
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "to": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "op",
+                  "from",
+                  "to"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Put a node at `pos`, `[x, y]` on the canvas.",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "op": {
+                    "const": "move_node",
+                    "type": "string"
+                  },
+                  "pos": {
+                    "items": {
+                      "format": "double",
+                      "type": "number"
+                    },
+                    "maxItems": 2,
+                    "minItems": 2,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "op",
+                  "id",
+                  "pos"
+                ],
+                "type": "object"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "changes": {
+            "description": "The changes, in order, as a JSON list: `[{\"op\": \"add_node\", \"type\": \"notify\", \"pos\": [480, 120]}, {\"op\": \"add_wire\", \"from\": \"prs\", \"to\": \"notify-1\"}]`.",
+            "items": {
+              "$ref": "#/$defs/WorkflowChangeItem"
+            },
+            "type": "array"
+          },
+          "machine": {
+            "description": "The machine that holds the workflow. Default: the machine part of the id, else `local`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "workflow": {
+            "description": "The workflow, as `<machine>/<id>` or `<id>`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workflow",
+          "changes"
+        ],
+        "title": "WorkflowChangeIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "workflow.change",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "added": {
+            "description": "The ids of the nodes `add_node` made, in the order of the changes.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "id": {
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "machine",
+          "added"
+        ],
+        "title": "WorkflowChangeOut",
+        "type": "object"
+      },
+      "summary": "Add, remove, wire or move a workflow's nodes",
+      "toolset": "workflow"
+    },
+    {
+      "effect": "write",
       "guidance": "Writes `workflows/<id>.yaml` with the title and no nodes, and answers the id. Add nodes with workflow.put.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -57793,6 +58006,95 @@
         "type": "object"
       },
       "summary": "Turn the old inbox sheets into workflows and inboxes with generated ids",
+      "toolset": "workflow"
+    },
+    {
+      "effect": "read",
+      "guidance": "Answers every node type the machine's daemon reads, grouped for a palette, with the fields a new node of the type starts with. A machine on an older version lists only what it runs.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "description": "The machine whose node types to list. Default: `local`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "WorkflowNodeTypesIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "workflow.node_types",
+      "output_schema": {
+        "$defs": {
+          "WorkflowNodeType": {
+            "properties": {
+              "about": {
+                "description": "What the node does, in one sentence.",
+                "type": "string"
+              },
+              "fields": {
+                "additionalProperties": true,
+                "description": "The fields a new node starts with (workflow.change's add_node without fields).",
+                "type": "object"
+              },
+              "group": {
+                "description": "`Sources`, `Logic`, `Deliver` or `Start work`.",
+                "type": "string"
+              },
+              "icon": {
+                "description": "The card's icon, as in workflow.get's `cards`.",
+                "type": "string"
+              },
+              "inputs": {
+                "description": "0 for a source, else 1.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "label": {
+                "type": "string"
+              },
+              "type": {
+                "description": "The `type` a workflow file writes.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "label",
+              "icon",
+              "group",
+              "about",
+              "inputs",
+              "fields"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "type": "string"
+          },
+          "types": {
+            "description": "In palette order: by group, then as listed.",
+            "items": {
+              "$ref": "#/$defs/WorkflowNodeType"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "machine",
+          "types"
+        ],
+        "title": "WorkflowNodeTypesOut",
+        "type": "object"
+      },
+      "summary": "List the node types a machine's workflows can use",
       "toolset": "workflow"
     },
     {

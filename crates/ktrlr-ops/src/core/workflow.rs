@@ -414,6 +414,148 @@ impl Op for WorkflowPut {
     type Out = WorkflowPutOut;
 }
 
+/// One change to a workflow's graph.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum WorkflowChangeItem {
+    /// Add a node. `id` defaults to `<type>-<n>`, the first free one. `fields` default to what `workflow.node_types` says a new node starts with. `pos` is `[x, y]` on the canvas.
+    AddNode {
+        #[serde(rename = "type")]
+        kind: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pos: Option<[f64; 2]>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fields: Option<Map<String, Value>>,
+    },
+    /// Remove a node and every wire to or from it.
+    RemoveNode { id: String },
+    /// Wire output `out` (default 0) of `from` to the input of `to`.
+    AddWire {
+        from: String,
+        #[serde(default)]
+        out: u32,
+        to: String,
+    },
+    RemoveWire {
+        from: String,
+        #[serde(default)]
+        out: u32,
+        to: String,
+    },
+    /// Put a node at `pos`, `[x, y]` on the canvas.
+    MoveNode { id: String, pos: [f64; 2] },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct WorkflowChangeIn {
+    /// The workflow, as `<machine>/<id>` or `<id>`.
+    #[arg(index = 1)]
+    pub workflow: String,
+    /// The changes, in order, as a JSON list: `[{"op": "add_node", "type": "notify", "pos": [480, 120]}, {"op": "add_wire", "from": "prs", "to": "notify-1"}]`.
+    #[arg(long, value_name = "JSON", value_parser = parse_changes)]
+    pub changes: Vec<WorkflowChangeItem>,
+    /// The machine that holds the workflow. Default: the machine part of the id, else `local`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub machine: Option<String>,
+}
+
+fn parse_changes(text: &str) -> Result<Vec<WorkflowChangeItem>, String> {
+    serde_json::from_str(text).map_err(|e| format!("changes is a JSON list of {{\"op\": \"add_node\" | \"remove_node\" | \"add_wire\" | \"remove_wire\" | \"move_node\", ...}}: {e}"))
+}
+
+impl Validate for WorkflowChangeIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check_machine(&self.machine)?;
+        check_workflow(&self.workflow)?;
+        if self.changes.is_empty() {
+            return Err(invalid("give at least one change"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct WorkflowChangeOut {
+    pub id: String,
+    pub machine: String,
+    /// The ids of the nodes `add_node` made, in the order of the changes.
+    pub added: Vec<String>,
+}
+
+pub struct WorkflowChange;
+
+impl Op for WorkflowChange {
+    const SPEC: Spec = Spec {
+        name: "workflow.change",
+        effect: Effect::Write,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Add, remove, wire or move a workflow's nodes",
+        guidance: "Applies the changes in order to the workflow's graph and writes the file once, with the same checks as workflow.put: a change that fails, or a result that fails the checks, writes nothing. \
+                   The file is written again from its graph: keys keep a fixed order, text over several lines (a script's code, a prompt) stays a | block, and comments are dropped. \
+                   Answers the ids of the nodes it added. To undo, send the opposite change: remove_node for an add_node, remove_wire for an add_wire.",
+    };
+    type In = WorkflowChangeIn;
+    type Out = WorkflowChangeOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct WorkflowNodeTypesIn {
+    /// The machine whose node types to list. Default: `local`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub machine: Option<String>,
+}
+
+impl Validate for WorkflowNodeTypesIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check_machine(&self.machine)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct WorkflowNodeType {
+    /// The `type` a workflow file writes.
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub label: String,
+    /// The card's icon, as in workflow.get's `cards`.
+    pub icon: String,
+    /// `Sources`, `Logic`, `Deliver` or `Start work`.
+    pub group: String,
+    /// What the node does, in one sentence.
+    pub about: String,
+    /// 0 for a source, else 1.
+    pub inputs: usize,
+    /// The fields a new node starts with (workflow.change's add_node without fields).
+    pub fields: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct WorkflowNodeTypesOut {
+    pub machine: String,
+    /// In palette order: by group, then as listed.
+    pub types: Vec<WorkflowNodeType>,
+}
+
+pub struct WorkflowNodeTypes;
+
+impl Op for WorkflowNodeTypes {
+    const SPEC: Spec = Spec {
+        name: "workflow.node_types",
+        effect: Effect::Read,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "List the node types a machine's workflows can use",
+        guidance: "Answers every node type the machine's daemon reads, grouped for a palette, with the fields a new node of the type starts with. A machine on an older version lists only what it runs.",
+    };
+    type In = WorkflowNodeTypesIn;
+    type Out = WorkflowNodeTypesOut;
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct WorkflowPreviewIn {
     /// The workflow, as `<machine>/<id>` or `<id>`.

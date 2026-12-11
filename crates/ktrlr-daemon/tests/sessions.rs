@@ -6764,6 +6764,46 @@ fn a_preview_runs_a_workflow_on_the_last_poll_and_commits_nothing() {
     assert_eq!(kind(&conn.call("workflow.preview", json!({"workflow": "personal:work", "input": {"by-repo": []}})).unwrap_err()), "invalid");
 }
 
+/// t-bu2552hy: the palette's drop and wire go through workflow.change, which writes the file once and refuses a bad change whole.
+#[test]
+fn workflow_change_adds_wires_and_undoes_nodes_and_writes_nothing_on_a_bad_change() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    fake_search_gh(&h, &repo_answer(&[("acme/app", 7, "Add inbox")]));
+    let (app, other) = (new_inbox(&mut conn, "App"), new_inbox(&mut conn, "Other"));
+    conn.call("workflow.put", json!({"workflow": "personal:work", "text": split_workflow(&app, &other, SPLIT_BY_REPO)})).unwrap();
+
+    let types = conn.call("workflow.node_types", json!({})).unwrap();
+    let names: Vec<&str> = types["types"].as_array().unwrap().iter().map(|t| t["type"].as_str().unwrap()).collect();
+    assert_eq!(names, ["github", "exec", "cron", "script", "deliver", "notify", "chat", "session"], "{types}");
+    assert_eq!(types["types"][4]["fields"]["inbox"], app.as_str(), "a new deliver node names the first inbox: {types}");
+
+    let changed = conn
+        .call(
+            "workflow.change",
+            json!({"workflow": "personal:work", "changes": [
+                {"op": "add_node", "type": "notify", "pos": [480, 120]},
+                {"op": "add_wire", "from": "by-repo", "out": 1, "to": "notify-1"}
+            ]}),
+        )
+        .unwrap();
+    assert_eq!(changed["added"], json!(["notify-1"]), "{changed}");
+    let got = conn.call("workflow.get", json!({"workflow": "personal:work"})).unwrap();
+    assert_eq!(got["error"], Value::Null, "{got}");
+    let text = got["text"].as_str().unwrap();
+    assert!(text.contains("  - id: notify-1\n    type: notify\n") && text.contains("pos: [480, 120]") && text.contains("{ from: by-repo, out: 1, to: notify-1 }"), "{text}");
+    assert!(text.contains("    code: |\n"), "the script stays a block: {text}");
+
+    let bad = conn.call("workflow.change", json!({"workflow": "personal:work", "changes": [{"op": "remove_node", "id": "notify-1"}, {"op": "add_wire", "from": "app", "to": "prs"}]})).unwrap_err();
+    assert_eq!(kind(&bad), "invalid");
+    assert_eq!(conn.call("workflow.get", json!({"workflow": "personal:work"})).unwrap()["text"], text, "a refused change writes nothing");
+
+    conn.call("workflow.change", json!({"workflow": "personal:work", "changes": [{"op": "remove_node", "id": "notify-1"}]})).unwrap();
+    let undone = conn.call("workflow.get", json!({"workflow": "personal:work"})).unwrap();
+    assert!(undone["graph"]["nodes"].as_array().unwrap().iter().all(|n| n["id"] != "notify-1"), "{undone}");
+    assert!(undone["graph"]["wires"].as_array().unwrap().iter().all(|w| w["to"] != "notify-1"), "{undone}");
+}
+
 #[test]
 fn a_workflow_reads_as_a_graph_with_descriptions_and_its_file_path() {
     let h = Harness::start();

@@ -31,9 +31,10 @@ use ktrlr_ops::core::inbox::{
 };
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_ops::core::workflow::{
-    NodeCard, NodePorts, PreviewNode, PreviewPort, SourceRow, WorkflowCreate, WorkflowCreateIn, WorkflowCreateOut, WorkflowDelete, WorkflowDeleteIn, WorkflowDeleteOut, WorkflowGet, WorkflowGetIn,
-    WorkflowGetOut, WorkflowGraph, WorkflowList, WorkflowListIn, WorkflowListOut, WorkflowMigrate, WorkflowPreview, WorkflowPreviewIn, WorkflowPreviewOut, WorkflowPut, WorkflowPutIn, WorkflowPutOut,
-    WorkflowRefresh, WorkflowRefreshIn, WorkflowRefreshOut, WorkflowRename, WorkflowRenameIn, WorkflowRow, WorkflowRun, WorkflowRunIn, WorkflowRunOut,
+    NodeCard, NodePorts, PreviewNode, PreviewPort, SourceRow, WorkflowChange, WorkflowChangeIn, WorkflowChangeItem, WorkflowChangeOut, WorkflowCreate, WorkflowCreateIn, WorkflowCreateOut,
+    WorkflowDelete, WorkflowDeleteIn, WorkflowDeleteOut, WorkflowGet, WorkflowGetIn, WorkflowGetOut, WorkflowGraph, WorkflowList, WorkflowListIn, WorkflowListOut, WorkflowMigrate, WorkflowNodeType,
+    WorkflowNodeTypes, WorkflowNodeTypesOut, WorkflowPreview, WorkflowPreviewIn, WorkflowPreviewOut, WorkflowPut, WorkflowPutIn, WorkflowPutOut, WorkflowRefresh, WorkflowRefreshIn,
+    WorkflowRefreshOut, WorkflowRename, WorkflowRenameIn, WorkflowRow, WorkflowRun, WorkflowRunIn, WorkflowRunOut,
 };
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use notify::{RecursiveMode, Watcher};
@@ -89,6 +90,8 @@ pub fn inbox_handlers(router: &mut Router) {
     router.bind_free::<WorkflowRename>(|inner, _, input| workflow_rename(inner, &input));
     router.bind_free::<WorkflowGet>(|inner, _, input| workflow_get(inner, &input));
     router.bind_free::<WorkflowPut>(|inner, _, input| workflow_put(inner, &input));
+    router.bind_free::<WorkflowChange>(|inner, _, input| workflow_change(inner, &input));
+    router.bind_free::<WorkflowNodeTypes>(|inner, _, _| Ok(node_types(inner)));
     router.bind_free::<WorkflowPreview>(|inner, _, input| preview(inner, &input));
     router.bind_free::<WorkflowMigrate>(|inner, _, input| crate::inbox_migrate::migrate(inner, &input));
 }
@@ -1389,6 +1392,55 @@ fn workflow_get(inner: &Arc<Inner>, input: &WorkflowGetIn) -> Result<WorkflowGet
         errors
     };
     Ok(WorkflowGetOut { id: id.to_owned(), machine: LOCAL.to_owned(), path: absolute_path(&path), text, error, graph, ports, cards, node_errors })
+}
+
+/// The inbox a new deliver node names: the machine's first inbox, else a placeholder its card flags as missing.
+fn first_inbox(inner: &Inner) -> String {
+    let state = inner.state();
+    state.inbox.store.inboxes().ok().and_then(|inboxes| inboxes.first().map(|inbox| inbox.id.clone())).unwrap_or_else(|| "in-new".to_owned())
+}
+
+fn workflow_change(inner: &Arc<Inner>, input: &WorkflowChangeIn) -> Result<WorkflowChangeOut, RpcError> {
+    let id = own_id(&input.workflow);
+    if !workflow::valid_id(id) {
+        return Err(no_workflow(inner, id));
+    }
+    let path = writable_file(inner, id)?.path;
+    let text = read_workflow_file(inner, id, &path)?;
+    let mut graph = graph::from_text(id, &text).map_err(|e| invalid_workflow(format!("the file does not pass the checks, so fix it first: {e}")))?;
+    let inbox = first_inbox(inner);
+    let mut added = Vec::new();
+    for (index, item) in input.changes.iter().enumerate() {
+        let change = match item.clone() {
+            WorkflowChangeItem::AddNode { kind, id, pos, fields } => graph::Change::AddNode { kind, id, pos, fields },
+            WorkflowChangeItem::RemoveNode { id } => graph::Change::RemoveNode { id },
+            WorkflowChangeItem::AddWire { from, out, to } => graph::Change::AddWire { from, out, to },
+            WorkflowChangeItem::RemoveWire { from, out, to } => graph::Change::RemoveWire { from, out, to },
+            WorkflowChangeItem::MoveNode { id, pos } => graph::Change::MoveNode { id, pos },
+        };
+        let made = graph::apply(&mut graph, &change, &inbox).map_err(|e| invalid_workflow(format!("changes[{index}]: {e}")))?;
+        added.extend(made);
+    }
+    let changed = graph::to_text(&graph).map_err(invalid_workflow)?;
+    workflow_put(inner, &WorkflowPutIn { workflow: id.to_owned(), text: changed, machine: None })?;
+    Ok(WorkflowChangeOut { id: id.to_owned(), machine: LOCAL.to_owned(), added })
+}
+
+fn node_types(inner: &Arc<Inner>) -> WorkflowNodeTypesOut {
+    let inbox = first_inbox(inner);
+    let types = graph::NODE_TYPES
+        .iter()
+        .map(|t| WorkflowNodeType {
+            kind: t.name.to_owned(),
+            label: t.label.to_owned(),
+            icon: t.icon.to_owned(),
+            group: t.group.to_owned(),
+            about: t.about.to_owned(),
+            inputs: t.inputs,
+            fields: graph::default_fields(t.name, &inbox),
+        })
+        .collect();
+    WorkflowNodeTypesOut { machine: LOCAL.to_owned(), types }
 }
 
 fn workflow_put(inner: &Arc<Inner>, input: &WorkflowPutIn) -> Result<WorkflowPutOut, RpcError> {
