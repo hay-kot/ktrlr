@@ -56,7 +56,7 @@ To find the open document in the tree, pick **Show in tree** in the reader's **M
 Right-click a row of the tree or of **Recent**, or click **...**. The reader's **More actions** menu has the same items. The items:
 
 - **New folder here...**, **Rename** (<kbd>F2</kbd>), **Move to...**, **Edit tags...**
-- **Reveal in Finder** (**Show in folder** on Linux and Windows), for a project on this computer.
+- **Reveal in Finder** (**Show in folder** on Linux and Windows), for a project on this computer. For a project on another machine, **Open in terminal** takes its place: a terminal on that machine, in the item's folder (a document's own folder).
 - **Copy path**: the absolute path, with `<machine>:` in front for another machine.
 - **Copy relative path**: the path inside the project, like `plans/a.md`.
 - **Open in terminal**, for a folder or the **Files** heading: a new space whose terminal starts in that folder, on the project's machine.

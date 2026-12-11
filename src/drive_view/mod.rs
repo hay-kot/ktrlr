@@ -874,7 +874,11 @@ impl DriveView {
             Action::OpenInTerminal => {
                 let facts = self.facts(&project, false);
                 let Some(root) = facts.root.as_deref() else { return self.notice("Couldn't open a terminal", actions::NO_ROOT, true, cx) };
-                cx.emit(DriveEvent::Run { name: "space.new", args: json!({ "folder": actions::join(root, &path), "machine": facts.machine }) });
+                let folder = match target {
+                    Target::Document(_) => path.rsplit_once('/').map_or("", |(dir, _)| dir),
+                    Target::Folder(_) | Target::Root => &path,
+                };
+                cx.emit(DriveEvent::Run { name: "space.new", args: json!({ "folder": actions::join(root, folder), "machine": facts.machine }) });
             }
             Action::CopyRelativePath => {
                 self.copy_relative_path(&path, cx);
@@ -4840,6 +4844,13 @@ mod tests {
             _ => None,
         });
         assert_eq!(asked, Some(json!({ "folder": super::actions::join(ROOT, "plans"), "machine": "local" })));
+
+        view.update_in(cx, |v, window, cx| v.run_action(Action::OpenInTerminal, &Target::Document("plans/a.md".into()), window, cx));
+        let asked = events.borrow().iter().rev().find_map(|e| match e {
+            super::DriveEvent::Run { name: "space.new", args } => Some(args.clone()),
+            _ => None,
+        });
+        assert_eq!(asked, Some(json!({ "folder": super::actions::join(ROOT, "plans"), "machine": "local" })), "a document opens its folder");
     }
 
     #[gpui::test]

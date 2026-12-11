@@ -199,10 +199,15 @@ pub fn entries(target: &Target, facts: &Facts, top_bar: bool) -> Vec<MenuEntry> 
     if top_bar && matches!(target, Target::Document(_)) {
         out.push(MenuEntry::item(Action::ShowInTree.id(), "Show in tree", None, false).hint(show_in_tree_keys()));
     }
-    let reveal_blocked = if !facts.local { Some(format!("On {}", facts.machine)) } else { facts.root.is_none().then(|| NO_ROOT.to_owned()) };
-    out.push(match reveal_blocked {
-        Some(why) => MenuEntry::disabled(reveal_label(), None, why),
-        None => MenuEntry::item(Action::Reveal.id(), reveal_label(), None, false),
+    // The file manager here cannot show another machine's files, so a remote item offers a terminal in its folder there.
+    let open_in_terminal = || match facts.root {
+        Some(_) => write(Action::OpenInTerminal, "Open in terminal", None),
+        None => MenuEntry::disabled("Open in terminal", None, NO_ROOT),
+    };
+    out.push(match (facts.local, &facts.root) {
+        (false, _) => open_in_terminal(),
+        (true, Some(_)) => MenuEntry::item(Action::Reveal.id(), reveal_label(), None, false),
+        (true, None) => MenuEntry::disabled(reveal_label(), None, NO_ROOT),
     });
     out.push(match facts.root {
         Some(_) => MenuEntry::item(Action::CopyPath.id(), "Copy path", None, false),
@@ -212,11 +217,8 @@ pub fn entries(target: &Target, facts: &Facts, top_bar: bool) -> Vec<MenuEntry> 
         out.push(MenuEntry::item(Action::CopyRelativePath.id(), "Copy relative path", None, false));
     }
     // A terminal starts on the project's machine, in the folder there, so it needs the root and a machine that answers.
-    if !matches!(target, Target::Document(_)) {
-        out.push(match facts.root {
-            Some(_) => write(Action::OpenInTerminal, "Open in terminal", None),
-            None => MenuEntry::disabled("Open in terminal", None, NO_ROOT),
-        });
+    if facts.local && !matches!(target, Target::Document(_)) {
+        out.push(open_in_terminal());
     }
     if top_bar && facts.markdown && matches!(target, Target::Document(_)) {
         out.push(MenuEntry::item(Action::CopyMarkdown.id(), "Copy as Markdown", None, false));
@@ -535,11 +537,13 @@ mod tests {
     }
 
     #[test]
-    fn reveal_is_faded_off_the_local_machine_and_names_the_machine() {
+    fn another_machines_item_offers_a_terminal_there_in_place_of_reveal() {
         let remote = Facts { machine: "box".into(), local: false, ..facts() };
-        let menu = labels(&entries(&Target::Document("a.md".into()), &remote, false));
-        assert!(menu.contains(&format!("{} (faded: On box)", reveal())), "{menu:?}");
-        assert!(menu.contains(&"Copy path".to_owned()), "copy path still works for another machine");
+        let document = labels(&entries(&Target::Document("plans/a.md".into()), &remote, false));
+        assert_eq!(document, ["Rename", "Move to…", "Edit tags…", "-", "Open in terminal", "Copy path", "Copy relative path", "Send to agent…", "-", "Delete"]);
+        let folder = labels(&entries(&Target::Folder("plans".into()), &remote, false));
+        assert_eq!(folder.iter().filter(|l| *l == "Open in terminal").count(), 1, "once, where Reveal sits: {folder:?}");
+        assert!(!folder.contains(&reveal()) && !document.contains(&reveal()));
     }
 
     #[test]
@@ -554,10 +558,9 @@ mod tests {
                 "Move to\u{2026} (faded: box is offline)",
                 "Edit tags\u{2026} (faded: box is offline)",
                 "-",
-                &format!("{} (faded: On box)", reveal()),
+                "Open in terminal (faded: box is offline)",
                 "Copy path",
                 "Copy relative path",
-                "Open in terminal (faded: box is offline)",
                 "-",
                 "Delete folder (faded: box is offline)",
             ]

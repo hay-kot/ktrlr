@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Drive
+
+#### Improvements
+
+- An item of a project on another machine offers **Open in terminal** where **Reveal in Finder** sat faded: a terminal on that machine, in the item's folder.
+
 ## [0.1.254] - 2026-12-11
 
 ### Machines
