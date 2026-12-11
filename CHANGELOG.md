@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Chats
+
+#### Fixes
+
+- When a Conversation View agent stops in the middle of a turn (a restart, a lost core, a crash or a stop), the turn now ends. Its unfinished tool calls show as ended instead of spinning, an empty call row with no command goes away, and the transcript says the turn was interrupted. Before, the turn could keep spinning after the restart.
+
 ## [0.1.267] - 2026-12-11
 
 ### Workflows

@@ -8868,6 +8868,65 @@ while IFS= read -r line; do
 done
 "#;
 
+/// A claude whose turn is cut off inside a tool call: one call finished, the next one's block opened with no input yet.
+const STUB_CLAUDE_CUT: &str = r#"#!/bin/sh
+echo $$ > "$0.pid"
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"user"'*)
+      printf '%s\n' '{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"ls"}}]}}'
+      printf '%s\n' '{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_1","type":"tool_result","content":"a.txt","is_error":false}]}}'
+      printf '%s\n' '{"type":"stream_event","event":{"type":"message_start","message":{"id":"m2"}}}'
+      printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_2","name":"Bash","input":{}}}}'
+      while :; do sleep 0.05; done ;;
+  esac
+done
+"#;
+
+/// t-dujzhc1h: an agent killed inside a tool call (a restart, a lost core) left its turn spinning. Its open rows end,
+/// the row with no command goes, the turn shows it was cut off, and the next message starts the agent again.
+#[test]
+fn an_agent_that_dies_inside_a_tool_call_ends_its_turn_and_takes_the_next_message() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let bin = h.dir.path().join("bin");
+    let claude = executable(&bin.join("claude"), STUB_CLAUDE_CUT);
+    let id = create_id(&mut conn, json!({"name": "cut", "path": h.folder("cut"), "agent": claude.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "run it"})).unwrap();
+    let open = |v: &Value| v["items"].as_array().unwrap().iter().any(|i| i["tool"]["status"] == "running" && i["streaming"] == true);
+    conversation_until(&mut conn, &id, |v| v["status"] == "working" && open(v));
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
+
+    let pid = std::fs::read_to_string(bin.join("claude.pid")).unwrap().trim().to_owned();
+    std::process::Command::new("kill").args(["-9", &pid]).status().unwrap();
+
+    let bare = bare(&id).to_owned();
+    let event = sub.event_matching(|kind, data| kind == "conversation.changed" && data["session"].as_str().is_some_and(|s| s.ends_with(&bare)) && data["items"].is_array());
+    let ended = conversation_until(&mut conn, &id, |v| v["status"] == "stopped");
+    for view in [&event, &ended] {
+        let items = view["items"].as_array().unwrap();
+        assert!(items.iter().all(|i| i["streaming"].is_null() && !matches!(i["tool"]["status"].as_str(), Some("running" | "asking"))), "nothing runs on: {view}");
+        assert!(items.iter().all(|i| i["id"] != "toolu_2"), "the call that never got its command goes: {view}");
+        let tool = items.iter().find(|i| i["id"] == "toolu_1").unwrap_or_else(|| panic!("{view}"));
+        assert_eq!(tool["tool"]["status"], "done", "the finished call stays: {view}");
+        let last = items.last().unwrap();
+        assert_eq!((last["kind"].as_str(), last["event"]["kind"].as_str()), (Some("event"), Some("interrupted")), "the turn says it was cut off: {view}");
+    }
+    assert!(ended["turn_started_at"].is_null() && ended["activity"].is_null(), "no live turn is left: {ended}");
+    assert!(ended["view"] == "conversation" && ended["agent"].as_str().is_some_and(|a| !a.is_empty()), "the composer still takes a message: {ended}");
+
+    std::fs::remove_file(bin.join("claude.pid")).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "again"})).unwrap();
+    wait_until("the agent to start again", || bin.join("claude.pid").exists());
+    let again = conversation_until(&mut conn, &id, |v| v["status"] == "working");
+    assert!(again["items"].as_array().unwrap().iter().any(|i| i["text"] == "again"), "{again}");
+    let pid = std::fs::read_to_string(bin.join("claude.pid")).unwrap().trim().to_owned();
+    std::process::Command::new("kill").args(["-9", &pid]).status().unwrap();
+}
+
 fn conversation_until(conn: &mut Conn, session: &str, mut pick: impl FnMut(&Value) -> bool) -> Value {
     test_support::wait_for_some("the conversation matches", || {
         let view = conn.call("conversation.show", json!({"session": session})).unwrap();

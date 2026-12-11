@@ -1519,7 +1519,8 @@ impl ConversationView {
             return self.render_skill_event(id, item, cx);
         }
         if event["kind"] == "interrupted" {
-            return divider("Interrupted".to_owned()).into_any_element();
+            let words = event["summary"].as_str().filter(|s| !s.is_empty()).unwrap_or("Interrupted");
+            return divider(words.to_owned()).into_any_element();
         }
         // A clear and a compaction change what the agent sees from here on, so they cross the feed as dividers.
         if event["kind"] == "cleared" {
@@ -3456,6 +3457,15 @@ mod tests {
         streaming[0]["streaming"] = json!(true);
         assert_eq!(summarize_run(&streaming).text, "Working");
         assert!(summarize_run(&[tool("Bash", json!({}), "failed")]).failed);
+    }
+
+    /// t-dujzhc1h: after the agent's process died inside a call, the daemon ends the call as lost and the turn as
+    /// stopped. Nothing spins, and the composer still sends: the next message starts the agent again.
+    #[test]
+    fn a_call_cut_off_by_the_agents_end_stops_spinning_and_the_composer_still_sends() {
+        let cut = [tool("Bash", json!({"command": "ls"}), "done"), tool("Bash", json!({"command": "cargo test"}), "lost")];
+        assert!(!summarize_run(&cut).live, "a lost call is over");
+        assert!(writable(&json!({"view": "conversation", "agent": "claude", "status": "stopped"})));
     }
 
     #[test]

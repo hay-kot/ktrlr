@@ -44,8 +44,8 @@ use ktrlr_ops::agent::conversation::{
     AgentView, CONVERSATIONS_PROP, CommandChoice, ContextUse, ConversationAdopt, ConversationAdoptIn, ConversationAdoptOut, ConversationAnswer, ConversationAnswerIn, ConversationAttach,
     ConversationAttachIn, ConversationAttached, ConversationClose, ConversationCloseIn, ConversationFiles, ConversationFilesIn, ConversationFilesOut, ConversationImage, ConversationImageIn,
     ConversationImageShow, ConversationInterrupt, ConversationMode, ConversationModeIn, ConversationModel, ConversationModelIn, ConversationNew, ConversationNewIn, ConversationSend,
-    ConversationSendIn, ConversationShell, ConversationShow, ConversationStatus, ConversationSwitch, ConversationView, ConversationViewIn, EFFORT_PROP, Item, ItemKind, MODE_PROP, MODEL_PROP,
-    ModeInfo, ModelChoice, ToolStatus, VIEW_PROP,
+    ConversationSendIn, ConversationShell, ConversationShow, ConversationStatus, ConversationSwitch, ConversationView, ConversationViewIn, EFFORT_PROP, EventKind, HarnessEvent, Item, ItemKind,
+    MODE_PROP, MODEL_PROP, ModeInfo, ModelChoice, ToolStatus, VIEW_PROP,
 };
 use ktrlr_ops::core::terminals::{SendText, SentOut};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
@@ -101,6 +101,11 @@ impl Transcript {
 
     pub(crate) fn get_mut(&mut self, id: &str) -> Option<&mut Item> {
         self.index.get(id).map(|at| &mut self.items[*at])
+    }
+
+    fn retain(&mut self, keep: impl FnMut(&Item) -> bool) {
+        self.items.retain(keep);
+        self.index = self.items.iter().enumerate().map(|(at, item)| (item.id.clone(), at)).collect();
     }
 }
 
@@ -481,6 +486,35 @@ impl Conversation {
         self.activity = None;
     }
 
+    /// The agent's process is gone, so nothing it had open can still finish: streaming items settle, open tool calls
+    /// end as lost, a tool call cut off before any of its input arrived goes (it has nothing to show), and a turn it
+    /// was in (`was`) ends with an interrupted mark. Answers whether the items changed.
+    fn end_cut_off_turn(&mut self, was: ConversationStatus, now: u64) -> bool {
+        let before = self.transcript.items.len();
+        self.transcript.retain(|item| !cut_off_before_input(item));
+        let mut changed = self.transcript.items.len() != before;
+        for item in &mut self.transcript.items {
+            let open_tool = item.tool.as_ref().is_some_and(|t| matches!(t.status, ToolStatus::Running | ToolStatus::Asking));
+            if !item.streaming && !open_tool {
+                continue;
+            }
+            item.streaming = false;
+            if let Some(tool) = item.tool.as_mut().filter(|_| open_tool) {
+                tool.status = ToolStatus::Lost;
+                tool.request = None;
+            }
+            stamp(item, now);
+            changed = true;
+        }
+        if in_turn(was) {
+            let id = format!("cut-off-{now}");
+            let event = HarnessEvent { kind: EventKind::Interrupted, summary: CUT_OFF.to_owned(), failed: false };
+            self.transcript.entry(&id, || Item { event: Some(event), started_at: Some(now), ended_at: Some(now), ..adapter::item(id.clone(), ItemKind::Event) });
+            changed = true;
+        }
+        changed
+    }
+
     /// The live line's words now; whether they changed since they last went out.
     fn refresh_activity(&mut self) -> bool {
         let words = activity(self.status, self.agent, &self.transcript.items);
@@ -492,6 +526,13 @@ impl Conversation {
 
 fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// The mark a turn gets when the agent's process ended inside it: a restart, a crash or a stop.
+const CUT_OFF: &str = "Interrupted: the agent stopped before its turn ended";
+
+fn cut_off_before_input(item: &Item) -> bool {
+    item.tool.as_ref().is_some_and(|t| matches!(t.status, ToolStatus::Running | ToolStatus::Asking) && t.output.is_empty() && t.input.as_object().is_none_or(Map::is_empty))
 }
 
 /// Marks when an item started and when it settled, as the daemon sees them happen.
@@ -723,7 +764,7 @@ impl Conversations {
 
     /// Ends each of the session's conversation processes and marks it stopped, keeping its items. The next view of a
     /// started session loads it again, which starts its process. Answers the conversations that were running.
-    fn stop(&mut self, session: &str) -> Vec<ConvKey> {
+    fn stop(&mut self, session: &str) -> Vec<(ConvKey, bool)> {
         let mut stopped = Vec::new();
         for key in self.keys_of(session) {
             let Some(conversation) = self.by_key.get_mut(&key) else { continue };
@@ -732,9 +773,10 @@ impl Conversations {
             stop_process(Some(process));
             conversation.driver = None;
             conversation.asking.clear();
-            conversation.status = ConversationStatus::Stopped;
+            let was = std::mem::replace(&mut conversation.status, ConversationStatus::Stopped);
             conversation.end_turn();
-            stopped.push(key);
+            let cut = conversation.end_cut_off_turn(was, now_ms());
+            stopped.push((key, cut));
         }
         stopped
     }
@@ -2168,6 +2210,10 @@ fn process_ended(inner: &Arc<Inner>, key: &ConvKey, generation: u64, failed: boo
     if failed && was != ConversationStatus::Idle {
         conversation.error = Some(if tail.is_empty() { "the agent's process ended".to_owned() } else { tail.to_owned() });
     }
+    // A client holds the cut-off rows as they were and may hold one this drops: it takes the whole list again.
+    if conversation.end_cut_off_turn(was, now_ms()) {
+        publish_restarted(&mut state, key);
+    }
     publish_changed(&mut state, key);
 }
 
@@ -2393,7 +2439,10 @@ pub(crate) fn forget(inner: &Inner, session: &str) {
 pub(crate) fn stop_session(inner: &Inner, session: &str) {
     {
         let mut state = inner.state();
-        for key in state.conversations.stop(session) {
+        for (key, cut) in state.conversations.stop(session) {
+            if cut {
+                publish_restarted(&mut state, &key);
+            }
             publish_changed(&mut state, &key);
         }
     }
@@ -2808,5 +2857,47 @@ mod tests {
         let mut asking = item(ItemKind::Tool, false, tool("Bash", json!({}), ToolStatus::Asking));
         stamp(&mut asking, 5);
         assert_eq!(asking.ended_at, None, "a tool that waits for an answer has not ended");
+    }
+
+    fn cut_off_conversation() -> Conversation {
+        let mut conversation = Conversation::default();
+        let rows = [
+            ("u", item(ItemKind::User, false, None)),
+            ("done", item(ItemKind::Tool, false, tool("Bash", json!({"command": "ls"}), ToolStatus::Done))),
+            ("thought", item(ItemKind::Thinking, true, None)),
+            ("running", item(ItemKind::Tool, false, tool("Bash", json!({"command": "cargo test"}), ToolStatus::Running))),
+            ("asking", item(ItemKind::Tool, false, Some(ToolCall { request: Some("r1".into()), ..tool("Write", json!({"file_path": "a.txt"}), ToolStatus::Asking).unwrap() }))),
+            ("empty", item(ItemKind::Tool, true, tool("Bash", Value::Null, ToolStatus::Running))),
+        ];
+        for (id, row) in rows {
+            conversation.transcript.entry(id, || Item { id: id.into(), ..row });
+        }
+        conversation
+    }
+
+    #[test]
+    fn a_turn_cut_off_by_its_process_ending_settles_its_open_rows_and_says_so() {
+        let mut conversation = cut_off_conversation();
+        assert!(conversation.end_cut_off_turn(ConversationStatus::Working, 50));
+        let items = &conversation.transcript.items;
+        let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, ["u", "done", "thought", "running", "asking", "cut-off-50"], "the row with no input goes, a mark ends the turn");
+        assert!(items.iter().all(|i| !i.streaming), "nothing streams after the process ended");
+        let status = |id: &str| conversation.transcript.get(id).and_then(|i| i.tool.as_ref()).map(|t| (t.status, t.request.clone()));
+        assert_eq!(status("done"), Some((ToolStatus::Done, None)), "a finished call stays finished");
+        assert_eq!(status("running"), Some((ToolStatus::Lost, None)));
+        assert_eq!(status("asking"), Some((ToolStatus::Lost, None)), "no approval outlives the process that asked");
+        assert_eq!(conversation.transcript.get("running").and_then(|i| i.ended_at), Some(50));
+        let mark = conversation.transcript.get("cut-off-50").unwrap();
+        assert_eq!((mark.kind, mark.event.as_ref().map(|e| (e.kind, e.summary.as_str()))), (ItemKind::Event, Some((EventKind::Interrupted, CUT_OFF))));
+        assert!(activity(ConversationStatus::Stopped, Some(Agent::Claude), items).is_none(), "no live line is left");
+    }
+
+    #[test]
+    fn a_process_that_ends_between_turns_adds_no_mark_and_a_settled_feed_is_left_alone() {
+        let mut conversation = cut_off_conversation();
+        assert!(conversation.end_cut_off_turn(ConversationStatus::Idle, 50));
+        assert!(conversation.transcript.items.iter().all(|i| i.kind != ItemKind::Event), "an idle agent was in no turn");
+        assert!(!conversation.end_cut_off_turn(ConversationStatus::Idle, 60), "a second end finds nothing open");
     }
 }
