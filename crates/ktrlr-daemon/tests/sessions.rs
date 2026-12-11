@@ -7715,6 +7715,8 @@ fn a_workflow_chat_node_baselines_then_starts_one_framed_chat_per_new_id_within_
     let chat = workflow_chats(&mut conn)[0].clone();
     assert_eq!((chat["workspace"].as_str(), chat["props"]["ktrlr.workflow_item"].as_str()), (Some(HOME), Some("b2")), "{chat}");
     assert!(chat["name"].as_str().unwrap().starts_with("Build 2"), "{chat}");
+    // The session record lands before its agent terminal does.
+    wait_until("the chat's agent terminal", || !chat_terminals(&h).is_empty());
     let line = chat_terminals(&h)[0].argv.last().unwrap().clone();
     assert!(line.contains("\"triage\" node of the workflow \"Ci\"") && line.contains("Look at Build 2: https://ci.example/b/2") && line.contains("ktrl session end"), "{line}");
     // The run is recorded once the chat exists, so the chat can show first.
