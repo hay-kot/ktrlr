@@ -460,6 +460,9 @@ export interface PaneInfo {
    *  conversation view (switch it to the conversation), "conversation" on the conversation view pane
    *  (switch it back). Null or absent otherwise. Ignores whether the feature is on. */
   conversation?: "terminal" | "conversation" | null;
+  /** On an agent's pane: the conversation it holds, for a tooltip (its first message, quoted, and when it was last
+   *  used, or "New conversation"). Null when ktrlr knows no conversation for it. */
+  conversation_tip?: string | null;
   /** On a conversation pane: whether `session.switch` can move its session's own agent to another one (not an agent
    *  opened beside it, not a chat). */
   switch_agent?: boolean;
