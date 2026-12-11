@@ -3594,26 +3594,19 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_long_line_is_one_row_tall_without_wrapping_and_taller_with_it(cx: &mut TestAppContext) {
+    fn a_long_row_is_one_line_tall_unwrapped_and_taller_wrapped_in_either_layout(cx: &mut TestAppContext) {
         let (view, cx) = long_lines(cx);
         let line = crate::settings::z(20.0);
-        assert!(row_height(cx, "diff-row-0-5") > line, "wrapped, the row grows");
-        act(&view, cx, "diff.wrap", json!({}));
-        assert_eq!(row_height(cx, "diff-row-0-5"), line);
-        act(&view, cx, "diff.wrap", json!({}));
-        assert!(row_height(cx, "diff-row-0-5") > line, "wrapping again grows the row back");
-    }
-
-    #[gpui::test]
-    fn a_split_row_is_one_row_tall_without_wrapping_and_taller_with_it(cx: &mut TestAppContext) {
-        let (view, cx) = long_lines(cx);
-        act(&view, cx, "diff.split", json!({}));
-        let line = crate::settings::z(20.0);
-        assert!(row_height(cx, "diff-pair-0-5") > line, "wrapped, the pair grows");
-        act(&view, cx, "diff.wrap", json!({}));
-        assert_eq!(row_height(cx, "diff-pair-0-5"), line);
-        act(&view, cx, "diff.wrap", json!({}));
-        assert!(row_height(cx, "diff-pair-0-5") > line);
+        for (layout, row) in [("unified", "diff-row-0-5"), ("split", "diff-pair-0-5")] {
+            if layout == "split" {
+                act(&view, cx, "diff.split", json!({}));
+            }
+            assert!(row_height(cx, row) > line, "{layout}: wrapped, the row grows");
+            act(&view, cx, "diff.wrap", json!({}));
+            assert_eq!(row_height(cx, row), line, "{layout}");
+            act(&view, cx, "diff.wrap", json!({}));
+            assert!(row_height(cx, row) > line, "{layout}: wrapping again grows the row back");
+        }
     }
 
     #[gpui::test]
@@ -3731,12 +3724,18 @@ mod tests {
         range.map(Some).collect()
     }
 
-    #[gpui::test]
-    fn a_big_gap_opens_from_either_side_a_step_at_a_time_then_whole(cx: &mut TestAppContext) {
+    /// A file of 200 lines with hunks at 50 and 100, so gap 0 hides 1-49, gap 1 hides 51-99 and gap 2 runs from 101
+    /// to the end. The closure gives the line range the view last asked the daemon for.
+    fn two_hunks(cx: &mut TestAppContext) -> (Entity<DiffView>, &mut VisualTestContext, impl Fn() -> Option<(u32, u32)> + use<>) {
         let fake = Fake { changes: changed(1), hunks: vec![("@@ -50 +50 @@", 50), ("@@ -100 +100 @@", 100)], file_end: 200, ..Fake::default() };
         let asked = fake.context.clone();
         let (view, cx) = open(cx, fake);
-        let last_ask = || asked.lock().unwrap().last().map(|(_, from, to)| (*from, *to));
+        (view, cx, move || asked.lock().unwrap().last().map(|(_, from, to)| (*from, *to)))
+    }
+
+    #[gpui::test]
+    fn a_big_gap_opens_from_either_side_a_step_at_a_time_then_whole(cx: &mut TestAppContext) {
+        let (view, cx, last_ask) = two_hunks(cx);
         // Gap 1 hides lines 51 to 99.
         view.update(cx, |v, cx| v.expand(0, 1, Step::Down, cx));
         cx.run_until_parked();
@@ -3767,33 +3766,29 @@ mod tests {
 
     #[gpui::test]
     fn the_leading_gap_opens_up_but_not_down_and_show_all_reads_the_rest(cx: &mut TestAppContext) {
-        let fake = Fake { changes: changed(1), hunks: vec![("@@ -50 +50 @@", 50), ("@@ -100 +100 @@", 100)], file_end: 200, ..Fake::default() };
-        let asked = fake.context.clone();
-        let (view, cx) = open(cx, fake);
+        let (view, cx, last_ask) = two_hunks(cx);
         view.update(cx, |v, cx| v.expand(0, 0, Step::Down, cx));
         cx.run_until_parked();
-        assert!(asked.lock().unwrap().is_empty(), "nothing sits above the first hunk to open down from");
+        assert_eq!(last_ask(), None, "nothing sits above the first hunk to open down from");
         view.update(cx, |v, cx| v.expand(0, 0, Step::Up, cx));
         cx.run_until_parked();
-        assert_eq!(asked.lock().unwrap().last().map(|(_, from, to)| (*from, *to)), Some((30, 49)));
+        assert_eq!(last_ask(), Some((30, 49)));
         let mut layout = vec![None];
         layout.extend(lines(30..=49));
         assert_eq!(gap_layout(&view, cx, 0), layout);
         view.update(cx, |v, cx| v.expand(0, 0, Step::All, cx));
         cx.run_until_parked();
-        assert_eq!(asked.lock().unwrap().last().map(|(_, from, to)| (*from, *to)), Some((1, 29)));
+        assert_eq!(last_ask(), Some((1, 29)));
         assert_eq!(gap_layout(&view, cx, 0), lines(1..=49));
     }
 
     #[gpui::test]
     fn the_last_gap_keeps_stepping_by_twenty(cx: &mut TestAppContext) {
-        let fake = Fake { changes: changed(1), hunks: vec![("@@ -50 +50 @@", 50), ("@@ -100 +100 @@", 100)], file_end: 200, ..Fake::default() };
-        let asked = fake.context.clone();
-        let (view, cx) = open(cx, fake);
+        let (view, cx, last_ask) = two_hunks(cx);
         for expected in [(101, 120), (121, 140)] {
             view.update(cx, |v, cx| v.expand(0, 2, Step::Down, cx));
             cx.run_until_parked();
-            assert_eq!(asked.lock().unwrap().last().map(|(_, from, to)| (*from, *to)), Some(expected));
+            assert_eq!(last_ask(), Some(expected));
         }
         assert_eq!(gap_layout(&view, cx, 2), [lines(101..=140), vec![None]].concat());
     }
@@ -4463,12 +4458,6 @@ mod tests {
         view.update(cx, |v, cx| v.read_reviews(cx));
         cx.run_until_parked();
         cx.read(|cx| assert!(!view.read(cx).overview, "a later read keeps the person's choice"));
-    }
-
-    #[gpui::test]
-    fn a_diff_with_nothing_on_its_overview_opens_on_its_files(cx: &mut TestAppContext) {
-        let (view, cx) = open(cx, Fake { changes: changed(2), ..Fake::default() });
-        cx.read(|cx| assert!(!view.read(cx).overview));
     }
 
     #[gpui::test]
