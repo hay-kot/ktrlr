@@ -368,7 +368,8 @@ impl PaneAgent {
 /// terminals, so the tree lists every pane of the session, in the order
 /// its tabs and splits hold them. A view pane has no terminal: its row goes
 /// by its pane, with its kind's title and icon unless the window named it.
-/// A conversation pane in `agents` (by pane id) goes by its agent instead, as its terminal did.
+/// A conversation pane in `agents` (by pane id) goes by its agent instead, as its terminal did. A stopped session's
+/// conversation pane has no row.
 pub fn add_view_panes(sessions: &mut [Session], m: &Model, kinds: &[crate::features::SessionView], agents: &HashMap<String, PaneAgent>, focused_pane: Option<&str>) {
     for session in sessions {
         let Some(space) = m.space(&session.id) else { continue };
@@ -376,6 +377,11 @@ pub fn add_view_panes(sessions: &mut [Session], m: &Model, kinds: &[crate::featu
         for tab in &space.tabs {
             for node in tab.root.panes() {
                 let Some(content) = node.content() else { continue };
+                // A stopped session keeps its conversation pane readable (decision #243), but no agent runs there, so the tree
+                // lists no row for it (t-zqq18d9a).
+                if session.stopped && matches!(content, crate::layout::Content::View { view, .. } if view == crate::conversation_view::VIEW) {
+                    continue;
+                }
                 let Some(kind) = crate::features::view_kind_of(kinds, content) else { continue };
                 let alone = !tab.name.trim().is_empty() && tab.root.panes().len() == 1;
                 let named = node.title.clone().or_else(|| alone.then(|| tab.name.clone())).map(|n| n.trim().to_owned()).filter(|n| !n.is_empty());
@@ -724,6 +730,37 @@ mod tests {
         );
         assert_eq!(sessions[0].terminals[0].icon, Some(("mods/page-bar/tasks.svg".into(), true)));
         assert!(sessions[1].terminals.is_empty(), "a session with no space has no panes to add");
+    }
+
+    /// t-zqq18d9a: a stopped session (an ended chat, or a code session) keeps its conversation pane open, but the tree
+    /// draws no agent row for it; its other view panes still list.
+    #[test]
+    fn a_stopped_sessions_kept_conversation_pane_has_no_row() {
+        let mut m = Model::default();
+        let conversation = Node::block("pc", Content::View { view: "conversation".into(), props: serde_json::json!({ "session": "s-1" }) });
+        m.add_space("s-1", "", "/r/app", Tab::with_pane("tab-a", "", conversation));
+        m.space_mut("s-1").unwrap().tabs.push(Tab::with_pane("tab-t", "", Node::block("pt", Content::View { view: "tasks".into(), props: serde_json::json!({}) })));
+        let kinds: Vec<crate::features::SessionView> = ["conversation", "tasks"]
+            .into_iter()
+            .map(|k| crate::features::SessionView { svg: crate::features::view_icon(None, k), ..serde_json::from_value(serde_json::json!({ "kind": k, "title": k, "icon": k, "view": k })).unwrap() })
+            .collect();
+        let agents = HashMap::from([("pc".to_owned(), PaneAgent::of(Some("claude"), None).unwrap())]);
+        let facts = HashMap::new();
+        for (kind, state) in [("chat", "stopped"), ("code", "stopped"), ("chat", "active")] {
+            let items = std::collections::BTreeMap::from([(
+                "s-1".to_owned(),
+                serde_json::json!({"id": "s-1", "machine": "local", "name": "Tooth Brush Holder", "kind": kind, "state": state, "path": "/r/app", "terminals": [], "props": {"ktrlr.view": "conversation"}}),
+            )]);
+            let mut sessions = DaemonSessions { items: &items, model: &m, facts: &facts, focused_pane: None }.sessions();
+            add_view_panes(&mut sessions, &m, &kinds, &agents, None);
+            add_unshown_conversations(&mut sessions, &items, &m);
+            let rows: Vec<_> = sessions[0].terminals.iter().map(|t| (t.pane.as_str(), t.agent)).collect();
+            if state == "stopped" {
+                assert_eq!(rows, [("pt", false)], "{kind}: no agent row for the kept conversation pane");
+            } else {
+                assert_eq!(rows, [("pc", true), ("pt", false)], "a running chat's pane is its agent row");
+            }
+        }
     }
 
     /// t-fltmbiog: a pane in the conversation view names its agent as its terminal did, with the agent's icon and status.

@@ -316,8 +316,7 @@ impl AppWindow {
         let workspaces = crate::daemon::with_workspaces(|w| Workspace::from_items(w.items.values()));
         let inherited = |s: &Session| workspaces.iter().find(|w| Some(&w.id) == s.workspace.as_ref()).map(|w| w.tags.clone()).unwrap_or_default();
         let chats: Vec<Session> = self.sessions().into_iter().filter(|s| s.chat && filter.matches_with(s, &inherited(s))).collect();
-        let now = crate::ui::time::now();
-        let rows = self.chats_tree.workspace_rows(&chats, &workspaces, now);
+        let rows = self.chats_tree.workspace_rows(&chats, &workspaces);
         (chats, rows)
     }
 
@@ -1478,7 +1477,7 @@ impl AppWindow {
             NodeId::Workspace(id) => Some((format!("sessions-band-new-{id}"), "chat.new", json!({ "workspace": id }))),
             _ => None,
         };
-        let fold = row.id.is_older_fold();
+        let fold = row.id.is_ended_fold();
         let menu = self.row_menu(&row.id).filter(|_| marked).map(|_| row.id.clone());
         let more = menu.as_ref().map(|node| (node.clone(), format!("more-{}", row.id.key())));
         tree_shape(el.group(BAND), row.depth)

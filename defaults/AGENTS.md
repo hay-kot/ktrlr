@@ -2306,10 +2306,10 @@ The sidebar's + opens the new-session dialog on its Chats segment.
   as a library, with its own keyboard cursor apart from the Sessions tree's:
   machine (only when a linked machine has workspaces or chats) > workspace > chat
   > terminals, with one group per workspace, and a workspace with no chat has no row. A workspace
-  shows its running chats and the chats touched in the last 7 days (by the
-  daemon's `updated_at`); older stopped chats fold into an "N older" row at the
-  end that a click, Enter or Right opens in place. A stopped chat is dimmed, and a
-  click resumes it (`session.start`). A chat a schedule started (session prop
+  lists its running chats; ended (stopped) chats fold into an "N ended" row at
+  the end that a click, Enter or Right opens in place. An ended chat is dimmed
+  there, and a click resumes it (`session.start`); the palette finds it too.
+  An ended chat's kept Conversation View pane draws no agent row. A chat a schedule started (session prop
   `ktrlr.schedule`) has a clock on its row. A pinned chat is also listed here.
   Before claude starts in a chat's folder, the daemon marks that folder trusted in
   Claude Code's config (`projects.<folder>.hasTrustDialogAccepted` in

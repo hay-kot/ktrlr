@@ -673,7 +673,7 @@ const COMPONENT_TOKENS: &[(&str, &str)] = &[
 /// pointer or being dragged, a pane's grip, a dragged tab, a drop target.
 pub const DRAG: &str = "drag";
 
-/// A week, as the Chats tree folds its older chats (hc-x77sq70s; Hive's default was 5).
+/// A week before a session's row shows its age (hc-x77sq70s; Hive's default was 5).
 pub const SESSION_AGE_DAYS: u32 = 7;
 
 /// settings.json: preferences used where a layout leaves its look unset.

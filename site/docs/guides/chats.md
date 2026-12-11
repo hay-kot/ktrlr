@@ -20,7 +20,7 @@ Chats are on by default. To hide them, turn off **Chats** in **Settings > Featur
 On the **Code** page, open the **Chats** section at the bottom of the sidebar.
 
 - Chats group under their workspace, and under their machine when more than one machine has workspaces.
-- A workspace lists its running chats and the chats used in the last 7 days. Click the **N older** row for the rest.
+- A workspace lists its running chats. Ended chats go under the **N ended** row at the end; click it to see them, and click one to start it again. The palette finds them too.
 - Click a dimmed, stopped chat to start it again. It resumes its conversation if it can. Otherwise the row says **Started fresh**, with the reason in its tooltip.
 - A clock on a row means a schedule started the chat.
 

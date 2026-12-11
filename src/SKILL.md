@@ -112,8 +112,8 @@ to pin. A pane or tab menu that holds a terminal has Pin and Unpin too.
 
 The Chats section is the last, folded section of the Code sidebar: a library of every
 chat, one group per workspace (a workspace with no chat has no row). A workspace shows
-its running chats and those touched in the last 7 days; older stopped ones fold into an
-"N older" row that a click opens in place. Clicking a stopped (dimmed) chat resumes it.
+its running chats; ended (stopped) ones fold into an "N ended" row that a click opens in
+place. Clicking an ended (dimmed) chat resumes it.
 A chat a schedule started has a clock on its row.
 
 The Code sidebar's sections size themselves. Pinned, Agents and Terminals are auto: as tall as

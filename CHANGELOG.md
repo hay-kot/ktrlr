@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Chats
+
+#### Fixes
+
+- An ended chat leaves the Chats list at once and goes under its workspace's folded "N ended" row, instead of staying listed for a week. A stopped chat or session no longer shows a stale agent row for its open conversation.
+
 ### Machines
 
 #### Improvements
