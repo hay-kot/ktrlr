@@ -379,7 +379,7 @@ pub const COMMANDS: &[Command] = &[
     cmd(
         "workflow.undo",
         &[opt("pane")],
-        "In a workflow tab (default: the focused one, else the only one), undo the last change the tab made to the workflow (a node added from the palette), by sending its opposite to the daemon. Replies {undone}: false when the tab has nothing to undo or a change is still on its way. Cmd-Z (Ctrl-Z off macOS) in the tab does the same.",
+        "In a workflow tab (default: the focused one, else the only one), undo the last change the tab made to the workflow (a node added from the palette, a wire drawn between ports), by sending its opposite to the daemon. Replies {undone}: false when the tab has nothing to undo or a change is still on its way. Cmd-Z (Ctrl-Z off macOS) in the tab does the same.",
     ),
     cmd(
         "workflow.preview",

@@ -119,6 +119,28 @@ pub fn node_at(nodes: &[(Point, NodeShape)], p: Point) -> Option<usize> {
     nodes.iter().rposition(|(origin, node)| p.0 >= origin.0 && p.0 <= origin.0 + NODE_WIDTH && p.1 >= origin.1 && p.1 <= origin.1 + node_height(node.outputs))
 }
 
+/// How far from a port's centre a press still takes it, in world px: a port is drawn 8 px wide, too small to hit exactly.
+pub const PORT_REACH: f32 = 10.0;
+
+/// The output port under a world point, as `(node, output)`. Later nodes win, as in `node_at`.
+pub fn output_at(nodes: &[(Point, NodeShape)], p: Point) -> Option<(usize, usize)> {
+    let near = |port: Point| (port.0 - p.0).hypot(port.1 - p.1) <= PORT_REACH;
+    nodes.iter().enumerate().rev().find_map(|(i, (origin, node))| (0..node.outputs).find(|&out| near(output_port(*origin, node, out))).map(|out| (i, out)))
+}
+
+/// The node a wire from `from` lands on when let go at a world point: one with an input whose port or card is under it.
+/// A wire never lands on its own source.
+pub fn wire_target(nodes: &[(Point, NodeShape)], p: Point, from: usize) -> Option<usize> {
+    let takes = |i: usize| i != from && nodes[i].1.inputs > 0;
+    let on_port = nodes.iter().enumerate().rev().find(|(i, (origin, _))| {
+        takes(*i) && {
+            let port = input_port(*origin);
+            (port.0 - p.0).hypot(port.1 - p.1) <= PORT_REACH
+        }
+    });
+    on_port.map(|(i, _)| i).or_else(|| node_at(nodes, p).filter(|&i| takes(i)))
+}
+
 /// The box around some nodes, `(left, top, right, bottom)`.
 pub fn content_bounds(nodes: &[(Point, NodeShape)]) -> Option<(f32, f32, f32, f32)> {
     nodes.iter().map(|(origin, node)| (origin.0, origin.1, origin.0 + NODE_WIDTH, origin.1 + node_height(node.outputs))).reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
@@ -174,6 +196,20 @@ mod tests {
 
     fn shape(pos: Option<Point>, inputs: usize, outputs: usize) -> NodeShape {
         NodeShape { pos, inputs, outputs }
+    }
+
+    #[test]
+    fn a_press_near_an_output_port_takes_it_and_a_wire_lands_on_a_port_or_a_card_with_an_input() {
+        let nodes = [((0.0, 0.0), shape(None, 0, 2)), ((300.0, 0.0), shape(None, 1, 1)), ((300.0, 200.0), shape(None, 0, 1))];
+        let out2 = output_port(nodes[0].0, &nodes[0].1, 1);
+        assert_eq!(output_at(&nodes, (out2.0 + 6.0, out2.1 - 6.0)), Some((0, 1)));
+        assert_eq!(output_at(&nodes, (NODE_WIDTH / 2.0, 20.0)), None, "the card's middle is not a port");
+        let input = input_port(nodes[1].0);
+        assert_eq!(wire_target(&nodes, (input.0 - 8.0, input.1), 0), Some(1), "just left of the card, on its port");
+        assert_eq!(wire_target(&nodes, (400.0, 40.0), 0), Some(1), "anywhere on the card");
+        assert_eq!(wire_target(&nodes, (400.0, 230.0), 0), None, "a source has no input");
+        assert_eq!(wire_target(&nodes, (400.0, 40.0), 1), None, "not onto its own source");
+        assert_eq!(wire_target(&nodes, (900.0, 900.0), 0), None);
     }
 
     #[test]

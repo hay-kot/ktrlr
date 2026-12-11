@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Workflows
+
+#### Features
+
+- In a workflow tab, drag from a node's output port onto another node to wire them. The wire follows the pointer and snaps to the input it lands on. Cmd-Z (Ctrl-Z off macOS) takes the wire back, as it does for a node added from the palette.
+
 ## [0.1.264] - 2026-12-11
 
 ### Workflows

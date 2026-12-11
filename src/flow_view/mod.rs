@@ -3,8 +3,9 @@
 //! on a row of the Workflows panel. The daemon owns the workflow: the view reads `workflow.get` and
 //! reads again when an `inbox.*` event moves `daemon::inbox_changes`, so an edit to the file in the
 //! person's editor shows here. The view pans, zooms, selects a node to read its description and
-//! settings and runs `workflow.preview`. Its one write is a node added from the palette (`palette`),
-//! sent as `workflow.change` and undone with its opposite; anything else changes by editing the file.
+//! settings and runs `workflow.preview`. Its writes are a node added from the palette (`palette`) and a
+//! wire drawn between ports, each sent as `workflow.change` and undone with its opposite; anything else
+//! changes by editing the file.
 
 pub mod geometry;
 pub mod graph;
@@ -117,6 +118,8 @@ pub struct FlowView {
     fitted: bool,
     /// Where the last pan event was, while the pointer pans.
     panning: Option<Point2>,
+    /// A wire being drawn from an output port, while the button is down.
+    wiring: Option<Wiring>,
     events_seen: u64,
     /// The node the side panel shows, by id, so it stays selected across reads of the file.
     selected: Option<String>,
@@ -161,6 +164,14 @@ impl crate::ui::side_width::OwnSidebar for FlowView {
     }
 }
 
+/// A wire in hand: from output `out` of node `from` (an index into the graph), with the pointer at `at` in world px.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Wiring {
+    from: usize,
+    out: usize,
+    at: Point,
+}
+
 impl FlowView {
     pub fn from_props(props: &Value, cx: &mut Context<Self>) -> Self {
         let workflow = props["workflow"].as_str().unwrap_or_default().to_owned();
@@ -181,6 +192,7 @@ impl FlowView {
             fit_pending: true,
             fitted: false,
             panning: None,
+            wiring: None,
             events_seen: daemon::inbox_changes(),
             selected: None,
             side_width: SideWidth::load(SIDE),
@@ -544,14 +556,28 @@ impl FlowView {
             .collect()
     }
 
+    /// The wire in hand as a curve in canvas px: to the target's input port once it is over one, else to the pointer.
+    fn held_wire(&self, graph: &Graph) -> Option<[Point; 4]> {
+        let wiring = self.wiring.as_ref()?;
+        let start = geometry::output_port(self.places[wiring.from], &graph.nodes[wiring.from].shape, wiring.out);
+        let end = self.wire_target().map_or(wiring.at, |to| geometry::input_port(self.places[to]));
+        Some(geometry::wire_curve(start, end).map(|p| self.viewport.to_screen(p)))
+    }
+
     fn node_state(&self, node: &graph::Node) -> NodeState {
         NodeState::of(self.preview.as_ref(), self.previewing, &node.id, node.shape.inputs > 0)
     }
 
-    /// A press on a node selects it; anywhere else it starts a pan and shows the workflow in the side panel.
+    /// A press on an output port starts a wire; on a node it selects the node; anywhere else it starts a pan and shows the
+    /// workflow in the side panel.
     fn press(&mut self, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         let at = self.viewport.to_world(self.canvas_point(position));
+        if let Some((from, out)) = self.graph().and_then(|graph| geometry::output_at(&self.placed(graph), at)) {
+            self.wiring = Some(Wiring { from, out, at });
+            cx.notify();
+            return;
+        }
         let hit = self.graph().and_then(|graph| geometry::node_at(&self.placed(graph), at).map(|i| graph.nodes[i].id.clone()));
         match hit {
             Some(id) => self.selected = Some(id),
@@ -561,6 +587,25 @@ impl FlowView {
             }
         }
         cx.notify();
+    }
+
+    /// Where the wire in hand would land: the index of a node that takes it.
+    fn wire_target(&self) -> Option<usize> {
+        let wiring = self.wiring.as_ref()?;
+        geometry::wire_target(&self.placed(self.graph()?), wiring.at, wiring.from)
+    }
+
+    /// Lets go of the wire in hand: over a node with an input it becomes a wire in the file (`add_wire`), with its undo.
+    fn release_wire(&mut self, cx: &mut Context<Self>) -> bool {
+        let target = self.wire_target();
+        let Some(wiring) = self.wiring.take() else { return false };
+        cx.notify();
+        let (Some(graph), Some(to)) = (self.graph(), target) else { return false };
+        let (from, to) = (graph.nodes[wiring.from].id.clone(), graph.nodes[to].id.clone());
+        if graph.wires.iter().any(|w| w.from == wiring.from && w.out == wiring.out && graph.nodes[w.to].id == to) {
+            return false;
+        }
+        self.change(vec![json!({ "op": "add_wire", "from": from, "out": wiring.out, "to": to })], true, cx)
     }
 
     fn pan_to(&mut self, position: gpui::Point<Pixels>, cx: &mut Context<Self>) {
@@ -575,7 +620,7 @@ impl FlowView {
         if key.modifiers.modified() || key.key != "escape" {
             return false;
         }
-        if self.panning.take().is_some() || self.selected.take().is_some() {
+        if self.wiring.take().is_some() || self.panning.take().is_some() || self.selected.take().is_some() {
             cx.notify();
             return true;
         }
@@ -720,6 +765,8 @@ impl FlowView {
     /// The wires, and the canvas's size for the fit.
     fn wires(&self, graph: &Graph, cx: &mut Context<Self>) -> impl IntoElement {
         let curves = self.wire_curves(graph);
+        let held = self.held_wire(graph);
+        let drag = c(settings::DRAG);
         let quiet = c("dim");
         let lit = c(RunStatus::Succeeded.token());
         let view = cx.entity().downgrade();
@@ -738,6 +785,14 @@ impl FlowView {
                     path.cubic_bezier_to(at(curve[3]), at(curve[1]), at(curve[2]));
                     if let Ok(path) = path.build() {
                         window.paint_path(path, if *ran { lit } else { quiet });
+                    }
+                }
+                if let Some(curve) = held {
+                    let mut path = PathBuilder::stroke(z(WIRE_WIDTH));
+                    path.move_to(at(curve[0]));
+                    path.cubic_bezier_to(at(curve[3]), at(curve[1]), at(curve[2]));
+                    if let Ok(path) = path.build() {
+                        window.paint_path(path, drag);
                     }
                 }
             },
@@ -794,7 +849,8 @@ impl FlowView {
                 div().h(z(OUTPUT_ROW * k)).flex().items_center().justify_end().pr(z(NODE_PAD_RIGHT * k)).text_size(z(tokens::text::CAPTION * k)).text_color(c("dim")).child(format!("Output {}", i + 1))
             }))
         });
-        let input = (node.shape.inputs > 0).then(|| port(0.0, geometry::HEADER_PORT));
+        let landing = self.wiring.is_some() && self.wire_target() == Some(index);
+        let input = (node.shape.inputs > 0).then(|| port(0.0, geometry::HEADER_PORT).when(landing, |p| p.bg(c(settings::DRAG))));
         let output_ports = (0..outputs).map(|i| port(NODE_WIDTH, geometry::output_offset(i, outputs)));
         div()
             .absolute()
@@ -1027,7 +1083,13 @@ impl Render for FlowView {
         let preview_error = self.preview_error.clone().map(|e| format!("Could not preview the workflow: {e}"));
         let change_error = self.change_error.clone().map(|e| format!("Could not change the workflow: {e}"));
         let graph = self.graph().cloned();
-        let cursor = if self.panning.is_some() { CursorStyle::ClosedHand } else { CursorStyle::OpenHand };
+        let cursor = if self.wiring.is_some() {
+            CursorStyle::Crosshair
+        } else if self.panning.is_some() {
+            CursorStyle::ClosedHand
+        } else {
+            CursorStyle::OpenHand
+        };
         let side = self.side(cx);
         let palette = self.palette_panel(cx);
         let canvas = div()
@@ -1046,6 +1108,15 @@ impl Render for FlowView {
             .on_drop(cx.listener(|this, drag: &palette::PaletteDrag, window, cx| this.drop_type(&drag.kind, window.mouse_position(), cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, window, cx| this.press(event.position, window, cx)))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                if this.wiring.is_some() {
+                    let at = this.viewport.to_world(this.canvas_point(event.position));
+                    match (&mut this.wiring, event.pressed_button) {
+                        (Some(wiring), Some(MouseButton::Left)) => wiring.at = at,
+                        _ => this.wiring = None,
+                    }
+                    cx.notify();
+                    return;
+                }
                 if this.panning.is_none() {
                     return;
                 }
@@ -1059,6 +1130,7 @@ impl Render for FlowView {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
+                    this.release_wire(cx);
                     this.panning = None;
                     cx.notify();
                 }),
@@ -1066,6 +1138,7 @@ impl Render for FlowView {
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
+                    this.wiring = None;
                     this.panning = None;
                     cx.notify();
                 }),
@@ -1302,6 +1375,57 @@ mod tests {
             assert!(v.add_node("notify", (0.0, 0.0), cx));
             v.changed(Err("node \"x\" exists".into()), true, cx);
             assert!(v.change_error.is_some() && !v.undo(cx), "a refused change leaves nothing to undo");
+        });
+    }
+
+    /// t-bu2552hy: a drag from an output port onto a node with an input sends add_wire, and Undo sends remove_wire. A drag
+    /// that ends on the grid, or onto a wire that exists, sends nothing.
+    #[gpui::test]
+    fn dragging_from_an_output_port_onto_a_node_wires_them(cx: &mut gpui::TestAppContext) {
+        use gpui::{MouseButton, point};
+        use serde_json::json;
+        cx.update(ktrlr_shell::init);
+        let mut reply = workflow(None);
+        reply["graph"]["nodes"].as_array_mut().unwrap().push(json!({ "id": "ping", "type": "notify", "pos": null, "fields": { "title": "{{ title }}" } }));
+        reply["ports"]["ping"] = json!({ "inputs": 1, "outputs": 0 });
+        let (view, visual) = cx.add_window_view(|_, cx| super::FlowView::from_props(&json!({ "workflow": "box/wf-1" }), cx));
+        view.update(visual, |v, cx| v.seed(&reply, cx));
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        visual.run_until_parked();
+        let on_window = |v: &super::FlowView, world: super::Point| {
+            let (x, y) = v.viewport.to_screen(world);
+            v.canvas_origin.get() + point(crate::settings::z(x), crate::settings::z(y))
+        };
+        let drag = |visual: &mut gpui::VisualTestContext, to_node: Option<&str>| {
+            let (from, to) = view.read_with(visual, |v, _| {
+                let graph = v.graph().unwrap();
+                let prs = graph.nodes.iter().position(|n| n.id == "prs").unwrap();
+                let from = on_window(v, super::geometry::output_port(v.places[prs], &graph.nodes[prs].shape, 0));
+                let to = match to_node {
+                    Some(id) => {
+                        let i = graph.nodes.iter().position(|n| n.id == id).unwrap();
+                        on_window(v, (v.places[i].0 + super::NODE_WIDTH / 2.0, v.places[i].1 + 20.0))
+                    }
+                    None => on_window(v, (-400.0, -400.0)),
+                };
+                (from, to)
+            });
+            visual.simulate_mouse_down(from, MouseButton::Left, Default::default());
+            visual.simulate_mouse_move(to, MouseButton::Left, Default::default());
+            view.read_with(visual, |v, _| assert!(v.wiring.is_some(), "the press on the port holds a wire"));
+            visual.simulate_mouse_up(to, MouseButton::Left, Default::default());
+        };
+        drag(visual, None);
+        view.read_with(visual, |v, _| assert!(v.wiring.is_none() && v.sending.is_none(), "let go on the grid: nothing"));
+        drag(visual, Some("mine"));
+        view.read_with(visual, |v, _| assert!(v.sending.is_none(), "prs already feeds mine"));
+        drag(visual, Some("ping"));
+        view.update(visual, |v, cx| {
+            assert_eq!(v.sending.clone().unwrap(), [json!({ "op": "add_wire", "from": "prs", "out": 0, "to": "ping" })]);
+            assert_eq!(v.selected_node(), None, "a wire drag does not select its source");
+            v.changed(Ok(json!({ "id": "wf-1", "machine": "box", "added": [] })), true, cx);
+            assert!(v.undo(cx));
+            assert_eq!(v.sending.clone().unwrap(), [json!({ "op": "remove_wire", "from": "prs", "out": 0, "to": "ping" })]);
         });
     }
 
