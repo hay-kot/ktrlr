@@ -518,3 +518,174 @@ fn the_daemon_writes_files_through_write_atomic() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+// ---- Tests wait on a condition, not on time ---------------------------------
+
+/// Test files that still sleep a fixed time or set a deadline under 10 s, as (file, sleeps, short deadlines). A test
+/// waits on a condition it can see, through `ktrlr_test_support::wait_for` and its kin, never on a sleep or a short
+/// deadline: on a loaded machine both fail at random (345fead6, c1d8ad7c, t-spieig8w). A real timing check, such as
+/// "nothing happens within this window" or a clock under test, says so with `// timing: <why>` on its line or the
+/// line above, and then does not count. These may only shrink.
+const TIMED_WAITS: &[(&str, usize, usize)] = &[
+    ("crates/cloud-server/src/config.rs", 2, 0),
+    ("crates/cloud-server/tests/mail.rs", 2, 0),
+    ("crates/cloud-server/tests/server.rs", 1, 0),
+    ("crates/core-client/src/watch.rs", 1, 0),
+    ("crates/gitdiff/src/run.rs", 1, 0),
+    ("crates/gitdiff/tests/targets.rs", 1, 0),
+    ("crates/ktrl/tests/box_ssh.rs", 1, 0),
+    ("crates/ktrl/tests/common/mod.rs", 2, 0),
+    ("crates/ktrl/tests/exit_with.rs", 3, 0),
+    ("crates/ktrl/tests/start_race.rs", 1, 0),
+    ("crates/ktrl/tests/stdio.rs", 1, 0),
+    ("crates/ktrl/tests/two_machines.rs", 11, 0),
+    ("crates/ktrlr-daemon/src/config.rs", 1, 0),
+    ("crates/ktrlr-daemon/src/conversation/group.rs", 1, 0),
+    ("crates/ktrlr-daemon/src/events.rs", 1, 0),
+    ("crates/ktrlr-daemon/src/machines/install.rs", 2, 0),
+    ("crates/ktrlr-daemon/src/op_ids.rs", 3, 0),
+    ("crates/ktrlr-daemon/src/platform/mod.rs", 1, 1),
+    ("crates/ktrlr-daemon/src/platform/unix.rs", 1, 0),
+    ("crates/ktrlr-daemon/tests/cloud.rs", 2, 0),
+    ("crates/ktrlr-daemon/tests/plugins.rs", 1, 0),
+    ("crates/ktrlr-daemon/tests/runs.rs", 4, 0),
+    ("crates/ktrlr-daemon/tests/sessions.rs", 71, 0),
+    ("crates/ktrlr-shell/src/engine/quickjs/sandbox.rs", 1, 0),
+    ("crates/ktrlr-shell/src/engine/quickjs/standard/connect.rs", 1, 5),
+    ("crates/ktrlr-shell/src/engine/quickjs/thread_cpu.rs", 1, 0),
+    ("crates/ktrlr-shell/src/process.rs", 1, 0),
+    ("crates/ktrlr-shell/src/tests/network.rs", 8, 0),
+    ("crates/spawn/src/tree.rs", 1, 0),
+    ("crates/workspaces/src/fsx.rs", 1, 0),
+    ("crates/workspaces/src/generate.rs", 2, 0),
+    ("src/files.rs", 7, 0),
+    ("src/macos_check.rs", 4, 1),
+    ("src/mods/lifecycle_tests.rs", 2, 4),
+    ("src/mods/render_tests.rs", 2, 1),
+    ("src/mods/spawned.rs", 3, 1),
+    ("src/terminal.rs", 2, 2),
+    ("tests/capture_guard.rs", 2, 0),
+    ("tests/kitchen_sink.rs", 0, 2),
+];
+
+/// Files the scan skips: the wait helpers sleep between looks, and this file holds the scan's own examples.
+const TIMED_WAIT_HELPERS: &[&str] = &["crates/test-support/src/lib.rs", "tests/architecture.rs"];
+
+/// The part of a Rust file that is test code: all of a file under `tests/` or named `*_tests.rs` or `tests.rs`, and the
+/// `#[cfg(test)] mod tests` of any other.
+fn test_code(path: &Path) -> String {
+    let file = relative(path);
+    let text = read(path);
+    if file.starts_with("tests/") || file.contains("/tests/") || file.ends_with("_tests.rs") || file.ends_with("/tests.rs") || !file.ends_with(".rs") {
+        return text;
+    }
+    let code = without_unit_tests(path).len();
+    text[code..].to_owned()
+}
+
+fn sleeps_in(line: &str) -> usize {
+    let mut count = 0;
+    for (at, _) in line.match_indices("sleep(") {
+        let before = &line[..at];
+        let named = ["thread::", "time::", "Bun."].iter().any(|prefix| before.ends_with(prefix));
+        let bare = before.chars().last().is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == ':' || c == '.'));
+        if (named || bare) && !before.trim_end().ends_with("fn") {
+            count += 1;
+        }
+    }
+    for (at, _) in line.match_indices("setTimeout(") {
+        let call = &line[at + "setTimeout(".len()..];
+        let yields = call.starts_with("resolve)") || call.starts_with("r)") || call.split(')').take(2).any(|part| part.trim_end().ends_with(", 0"));
+        if !yields {
+            count += 1;
+        }
+    }
+    count
+}
+
+fn short_deadlines_in(line: &str) -> usize {
+    let mut count = 0;
+    for (at, _) in line.match_indices("Instant::now() + ") {
+        let rest = line[at + "Instant::now() + ".len()..].trim_start_matches("std::time::");
+        let (unit, rest) = if let Some(rest) = rest.strip_prefix("Duration::from_secs(") {
+            (1000, rest)
+        } else if let Some(rest) = rest.strip_prefix("Duration::from_millis(") {
+            (1, rest)
+        } else {
+            continue;
+        };
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit() || *c == '_').filter(|c| *c != '_').collect();
+        if digits.parse::<u64>().is_ok_and(|n| n * unit < 10_000) {
+            count += 1;
+        }
+    }
+    count
+}
+
+/// Sleeps and short deadlines in `text`, leaving out lines a `// timing:` comment excuses.
+fn timed_waits(text: &str) -> (usize, usize) {
+    let (mut sleeps, mut short) = (0, 0);
+    let mut excused_next = false;
+    for line in text.lines() {
+        let comment = line.trim_start().starts_with("//");
+        let excused = excused_next || line.contains("// timing:");
+        excused_next = line.trim_start().starts_with("// timing:");
+        if comment || excused {
+            continue;
+        }
+        sleeps += sleeps_in(line);
+        short += short_deadlines_in(line);
+    }
+    (sleeps, short)
+}
+
+#[test]
+fn the_timed_waits_scan_tells_a_wait_from_a_yield_and_honours_timing_comments() {
+    let text = "std::thread::sleep(Duration::from_millis(20));\n\
+        tokio::time::sleep(d).await;\n\
+        sleep(Duration::from_secs(1));\n\
+        fn sleep(d: Duration) {}\n\
+        // timing: nothing may happen inside this window\n\
+        std::thread::sleep(Duration::from_millis(300));\n\
+        std::thread::sleep(Duration::from_millis(300)); // timing: a clock under test\n\
+        await new Promise(resolve => setTimeout(resolve));\n\
+        await new Promise(r => setTimeout(r, 0));\n\
+        await new Promise(r => setTimeout(r, 50));\n\
+        await Bun.sleep(10);\n\
+        let deadline = Instant::now() + Duration::from_secs(5);\n\
+        let deadline = Instant::now() + Duration::from_millis(9_999);\n\
+        let deadline = Instant::now() + Duration::from_secs(30);\n\
+        let deadline = Instant::now() + TIMEOUT;\n";
+    assert_eq!(timed_waits(text), (5, 2));
+}
+
+#[test]
+fn tests_wait_on_a_condition_not_on_time() {
+    let mut sources = Vec::new();
+    files(&root().join("src"), &["rs"], &mut sources);
+    files(&root().join("tests"), &["rs"], &mut sources);
+    files(&root().join("crates"), &["rs"], &mut sources);
+    for entry in fs::read_dir(root().join("scripts")).unwrap().flatten() {
+        if entry.path().to_string_lossy().ends_with(".test.ts") {
+            sources.push(entry.path());
+        }
+    }
+    let mut wrong = Vec::new();
+    let mut found = 0;
+    for path in &sources {
+        let file = relative(path);
+        if TIMED_WAIT_HELPERS.contains(&file.as_str()) || file.contains("rquickjs-compat") {
+            continue;
+        }
+        let (sleeps, short) = timed_waits(&test_code(path));
+        found += sleeps;
+        let (cap_sleeps, cap_short) = TIMED_WAITS.iter().find(|(f, _, _)| *f == file).map_or((0, 0), |(_, s, d)| (*s, *d));
+        if (sleeps, short) != (cap_sleeps, cap_short) {
+            wrong.push(format!(
+                "{file}: {sleeps} sleeps and {short} deadlines under 10 s in test code, listed {cap_sleeps} and {cap_short}. Wait on a condition with ktrlr_test_support::wait_for, mark a real timing check `// timing: <why>`, or lower the entry when it shrinks"
+            ));
+        }
+    }
+    assert!(found > 0, "found no sleep in test code: the scan is broken");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

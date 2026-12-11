@@ -460,6 +460,7 @@ test("git checks run a few spaces at a time, not every space at once", async () 
   const daemonCall = async () => {
     running++;
     most = Math.max(most, running);
+    // timing: holds the slot across a timer turn so the runs overlap
     await new Promise((resolve) => setTimeout(resolve, 1));
     running--;
     return repoReply({ top: "/repo", common_dir: "/repo/.git" });

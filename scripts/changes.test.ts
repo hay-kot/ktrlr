@@ -71,6 +71,7 @@ async function panel(statuses: Record<string, Answer<{ files: string[], last_sub
   const cx = {
     focus_handle: () => ({}),
     timer: { every(_interval: number, tick: (cx: unknown) => void) { ticks.push(tick); } },
+    // timing: the fake clock's own sleep, which the test advances by hand
     sleep(ms: number) { return new Promise<void>(wake => sleepers.push({ at: now + ms, wake })); },
     notify() {},
     spawn(task: (cx: unknown) => Promise<unknown>) {
