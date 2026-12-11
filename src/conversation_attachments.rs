@@ -194,8 +194,8 @@ mod tests {
 
     #[test]
     fn the_send_params_carry_the_machines_paths_only_when_there_are_files() {
-        assert_eq!(send_params("hi", &[]), json!({ "text": "hi" }));
-        assert_eq!(send_params("", &["/d/a.png".to_owned()]), json!({ "text": "", "attachments": ["/d/a.png"] }));
+        assert_eq!(send_params("hi", &[]), json!({ "text": "hi", "start": true }));
+        assert_eq!(send_params("", &["/d/a.png".to_owned()]), json!({ "text": "", "start": true, "attachments": ["/d/a.png"] }));
     }
 
     #[test]
