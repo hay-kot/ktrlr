@@ -1199,18 +1199,16 @@ fn terminal_started(terminal: &Terminal) -> Option<std::time::SystemTime> {
     terminal.extra.get("created_ms").and_then(Value::as_u64).map(|ms| std::time::UNIX_EPOCH + Duration::from_millis(ms))
 }
 
-/// The conversation an agent took without an id from ktrlr: the newest in the folder since it started, leaving out
-/// the conversations the session's other agents hold. The main agent guesses from the session's start. An extra claude
-/// or pi got its id at launch (`launch_line`), so only an extra codex, which picks its own thread id, guesses, from its
-/// terminal's start.
+/// The thread a terminal codex took: codex picks its own id and tells a terminal launch nothing, so this is the
+/// newest thread in the folder since its terminal started, leaving out the conversations the session's other agents
+/// hold. No other agent guesses (resume model rule 4, t-c1l39iu1): claude and pi start on the id their slot holds, and
+/// an agent with no id starts a new conversation rather than take one that may be another agent's.
 fn guess_id(inner: &Arc<Inner>, slot: &Slot, agent: Agent, terminal: Option<&Terminal>) -> Option<String> {
+    if !agent.adapter().names_own_thread() {
+        return None;
+    }
     let session = &slot.session;
-    // An extra agent that takes its id up front never needs a guess; one that names its own started with its terminal.
-    let since = match &slot.key.terminal {
-        None => created(session),
-        Some(_) if agent.adapter().names_own_thread() => terminal.and_then(terminal_started).unwrap_or_else(|| created(session)),
-        Some(_) => return None,
-    };
+    let since = terminal.and_then(terminal_started).unwrap_or_else(|| created(session));
     let held = inner.state().sessions.get(&slot.key.session).map(|record| held_ids(&record, &slot.key)).unwrap_or_default();
     agent.adapter().store(inner)?.newest(&session.path, since, &held)
 }
@@ -2292,7 +2290,7 @@ mod tests {
     }
 
     #[test]
-    fn the_main_agent_never_guesses_a_conversation_an_extra_agent_holds() {
+    fn claude_and_pi_never_guess_a_conversation_from_the_folder() {
         let root = tempfile::tempdir().unwrap();
         let root = dunce::canonicalize(root.path()).unwrap();
         let daemon = crate::Daemon::open_for_test(&root);
@@ -2329,7 +2327,7 @@ mod tests {
             session.props.insert(CONVERSATIONS_PROP.into(), json!({"extra": {"agent_session_id": "c-extra"}}));
             inner.state().sessions.save(&session).unwrap();
             let slot = Slot { key: ConvKey::main(&session.id), session, command: command.to_owned() };
-            assert_eq!(guess_id(inner, &slot, agent, None).as_deref(), Some("c-old"), "{command}");
+            assert_eq!(guess_id(inner, &slot, agent, None), None, "{command}");
         }
     }
 

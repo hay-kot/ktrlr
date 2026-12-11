@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Fixes
+
+- Moving a claude or pi agent to Conversation View no longer takes the newest conversation in the folder, which could be another agent's. It opens the agent's own conversation, or starts a new one.
+
 ## [0.1.240] - 2026-12-11
 
 ### Sessions
