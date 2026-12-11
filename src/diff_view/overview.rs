@@ -583,7 +583,7 @@ impl DiffView {
                             .child(format!("\u{22ef} {} earlier", crate::confirm::count(code.hidden, "line"))),
                     )
                 })
-                .children(code.rows.iter().zip(&code.spans).map(|(row, spans)| diff_row(row, spans.clone(), None, super::Flow::wrapped())))
+                .children(code.rows.iter().zip(&code.spans).map(|(row, spans)| diff_row(row, spans.clone(), None, None, super::Flow::wrapped())))
         });
         let who = if review.author.is_empty() { review.agent.clone() } else { review.author.clone() };
         let replies: Vec<usize> = (0..self.drafts.len()).filter(|&i| self.drafts[i].parent.as_deref() == Some(id.as_str())).collect();

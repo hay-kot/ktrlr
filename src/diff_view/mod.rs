@@ -10,6 +10,7 @@ pub mod inline;
 mod overview;
 pub mod search;
 pub mod stream;
+mod text_select;
 
 use crate::ui::tokens;
 use std::cell::Cell;
@@ -35,6 +36,7 @@ use data::{
 };
 use overview::ThreadCode;
 use stream::{At, Expanded, Extras, Item, Note, Placed, RailRow, Spans, Step};
+use text_select::{Column, TextHook, TextPos, TextSelection};
 
 pub const VIEW: &str = "diff";
 
@@ -237,6 +239,8 @@ pub struct DiffView {
     syntax_colors: HashMap<String, Hsla>,
     composer: Option<Composer>,
     selection: Option<Selection>,
+    /// Text the person dragged over in the code, to copy. Line comments use `selection`; the two never show together.
+    text_selection: Option<TextSelection>,
     sending: bool,
     /// How many comments the last send typed into the agent.
     last_sent: Option<u32>,
@@ -388,6 +392,10 @@ impl DiffView {
                     cx.stop_propagation();
                     return;
                 }
+                if this.update(cx, |v, cx| v.text_key(&event.keystroke, window, cx)) {
+                    cx.stop_propagation();
+                    return;
+                }
                 if event.keystroke.key == "escape" && this.update(cx, |v, cx| v.escape_typing(window, cx)) {
                     cx.stop_propagation();
                     return;
@@ -460,6 +468,7 @@ impl DiffView {
             syntax_colors: crate::markdown::highlight::syntax_colors(),
             composer: None,
             selection: None,
+            text_selection: None,
             sending: false,
             last_sent: None,
             send_menu: false,
@@ -850,6 +859,11 @@ impl DiffView {
             }
         });
         self.items = items;
+        if let Some(sel) = self.text_selection.as_mut()
+            && !sel.follow(&self.items)
+        {
+            self.text_selection = None;
+        }
         self.longest_line = self.widest_row();
         self.list.reset(self.items.len());
         if let Some(place) = place {
@@ -1706,8 +1720,99 @@ impl DiffView {
         if self.composer.as_ref().is_some_and(|c| !c.busy && !c.input.read(cx).value().trim().is_empty()) {
             self.save_composer(window, cx);
         }
+        self.text_selection = None;
         self.selection = Some(Selection { path: path.to_owned(), side: coord.0, anchor: coord.1, head: coord.1, dragging: true });
         cx.notify();
+    }
+
+    /// The button went down on code: a text selection starts at that character. Line numbers start line comments instead.
+    fn text_press(&mut self, item: Item, ix: usize, column: Column, offset: usize, cx: &mut Context<Self>) {
+        if self.items.get(ix) != Some(&item) {
+            return;
+        }
+        self.text_selection = Some(TextSelection::start(column, TextPos { item, ix, offset }));
+        cx.notify();
+    }
+
+    fn text_drag(&mut self, item: Item, ix: usize, column: Column, offset: usize, cx: &mut Context<Self>) {
+        let Some(sel) = self.text_selection.as_mut().filter(|s| s.dragging && s.column == column) else { return };
+        if (sel.head.ix, sel.head.offset) != (ix, offset) && self.items.get(ix) == Some(&item) {
+            sel.head = TextPos { item, ix, offset };
+            cx.notify();
+        }
+    }
+
+    /// The button went up over text: a press without a drag selects nothing.
+    fn end_text_drag(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(sel) = self.text_selection.as_mut().filter(|s| s.dragging) else { return false };
+        sel.dragging = false;
+        if sel.is_empty() {
+            self.text_selection = None;
+        }
+        cx.notify();
+        true
+    }
+
+    /// The row text of a stream item as one column shows it.
+    fn code_text(&self, item: &Item, column: Column) -> Option<&str> {
+        let rows = |f: usize, h: usize| self.loaded.get(self.path_of(f)?)?.hunks.get(h).map(|h| h.rows.as_slice());
+        let row = match item {
+            Item::Row(f, h, r) => rows(*f, *h)?.get(*r)?,
+            Item::Pair(f, h, old, new) => rows(*f, *h)?.get((if column == Column::Old { *old } else { *new })?)?,
+            Item::Opened(f, gap, i) => self.expanded.get(&(self.path_of(*f)?.to_owned(), *gap))?.rows.get(*i)?,
+            _ => return None,
+        };
+        Some(&row.text)
+    }
+
+    fn selected_code(&self) -> Option<String> {
+        let sel = self.text_selection.as_ref().filter(|s| !s.is_empty())?;
+        let ((first, _), (last, _)) = sel.ordered();
+        let lines = (first..=last).filter_map(|ix| Some((ix, self.code_text(self.items.get(ix)?, sel.column)?)));
+        Some(sel.text(lines))
+    }
+
+    /// Puts the selected code on the clipboard. False when nothing is selected.
+    fn copy_text_selection(&self, cx: &mut Context<Self>) -> bool {
+        let Some(text) = self.selected_code() else { return false };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        true
+    }
+
+    /// Cmd-C (Ctrl-C off macOS) copies the selected code, and Escape drops it, while the stream has the keys.
+    fn text_key(&mut self, keystroke: &Keystroke, window: &Window, cx: &mut Context<Self>) -> bool {
+        if self.text_selection.is_none() || !self.focus.is_focused(window) || self.typing(window, cx) {
+            return false;
+        }
+        let m = keystroke.modifiers;
+        match keystroke.key.as_str() {
+            "c" if m.secondary(cx) && !m.shift && !m.alt => self.copy_text_selection(cx),
+            "escape" => {
+                self.text_selection = None;
+                cx.notify();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// What a code row does with the pointer, for the part of the stream at `ix`.
+    fn text_hook(&self, ix: usize, item: &Item, column: Column, text: &str, cx: &mut Context<Self>) -> TextHook {
+        let range = self.text_selection.as_ref().and_then(|s| s.range_in(column, ix, &stream::shown_text(text)));
+        let view = cx.entity().downgrade();
+        let press: Rc<dyn Fn(usize, &mut Window, &mut App)> = {
+            let (view, item) = (view.clone(), item.clone());
+            Rc::new(move |offset, _, cx| {
+                view.update(cx, |this, cx| this.text_press(item.clone(), ix, column, offset, cx)).ok();
+            })
+        };
+        let drag: Rc<dyn Fn(usize, &mut App)> = {
+            let item = item.clone();
+            Rc::new(move |offset, cx| {
+                view.update(cx, |this, cx| this.text_drag(item.clone(), ix, column, offset, cx)).ok();
+            })
+        };
+        TextHook::new(range, press, drag)
     }
 
     fn drag_over(&mut self, path: &str, coord: (Side, u32), cx: &mut Context<Self>) {
@@ -1719,6 +1824,9 @@ impl DiffView {
 
     /// The button went up: the rows dragged over get a comment box under the last one.
     fn drag_end(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.end_text_drag(cx) {
+            return;
+        }
         let Some(sel) = self.selection.as_mut().filter(|s| s.dragging) else { return };
         sel.dragging = false;
         let (path, side, (from, to)) = (sel.path.clone(), sel.side, sel.span());
@@ -2295,6 +2403,7 @@ impl DiffView {
         let flow = Flow { wrap: self.wrap_drawn, offset: self.hscroll };
         let Some(item) = self.items.get(ix).cloned() else { return div().into_any_element() };
         let Some(file) = self.files().get(item.file()).cloned() else { return div().into_any_element() };
+        let at = item.clone();
         // A list item is as wide as its content unless told otherwise, and row tints must reach the edge.
         div()
             .w_full()
@@ -2325,19 +2434,31 @@ impl DiffView {
                     let Some(opened) = self.expanded.get(&(file.path.clone(), gap)) else { return div().into_any_element() };
                     let Some(row) = opened.rows.get(i) else { return div().into_any_element() };
                     let spans = marked(opened.spans.get(i).cloned().unwrap_or_default(), &self.marks_of(ix, 0));
-                    if self.split { split_row(Some((row, spans.clone())), Some((row, spans)), [None, None], flow) } else { diff_row(row, spans, None, flow) }.into_any_element()
+                    if self.split {
+                        let texts = [Column::Old, Column::New].map(|column| Some(self.text_hook(ix, &at, column, &row.text, cx)));
+                        split_row(Some((row, spans.clone())), Some((row, spans)), [None, None], texts, flow)
+                    } else {
+                        diff_row(row, spans, None, Some(self.text_hook(ix, &at, Column::Unified, &row.text, cx)), flow)
+                    }
+                    .into_any_element()
                 }
                 Item::Row(_, h, r) => {
                     let Some(row) = self.loaded.get(&file.path).and_then(|d| d.hunks.get(h)).and_then(|h| h.rows.get(r)) else { return div().into_any_element() };
                     let rows = &self.loaded[&file.path].hunks[h].rows;
-                    diff_row(row, marked(self.row_spans(&file.path, h, r), &self.marks_of(ix, 0)), Some(self.row_hook(&file.path, rows, r, cx)), flow).into_any_element()
+                    let text = self.text_hook(ix, &at, Column::Unified, &row.text, cx);
+                    diff_row(row, marked(self.row_spans(&file.path, h, r), &self.marks_of(ix, 0)), Some(self.row_hook(&file.path, rows, r, cx)), Some(text), flow).into_any_element()
                 }
                 Item::Pair(_, h, old, new) => {
                     let rows = self.loaded.get(&file.path).and_then(|d| d.hunks.get(h)).map(|h| &h.rows);
                     // A row on both sides was searched once, as side 0.
                     let side = |r: Option<usize>, s: u8| r.and_then(|r| Some((rows?.get(r)?, marked(self.row_spans(&file.path, h, r), &self.marks_of(ix, if old == new { 0 } else { s })))));
                     let mut hook = |r: Option<usize>| r.and_then(|r| Some(self.row_hook(&file.path, rows.filter(|rows| r < rows.len())?, r, cx)));
-                    split_row(side(old, 0), side(new, 1), [hook(old), hook(new)], flow).into_any_element()
+                    let hooks = [hook(old), hook(new)];
+                    let texts = [(old, Column::Old), (new, Column::New)].map(|(r, column)| {
+                        let row = rows?.get(r?)?;
+                        Some(self.text_hook(ix, &at, column, &row.text, cx))
+                    });
+                    split_row(side(old, 0), side(new, 1), hooks, texts, flow).into_any_element()
                 }
             })
             .into_any_element()
@@ -3059,11 +3180,17 @@ impl Flow {
     }
 
     /// The code column of a row. Without wrapping the column clips its line, and `key` names the line for tests.
-    fn code(self, key: String, text: StyledText) -> Div {
-        if self.wrap {
-            return div().flex_1().min_w_0().pr(z(ROW_END)).whitespace_normal().child(text);
+    fn code(self, key: String, text: StyledText, select: Option<&TextHook>) -> Div {
+        let layout = text.layout().clone();
+        let column = if self.wrap {
+            div().flex_1().min_w_0().pr(z(ROW_END)).whitespace_normal().child(text)
+        } else {
+            div().flex_1().min_w_0().overflow_hidden().child(div().pr(z(ROW_END)).whitespace_nowrap().relative().left(-self.offset).debug_selector(move || key.clone()).child(text))
+        };
+        match select {
+            Some(select) => select.code(column, &layout),
+            None => column,
         }
-        div().flex_1().min_w_0().overflow_hidden().child(div().pr(z(ROW_END)).whitespace_nowrap().relative().left(-self.offset).debug_selector(move || key.clone()).child(text))
     }
 }
 
@@ -3119,7 +3246,7 @@ impl RowHook {
 
 /// One side of a split row: its line number, marker and text, or an empty side where the other
 /// side has a line with nothing across from it.
-fn split_side(side: Option<(&data::Row, Vec<(std::ops::Range<usize>, HighlightStyle)>)>, new_side: bool, hook: Option<RowHook>, flow: Flow) -> Div {
+fn split_side(side: Option<(&data::Row, Vec<(std::ops::Range<usize>, HighlightStyle)>)>, new_side: bool, hook: Option<RowHook>, select: Option<TextHook>, flow: Flow) -> Div {
     let half = div().flex().w_1_2().min_w_0().when(new_side, |d| d.border_l_1().border_color(c("border")));
     let Some((row, spans)) = side else { return half.bg(c("raised")) };
     let (bg, marker) = row_tint(row.kind);
@@ -3130,14 +3257,21 @@ fn split_side(side: Option<(&data::Row, Vec<(std::ops::Range<usize>, HighlightSt
         .debug_selector(move || format!("diff-gutter-{}-{number}", u8::from(new_side)))
         .child(line_number(number))
         .child(div().flex_none().w(z(16.0)).text_color(c("dim")).child(marker));
-    let half = half
-        .when_some(bg, |d, bg| d.bg(bg))
-        .when(hook.is_some(), |d| d.child(RowHook::hover_tint()))
-        .child(match &hook {
-            Some(hook) => hook.gutter(gutter).into_any_element(),
-            None => gutter.into_any_element(),
-        })
-        .child(flow.code(format!("diff-line-{}-{number}", u8::from(new_side)), StyledText::new(stream::shown_text(&row.text)).with_highlights(spans)));
+    let half = half.when_some(bg, |d, bg| d.bg(bg)).when(hook.is_some(), |d| d.child(RowHook::hover_tint())).child(match &hook {
+        Some(hook) => hook.gutter(gutter).into_any_element(),
+        None => gutter.into_any_element(),
+    });
+    let spans = match &select {
+        Some(select) => select.paint(spans),
+        None => spans,
+    };
+    let styled = StyledText::new(stream::shown_text(&row.text)).with_highlights(spans);
+    let layout = styled.layout().clone();
+    let half = half.child(flow.code(format!("diff-line-{}-{number}", u8::from(new_side)), styled, select.as_ref()));
+    let half = match &select {
+        Some(select) => select.row(half, &layout),
+        None => half,
+    };
     match hook {
         Some(hook) => hook.row(half),
         None => half,
@@ -3146,8 +3280,9 @@ fn split_side(side: Option<(&data::Row, Vec<(std::ops::Range<usize>, HighlightSt
 
 type SideRow<'a> = Option<(&'a data::Row, Vec<(std::ops::Range<usize>, HighlightStyle)>)>;
 
-fn split_row(old: SideRow, new: SideRow, hooks: [Option<RowHook>; 2], flow: Flow) -> Div {
+fn split_row(old: SideRow, new: SideRow, hooks: [Option<RowHook>; 2], texts: [Option<TextHook>; 2], flow: Flow) -> Div {
     let [old_hook, new_hook] = hooks;
+    let [old_text, new_text] = texts;
     let name = format!("diff-pair-{}-{}", old.as_ref().map_or(0, |(r, _)| r.old_line), new.as_ref().map_or(0, |(r, _)| r.new_line));
     div()
         .flex()
@@ -3156,13 +3291,19 @@ fn split_row(old: SideRow, new: SideRow, hooks: [Option<RowHook>; 2], flow: Flow
         .text_size(z(tokens::text::BODY))
         .line_height(z(20.0))
         .debug_selector(move || name.clone())
-        .child(split_side(old, false, old_hook, flow))
-        .child(split_side(new, true, new_hook, flow))
+        .child(split_side(old, false, old_hook, old_text, flow))
+        .child(split_side(new, true, new_hook, new_text, flow))
 }
 
-fn diff_row(row: &data::Row, spans: Vec<(std::ops::Range<usize>, HighlightStyle)>, hook: Option<RowHook>, flow: Flow) -> Div {
+fn diff_row(row: &data::Row, spans: Vec<(std::ops::Range<usize>, HighlightStyle)>, hook: Option<RowHook>, select: Option<TextHook>, flow: Flow) -> Div {
     let (bg, marker) = row_tint(row.kind);
     let text = stream::shown_text(&row.text);
+    let spans = match &select {
+        Some(select) => select.paint(spans),
+        None => spans,
+    };
+    let styled = StyledText::new(text).with_highlights(spans);
+    let layout = styled.layout().clone();
     let (old_line, new_line) = (row.old_line, row.new_line);
     let gutter = div()
         .flex()
@@ -3184,7 +3325,11 @@ fn diff_row(row: &data::Row, spans: Vec<(std::ops::Range<usize>, HighlightStyle)
             Some(hook) => hook.gutter(gutter).into_any_element(),
             None => gutter.into_any_element(),
         })
-        .child(flow.code(format!("diff-line-{old_line}-{new_line}"), StyledText::new(text).with_highlights(spans)));
+        .child(flow.code(format!("diff-line-{old_line}-{new_line}"), styled, select.as_ref()));
+    let line = match &select {
+        Some(select) => select.row(line, &layout),
+        None => line,
+    };
     match hook {
         Some(hook) => hook.row(line),
         None => line,
@@ -3264,7 +3409,24 @@ impl Render for DiffView {
                     .id("diff-body")
                     .when(!typing, |d| d.key_context(keys))
                     .track_focus(&self.focus)
-                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.focus.focus(window, cx)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            // A press on code started a new selection first (children get the press before the body).
+                            if this.text_selection.as_ref().is_some_and(|s| !s.dragging) {
+                                this.text_selection = None;
+                                cx.notify();
+                            }
+                            this.focus.focus(window, cx)
+                        }),
+                    )
+                    .when(self.text_selection.is_some(), |d| {
+                        d.on_action(cx.listener(|this, _: &gpui_base::input::Copy, _, cx| {
+                            if !this.copy_text_selection(cx) {
+                                cx.propagate();
+                            }
+                        }))
+                    })
                     .on_mouse_up(MouseButton::Left, cx.listener(|this, _, window, cx| this.drag_end(window, cx)))
                     .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, window, cx| this.drag_end(window, cx)))
                     .flex()
@@ -3292,6 +3454,7 @@ mod tests {
         SendTargets, Sent, Side, Target,
     };
     use super::stream::{self, Item, Step};
+    use super::text_select::Column;
     use super::{DiffView, target_label};
     use crate::ui;
 
@@ -3331,6 +3494,8 @@ mod tests {
         others: Vec<SendTarget>,
         /// Every row of `diff.files` is a line far wider than the window.
         long_lines: bool,
+        /// The rows of the one hunk `diff.files` answers with, in place of the default hunks.
+        rows: Vec<Row>,
     }
 
     impl Fake {
@@ -3369,7 +3534,13 @@ mod tests {
                     path: p.clone(),
                     state: "text".into(),
                     version: "v1".into(),
-                    hunks: if self.hunks.is_empty() { vec![hunk("@@ -5 +5 @@", 5), hunk("@@ -9 +9 @@", 9)] } else { self.hunks.iter().map(|(h, l)| hunk(h, *l)).collect() },
+                    hunks: if !self.rows.is_empty() {
+                        vec![Hunk { header: "@@ -1,4 +1,4 @@".into(), rows: self.rows.clone() }]
+                    } else if self.hunks.is_empty() {
+                        vec![hunk("@@ -5 +5 @@", 5), hunk("@@ -9 +9 @@", 9)]
+                    } else {
+                        self.hunks.iter().map(|(h, l)| hunk(h, *l)).collect()
+                    },
                     error: None,
                 })
                 .collect())
@@ -3643,6 +3814,176 @@ mod tests {
         let new_side = cx.debug_bounds("diff-line-1-5").unwrap().origin.x;
         scroll_over(cx, "diff-pair-0-5", point(px(-30.0), px(0.0)));
         assert_eq!(cx.debug_bounds("diff-line-1-5").unwrap().origin.x, new_side - px(30.0));
+    }
+
+    fn code_rows() -> Vec<Row> {
+        let row = |kind, old_line, new_line, text: &str| Row { kind, old_line, new_line, text: text.into() };
+        vec![
+            row(RowKind::Context, 1, 1, "let a = 1;"),
+            row(RowKind::Deletion, 2, 0, "old_one"),
+            row(RowKind::Deletion, 3, 0, "old_two"),
+            row(RowKind::Addition, 0, 2, "new_one"),
+            row(RowKind::Addition, 0, 3, "\tnew_two"),
+            row(RowKind::Context, 4, 4, "tail();"),
+        ]
+    }
+
+    fn open_code(cx: &mut TestAppContext) -> (Entity<DiffView>, &mut VisualTestContext) {
+        open(cx, Fake { changes: changed(1), rows: code_rows(), ..Fake::default() })
+    }
+
+    /// Just inside the left edge of a row's code, which is the start of its text.
+    fn code_start(cx: &mut VisualTestContext, gutter: &'static str) -> Point<Pixels> {
+        let bounds = cx.debug_bounds(gutter).unwrap_or_else(|| panic!("{gutter} is drawn"));
+        point(bounds.right() + px(1.0), bounds.center().y)
+    }
+
+    /// Past the end of a row's text, at the right edge of `row` (or of its left half).
+    fn code_end(cx: &mut VisualTestContext, row: &'static str, half: bool) -> Point<Pixels> {
+        let bounds = cx.debug_bounds(row).unwrap_or_else(|| panic!("{row} is drawn"));
+        point(if half { bounds.origin.x + bounds.size.width / 2.0 - px(2.0) } else { bounds.right() - px(2.0) }, bounds.center().y)
+    }
+
+    fn drag_text(cx: &mut VisualTestContext, from: Point<Pixels>, to: Point<Pixels>) {
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    fn selected_code(view: &Entity<DiffView>, cx: &mut VisualTestContext) -> Option<String> {
+        cx.read(|cx| view.read(cx).selected_code())
+    }
+
+    fn copy_chord(cx: &mut VisualTestContext) -> &'static str {
+        if cx.update(|_, cx| cx.platform_info().is_mac()) { "cmd-c" } else { "ctrl-c" }
+    }
+
+    #[gpui::test]
+    fn dragging_over_code_in_the_unified_layout_copies_only_the_code(cx: &mut TestAppContext) {
+        let (view, cx) = open_code(cx);
+        let (from, to) = (code_start(cx, "diff-gutter-1-1"), code_end(cx, "diff-row-4-4", false));
+        drag_text(cx, from, to);
+        assert_eq!(selected_code(&view, cx).as_deref(), Some("let a = 1;\nold_one\nold_two\nnew_one\n\tnew_two\ntail();"), "no line numbers, no markers, tabs kept");
+        cx.read(|cx| assert!(view.read(cx).selection.is_none(), "text is not a line comment"));
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+        let chord = copy_chord(cx);
+        cx.simulate_keystrokes(chord);
+        assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("let a = 1;\nold_one\nold_two\nnew_one\n\tnew_two\ntail();"));
+        cx.simulate_keystrokes("escape");
+        cx.read(|cx| assert!(view.read(cx).text_selection.is_none(), "Escape drops it"));
+    }
+
+    #[gpui::test]
+    fn a_selection_inside_one_line_copies_that_part(cx: &mut TestAppContext) {
+        let (view, cx) = open_code(cx);
+        let ix = cx.read(|cx| view.read(cx).items.iter().position(|i| *i == Item::Row(0, 0, 1)).unwrap());
+        view.update(cx, |v, cx| {
+            v.text_press(Item::Row(0, 0, 1), ix, Column::Unified, 4, cx);
+            v.text_drag(Item::Row(0, 0, 1), ix, Column::Unified, 7, cx);
+            v.end_text_drag(cx);
+        });
+        assert_eq!(selected_code(&view, cx).as_deref(), Some("one"));
+        view.update(cx, |v, cx| {
+            v.text_press(Item::Row(0, 0, 1), ix, Column::Unified, 7, cx);
+            v.text_drag(Item::Row(0, 0, 1), ix, Column::Unified, 4, cx);
+        });
+        assert_eq!(selected_code(&view, cx).as_deref(), Some("one"), "backwards reads the same");
+    }
+
+    #[gpui::test]
+    fn a_selection_in_the_split_layout_stays_on_the_side_it_started_on(cx: &mut TestAppContext) {
+        let (view, cx) = open_code(cx);
+        act(&view, cx, "diff.split", json!({}));
+        cx.read(|cx| {
+            let pairs: Vec<_> = view.read(cx).items.iter().filter(|i| matches!(i, Item::Pair(..))).cloned().collect();
+            assert_eq!(pairs, [Item::Pair(0, 0, Some(0), Some(0)), Item::Pair(0, 0, Some(1), Some(3)), Item::Pair(0, 0, Some(2), Some(4)), Item::Pair(0, 0, Some(5), Some(5))]);
+        });
+        let (from, to) = (code_start(cx, "diff-gutter-0-1"), code_end(cx, "diff-pair-4-4", true));
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        let other_side = code_end(cx, "diff-pair-2-2", false);
+        cx.simulate_mouse_move(other_side, Some(MouseButton::Left), Modifiers::none());
+        cx.read(|cx| {
+            let sel = view.read(cx).text_selection.clone().unwrap();
+            assert_eq!(sel.anchor, sel.head, "the other side's rows do not move the end");
+        });
+        cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(selected_code(&view, cx).as_deref(), Some("let a = 1;\nold_one\nold_two\ntail();"));
+        let (from, to) = (code_start(cx, "diff-gutter-1-1"), code_end(cx, "diff-pair-4-4", false));
+        drag_text(cx, from, to);
+        assert_eq!(selected_code(&view, cx).as_deref(), Some("let a = 1;\nnew_one\n\tnew_two\ntail();"));
+    }
+
+    #[gpui::test]
+    fn a_press_without_a_drag_clears_the_selection_and_a_line_number_press_starts_a_line_selection(cx: &mut TestAppContext) {
+        let (view, cx) = open_code(cx);
+        let (from, to) = (code_start(cx, "diff-gutter-1-1"), code_end(cx, "diff-row-4-4", false));
+        drag_text(cx, from, to);
+        assert!(selected_code(&view, cx).is_some());
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(from, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(selected_code(&view, cx), None, "a click selects nothing");
+        drag_text(cx, from, to);
+        assert!(selected_code(&view, cx).is_some());
+        let number = cx.debug_bounds("diff-gutter-4-4").unwrap().center();
+        cx.simulate_mouse_down(number, MouseButton::Left, Modifiers::none());
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert!(v.text_selection.is_none(), "the line numbers start a line selection instead");
+            assert!(v.selection.as_ref().is_some_and(|s| s.dragging && s.span() == (4, 4)));
+        });
+        cx.simulate_mouse_up(number, MouseButton::Left, Modifiers::none());
+    }
+
+    #[gpui::test]
+    fn the_copy_chord_with_nothing_selected_leaves_the_clipboard_alone(cx: &mut TestAppContext) {
+        let (view, cx) = open_code(cx);
+        view.update_in(cx, |v, window, cx| v.focus.focus(window, cx));
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+        let chord = copy_chord(cx);
+        cx.simulate_keystrokes(chord);
+        assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("before"));
+        assert!(!view.update_in(cx, |v, _, cx| v.copy_text_selection(cx)));
+    }
+
+    #[gpui::test]
+    fn a_press_on_a_wrapped_line_finds_the_character_on_the_visual_line_under_it(cx: &mut TestAppContext) {
+        let (view, cx) = long_lines(cx);
+        let row = cx.debug_bounds("diff-row-0-5").unwrap();
+        assert!(row.size.height > crate::settings::z(20.0) * 2.0, "the line wraps onto several rows");
+        let gutter = cx.debug_bounds("diff-gutter-0-5").unwrap();
+        let offset = |cx: &mut VisualTestContext, y: Pixels| {
+            cx.simulate_mouse_down(point(gutter.right() + px(1.0), y), MouseButton::Left, Modifiers::none());
+            let at = cx.read(|cx| view.read(cx).text_selection.as_ref().map(|s| s.anchor.offset));
+            cx.simulate_mouse_up(point(gutter.right() + px(1.0), y), MouseButton::Left, Modifiers::none());
+            at
+        };
+        let line = crate::settings::z(20.0);
+        let (first, second) = (offset(cx, row.origin.y + line * 0.5), offset(cx, row.origin.y + line * 1.5));
+        assert_eq!(first, Some(0));
+        assert!(second.is_some_and(|at| at > 0), "the second visual line starts later in the text: {second:?}");
+    }
+
+    #[gpui::test]
+    fn a_press_without_wrapping_counts_the_sideways_scroll(cx: &mut TestAppContext) {
+        let (view, cx) = long_lines(cx);
+        act(&view, cx, "diff.wrap", json!({}));
+        let at = |cx: &mut VisualTestContext| {
+            let line = cx.debug_bounds("diff-line-0-5").unwrap();
+            let position = point(cx.debug_bounds("diff-gutter-0-5").unwrap().right() + px(100.0), line.center().y);
+            cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::none());
+            let offset = cx.read(|cx| view.read(cx).text_selection.as_ref().map(|s| s.anchor.offset)).unwrap();
+            cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::none());
+            offset
+        };
+        let before = at(cx);
+        scroll_over(cx, "diff-row-0-5", point(px(-60.0), px(0.0)));
+        let after = at(cx);
+        act(&view, cx, "diff.wrap", json!({}));
+        assert!(before > 0 && after > before, "the same spot is further into the line once the code scrolled: {before} then {after}");
     }
 
     #[gpui::test]

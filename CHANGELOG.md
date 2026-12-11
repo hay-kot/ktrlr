@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Fixes
+
+- You can select text in the diff view and copy it with Cmd-C (Ctrl-C off macOS). Copy takes only the code, without line numbers or +/- marks. Line comments still start from the line numbers.
+
 ### Chats
 
 #### Fixes

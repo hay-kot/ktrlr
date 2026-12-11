@@ -1022,7 +1022,8 @@ The main ones:
   file list order: `n`/`diff.next_comment` and `p` move, `d` dismisses, `escape` stops, `r` (`diff.reply`) replies. Opening the pane marks the
   reviews seen, which clears the dot on the session's row. Your own comments are the session's draft
   (`ktrl review comment`): drag over the line numbers of rows on one side (or click one) and a box opens
-  under the last row, or press `c` (`diff.comment`) for the row at the top of the view. To comment on a whole
+  under the last row, or press `c` (`diff.comment`) for the row at the top of the view. Dragging over the code text selects text instead (within
+  one side in the split layout), and Cmd+C (Ctrl+C off macOS) copies only that code, with no line numbers or +/- marks; Escape drops it. To comment on a whole
   file (binary, deleted and renamed files too), use the comment button on its header, its ⋮ menu (also on a
   right-click on the header) or `shift-c` (`diff.note {path?, text?}`) for the file at the top; the thread shows
   above the file's first hunk. For the changes as a whole, use Send with a note. Cmd+Enter (Ctrl+Enter)

@@ -26,6 +26,8 @@ Click a file in the list to scroll to it. Click a file's header to fold it. A sh
 
 Long lines wrap by default. The wrap button in the toolbar (or the key below) keeps each line on one row instead, and a sideways scroll over the stream, or the wheel with <kbd>Shift</kbd>, moves all the code together while the line numbers stay. The choice holds for every diff pane.
 
+Drag over the code to select text, within one line or across lines, and press <kbd>Cmd</kbd>-<kbd>C</kbd> (<kbd>Ctrl</kbd>-<kbd>C</kbd> on Linux and Windows) to copy it. The copy holds only the code, with no line numbers or `+` and `-` marks. In the split layout a selection stays on one side. <kbd>Esc</kbd> drops it.
+
 Keys, while the pane has the keyboard:
 
 | Key | What it does |
