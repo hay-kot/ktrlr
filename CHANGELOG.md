@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.1.270] - 2026-12-11
+
+### Plugins
+
+#### Improvements
+
+- A plugin install takes a plain git URL (https, ssh or `host/owner/repo`, with an optional `#ref`), and a repo that holds one plugin with no `ktrlr-plugins.yaml` index now installs as a collection of one. Before, such a repo was refused as "not a plugin collection". Try it: `ktrl plugin install https://github.com/<owner>/<repo>`
+
 ## [0.1.269] - 2026-12-11
 
 ### Chats
