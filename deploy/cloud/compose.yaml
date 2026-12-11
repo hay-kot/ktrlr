@@ -16,6 +16,11 @@ services:
       - smtp_password
     networks:
       - cloud
+    # The server runs as uid 65532 and listens above 1024, so it needs no capability and never gains one.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     # No published ports: only Caddy reaches the server.
 
   caddy:
