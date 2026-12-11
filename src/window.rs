@@ -21484,26 +21484,13 @@ export default class TestSettings extends Settings {
         std::fs::write(&path, written.to_string()).unwrap();
         cx.update(|window, cx| view.update(cx, |this, cx| this.check_layout_file(window, cx)));
         cx.run_until_parked();
-        let option_keys = |v: &Value| v["options"].as_object().map(|o| o.keys().cloned().collect::<Vec<_>>());
-        // The steps from the file to Settings, named in the failure: this assert failed only on Windows (t-7y479lkq).
-        let steps = view.update(cx, |this, _| {
-            format!(
-                "window: {:?}, file chrome: {:?}, published: {:?}, written: {}, on disk: {}",
-                option_keys(&serde_json::to_value(&this.chrome).unwrap()),
-                option_keys(&serde_json::to_value(&this.file_chrome).unwrap()),
-                option_keys(&crate::mods::published_layout()),
-                this.written_layout,
-                std::fs::read_to_string(&path).unwrap_or_default(),
-            )
-        });
         let tree = settings_tree(cx);
-        let settings_view = cx.update(|_, cx| {
-            let copy = &view.read(cx).copies["overlay:settings"];
-            let script = copy.root.as_ref().unwrap().read(cx).content().clone().downcast::<ktrlr_shell::ScriptView>().unwrap();
-            let script = script.read(cx);
-            format!("settings copy {}: build error {:?}, dirty {}, snapshot changed {}", copy.id, script.build_error(), script.is_dirty(), crate::mods::snapshot_changed(copy.id))
+        let build_error = cx.update(|_, cx| {
+            let root = view.read(cx).copies["overlay:settings"].root.as_ref().unwrap().read(cx).content().clone();
+            root.downcast::<ktrlr_shell::ScriptView>().unwrap().read(cx).build_error().map(str::to_owned)
         });
-        assert!(!settings_order(cx), "{steps}\n{settings_view}\n{tree}");
+        // A render that runs past its budget keeps the last tree, so the order reads stale (t-7y479lkq).
+        assert!(!settings_order(cx), "Settings kept its last tree: {build_error:?}\n{tree}");
 
         let shipped = super::layout_path("main");
         let shipped_text = source.replace(r#""default":false,"set""#, r#""default":true,"set""#);

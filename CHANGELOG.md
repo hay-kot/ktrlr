@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Settings
+
+#### Fixes
+
+- Settings > Look keeps up with changes on a slow computer. It read every theme file again on each redraw, and with the new shipped themes a redraw could run out of time and keep showing the old page.
+
 ## [0.1.258] - 2026-12-11
 
 ### Cloud

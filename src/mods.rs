@@ -1323,11 +1323,6 @@ pub fn publish_updates(v: Value) -> bool {
 pub fn publish_notifications(v: Value) -> bool {
     publish("notifications", |s| (std::mem::replace(&mut s.notifications, v.clone()), v))
 }
-/// What mods read as `layout()` now.
-#[cfg(test)]
-pub fn published_layout() -> Value {
-    SNAPSHOT.with(|s| s.borrow().layout.clone())
-}
 /// What mods read as `notifications()` now.
 #[cfg(test)]
 pub fn published_notifications() -> Value {
@@ -1565,6 +1560,28 @@ fn terminal_rows(args: &ktrlr_shell::HostArguments) -> ktrlr_shell::HostResult {
 fn read_updates(reads: &RefCell<LiveReads>) -> HostValue {
     REVISIONS.with_borrow(|r| reads.borrow_mut().record("updates", r));
     to_host(&crate::update::status())
+}
+
+thread_local! {
+    static THEMES_SHOWN: RefCell<Option<(Vec<crate::settings::ThemeFileStamp>, ktrlr_shell::HostValue)>> = const { RefCell::new(None) };
+}
+
+/// `themes()` for mods, read again only when a file in the themes folder changes. Settings calls it on every render,
+/// whose CPU budget is 50 ms, and reading and resolving every theme file there ran past that on Windows CI
+/// (t-7y479lkq), which left Settings showing a stale tree.
+fn themes_for_mods() -> ktrlr_shell::HostValue {
+    let stamps = crate::settings::theme_file_stamps();
+    THEMES_SHOWN.with_borrow_mut(|shown| {
+        if let Some((seen, list)) = shown.as_ref()
+            && *seen == stamps
+        {
+            return list.clone();
+        }
+        let list: Vec<Value> = crate::settings::themes().into_iter().map(|(name, colors)| json!({ "light": crate::settings::theme_is_light(&name), "name": name, "colors": colors })).collect();
+        let list = to_host(&Value::Array(list));
+        *shown = Some((stamps, list.clone()));
+        list
+    })
 }
 
 fn reader(reads: Rc<RefCell<LiveReads>>, key: &'static str, f: fn(&Snapshot) -> &Value) -> impl Fn(&ktrlr_shell::HostArguments) -> ktrlr_shell::HostResult {
@@ -2170,10 +2187,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                 picked_files(paths)
             })
         })
-        .function("themes", |_| {
-            let list: Vec<Value> = crate::settings::themes().into_iter().map(|(name, colors)| json!({ "light": crate::settings::theme_is_light(&name), "name": name, "colors": colors })).collect();
-            Ok(to_host(&Value::Array(list)))
-        })
+        .function("themes", |_| Ok(themes_for_mods()))
         .function("playSound", |a| {
             crate::sound::play_named(a.string(0)?);
             Ok(HostValue::Null)
@@ -3361,6 +3375,30 @@ mod tests {
         assert!(exec_future("ktrlr_test_missing_command_638".into(), vec![], None, ExecOptions::new(None, EXEC_LIMIT)).await.is_err());
         let error = exec_future("sh".into(), vec!["-c".into(), "sleep 0.15; printf late".into()], None, ExecOptions::new(None, Duration::from_millis(30))).await.unwrap_err();
         assert!(error.to_string().contains("0.03 s"), "{error}");
+    }
+
+    #[test]
+    fn the_theme_list_for_mods_follows_an_edited_theme_file() {
+        std::thread::spawn(|| {
+            let name = format!("cache-probe-{}", std::process::id());
+            let path = app_dir().join("themes").join(format!("{name}.json"));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let theme = |background: &str| json!({"background": background, "foreground": "#808080", "selection": "#404040", "ansi": vec!["#000000"; 16]});
+            let light = |name: &str| {
+                let list = from_host(&themes_for_mods());
+                list.as_array().unwrap().iter().find(|t| t["name"] == name).map(|t| t["light"].clone())
+            };
+            std::fs::write(&path, theme("#000000").to_string()).unwrap();
+            assert_eq!(light(&name), Some(json!(false)));
+            let mut edited = theme("#ffffff");
+            edited["colors"] = json!({"accent": "#123456"});
+            std::fs::write(&path, edited.to_string()).unwrap();
+            assert_eq!(light(&name), Some(json!(true)), "an edited file is read again");
+            std::fs::remove_file(&path).unwrap();
+            assert_eq!(light(&name), None, "a removed file goes");
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]

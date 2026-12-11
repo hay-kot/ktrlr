@@ -378,6 +378,25 @@ fn is_light(c: u32) -> bool {
     luma(c) > 0.5
 }
 
+/// A theme file's name, size and last change, which tell a cached list of themes that it is stale.
+pub type ThemeFileStamp = (std::ffi::OsString, u64, Option<std::time::SystemTime>);
+
+/// The stamp of every file in the themes folder, sorted by name. `DirEntry::metadata` needs no extra call per file on
+/// Windows, so this stays cheap where reading the files is not.
+pub fn theme_file_stamps() -> Vec<ThemeFileStamp> {
+    let mut stamps: Vec<ThemeFileStamp> = std::fs::read_dir(crate::mods::app_dir().join("themes"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| {
+            let meta = e.metadata().ok();
+            (e.file_name(), meta.as_ref().map_or(0, std::fs::Metadata::len), meta.and_then(|m| m.modified().ok()))
+        })
+        .collect();
+    stamps.sort();
+    stamps
+}
+
 /// Every theme that can be shown, presets first, each with its colors
 /// (the settings screen draws them as swatches).
 pub fn themes() -> Vec<(String, Theme)> {

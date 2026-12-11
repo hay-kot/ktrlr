@@ -666,17 +666,19 @@ export default class Settings extends View {
       );
   }
 
-  themePicker(t, light) {
+  themePicker(t, light, all) {
     const s = settings();
     const current = light ? s.theme_light : s.theme_dark;
+    const shown = shared("layout");
+    const layoutNames = new Set(layouts());
     return h_flex()
       .max_w_full()
       .flex_wrap()
       .gap(6)
       .children(
         // A theme named like a layout (themes/win98.json) is that layout's own.
-        themes()
-          .filter((x) => Boolean(x.light) === light && (x.name === shared("layout") || !layouts().includes(x.name)))
+        all
+          .filter((x) => Boolean(x.light) === light && (x.name === shown || !layoutNames.has(x.name)))
           .map(({ name, colors: c }) => {
           const on = name === current;
           const label = name.replace(/[-_]+/g, " ").replace(/(^|\s)\p{L}/gu, (initial) => initial.toUpperCase());
@@ -800,6 +802,7 @@ export default class Settings extends View {
 
   look(t, cx) {
     const s = settings();
+    const everyTheme = themes();
     const p = this.person;
     // Numbers come back from the host as 32-bit floats: 1.1 reads as 1.100000023841858.
     const same = (a, b) => (typeof a === "number" && typeof b === "number" ? Math.abs(a - b) < 1e-4 : a === b);
@@ -859,8 +862,8 @@ export default class Settings extends View {
       .when(Boolean(this.pageOptions(t)), (el) => el.child(this.pageOptions(t)))
       .child(this.group(t, "Theme", [
         this.row(t, "Appearance", "Light or dark, or as your system is now.", this.appearancePicker(t, cx)),
-        this.row(t, "Dark", null, this.themePicker(t, false)),
-        this.row(t, "Light", null, this.themePicker(t, true)),
+        this.row(t, "Dark", null, this.themePicker(t, false, everyTheme)),
+        this.row(t, "Light", null, this.themePicker(t, true, everyTheme)),
       ], pages().some((p) => p.layout === shared("layout")) ? "For every page." : "For the layout you're in: each layout keeps its own light and dark theme."))
       .child(this.group(t, "Size and fonts", typography))
       .when(markdownRows.length > 0, (el) =>
