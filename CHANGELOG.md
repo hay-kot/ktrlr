@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.249] - 2026-12-11
+
 ### Tasks
 
 #### Features
