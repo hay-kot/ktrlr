@@ -21,16 +21,17 @@ doc = false
 
 [dependencies]
 anyhow = "1"
+base64 = "0.22"
 clap = { version = "4", default-features = false, features = ["derive", "std", "help", "usage", "error-context"] }
 ktrlr-client = { path = "../ktrlr-client" }
 ktrlr-daemon = { path = "../ktrlr-daemon" }
 ktrlr-ops = { path = "../ktrlr-ops" }
 ktrlr-proto = { path = "../ktrlr-proto" }
 serde_json = "1"
+sha2 = "0.10"
 
 [dev-dependencies]
 ktrlr-test-support = { path = "../test-support" }
-base64 = "0.22"
 ktrlr-cloud-proto = { path = "../cloud-proto" }
 ktrlr-cloud-server = { path = "../cloud-server" }
 tokio = { version = "1", features = ["rt-multi-thread"] }
@@ -41,5 +42,4 @@ ktrlr-runs = { path = "../runs" }
 ktrlr-sessions = { path = "../sessions" }
 ktrlr-tasks = { path = "../tasks" }
 rusqlite = { version = "0.43", features = ["bundled"] }
-sha2 = "0.10"
 tempfile = "3"

@@ -21,7 +21,7 @@ use serde_json::Value;
 use sessions::view::{Role, SessionView};
 use sessions::{Kind, Launch, Session, State as SessionState};
 
-use crate::agent_sessions::{self, agent_name, command_argv, live_terminals, login_shell, publish, run_spec, update_record, wrong_state};
+use crate::agent_sessions::{self, AfterAgent, agent_name, agent_terminal_argv, live_terminals, login_shell, publish, run_spec, update_record, wrong_state};
 use crate::agent_workspaces::{self, ChatWorkspace};
 use crate::errors::store_error;
 use crate::{Inner, pins};
@@ -111,7 +111,8 @@ pub(crate) fn create(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<SessionVi
             return Err(e);
         }
     } else {
-        let terminal = run_spec(inner, &session, Some(&token), &agent_name(&command), Role::Agent, command_argv(&login_shell(), &crate::conversation::terminal_launch(inner, &line)));
+        let argv = agent_terminal_argv(inner, &login_shell(), &crate::conversation::terminal_launch(inner, &line), None, AfterAgent::Close);
+        let terminal = run_spec(inner, &session, Some(&token), &agent_name(&command), Role::Agent, argv);
         if let Err(e) = inner.terminals.run(&terminal) {
             let _ = inner.state().sessions.delete(&session.id);
             return Err(e);
@@ -184,7 +185,8 @@ pub(crate) fn start(inner: &Arc<Inner>, session: &Session) -> Result<SessionView
     crate::claude_trust::trust_for(inner, &command, &dir);
     // A chat in the conversation view resumes as the daemon's own process, not in a terminal.
     if !in_view {
-        let terminal = run_spec(inner, &active.session, Some(&token), &agent_name(&command), Role::Agent, command_argv(&login_shell(), &crate::conversation::terminal_launch(inner, &line)));
+        let argv = agent_terminal_argv(inner, &login_shell(), &crate::conversation::terminal_launch(inner, &line), None, AfterAgent::Close);
+        let terminal = run_spec(inner, &active.session, Some(&token), &agent_name(&command), Role::Agent, argv);
         if let Err(e) = inner.terminals.run(&terminal) {
             agent_sessions::mark(inner, &active.session, SessionState::Stopped);
             return Err(e);
@@ -198,6 +200,20 @@ pub(crate) fn start(inner: &Arc<Inner>, session: &Session) -> Result<SessionView
     };
     crate::conversation::resume(inner, &active.session);
     Ok(view)
+}
+
+/// The line that runs a running chat's agent again in its terminal after herdr-core lost it (`session.revive`), and the
+/// conversation it runs: the chat's own when the workspace's command can resume it and the agent has it, else a new
+/// one, as `start` decides.
+pub(crate) fn revive_line(inner: &Arc<Inner>, session: &Session) -> Result<(String, Option<String>), RpcError> {
+    let key = session.workspace.clone().ok_or_else(|| RpcError::new(ErrorKind::Conflict, format!("chat {} has no workspace", session.id)))?;
+    let ChatWorkspace { dir, command } = agent_workspaces::chat_workspace(inner, &key, true)?;
+    let template = parse_command(&command, &key)?;
+    let codex_home = crate::conversation::codex_home(inner);
+    let previous = session.agent_session_id.clone().filter(|id| template.supports_resume() && has_conversation(&command, id, inner.options.claude_config_dir.as_deref(), codex_home.as_deref()));
+    let resume = previous.is_some();
+    let id = previous.or_else(|| (!crate::conversation::agent_picks_its_id(&command)).then(sessions::new_uuid));
+    Ok((render(&template, &dir, id.as_deref().unwrap_or_default(), resume, ""), id))
 }
 
 /// Ends a chat's terminals and forgets its record. The workspace folder is never touched.

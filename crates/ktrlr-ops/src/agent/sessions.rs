@@ -893,6 +893,55 @@ impl Op for SessionEnd {
     type Out = SessionEndOut;
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct SessionReviveIn {
+    /// The calling agent's terminal, as core names it (`HC_TERMINAL_ID`, which ktrl fills in).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub terminal: Option<String>,
+}
+
+impl Validate for SessionReviveIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.terminal.as_deref().is_none_or(|t| t.trim().is_empty()) {
+            return Err(invalid("terminal is missing").hint("run it in the agent's terminal, where HC_TERMINAL_ID is set"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SessionReviveOut {
+    pub session: String,
+    /// The agent terminal's name in the session (`claude`, `claude-2`).
+    pub terminal: String,
+    /// What the terminal runs to bring its agent back: a shell and the agent's line.
+    pub argv: Vec<String>,
+    /// The conversation the agent continues or starts; None for an agent that names its own and has not yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_session_id: Option<String>,
+}
+
+pub struct SessionRevive;
+
+impl Op for SessionRevive {
+    const SPEC: Spec = Spec {
+        name: "session.revive",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Bring back the calling agent terminal's agent after herdr-core lost it (experimental)",
+        guidance: "Answers the argv that runs the agent of the calling agent terminal again, on the conversation its place holds now, as session.start would start it. \
+                   herdr-core calls it, through `ktrl hook agent-revive`, when it brings back an agent terminal it lost (its holder died, the core stopped, the computer restarted); it is rarely called by hand. \
+                   The caller is the session whose KTRLR_SESSION the connection sent in hello, and terminal is one of its agent terminals. \
+                   Fails with kind invalid without a caller, with kind conflict when the session is not active (a stopped session stays stopped) or its agent runs in the conversation view, \
+                   and with kind not_found when the terminal is not one of the caller's agent terminals. \
+                   It always acts on the daemon the caller is connected to and is never forwarded to another machine.",
+    };
+    type In = SessionReviveIn;
+    type Out = SessionReviveOut;
+}
+
 pub struct SessionStart;
 
 impl Op for SessionStart {

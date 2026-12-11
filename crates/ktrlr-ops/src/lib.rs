@@ -260,6 +260,7 @@ impl Catalog {
                 info::<agent::sessions::SessionStop>(),
                 info::<agent::sessions::SessionSwitch>(),
                 info::<agent::sessions::SessionEnd>(),
+                info::<agent::sessions::SessionRevive>(),
                 info::<agent::sessions::SessionStart>(),
                 info::<agent::sessions::SessionOpen>(),
                 info::<agent::sessions::SessionRisk>(),

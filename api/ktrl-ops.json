@@ -49315,6 +49315,61 @@
       "toolset": "sessions"
     },
     {
+      "effect": "write",
+      "guidance": "Answers the argv that runs the agent of the calling agent terminal again, on the conversation its place holds now, as session.start would start it. herdr-core calls it, through `ktrl hook agent-revive`, when it brings back an agent terminal it lost (its holder died, the core stopped, the computer restarted); it is rarely called by hand. The caller is the session whose KTRLR_SESSION the connection sent in hello, and terminal is one of its agent terminals. Fails with kind invalid without a caller, with kind conflict when the session is not active (a stopped session stays stopped) or its agent runs in the conversation view, and with kind not_found when the terminal is not one of the caller's agent terminals. It always acts on the daemon the caller is connected to and is never forwarded to another machine.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "terminal": {
+            "description": "The calling agent's terminal, as core names it (`HC_TERMINAL_ID`, which ktrl fills in).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "SessionReviveIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "session.revive",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent_session_id": {
+            "description": "The conversation the agent continues or starts; None for an agent that names its own and has not yet.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "argv": {
+            "description": "What the terminal runs to bring its agent back: a shell and the agent's line.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "session": {
+            "type": "string"
+          },
+          "terminal": {
+            "description": "The agent terminal's name in the session (`claude`, `claude-2`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session",
+          "terminal",
+          "argv"
+        ],
+        "title": "SessionReviveOut",
+        "type": "object"
+      },
+      "summary": "Bring back the calling agent terminal's agent after herdr-core lost it (experimental)",
+      "toolset": "sessions"
+    },
+    {
       "effect": "read",
       "guidance": "Answer with the checked-out branch, dirty (git status --porcelain lines, untracked files included) and unpushed (commits no remote has). Both lists empty means nothing is at risk. A folder that is not a git checkout has no risk. owned false marks a folder the daemon never resets or deletes. A chat has no checkout: it answers empty lists, owned false and a reason, so a delete can ask the same way for every kind.",
       "input_schema": {

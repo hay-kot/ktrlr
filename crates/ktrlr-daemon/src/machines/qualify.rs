@@ -689,6 +689,7 @@ pub(crate) const QUALIFIED_OPS: &[&str] = &[
     "session.create",
     "session.delete",
     "session.end",
+    "session.revive",
     "session.list",
     "session.open",
     "session.prune",
@@ -1197,7 +1198,7 @@ pub(crate) fn session_reply(machine: &str, method: &str, reply: &mut Value) {
                 rows.iter_mut().for_each(|row| session_view(machine, row));
             }
         }
-        "session.end" => qualify_field(machine, reply, "session"),
+        "session.end" | "session.revive" => qualify_field(machine, reply, "session"),
         "run.list" => {
             if let Some(Value::Array(rows)) = reply.get_mut("runs") {
                 rows.iter_mut().for_each(|row| run_row(machine, row));

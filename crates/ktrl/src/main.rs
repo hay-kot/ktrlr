@@ -9,6 +9,7 @@ use ktrlr_ops::{Catalog, Effect, Validate, cli};
 use ktrlr_proto::{ErrorKind, Paths, RpcError};
 use serde_json::{Value, json};
 
+mod agent_resume;
 mod input;
 mod mcp;
 mod secret_input;
@@ -34,7 +35,18 @@ fn root() -> Command {
                 .about("Run as an agent's hook: ktrlr installs these in its session agents")
                 .hide(true)
                 .subcommand_required(true)
-                .subcommand(Command::new("claude-session-start").about("claude's SessionStart hook: tell ktrlr the id of the conversation claude now runs")),
+                .subcommand(Command::new("claude-session-start").about("claude's SessionStart hook: tell ktrlr the id of the conversation claude now runs"))
+                .subcommand(
+                    Command::new("agent-launch")
+                        .about("Start an agent terminal's agent so herdr-core can bring it back after it loses the terminal")
+                        .arg(Arg::new("socket").long("socket").help("The socket of the daemon that started the agent"))
+                        .arg(Arg::new("argv").num_args(1..).required(true).trailing_var_arg(true).allow_hyphen_values(true)),
+                )
+                .subcommand(
+                    Command::new("agent-revive")
+                        .about("herdr-core runs this in an agent terminal it lost: start its agent again")
+                        .arg(Arg::new("socket").long("socket").help("The socket of the daemon that started the agent")),
+                ),
         )
         .subcommand(
             Command::new("ops")
@@ -199,6 +211,20 @@ fn run(matches: &clap::ArgMatches) -> Result<Option<Value>, RpcError> {
             eprintln!("ktrl: cannot tell ktrlr the agent's new conversation: {}", e.message);
         }
         return Ok(None);
+    }
+    if let Some(("hook", hook)) = matches.subcommand() {
+        match hook.subcommand() {
+            Some(("agent-launch", launch)) => {
+                let argv: Vec<String> = launch.get_many::<String>("argv").into_iter().flatten().cloned().collect();
+                return Err(agent_resume::launch(launch.get_one::<String>("socket").map(String::as_str), &argv));
+            }
+            Some(("agent-revive", revive)) => {
+                let socket = revive.get_one::<String>("socket");
+                let paths = Paths { socket: socket.map_or(paths.socket.clone(), std::path::PathBuf::from), ..paths };
+                return Err(agent_resume::revive(&paths, socket.map(String::as_str), caller));
+            }
+            _ => {}
+        }
     }
     if let Some(("notify", notify)) = matches.subcommand() {
         let mut input = json!({"title": notify.get_one::<String>("title"), "source": "ktrl"});

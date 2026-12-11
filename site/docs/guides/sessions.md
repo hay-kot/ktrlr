@@ -89,6 +89,18 @@ ktrl session stop login-limit
 ktrl session start login-limit
 ```
 
+## Get agents back after a crash or restart
+
+When herdr-core loses its terminals, ktrlr starts each agent again in its tab. This happens when herdr-core stops or crashes, and when the computer restarts. The agent continues the conversation its tab had, also after `/clear` or `/resume`.
+
+| Before the loss | After it |
+| --- | --- |
+| An agent that ran, in a session or a chat | The same agent, on the same conversation |
+| An agent that you exited | A shell |
+| A stopped session | Nothing: the session stays stopped |
+
+After a computer restart, open Ktrlr. The agents come back when Ktrlr starts herdr-core. On Windows, agent terminals come back as shells.
+
 ## Recycle or delete a session
 
 - **Recycle** ends the terminals and keeps a full clone for the next session of that repo. A worktree session loses its worktree and branch. The session frees its name.

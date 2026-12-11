@@ -1382,10 +1382,8 @@ fn to_terminal(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool) -> Res
         _ => agent.adapter().with_settings(&command, &settings, false),
     };
     let line = terminal_launch(inner, &line);
-    let argv = match session.kind {
-        Kind::Code => agent_sessions::agent_argv(&agent_sessions::login_shell(), &line, None),
-        Kind::Chat => agent_sessions::command_argv(&agent_sessions::login_shell(), &line),
-    };
+    let after = if session.kind == Kind::Chat { agent_sessions::AfterAgent::Close } else { agent_sessions::AfterAgent::Shell };
+    let argv = agent_sessions::agent_terminal_argv(inner, &agent_sessions::login_shell(), &line, None, after);
     let name = key.terminal.clone().unwrap_or_else(|| agent_name(&command));
     let mut spec = run_spec(inner, &record, None, &name, Role::Agent, argv);
     if session.kind == Kind::Code {

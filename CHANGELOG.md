@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Features
+
+- Agents come back when herdr-core loses their terminals: after a crash, a stop of herdr-core or a computer restart. Each agent that ran starts again in its tab, in a session or a chat, on the conversation the tab had, also after `/clear` or `/resume`. An agent you exited comes back as a shell, and a stopped session stays stopped. Windows is not covered yet.
+
 ### Settings
 
 #### Fixes

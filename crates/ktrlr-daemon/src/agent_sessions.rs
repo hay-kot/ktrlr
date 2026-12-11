@@ -19,8 +19,8 @@ use ktrlr_ops::agent::conversation::{AgentView, CONVERSATIONS_PROP};
 use ktrlr_ops::agent::repos::{RepoCommit, RepoDiff, RepoInfo, RepoList, RepoListOut, RepoStatus};
 use ktrlr_ops::agent::sessions::{
     OpenRole, OpenedConversation, PruneSkip, PruneState, SessionCreate, SessionDelete, SessionDeleteOut, SessionEnd, SessionEndOut, SessionList, SessionListOut, SessionOpen, SessionOpenIn,
-    SessionOpenOut, SessionPrune, SessionPruneOut, SessionRead, SessionReadOut, SessionRecycle, SessionRisk, SessionRiskOut, SessionSend, SessionShow, SessionStart, SessionStop, SessionUpdate,
-    SessionWait, StateFilter,
+    SessionOpenOut, SessionPrune, SessionPruneOut, SessionRead, SessionReadOut, SessionRecycle, SessionRevive, SessionReviveIn, SessionReviveOut, SessionRisk, SessionRiskOut, SessionSend,
+    SessionShow, SessionStart, SessionStop, SessionUpdate, SessionWait, StateFilter,
 };
 use ktrlr_ops::agent::workspaces::WorkspaceId;
 use ktrlr_ops::core::machines::LOCAL;
@@ -580,6 +580,48 @@ pub(crate) fn resolve(state: &State, reference: &str) -> Result<Session, RpcErro
 /// The login shell's argv that runs the agent command in it, then stays as an
 /// interactive shell when the agent exits (the app's `unix_agent_argv`). The
 /// prompt is a separate argument, so no quoting of it is needed.
+/// What an agent terminal does when its agent exits: leave the person's shell open (a code session) or end with it (a chat).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AfterAgent {
+    Shell,
+    Close,
+}
+
+/// The argv of an agent terminal that runs `line`, started through `revivable` so herdr-core can bring the agent back
+/// through this daemon's `socket`.
+pub(crate) fn agent_terminal_argv(inner: &Inner, shell: &str, line: &str, prompt: Option<&str>, after: AfterAgent) -> Vec<String> {
+    let socket = &inner.options.paths.socket;
+    match after {
+        AfterAgent::Shell => agent_argv(shell, &revivable(shell, line, true, socket), prompt),
+        AfterAgent::Close => command_argv(shell, &revivable(shell, line, false, socket)),
+    }
+}
+
+/// `line` started through `ktrl hook agent-launch`, which reports `ktrl hook agent-revive` to herdr-core as the
+/// terminal's resume command (OSC 7577) and then becomes the agent. A core that loses the terminal (its holder dies,
+/// the core stops, the computer restarts) runs that command in its place, and the daemon starts the agent again on the
+/// conversation its place holds then (`session.revive`). An agent that exits clears the report, and a kill is final,
+/// so only agents that were running come back. The revive names this daemon's `socket`: a lost terminal's environment
+/// need not lead `ktrl` to it (a daemon on its own home). Windows keeps the plain line: PowerShell's resume is untested.
+fn revivable(shell: &str, line: &str, with_args: bool, socket: &Path) -> String {
+    if cfg!(windows) {
+        return line.to_owned();
+    }
+    let Ok(ktrl) = std::env::current_exe() else { return line.to_owned() };
+    let launch = [ktrl.to_string_lossy().into_owned(), "hook".into(), "agent-launch".into(), "--socket".into(), socket.to_string_lossy().into_owned(), "--".into()];
+    launch.into_iter().chain(agent_body_argv(shell, line, with_args)).map(|word| crate::rules::shell_word(&word)).collect::<Vec<_>>().join(" ")
+}
+
+/// The argv that runs an agent's `line` inside its terminal's login shell: the same shell when it reads POSIX, else
+/// `/bin/sh`. It is interactive, as the terminal's own shell is, so an agent installed as an alias in the shell's rc
+/// file (claude's local install adds one) still starts. `with_args` passes the words after it on to the line.
+pub(crate) fn agent_body_argv(shell: &str, line: &str, with_args: bool) -> Vec<String> {
+    let name = Path::new(shell).file_name().and_then(|s| s.to_str()).unwrap_or_default();
+    let (program, flags) = if matches!(name, "sh" | "bash" | "zsh" | "dash" | "ksh") { (shell, "-ic") } else { ("/bin/sh", "-c") };
+    let script = if with_args { format!("{line} \"$@\"") } else { line.to_owned() };
+    vec![program.to_owned(), flags.to_owned(), script, program.to_owned()]
+}
+
 pub(crate) fn agent_argv(shell: &str, agent: &str, prompt: Option<&str>) -> Vec<String> {
     if cfg!(windows) {
         return crate::powershell::agent_argv(shell, agent, prompt);
@@ -732,7 +774,8 @@ pub(crate) fn spawn_terminals(inner: &Arc<Inner>, session: &Session, prompt: Opt
     if let Some(agent) = session.launch.agent.as_ref().filter(|_| AgentView::of(&session.props) != AgentView::Conversation) {
         let wired = wired_agent(inner, agent, log);
         let (line, id) = main_agent_line(inner, session, &wired, |_| false);
-        let mut spec = run_spec(inner, session, Some(&token), &agent_name(agent), Role::Agent, agent_argv(&shell, &crate::conversation::terminal_launch(inner, &line), prompt));
+        let argv = agent_terminal_argv(inner, &shell, &crate::conversation::terminal_launch(inner, &line), prompt, AfterAgent::Shell);
+        let mut spec = run_spec(inner, session, Some(&token), &agent_name(agent), Role::Agent, argv);
         if let Some(id) = &id {
             spec.labels.insert(AGENT_SESSION_LABEL.to_owned(), id.clone());
         }
@@ -1126,7 +1169,7 @@ fn open(inner: &Arc<Inner>, input: &SessionOpenIn) -> Result<SessionOpenOut, Rpc
                         line
                     }
                 };
-                (agent_name(agent), Role::Agent, agent_argv(&login_shell(), &crate::conversation::terminal_launch(inner, &line), None))
+                (agent_name(agent), Role::Agent, agent_terminal_argv(inner, &login_shell(), &crate::conversation::terminal_launch(inner, &line), None, AfterAgent::Shell))
             }
             "shell" => (DEFAULT_SHELL.to_owned(), Role::Shell, Vec::new()),
             launch if session.launch.terminals.iter().any(|t| t == launch) => (launch.to_owned(), Role::Shell, Vec::new()),
@@ -1187,6 +1230,60 @@ fn open(inner: &Arc<Inner>, input: &SessionOpenIn) -> Result<SessionOpenOut, Rpc
     let active = state.sessions.get(&active.id).unwrap_or(active);
     state.live.terminals.insert(active.id.clone(), terminals);
     Ok(SessionOpenOut { session: publish(&mut state, &active, "session.updated"), terminal: Some(address), conversation: None })
+}
+
+/// `session.revive`: the argv that brings back the agent of the caller's agent terminal, which herdr-core lost and now
+/// runs again in place through `ktrl hook agent-revive` (`revivable`). It continues the conversation the terminal's
+/// place holds now, so it follows `/clear`, a codex thread named after the launch and `session.switch`: the main
+/// agent through `main_agent_line` as `session.start` does, an extra on the id its terminal carries, a chat through its
+/// workspace's command. A stopped session refuses: its terminals were killed, so core brings none of them back.
+fn revive(inner: &Arc<Inner>, caller: Option<&Caller>, input: &SessionReviveIn) -> Result<SessionReviveOut, RpcError> {
+    let Some(caller) = caller else {
+        return Err(RpcError::new(ErrorKind::Invalid, "session.revive needs the calling session").hint("run it in the session's agent terminal, where KTRLR_SESSION is set"));
+    };
+    let session = resolve(&inner.state(), &caller.id)?;
+    if session.state != SessionState::Active {
+        return Err(RpcError::new(ErrorKind::Conflict, format!("session {} is {}: its agent stays stopped", session.id, session.state.as_str())));
+    }
+    let wanted = input.terminal.as_deref().unwrap_or_default();
+    let short = |address: &str| address.rsplit('/').next().unwrap_or(address).to_owned();
+    let live = live_terminals(inner, &session);
+    let is_agent = |t: &Terminal| t.is_live() && t.labels.get(ROLE_LABEL).is_some_and(|r| r == Role::Agent.as_str());
+    let Some(terminal) = live.iter().find(|t| is_agent(t) && short(&t.address) == short(wanted)) else {
+        return Err(RpcError::new(ErrorKind::NotFound, format!("session {} has no running agent terminal {wanted}", session.id)));
+    };
+    let name = terminal.labels.get(TERMINAL_LABEL).cloned().unwrap_or_default();
+    let extra = terminal.labels.get(AGENT_SLOT_LABEL).is_some_and(|s| s == EXTRA_AGENT_SLOT);
+    let held_elsewhere = |id: &str| live.iter().any(|t| t.address != terminal.address && is_agent(t) && t.labels.get(AGENT_SESSION_LABEL).is_some_and(|held| held == id));
+    let (line, id) = match session.kind {
+        Kind::Chat => chats::revive_line(inner, &session)?,
+        _ if !extra && AgentView::of(&session.props) == AgentView::Conversation => {
+            return Err(RpcError::new(ErrorKind::Conflict, format!("the agent of session {} runs in the conversation view", session.id)));
+        }
+        _ => {
+            let agent = terminal.labels.get(AGENT_COMMAND_LABEL).cloned().or_else(|| session.launch.agent.clone()).unwrap_or_else(|| DEFAULT_AGENT.to_owned());
+            let held = terminal.labels.get(AGENT_SESSION_LABEL).filter(|id| !held_elsewhere(id));
+            match held {
+                Some(id) if extra => {
+                    let line = crate::conversation::resume_line(inner, &session, &agent, id).or_else(|| crate::conversation::fresh_line(&agent, id)).unwrap_or_else(|| agent.clone());
+                    (line, Some(id.clone()))
+                }
+                None if extra => (agent, None),
+                _ => main_agent_line(inner, &session, &wired(inner, &agent), held_elsewhere),
+            }
+        }
+    };
+    if let Some(id) = &id {
+        if let Err(e) = inner.terminals.label(&terminal.address, &Labels::from([(AGENT_SESSION_LABEL.to_owned(), id.clone())])) {
+            tracing::warn!(terminal = %terminal.address, "cannot label the revived agent terminal with its conversation: {}", e.message);
+        }
+        if !extra && session.agent_session_id.as_deref() != Some(id.as_str()) {
+            hold_main_conversation(inner, &session.id, Some(id.clone()));
+        }
+    }
+    tracing::info!(session = %session.id, terminal = %name, "herdr-core brought back a lost agent terminal: its agent starts again");
+    let line = crate::conversation::terminal_launch(inner, &line);
+    Ok(SessionReviveOut { session: session.id, terminal: name, argv: agent_body_argv(&login_shell(), &line, false), agent_session_id: id })
 }
 
 /// `session.open` of an agent whose program `agents.open_in` opens in the conversation view: no terminal starts, and the
@@ -1430,6 +1527,7 @@ pub fn session_handlers(router: &mut Router) {
     router.bind_free::<SessionEnd>(|inner, caller, input| end(inner, caller, input.delay_s.unwrap_or(DEFAULT_END_DELAY_S)));
 
     router.bind_free::<SessionStart>(|inner, _, input| start(inner, &input.session));
+    router.bind_free::<SessionRevive>(|inner, caller, input| revive(inner, caller, &input));
 
     router.bind_free::<SessionOpen>(|inner, _, input| open(inner, &input));
 

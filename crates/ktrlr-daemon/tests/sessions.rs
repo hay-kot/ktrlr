@@ -464,7 +464,7 @@ fn a_session_on_a_folder_starts_an_agent_and_shells_labeled_for_the_app() {
     assert_eq!(agent.labels["ktrlr.tab"], format!("{id}:codex"));
     assert_eq!(agent.labels["ktrlr.seen"], "0");
     assert_eq!(agent.cwd, folder);
-    assert!(agent.argv.iter().any(|a| a.starts_with("codex --no-daemon --yolo ")), "{:?}", agent.argv);
+    assert!(launched_line(agent).starts_with("codex --no-daemon --yolo "), "{:?}", agent.argv);
     assert_eq!(agent.argv.last().map(String::as_str), Some("it's broken"));
     let env = h.fake.core.lock().unwrap().env[&agent.address].clone();
     assert_eq!(env["KTRLR_SESSION"], h.caller_token(&id));
@@ -998,7 +998,7 @@ fn starting_a_stopped_session_runs_what_it_was_created_with() {
     let terminals = h.fake.terminals();
     let agent = terminals.iter().find(|t| t.labels["ktrlr.role"] == "agent").unwrap();
     assert_eq!((agent.cwd.as_str(), agent.labels["ktrlr.space"].as_str(), agent.labels["ktrlr.tab"].as_str()), (folder.as_str(), id.as_str(), format!("{id}:codex").as_str()));
-    assert!(agent.argv.iter().any(|a| a.starts_with("codex --no-daemon --yolo ")), "{:?}", agent.argv);
+    assert!(launched_line(agent).starts_with("codex --no-daemon --yolo "), "{:?}", agent.argv);
     assert!(!agent.argv.iter().any(|a| a == "first message"), "the prompt is not replayed: {:?}", agent.argv);
     assert_eq!(h.fake.core.lock().unwrap().env[&agent.address]["KTRLR_SESSION"], h.caller_token(&id));
     assert_eq!(kind(&conn.call("session.start", json!({"session": id})).unwrap_err()), "conflict");
@@ -1062,7 +1062,7 @@ fn opening_a_terminal_in_a_stopped_session_makes_it_active_with_that_terminal_an
     let terminals = h.fake.terminals();
     let agent = &terminals[0];
     assert_eq!((agent.cwd.as_str(), agent.labels["ktrlr.session"].as_str(), agent.labels["ktrlr.space"].as_str()), (folder.as_str(), id.as_str(), id.as_str()));
-    assert!(agent.argv.iter().any(|a| a.starts_with("codex ")), "{:?}", agent.argv);
+    assert!(launched_line(agent).starts_with("codex "), "{:?}", agent.argv);
     assert_eq!(h.fake.core.lock().unwrap().env[&agent.address]["KTRLR_SESSION"], h.caller_token(&id));
 
     let opened = conn.call("session.open", json!({"session": id, "terminal": "api"})).unwrap()["session"].clone();
@@ -2748,8 +2748,34 @@ fn chat_terminals(h: &Harness) -> Vec<Terminal> {
     h.fake.terminals().into_iter().filter(|t| t.labels.get("ktrlr.role").is_some_and(|r| r == "agent")).collect()
 }
 
+/// The agent's own line in an agent terminal's argv: the single-quoted word `ktrl hook agent-launch` runs with `-ic`
+/// or `-c` (`agent_sessions::revivable`), unquoted. Any other terminal answers its last word.
+fn launched_line(terminal: &Terminal) -> String {
+    let script = terminal.argv.get(2).cloned().unwrap_or_default();
+    let Some(at) = script.find("agent-launch --socket ") else { return terminal.argv.last().cloned().unwrap_or_default() };
+    let rest = &script[at..];
+    let open = rest.find(" -ic '").map(|i| i + " -ic '".len()).or_else(|| rest.find(" -c '").map(|i| i + " -c '".len())).expect("the line is quoted");
+    let mut chars = rest[open..].chars().peekable();
+    let mut line = String::new();
+    while let Some(c) = chars.next() {
+        if c != '\'' {
+            line.push(c);
+            continue;
+        }
+        // POSIX quoting writes a quote inside a quoted word as '\''.
+        let escaped: String = chars.clone().take(2).collect();
+        if escaped != "\\'" {
+            break;
+        }
+        chars.nth(1);
+        chars.next_if_eq(&'\'');
+        line.push('\'');
+    }
+    line
+}
+
 fn argv_flag(terminal: &Terminal, flag: &str) -> String {
-    let line = terminal.argv.last().unwrap();
+    let line = &launched_line(terminal);
     let rest = line.split_once(&format!("{flag} ")).unwrap_or_else(|| panic!("no {flag} in {line}")).1;
     rest.split_whitespace().next().unwrap().to_owned()
 }
@@ -2778,7 +2804,7 @@ fn a_chat_starts_one_agent_terminal_in_the_workspace_folder() {
     assert_eq!(agent.labels["ktrlr.session"], id);
     assert_eq!(agent.argv.len(), 3, "the login shell runs the one command line: {:?}", agent.argv);
     assert!(agent.argv[1].ends_with('c'), "{:?}", agent.argv);
-    let line = agent.argv.last().unwrap();
+    let line = &launched_line(agent);
     let uuid = argv_flag(agent, "--session-id");
     assert_eq!(uuid.len(), 36, "{line}");
     assert!(line.contains(&format!("--mcp-config '{folder}/.mcp.json'")), "{line}");
@@ -2874,7 +2900,7 @@ fn a_stopped_chat_resumes_only_when_the_agent_holds_its_conversation() {
     let agents = chat_terminals(&h);
     assert_eq!(agents.len(), 1);
     assert_eq!(argv_flag(&agents[0], "--session-id"), second);
-    assert!(!agents[0].argv.last().unwrap().contains("--resume"));
+    assert!(!launched_line(&agents[0]).contains("--resume"));
 
     conn.call("session.stop", json!({"session": &id})).unwrap();
     std::fs::write(projects.join(format!("{second}.jsonl")), "{}").unwrap();
@@ -3430,7 +3456,7 @@ fn a_create_applies_the_agent_profile_branch_copies_and_terminals_of_the_matchin
     assert_eq!(names(&view), [("pi".into(), "agent".into()), ("dev".into(), "shell".into())]);
     let terminals = h.fake.terminals();
     let agent = terminals.iter().find(|t| t.labels["ktrlr.role"] == "agent").unwrap();
-    assert!(agent.argv.iter().any(|a| a.starts_with("K='a b' pi --fast ")), "the profile's env and flags reach the agent: {:?}", agent.argv);
+    assert!(launched_line(agent).starts_with("K='a b' pi --fast "), "the profile's env and flags reach the agent: {:?}", agent.argv);
     let dev = terminals.iter().find(|t| t.labels["ktrlr.terminal"] == "dev").unwrap();
     assert!(dev.argv.iter().any(|a| a.starts_with("make dev ")), "a rule terminal runs its command: {:?}", dev.argv);
 
@@ -9289,6 +9315,68 @@ fn a_clear_in_an_agent_terminal_moves_its_place_to_the_new_conversation() {
     let current = short(&first.address);
     assert_eq!(kind(&neighbor.call("conversation.adopt", json!({"id": "c-x", "terminal": current})).unwrap_err()), "not_found", "only the caller's own terminals");
     assert_eq!(kind(&h.conn().call("conversation.adopt", json!({"id": "c-x", "terminal": "t1"})).unwrap_err()), "invalid", "no caller");
+}
+
+/// herdr-core runs a lost agent terminal's reported resume command in its place: its holder died, the core stopped or
+/// the computer restarted (t-bzq3blkn). Every agent terminal starts through `ktrl hook agent-launch`, which reports
+/// `ktrl hook agent-revive`, and `session.revive` answers the line that continues the conversation the place holds
+/// at that moment, after a daemon restart too. A session stopped on purpose stays stopped.
+#[test]
+fn a_lost_agent_terminal_comes_back_on_the_conversation_its_place_holds() {
+    let mut h = Harness::start();
+    let mut conn = h.conn();
+    watch_from_the_start(&mut conn);
+    let claude = executable(&h.dir.path().join("bin/claude"), STUB_CLAUDE);
+    let id = create_id(&mut conn, json!({"name": "lost", "path": h.folder("lost"), "agent": claude.to_string_lossy()}));
+    let main = live_agents(&h, "claude").pop().unwrap();
+    let socket = h.paths.socket.to_string_lossy().into_owned();
+    assert!(main.argv[2].contains(&format!("hook agent-launch --socket {socket} -- ")) && main.argv[2].ends_with("\"$@\"; exec \"$0\" -li"), "{:?}", main.argv);
+    conn.call("session.open", json!({"session": id, "terminal": "agent"})).unwrap();
+    let extra = live_agents(&h, "claude-2").pop().unwrap();
+    let extra_id = extra.labels["ktrlr.agent_session"].clone();
+    let short = |address: &str| address.rsplit('/').next().unwrap().to_owned();
+    let mut caller = conn_as(&h, Some(&id), None);
+    caller.call("conversation.adopt", json!({"id": "c-cleared", "terminal": short(&main.address)})).unwrap();
+
+    let revive = |caller: &mut Conn, terminal: &str| caller.call("session.revive", json!({"terminal": short(terminal)}));
+    let revived = revive(&mut caller, &main.address).unwrap();
+    assert_eq!((revived["terminal"].as_str(), revived["agent_session_id"].as_str()), (Some("claude"), Some("c-cleared")), "{revived}");
+    let argv: Vec<&str> = revived["argv"].as_array().unwrap().iter().map(|w| w.as_str().unwrap()).collect();
+    assert!(matches!(argv[1], "-ic" | "-c") && argv[2].contains("c-cleared") && argv[2].contains(&claude.to_string_lossy().into_owned()), "{argv:?}");
+    assert!(!argv[2].contains("agent-launch"), "agent-revive reports itself: {argv:?}");
+    let extra_back = revive(&mut caller, &extra.address).unwrap();
+    assert_eq!(extra_back["agent_session_id"].as_str(), Some(extra_id.as_str()), "an extra keeps its own conversation: {extra_back}");
+
+    h.restart();
+    let mut caller = conn_as(&h, Some(&id), None);
+    let after_reboot = revive(&mut caller, &main.address).unwrap();
+    assert_eq!(after_reboot["agent_session_id"], "c-cleared", "a restarted daemon still knows the conversation: {after_reboot}");
+
+    assert_eq!(kind(&revive(&mut caller, "t999").unwrap_err()), "not_found");
+    assert_eq!(kind(&h.conn().call("session.revive", json!({"terminal": short(&main.address)})).unwrap_err()), "invalid", "no caller");
+    let mut conn = h.conn();
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    assert_eq!(kind(&revive(&mut caller, &main.address).unwrap_err()), "conflict", "a stopped session stays stopped");
+}
+
+/// A chat's terminal ends with its agent, and comes back the same way: through `agent-launch` with nothing after it,
+/// and `session.revive` continues the chat's conversation (t-bzq3blkn).
+#[test]
+fn a_lost_chat_terminal_comes_back_on_the_chats_conversation() {
+    let h = chat_harness();
+    let mut conn = h.conn();
+    watch_from_the_start(&mut conn);
+    let id = create_chat(&mut conn);
+    let held = held_conversation(&mut conn, &id);
+    let terminal = chat_terminals(&h).pop().unwrap();
+    assert!(terminal.argv[2].contains("hook agent-launch --socket ") && !terminal.argv[2].contains("exec"), "the chat ends with its agent: {:?}", terminal.argv);
+    let short = terminal.address.rsplit('/').next().unwrap().to_owned();
+    let mut caller = conn_as(&h, Some(&id), None);
+    let revived = caller.call("session.revive", json!({"terminal": short})).unwrap();
+    assert_eq!(revived["agent_session_id"].as_str(), Some(held.as_str()), "{revived}");
+    assert!(revived["argv"][2].as_str().unwrap().contains(&held), "{revived}");
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    assert_eq!(kind(&caller.call("session.revive", json!({"terminal": short})).unwrap_err()), "conflict");
 }
 
 /// `conversation.new` (resume model rule 3, Hayden's Q3): a new conversation in the agent's own place, whichever view it

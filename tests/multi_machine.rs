@@ -172,6 +172,7 @@ const OPS_WITHOUT_MACHINE: &[(&str, &str)] = &[
     ("run.retry", "hc-aceg60lv: run ids are bare"),
     ("run.show", "hc-aceg60lv: run ids are bare"),
     ("session.end", "acts on the token-verified caller's own session, on the daemon the caller is connected to"),
+    ("session.revive", "acts on the caller's own session, on the daemon the caller is connected to: herdr-core asks it from the lost terminal"),
     ("cloud.login", "home-only: the hub keeps the Ktrlr Cloud token and makes every call to the server, so linked machines need no credentials (Ktrlr Cloud decision 6)"),
     ("cloud.logout", "home-only: removes the hub's own Ktrlr Cloud token (Ktrlr Cloud decision 6)"),
 ];

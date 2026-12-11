@@ -2032,6 +2032,14 @@ runs `ktrl hook claude-session-start` on every start, and that calls
 `conversation.adopt {id, terminal}` with the conversation's id. The conversation view follows `/clear` from claude's
 own stream.
 
+When herdr-core loses an agent terminal (its holder dies, the core stops, the
+computer restarts) it brings the agent back in the same tab. On macOS and Linux
+every agent terminal ktrlr starts runs through `ktrl hook agent-launch`, which
+tells core to run `ktrl hook agent-revive` in its place after a loss; that asks
+`ktrl session revive --terminal <t>` (`session.revive`) for the agent's line on
+the conversation its place holds then. An agent that had exited comes back as a
+shell, and a stopped session stays stopped.
+
 A session's main agent keeps one conversation id (`agent_session_id`) from its
 first start: claude and pi start on an id ktrlr gives them, codex and ACP agents
 on the one they report. `session.start` and `session.open agent` continue it
