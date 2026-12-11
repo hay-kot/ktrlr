@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Cloud
+
+#### Fixes
+
+- `ktrl cloud login` and `cloud.url` refuse an address with a user part before the host, such as `http://127.0.0.1:80@example.com`, which passed as this computer and would have sent the token in plain http.
+
 ### Chats
 
 #### Fixes

@@ -188,6 +188,10 @@ pub fn check_cloud_url(url: &str) -> Result<(), String> {
     let url = url.trim();
     let (scheme, rest) = url.split_once("://").ok_or_else(|| format!("{url:?} is not an http(s) address"))?;
     let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    // A user part would hide the real host from the checks below: `http://127.0.0.1:80@evil.com` goes to evil.com.
+    if host.contains('@') {
+        return Err(format!("{url:?} has a user part before the host: give the server's address alone"));
+    }
     let name = match host.strip_prefix('[') {
         Some(v6) => v6.split(']').next().unwrap_or(""),
         None => host.rsplit_once(':').map_or(host, |(name, _)| name),
@@ -883,7 +887,17 @@ mod tests {
         for good in ["https://cloud.example.com", "https://cloud.example.com:8443/", "http://localhost:8080", "http://127.0.0.1:9", "http://[::1]:80"] {
             assert!(check_cloud_url(good).is_ok(), "{good}");
         }
-        for bad in ["http://cloud.example.com", "ftp://x", "cloud.example.com", "https://", "http://localhost.evil.com"] {
+        for bad in [
+            "http://cloud.example.com",
+            "ftp://x",
+            "cloud.example.com",
+            "https://",
+            "http://localhost.evil.com",
+            "http://127.0.0.1:80@evil.com",
+            "http://[::1]:80@evil.com",
+            "http://localhost:1@evil.com",
+            "https://me:secret@cloud.example.com",
+        ] {
             assert!(check_cloud_url(bad).is_err(), "{bad}");
         }
         let dir = tempfile::tempdir().unwrap();
