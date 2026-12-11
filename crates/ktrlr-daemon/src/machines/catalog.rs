@@ -233,7 +233,8 @@ pub(crate) fn with_remote_ktrl(argv: &[String], ktrl: &str) -> Vec<String> {
     argv.iter().map(|arg| arg.replace(&ours, ktrl)).collect()
 }
 
-/// `ssh` with the flags that make it fail instead of ask, up to and including the host.
+/// `ssh` with the flags that make it fail instead of ask, up to and including the host. The `--` before the host keeps a target
+/// that starts with `-` (`-oProxyCommand=...`) from being read as an option, and stops ssh reading options after the host.
 pub(crate) fn ssh_base(target: &str) -> Vec<String> {
     let (host, port) = match target.rsplit_once(':') {
         Some((host, port)) if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) => (host, Some(port)),
@@ -244,7 +245,7 @@ pub(crate) fn ssh_base(target: &str) -> Vec<String> {
     if let Some(port) = port {
         argv.extend(["-p".to_owned(), port.to_owned()]);
     }
-    argv.push(host.to_owned());
+    argv.extend(["--".to_owned(), host.to_owned()]);
     argv
 }
 
@@ -252,8 +253,9 @@ pub(crate) fn ssh_base(target: &str) -> Vec<String> {
 /// `KTRLR_SSH` names another ssh program: the tests' stand-in, or an ssh outside PATH.
 pub(crate) fn forward_argv(target: &str, local: u16, remote: u16) -> Vec<String> {
     let mut argv = ssh_base(target);
-    let host = argv.pop().unwrap_or_default();
-    argv.extend(["-N".to_owned(), "-o".to_owned(), "ExitOnForwardFailure=yes".to_owned(), "-L".to_owned(), format!("127.0.0.1:{local}:localhost:{remote}"), host]);
+    let host = argv.split_off(argv.len() - 2);
+    argv.extend(["-N".to_owned(), "-o".to_owned(), "ExitOnForwardFailure=yes".to_owned(), "-L".to_owned(), format!("127.0.0.1:{local}:localhost:{remote}")]);
+    argv.extend(host);
     if let Some(ssh) = std::env::var_os("KTRLR_SSH").filter(|s| !s.is_empty()) {
         argv[0] = ssh.to_string_lossy().into_owned();
     }
@@ -263,7 +265,7 @@ pub(crate) fn forward_argv(target: &str, local: u16, remote: u16) -> Vec<String>
 /// The command that reaches the machine's `ktrl daemon stdio` over ssh.
 pub(crate) fn default_argv(target: &str) -> Vec<String> {
     let mut argv = ssh_base(target);
-    argv.extend(["--".to_owned(), remote_ktrl(), "daemon".to_owned(), "stdio".to_owned()]);
+    argv.extend([remote_ktrl(), "daemon".to_owned(), "stdio".to_owned()]);
     argv
 }
 
@@ -331,8 +333,17 @@ mod tests {
         let argv = forward_argv("can@10.0.0.7:2222", 4000, 3000);
         assert!(argv.windows(2).any(|w| w == ["-L", "127.0.0.1:4000:localhost:3000"]), "{argv:?}");
         assert!(argv.windows(2).any(|w| w == ["-o", "ExitOnForwardFailure=yes"]) && argv.contains(&"-N".to_owned()), "{argv:?}");
-        assert_eq!(&argv[argv.len() - 3..], ["-L", "127.0.0.1:4000:localhost:3000", "can@10.0.0.7"], "the host comes last, with no command");
+        assert_eq!(&argv[argv.len() - 4..], ["-L", "127.0.0.1:4000:localhost:3000", "--", "can@10.0.0.7"], "the host comes last, with no command");
         assert!(argv.windows(2).any(|w| w == ["-p", "2222"]), "{argv:?}");
+    }
+
+    #[test]
+    fn a_target_that_looks_like_an_option_stays_the_host() {
+        for argv in [default_argv("-oProxyCommand=touch /tmp/pwned"), forward_argv("-oProxyCommand=touch /tmp/pwned", 4000, 3000)] {
+            let host = argv.iter().position(|a| a == "-oProxyCommand=touch /tmp/pwned").unwrap();
+            assert_eq!(argv[host - 1], "--", "{argv:?}");
+            assert_eq!(argv.iter().filter(|a| *a == "--").count(), 1, "{argv:?}");
+        }
     }
 
     #[test]
@@ -340,7 +351,7 @@ mod tests {
         let argv = default_argv("can@10.0.0.7:2222");
         assert_eq!(&argv[..2], ["ssh", "-T"]);
         let at = argv.iter().position(|a| a == "-p").unwrap();
-        assert_eq!((argv[at + 1].as_str(), argv[at + 2].as_str()), ("2222", "can@10.0.0.7"));
+        assert_eq!(&argv[at + 1..at + 4], ["2222", "--", "can@10.0.0.7"]);
         assert!(argv.contains(&"BatchMode=yes".to_owned()) && argv.contains(&"StrictHostKeyChecking=yes".to_owned()));
         assert_eq!(&argv[argv.len() - 3..], [remote_ktrl().as_str(), "daemon", "stdio"]);
         assert!(remote_ktrl().starts_with("$HOME/"));

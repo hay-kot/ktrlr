@@ -3607,7 +3607,7 @@ fn two_machines_port_forward() {
     assert!(echoes(local_port), "a connection here reaches the port there");
     let calls = m.local.dir.path().join("ssh-calls.log");
     let log = std::fs::read_to_string(&calls).unwrap();
-    assert!(log.contains(&format!("-L 127.0.0.1:{local_port}:localhost:{port} {REMOTE}.example")), "ssh to core's target for the machine: {log}");
+    assert!(log.contains(&format!("-L 127.0.0.1:{local_port}:localhost:{port} -- {REMOTE}.example")), "ssh to core's target for the machine: {log}");
 
     let again = forwarded(&m, port);
     assert_eq!(again["local_port"].as_u64(), Some(local_port), "a live forward answers as it is");
