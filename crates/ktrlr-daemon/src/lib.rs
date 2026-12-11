@@ -70,6 +70,7 @@ mod repeats;
 mod repo_changes;
 mod repo_folders;
 mod repo_info;
+mod review_publish;
 mod reviews;
 mod router;
 pub mod rules;

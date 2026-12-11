@@ -38715,6 +38715,430 @@
     },
     {
       "effect": "write",
+      "guidance": "Posts the person's draft comments (or the comments named) as one GitHub review on the open pull request of the session's branch, through gh on the session's machine. A comment on rows of the pull request's diff goes inline, a comment on a file becomes a file thread, review-kind comments and the summary go in the body, and a comment that does not fit the diff (another base, unpushed lines, rows that changed) goes in the body under \"Comments outside the diff\". Replies are never posted. An agent's comment goes only when named, and starts with its agent and severity. A comment already on the pull request is left out, and posting does not change its status in ktrlr. event picks the verdict; pending leaves the review unsubmitted on GitHub. dry_run reads the pull request and its diff and answers the requests without posting. A failed step deletes the pending review, so nothing is half posted. GitHub only; the checkout's branch needs an open pull request.",
+      "input_schema": {
+        "$defs": {
+          "PublishEvent": {
+            "description": "The verdict a posted review carries on GitHub.",
+            "oneOf": [
+              {
+                "enum": [
+                  "approve",
+                  "request_changes"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "comment",
+                "description": "Comments only, no verdict.",
+                "type": "string"
+              },
+              {
+                "const": "pending",
+                "description": "The review stays unsubmitted on GitHub, so the person finishes it there. Only they see it until they submit.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "body": {
+            "description": "The review's summary. Default: the text of the review-kind comments, else \"See inline comments.\".",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "comments": {
+            "description": "A comment to post (`box/rc-1a2b3c4d` for another machine's). Repeat for more. Default: every comment of the person's draft that is not on the pull request yet.\nAn agent's comment goes only when named. An empty list posts no comment: a verdict or a summary alone.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "dry_run": {
+            "description": "Answer the requests that would go to GitHub, and post nothing. The pull request and its diff are still read.",
+            "type": "boolean"
+          },
+          "event": {
+            "$ref": "#/$defs/PublishEvent",
+            "default": "comment",
+            "description": "The review's verdict. Default: comment."
+          },
+          "session": {
+            "description": "The session whose branch's pull request gets the review: its id (`box/s-1a2b` for another machine's), name or slug.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session"
+        ],
+        "title": "ReviewPublishIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "review.publish",
+      "output_schema": {
+        "$defs": {
+          "DiffSide": {
+            "description": "The side of a pull request's diff a line counts on, as GitHub names it.",
+            "oneOf": [
+              {
+                "const": "LEFT",
+                "description": "The file before the change: removed lines and context.",
+                "type": "string"
+              },
+              {
+                "const": "RIGHT",
+                "description": "The file after the change: added lines and context.",
+                "type": "string"
+              }
+            ]
+          },
+          "OutsideReason": {
+            "description": "Why a comment cannot go inline.",
+            "oneOf": [
+              {
+                "const": "not_in_diff",
+                "description": "Its lines are not rows of the pull request's diff: another base, or lines the branch has not pushed.",
+                "type": "string"
+              },
+              {
+                "const": "changed",
+                "description": "Its lines are rows of the diff, but they read differently now.",
+                "type": "string"
+              },
+              {
+                "const": "file_not_in_diff",
+                "description": "Its file is not in the pull request's diff.",
+                "type": "string"
+              },
+              {
+                "const": "not_a_line",
+                "description": "It has no lines to place: a region of an image or an element of a page.",
+                "type": "string"
+              }
+            ]
+          },
+          "PublishEvent": {
+            "description": "The verdict a posted review carries on GitHub.",
+            "oneOf": [
+              {
+                "enum": [
+                  "approve",
+                  "request_changes"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "comment",
+                "description": "Comments only, no verdict.",
+                "type": "string"
+              },
+              {
+                "const": "pending",
+                "description": "The review stays unsubmitted on GitHub, so the person finishes it there. Only they see it until they submit.",
+                "type": "string"
+              }
+            ]
+          },
+          "PublishFile": {
+            "description": "A comment on a whole file, which goes in as a file thread of the review.",
+            "properties": {
+              "comment": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "comment",
+              "path"
+            ],
+            "type": "object"
+          },
+          "PublishInline": {
+            "description": "A comment that goes in the review as an inline comment on rows of the pull request's diff.",
+            "properties": {
+              "comment": {
+                "type": "string"
+              },
+              "line": {
+                "description": "The last line of the run.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "path": {
+                "type": "string"
+              },
+              "side": {
+                "$ref": "#/$defs/DiffSide"
+              },
+              "start_line": {
+                "description": "The first line, only for a run of more than one row.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "start_side": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/DiffSide"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "comment",
+              "path",
+              "line",
+              "side"
+            ],
+            "type": "object"
+          },
+          "PublishOutside": {
+            "description": "A comment that goes in the review's body, with its file, lines and quoted rows.",
+            "properties": {
+              "comment": {
+                "type": "string"
+              },
+              "end_line": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "path": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "reason": {
+                "$ref": "#/$defs/OutsideReason"
+              },
+              "start_line": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "comment",
+              "start_line",
+              "end_line",
+              "reason"
+            ],
+            "type": "object"
+          },
+          "PublishPull": {
+            "properties": {
+              "base_ref": {
+                "description": "The branch the pull request merges into.",
+                "type": "string"
+              },
+              "head_sha": {
+                "description": "The pushed head commit the comments are checked against and the review is made on.",
+                "type": "string"
+              },
+              "host": {
+                "type": "string"
+              },
+              "number": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "repo": {
+                "description": "`owner/name`.",
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "number",
+              "url",
+              "host",
+              "repo",
+              "base_ref",
+              "head_sha"
+            ],
+            "type": "object"
+          },
+          "PublishRequest": {
+            "description": "One call to GitHub's API, with the body it takes.",
+            "properties": {
+              "body": true,
+              "endpoint": {
+                "description": "A REST path (`repos/o/r/pulls/7/reviews`) or `graphql`.",
+                "type": "string"
+              },
+              "method": {
+                "description": "`POST`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "method",
+              "endpoint",
+              "body"
+            ],
+            "type": "object"
+          },
+          "PublishSkipped": {
+            "properties": {
+              "comment": {
+                "type": "string"
+              },
+              "reason": {
+                "$ref": "#/$defs/SkipReason"
+              }
+            },
+            "required": [
+              "comment",
+              "reason"
+            ],
+            "type": "object"
+          },
+          "SkipReason": {
+            "oneOf": [
+              {
+                "const": "reply",
+                "description": "A reply answers a thread GitHub does not have.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "body": {
+            "description": "The review's body.",
+            "type": "string"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "event": {
+            "$ref": "#/$defs/PublishEvent"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/$defs/PublishFile"
+            },
+            "type": "array"
+          },
+          "head_differs": {
+            "description": "The checkout's HEAD is not the pull request's head: the comments are checked against what is pushed.",
+            "type": "boolean"
+          },
+          "in_body": {
+            "description": "Comments on the change as a whole: their words go in the body.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "inline": {
+            "items": {
+              "$ref": "#/$defs/PublishInline"
+            },
+            "type": "array"
+          },
+          "local_head": {
+            "description": "The checkout's HEAD commit.",
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "outside": {
+            "items": {
+              "$ref": "#/$defs/PublishOutside"
+            },
+            "type": "array"
+          },
+          "posted_before": {
+            "description": "Comments that already went to this pull request: left out.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "pr": {
+            "$ref": "#/$defs/PublishPull"
+          },
+          "requests": {
+            "description": "What goes to GitHub, in order. With dry_run, the review and node ids read `<review id>` and `<review node id>`.",
+            "items": {
+              "$ref": "#/$defs/PublishRequest"
+            },
+            "type": "array"
+          },
+          "review_url": {
+            "description": "The posted review's page on GitHub. Absent with dry_run.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session": {
+            "type": "string"
+          },
+          "skipped": {
+            "items": {
+              "$ref": "#/$defs/PublishSkipped"
+            },
+            "type": "array"
+          },
+          "unpushed": {
+            "description": "The commits of the checkout that the pull request's head does not have. Absent when the checkout does not have that head.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "machine",
+          "session",
+          "pr",
+          "local_head",
+          "head_differs",
+          "inline",
+          "files",
+          "outside",
+          "skipped",
+          "in_body",
+          "posted_before",
+          "body",
+          "event",
+          "requests",
+          "dry_run"
+        ],
+        "title": "ReviewPublishOut",
+        "type": "object"
+      },
+      "summary": "Post a session's draft comments to its branch's GitHub pull request",
+      "toolset": "reviews"
+    },
+    {
+      "effect": "write",
       "guidance": "Stores a review of the session's branch against the default branch (or its base) on the session's machine, for the person to read and act on. Every put adds a review, so put the whole review once. A put supersedes what is still open of the same author's earlier reviews of the session: those comments leave the next send and stay readable as earlier rounds. Comments the person drafted a reply to stay open. Other authors' reviews are untouched. Each comment names a file in the branch diff (see diff.changes) and, unless kind is file, the lines: start_line and optionally end_line, numbered as the branch's file has them, or as the base had them with start_side deletions. The lines must be rows of the diff: changed lines or their context. kind is lines (default) or file. A remark on the change as a whole goes in summary: kind review is the person's own, through review.comment, and a put refuses it. Write text for the agent that will act on it: the problem, the proof, the fix. severity is issue, suggestion (default) or note. description is the branch's description for the person, shown on the diff's Overview: what changed and why in a few lines, then ```mermaid diagrams of the behavior or structure before and after, then risks and notes. A refused review stores nothing and lists every comment to fix; put again. The review is of the calling session unless session names another. A session on the default branch has no branch diff and is refused. From the command line, give the review as JSON on a file or stdin: `ktrl review put --input - <<'EOF'\n{\"summary\":\"Verdict: REQUEST CHANGES.\",\"comments\":[{\"path\":\"src/auth.rs\",\"start_line\":45,\"severity\":\"issue\",\"text\":\"The error is swallowed.\"}]}\nEOF`. Limits: 200 comments per review, 8000 characters in each comment's text and in the summary, 16000 in the description, 200 rows in a comment's run of lines.",
       "input_schema": {
         "$defs": {

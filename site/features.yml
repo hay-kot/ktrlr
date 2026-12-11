@@ -41,6 +41,7 @@ features:
   - { id: git-statusbar, area: Sessions, title: Session status bar, branch picker, commit, push, catch up, page: guides/git.md, status: page, media: shot, since: 0.1.62 }
   - { id: diff, area: Sessions, title: Diff pane, page: guides/diff-and-reviews.md, status: page, media: shot, since: 0.1.68 }
   - { id: reviews, area: Sessions, title: Agent reviews and diff comments, page: guides/diff-and-reviews.md#read-an-agents-review, status: page, media: shot, since: 0.1.74 }
+  - { id: review-publish, area: Sessions, title: Post diff comments to the GitHub pull request, page: guides/diff-and-reviews.md#post-to-github, status: page, media: none, since: 0.1.273 }
   - { id: organize, area: Sessions, title: Pinned, colours, drag to reorder, the filter bar, page: guides/organize.md, status: page, media: shot, since: 0.1.37 }
   - { id: saved-views, area: Sessions, title: Saved views, page: guides/organize.md#saved-views, status: page, media: none, since: 0.1.37 }
   - { id: tags, area: Sessions, title: Tags on every record, page: guides/organize.md#tags, status: page, media: none, since: 0.1.54 }

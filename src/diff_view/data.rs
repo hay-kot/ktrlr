@@ -486,6 +486,10 @@ pub trait DiffSource: Send + Sync + 'static {
     fn send(&self, session: &str, request: SendRequest) -> Result<Sent, SendError>;
     /// What the session's agent and the other places a review can go to are doing now.
     fn send_targets(&self, session: &str) -> SendTargets;
+    /// The open GitHub pull request of the session's branch, as the session rows last said.
+    fn pull(&self, session: &str) -> Option<SessionPull>;
+    /// Posts comments to the pull request as one review, or with `dry_run` only checks them (`review.publish`).
+    fn publish(&self, session: &str, request: PublishRequest) -> Result<Published, PublishError>;
 }
 
 /// What `review.comment` writes.
@@ -615,6 +619,121 @@ impl SendTargets {
     }
 }
 
+/// The verdict of a review posted to GitHub (`review.publish`'s `event`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PublishEvent {
+    #[default]
+    Comment,
+    Approve,
+    RequestChanges,
+    /// The review stays unsubmitted on GitHub, for the person to finish there.
+    Pending,
+}
+
+impl PublishEvent {
+    pub const ALL: [PublishEvent; 4] = [PublishEvent::Comment, PublishEvent::Approve, PublishEvent::RequestChanges, PublishEvent::Pending];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PublishEvent::Comment => "Comment",
+            PublishEvent::Approve => "Approve",
+            PublishEvent::RequestChanges => "Request changes",
+            PublishEvent::Pending => "Pending (finish on GitHub)",
+        }
+    }
+}
+
+/// What `review.publish` takes. `comments` are ids as `review.state` names them. An empty list is the op's default, every
+/// draft comment not on the pull request yet, so a post always names the comments it means.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PublishRequest {
+    pub comments: Vec<String>,
+    pub event: PublishEvent,
+    pub body: Option<String>,
+    pub dry_run: bool,
+}
+
+impl PublishRequest {
+    fn params(&self, session: &str) -> Value {
+        // Always the ids: an absent list would mean every draft comment, not the ones the person ticked.
+        let mut params = json!({ "session": session, "event": self.event, "comments": self.comments });
+        if let Some(body) = self.body.as_ref().filter(|b| !b.trim().is_empty()) {
+            params["body"] = json!(body.trim());
+        }
+        if self.dry_run {
+            params["dry_run"] = json!(true);
+        }
+        params
+    }
+}
+
+/// The pull request of a session's branch that a review can go to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionPull {
+    pub number: u64,
+}
+
+impl SessionPull {
+    /// Reads it from the session rows the app holds: an open pull request whose address is GitHub's (`/pull/7`; Gitea and
+    /// Forgejo say `/pulls/7`). The daemon is the real gate: it refuses any other forge.
+    pub fn of(session: &str, rows: &std::collections::BTreeMap<String, Value>) -> Option<SessionPull> {
+        let pr = rows.get(session)?.get("pr").filter(|pr| pr.is_object())?;
+        let github = pr["url"].as_str().is_some_and(|url| url.contains("/pull/"));
+        if pr["state"] == "open" && github { Some(SessionPull { number: pr["number"].as_u64()? }) } else { None }
+    }
+}
+
+/// `review.publish`'s answer, as far as the dialog reads it.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Published {
+    pub pr: PublishedPull,
+    /// The checkout's commits that the pull request's head does not have. None when the checkout does not have that head.
+    pub unpushed: Option<u32>,
+    pub head_differs: bool,
+    /// Comments that go in the review's summary, as their lines are not rows of the pull request's diff.
+    pub outside: Vec<PublishedOutside>,
+    /// Comments that already went to this pull request.
+    pub posted_before: Vec<String>,
+    /// The posted review's page. Absent with a dry run.
+    pub review_url: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct PublishedPull {
+    pub number: u64,
+    /// `owner/name`.
+    pub repo: String,
+    /// The branch the pull request merges into.
+    pub base_ref: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct PublishedOutside {
+    pub comment: String,
+}
+
+/// A publish that failed: the daemon's message, and its hint (`gh auth login --hostname github.com`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PublishError {
+    pub message: String,
+    pub hint: String,
+}
+
+impl From<String> for PublishError {
+    fn from(message: String) -> Self {
+        PublishError { message, hint: String::new() }
+    }
+}
+
+/// The comment's id without its machine (`box/rc-1` is `rc-1`): an answer may name a comment bare or qualified.
+pub fn bare_id(id: &str) -> &str {
+    id.rsplit('/').next().unwrap_or(id)
+}
+
 /// What `review.dismiss` takes: exactly one id.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Dismiss {
@@ -713,6 +832,15 @@ impl DiffSource for DaemonSource {
     fn send_targets(&self, session: &str) -> SendTargets {
         crate::daemon::with_sessions(|s| SendTargets::of(session, &s.items))
     }
+
+    fn pull(&self, session: &str) -> Option<SessionPull> {
+        crate::daemon::with_sessions(|s| SessionPull::of(session, &s.items))
+    }
+
+    fn publish(&self, session: &str, request: PublishRequest) -> Result<Published, PublishError> {
+        let reply = crate::daemon::call("review.publish", request.params(session)).map_err(|e| PublishError { message: e.message, hint: e.data.hint })?;
+        serde_json::from_value(reply).map_err(|e| PublishError::from(format!("review.publish answered something unreadable: {e}")))
+    }
 }
 
 /// A window test's source: there is no daemon to ask.
@@ -769,6 +897,14 @@ impl DiffSource for NoDaemon {
 
     fn send_targets(&self, _: &str) -> SendTargets {
         SendTargets::default()
+    }
+
+    fn pull(&self, _: &str) -> Option<SessionPull> {
+        None
+    }
+
+    fn publish(&self, _: &str, _: PublishRequest) -> Result<Published, PublishError> {
+        Err(PublishError::from("no daemon in tests".to_owned()))
     }
 }
 
@@ -897,6 +1033,39 @@ mod tests {
         let places: Vec<(&str, Option<&str>, Option<&str>)> = targets.others.iter().map(|t| (t.label.as_str(), t.to.as_deref(), t.terminal.as_deref())).collect();
         assert_eq!(places, [("codex", None, Some("codex")), ("notes", Some("s-2"), None)], "another agent terminal and the active chats of the same machine");
         assert_eq!(SendTargets::of("s-9", &rows), SendTargets::default());
+    }
+
+    #[test]
+    fn a_publish_names_its_comments_and_leaves_out_what_is_unset() {
+        let all = PublishRequest { comments: vec!["box/rc-1".into(), "box/rc-2".into()], event: PublishEvent::RequestChanges, body: Some("  Please look.  ".into()), dry_run: false };
+        assert_eq!(all.params("box/s-1"), json!({ "session": "box/s-1", "event": "request_changes", "comments": ["box/rc-1", "box/rc-2"], "body": "Please look." }));
+        let dry = PublishRequest { comments: Vec::new(), event: PublishEvent::Approve, body: Some(" ".into()), dry_run: true };
+        assert_eq!(dry.params("s-1"), json!({ "session": "s-1", "event": "approve", "comments": [], "dry_run": true }), "an empty list posts no comment");
+        let published: Published = serde_json::from_value(json!({
+            "machine": "local", "session": "s-1", "pr": { "number": 7, "url": "u", "host": "github.com", "repo": "acme/web", "base_ref": "release/1.4", "head_sha": "abc" },
+            "local_head": "abc", "unpushed": 2, "head_differs": true, "inline": [], "files": [], "skipped": [], "in_body": [], "posted_before": ["rc-1"], "body": "b", "event": "comment", "requests": [], "dry_run": true,
+            "outside": [{ "comment": "rc-2", "path": "a.rs", "start_line": 1, "end_line": 2, "reason": "not_in_diff" }]
+        }))
+        .unwrap();
+        assert_eq!((published.pr.number, published.pr.base_ref.as_str(), published.unpushed, published.head_differs), (7, "release/1.4", Some(2), true));
+        assert_eq!((published.outside[0].comment.as_str(), published.posted_before.as_slice(), published.review_url.as_deref()), ("rc-2", ["rc-1".to_owned()].as_slice(), None));
+        assert_eq!((bare_id("box/rc-1"), bare_id("rc-1")), ("rc-1", "rc-1"));
+    }
+
+    #[test]
+    fn a_session_has_a_pull_to_post_to_only_when_it_is_open_on_github() {
+        let rows: std::collections::BTreeMap<String, Value> = [
+            ("s-1", json!({ "pr": { "number": 7, "url": "https://github.com/acme/web/pull/7", "state": "open" } })),
+            ("s-2", json!({ "pr": { "number": 8, "url": "https://github.com/acme/web/pull/8", "state": "merged" } })),
+            ("s-3", json!({ "pr": { "number": 9, "url": "https://git.example.com/acme/web/pulls/9", "state": "open" } })),
+            ("s-4", json!({ "pr": null })),
+            ("s-5", json!({})),
+        ]
+        .into_iter()
+        .map(|(id, row)| (id.to_owned(), row))
+        .collect();
+        let numbers: Vec<Option<u64>> = ["s-1", "s-2", "s-3", "s-4", "s-5", "s-9"].map(|id| SessionPull::of(id, &rows).map(|p| p.number)).to_vec();
+        assert_eq!(numbers, [Some(7), None, None, None, None, None]);
     }
 
     #[test]

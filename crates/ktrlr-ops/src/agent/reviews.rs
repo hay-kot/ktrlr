@@ -697,6 +697,217 @@ impl Op for ReviewSend {
     type Out = ReviewSendOut;
 }
 
+/// The verdict a posted review carries on GitHub.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum PublishEvent {
+    /// Comments only, no verdict.
+    #[default]
+    Comment,
+    Approve,
+    RequestChanges,
+    /// The review stays unsubmitted on GitHub, so the person finishes it there. Only they see it until they submit.
+    Pending,
+}
+
+impl PublishEvent {
+    /// The event name GitHub's review API takes, or None for a review that stays pending.
+    pub fn github(self) -> Option<&'static str> {
+        match self {
+            PublishEvent::Comment => Some("COMMENT"),
+            PublishEvent::Approve => Some("APPROVE"),
+            PublishEvent::RequestChanges => Some("REQUEST_CHANGES"),
+            PublishEvent::Pending => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ReviewPublishIn {
+    /// The session whose branch's pull request gets the review: its id (`box/s-1a2b` for another machine's), name or slug.
+    #[arg(index = 1)]
+    pub session: String,
+    /// A comment to post (`box/rc-1a2b3c4d` for another machine's). Repeat for more. Default: every comment of the person's draft that is not on the pull request yet.
+    /// An agent's comment goes only when named. An empty list posts no comment: a verdict or a summary alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long = "comment")]
+    pub comments: Option<Vec<String>>,
+    /// The review's verdict. Default: comment.
+    #[serde(default)]
+    #[arg(long, value_enum, default_value_t)]
+    pub event: PublishEvent,
+    /// The review's summary. Default: the text of the review-kind comments, else "See inline comments.".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub body: Option<String>,
+    /// Answer the requests that would go to GitHub, and post nothing. The pull request and its diff are still read.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+impl Validate for ReviewPublishIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        need_session(&self.session)?;
+        let comments = self.comments.as_deref().unwrap_or_default();
+        if comments.iter().any(|c| c.trim().is_empty()) {
+            return Err(invalid("a comment id is empty"));
+        }
+        if comments.len() > MAX_COMMENTS {
+            return Err(invalid(format!("a post takes at most {MAX_COMMENTS} comments")));
+        }
+        if self.body.as_deref().is_some_and(|b| b.trim().len() > MAX_SUMMARY) {
+            return Err(invalid(format!("body is longer than {MAX_SUMMARY} characters")));
+        }
+        Ok(())
+    }
+}
+
+/// The side of a pull request's diff a line counts on, as GitHub names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum DiffSide {
+    /// The file before the change: removed lines and context.
+    Left,
+    /// The file after the change: added lines and context.
+    Right,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PublishPull {
+    pub number: u64,
+    pub url: String,
+    pub host: String,
+    /// `owner/name`.
+    pub repo: String,
+    /// The branch the pull request merges into.
+    pub base_ref: String,
+    /// The pushed head commit the comments are checked against and the review is made on.
+    pub head_sha: String,
+}
+
+/// A comment that goes in the review as an inline comment on rows of the pull request's diff.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PublishInline {
+    pub comment: String,
+    pub path: String,
+    /// The last line of the run.
+    pub line: u32,
+    pub side: DiffSide,
+    /// The first line, only for a run of more than one row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_line: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_side: Option<DiffSide>,
+}
+
+/// A comment on a whole file, which goes in as a file thread of the review.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PublishFile {
+    pub comment: String,
+    pub path: String,
+}
+
+/// Why a comment cannot go inline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OutsideReason {
+    /// Its lines are not rows of the pull request's diff: another base, or lines the branch has not pushed.
+    NotInDiff,
+    /// Its lines are rows of the diff, but they read differently now.
+    Changed,
+    /// Its file is not in the pull request's diff.
+    FileNotInDiff,
+    /// It has no lines to place: a region of an image or an element of a page.
+    NotALine,
+}
+
+/// A comment that goes in the review's body, with its file, lines and quoted rows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PublishOutside {
+    pub comment: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    pub start_line: u32,
+    pub end_line: u32,
+    pub reason: OutsideReason,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SkipReason {
+    /// A reply answers a thread GitHub does not have.
+    Reply,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PublishSkipped {
+    pub comment: String,
+    pub reason: SkipReason,
+}
+
+/// One call to GitHub's API, with the body it takes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PublishRequest {
+    /// `POST`.
+    pub method: String,
+    /// A REST path (`repos/o/r/pulls/7/reviews`) or `graphql`.
+    pub endpoint: String,
+    pub body: serde_json::Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ReviewPublishOut {
+    pub machine: String,
+    pub session: String,
+    pub pr: PublishPull,
+    /// The checkout's HEAD commit.
+    pub local_head: String,
+    /// The commits of the checkout that the pull request's head does not have. Absent when the checkout does not have that head.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unpushed: Option<u32>,
+    /// The checkout's HEAD is not the pull request's head: the comments are checked against what is pushed.
+    pub head_differs: bool,
+    pub inline: Vec<PublishInline>,
+    pub files: Vec<PublishFile>,
+    pub outside: Vec<PublishOutside>,
+    pub skipped: Vec<PublishSkipped>,
+    /// Comments on the change as a whole: their words go in the body.
+    pub in_body: Vec<String>,
+    /// Comments that already went to this pull request: left out.
+    pub posted_before: Vec<String>,
+    /// The review's body.
+    pub body: String,
+    pub event: PublishEvent,
+    /// What goes to GitHub, in order. With dry_run, the review and node ids read `<review id>` and `<review node id>`.
+    pub requests: Vec<PublishRequest>,
+    pub dry_run: bool,
+    /// The posted review's page on GitHub. Absent with dry_run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_url: Option<String>,
+}
+
+pub struct ReviewPublish;
+
+impl Op for ReviewPublish {
+    const SPEC: Spec = Spec {
+        name: "review.publish",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Post a session's draft comments to its branch's GitHub pull request",
+        guidance: "Posts the person's draft comments (or the comments named) as one GitHub review on the open pull request of the session's branch, \
+                   through gh on the session's machine. A comment on rows of the pull request's diff goes inline, a comment on a file becomes a file thread, \
+                   review-kind comments and the summary go in the body, and a comment that does not fit the diff (another base, unpushed lines, rows that changed) \
+                   goes in the body under \"Comments outside the diff\". Replies are never posted. An agent's comment goes only when named, and starts with its agent and severity. \
+                   A comment already on the pull request is left out, and posting does not change its status in ktrlr. event picks the verdict; pending leaves the review unsubmitted on GitHub. \
+                   dry_run reads the pull request and its diff and answers the requests without posting. A failed step deletes the pending review, so nothing is half posted. \
+                   GitHub only; the checkout's branch needs an open pull request.",
+    };
+    type In = ReviewPublishIn;
+    type Out = ReviewPublishOut;
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct ReviewSeenIn {
     /// The session's id (`box/s-1a2b` for another machine's), name or slug.
@@ -809,6 +1020,21 @@ mod tests {
         assert!(comment_in(serde_json::json!({"session": "s-1", "path": "a.rs", "start_line": 1, "base": "branch", "against": "main", "text": "x"})).is_err(), "against is a full ref");
         let range = serde_json::from_value::<ReviewCommentIn>(serde_json::json!({"session": "s-1", "path": "./a.rs", "start_side": "deletions", "start_line": 2, "end_line": 4, "text": "x"})).unwrap();
         assert_eq!((range.path_text().as_str(), range.span()), ("a.rs", ((Side::Deletions, 2), (Side::Deletions, 4))));
+    }
+
+    #[test]
+    fn a_publish_takes_an_event_and_comment_ids() {
+        let publish = |json: serde_json::Value| serde_json::from_value::<ReviewPublishIn>(json).unwrap();
+        let plain = publish(serde_json::json!({"session": "s-1"}));
+        assert_eq!((plain.event, plain.comments.clone(), plain.dry_run), (PublishEvent::Comment, None, false), "no list: the draft's comments");
+        assert!(plain.validate().is_ok());
+        assert_eq!(publish(serde_json::json!({"session": "s-1", "comments": []})).comments, Some(Vec::new()), "an empty list: no comment, a verdict alone");
+        let asked = publish(serde_json::json!({"session": "s-1", "event": "request_changes", "comments": ["rc-1"], "dry_run": true}));
+        assert_eq!((asked.event.github(), asked.dry_run), (Some("REQUEST_CHANGES"), true));
+        assert_eq!(PublishEvent::Pending.github(), None);
+        assert!(publish(serde_json::json!({"session": "s-1", "comments": [" "]})).validate().is_err());
+        assert!(publish(serde_json::json!({"session": " "})).validate().is_err());
+        assert!(publish(serde_json::json!({"session": "s-1", "body": "x".repeat(MAX_SUMMARY + 1)})).validate().is_err());
     }
 
     #[test]

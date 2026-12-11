@@ -11386,6 +11386,305 @@ fn plugin_and_workspace_mcp_servers_and_skills_reach_every_agent_and_a_bad_one_s
     });
 }
 
+/// The pull request diff of the review checkout as GitHub would serve it, with keep.txt cut to its first three lines: line 5 is a row of
+/// the branch diff but not of this pull request's.
+const PUBLISH_PR_DIFF: &str = "diff --git a/blob.bin b/blob.bin
+new file mode 100644
+index 0000000..e69de29
+Binary files /dev/null and b/blob.bin differ
+diff --git a/keep.txt b/keep.txt
+index 1..2 100644
+--- a/keep.txt
++++ b/keep.txt
+@@ -1,3 +1,3 @@
+ one
+-two
++TWO
+ three
+diff --git a/new.txt b/new.txt
+new file mode 100644
+index 0000000..2
+--- /dev/null
++++ b/new.txt
+@@ -0,0 +1,2 @@
++a
++b
+";
+
+/// A §gh§ for the pull request 7 of hay-kot/ktrlr that serves §pr-head§ as its head and §pr.diff§ as its diff, and logs each call's arguments
+/// and stdin to §gh-log§ after it has read them. §no-pr§ makes the list of pull requests empty, §events-fail§ makes the submit call fail.
+/// The daemon's own pull request poll (§api -i graphql§) is refused without a log line.
+fn publishing_gh(h: &Harness, pr_head: &str) {
+    let dir = &h.paths.data_home;
+    std::fs::write(dir.join("pr-head"), pr_head).unwrap();
+    std::fs::write(dir.join("pr.diff"), PUBLISH_PR_DIFF).unwrap();
+    let script = r##"#!/bin/sh
+d=$(dirname "$0")
+[ "$GH_PROMPT_DISABLED" = 1 ] || exit 1
+[ "$2" = "-i" ] && exit 1
+input=""
+for a in "$@"; do
+  last=$a
+  [ "$a" = "-" ] && input=$(cat)
+done
+printf 'ARGS %s\n' "$*" >> "$d/gh-log"
+[ -n "$input" ] && printf 'STDIN %s\n' "$input" >> "$d/gh-log"
+review=https://github.com/hay-kot/ktrlr/pull/7#pullrequestreview-501
+case "$last" in
+  graphql) echo '{"data":{"addPullRequestReviewThread":{"thread":{"id":"PRRT_file"}}}}';;
+  repos/hay-kot/ktrlr/pulls?head=*)
+    if [ -f "$d/no-pr" ]; then echo '[]'; else
+      printf '[{"number":7,"html_url":"https://github.com/hay-kot/ktrlr/pull/7","node_id":"PR_7","head":{"sha":"%s"},"base":{"ref":"main","sha":"0000"}}]\n' "$(cat "$d/pr-head")"
+    fi;;
+  repos/hay-kot/ktrlr/pulls/7) cat "$d/pr.diff";;
+  repos/hay-kot/ktrlr/pulls/7/reviews) printf '{"id":501,"node_id":"PRR_501","html_url":"%s"}\n' "$review";;
+  repos/hay-kot/ktrlr/pulls/7/reviews/501/events)
+    if [ -f "$d/events-fail" ]; then
+      echo '{"message":"Unprocessable Entity","errors":["Review cannot be submitted"]}'
+      echo 'gh: Unprocessable Entity (HTTP 422)' >&2
+      exit 1
+    fi
+    printf '{"id":501,"html_url":"%s"}\n' "$review";;
+  repos/hay-kot/ktrlr/pulls/7/reviews/501) ;;
+  *) echo "unexpected call: $*" >&2; exit 1;;
+esac
+"##;
+    executable(&dir.join("fake-gh"), script);
+}
+
+fn gh_calls(h: &Harness) -> Vec<String> {
+    let log = std::fs::read_to_string(h.paths.data_home.join("gh-log")).unwrap_or_default();
+    log.lines().filter_map(|line| line.strip_prefix("ARGS ")).map(str::to_owned).collect()
+}
+
+/// The stdin of each call, in the order of the calls that had one.
+fn gh_stdin(h: &Harness) -> Vec<Value> {
+    let log = std::fs::read_to_string(h.paths.data_home.join("gh-log")).unwrap_or_default();
+    log.lines().filter_map(|line| line.strip_prefix("STDIN ")).map(|body| serde_json::from_str(body).unwrap()).collect()
+}
+
+fn not_a_read(calls: &[String]) -> Vec<&String> {
+    calls.iter().filter(|call| !call.contains("--method GET")).collect()
+}
+
+struct Publishing {
+    id: String,
+    inline_one: String,
+    inline_run: String,
+    file: String,
+    overall: String,
+    outside: String,
+    reply: String,
+    agent: String,
+}
+
+/// A session with a person's draft of six comments (two inline, a file, the changes as a whole, one on a row the pull request does not
+/// show, a reply to the agent's comment) and an agent's comment on keep.txt line 2.
+fn publishing_session(h: &Harness, conn: &mut Conn) -> Publishing {
+    let id = reviewed_session(h, conn);
+    let put =
+        conn.call("review.put", json!({"session": id, "author": "claude", "agent": "claude", "comments": [{"path": "keep.txt", "start_line": 2, "severity": "issue", "text": "why TWO?"}]})).unwrap();
+    let agent = put["comments"][0]["id"].as_str().unwrap().to_owned();
+    let mut add = |body: Value| {
+        let mut body = body;
+        body["session"] = json!(id);
+        let state = conn.call("review.comment", body).unwrap();
+        state["draft"]["comments"].as_array().unwrap().last().unwrap()["id"].as_str().unwrap().to_owned()
+    };
+    Publishing {
+        inline_one: add(json!({"path": "keep.txt", "start_line": 2, "text": "keep the case"})),
+        inline_run: add(json!({"path": "keep.txt", "start_line": 1, "end_line": 2, "text": "this block"})),
+        file: add(json!({"kind": "file", "path": "new.txt", "text": "needs a test"})),
+        overall: add(json!({"kind": "review", "text": "nice work"})),
+        outside: add(json!({"path": "keep.txt", "start_line": 5, "text": "last line"})),
+        reply: add(json!({"parent": agent, "text": "agreed"})),
+        agent,
+        id,
+    }
+}
+
+fn head_of(folder: &str, rev: &str) -> String {
+    let out = Command::new("git").arg("-C").arg(folder).args(["rev-parse", rev]).output().unwrap();
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+fn session_folder(conn: &mut Conn, id: &str) -> String {
+    conn.call("session.show", json!({"session": id})).unwrap()["path"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn review_publish_refuses_a_remote_that_is_not_on_github() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut cfg = config_sub(&h);
+    let folder = review_checkout(&h);
+    git(Path::new(&folder), &["remote", "set-url", "origin", "git@code.example.com:o/r.git"]);
+    let id = create_id(&mut conn, json!({"name": "elsewhere", "path": folder}));
+    let unknown = conn.call("review.publish", json!({"session": id, "dry_run": true})).unwrap_err();
+    assert_eq!(kind(&unknown), "unsupported", "{unknown}");
+    set_config(&h, &mut cfg, json!({"forges": {"code.example.com": "gitea"}}));
+    let gitea = conn.call("review.publish", json!({"session": id, "dry_run": true})).unwrap_err();
+    assert_eq!(kind(&gitea), "unsupported", "{gitea}");
+    assert!(gitea["message"].as_str().unwrap().starts_with("posting a review needs a GitHub PR; "), "{gitea}");
+}
+
+#[test]
+fn review_publish_without_an_open_pull_request_is_not_found() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let github = reviewed_session(&h, &mut conn);
+    publishing_gh(&h, "abc");
+    std::fs::write(h.paths.data_home.join("no-pr"), "").unwrap();
+    let none = conn.call("review.publish", json!({"session": github, "dry_run": true})).unwrap_err();
+    assert_eq!(kind(&none), "not_found", "{none}");
+    assert_eq!(none["data"]["hint"], "push the branch and open a pull request first");
+    assert!(none["message"].as_str().unwrap().contains("feature"), "{none}");
+    assert_eq!(not_a_read(&gh_calls(&h)), Vec::<&String>::new());
+}
+
+#[test]
+fn a_dry_run_answers_the_exact_requests_and_posts_nothing() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let p = publishing_session(&h, &mut conn);
+    let folder = session_folder(&mut conn, &p.id);
+    let (head, base) = (head_of(&folder, "HEAD"), head_of(&folder, "HEAD~1"));
+    publishing_gh(&h, &base);
+
+    let out = conn.call("review.publish", json!({"session": p.id, "dry_run": true})).unwrap();
+    assert_eq!(out["pr"], json!({"number": 7, "url": "https://github.com/hay-kot/ktrlr/pull/7", "host": "github.com", "repo": "hay-kot/ktrlr", "base_ref": "main", "head_sha": base}), "{out}");
+    assert_eq!((out["local_head"].as_str(), out["unpushed"].as_u64(), out["head_differs"].as_bool()), (Some(head.as_str()), Some(1), Some(true)), "{out}");
+    assert_eq!(
+        out["inline"],
+        json!([
+            {"comment": p.inline_one, "path": "keep.txt", "line": 2, "side": "RIGHT"},
+            {"comment": p.inline_run, "path": "keep.txt", "line": 2, "side": "RIGHT", "start_line": 1, "start_side": "RIGHT"},
+        ]),
+        "{out}"
+    );
+    assert_eq!(out["files"], json!([{"comment": p.file, "path": "new.txt"}]));
+    assert_eq!(out["outside"], json!([{"comment": p.outside, "path": "keep.txt", "start_line": 5, "end_line": 5, "reason": "not_in_diff"}]));
+    assert_eq!(out["skipped"], json!([{"comment": p.reply, "reason": "reply"}]));
+    assert_eq!(out["in_body"], json!([p.overall]), "the comment on the change as a whole goes in the body");
+    assert_eq!(out["posted_before"], json!([]));
+    let body = "nice work\n\n### Comments outside the diff\n\n**keep.txt** (line 5)\n\n```diff\n five\n```\n\nlast line";
+    assert_eq!((out["body"].as_str(), out["event"].as_str(), out["dry_run"].as_bool(), out["review_url"].clone()), (Some(body), Some("comment"), Some(true), Value::Null));
+    assert_eq!((out["machine"].as_str(), out["session"].as_str()), (Some("local"), Some(p.id.as_str())));
+    assert_eq!(
+        out["requests"],
+        json!([
+            {"method": "POST", "endpoint": "repos/hay-kot/ktrlr/pulls/7/reviews", "body": {"commit_id": base, "body": body, "comments": [
+                {"path": "keep.txt", "body": "keep the case", "line": 2, "side": "RIGHT"},
+                {"path": "keep.txt", "body": "this block", "line": 2, "side": "RIGHT", "start_line": 1, "start_side": "RIGHT"},
+            ]}},
+            {"method": "POST", "endpoint": "graphql", "body": {
+                "query": "mutation($input: AddPullRequestReviewThreadInput!) { addPullRequestReviewThread(input: $input) { thread { id } } }",
+                "variables": {"input": {"pullRequestReviewId": "<review node id>", "path": "new.txt", "body": "needs a test", "subjectType": "FILE"}},
+            }},
+            {"method": "POST", "endpoint": "repos/hay-kot/ktrlr/pulls/7/reviews/<review id>/events", "body": {"event": "COMMENT", "body": body}},
+        ])
+    );
+
+    let pending = conn.call("review.publish", json!({"session": p.id, "dry_run": true, "event": "pending", "body": "WIP"})).unwrap();
+    assert_eq!(pending["requests"].as_array().unwrap().len(), 2, "a pending review is never submitted: {pending}");
+    assert!(pending["body"].as_str().unwrap().starts_with("WIP\n\nnice work\n\n"), "{pending}");
+
+    let calls = gh_calls(&h);
+    assert_eq!(calls.len(), 4, "two reads for each dry run: {calls:?}");
+    assert_eq!(not_a_read(&calls), Vec::<&String>::new(), "a dry run makes no write call");
+    assert!(calls[0].ends_with("repos/hay-kot/ktrlr/pulls?head=hay-kot:feature&state=open") && calls[0].contains("--hostname github.com"), "{calls:?}");
+    assert!(calls[1].contains("-H Accept: application/vnd.github.diff") && calls[1].ends_with("repos/hay-kot/ktrlr/pulls/7"), "{calls:?}");
+
+    let approval = conn.call("review.publish", json!({"session": p.id, "comments": [], "event": "approve", "dry_run": true})).unwrap();
+    assert!(approval["inline"] == json!([]) && approval["files"] == json!([]) && approval["outside"] == json!([]), "an empty list names no comment: {approval}");
+    assert_eq!(approval["requests"][0]["body"]["comments"], json!([]), "{approval}");
+    assert_eq!(approval["requests"][1]["body"]["event"], "APPROVE", "{approval}");
+}
+
+#[test]
+fn a_post_creates_the_review_adds_file_threads_submits_and_never_repeats_a_comment() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["reviews"]})).unwrap();
+    let p = publishing_session(&h, &mut conn);
+    let folder = session_folder(&mut conn, &p.id);
+    publishing_gh(&h, &head_of(&folder, "HEAD"));
+
+    let out = conn.call("review.publish", json!({"session": p.id, "event": "request_changes", "body": "Please look"})).unwrap();
+    assert_eq!((out["head_differs"].as_bool(), out["unpushed"].as_u64(), out["dry_run"].as_bool()), (Some(false), Some(0), Some(false)), "{out}");
+    assert_eq!(out["review_url"], "https://github.com/hay-kot/ktrlr/pull/7#pullrequestreview-501");
+    sub.event_matching(|kind, data| kind == "review.changed" && data["session"] == json!(p.id));
+    let calls = gh_calls(&h);
+    assert_eq!(calls.len(), 5, "{calls:?}");
+    let writes: Vec<&str> = not_a_read(&calls).iter().map(|call| call.as_str()).collect();
+    assert_eq!(
+        writes,
+        vec![
+            "api --hostname github.com --method POST --input - repos/hay-kot/ktrlr/pulls/7/reviews",
+            "api --hostname github.com --method POST --input - graphql",
+            "api --hostname github.com --method POST --input - repos/hay-kot/ktrlr/pulls/7/reviews/501/events",
+        ]
+    );
+    let sent = gh_stdin(&h);
+    assert_eq!(sent[0]["body"].as_str().unwrap().split("\n\n").next(), Some("Please look"));
+    assert_eq!(sent[0]["comments"].as_array().unwrap().len(), 2);
+    assert_eq!(sent[1]["variables"]["input"]["pullRequestReviewId"], "PRR_501", "the thread joins the review the first call made");
+    assert_eq!(sent[2]["event"], "REQUEST_CHANGES");
+    assert_eq!(json!(sent), json!(out["requests"].as_array().unwrap().iter().map(|r| r["body"].clone()).collect::<Vec<_>>()), "the answer lists what went out");
+    assert_eq!(out["requests"][2]["endpoint"], "repos/hay-kot/ktrlr/pulls/7/reviews/501/events");
+
+    // Everything of the draft that could go has gone: only the reply is left, and a reply never goes.
+    let again = conn.call("review.publish", json!({"session": p.id})).unwrap_err();
+    assert_eq!((kind(&again), again["message"].as_str()), ("invalid", Some("nothing to post")), "{again}");
+    assert_eq!(again["data"]["hint"], "5 comment(s) are on pull request #7 already; a reply never goes to GitHub");
+    let only_a_reply = conn.call("review.publish", json!({"session": p.id, "comments": [p.reply], "dry_run": true})).unwrap_err();
+    assert_eq!(only_a_reply["data"]["hint"], "a reply never goes to GitHub", "{only_a_reply}");
+    assert_eq!(not_a_read(&gh_calls(&h)).len(), 3, "the refused calls only read the pull request and its diff");
+
+    // The agent's comment goes only when named, and says who wrote it.
+    let named = conn.call("review.publish", json!({"session": p.id, "comments": [p.agent]})).unwrap();
+    assert_eq!(named["posted_before"], json!([]));
+    assert_eq!(named["inline"], json!([{"comment": p.agent, "path": "keep.txt", "line": 2, "side": "RIGHT"}]));
+    assert_eq!(gh_stdin(&h).last().unwrap()["body"], "See inline comments.", "no verdict needs no words but a comment does");
+    assert!(gh_stdin(&h).iter().any(|body| body["comments"][0]["body"] == "claude (issue): why TWO?"), "{:?}", gh_stdin(&h));
+    let repeated = conn.call("review.publish", json!({"session": p.id, "comments": [p.agent.clone(), p.agent.clone()]})).unwrap_err();
+    assert_eq!(repeated["data"]["hint"], "1 comment(s) are on pull request #7 already", "a repeated id counts once: {repeated}");
+
+    // A comment written after the post is the only one the next default post sends, in a new review.
+    let state = conn.call("review.comment", json!({"session": p.id, "path": "new.txt", "start_line": 2, "text": "second line"})).unwrap();
+    let fresh = state["draft"]["comments"].as_array().unwrap().last().unwrap()["id"].as_str().unwrap().to_owned();
+    let next = conn.call("review.publish", json!({"session": p.id, "dry_run": true})).unwrap();
+    assert_eq!(next["inline"], json!([{"comment": fresh, "path": "new.txt", "line": 2, "side": "RIGHT"}]), "{next}");
+    assert_eq!(next["posted_before"].as_array().unwrap().len(), 5);
+    assert!(next["posted_before"].as_array().unwrap().contains(&json!(p.overall)), "a comment that went in the body is posted too: {next}");
+    let kept = conn.call("review.state", json!({"session": p.id})).unwrap();
+    assert!(kept["draft"]["comments"].as_array().unwrap().iter().all(|c| c["status"] == "open"), "posting leaves the comments as they were: {kept}");
+}
+
+#[test]
+fn a_failed_submit_deletes_the_pending_review_and_records_nothing() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let p = publishing_session(&h, &mut conn);
+    let folder = session_folder(&mut conn, &p.id);
+    publishing_gh(&h, &head_of(&folder, "HEAD"));
+    std::fs::write(h.paths.data_home.join("events-fail"), "").unwrap();
+
+    let failed = conn.call("review.publish", json!({"session": p.id})).unwrap_err();
+    assert_eq!(kind(&failed), "unavailable", "{failed}");
+    let message = failed["message"].as_str().unwrap();
+    assert!(message.contains("submit the review") && message.contains("Review cannot be submitted"), "{message}");
+    assert_eq!(failed["data"]["detail"]["step"], "submit the review");
+    let calls = gh_calls(&h);
+    assert_eq!(calls.last().map(String::as_str), Some("api --hostname github.com --method DELETE repos/hay-kot/ktrlr/pulls/7/reviews/501"), "{calls:?}");
+
+    std::fs::remove_file(h.paths.data_home.join("events-fail")).unwrap();
+    let retried = conn.call("review.publish", json!({"session": p.id, "dry_run": true})).unwrap();
+    assert_eq!(retried["posted_before"], json!([]), "a failed post records no comment");
+    assert_eq!(retried["inline"].as_array().unwrap().len(), 2);
+}
+
 fn executable(path: &Path, text: &str) -> PathBuf {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, text).unwrap();

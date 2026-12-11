@@ -8,6 +8,7 @@ pub mod card;
 pub mod data;
 pub mod inline;
 mod overview;
+mod publish;
 pub mod search;
 pub mod stream;
 mod text_select;
@@ -250,6 +251,9 @@ pub struct DiffView {
     /// The open menu of one file's header.
     file_menu: Option<FileMenu>,
     note: Option<NoteBox>,
+    /// The Post to GitHub dialog.
+    publish: Option<publish::PublishDialog>,
+    publish_seq: u64,
     anchors: ui::Anchors,
     /// The card the walk is on, by its place in `cards`.
     walk: Option<usize>,
@@ -475,6 +479,8 @@ impl DiffView {
             menu_list: ui::MenuList::default(),
             file_menu: None,
             note: None,
+            publish: None,
+            publish_seq: 0,
             anchors: ui::Anchors::default(),
             walk: None,
             walk_pending: false,
@@ -1492,6 +1498,10 @@ impl DiffView {
 
     /// Esc in a comment box, the note box or the Send menu closes it. Answers whether one was open.
     fn escape_typing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.publish.is_some() {
+            self.close_publish(window, cx);
+            return true;
+        }
         if self.note.is_some() {
             self.close_note(window, cx);
             return true;
@@ -1510,7 +1520,9 @@ impl DiffView {
 
     /// A comment box or the note box has the keyboard: the diff's own keys must leave the letters to it.
     fn typing(&self, window: &Window, cx: &App) -> bool {
-        self.composer.as_ref().is_some_and(|c| c.input.read(cx).focus_handle(cx).is_focused(window)) || self.note.as_ref().is_some_and(|n| n.input.read(cx).focus_handle(cx).is_focused(window))
+        self.composer.as_ref().is_some_and(|c| c.input.read(cx).focus_handle(cx).is_focused(window))
+            || self.note.as_ref().is_some_and(|n| n.input.read(cx).focus_handle(cx).is_focused(window))
+            || self.publish.as_ref().is_some_and(|p| p.summary_focused(window, cx))
     }
 
     /// Saves the open comment box: a new comment, a reply or an edit. The box stays, with the reason, when the daemon refuses.
@@ -1938,6 +1950,11 @@ impl DiffView {
             SendRequest { to: Some(to.to_owned()), ..SendRequest::default() }
         } else if let Some(terminal) = id.strip_prefix("terminal:") {
             SendRequest { terminal: Some(terminal.to_owned()), ..SendRequest::default() }
+        } else if id == "github" {
+            if let Err(e) = self.open_publish(window, cx) {
+                self.review_error = Some(format!("Couldn't post: {e}"));
+            }
+            return cx.notify();
         } else {
             return;
         };
@@ -1963,7 +1980,8 @@ impl DiffView {
                 self.open_note(window, cx);
                 return Ok(());
             }
-            Some(other) => return Err(format!("diff.send open is menu or note, not {other:?}")),
+            Some("github") => return self.open_publish(window, cx),
+            Some(other) => return Err(format!("diff.send open is menu, note or github, not {other:?}")),
             None => {}
         }
         let text = |key: &str| args[key].as_str().filter(|v| !v.trim().is_empty()).map(str::to_owned);
@@ -2086,7 +2104,7 @@ impl DiffView {
             other => return Err(format!("no diff command {other:?}")),
         }
         Ok(
-            json!({ "target": self.target, "isolate": self.isolate, "split": self.split, "wrap": self.wrap_drawn, "file": self.key_file().and_then(|f| self.path_of(f)), "matches": self.matches.len(), "match": self.current.map(|i| i + 1), "viewed": self.viewed_paths().len(), "hide_viewed": self.hide_viewed, "walk": self.walk.map(|at| at + 1), "comments": self.cards.len(), "composer": self.composer.as_ref().map(|c| c.purpose.name()), "draft": self.drafts.len(), "sending": self.sending, "overview": self.overview, "send_menu": self.send_menu, "note_box": self.note.is_some(), "sent": self.last_sent }),
+            json!({ "target": self.target, "isolate": self.isolate, "split": self.split, "wrap": self.wrap_drawn, "file": self.key_file().and_then(|f| self.path_of(f)), "matches": self.matches.len(), "match": self.current.map(|i| i + 1), "viewed": self.viewed_paths().len(), "hide_viewed": self.hide_viewed, "walk": self.walk.map(|at| at + 1), "comments": self.cards.len(), "composer": self.composer.as_ref().map(|c| c.purpose.name()), "draft": self.drafts.len(), "sending": self.sending, "overview": self.overview, "send_menu": self.send_menu, "note_box": self.note.is_some(), "publish_box": self.publish.is_some(), "sent": self.last_sent }),
         )
     }
 
@@ -2888,6 +2906,10 @@ impl DiffView {
             };
             entries.push(ui::MenuEntry::item(id, format!("Send to {label}"), Some(icon), false));
         }
+        if let Some(pull) = self.source.pull(&self.session) {
+            entries.push(ui::MenuEntry::Separator);
+            entries.push(ui::MenuEntry::item("github", format!("Post to GitHub PR #{}\u{2026}", pull.number), Some(Icon::ExternalLink), false));
+        }
         entries
     }
 
@@ -3350,7 +3372,7 @@ impl Render for DiffView {
             self.hscroll = self.hscroll.min(self.max_hscroll(window));
         }
         self.recolor_on_theme_change(cx);
-        for input in self.composer.iter().map(|c| &c.input).chain(self.note.iter().map(|n| &n.input)) {
+        for input in self.composer.iter().map(|c| &c.input).chain(self.note.iter().map(|n| &n.input)).chain(self.publish.iter().map(|p| p.summary())) {
             input.update(cx, |state, _| state.set_editor_style(ui::input_style()));
         }
         // A comment box takes the letters: the diff's own keys (`c`, `j`) must not run while it has the keyboard.
@@ -3383,6 +3405,7 @@ impl Render for DiffView {
             })
         });
         let note = self.note_dialog(cx);
+        let publish = self.publish_dialog(cx);
         let shows_rail = !self.rail.hidden() && self.changes.as_ref().is_some_and(|c| c.unavailable.is_none() && !c.files.is_empty());
         let rail = shows_rail.then(|| self.rail(cx));
         let body = self.body(cx);
@@ -3401,6 +3424,7 @@ impl Render for DiffView {
             .children(menu)
             .children(file_menu)
             .children(note)
+            .children(publish)
             .when(self.rail.resizing(), |d| d.child(SideWidth::drag_listener(|v: &mut Self| &mut v.rail, cx)))
             .when(self.overview_facts.resizing(), |d| d.child(SideWidth::drag_listener(|v: &mut Self| &mut v.overview_facts, cx)))
             .child(
@@ -3450,8 +3474,8 @@ mod tests {
     use serde_json::json;
 
     use super::data::{
-        Base, ChangedFile, Changes, CommentKind, CommentStatus, CommentWrite, CommitInfo, DiffSource, Dismiss, FileDiff, Hunk, ReviewState, Row, RowKind, SendError, SendRequest, SendTarget,
-        SendTargets, Sent, Side, Target,
+        Base, ChangedFile, Changes, CommentKind, CommentStatus, CommentWrite, CommitInfo, DiffSource, Dismiss, FileDiff, Hunk, PublishError, PublishEvent, PublishRequest, Published, PublishedOutside,
+        PublishedPull, ReviewState, Row, RowKind, SendError, SendRequest, SendTarget, SendTargets, Sent, SessionPull, Side, Target,
     };
     use super::stream::{self, Item, Step};
     use super::text_select::Column;
@@ -3492,6 +3516,15 @@ mod tests {
         /// The session's agent waits on a prompt.
         blocked: bool,
         others: Vec<SendTarget>,
+        /// The open GitHub pull request of the session's branch, as the session rows say.
+        pull: Option<u64>,
+        /// What `review.publish` answers.
+        plan: Published,
+        /// A dry run fails with this.
+        dry_error: Option<PublishError>,
+        /// A post fails with this; a dry run still answers.
+        post_error: Option<PublishError>,
+        published: Arc<Mutex<Vec<PublishRequest>>>,
         /// Every row of `diff.files` is a line far wider than the window.
         long_lines: bool,
         /// The rows of the one hunk `diff.files` answers with, in place of the default hunks.
@@ -3512,6 +3545,7 @@ mod tests {
                 comments: self.comments.clone(),
                 uncommented: self.uncommented.clone(),
                 sends: self.sends.clone(),
+                published: self.published.clone(),
                 ..Fake::default()
             }
         }
@@ -3646,6 +3680,17 @@ mod tests {
         }
         fn send_targets(&self, _: &str) -> SendTargets {
             SendTargets { blocked: self.blocked, others: self.others.clone() }
+        }
+        fn pull(&self, _: &str) -> Option<SessionPull> {
+            self.pull.map(|number| SessionPull { number })
+        }
+        fn publish(&self, _: &str, request: PublishRequest) -> Result<Published, PublishError> {
+            self.published.lock().unwrap().push(request.clone());
+            let error = if request.dry_run { &self.dry_error } else { &self.post_error };
+            if let Some(error) = error {
+                return Err(error.clone());
+            }
+            Ok(Published { review_url: (!request.dry_run).then(|| "https://github.com/acme/web/pull/7#pullrequestreview-1".to_owned()), ..self.plan.clone() })
         }
     }
 
@@ -5183,5 +5228,207 @@ mod tests {
             assert_eq!(v.viewed.get("src/f0000.rs").map(String::as_str), Some("v1"), "another pane's viewed mark shows here");
             assert_eq!(v.cards.len(), 3);
         });
+    }
+
+    /// Two drafts (a line and a file comment) and a reply, with the agent's three open comments of `reviewed`.
+    fn postable() -> ReviewState {
+        let mut state = drafted(json!({ "base": "branch" }));
+        let draft = state.draft.as_mut().unwrap();
+        draft.comments.push(
+            serde_json::from_value(json!({ "id": "rc-d2", "review": "rv-d", "kind": "file", "path": "src/f0001.rs", "text": "Split the retry policy out of this file.", "status": "open" })).unwrap(),
+        );
+        draft.comments.push(serde_json::from_value(json!({ "id": "rc-d3", "review": "rv-d", "kind": "lines", "parent": "rc-5", "text": "it is the retry count", "status": "open" })).unwrap());
+        state
+    }
+
+    fn the_plan() -> Published {
+        Published {
+            pr: PublishedPull { number: 7, repo: "acme/web".into(), base_ref: "release/1.4".into() },
+            unpushed: Some(3),
+            head_differs: true,
+            outside: vec![PublishedOutside { comment: "rc-d2".into() }],
+            posted_before: vec!["rc-9".into()],
+            review_url: None,
+        }
+    }
+
+    fn open_postable(cx: &mut TestAppContext, tweak: impl FnOnce(&mut Fake)) -> (Entity<DiffView>, &mut VisualTestContext, Fake) {
+        let mut fake = Fake { changes: changed(2), reviews: Arc::new(Mutex::new(postable())), pull: Some(7), plan: the_plan(), ..Fake::default() };
+        tweak(&mut fake);
+        let spare = fake.spare();
+        let (view, cx) = open(cx, fake);
+        view.update(cx, |v, cx| v.set_overview(false, cx));
+        cx.run_until_parked();
+        (view, cx, spare)
+    }
+
+    fn ids(rows: &[&super::publish::PublishRow]) -> Vec<String> {
+        rows.iter().map(|r| r.id.clone()).collect()
+    }
+
+    #[gpui::test]
+    fn the_send_menu_offers_a_post_to_the_pull_request_only_when_the_session_has_one(cx: &mut TestAppContext) {
+        let entries_of = |view: &Entity<DiffView>, cx: &mut VisualTestContext| {
+            cx.read(|cx| view.read(cx).send_menu_entries(&SendTargets::default()))
+                .into_iter()
+                .map(|e| match e {
+                    crate::ui::MenuEntry::Item { id, label, .. } => format!("{id}={label}"),
+                    crate::ui::MenuEntry::Separator => "-".to_owned(),
+                    _ => "other".to_owned(),
+                })
+                .collect::<Vec<_>>()
+        };
+        let (without, cx, _) = open_postable(cx, |fake| fake.pull = None);
+        assert_eq!(entries_of(&without, cx), ["note=Send with a note\u{2026}"], "no pull request, no entry");
+        let err = without.update_in(cx, |v, window, cx| v.act("diff.send", &json!({ "open": "github" }), window, cx)).unwrap_err();
+        assert!(err.contains("no open GitHub pull request"), "{err}");
+        let (with, cx, _) = open_postable(cx, |_| {});
+        assert_eq!(entries_of(&with, cx), ["note=Send with a note\u{2026}", "-", "github=Post to GitHub PR #7\u{2026}"]);
+        with.update_in(cx, |v, window, cx| v.pick_send("github", window, cx));
+        cx.read(|cx| assert!(with.read(cx).publish.is_some(), "the entry opens the dialog"));
+    }
+
+    #[gpui::test]
+    fn opening_the_dialog_checks_every_comment_and_ticks_only_the_persons_own(cx: &mut TestAppContext) {
+        let (view, cx, spare) = open_postable(cx, |_| {});
+        assert_eq!(act(&view, cx, "diff.send", json!({ "open": "github" }))["publish_box"], true);
+        let all = ["rc-d1", "rc-d2", "rc-9", "rc-5", "rc-f"].map(String::from).to_vec();
+        assert_eq!(
+            *spare.published.lock().unwrap(),
+            [PublishRequest { comments: all, event: PublishEvent::Approve, body: None, dry_run: true }],
+            "one dry run for every candidate; the reply is not one"
+        );
+        cx.read(|cx| {
+            let dialog = view.read(cx).publish.as_ref().unwrap();
+            assert_eq!(dialog.rows.iter().map(|r| (r.id.as_str(), r.agent)).collect::<Vec<_>>(), [("rc-d1", false), ("rc-d2", false), ("rc-9", true), ("rc-5", true), ("rc-f", true)]);
+            assert_eq!(dialog.rows[0].place, "src/f0000.rs \u{b7} +5");
+            assert_eq!(dialog.rows[1].place, "src/f0001.rs \u{b7} whole file");
+            assert_eq!(dialog.rows[3].place, "src/f0000.rs \u{b7} +5 \u{b7} claude \u{b7} issue");
+            assert_eq!(ids(&dialog.chosen()), ["rc-d1", "rc-d2"], "the person's comments are ticked, the agent's are not");
+            assert!(dialog.posted("rc-9") && !dialog.posted("rc-5"), "a comment on the pull request already is marked");
+            assert!(!dialog.planning && dialog.error.is_none());
+        });
+        let (dialog, post) = (cx.debug_bounds("diff-publish").expect("the dialog is drawn"), cx.debug_bounds("diff-publish-post").expect("Post is drawn"));
+        assert!(post.left() > dialog.left(), "{post:?} {dialog:?}");
+        assert!(cx.debug_bounds("diff-publish-row-4").is_some(), "every comment has a row");
+        view.update(cx, |v, cx| {
+            v.toggle_publish("rc-9", cx);
+            v.toggle_publish("rc-5", cx);
+        });
+        cx.read(|cx| assert_eq!(ids(&view.read(cx).publish.as_ref().unwrap().chosen()), ["rc-d1", "rc-d2", "rc-5"], "a comment already posted has no box to tick"));
+        assert!(view.update_in(cx, |v, window, cx| v.escape_typing(window, cx)));
+        cx.read(|cx| assert!(view.read(cx).publish.is_none(), "Esc cancels"));
+    }
+
+    #[test]
+    fn the_notes_name_what_the_pull_request_will_not_take_as_it_is() {
+        let plan = the_plan();
+        assert_eq!(
+            super::publish::notes(&plan, 1),
+            [
+                "1 comment is on lines the PR's diff does not have (the PR compares against release/1.4). It goes into the review summary with its file and lines.",
+                "3 commits are not pushed: comments are checked against the pushed head."
+            ]
+        );
+        assert!(super::publish::notes(&plan, 2)[0].starts_with("2 comments are on lines") && super::publish::notes(&plan, 2)[0].contains("They go into the review summary with their file and lines."));
+        assert_eq!(super::publish::notes(&Published { unpushed: Some(1), ..the_plan() }, 0), ["1 commit is not pushed: comments are checked against the pushed head."]);
+        assert_eq!(super::publish::notes(&Published { unpushed: None, ..the_plan() }, 0), ["This checkout is not at the PR's head: comments are checked against the pushed head."]);
+        assert!(super::publish::notes(&Published { unpushed: Some(0), head_differs: false, ..the_plan() }, 0).is_empty());
+    }
+
+    #[gpui::test]
+    fn the_outside_note_counts_only_the_ticked_comments(cx: &mut TestAppContext) {
+        let (view, cx, spare) = open_postable(cx, |_| {});
+        act(&view, cx, "diff.send", json!({ "open": "github" }));
+        cx.read(|cx| assert_eq!(view.read(cx).publish.as_ref().unwrap().chosen_outside(), 1, "the file comment is outside the pull request's diff"));
+        view.update(cx, |v, cx| v.toggle_publish("rc-d2", cx));
+        cx.read(|cx| assert_eq!(view.read(cx).publish.as_ref().unwrap().chosen_outside(), 0, "unticked, it no longer counts"));
+        assert_eq!(spare.published.lock().unwrap().len(), 1, "ticking does not ask the daemon again");
+    }
+
+    #[gpui::test]
+    fn posting_sends_the_ticked_comments_with_the_verdict_and_summary_then_closes_and_toasts(cx: &mut TestAppContext) {
+        let (view, cx, spare) = open_postable(cx, |_| {});
+        let (seen, _keep) = toasts(&view, cx);
+        act(&view, cx, "diff.send", json!({ "open": "github" }));
+        view.update(cx, |v, cx| {
+            v.toggle_publish("rc-5", cx);
+            v.set_publish_event(PublishEvent::RequestChanges, cx);
+        });
+        view.update_in(cx, |v, window, cx| v.publish.as_ref().unwrap().summary.update(cx, |s, cx| s.set_value("Please fix the retry.".to_owned(), window, cx)));
+        let reads = *spare.state_reads.lock().unwrap();
+        view.update_in(cx, |v, window, cx| v.post_review(window, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            spare.published.lock().unwrap()[1],
+            PublishRequest { comments: ["rc-d1", "rc-d2", "rc-5"].map(String::from).to_vec(), event: PublishEvent::RequestChanges, body: Some("Please fix the retry.".into()), dry_run: false }
+        );
+        cx.read(|cx| assert!(view.read(cx).publish.is_none(), "a post that worked closes the dialog"));
+        assert!(*spare.state_reads.lock().unwrap() > reads, "the reviews are read again");
+        let toast = seen.lock().unwrap()[0].clone();
+        assert_eq!((toast["title"].as_str(), toast["level"].as_str()), (Some("Posted 3 comments to PR #7"), Some("info")));
+        assert_eq!(toast["actions"][0], json!({ "label": "Open on GitHub", "name": "url.open", "args": { "url": "https://github.com/acme/web/pull/7#pullrequestreview-1" } }));
+    }
+
+    #[gpui::test]
+    fn a_failed_post_keeps_the_dialog_open_with_the_daemons_words(cx: &mut TestAppContext) {
+        let error = PublishError { message: "GitHub: Unprocessable Entity".into(), hint: "the pending review was deleted: post again".into() };
+        let (view, cx, spare) = open_postable(cx, |fake| fake.post_error = Some(error.clone()));
+        let (seen, _keep) = toasts(&view, cx);
+        act(&view, cx, "diff.send", json!({ "open": "github" }));
+        view.update_in(cx, |v, window, cx| v.post_review(window, cx));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let dialog = view.read(cx).publish.as_ref().expect("the dialog stays");
+            assert_eq!((dialog.error.as_ref(), dialog.posting), (Some(&error), false));
+            assert_eq!(ids(&dialog.chosen()), ["rc-d1", "rc-d2"], "what was ticked stays ticked");
+        });
+        assert!(seen.lock().unwrap().is_empty(), "the error is in the dialog, not a toast");
+        view.update_in(cx, |v, window, cx| v.post_review(window, cx));
+        cx.run_until_parked();
+        assert_eq!(spare.published.lock().unwrap().iter().filter(|r| !r.dry_run).count(), 2, "the person can try again");
+    }
+
+    #[gpui::test]
+    fn a_check_that_fails_says_why_and_post_waits(cx: &mut TestAppContext) {
+        let error = PublishError { message: "branch fix has no open pull request on acme/web".into(), hint: "push the branch and open a pull request first".into() };
+        let (view, cx, spare) = open_postable(cx, |fake| fake.dry_error = Some(error.clone()));
+        act(&view, cx, "diff.send", json!({ "open": "github" }));
+        cx.read(|cx| {
+            let dialog = view.read(cx).publish.as_ref().unwrap();
+            assert_eq!((dialog.error.as_ref(), dialog.blocker()), (Some(&error), Some("The pull request could not be read")));
+        });
+        view.update_in(cx, |v, window, cx| v.post_review(window, cx));
+        cx.run_until_parked();
+        assert_eq!(spare.published.lock().unwrap().len(), 1, "only the check ran");
+    }
+
+    #[gpui::test]
+    fn post_is_disabled_with_nothing_ticked_unless_it_approves(cx: &mut TestAppContext) {
+        let (view, cx, spare) = open_postable(cx, |_| {});
+        act(&view, cx, "diff.send", json!({ "open": "github" }));
+        cx.read(|cx| assert_eq!(view.read(cx).publish.as_ref().unwrap().blocker(), None));
+        view.update(cx, |v, cx| {
+            v.toggle_publish("rc-d1", cx);
+            v.toggle_publish("rc-d2", cx);
+        });
+        cx.read(|cx| assert_eq!(view.read(cx).publish.as_ref().unwrap().blocker(), Some("Tick a comment to post")));
+        view.update_in(cx, |v, window, cx| v.post_review(window, cx));
+        cx.run_until_parked();
+        assert_eq!(spare.published.lock().unwrap().len(), 1, "no post went out");
+        view.update(cx, |v, cx| v.toggle_publish("rc-5", cx));
+        cx.read(|cx| assert_eq!(view.read(cx).publish.as_ref().unwrap().blocker(), None));
+
+        view.update(cx, |v, cx| {
+            v.toggle_publish("rc-5", cx);
+            v.set_publish_event(PublishEvent::Approve, cx);
+        });
+        cx.read(|cx| assert_eq!(view.read(cx).publish.as_ref().unwrap().blocker(), None, "an approval needs no comment"));
+        view.update_in(cx, |v, window, cx| v.post_review(window, cx));
+        cx.run_until_parked();
+        let posts = spare.published.lock().unwrap().clone();
+        assert_eq!(posts.len(), 2, "{posts:?}");
+        let approval = &posts[1];
+        assert!(approval.comments.is_empty() && approval.event == PublishEvent::Approve && !approval.dry_run, "{approval:?}");
     }
 }

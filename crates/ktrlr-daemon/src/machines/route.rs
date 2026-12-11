@@ -157,6 +157,7 @@ const BY_RUN: &[&str] = &["run.show", "run.logs", "run.cancel", "run.retry"];
 const DEFAULT_SEND_WAIT: f64 = ktrlr_proto::SEND_WAIT_DEFAULT_S;
 /// How long a call waits for a daemon that has just started to read core's machine list.
 const FIRST_SYNC_WAIT: Duration = Duration::from_secs(3);
+const PUBLISH_WAIT: Duration = Duration::from_secs(90);
 
 pub(crate) enum Routed {
     /// Run the op here, with these params.
@@ -312,6 +313,10 @@ fn send_wait(method: &str, params: &Value) -> Duration {
     }
     if method == "branch.push" {
         return sessions::git::PUSH_TIMEOUT;
+    }
+    // Two reads and up to a few writes of gh, each of which may take its own timeout when GitHub is slow.
+    if method == "review.publish" {
+        return PUBLISH_WAIT;
     }
     if method == "branch.sync" {
         return sessions::git::SYNC_TIMEOUT * 2 + Duration::from_secs(15);
@@ -741,7 +746,7 @@ fn reviews(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, mut params
         return Routed::Done(Err(e));
     }
     if let Some(machine) = &machine
-        && let Err(e) = own_review_ids(machine, &mut params)
+        && let Err(e) = own_review_ids(machine, method, &mut params)
     {
         return Routed::Done(Err(e));
     }
@@ -766,15 +771,23 @@ fn same_machine_receiver(inner: &Arc<Inner>, machine: Option<&str>, params: &mut
 }
 
 /// The comment and review ids of a call for another machine's session must be that machine's: the remote knows them bare.
-fn own_review_ids(machine: &str, params: &mut Value) -> Result<(), RpcError> {
+fn own_review_ids(machine: &str, method: &str, params: &mut Value) -> Result<(), RpcError> {
+    let own = |key: &str, id: &str| {
+        id.strip_prefix(&format!("{machine}/"))
+            .filter(|rest| !rest.is_empty() && !rest.contains('/'))
+            .map(str::to_owned)
+            .ok_or_else(|| RpcError::new(ErrorKind::Invalid, format!("{key} {id:?} is not an id of machine {machine}, where the session is")).hint(format!("ids of {machine} start with {machine}/")))
+    };
     for key in ["comment", "review", "id", "parent"] {
         let Some(id) = params.get(key).and_then(Value::as_str).map(str::to_owned) else { continue };
-        match id.strip_prefix(&format!("{machine}/")).filter(|rest| !rest.is_empty() && !rest.contains('/')) {
-            Some(rest) => params[key] = json!(rest),
-            None => {
-                return Err(RpcError::new(ErrorKind::Invalid, format!("{key} {id:?} is not an id of machine {machine}, where the session is")).hint(format!("ids of {machine} start with {machine}/")));
-            }
-        }
+        params[key] = json!(own(key, &id)?);
+    }
+    // review.put's comments are objects; review.publish's are ids.
+    if method == "review.publish"
+        && let Some(ids) = params.get("comments").and_then(Value::as_array)
+    {
+        let bare = ids.iter().map(|id| own("comments", id.as_str().unwrap_or_default()).map(Value::from)).collect::<Result<Vec<Value>, RpcError>>()?;
+        params["comments"] = Value::Array(bare);
     }
     Ok(())
 }
@@ -942,6 +955,20 @@ mod tests {
         assert_eq!(create_machines(&json!({"name": "a"})), ["local"]);
         assert_eq!(create_machines(&json!({"name": "a", "machine": "box"})), ["box"]);
         assert_eq!(create_machines(&json!({"sessions": [{"name": "a"}, {"name": "b", "machine": "box"}]})), ["local", "box"]);
+    }
+
+    #[test]
+    fn a_publish_of_another_machines_session_names_its_comments_bare() {
+        let mut params = json!({"session": "local/s-1", "comments": ["box/rc-1", "box/rc-2"], "event": "comment"});
+        own_review_ids("box", "review.publish", &mut params).unwrap();
+        assert_eq!(params["comments"], json!(["rc-1", "rc-2"]));
+        let mut mixed = json!({"session": "local/s-1", "comments": ["box/rc-1", "other/rc-2"]});
+        let refused = own_review_ids("box", "review.publish", &mut mixed).unwrap_err();
+        assert!(refused.message.contains("not an id of machine box"), "{refused}");
+        let mut put = json!({"session": "local/s-1", "comments": [{"path": "a.rs", "start_line": 1, "text": "x"}]});
+        own_review_ids("box", "review.put", &mut put).unwrap();
+        assert_eq!(put["comments"][0]["path"], "a.rs", "a put's comments are not ids");
+        assert_eq!(send_wait("review.publish", &json!({})), PUBLISH_WAIT);
     }
 
     #[test]

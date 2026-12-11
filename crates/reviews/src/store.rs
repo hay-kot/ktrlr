@@ -69,6 +69,14 @@ CREATE INDEX reviews_remote ON reviews(machine, project, doc_path, remote_id) WH
     "
 ALTER TABLE reviews ADD COLUMN description TEXT NOT NULL DEFAULT '';
 ",
+    "
+CREATE TABLE review_posts (
+  comment_id TEXT NOT NULL REFERENCES review_comments(id) ON DELETE CASCADE,
+  forge TEXT NOT NULL, host TEXT NOT NULL, repo TEXT NOT NULL, pr INTEGER NOT NULL,
+  review_id INTEGER NOT NULL, remote_id TEXT, commit_sha TEXT NOT NULL, posted_at INTEGER NOT NULL,
+  PRIMARY KEY (comment_id, host, repo, pr)
+);
+",
 ];
 
 pub(crate) const REVIEW_COLUMNS: &str = "id, machine, session_id, repo, author_kind, author, agent, author_session, head, target, summary, status, created_at, sent_at, subject, project, doc_path";

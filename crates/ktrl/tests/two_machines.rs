@@ -685,6 +685,27 @@ fn two_machines_review_send() {
 }
 
 #[test]
+fn two_machines_review_publish() {
+    let f = ReviewFixture::new();
+    f.put_on_box("one");
+    let mut hub = Relay::spawn(&f.machines.local.stdio_argv());
+    hub.call("hello", json!({"generation": 1}));
+
+    // The box's own ids only: an id that names this machine has no meaning on the box.
+    let foreign = hub.call("review.publish", json!({"session": Fixture::qualified(), "comments": ["local/rc-1a2b3c4d"], "dry_run": true}));
+    assert_eq!(foreign["error"]["data"]["kind"], "invalid", "{foreign}");
+    // The box looks the comments up before it asks GitHub anything, so this reaches the box and no further. It names the id as the box knows it.
+    let unknown = hub.call("review.publish", json!({"session": Fixture::qualified(), "comments": ["box/rc-nope0000"], "dry_run": true}));
+    assert_eq!(unknown["error"]["data"]["kind"], "not_found", "{unknown}");
+    assert!(unknown["error"]["message"].as_str().unwrap().contains("no comment rc-nope0000 in session s-same0001"), "{unknown}");
+
+    // The CLI takes the flags: repeated --comment, --event with a dash, --dry-run. The box answers not_found (exit 3) before it asks GitHub.
+    let cli = f.machines.remote.run(&["review", "publish", SAME_ID, "--comment", "rc-nope0000", "--comment", "rc-nope0001", "--event", "request-changes", "--body", "x", "--dry-run"]);
+    assert_eq!(cli.status.code(), Some(3), "{}", String::from_utf8_lossy(&cli.stderr));
+    assert!(String::from_utf8_lossy(&cli.stderr).contains("no comment rc-nope0000"), "{}", String::from_utf8_lossy(&cli.stderr));
+}
+
+#[test]
 fn two_machines_review_reply() {
     let f = ReviewFixture::new();
     let put = f.put_on_box("one");

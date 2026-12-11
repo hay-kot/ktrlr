@@ -122,8 +122,13 @@ The arrow beside the pill has more ways to send:
 
 - **Send with a note...** adds a note on the change as a whole, sent first.
 - **Send to** another agent terminal of the session, or a chat on the same machine.
+- **Post to GitHub PR #n...** posts your comments to the branch's pull request as one review. It shows only when the branch has an open GitHub pull request.
 
 Send fades when there is nothing to send, or when the agent waits on a prompt. If a send fails, a toast offers **Copy comments**.
+
+### Post to GitHub
+
+The **Post to GitHub** dialog lists your comments ticked, and the agent's open comments unticked under their own heading. Tick the ones to post, pick the verdict (Comment, Approve, Request changes, or Pending to finish the review on GitHub), add a summary if you like, and press **Post** or <kbd>Cmd</kbd>+<kbd>Enter</kbd> (<kbd>Ctrl</kbd>+<kbd>Enter</kbd> on Linux). A comment already on the pull request shows "on #n" and has no box. The dialog warns when a comment is on lines the pull request's diff does not have (it goes into the review summary) or when commits are not pushed. A failed post keeps the dialog open and says why.
 
 ## From an agent or the CLI
 
@@ -148,6 +153,7 @@ Every put adds a review. A session on the default branch has no branch diff, and
 | `ktrl review uncomment <session> --comment <id>` | Delete a draft comment. |
 | `ktrl review reply <session> --comment <id> --text "..."` | Answer a comment in its thread. |
 | `ktrl review send <session>` | Type the draft and open comments into the agent. `--note` adds a note, `--to` sends to a chat. |
+| `ktrl review publish <session>` | Post your draft to the branch's GitHub pull request as one review. `--comment <id>` picks comments, `--event comment\|approve\|request-changes\|pending` sets the verdict, `--body` adds a summary, `--dry-run` prints the requests and posts nothing. |
 | `ktrl review dismiss <session>` / `clear` | Dismiss one comment or review, or every open agent review. |
 | `ktrl review list --repo acme/api --status sent` | List the history. Reviews stay after a session is deleted. |
 | `ktrl diff changes <session> --base uncommitted` | List the changed files. |

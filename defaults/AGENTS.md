@@ -1033,7 +1033,8 @@ The main ones:
   on the Overview, where you edit them. The toolbar's Send pill (the count of your comments and the agent's open
   ones; `cmd-enter` or `ctrl-enter`, `diff.send {note?, to?, terminal?}`) types them into the session's agent
   (`ktrl review send`); its chevron adds Send with a note and Send to another agent terminal of the session or a chat on the
-  same machine (`diff.send {open: "menu"}` or `{open: "note"}` shows the menu or the note box). Send fades, with
+  same machine, then Post to GitHub PR #n when the session's branch has an open GitHub pull request (a dialog that lists your comments
+  ticked and the agent's unticked, with the verdict and a summary; it runs `ktrl review publish`). `diff.send {open: "menu"}`, `{open: "note"}` or `{open: "github"}` shows the menu, the note box or that dialog. Send fades, with
   the reason, when there is nothing to send or the agent waits on a prompt (the other places still work). After a send the window shows the terminal the review went to (`pane.focus {terminal}`), on its machine. A failed send raises a toast that offers Copy comments (`app.copy {text}`), which keeps the formatted text. Comments and replies render Markdown; the comment box is plain text.
   Each takes `pane`; without it, the focused diff pane, else the only one.
   `file.edit {session, path, line?, pane?}` opens a file of a session's checkout
@@ -3867,6 +3868,15 @@ unavailable (exit 5) with the reason and both paths.
   comment's thread (the person's sent replies and the agent's, oldest first, in `review state`'s `replies`) and reopens the
   comment, so the diff pane shows the thread again; only a comment of an agent review takes a reply, never a reply or a
   dismissed comment. The next send types the whole thread.
+  `ktrl review publish <session> [--comment <id>]... [--event comment|approve|request-changes|pending] [--body t] [--dry-run]`
+  posts the person's draft to the GitHub pull request of the session's branch as one review, through `gh` on the session's
+  machine. Without `--comment` it takes every draft comment that is not on that pull request yet; an agent's comment goes only
+  when named, starting with its agent and severity, and a reply never goes. Comments on rows of the pull request's diff go
+  inline, a file comment becomes a file thread, review comments and `--body` form the summary, and a comment that does not
+  fit the diff (another base, unpushed lines, changed rows) goes in the summary under "Comments outside the diff".
+  `pending` leaves the review unsubmitted on GitHub. `--dry-run` reads the pull request and its diff, answers the exact
+  requests with no write, and also shows `unpushed` commits and `posted_before`. A failed step deletes the pending review.
+  Posting does not change a comment's status. A branch with no open pull request is `not_found`; other forges are `unsupported`.
 - A run is one piece of background work the daemon does, with steps and a
   line log of stdout, stderr and `system` lines (an outcome, a failure).
   `ktrl run exec [--title t] [--cwd dir] <program> [args...]` starts a command

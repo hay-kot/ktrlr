@@ -215,7 +215,7 @@ Overview row does too; a diff with a description, a review or comments opens on 
 through the comments (`diff.next_comment`, `diff.prev_comment`, `diff.dismiss`, `diff.stop_walk`, which also closes the Overview).
 The person's own comments are the session's draft: `diff.comment {path, line, end_line?, side?, text?}` (or `kind: file`),
 `diff.note {path?, text?}` and `diff.reply {comment?, text?}` open a comment box (or save at once with `text`), and
-`diff.send {note?, to?, terminal?}` types the draft and the open agent comments into the agent; `open: "menu"` or `"note"` shows the Send menu or the note box instead. `app.copy {text}` copies text.
+`diff.send {note?, to?, terminal?}` types the draft and the open agent comments into the agent; `open: "menu"`, `"note"` or `"github"` shows the Send menu, the note box or the Post to GitHub dialog instead. `app.copy {text}` copies text. `ktrl review publish <session> [--comment <id>]... [--event comment|approve|request-changes|pending] [--body t] [--dry-run]` posts the draft (or the named comments) to the GitHub pull request of the session's branch as one review; `--dry-run` prints the requests without posting.
 A session with a review the person has not seen has a dot on its row.
 
 A recycle or delete a person confirms takes the session out of the tree at once,

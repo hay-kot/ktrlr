@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Features
+
+- The Diff pane's Send menu has **Post to GitHub PR #n**, and `ktrl review publish <session>` does the same from the CLI: it posts your draft diff comments to the GitHub pull request of the session's branch as one review. The dialog lists your comments ticked and the agent's unticked, and takes the verdict and a summary. Comments on rows the pull request shows go inline, file comments become file threads, and comments that do not fit its diff go in the summary. `--event` picks comment, approve, request-changes or pending, `--comment <id>` picks comments (an agent's comment goes only when named), and `--dry-run` prints the requests without posting. A comment already posted to the pull request is never sent twice.
+
 ## [0.1.272] - 2026-12-11
 
 ### Sessions

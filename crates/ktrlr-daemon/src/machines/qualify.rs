@@ -642,6 +642,7 @@ pub(crate) const QUALIFIED_OPS: &[&str] = &[
     "review.comment",
     "review.dismiss",
     "review.list",
+    "review.publish",
     "review.put",
     "review.reply",
     "review.seen",
@@ -1003,6 +1004,7 @@ fn review_reply(machine: &str, method: &str, reply: &mut Value) {
                 review_view(machine, row);
             }
         }
+        "review.publish" => review_publish(machine, reply),
         "review.state" | "review.dismiss" | "review.seen" | "review.viewed" | "review.comment" | "review.uncomment" | "review.reply" => review_state(machine, reply),
         _ => {
             if let Some(slot) = reply.get_mut("machine") {
@@ -1015,6 +1017,21 @@ fn review_reply(machine: &str, method: &str, reply: &mut Value) {
             }
         }
     }
+}
+
+/// `review.publish` names comments in every list it answers with: the ones it placed, the ones it left out and the ones already posted.
+fn review_publish(machine: &str, reply: &mut Value) {
+    if let Some(slot) = reply.get_mut("machine") {
+        set_machine(slot, machine);
+    }
+    qualify_field(machine, reply, "session");
+    for list in ["inline", "files", "outside", "skipped"] {
+        for row in reply.get_mut(list).and_then(Value::as_array_mut).into_iter().flatten() {
+            qualify_field(machine, row, "comment");
+        }
+    }
+    qualify_ids(machine, reply, "posted_before");
+    qualify_ids(machine, reply, "in_body");
 }
 
 /// A review with its comments, as `review.put` and `review.list` have it.
@@ -1333,6 +1350,24 @@ mod tests {
         let mut state = json!({"machine": "local", "session": "s-1", "open": [], "replies": [], "viewed": [], "unseen": false, "description": {"review": "rv-1", "text": "t"}});
         reply("box", "review.state", &mut state);
         assert_eq!((state["session"].as_str(), state["description"]["review"].as_str()), (Some("box/s-1"), Some("box/rv-1")));
+    }
+
+    #[test]
+    fn a_review_publish_names_every_comment_it_answers_with_on_its_machine() {
+        let mut answer = json!({
+            "machine": "local", "session": "s-1", "body": "b", "requests": [{"method": "POST", "endpoint": "repos/o/r/pulls/7/reviews", "body": {}}],
+            "inline": [{"comment": "rc-1", "path": "a.rs", "line": 2, "side": "RIGHT"}], "files": [{"comment": "rc-2", "path": "a.rs"}],
+            "outside": [{"comment": "rc-3", "start_line": 1, "end_line": 1, "reason": "changed"}], "skipped": [{"comment": "rc-4", "reason": "reply"}],
+            "posted_before": ["rc-5"], "in_body": ["rc-6"],
+        });
+        reply("box", "review.publish", &mut answer);
+        assert_eq!((answer["machine"].as_str(), answer["session"].as_str()), (Some("box"), Some("box/s-1")));
+        assert_eq!(
+            (answer["inline"][0]["comment"].as_str(), answer["files"][0]["comment"].as_str(), answer["outside"][0]["comment"].as_str(), answer["skipped"][0]["comment"].as_str()),
+            (Some("box/rc-1"), Some("box/rc-2"), Some("box/rc-3"), Some("box/rc-4"))
+        );
+        assert_eq!((answer["posted_before"].clone(), answer["in_body"].clone()), (json!(["box/rc-5"]), json!(["box/rc-6"])));
+        assert_eq!(answer["requests"][0]["endpoint"], "repos/o/r/pulls/7/reviews", "a request is GitHub's, not a record");
     }
 
     #[test]

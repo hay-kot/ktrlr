@@ -198,7 +198,7 @@ pub const COMMANDS: &[Command] = &[
     cmd(
         "diff.send",
         &[opt("note"), opt("to"), opt("terminal"), opt("open"), opt("pane")],
-        "In a diff pane, type your draft comments and every open agent comment (with your replies under them) into the session's agent as a `# Code Review Feedback` text. note leads it as a comment on the changes (not stored); to is another session on the same machine (a chat), terminal another terminal of this session. It is refused with nothing to send, and to the agent while the agent waits on a prompt. It answers `sending`; `sent` is the number of comments the last send typed. A failed send raises a toast that can copy the text. open menu shows the Send menu (the other places to send to) and open note the box for a note, as their clicks do, instead of sending.",
+        "In a diff pane, type your draft comments and every open agent comment (with your replies under them) into the session's agent as a `# Code Review Feedback` text. note leads it as a comment on the changes (not stored); to is another session on the same machine (a chat), terminal another terminal of this session. It is refused with nothing to send, and to the agent while the agent waits on a prompt. It answers `sending`; `sent` is the number of comments the last send typed. A failed send raises a toast that can copy the text. open menu shows the Send menu (the other places to send to), open note the box for a note and open github the Post to GitHub dialog (refused without an open GitHub pull request or a comment to post), as their clicks do, instead of sending.",
     ),
     cmd(
         "diff.search",

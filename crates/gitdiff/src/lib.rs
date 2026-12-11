@@ -19,7 +19,7 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 
 pub use model::*;
-pub use patch::{parse_patch, span_quote};
+pub use patch::{PatchFile, parse_files, parse_patch, span_quote};
 use run::{DIFF_FLAGS, nul_fields, run_git, strs};
 pub use run::{GIT_ENV, Git, GitOutput};
 

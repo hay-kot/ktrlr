@@ -9,6 +9,7 @@ mod doc;
 mod feedback;
 mod model;
 mod outgoing;
+mod posts;
 mod store;
 
 pub use doc::{DocComment, DocState};
@@ -18,4 +19,5 @@ pub use model::{
     ListFilter, NewComment, NewDraftComment, NewReview, Region, Review, ReviewError, ReviewState, ReviewStatus, Severity, Subject, Summary, Viewed,
 };
 pub use outgoing::{Outgoing, outgoing};
+pub use posts::{NewPost, Post, PostTarget, Postable};
 pub use store::Store;

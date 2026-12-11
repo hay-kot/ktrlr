@@ -7,8 +7,8 @@ use std::sync::Arc;
 use gitdiff::{Base, FileState, Repo, Row, Side, Target, span_quote};
 use ktrlr_ops::agent::reviews::{
     CommentInput, DEFAULT_LIST_LIMIT, DraftKind, MAX_QUOTED_ROWS, NormalizedComment, ReviewClear, ReviewClearIn, ReviewClearOut, ReviewComment, ReviewCommentIn, ReviewDismiss, ReviewDismissIn,
-    ReviewList, ReviewListIn, ReviewListOut, ReviewPut, ReviewPutIn, ReviewReply, ReviewReplyIn, ReviewSeen, ReviewSeenIn, ReviewSend, ReviewSendIn, ReviewSendOut, ReviewStateIn, ReviewStateOp,
-    ReviewUncomment, ReviewUncommentIn, ReviewViewed, ReviewViewedIn,
+    ReviewList, ReviewListIn, ReviewListOut, ReviewPublish, ReviewPut, ReviewPutIn, ReviewReply, ReviewReplyIn, ReviewSeen, ReviewSeenIn, ReviewSend, ReviewSendIn, ReviewSendOut, ReviewStateIn,
+    ReviewStateOp, ReviewUncomment, ReviewUncommentIn, ReviewViewed, ReviewViewedIn,
 };
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_ops::core::terminals::SendText;
@@ -35,13 +35,15 @@ pub fn review_handlers(router: &mut Router) {
     router.bind_free::<ReviewComment>(|inner, _, input| comment(inner, &input));
     router.bind::<ReviewUncomment>(|ctx: &mut Ctx, input| uncomment(ctx.state, &input));
     router.bind_free::<ReviewSend>(|inner, _, input| send(inner, &input));
+    // Free: gh runs against GitHub for seconds, which must not hold the state lock.
+    router.bind_free::<ReviewPublish>(|inner, _, input| crate::review_publish::publish_review(inner, &input));
     router.bind::<ReviewReply>(|ctx: &mut Ctx, input| reply(ctx.state, &input));
     router.bind::<ReviewSeen>(|ctx: &mut Ctx, input| seen(ctx.state, &input));
 }
 
 /// Tells subscribers that a session's reviews changed, with the counts the session tree shows. Published under the state lock, so an
 /// event never reaches a client before the write it reports.
-fn publish(state: &mut State, session: &str, review: Option<&str>) {
+pub(crate) fn publish(state: &mut State, session: &str, review: Option<&str>) {
     match state.reviews.summary(session) {
         Ok(summary) => state.hub.publish(Topic::Reviews, "review.changed", json!({ "machine": LOCAL, "session": session, "review": review, "open": summary.open, "unseen": summary.unseen })),
         Err(e) => tracing::warn!(error = %e, "cannot read the review counts of a session"),
@@ -242,7 +244,7 @@ fn seen(state: &mut State, input: &ReviewSeenIn) -> Result<ReviewState, RpcError
 }
 
 /// The folder of a session's checkout, or why a review of it makes no sense.
-fn checkout(session: &Session) -> Result<&Path, RpcError> {
+pub(crate) fn checkout(session: &Session) -> Result<&Path, RpcError> {
     let invalid = |why: String| RpcError::new(ErrorKind::Invalid, why);
     if session.kind == Kind::Chat {
         return Err(invalid("a chat has no checkout to review".to_owned()));

@@ -355,7 +355,7 @@ fn watch_pr_status(inner: &Arc<Inner>) {
 }
 
 /// The forge of a session's remote: the session's own remote, else `origin` of a `path` folder (its record has no remote).
-fn forge_of(session: &Session, forges: &BTreeMap<String, String>) -> Option<(Forge, String, String)> {
+pub(crate) fn forge_of(session: &Session, forges: &BTreeMap<String, String>) -> Option<(Forge, String, String)> {
     let remote = if session.remote.trim().is_empty() {
         let (found, out, _) = crate::repo_info::git(&session.path, &["remote", "get-url", "origin"])?;
         if !found {
