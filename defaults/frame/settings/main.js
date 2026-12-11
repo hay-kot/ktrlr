@@ -286,7 +286,12 @@ export default class Settings extends View {
     this.catalogs = {}; // "machine\nsource" -> { loading } | { catalog } | { error }, for the source Browse shows on that machine
     this.browseSource = null; // the source Browse shows, as typed or picked
     this.browseAsk = this.section === BROWSE ? props()?.source ?? null : null; // app.settings' source, read once the page opens
-    this.browseField = InputState.new({ placeholder: "Git URL, github.com/owner/repo or folder" });
+    this.browseField = InputState.new({ placeholder: "Git URL (https or ssh), github.com/owner/repo or folder" });
+    this.browseRef = InputState.new({ placeholder: "Branch, tag or commit" });
+    this.browseRef.on("focus", (_e, cx) => { this.browseRefFocused = true; cx.notify(); });
+    this.browseRef.on("blur", (_e, cx) => { this.browseRefFocused = false; cx.notify(); });
+    this.browseRef.on("submit", (_e, cx) => this.readCatalog(this.browseField.value(), cx));
+    this.catalogConfirm = null; // the catalog row whose Install asks to trust its source first
     this.browseField.on("focus", (_e, cx) => { this.browseFocused = true; cx.notify(); });
     this.browseField.on("blur", (_e, cx) => { this.browseFocused = false; cx.notify(); });
     this.browseField.on("submit", (_e, cx) => this.readCatalog(this.browseField.value(), cx));
@@ -2143,8 +2148,13 @@ export default class Settings extends View {
     return up.includes("local") || !up.length ? "local" : up[0];
   }
 
-  catalogKey(machine, source) {
-    return `${machine}\n${source}`;
+  catalogKey(machine, source, ref) {
+    return ref ? `${machine}\n${source}#${ref}` : `${machine}\n${source}`;
+  }
+
+  // The branch, tag or commit typed beside the source; empty reads the default branch.
+  browseRefText() {
+    return String(this.browseRef?.value() ?? "").trim();
   }
 
   // Reads a source's index on the machine Browse installs on; the last good list stays while a new read runs.
@@ -2152,13 +2162,16 @@ export default class Settings extends View {
     const text = String(source ?? "").trim();
     if (!text) return;
     const machine = this.browseOn(this.pluginData ?? { machines: [] });
+    const ref = this.browseRefText();
     this.browseSource = text;
+    this.browseReadRef = ref;
+    this.catalogConfirm = null;
     if (this.browseField.value() !== text) this.browseField.set_value(text);
-    const key = this.catalogKey(machine, text);
+    const key = this.catalogKey(machine, text, ref);
     this.catalogs[key] = { ...this.catalogs[key], loading: true, error: null };
     cx.notify();
     cx.spawn(async (cx) => {
-      const answer = await daemonCall("plugin.catalog", { machine, source: text });
+      const answer = await daemonCall("plugin.catalog", ref ? { machine, source: text, ref } : { machine, source: text });
       this.catalogs[key] = answer.ok
         ? { catalog: answer.result, loading: false, error: null }
         : { ...this.catalogs[key], loading: false, error: answer.error?.message || "The daemon didn't answer." };
@@ -2174,23 +2187,37 @@ export default class Settings extends View {
     cx.notify();
   }
 
-  // Installs one plugin of the catalog. A source the machine doesn't trust installs nothing yet: the request waits on this page
-  // under "Waiting for trust", where Trust and install finishes it.
-  installFromCatalog(machine, catalog, entry, cx) {
+  // Installs one plugin of the catalog at the ref it was read at. From a source the machine doesn't trust, Install first asks on the
+  // row (catalogConfirm), since the plugin's workflows, schedules and commands run code; the answer installs and trusts in one go.
+  // An install that still waits (an agent's, or a trust that failed) shows under "Waiting for trust".
+  installFromCatalog(machine, catalog, entry, cx, trust = false) {
     const key = `install:${machine}/${catalog.source}/${entry.name}`;
     if (key in this.installBusy) return;
     this.installBusy[key] = "install";
+    this.catalogConfirm = null;
     cx.notify();
+    const shout = (title, error) => {
+      const { message = "The daemon refused.", hint = "" } = error ?? {};
+      notify({ title, body: [message, hint].filter(Boolean).map((line) => (/[.!?]$/.test(line) ? line : `${line}.`)).join(" "), level: "needs" });
+    };
     cx.spawn(async (cx) => {
-      const answer = await daemonCall("plugin.install", { machine, spec: `${entry.name}@${catalog.source}` });
-      delete this.installBusy[key];
-      if (!answer.ok) {
-        const { message = "The daemon refused.", hint = "" } = answer.error ?? {};
-        notify({ title: `Couldn't install ${entry.title || entry.name}`, body: [message, hint].filter(Boolean).map((line) => (/[.!?]$/.test(line) ? line : `${line}.`)).join(" "), level: "needs" });
+      const answer = await daemonCall("plugin.install", { machine, spec: entry.spec || `${entry.name}@${catalog.source}` });
+      const asked = answer.ok ? answer.result?.needs_trust : null;
+      if (!answer.ok) shout(`Couldn't install ${entry.title || entry.name}`, answer.error);
+      else if (asked && trust) {
+        const trusted = await daemonCall("plugin_source.trust", { machine, source: asked.source_key });
+        if (!trusted.ok) shout("Couldn't trust the source", trusted.error);
+        for (const f of trusted.result?.failed ?? []) notify({ title: `Couldn't install ${f.plugin}`, body: `${f.error}. It still waits; trust the source again to retry.`, level: "needs" });
       }
+      delete this.installBusy[key];
       this.loadPlugins(cx);
       this.readCatalog(catalog.source, cx);
     });
+  }
+
+  askCatalogInstall(key, cx) {
+    this.catalogConfirm = key;
+    cx.notify();
   }
 
   browseMachinePicker(t, data, machine, down) {
@@ -2207,6 +2234,8 @@ export default class Settings extends View {
     const known = (data.sources ?? []).filter((s) => s.machine === machine);
     const field = h_flex().w_full().gap(6).items_center()
       .child(Input.new(this.browseField).flex_1().min_w(0).h(32).px(10).rounded(RADIUS.control).border_1().border_color(this.browseFocused ? t.accent : t.input).bg(t.background).text_size(TEXT.field).text_color(t.foreground))
+      .child(div().id("st-browse-ref").w(170).flex_none().tooltip("Read a branch, tag or commit instead of the default branch. Updates follow it.")
+        .child(Input.new(this.browseRef).w_full().h(32).px(10).rounded(RADIUS.control).border_1().border_color(this.browseRefFocused ? t.accent : t.input).bg(t.background).text_size(TEXT.field).text_color(t.foreground)))
       .child(this.button(t, "st-browse-read", "Read", (_e, cx) => this.readCatalog(this.browseField.value(), cx), down.has(machine), true));
     return v_flex().id("st-browse-source").w_full().gap(8)
       .child(this.heading(t, "Source"))
@@ -2223,20 +2252,29 @@ export default class Settings extends View {
       .child(entry.title || entry.name)
       .when(Boolean(entry.title) && entry.title !== entry.name, (el) => el.child(div().font_family(mono()).text_size(TEXT.body).text_color(t.dim).child(entry.name)))
       .when(Boolean(entry.version), (el) => el.child(Chip.new(`st-cat-ver-${key}`, { label: entry.version })));
+    const asking = this.catalogConfirm === key;
     const about = v_flex().gap(2)
       .when(Boolean(entry.description), (el) => el.child(div().text_size(TEXT.body).line_height("17px").text_color(t.muted).child(entry.description)))
-      .when(Boolean(entry.problem), (el) => el.child(div().id(`st-cat-p-${key}`).text_size(TEXT.body).line_height("17px").text_color(t.danger).child(entry.problem)));
+      .when(Boolean(entry.adds), (el) => el.child(div().id(`st-cat-adds-${key}`).text_size(TEXT.body).line_height("17px").text_color(t.muted).child(this.addsText(entry.adds))))
+      .when(Boolean(entry.adds?.requires?.length), (el) => el.child(div().id(`st-cat-needs-${key}`).text_size(TEXT.body).line_height("17px").text_color(t.muted).child(`Needs ${this.listOf("plugin", "plugins", entry.adds.requires)}.`)))
+      .when(Boolean(entry.problem), (el) => el.child(div().id(`st-cat-p-${key}`).text_size(TEXT.body).line_height("17px").text_color(t.danger).child(entry.problem)))
+      .when(asking, (el) => el.child(div().id(`st-cat-ask-${key}`).text_size(TEXT.body).line_height("17px").text_color(t.foreground)
+        .child(`Installing trusts ${catalog.source} on ${this.machineInText(machine)}, so its plugins install there without asking again. ${entry.title || entry.name} switches on at once, and its workflows, schedules and commands can run code.`)));
     const control = entry.installed
       ? this.button(t, `st-cat-open-${key}`, "Open", (_e, cx) => this.openPluginOn(entry.installed, machine, cx))
       : waiting ? div().id(`st-cat-wait-${key}`).flex_none().text_size(TEXT.body).text_color(t[LEVEL.needs.token]).child("Waiting for trust")
       : entry.problem ? div()
-      : this.button(t, `st-cat-install-${key}`, busy ? "Installing..." : "Install", (_e, cx) => this.installFromCatalog(machine, catalog, entry, cx), busy || down.has(machine), true);
+      : asking ? h_flex().flex_none().gap(8).items_center()
+        .child(this.button(t, `st-cat-cancel-${key}`, "Cancel", (_e, cx) => { this.catalogConfirm = null; cx.notify(); }, busy))
+        .child(this.button(t, `st-cat-trust-${key}`, busy ? "Installing..." : "Trust and install", (_e, cx) => this.installFromCatalog(machine, catalog, entry, cx, true), busy || down.has(machine), true))
+      : this.button(t, `st-cat-install-${key}`, busy ? "Installing..." : "Install",
+        (_e, cx) => (catalog.trusted ? this.installFromCatalog(machine, catalog, entry, cx) : this.askCatalogInstall(key, cx)), busy || down.has(machine), true);
     return div().id(`st-cat-row-${key}`).w_full().child(this.row(t, title, about, control));
   }
 
   catalogBlock(t, data, machine, down) {
     if (!this.browseSource) return null;
-    const read = this.catalogs[this.catalogKey(machine, this.browseSource)] ?? { loading: true };
+    const read = this.catalogs[this.catalogKey(machine, this.browseSource, this.browseReadRef)] ?? { loading: true };
     const catalog = read.catalog;
     const block = v_flex().id("st-browse-catalog").w_full();
     if (!catalog) {
@@ -2244,12 +2282,14 @@ export default class Settings extends View {
         .child(div().px(2).text_size(TEXT.body).line_height("17px").text_color(read.error ? t.danger : t.dim).child(read.error ? `Couldn't read the source: ${read.error}` : "Reading..."));
     }
     const pending = new Set((data.sources ?? []).filter((s) => s.machine === machine && !s.trusted).flatMap((s) => s.pending ?? []));
-    const trust = catalog.trusted ? `Trusted on ${this.machineInText(machine)}.` : `Not trusted on ${this.machineInText(machine)} yet: an install waits for you to trust the source.`;
+    const trust = catalog.trusted ? `Trusted on ${this.machineInText(machine)}.` : `Not trusted on ${this.machineInText(machine)} yet: Install asks you to trust the source first.`;
     return block
       .child(h_flex().w_full().gap(8).items_center()
         .child(this.heading(t, catalog.name || catalog.source, catalog.plugins.length))
-        .child(div().pb(8).child(Chip.new("st-browse-trust", { label: catalog.trusted ? "Trusted" : "Not trusted", tone: catalog.trusted ? "success" : "neutral" }))))
-      .child(div().px(2).pb(2).text_size(TEXT.body).line_height("17px").text_color(t.dim).font_family(mono()).child(catalog.commit ? `${catalog.source} @ ${catalog.commit.slice(0, 12)}` : catalog.source))
+        .child(div().pb(8).child(Chip.new("st-browse-trust", { label: catalog.trusted ? "Trusted" : "Not trusted", tone: catalog.trusted ? "success" : "neutral" })))
+        .when(catalog.kind === "plugin", (el) => el.child(div().pb(8).child(Chip.new("st-browse-kind", { label: "One plugin" })))))
+      .child(div().px(2).pb(2).text_size(TEXT.body).line_height("17px").text_color(t.dim).font_family(mono())
+        .child(`${catalog.source}${catalog.ref ? `#${catalog.ref}` : ""}${catalog.commit ? ` @ ${catalog.commit.slice(0, 12)}` : ""}`))
       .child(div().px(2).pb(8).text_size(TEXT.body).line_height("17px").text_color(t.muted).child(trust))
       .child(catalog.plugins.length
         ? this.card(t, catalog.plugins.map((entry) => this.catalogRow(t, machine, catalog, entry, pending.has(entry.name), down)))
@@ -2276,7 +2316,7 @@ export default class Settings extends View {
         .child(div().text_size(TEXT.heading).font_semibold().text_color(t.foreground).child("Browse sources"))
         .child(this.browseMachinePicker(t, data, machine, down)))
       .child(div().text_size(TEXT.body).line_height("17px").text_color(t.muted)
-        .child("Read what a source offers and install a plugin on a machine. A source the machine doesn't trust yet installs nothing until you trust it below."));
+        .child("Paste a git URL (https or ssh) or pick a source to see what it offers: a repo that is one plugin, or a collection. Each plugin lists what it adds before you install it, and a source the machine doesn't trust asks first."));
     return [
       header,
       this.browseSourceBlock(t, data, machine, down),

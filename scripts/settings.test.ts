@@ -1113,7 +1113,7 @@ const pluginsView = () => {
   Object.assign(view, {
     section: "plugins", pluginData: null, pluginsSeen: null, pluginToken: 0, pluginPending: {}, pluginMachine: {}, navPlugins: null, picking: null, jobPending: {}, installBusy: {}, installConfirm: null,
     inputEdit: null, inputBusy: {}, inboxChoices: {}, versionChoices: {}, handle: { focus: () => {} }, inputField: fakeField(), pieces: {},
-    browseMachine: null, browseSource: null, catalogs: {}, browseField: fakeField(),
+    browseMachine: null, browseSource: null, catalogs: {}, browseField: fakeField(), browseRef: fakeField(), catalogConfirm: null,
     collectionAdd: null, collectionField: fakeField(),
   });
   return view;
@@ -1237,16 +1237,25 @@ test("Browse sources reads a source on the picked machine, installs from it, and
     const text = texts(tree);
     expect(text).toContain("Install on box");
     expect(text).toContain("https://github.com/hay-kot/plugins @ 0123456789ab");
-    expect(text).toContain("Not trusted on box yet: an install waits for you to trust the source.");
+    expect(text).toContain("Not trusted on box yet: Install asks you to trust the source first.");
     expect(text).toContain("its path is outside the repository");
     expect(control(tree, "st-cat-open-box/https://github.com/hay-kot/plugins/graveyard"), "an installed plugin opens its page").toBeDefined();
     expect(control(tree, "st-cat-install-box/https://github.com/hay-kot/plugins/elsewhere"), "one that can't install has no Install").toBeUndefined();
 
     daemonAnswers["plugin.install"] = { ok: true, result: { machine: "box", plugin: "feed", row: null, needs_trust: { source: known.source, source_key: known.key, collection: "hay-kot", adds: {} } } };
     daemonAnswers["plugin_source.list"] = { ok: true, result: { sources: [{ ...known, pending: ["feed"], waiting: [{ plugin: "feed", spec: `feed@${known.source}`, adds: { bin: ["bin/feed"] } }] }], machines } };
+    daemonAnswers["plugin_source.trust"] = { ok: false, error: { message: "the source did not answer" } };
     control(tree, "st-cat-install-box/https://github.com/hay-kot/plugins/feed")!.click!(null, plainCx);
     await drain();
+    expect(daemonCalls.some(([m]) => m === "plugin.install"), "an untrusted source asks before anything is fetched").toBe(false);
+    tree = pageOf(view.pagePieces({}, plainCx));
+    expect(texts(control(tree, "st-cat-ask-box/https://github.com/hay-kot/plugins/feed")!).join(" ")).toContain("Installing trusts https://github.com/hay-kot/plugins on box");
+    control(tree, "st-cat-trust-box/https://github.com/hay-kot/plugins/feed")!.click!(null, plainCx);
+    await drain();
     expect(daemonCalls).toContainEqual(["plugin.install", { machine: "box", spec: "feed@https://github.com/hay-kot/plugins" }]);
+    expect(daemonCalls, "the answer trusts the source the install named").toContainEqual(["plugin_source.trust", { machine: "box", source: "github.com/hay-kot/plugins" }]);
+    expect(disk.toasts.at(-1)?.title).toBe("Couldn't trust the source");
+    daemonCalls.length = 0;
     tree = pageOf(view.pagePieces({}, plainCx));
     expect(texts(control(tree, "st-browse-waiting")!)).toContain("feed: Adds command on PATH bin/feed.");
     expect(texts(tree)).toContain("Waiting for trust");
@@ -1258,6 +1267,42 @@ test("Browse sources reads a source on the picked machine, installs from it, and
 
     control(tree, "st-cat-open-box/https://github.com/hay-kot/plugins/graveyard")!.click!(null, plainCx);
     expect([view.section, view.pluginMachine.graveyard]).toEqual(["plugin:graveyard", "box"]);
+  } finally {
+    record = false;
+    daemonAnswers = {};
+  }
+});
+
+test("A pasted git URL with a ref reads that ref, shows what the plugin adds, and installs it at once from a trusted source", async () => {
+  daemonCalls.length = 0;
+  resetDisk(null);
+  pluginLists([], []);
+  const url = "git@github.com:demo/lab-tools.git";
+  daemonAnswers["plugin.catalog"] = { ok: true, result: { machine: "local", source: url, name: "lab-tools", kind: "plugin", ref: "next", commit: "fedcba9876543210", trusted: true, plugins: [
+    { name: "lab-tools", spec: `lab-tools@${url}#next`, description: "The plugin in github.com/demo/lab-tools", version: null, installed: null,
+      adds: { workspaces: [{ name: "lab", command: "claude" }], workflows: [{ name: "sweep", nodes: ["chat", "cron"] }], schedules: [], mcps: [], mods: [], skills: [], bin: ["bin/lab"], requires: [] } },
+  ] } };
+  daemonAnswers["plugin.install"] = { ok: true, result: { machine: "local", plugin: "lab-tools", row: {} } };
+  record = true;
+  try {
+    const view = pluginsView();
+    view.readShownSection(plainCx);
+    await drain();
+    view.openBrowse(null, null, plainCx);
+    view.browseField.set_value(url);
+    view.browseRef.set_value(" next ");
+    control(pageOf(view.pagePieces({}, plainCx)), "st-browse-read")!.click!(null, plainCx);
+    await drain();
+    expect(daemonCalls).toContainEqual(["plugin.catalog", { machine: "local", source: url, ref: "next" }]);
+    let tree = pageOf(view.pagePieces({}, plainCx));
+    const key = `local/${url}/lab-tools`;
+    expect(texts(tree)).toContain(`${url}#next @ fedcba987654`);
+    expect(texts(tree)).toContain("One plugin");
+    expect(texts(control(tree, `st-cat-adds-${key}`)!)).toEqual(["Adds workspace lab (runs claude); workflow sweep (chat, cron); command on PATH bin/lab."]);
+    control(tree, `st-cat-install-${key}`)!.click!(null, plainCx);
+    await drain();
+    expect(daemonCalls).toContainEqual(["plugin.install", { machine: "local", spec: `lab-tools@${url}#next` }]);
+    expect(daemonCalls.some(([m]) => m === "plugin_source.trust"), "a trusted source needs no second answer").toBe(false);
   } finally {
     record = false;
     daemonAnswers = {};

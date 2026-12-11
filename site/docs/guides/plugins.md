@@ -28,7 +28,7 @@ A collection is a folder with a `ktrlr-plugins.yaml` that lists its plugins. Eac
 
 - **Yours**: by default `plugins/personal` in the config folder, with the `personal` plugin. New workspaces and workflows go here. `ktrl plugin new` adds plugins to it.
 - **Collection**: a folder you added.
-- **Installed**: a read-only copy of one plugin from a source. A source is a git repository, `github.com/<owner>/<repo>`, or a folder.
+- **Installed**: a read-only copy of one plugin from a source. A source is a git repository, `github.com/<owner>/<repo>`, or a folder. The source holds a collection, or it is one plugin: no `ktrlr-plugins.yaml`, but `plugin.yaml`, `workspaces/`, `workflows/`, `skills/`, `mods/` or `layouts/` at its top.
 - **Built-in**: the `ktrlr` plugin, always on (see [The built-in ktrlr plugin](#the-built-in-ktrlr-plugin)).
 
 ## See your plugins
@@ -52,19 +52,23 @@ Each row of `ktrl plugin list` has `origin`, `enabled`, `state` (`ok`, `disabled
 ## Install a plugin
 
 1. In **Settings > All plugins**, click **Browse sources**.
-2. Type a git URL, `github.com/<owner>/<repo>` or a folder, and click **Read**.
-3. Click **Install** beside the plugin.
-4. For a new source, read what the plugin adds under **Waiting for trust**, then click **Trust and install**.
+2. Paste a git URL (https or ssh), `github.com/<owner>/<repo>` or a folder.
+3. Optional: type a branch, tag or commit in the field beside it.
+4. Click **Read**. Each plugin shows what it adds: workspaces and their agent, workflows, schedules, MCP servers, mods, skills and commands.
+5. Click **Install** beside the plugin.
+6. For a source the machine does not trust, read the question on the row, then click **Trust and install**.
 
-The install switches the plugin and its jobs on for that machine. To install on another machine, pick it in the machine picker.
+The install switches the plugin and its jobs on for that machine. Nothing from the source runs before you trust it. To install on another machine, pick it in the machine picker. Private repositories use your own git and ssh login on that machine.
 
 From a terminal:
 
 ```sh
 ktrl plugin install acme-release-notes@github.com/acme/plugins:0.2.0
+ktrl plugin install git@github.com:acme/release-notes.git --ref main
 ```
 
-- `:<version>` fetches the tag `<plugin>-v<version>`. `#<ref>` fetches a branch or commit. With neither, the plugin follows the default branch.
+- `:<version>` fetches the tag `<plugin>-v<version>`. `#<ref>` or `--ref` fetches a branch, tag or commit. With neither, the plugin follows the default branch.
+- A git URL alone installs the repo when it is one plugin, or the one plugin its collection lists. For a collection of several plugins, the error names the specs to use.
 - `--machine box` installs on another machine.
 - `--as <id>` sets another id when one of your plugins has the name.
 
@@ -74,7 +78,7 @@ An untrusted source answers `needs_trust`. To trust it and run the waiting insta
 ktrl plugin source trust github.com/acme/plugins
 ```
 
-Trust is per machine and per source. `ktrl plugin catalog <source>` lists what a source offers.
+Trust is per machine and per source. `ktrl plugin catalog <source> [--ref <ref>]` lists what a source offers and what each plugin adds. Update and remove use the URL and ref that the install recorded.
 
 ## Update or roll back a plugin
 
@@ -170,7 +174,8 @@ Agents get the same commands as MCP tools. Each takes `--machine box` for anothe
 | `ktrl plugin show <plugin>` | Index entry and `plugin.yaml`. |
 | `ktrl plugin pieces <plugin>` | What it adds. |
 | `ktrl plugin install <plugin>@<source>[:<version>]` | Install. |
-| `ktrl plugin catalog <source>` | What a source offers. |
+| `ktrl plugin install <git URL> [--ref <ref>]` | Install the plugin a repo holds. |
+| `ktrl plugin catalog <source> [--ref <ref>]` | What a source offers, and what each plugin adds. |
 | `ktrl plugin source trust <source>` | Trust a source. |
 | `ktrl plugin update <plugin> [--version X]` | Update, or change version. |
 | `ktrl plugin check_updates` | Check sources. |

@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Plugins
+
+#### Features
+
+- Paste a git URL (https or ssh, any host) in **Settings > All plugins > Browse sources** to install the plugin in it, optionally at a branch, tag or commit. A repo that is one plugin, with no `ktrlr-plugins.yaml`, now installs too. Each plugin lists what it adds before you install it, and a source the machine does not trust asks first. `ktrl plugin install <git URL> [--ref <ref>]` and `ktrl plugin catalog <source> --ref <ref>` do the same from the shell. Update and remove use the URL and ref the install recorded.
+
 ## [0.1.270] - 2026-12-11
 
 ### Plugins

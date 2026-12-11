@@ -97,6 +97,7 @@ features:
 
   # Plugins and customizing
   - { id: plugins, area: Plugins, title: Install, update and configure plugins, page: guides/plugins.md, status: page, media: shot, since: 0.1.162 }
+  - { id: plugin-git-url, area: Plugins, title: Install a plugin from a pasted git URL at a ref, page: guides/plugins.md#install-a-plugin, status: page, media: none, since: 0.1.271 }
   - { id: write-plugin, area: Plugins, title: Write a plugin, page: guides/write-a-plugin.md, status: page, media: none, since: 0.1.163 }
   - { id: settings, area: Settings, title: Settings pages, page: guides/settings.md, status: page, media: shot, since: 0.1.139 }
   - { id: keys, area: Settings, title: Keys and the command palette, page: guides/keys.md, status: page, media: shot, since: 0.1.0 }

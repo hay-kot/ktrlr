@@ -5394,11 +5394,13 @@ use as a release.
   pick. Sources' Browse sources (and Browse on a source row) opens
   `app.settings {"section": "plugins:browse"}` (`machine` picks where installs go,
   `source` reads that source at once; short form `app.settings:plugins:browse@box`): type a git URL,
-  `github.com/<owner>/<repo>` or folder, or pick a source the machine knows, and it
-  lists what the source's index offers (`plugin.catalog`) with Install, Open for one
-  already installed, or why one can't install. An install from a source the machine
-  doesn't trust waits on the page under Waiting for trust, with what it adds, until
-  Trust and install. Sources' Add collection... takes a machine (default this computer)
+  `github.com/<owner>/<repo>` or folder (https and ssh URLs, `git@host:owner/repo`
+  too), optionally a branch, tag or commit in the field beside it, or pick a source the
+  machine knows, and it lists what the source offers (`plugin.catalog`, with `ref`)
+  with what each plugin adds, Install, Open for one already installed, or why one
+  can't install. Install from a source the machine doesn't trust asks on the row first;
+  its Trust and install installs and trusts the source. An install that still waits
+  (an agent's) shows under Waiting for trust, with what it adds, until Trust and install. Sources' Add collection... takes a machine (default this computer)
   and a folder on it that holds a `ktrlr-plugins.yaml` (Choose... opens the folder picker,
   this computer only), and calls `plugin_collection.add`; a refusal stays in the form.
   Each problem on the page links to its section, and Needs you's Open goes
@@ -5411,7 +5413,13 @@ use as a release.
   is a git URL, `github.com/<owner>/<repo>`, a folder on that machine, or the name or
   key of a source that machine already knows. `:<version>` fetches the tag
   `<plugin>-v<semver>` (one repo holds many plugins, each with its own tags), `#<ref>`
-  a branch or commit, and neither follows the default branch. Only that plugin's folder
+  a branch or commit (or `--ref <ref>`), and neither follows the default branch. A git
+  URL alone (`ktrl plugin install git@github.com:acme/lab.git --ref main`) installs the
+  repo when it is one plugin (no `ktrlr-plugins.yaml`, but `plugin.yaml`, `workspaces/`,
+  `workflows/`, `skills/`, `mods/` or `layouts/` at its top; its id is the repo name),
+  or the one plugin its collection lists; a collection of several is refused with the
+  specs to use, and a repo with neither shape is refused. Private repos use the
+  machine's own git and ssh login. Only that plugin's folder
   is fetched, into `<plugins.installed>/<collection>/<id>/`, and the install switches
   the plugin and its jobs (workflows, workspace schedules) on for that machine only.
   When something holds the old copy open during an update (on Windows), the new copy
