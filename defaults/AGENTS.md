@@ -4975,7 +4975,7 @@ its own. Its run shows which: `Add to herdr-core`, `Check the core session`,
   machine's ssh target and answers the `url` here (the same port number
   when it is free here, else any; `--local-port` picks one). `ktrl port list`
   shows live forwards and `ktrl port close box 3000` ends one; all end when
-  this daemon stops. Only machines reached over ssh forward, not `--via`
+  this daemon stops (after a crash, when the next daemon starts). Only machines reached over ssh forward, not `--via`
   ones, and ssh must log in without asking.
 - A forward opened for a session closes when that session stops, recycles or
   is deleted: `--session box/s-1` names it, and a call from an agent's

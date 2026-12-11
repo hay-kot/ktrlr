@@ -3642,6 +3642,24 @@ fn a_stopped_daemon_leaves_no_forward_ssh() {
     assert!(!echoes(local_port), "nothing listens here once the daemon stopped");
 }
 
+/// A daemon killed with no chance to stop its forwards leaves their ssh running; the next daemon ends it.
+#[cfg(unix)]
+#[test]
+fn a_daemon_after_a_crash_ends_the_forward_ssh_the_crashed_one_left() {
+    let m = Machines::new();
+    m.link(json!({}));
+    let local_port = forwarded(&m, echo_server())["local_port"].as_u64().unwrap();
+    let ssh: libc::pid_t = std::fs::read_to_string(m.local.path("ssh-pids.log")).unwrap().trim().parse().unwrap();
+    let daemon = m.local.json(&["daemon", "status"])["pid"].as_i64().unwrap() as libc::pid_t;
+    // SAFETY: the pids are this test's daemon and its ssh; signal 0 only checks that a process exists.
+    unsafe { libc::kill(daemon, libc::SIGKILL) };
+    wait_for("the daemon to die", || unsafe { libc::kill(daemon, 0) } != 0);
+    assert!(unsafe { libc::kill(ssh, 0) } == 0 && echoes(local_port), "the crash left the forward running");
+    assert_eq!(m.local.json(&["port", "list"])["forwards"], json!([]), "a new daemon starts with no forwards");
+    wait_for("the new daemon to end the ssh left behind", || unsafe { libc::kill(ssh, 0) } != 0);
+    assert!(!echoes(local_port));
+}
+
 #[test]
 fn two_machines_port_list() {
     let m = Machines::new();

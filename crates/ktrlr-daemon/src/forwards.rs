@@ -1,7 +1,9 @@
 //! Ports of other machines forwarded to this computer (`port.*`). Each forward
 //! is an `ssh -N -L` this daemon runs to the machine's ssh target, from the
 //! desktop: machines never reach each other (#165). Forwards are this
-//! daemon's processes, so they end with it and are never stored.
+//! daemon's processes, so they end with it and are never stored. Only their
+//! pids are written down ([`LEDGER`]), so a daemon that starts after one that
+//! crashed ends the ssh it left behind.
 //!
 //! A forward opened for a session (the caller's, or the one `session` names)
 //! closes when the last session it was opened for stops, recycles or is
@@ -12,6 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -29,12 +32,16 @@ use crate::{Caller, Inner, Router, lock};
 const READY_WITHIN: Duration = Duration::from_secs(15);
 /// What is kept of ssh's stderr, for the error when it ends.
 const STDERR_KEEP: usize = 4096;
+/// In the run dir: `<pid> <local port>` per forward ssh that may still run.
+const LEDGER: &str = "forwards.pids";
 
 #[derive(Default)]
 pub(crate) struct Forwards {
     live: Mutex<BTreeMap<(String, u16), Live>>,
-    /// Every forward ssh not yet reaped, also one still logging in, for [`Forwards::kill_now`].
-    pids: Mutex<BTreeSet<u32>>,
+    /// Every forward ssh not yet reaped, also one still logging in, with its local port, for [`Forwards::kill_now`] and the ledger.
+    pids: Mutex<BTreeMap<u32, u16>>,
+    /// Where the pids are written down; None until [`Forwards::open_ledger`], as in unit tests.
+    ledger: Mutex<Option<PathBuf>>,
 }
 
 struct Live {
@@ -76,7 +83,7 @@ impl Forwards {
         live.retain(|_, l| {
             let running = matches!(l.child.try_wait(), Ok(None));
             if !running {
-                lock(&self.pids).remove(&l.child.id());
+                self.forget(l.child.id());
             }
             running
         });
@@ -115,19 +122,50 @@ impl Forwards {
     pub(crate) fn kill_now(&self) {
         let pids = crate::lock(&self.pids);
         // Each pid is a child this daemon has not reaped yet, so it cannot name another process.
-        for &pid in pids.iter() {
+        for &pid in pids.keys() {
             spawn::tree::kill_pid(pid);
         }
     }
 
-    fn spawned(&self, child: &Child) {
-        lock(&self.pids).insert(child.id());
+    fn spawned(&self, child: &Child, local_port: u16) {
+        let mut pids = lock(&self.pids);
+        pids.insert(child.id(), local_port);
+        self.write_ledger(&pids);
+    }
+
+    fn forget(&self, pid: u32) {
+        let mut pids = lock(&self.pids);
+        if pids.remove(&pid).is_some() {
+            self.write_ledger(&pids);
+        }
+    }
+
+    fn write_ledger(&self, pids: &BTreeMap<u32, u16>) {
+        let Some(path) = lock(&self.ledger).clone() else { return };
+        let text: String = pids.iter().map(|(pid, port)| format!("{pid} {port}\n")).collect();
+        if let Err(e) = std::fs::write(&path, text) {
+            tracing::warn!(path = %path.display(), error = %e, "cannot write the forward pids: a crash would leave their ssh running");
+        }
+    }
+
+    /// Ends the forward ssh a daemon before this one left in `run_dir`'s ledger (it crashed or was killed, so it never
+    /// stopped them), then keeps this daemon's own there.
+    pub(crate) fn open_ledger(&self, run_dir: &Path) {
+        let path = run_dir.join(LEDGER);
+        for (pid, local_port) in std::fs::read_to_string(&path).unwrap_or_default().lines().filter_map(ledger_line) {
+            if is_forward_ssh(pid, local_port) {
+                tracing::info!(pid, local_port, "ending a forward ssh an earlier daemon left running");
+                spawn::tree::kill_pid(pid);
+            }
+        }
+        *lock(&self.ledger) = Some(path);
+        self.write_ledger(&lock(&self.pids));
     }
 
     fn end(&self, child: &mut Child) {
         let _ = child.kill();
         let _ = child.wait();
-        lock(&self.pids).remove(&child.id());
+        self.forget(child.id());
     }
 }
 
@@ -135,6 +173,25 @@ impl Drop for Forwards {
     fn drop(&mut self) {
         self.close_all();
     }
+}
+
+fn ledger_line(line: &str) -> Option<(u32, u16)> {
+    let (pid, port) = line.split_once(' ')?;
+    Some((pid.trim().parse().ok()?, port.trim().parse().ok()?))
+}
+
+/// Whether `pid` still runs an ssh that forwards `local_port`: a pid from the ledger may by now name another process.
+#[cfg(unix)]
+fn is_forward_ssh(pid: u32, local_port: u16) -> bool {
+    let Ok(out) = spawn::output(Command::new("ps").args(["-o", "command=", "-p", &pid.to_string()]).stdin(Stdio::null())) else { return false };
+    let command = String::from_utf8_lossy(&out.stdout);
+    out.status.success() && command.contains("ssh") && command.contains(&format!("-L 127.0.0.1:{local_port}:"))
+}
+
+// Ending the forward ssh on Windows is t-f46si8hg: until then the ledger is only kept there.
+#[cfg(not(unix))]
+fn is_forward_ssh(_pid: u32, _local_port: u16) -> bool {
+    false
 }
 
 fn free_here(port: u16) -> bool {
@@ -190,7 +247,7 @@ fn forward(inner: &Arc<Inner>, caller: Option<&Caller>, input: PortForwardIn) ->
     let mut child = spawn::spawn(Command::new(&argv[0]).args(&argv[1..]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()))
         .map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot run {}: {e}", argv[0])).hint("port forwarding needs ssh on this computer"))?;
     let forwards = &inner.forwards;
-    forwards.spawned(&child);
+    forwards.spawned(&child, local_port);
     let stderr = keep_stderr(&mut child);
     if let Err(e) = ready(&mut child, local_port, &stderr, &input.machine) {
         forwards.end(&mut child);
@@ -348,7 +405,7 @@ mod tests {
         let forwards = Forwards::default();
         // A long-running stand-in for ssh that every OS has.
         let mut child = if cfg!(windows) { Command::new("ping").args(["-n", "60", "127.0.0.1"]).stdout(Stdio::null()).spawn() } else { Command::new("sleep").arg("60").spawn() }.unwrap();
-        forwards.spawned(&child);
+        forwards.spawned(&child, 1);
         let _held = lock(&forwards.live);
         forwards.kill_now();
         let status = child.wait().unwrap();

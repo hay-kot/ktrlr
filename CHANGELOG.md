@@ -8,6 +8,7 @@
 
 - When ssh refuses a machine's key because the ssh agent it uses does not answer, such as a locked or restarting 1Password, the machine's link error now says so and names the agent's socket, instead of only "no such identity" and "Permission denied".
 - A port forward opened for a session closes when that session stops, recycles or is deleted, so it no longer holds the port here after the session is gone. A link click in a session's terminal and the machine menu's **Listening** list forward for that session, and `ktrl port forward --session` names one. A forward opened by hand stays until you close it.
+- A daemon that starts after one that crashed or was killed ends the port forward ssh the old one left running, so its local port is free again.
 
 ## [0.1.259] - 2026-12-11
 

@@ -482,6 +482,7 @@ impl Daemon {
         })?;
         *lock(&inner.config_watcher) = Some(watcher);
         machines::start_manager(&inner);
+        inner.forwards.open_ledger(&inner.options.paths.run_dir);
         forwards::watch_sessions(&inner);
         debug_stats::start(&inner);
         // Plugins first: the workspace loader reads the enabled plugins' folders.
