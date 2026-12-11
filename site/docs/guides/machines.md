@@ -162,6 +162,12 @@ In a terminal on another machine, <kbd>Cmd</kbd>-click a `localhost`, `127.0.0.1
 
 The machine menu at the right of the page bar lists your live forwards under **Forwarded ports**. Pick one to stop it.
 
+A dev server that prints no link shows up in the same menu. When the menu opens, it asks each connected machine which ports its sessions listen on, and lists them under **Listening** with the session's name. Pick one to forward it and open it in your browser. Ports below 1024 and processes outside a session stay out of the menu. To see every port a machine listens on, run:
+
+```sh
+ktrl port listening --machine box
+```
+
 Files you drop or paste onto a terminal on another machine are copied there, and the terminal gets their paths. A folder goes over as a tar. Files and folders you drop on a conversation on another machine go to that machine too, and the agent gets their paths there. You can also drop them on the session's row in the sidebar: the session opens and its pane takes them.
 
 ## Troubleshoot a machine

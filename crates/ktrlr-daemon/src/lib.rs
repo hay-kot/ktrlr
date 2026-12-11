@@ -42,6 +42,7 @@ mod inbox_migrate;
 mod item_tags;
 mod jobs;
 mod kv;
+mod listening;
 mod logging;
 mod machines;
 mod memories;
@@ -140,6 +141,7 @@ pub fn all_handlers(router: &mut Router) {
     run_handlers(router);
     machine_handlers(router);
     forwards::port_handlers(router);
+    listening::handlers(router);
     pin_handlers(router);
     notification_handlers(router);
     item_tags::tag_handlers(router);

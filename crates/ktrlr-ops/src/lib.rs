@@ -223,6 +223,7 @@ impl Catalog {
                 info::<core::ports::PortForward>(),
                 info::<core::ports::PortList>(),
                 info::<core::ports::PortClose>(),
+                info::<core::ports::PortListening>(),
                 info::<core::inbox::InboxList>(),
                 info::<core::inbox::InboxCreate>(),
                 info::<core::inbox::InboxUpdate>(),

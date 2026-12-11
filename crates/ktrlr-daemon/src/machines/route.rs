@@ -134,6 +134,7 @@ const READS: &[&str] = &[
     "file.read",
     "file.bytes",
     "file.list",
+    "port.listening",
     "kv.get",
     "kv.list",
     "inbox.list",
@@ -212,7 +213,8 @@ pub(crate) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
         | "file.read"
         | "file.bytes"
         | "file.list"
-        | "file.watch" => by_machine(inner, method, params),
+        | "file.watch"
+        | "port.listening" => by_machine(inner, method, params),
         _ if method.starts_with("review.") => reviews(inner, caller, method, params),
         _ if method.starts_with("inbox.") || method.starts_with("inbox_item.") || method.starts_with("inbox_folder.") || method.starts_with("workflow.") => inbox(inner, caller, method, params),
         "action.list" => by_machine(inner, method, params),

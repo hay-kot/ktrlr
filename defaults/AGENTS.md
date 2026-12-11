@@ -4983,6 +4983,13 @@ its own. Its run shows which: `Add to herdr-core`, `Check the core session`,
   Drive document of a project on it, or a diff's Markdown does the same.
 - The page bar's machine menu lists live forwards under "Forwarded ports"
   (`box:3000`, with its port here); picking one stops it (`port.close`).
+- `ktrl port listening --machine box` lists the TCP ports box's user listens
+  on (1024 and up, on a loopback address or every address, not the daemon's
+  own), each with its `pid`, `program` and, when the process works in a
+  session's checkout, that `session` and `session_name`. Linux and macOS.
+  The machine menu asks each connected machine when it opens and lists the
+  ports a session holds under "Listening" (`box:5173`, with the session's
+  name); picking one forwards it and opens it in the browser.
 
 ## Plugins: `ktrlr-plugins.yaml` and `plugin.yaml`
 

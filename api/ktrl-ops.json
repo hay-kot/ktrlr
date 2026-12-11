@@ -34342,6 +34342,97 @@
       "toolset": "machines"
     },
     {
+      "effect": "read",
+      "guidance": "Runs on the machine and lists the ports its user's own processes listen on, on a loopback address or on every address: the ports `port.forward` can reach. Ports below 1024 and the daemon's own are left out. A port whose process works in a session's checkout names that session, so a dev server an agent started shows with its session. Linux and macOS; Windows answers unsupported.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "description": "The machine to look on. Default: this computer.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "PortListeningIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "port.listening",
+      "output_schema": {
+        "$defs": {
+          "ListeningPort": {
+            "description": "A TCP port a process of the machine's user listens on.",
+            "properties": {
+              "address": {
+                "description": "The address it listens on: a loopback address, or `0.0.0.0` / `::` for every address.",
+                "type": "string"
+              },
+              "pid": {
+                "description": "The process, on that machine.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "port": {
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "program": {
+                "description": "The process's program name, such as `node` or `python3`.",
+                "type": "string"
+              },
+              "session": {
+                "description": "The session whose checkout holds the process's working folder, if any.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "session_name": {
+                "description": "That session's name.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "port",
+              "address",
+              "pid",
+              "program"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "type": "string"
+          },
+          "ports": {
+            "description": "By port.",
+            "items": {
+              "$ref": "#/$defs/ListeningPort"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "machine",
+          "ports"
+        ],
+        "title": "PortListeningOut",
+        "type": "object"
+      },
+      "summary": "List the TCP ports a machine's processes listen on",
+      "toolset": "machines"
+    },
+    {
       "effect": "write",
       "guidance": "Runs `git add -A` and then `git commit -m <message>` on that machine, in the repository's top folder. A failing git (nothing to commit, a hook, a missing identity) is a conflict error that carries git's message. When the machine is offline, nothing changed.",
       "input_schema": {

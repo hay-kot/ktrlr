@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Machines
+
+#### Features
+
+- The machine menu also lists the ports a session's process listens on in each connected machine, under **Listening**. Pick one to forward it and open it, for a dev server that prints no link (`ktrl port listening`).
+
 ## [0.1.256] - 2026-12-11
 
 ### Sessions

@@ -3684,6 +3684,19 @@ fn two_machines_port_close() {
     assert_eq!(m.local.json(&["port", "close", REMOTE, &port.to_string()])["closed"], false);
 }
 
+#[test]
+fn two_machines_port_listening() {
+    let m = Machines::new();
+    m.link(json!({}));
+    let port = echo_server();
+    // Both daemons run on this computer as this user, so the remote's probe finds this test's own listener.
+    let listening = m.local.json(&["port", "listening", "--machine", REMOTE]);
+    assert_eq!(listening["machine"], REMOTE, "{listening}");
+    let found = listening["ports"].as_array().unwrap().iter().find(|p| p["port"] == port).cloned();
+    let found = found.unwrap_or_else(|| panic!("port {port} is listed: {listening}"));
+    assert_eq!((found["pid"].as_u64(), found["address"].as_str()), (Some(u64::from(std::process::id())), Some("127.0.0.1")), "{found}");
+}
+
 // ---- inbox and workflows -----------------------------------------------------
 //
 // Every machine runs its own inboxes and workflows. Both hold the workflow `work`, its inbox `in-same0001` and an item with the id `i-same0001` for the

@@ -1,6 +1,6 @@
 import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { agents, closeOverlay, daemonCall, daemonMachines, keys, machines, props, run, shared, spaces, window, shell, SectionLabel } from "ktrlr";
+import { agents, closeOverlay, daemonCall, daemonMachines, keys, machines, notify, props, run, shared, spaces, window, shell, SectionLabel } from "ktrlr";
 import { formatShortcut } from "ktrlr-ui";
 import { coreMachines, PALETTE, markFill } from "./spaces.js";
 import { canAuto, groupedSections, isAuto, moveSection, moveTarget, sidebarSections, toggleAuto, toggleSection } from "./sections.js";
@@ -60,6 +60,36 @@ export class SidebarMenu {
       this.forwards = reply.result.forwards ?? [];
       cx.notify();
     });
+    // Ports a session's server listens on in each connected machine, asked only while the menu is open. A machine whose
+    // ktrl predates port.listening answers an error and shows none.
+    for (const m of daemonMachines().filter(m => m.name !== "local" && m.link === "connected")) {
+      cx.spawn(async cx => {
+        const reply = await daemonCall("port.listening", { machine: m.name });
+        if (!reply.ok) return;
+        this.listening = [...(this.listening ?? []), ...(reply.result.ports ?? []).map(p => ({ ...p, machine: m.name }))];
+        cx.notify();
+      });
+    }
+  }
+
+  // Only ports a session's process holds: the rest (an editor's helpers, a database) were not started for a session.
+  // A port already forwarded shows under Forwarded ports instead.
+  listeningItems() {
+    const forwarded = new Set((this.forwards ?? []).map(f => `${f.machine}:${f.port}`));
+    const ports = (this.listening ?? [])
+      .filter(p => p.session && !forwarded.has(`${p.machine}:${p.port}`))
+      .sort((a, b) => a.machine.localeCompare(b.machine) || a.port - b.port);
+    return ports.map((p, i) => ({
+      heading: i === 0 ? "Listening" : undefined, separated: i === 0,
+      label: `${p.machine}:${p.port}`, icon: "globe", hint: p.session_name ?? p.program,
+      tip: `Forward port ${p.port} of ${p.machine} here and open it (${p.program} in ${p.session_name ?? p.session})`,
+      action: async () => {
+        closeOverlay(props().overlay);
+        const reply = await daemonCall("port.forward", { machine: p.machine, port: p.port });
+        if (reply.ok) run("url.open", { url: reply.result.url });
+        else notify({ title: `Couldn't open port ${p.port} of ${p.machine}`, body: reply.error.message, level: "error" });
+      },
+    }));
   }
 
   forwardItems() {
@@ -98,6 +128,7 @@ export class SidebarMenu {
       { label: "Add machine", icon: "plus", action: () => { close(); run("mod.open", { name: "machine-add" }); } },
       { label: "Manage machines", icon: "settings", action: () => { close(); run("app.settings", { section: "machines" }); } },
       ...this.forwardItems(),
+      ...this.listeningItems(),
     ];
   }
 

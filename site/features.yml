@@ -61,7 +61,7 @@ features:
   - { id: charts, area: Drive, title: ktrlr-chart charts, page: guides/drive-markdown.md#charts, status: verified, media: shot, since: 0.1.189 }
   - { id: glossary, area: Drive, title: Glossary fences and project glossaries, page: guides/drive-markdown.md#glossary, status: page, media: none, since: 0.1.192 }
   - { id: drive-tree-folds, area: Drive, title: Collapse all, expand all and show in tree, page: guides/drive.md#fold-the-tree, status: page, media: none, since: 0.1.247 }
-  - { id: drive-drag-out, area: Drive, title: Drag documents out to Finder or another app, page: guides/drive.md, status: page, media: none, since: 0.1.255 }
+  - { id: drive-drag-out, area: Drive, title: Drag documents out to Finder or another app, page: guides/drive.md, status: page, media: none, since: 0.1.256 }
   - { id: drive-open-in-editor, area: Drive, title: Open a document in your editor on any machine, page: guides/drive.md#file-links, status: page, media: none, since: 0.1.255 }
   - { id: html-docs, area: Drive, title: HTML documents, page: guides/drive.md#html-documents, status: verified, media: shot, since: 0.1.52 }
   - { id: images, area: Drive, title: Images, zoom and pan, page: guides/drive.md#images, status: verified, media: shot, since: 0.1.118 }
@@ -87,6 +87,7 @@ features:
   - { id: machines, area: Machines, title: Add a machine and work on it, page: guides/machines.md, status: page, media: shot, since: 0.1.32 }
   - { id: machine-updates, area: Machines, title: Update linked machines, skew, surface and channels per machine, page: guides/machines.md#keep-machines-up-to-date, status: page, media: none, since: 0.1.68 }
   - { id: ports, area: Machines, title: Port forwarding and localhost links, page: guides/machines.md#forward-a-port, status: page, media: none, since: 0.1.68 }
+  - { id: ports-listening, area: Machines, title: Listening ports of remote sessions in the machine menu, page: guides/machines.md#forward-a-port, status: page, media: none, since: 0.1.257 }
   - { id: remote-access, area: Machines, title: Reach ktrlr from a phone or another computer, page: guides/remote-access.md, status: page, media: none, since: 0.1.39 }
   - { id: debug, area: Machines, title: ktrl debug stats and profile, page: guides/machines.md#troubleshoot-a-machine, status: page, media: none, since: 0.1.200 }
 

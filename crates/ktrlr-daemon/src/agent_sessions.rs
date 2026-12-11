@@ -1285,7 +1285,7 @@ fn shown_session(state: &State, caller: Option<&Caller>, input: &ktrlr_ops::agen
 
 /// The session whose checkout holds `folder`, the deepest one when checkouts nest (a worktree under its clone).
 /// Only active and stopped sessions: a recycled clone's folder belongs to whatever takes it next.
-fn session_at(sessions: &[Session], folder: &Path) -> Option<Session> {
+pub(crate) fn session_at(sessions: &[Session], folder: &Path) -> Option<Session> {
     let folder = dunce::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
     sessions
         .iter()

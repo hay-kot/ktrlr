@@ -575,6 +575,8 @@ pub(crate) const QUALIFIED_OPS: &[&str] = &[
     "daemon.paths",
     // A process's `pid` is a process on the machine that answered, not a record; `reply` sets the machine.
     "debug.stats",
+    // Its `pid` is a process on the machine that answered; `reply` sets the machine and qualifies each `session`.
+    "port.listening",
     // Its `pid` is a process on the machine that answered and `file` a path there; `reply` sets the machine.
     "debug.profile",
     "ask.create",
@@ -774,6 +776,13 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
         }
         if let Some(Value::String(address)) = reply.get_mut("terminal") {
             qualify_address(machine, address);
+        }
+    } else if method == "port.listening" {
+        if let Some(slot) = reply.get_mut("machine") {
+            set_machine(slot, machine);
+        }
+        for port in reply.get_mut("ports").and_then(Value::as_array_mut).into_iter().flatten() {
+            qualify_id_field(machine, port, "session");
         }
     } else if method == "kv.list" {
         for entry in reply.get_mut("entries").and_then(Value::as_array_mut).into_iter().flatten() {

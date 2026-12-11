@@ -151,3 +151,55 @@ impl Op for PortClose {
     type In = PortCloseIn;
     type Out = PortCloseOut;
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct PortListeningIn {
+    /// The machine to look on. Default: this computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub machine: Option<String>,
+}
+
+impl Validate for PortListeningIn {}
+
+/// A TCP port a process of the machine's user listens on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ListeningPort {
+    pub port: u16,
+    /// The address it listens on: a loopback address, or `0.0.0.0` / `::` for every address.
+    pub address: String,
+    /// The process, on that machine.
+    pub pid: u32,
+    /// The process's program name, such as `node` or `python3`.
+    pub program: String,
+    /// The session whose checkout holds the process's working folder, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// That session's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PortListeningOut {
+    pub machine: String,
+    /// By port.
+    pub ports: Vec<ListeningPort>,
+}
+
+pub struct PortListening;
+
+impl Op for PortListening {
+    const SPEC: Spec = Spec {
+        name: "port.listening",
+        effect: Effect::Read,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "List the TCP ports a machine's processes listen on",
+        guidance: "Runs on the machine and lists the ports its user's own processes listen on, on a loopback address or on every address: the ports `port.forward` can reach. \
+                   Ports below 1024 and the daemon's own are left out. A port whose process works in a session's checkout names that session, \
+                   so a dev server an agent started shows with its session. Linux and macOS; Windows answers unsupported.",
+    };
+    type In = PortListeningIn;
+    type Out = PortListeningOut;
+}
