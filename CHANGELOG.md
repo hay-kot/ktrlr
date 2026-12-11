@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Features
+
+- New conversation in an agent pane's right-click menu starts that agent on a new conversation in the same tab, in its terminal or in Conversation View (`ktrl conversation new <session>`). The old conversation stays saved.
+
 ## [0.1.241] - 2026-12-11
 
 ### Sessions

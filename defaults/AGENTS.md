@@ -2030,6 +2030,13 @@ doesn't show.
   else another agent's (default: the shown space's session). A working agent is
   refused unless `force` is true, which stops its turn. With `view` terminal,
   `send` is typed into the agent's terminal once it is ready.
+- New conversation (the agent pane's right-click menu, or
+  `conversation.new {pane?, session?, force?}`) starts the agent the pane shows
+  on a new conversation in the same pane and view: the daemon's
+  `conversation.new {session, terminal?, force?}` ends its process and starts
+  it again on a new id. The old conversation stays in the agent's own records.
+  A working agent is asked about first. A stopped session only forgets its
+  conversation, and its next start begins the new one.
 - The composer's `/` also lists the agent's terminal-only commands (`/login`,
   `/config`, `/mcp`...), tagged "Terminal". Picking one, or sending one as the
   whole message, switches the pane to the terminal and runs it there.

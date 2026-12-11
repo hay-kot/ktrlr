@@ -65,6 +65,7 @@ const BY_SESSION: &[&str] = &[
     "conversation.model",
     "conversation.image",
     "conversation.close",
+    "conversation.new",
 ];
 /// Ops that only read: a failed call cannot have changed anything.
 /// `task.next` is a write only with `assign`, and the hub refuses that for another machine, so a forwarded one reads.

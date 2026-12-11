@@ -150,12 +150,19 @@ The line under the box has a subagents chip:
 
 Click the chip to list each subagent with its status, kind, run time, last step and the tokens it used. Pick one to go to its card. A background subagent that was still running when Ktrlr restarted shows as stopped, because nothing can tell Ktrlr how it ended.
 
+## Start a new conversation
+
+Right-click an agent's pane and pick **New conversation**. The agent starts again in the same tab and view, on a new conversation. This works in the terminal and in the conversation view. The old conversation stays saved in the agent's own records. If the agent is working, Ktrlr asks first, because its turn stops.
+
+**Start** and **Start agent** continue the agent's conversation. Use **New conversation** when you want a clean start.
+
 ## From an agent or the CLI
 
 | Command | What it does |
 | --- | --- |
 | `ktrl conversation show <session>` | Show the view, status, mode, model and items. |
 | `ktrl conversation switch <session> conversation\|terminal` | Switch the agent's view. |
+| `ktrl conversation new <session>` | Start a new conversation in the same place. The old one stays saved. |
 | `ktrl conversation send <session> "text"` | Send a message. `--attach <path>` adds a file. |
 | `ktrl conversation shell <session> "command"` | Run a shell command in the session's folder, as `!` in the reply does. |
 | `ktrl conversation answer <session> <request> --allow` | Allow a tool that asks. Without `--allow`, decline it. |

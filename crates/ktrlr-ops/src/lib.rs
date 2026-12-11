@@ -279,6 +279,7 @@ impl Catalog {
                 info::<agent::conversation::ConversationFiles>(),
                 info::<agent::conversation::ConversationImageShow>(),
                 info::<agent::conversation::ConversationClose>(),
+                info::<agent::conversation::ConversationNew>(),
                 info::<agent::sessions::SessionRecycle>(),
                 info::<agent::sessions::SessionDelete>(),
                 info::<agent::sessions::SessionRead>(),

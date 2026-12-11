@@ -42,8 +42,8 @@ use core_client::types::{Labels, Terminal};
 use ktrlr_ops::agent::conversation::{
     AgentView, CONVERSATIONS_PROP, CommandChoice, ConversationAnswer, ConversationAnswerIn, ConversationAttach, ConversationAttachIn, ConversationAttached, ConversationClose, ConversationCloseIn,
     ConversationFiles, ConversationFilesIn, ConversationFilesOut, ConversationImage, ConversationImageIn, ConversationImageShow, ConversationInterrupt, ConversationMode, ConversationModeIn,
-    ConversationModel, ConversationModelIn, ConversationSend, ConversationSendIn, ConversationShell, ConversationShow, ConversationStatus, ConversationSwitch, ConversationView, ConversationViewIn,
-    EFFORT_PROP, Item, ItemKind, MODE_PROP, MODEL_PROP, ModeInfo, ModelChoice, ToolStatus, VIEW_PROP,
+    ConversationModel, ConversationModelIn, ConversationNew, ConversationNewIn, ConversationSend, ConversationSendIn, ConversationShell, ConversationShow, ConversationStatus, ConversationSwitch,
+    ConversationView, ConversationViewIn, EFFORT_PROP, Item, ItemKind, MODE_PROP, MODEL_PROP, ModeInfo, ModelChoice, ToolStatus, VIEW_PROP,
 };
 use ktrlr_ops::core::terminals::{SendText, SentOut};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
@@ -1301,8 +1301,8 @@ fn to_terminal(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool) -> Res
             let command = agent.adapter().with_settings(&command, &settings, false);
             agent.adapter().terminal_line(&command, id)
         }
-        // An extra agent that has not written its conversation yet starts it under the id it holds.
-        (Some(id), Kind::Code) if key.terminal.is_some() => {
+        // An agent that has not written its conversation yet starts it under the id it holds.
+        (Some(id), Kind::Code) => {
             let command = agent.adapter().with_settings(&command, &settings, false);
             agent.adapter().fresh_line(&command, id).unwrap_or(command)
         }
@@ -1332,9 +1332,9 @@ fn to_terminal(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool) -> Res
     }
     if key.terminal.is_some() {
         spec.labels.insert(AGENT_SLOT_LABEL.to_owned(), EXTRA_AGENT_SLOT.to_owned());
-        if let Some(id) = &session.agent_session_id {
-            spec.labels.insert(AGENT_SESSION_LABEL.to_owned(), id.clone());
-        }
+    }
+    if let Some(id) = &session.agent_session_id {
+        spec.labels.insert(AGENT_SESSION_LABEL.to_owned(), id.clone());
     }
     let address = inner.terminals.run(&spec)?;
     let terminals = agent_sessions::live_terminals(inner, &record);
@@ -2160,6 +2160,58 @@ fn close(inner: &Arc<Inner>, input: ConversationCloseIn) -> Result<ConversationV
     Ok(view_of(&state, &slot.key, &as_slot(&record, &slot.key), agent.flatten().map_or("", Agent::as_str), false))
 }
 
+/// `conversation.new`: a new conversation in the slot's own place (resume model rule 3, Hayden's Q3: the same tab and
+/// slot). In a terminal the new agent starts before the old one ends, so the session never has no terminal, which would
+/// stop it, and the app keeps the tab both are labeled for.
+fn new_conversation(inner: &Arc<Inner>, input: ConversationNewIn) -> Result<ConversationView, RpcError> {
+    let session = resolve(&inner.state(), &input.session)?;
+    let command = agent_command(inner, &session)?;
+    let slot = slot(inner, &session, input.terminal.as_deref(), command)?;
+    let Some(agent) = Agent::of(&slot.command) else {
+        return Err(RpcError::new(ErrorKind::Invalid, format!("{} runs no agent ktrlr knows, so ktrlr cannot start its conversation", slot.command)));
+    };
+    let live = agent_sessions::live_terminals(inner, &session);
+    let old_terminal = slot_terminal(&live, &slot.key).cloned();
+    if !input.force {
+        let state = inner.state();
+        let conversation = state.conversations.by_key.get(&slot.key);
+        if conversation.is_some_and(|c| in_turn(c.status)) || agent_terminal_working(&state, &session, &slot.key) {
+            return Err(RpcError::new(ErrorKind::Conflict, format!("the agent of session {} is working", session.id)).hint("wait for its turn to end, interrupt it, or pass force"));
+        }
+        if let Some(conversation) = conversation {
+            stop_hook_conflict(conversation, &session.id, "a new conversation", "start it after the hook answers, or pass force to end it")?;
+        }
+    }
+    if let Some(conversation) = inner.state().conversations.by_key.remove(&slot.key) {
+        stop_process(conversation.process);
+    }
+    let fresh = (!agent_picks_its_id(&slot.command)).then(sessions::new_uuid);
+    update_slot(inner, &slot.key, |_, held| *held = fresh)?;
+    let terminal = slot.key.terminal.clone();
+    if session.state == SessionState::Active {
+        if AgentView::of(&slot.session.props) == AgentView::Conversation {
+            start_new(inner, &session.id, terminal.as_deref(), None)?;
+        } else {
+            let record = resolve(&inner.state(), &session.id)?;
+            let fresh_slot = Slot { session: as_slot(&record, &slot.key), key: slot.key.clone(), command: slot.command.clone() };
+            to_terminal(inner, fresh_slot, agent, true)?;
+            if let Some(old) = old_terminal
+                && let Err(e) = inner.terminals.kill(&old.address)
+                && e.kind() != ErrorKind::NotFound
+            {
+                tracing::warn!(terminal = %old.address, "cannot end the old conversation's agent terminal: {}", e.message);
+            }
+        }
+    }
+    let record = resolve(&inner.state(), &session.id)?;
+    let terminals = agent_sessions::live_terminals(inner, &record);
+    let mut state = inner.state();
+    state.live.terminals.insert(record.id.clone(), terminals);
+    publish(&mut state, &record, "session.updated");
+    publish_changed(&mut state, &slot.key);
+    Ok(view_of(&state, &slot.key, &as_slot(&record, &slot.key), agent.as_str(), false))
+}
+
 pub fn conversation_handlers(router: &mut Router) {
     router.bind_free::<ConversationShow>(|inner, _, input| show(inner, &input.session, input.terminal.as_deref()));
     router.bind_free::<ConversationSwitch>(|inner, _, input| switch(inner, input));
@@ -2174,6 +2226,7 @@ pub fn conversation_handlers(router: &mut Router) {
     router.bind_free::<ConversationFiles>(|inner, _, input| list_files(inner, input));
     router.bind_free::<ConversationImageShow>(|inner, _, input| image(inner, input));
     router.bind_free::<ConversationClose>(|inner, _, input| close(inner, input));
+    router.bind_free::<ConversationNew>(|inner, _, input| new_conversation(inner, input));
 }
 
 #[cfg(test)]

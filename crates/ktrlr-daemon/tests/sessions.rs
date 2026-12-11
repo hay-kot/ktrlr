@@ -9141,6 +9141,58 @@ fn a_terminal_agent_keeps_its_conversation_id_and_start_and_start_agent_continue
     assert_eq!(conn.call("session.show", json!({"session": cx})).unwrap()["agent_session_id"], Value::Null, "codex picks its own thread: nothing is made up");
 }
 
+/// `conversation.new` (resume model rule 3, Hayden's Q3): a new conversation in the agent's own place, whichever view it
+/// shows in. A stopped session only forgets its conversation, and an agent that names its own id gets none from ktrlr.
+#[test]
+fn a_new_conversation_starts_in_the_same_place_on_a_new_id() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    watch_from_the_start(&mut conn);
+    let bin = h.dir.path().join("bin");
+    let claude = executable(&bin.join("claude"), STUB_CLAUDE);
+    let id = create_id(&mut conn, json!({"name": "renew", "path": h.folder("renew"), "agent": claude.to_string_lossy()}));
+    let running =
+        |h: &Harness, name: &str| -> Vec<Terminal> { h.fake.terminals().into_iter().filter(|t| t.labels["ktrlr.terminal"] == name && !matches!(t.state.as_str(), "ended" | "finished")).collect() };
+    let first = held_conversation(&mut conn, &id);
+    let old = running(&h, "claude").remove(0);
+
+    let renewed = conn.call("conversation.new", json!({"session": id})).unwrap();
+    assert_eq!(renewed["view"], "terminal", "{renewed}");
+    let second = held_conversation(&mut conn, &id);
+    assert_ne!(second, first);
+    let now = running(&h, "claude");
+    assert_eq!(now.len(), 1, "one agent runs the new conversation: {now:?}");
+    assert!(now[0].address != old.address && now[0].argv.join(" ").contains(&format!("--session-id {second}")), "{:?}", now[0].argv);
+    assert_eq!((now[0].labels["ktrlr.tab"].as_str(), now[0].labels["ktrlr.agent_session"].as_str()), (old.labels["ktrlr.tab"].as_str(), second.as_str()), "in the same tab");
+    assert_eq!(conn.call("session.show", json!({"session": id})).unwrap()["state"], "active");
+
+    conn.call("session.open", json!({"session": id, "terminal": "agent"})).unwrap();
+    let extra_first = running(&h, "claude-2").remove(0).labels["ktrlr.agent_session"].clone();
+    conn.call("conversation.new", json!({"session": id, "terminal": "claude-2"})).unwrap();
+    let extra_now = running(&h, "claude-2");
+    let extra_second = conn.call("session.show", json!({"session": id})).unwrap()["props"]["conversations"]["claude-2"]["agent_session_id"].as_str().unwrap().to_owned();
+    assert_ne!(extra_second, extra_first);
+    assert!(extra_now.len() == 1 && extra_now[0].argv.join(" ").contains(&format!("--session-id {extra_second}")), "{extra_now:?}");
+    assert_eq!(held_conversation(&mut conn, &id), second, "the main agent keeps its own");
+
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    let in_view = conn.call("conversation.new", json!({"session": id})).unwrap();
+    let third = held_conversation(&mut conn, &id);
+    assert_eq!(in_view["view"], "conversation", "{in_view}");
+    assert!(third != second && running(&h, "claude").is_empty(), "the conversation view starts it with no terminal");
+
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    let stopped = conn.call("conversation.new", json!({"session": id})).unwrap();
+    assert_ne!(held_conversation(&mut conn, &id), third, "{stopped}");
+    assert_eq!(conn.call("session.show", json!({"session": id})).unwrap()["state"], "stopped", "a stopped session stays stopped");
+
+    let codex = executable(&bin.join("codex"), STUB_CODEX);
+    let cx = create_id(&mut conn, json!({"name": "renew-codex", "path": h.folder("renew-codex"), "agent": codex.to_string_lossy()}));
+    conn.call("conversation.new", json!({"session": cx})).unwrap();
+    assert_eq!(conn.call("session.show", json!({"session": cx})).unwrap()["agent_session_id"], Value::Null, "codex names its own thread");
+    assert_eq!(running(&h, "codex").len(), 1);
+}
+
 #[test]
 fn an_extra_agent_terminal_has_its_own_conversation_that_survives_a_daemon_restart() {
     let mut h = Harness::start();

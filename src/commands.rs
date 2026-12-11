@@ -124,6 +124,11 @@ pub const COMMANDS: &[Command] = &[
         "Experimental (feature conversation). Switch the pane that shows a claude, codex or pi session's agent between its terminal and its conversation view, in place and keeping the conversation: view conversation (the default) or terminal. Names a pane, else a session, else the shown space's. A working agent, or one waiting on a claude Stop hook, is refused unless force is true, which stops its turn or ends the hook; from the pane's Terminal View button the app asks first.",
     ),
     cmd(
+        "conversation.new",
+        &[opt("pane"), opt("session"), opt("force")],
+        "Experimental (feature conversation). The agent a pane shows (else a session's main agent, else the shown space's) starts a new conversation in the same pane and view, on a new id (the daemon's conversation.new). The old conversation stays in the agent's own records. A working agent, or one waiting on a claude Stop hook, is refused unless force is true; from the pane menu the app asks first.",
+    ),
+    cmd(
         "session.switch",
         &[opt("session"), opt("pane"), opt("to"), opt("how"), opt("force")],
         "Move a coding session's own agent to another agent and keep its conversation (the daemon's session.switch), for the session named, the one a conversation pane shows, or the shown space's. to is the agent's command line (codex, pi, claude --model opus). Without to a person gets a menu of the agents installed on the session's machine that it can switch to, each marked with how the conversation moves: it is kept as the new agent's own transcript (claude, codex, pi), or the new agent gets a summary. how is transcript or handoff, default as the daemon chooses. A working agent is refused unless force is true, which stops its turn; a person is asked first. A busy toast shows while it runs, and a notice says how the conversation moved. A chat, a stopped session and an agent that runs beside the session's own are refused.",

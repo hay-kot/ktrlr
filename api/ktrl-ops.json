@@ -6397,6 +6397,644 @@
     },
     {
       "effect": "write",
+      "guidance": "Start a new conversation for the session's main agent or an extra agent terminal, in the same place: the same tab, name and view. The agent's process ends and starts again on the new conversation; the agent's own record of the old one stays on disk. claude and pi get a new id from ktrlr; codex and ACP agents name the new one themselves. An agent that is working fails with kind conflict unless force is set. A stopped session or chat only forgets its conversation: its next start begins the new one. Answers the conversation view.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "force": {
+            "description": "Start it although the agent is working: its turn is cut off.",
+            "type": "boolean"
+          },
+          "session": {
+            "description": "The session's id, or an active session's name or slug.",
+            "type": "string"
+          },
+          "terminal": {
+            "description": "The agent terminal, by its name in the session (`pi-2`). Absent, `agent` or the main agent's name: the\nsession's main agent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "session"
+        ],
+        "title": "ConversationNewIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "conversation.new",
+      "output_schema": {
+        "$defs": {
+          "AgentView": {
+            "description": "Where a session's agent runs: its terminal (the default) or the conversation runtime.",
+            "enum": [
+              "terminal",
+              "conversation"
+            ],
+            "type": "string"
+          },
+          "CommandChoice": {
+            "description": "A slash command or skill the agent offers, as its own CLI listed it.",
+            "properties": {
+              "description": {
+                "type": "string"
+              },
+              "hint": {
+                "description": "What the command takes after its name (`[PR_NUMBER]`), when the agent says.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "insert": {
+                "description": "The text that runs it, in the agent's own syntax: `/compact` (claude, pi), `$review` (a codex skill).",
+                "type": "string"
+              },
+              "kind": {
+                "description": "`command`, `skill`, or `terminal`: a command only the agent's own terminal runs (`/login`), which a client runs\nby switching to the terminal with it as `send`.",
+                "type": "string"
+              },
+              "name": {
+                "description": "The name as the agent lists it, without its prefix (`compact`, `skill:review`).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "kind",
+              "insert"
+            ],
+            "type": "object"
+          },
+          "ConversationStatus": {
+            "description": "What the conversation runtime is doing.",
+            "oneOf": [
+              {
+                "enum": [
+                  "idle",
+                  "working"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "No agent process: the next send starts one.",
+                "type": "string"
+              },
+              {
+                "const": "starting",
+                "description": "The process starts and loads the conversation.",
+                "type": "string"
+              },
+              {
+                "const": "blocked",
+                "description": "A tool waits for an answer (`conversation.answer`).",
+                "type": "string"
+              }
+            ]
+          },
+          "EventKind": {
+            "description": "What a harness message is.",
+            "oneOf": [
+              {
+                "const": "task",
+                "description": "A background command or agent ended.",
+                "type": "string"
+              },
+              {
+                "const": "hook",
+                "description": "A hook's feedback that woke the agent.",
+                "type": "string"
+              },
+              {
+                "const": "reminder",
+                "description": "A reminder the harness added for the agent.",
+                "type": "string"
+              },
+              {
+                "const": "compacted",
+                "description": "The earlier turns were compacted into a summary.",
+                "type": "string"
+              },
+              {
+                "const": "message",
+                "description": "A message from another session or agent.",
+                "type": "string"
+              },
+              {
+                "const": "command",
+                "description": "A shell command the person ran in the agent's prompt, or its output.",
+                "type": "string"
+              },
+              {
+                "const": "interrupted",
+                "description": "The person interrupted the turn.",
+                "type": "string"
+              },
+              {
+                "const": "skill",
+                "description": "A skill the person ran with its command. `summary` is what they typed; `text` is the skill's Markdown the\nagent got, empty while the daemon has not read it.",
+                "type": "string"
+              },
+              {
+                "const": "slash",
+                "description": "A command of the agent's own that the person ran (`/compact`, `/context`). `summary` is what they typed; `text`\nis what the command printed, empty until it does.",
+                "type": "string"
+              },
+              {
+                "const": "cleared",
+                "description": "The person cleared the agent's context (`/clear`): the agent no longer sees the turns before this row, and runs\non under a new conversation id.",
+                "type": "string"
+              }
+            ]
+          },
+          "HarnessEvent": {
+            "properties": {
+              "failed": {
+                "description": "The event reports a failure: a task that failed or was killed.",
+                "type": "boolean"
+              },
+              "kind": {
+                "$ref": "#/$defs/EventKind"
+              },
+              "summary": {
+                "description": "One line for the row (\"Background command \\\"cargo test\\\" failed with exit code 1\").",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "summary"
+            ],
+            "type": "object"
+          },
+          "ImageRef": {
+            "description": "An image in a message or a tool's result. Its bytes come from `conversation.image`.",
+            "properties": {
+              "available": {
+                "description": "The daemon can answer its bytes. False for a file that is gone or unreadable.",
+                "type": "boolean"
+              },
+              "id": {
+                "description": "The id to read it with; stable for the same image in the same conversation.",
+                "type": "string"
+              },
+              "media_type": {
+                "description": "`image/png` and the like; empty when the daemon could not tell.",
+                "type": "string"
+              },
+              "name": {
+                "description": "The file name, or the agent's label (`Image #2`).",
+                "type": "string"
+              },
+              "path": {
+                "description": "Where the image came from on the session's machine, when the agent said.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "available"
+            ],
+            "type": "object"
+          },
+          "Item": {
+            "description": "One entry of a conversation. Its id is stable: an update replaces the entry with the same id.",
+            "properties": {
+              "ended_at": {
+                "description": "When it settled: a thought or answer stopped growing, a tool finished, failed or was declined.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "event": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/HarnessEvent"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What an `event` item is."
+              },
+              "id": {
+                "type": "string"
+              },
+              "images": {
+                "description": "Images the person attached or a tool answered, in order.",
+                "items": {
+                  "$ref": "#/$defs/ImageRef"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "$ref": "#/$defs/ItemKind"
+              },
+              "parent": {
+                "description": "The tool call of the subagent that wrote this entry (claude's `parent_tool_use_id`): a client shows it under\nthat call, not in the main transcript.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "description": "When the daemon saw the entry start (ms since the Unix epoch). Absent for entries read back from the agent's\nown history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "streaming": {
+                "description": "The text still grows, or a tool's input is still being written.",
+                "type": "boolean"
+              },
+              "text": {
+                "description": "The text of a user, assistant, thinking or notice entry; empty for a tool. A `Skill` tool call's loaded Markdown\nis its `tool.output`.",
+                "type": "string"
+              },
+              "tool": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ToolCall"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "kind"
+            ],
+            "type": "object"
+          },
+          "ItemKind": {
+            "oneOf": [
+              {
+                "const": "user",
+                "description": "What the person sent.",
+                "type": "string"
+              },
+              {
+                "const": "assistant",
+                "description": "The agent's answer text (markdown).",
+                "type": "string"
+              },
+              {
+                "const": "thinking",
+                "description": "The agent's visible reasoning.",
+                "type": "string"
+              },
+              {
+                "const": "tool",
+                "description": "One tool call with its input, output and approval.",
+                "type": "string"
+              },
+              {
+                "const": "notice",
+                "description": "Something the runtime says about the conversation: a start, a failure, an interrupt.",
+                "type": "string"
+              },
+              {
+                "const": "event",
+                "description": "A message the agent's harness put in the conversation, not the person's words: a background task's end, hook\nfeedback, a summary after compaction, a message from another session. `event` says which; `text` is the raw message.",
+                "type": "string"
+              }
+            ]
+          },
+          "ModeInfo": {
+            "description": "How a client shows one permission mode.",
+            "properties": {
+              "cycles": {
+                "description": "Whether Shift+Tab cycles through this mode.",
+                "type": "boolean"
+              },
+              "hint": {
+                "description": "One line on what the mode lets the agent do; empty when there is none.",
+                "type": "string"
+              },
+              "label": {
+                "description": "The mode's name in a chip or menu.",
+                "type": "string"
+              },
+              "risky": {
+                "description": "Whether the mode runs with little or no check on the agent, so a client draws it in the warning tone.",
+                "type": "boolean"
+              },
+              "value": {
+                "description": "The mode word `conversation.mode` takes.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "value",
+              "label",
+              "hint",
+              "cycles",
+              "risky"
+            ],
+            "type": "object"
+          },
+          "ModelChoice": {
+            "description": "A model the agent offers, as `conversation.model` takes it.",
+            "properties": {
+              "efforts": {
+                "description": "The effort levels this model takes, lowest first; empty when it has no such choice.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "label": {
+                "description": "The name to show (\"Opus 5.5\").",
+                "type": "string"
+              },
+              "resolved": {
+                "description": "The id the CLI reports the model by while it runs, when that differs from `value` (claude's alias `opus` runs as\n`claude-opus-4-8`), so a record that names the running model finds its choice.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "value": {
+                "description": "What `conversation.model` takes and the CLI's `--model` names: claude's alias (`opus`), codex's model id, pi's `provider/id`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "value",
+              "label"
+            ],
+            "type": "object"
+          },
+          "TodoStatus": {
+            "description": "Where a step of an agent's todo list stands.",
+            "enum": [
+              "pending",
+              "in_progress",
+              "completed"
+            ],
+            "type": "string"
+          },
+          "TodoStep": {
+            "description": "One step of an agent's todo list.",
+            "properties": {
+              "status": {
+                "$ref": "#/$defs/TodoStatus"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "status"
+            ],
+            "type": "object"
+          },
+          "ToolCall": {
+            "properties": {
+              "input": {
+                "description": "The tool's input as the agent sent it."
+              },
+              "kind": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ToolKind"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What the tool does, as ktrlr groups tools for display. Absent for a tool it does not group (MCP tools, unknown\nones) and from a daemon older than the field."
+              },
+              "name": {
+                "description": "The agent's tool name (`Bash`, `Edit`, `Read`, an MCP tool's full name).",
+                "type": "string"
+              },
+              "output": {
+                "description": "The tool's result text, once it ran.",
+                "type": "string"
+              },
+              "request": {
+                "description": "The id to answer an approval with, while `status` is `asking`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/ToolStatus"
+              },
+              "todos": {
+                "description": "The agent's todo list as of this call. The daemon sets it for a `todo` kind call and leaves it empty for any\nother, so a view needs no knowledge of an agent's own tool input.",
+                "items": {
+                  "$ref": "#/$defs/TodoStep"
+                },
+                "type": "array"
+              },
+              "tokens": {
+                "description": "The tokens a subagent's call used so far, as the agent reports them (claude's `task_progress` and\n`task_notification`). Absent for any other call and when the agent does not say.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "name",
+              "input",
+              "status"
+            ],
+            "type": "object"
+          },
+          "ToolKind": {
+            "description": "What a tool does, as ktrlr groups tools for display.",
+            "enum": [
+              "shell",
+              "read",
+              "write",
+              "edit",
+              "grep",
+              "glob",
+              "web",
+              "todo",
+              "agent",
+              "skill"
+            ],
+            "type": "string"
+          },
+          "ToolStatus": {
+            "oneOf": [
+              {
+                "enum": [
+                  "running",
+                  "done",
+                  "failed"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "asking",
+                "description": "Waits for `conversation.answer`.",
+                "type": "string"
+              },
+              {
+                "const": "denied",
+                "description": "The person declined it.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "activity": {
+            "description": "What the agent does right now, in words for a live status line (\"Thinking\", \"Running cargo test\",\n\"Writing lib.rs\"); absent while no turn runs.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "agent": {
+            "description": "The agent program (`claude`, `codex`, `pi`), or empty when the session's agent has no structured mode.",
+            "type": "string"
+          },
+          "agent_session_id": {
+            "description": "The id the agent keeps the conversation under, once known.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "commands": {
+            "description": "The agent's slash commands and skills, as its running process listed them (claude `initialize`, codex\n`skills/list`, pi `get_commands`); empty until it has.",
+            "items": {
+              "$ref": "#/$defs/CommandChoice"
+            },
+            "type": "array"
+          },
+          "effort": {
+            "description": "The agent's effort level (thinking level), as its CLI names it; absent until chosen or reported.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error": {
+            "description": "Why the last start or turn failed.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "items": {
+            "default": [],
+            "description": "The entries, oldest first. A `conversation.changed` event that only moves the status leaves the field out; one\nthat has it replaces every item the client holds.",
+            "items": {
+              "$ref": "#/$defs/Item"
+            },
+            "type": "array"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "mode": {
+            "description": "The agent's permission mode, as its CLI names it (claude: `default`, `acceptEdits`, `plan`, `auto`, `dontAsk`,\n`bypassPermissions`; codex: `read-only`, `auto`, `full-access`); absent until known.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mode_info": {
+            "description": "How to show each of `modes`, in the same order; empty for an agent with no modes and from a daemon older\nthan the field.",
+            "items": {
+              "$ref": "#/$defs/ModeInfo"
+            },
+            "type": "array"
+          },
+          "model": {
+            "description": "The agent's model, as its CLI names it: the session's choice, else the one the running agent reported; absent until known.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "models": {
+            "description": "The models `conversation.model` takes, as the running agent listed them; empty until it has, and for an\nagent that cannot list them.",
+            "items": {
+              "$ref": "#/$defs/ModelChoice"
+            },
+            "type": "array"
+          },
+          "modes": {
+            "description": "The modes `conversation.mode` takes for this agent; empty when the agent has none (pi).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "session": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/$defs/ConversationStatus"
+          },
+          "terminal": {
+            "description": "The agent terminal this conversation belongs to; absent for the session's main agent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "turn_started_at": {
+            "description": "When the running turn started (ms since the Unix epoch), for its elapsed time; absent while no turn runs.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "view": {
+            "$ref": "#/$defs/AgentView"
+          }
+        },
+        "required": [
+          "session",
+          "machine",
+          "view",
+          "status",
+          "agent"
+        ],
+        "title": "ConversationView",
+        "type": "object"
+      },
+      "summary": "Start a new conversation in an agent's place (experimental)",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "write",
       "guidance": "Start the agent's process when none runs (resuming the session's conversation), then send the message as the next turn. A message sent while the agent works is queued by the agent and runs after the turn. attachments are files on the session's machine, each an absolute path of a file that exists. The agent's own CLI takes them its own way: claude gets the paths in the prompt text, as its own paste does (it reads an image from a path); codex gets an image as a localImage input item and any other file as a path in the text; pi gets an image as an image on the prompt and any other file as a path in the text. Fails with kind conflict when the session is in the terminal view. Answers the conversation view without items.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",

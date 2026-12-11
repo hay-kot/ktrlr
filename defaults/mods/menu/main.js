@@ -79,6 +79,7 @@ function items(p) {
           : shows === "conversation"
             ? [["Terminal View", "conversation.switch", { pane: tg.pane, view: "terminal" }]]
             : []),
+        ...(shows ? [["New conversation", "conversation.new", { pane: tg.pane }]] : []),
         // The app lists the agents the session can switch to when this is picked, and says whether the pane's session can.
         ...(shown?.switch_agent ? [["Switch agent...", "session.switch", { pane: tg.pane }]] : []),
         ...(term

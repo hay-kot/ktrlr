@@ -913,6 +913,50 @@ impl Op for ConversationClose {
     type Out = ConversationView;
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ConversationNewIn {
+    /// The session's id, or an active session's name or slug.
+    #[arg(index = 1)]
+    pub session: String,
+    /// The agent terminal, by its name in the session (`pi-2`). Absent, `agent` or the main agent's name: the
+    /// session's main agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub terminal: Option<String>,
+    /// Start it although the agent is working: its turn is cut off.
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[arg(long)]
+    pub force: bool,
+}
+
+impl Validate for ConversationNewIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.terminal.as_deref().is_some_and(|t| t.trim().is_empty()) {
+            return Err(RpcError::new(ErrorKind::Invalid, "terminal is empty"));
+        }
+        Ok(())
+    }
+}
+
+pub struct ConversationNew;
+
+impl Op for ConversationNew {
+    const SPEC: Spec = Spec {
+        name: "conversation.new",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Start a new conversation in an agent's place (experimental)",
+        guidance: "Start a new conversation for the session's main agent or an extra agent terminal, in the same place: the same tab, name and view. \
+                   The agent's process ends and starts again on the new conversation; the agent's own record of the old one stays on disk. \
+                   claude and pi get a new id from ktrlr; codex and ACP agents name the new one themselves. \
+                   An agent that is working fails with kind conflict unless force is set. A stopped session or chat only forgets its conversation: \
+                   its next start begins the new one. Answers the conversation view.",
+    };
+    type In = ConversationNewIn;
+    type Out = ConversationView;
+}
+
 #[cfg(test)]
 mod tests {
     use serde::de::DeserializeOwned;
@@ -952,6 +996,9 @@ mod tests {
         assert_eq!(valid::<ConversationViewIn>(json!({"session": "s", "view": "conversation"})), Ok(()));
         assert_eq!(valid::<ConversationViewIn>(json!({"session": "s", "view": "conversation", "send": "/login"})), Err("send goes with view terminal".into()));
 
+        assert_eq!(valid::<ConversationNewIn>(json!({"session": "s", "terminal": "pi-2", "force": true})), Ok(()));
+        assert_eq!(valid::<ConversationNewIn>(json!({"session": "s"})), Ok(()));
+        assert_eq!(valid::<ConversationNewIn>(json!({"session": "s", "terminal": " "})), Err("terminal is empty".into()));
         assert_eq!(valid::<ConversationSendIn>(json!({"session": "s", "text": "hi"})), Ok(()));
         assert_eq!(valid::<ConversationShellIn>(json!({"session": "s", "command": "git status"})), Ok(()));
         assert_eq!(valid::<ConversationShellIn>(json!({"session": "s", "command": "  "})), Err("command is empty".into()));
