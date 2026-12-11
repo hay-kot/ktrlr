@@ -68,6 +68,8 @@ The server reloads `data/cloud.json` while it runs: edit the file and the change
 
 `quota` caps what one account keeps, so no account fills the disk for everyone: `{"documents": 2000, "bytes": 536870912}` (2,000 documents and 512 MiB of document text) unless you set it. A push past either answers 413 and stores nothing. To make room, delete documents from the cloud (`ktrl cloud delete`, or Delete from cloud in a document's menu on the web): a delete frees its room at once. Or raise the numbers in `cloud.json`, and the next push goes through.
 
+`timeouts` limits a slow client, in seconds: `{"headers": 30, "request": 60}` unless you set it. A client gets `headers` seconds to send a request's headers, or the server closes the connection. It then gets `request` seconds for the body and the server's answer, or it gets a 408. Live event streams (`.../events`) stay open past both, and sending a large answer does not count. Caddy in the shipped deploy has its own limits; these matter most for a server without a proxy in front.
+
 The server also limits reads, with fixed numbers: 300 a minute per client address over link reads, thread lists, live streams and search, and 60 searches a minute per account. Listings come in pages: `GET /api/v1/documents`, `/api/v1/projects`, `/api/v1/shares` and `.../threads` take `limit` and `after`, and answer a `next` cursor until the last page. `/api/v1/documents` and `/api/v1/search` also take `machine` and `project` to keep to one source.
 
 The image has no shell, so run the server's own commands through compose:

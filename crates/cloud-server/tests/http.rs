@@ -1569,3 +1569,71 @@ async fn a_push_names_its_project_kind_and_projects_report_it() {
     assert!(refused.body.contains("monorepo"), "{}", refused.body);
     server.stop().await;
 }
+
+/// Sends `head` and whatever of a body follows it, then reads until the server closes the connection.
+fn send_and_stall(addr: SocketAddr, head: &str) -> std::io::Result<String> {
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5))?;
+    stream.set_read_timeout(Some(PATIENCE))?;
+    stream.write_all(head.as_bytes())?;
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw)?;
+    Ok(String::from_utf8_lossy(&raw).into_owned())
+}
+
+// Security finding 12: a client that never finishes its headers or its body must not hold a connection for ever,
+// while a live event stream outlives both limits. The short limits come from a live edit, so this also checks that
+// `timeouts` reloads.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stalled_request_times_out_while_an_event_stream_stays_open() {
+    use ktrlr_cloud_proto::{DocumentKind, DocumentPush, DocumentPushed};
+    use ktrlr_cloud_server::auth::Scope;
+    use ktrlr_cloud_server::documents::sha256_hex;
+
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(dir.path(), "").await;
+    let addr = server.local_addr();
+    let client = Client { addr };
+    write_config(dir.path(), &format!(r#"{{"listen": "127.0.0.1:0", "policies": {TEAM}, "timeouts": {{"headers": 1, "request": 1}}}}"#));
+    eventually("the timeouts edit to apply", async || server.config().timeouts.request == 1).await;
+
+    let account = server.store().create_account("ada@example.com").unwrap();
+    let ada = format!("Bearer {}", server.auth().mint_token(&account.id, "hub", Scope::Push, "").unwrap().0);
+    let push = |content: &str| {
+        serde_json::to_string(&DocumentPush {
+            machine: "box".into(),
+            project: "shared".into(),
+            path: "plan.md".into(),
+            kind: DocumentKind::Markdown,
+            title: None,
+            content: content.into(),
+            sha256: sha256_hex(content.as_bytes()),
+            project_kind: None,
+        })
+        .unwrap()
+    };
+    let pushed: DocumentPushed = client.call("PUT", "/api/v1/documents", &[("Authorization", &ada)], &push("# Plan\n")).await.json();
+    let events_path = format!("/api/v1/documents/{}/events", pushed.document.id);
+    let owner_auth = ada.clone();
+    let mut events = tokio::task::spawn_blocking(move || Events::open(addr, &events_path, Some(&owner_auth))).await.unwrap();
+
+    let (stalled_body, stalled_headers) = tokio::task::spawn_blocking(move || {
+        let body = send_and_stall(
+            addr,
+            &format!("POST /api/v1/auth/code HTTP/1.1\r\nHost: {addr}\r\nSec-Fetch-Site: same-origin\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{{\"email\""),
+        );
+        let headers = send_and_stall(addr, &format!("GET /healthz HTTP/1.1\r\nHost: {addr}\r\n"));
+        (body, headers)
+    })
+    .await
+    .unwrap();
+    let stalled_body = stalled_body.expect("the server answers a stalled body and closes");
+    assert!(stalled_body.starts_with("HTTP/1.1 408"), "{stalled_body}");
+    assert!(stalled_body.contains("took too long"), "{stalled_body}");
+    let stalled_headers = stalled_headers.expect("the server closes a connection whose headers never end");
+    assert!(!stalled_headers.contains(" 200 "), "{stalled_headers}");
+
+    // The stream opened before both stalled requests, so it has now been open past both limits.
+    client.call("PUT", "/api/v1/documents", &[("Authorization", &ada)], &push("# Plan\n\nShip it.\n")).await;
+    tokio::task::spawn_blocking(move || events.expect("document")).await.unwrap();
+    server.stop().await;
+}

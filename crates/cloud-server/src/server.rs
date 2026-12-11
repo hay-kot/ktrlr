@@ -58,7 +58,7 @@ impl Server {
         let app = router(AppState { store: store.clone(), config: config_rx.clone(), auth: auth.clone(), limits: Arc::new(Limits::default()), clock: clock.clone(), live: live.clone(), frames });
         let workers =
             vec![tokio::spawn(Outbox { auth: auth.clone(), store: store.clone(), config: config_rx.clone(), data: data.to_path_buf(), clock: clock.clone() }.run()), tokio::spawn(sweep(auth.clone()))];
-        let task = tokio::spawn(supervise(app, listener, addr_tx, applied_rx, stop_rx, on_log));
+        let task = tokio::spawn(supervise(app, listener, config_rx.clone(), addr_tx, applied_rx, stop_rx, on_log));
         tracing::info!(addr = %*addr_rx.borrow(), data = %data.display(), "ktrlr-cloud serving");
         Ok(Server { addr: addr_rx, config: config_rx, store, auth, stop: Some(stop_tx), live, task, workers, _watcher: watcher })
     }
@@ -117,6 +117,7 @@ async fn sweep(auth: Auth) {
 async fn supervise(
     app: axum::Router,
     first: std::net::TcpListener,
+    config: watch::Receiver<Arc<Config>>,
     addr: watch::Sender<SocketAddr>,
     mut applied: mpsc::UnboundedReceiver<Applied>,
     mut stop: oneshot::Receiver<()>,
@@ -136,13 +137,7 @@ async fn supervise(
             tracing::info!(addr = %local, "listening");
         }
         let (drain_tx, drain_rx) = oneshot::channel::<()>();
-        let serving = tokio::spawn(
-            axum::serve(listener, app.clone().into_make_service_with_connect_info::<SocketAddr>())
-                .with_graceful_shutdown(async move {
-                    let _ = drain_rx.await;
-                })
-                .into_future(),
-        );
+        let serving = tokio::spawn(serve(listener, app.clone(), config.clone(), drain_rx));
         loop {
             tokio::select! {
                 _ = &mut stop => {
@@ -170,4 +165,48 @@ async fn supervise(
             }
         }
     }
+}
+
+/// How long to wait after a failed accept, such as one past the open-file limit, before the next.
+const ACCEPT_BACKOFF: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Serves `app` until `drain` fires, then waits for the open connections to finish.
+///
+/// Not `axum::serve`: it gives hyper no timer, so hyper's header timeout never runs and a client that sends its
+/// headers a byte at a time holds a connection for ever (security finding 12).
+async fn serve(listener: tokio::net::TcpListener, app: axum::Router, config: watch::Receiver<Arc<Config>>, drain: oneshot::Receiver<()>) {
+    use axum::extract::ConnectInfo;
+    use hyper_util::rt::{TokioIo, TokioTimer};
+    use tower::ServiceExt;
+
+    let graceful = hyper_util::server::graceful::GracefulShutdown::new();
+    tokio::pin!(drain);
+    loop {
+        let (stream, peer) = tokio::select! {
+            accepted = listener.accept() => match accepted {
+                Ok(accepted) => accepted,
+                Err(e) => {
+                    tracing::debug!(error = %e, "accept failed");
+                    tokio::time::sleep(ACCEPT_BACKOFF).await;
+                    continue;
+                }
+            },
+            _ = &mut drain => break,
+        };
+        let app = app.clone();
+        let service = hyper::service::service_fn(move |mut request: hyper::Request<hyper::body::Incoming>| {
+            request.extensions_mut().insert(ConnectInfo::<SocketAddr>(peer));
+            app.clone().oneshot(request)
+        });
+        let headers = config.borrow().timeouts.headers();
+        let connection = hyper::server::conn::http1::Builder::new().timer(TokioTimer::new()).header_read_timeout(headers).serve_connection(TokioIo::new(stream), service);
+        let connection = graceful.watch(connection);
+        tokio::spawn(async move {
+            if let Err(e) = connection.await {
+                tracing::debug!(error = %e, "connection ended");
+            }
+        });
+    }
+    drop(listener);
+    graceful.shutdown().await;
 }

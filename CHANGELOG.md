@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Cloud
+
+#### Fixes
+
+- The Cloud server closes a connection whose request headers do not arrive within 30 seconds, and answers 408 to a request whose body and answer take longer than 60 seconds. Live comment streams stay open. Set both in `cloud.json` under `timeouts`.
+
 ## [0.1.257] - 2026-12-11
 
 ### Machines

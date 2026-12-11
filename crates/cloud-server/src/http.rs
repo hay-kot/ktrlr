@@ -136,8 +136,6 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/public/{slug}", get(public_document))
         // Threads and their events answer the same way for the owner (by document id) and for a link's readers
         // (by slug).
-        .route("/api/v1/documents/{doc}/events", get(document_events))
-        .route("/api/v1/public/{doc}/events", get(document_events))
         .route("/api/v1/documents/{doc}/threads", get(list_threads).post(create_thread))
         .route("/api/v1/public/{doc}/threads", get(list_threads).post(create_thread))
         .route("/api/v1/documents/{doc}/threads/{thread}", patch(resolve_thread))
@@ -150,7 +148,12 @@ pub fn router(state: AppState) -> Router {
         .route("/api", any(api_not_found))
         .route("/api/{*rest}", any(api_not_found))
         .with_state(state.clone());
+    let streams = Router::new().route("/api/v1/documents/{doc}/events", get(document_events)).route("/api/v1/public/{doc}/events", get(document_events)).with_state(state.clone());
     api.merge(web_app())
+        // A layer wraps only the routes added before it, so the streams, merged after, stay open for as long as a
+        // reader watches.
+        .layer(middleware::from_fn_with_state(state.clone(), request_deadline))
+        .merge(streams)
         .layer(middleware::from_fn(cross_origin_guard))
         .layer(middleware::from_fn_with_state(state.clone(), security_headers))
         // Outside the app's own layers: the usercontent host gets none of the app's routes or headers.
@@ -183,9 +186,23 @@ fn logged_path(path: &str) -> std::borrow::Cow<'_, str> {
 async fn split_origins(State(state): State<AppState>, request: Request, next: Next) -> Response {
     let host = request.headers().get(header::HOST).and_then(|h| h.to_str().ok());
     if usercontent::is_usercontent_host(&state.config.borrow(), host) {
-        return usercontent::serve(state, request).await;
+        return within_deadline(&state, usercontent::serve(state.clone(), request)).await;
     }
     next.run(request).await
+}
+
+async fn request_deadline(State(state): State<AppState>, request: Request, next: Next) -> Response {
+    within_deadline(&state, next.run(request)).await
+}
+
+/// Answers 408 when `timeouts.request` passes before the answer's headers, which covers reading the request body.
+/// A streamed answer body is not timed.
+async fn within_deadline(state: &AppState, answer: impl Future<Output = Response>) -> Response {
+    let limit = state.config.borrow().timeouts.request();
+    match tokio::time::timeout(limit, answer).await {
+        Ok(response) => response,
+        Err(_) => fail(StatusCode::REQUEST_TIMEOUT, "the request took too long".into()),
+    }
 }
 
 fn web_app() -> Router {

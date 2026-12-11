@@ -4,6 +4,7 @@
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde::Deserialize;
 use tokio::sync::{mpsc, watch};
@@ -40,6 +41,35 @@ pub struct Config {
     pub dev_log_mail: bool,
     /// What one account may keep, so no account fills the disk for everyone (audit M6).
     pub quota: Quota,
+    /// How long a client may take over a request, so a slow one cannot hold a connection open for ever.
+    pub timeouts: Timeouts,
+}
+
+/// Limits on a slow client, in seconds (security finding 12).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Timeouts {
+    /// To send a request's headers. An edit applies to the next connection.
+    pub headers: u64,
+    /// From the headers to the answer's headers: the request body and the handler's work. A request past it answers
+    /// 408. Live event streams are exempt, and sending an answer's body does not count.
+    pub request: u64,
+}
+
+impl Default for Timeouts {
+    fn default() -> Self {
+        Timeouts { headers: 30, request: 60 }
+    }
+}
+
+impl Timeouts {
+    pub fn headers(&self) -> Duration {
+        Duration::from_secs(self.headers)
+    }
+
+    pub fn request(&self) -> Duration {
+        Duration::from_secs(self.request)
+    }
 }
 
 /// Per-account limits a push is held to. A push past one answers 413 and stores nothing.
@@ -162,6 +192,7 @@ impl Default for Config {
             smtp: None,
             dev_log_mail: false,
             quota: Quota::default(),
+            timeouts: Timeouts::default(),
         }
     }
 }
@@ -222,6 +253,9 @@ impl Config {
         self.proxies()?;
         if self.quota.documents == 0 || self.quota.bytes == 0 {
             return Err("quota.documents and quota.bytes are at least 1".into());
+        }
+        if self.timeouts.headers == 0 || self.timeouts.request == 0 {
+            return Err("timeouts.headers and timeouts.request are at least 1 second".into());
         }
         if let Some(smtp) = &self.smtp {
             crate::mailer::check_smtp(smtp).map_err(|e| format!("smtp: {e}"))?;
@@ -445,6 +479,8 @@ mod tests {
             ("{", "EOF"),
             (r#"{"trusted_proxies": ["10.0.0.0/33"]}"#, "trusted_proxies"),
             (r#"{"trusted_proxies": ["proxy.local"]}"#, "trusted_proxies"),
+            (r#"{"timeouts": {"request": 0}}"#, "timeouts"),
+            (r#"{"timeouts": {"body": 5}}"#, "unknown field"),
             (r#"{"smtp": {"url": "http://mail", "from": "a@b.c"}}"#, "smtp"),
             (r#"{"smtp": {"url": "smtps://u:secret@mail", "from": "a@b.c"}}"#, "password_file"),
             (r#"{"smtp": {"url": "smtps://mail", "from": "not an address"}}"#, "from"),
