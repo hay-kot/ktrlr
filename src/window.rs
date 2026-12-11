@@ -23683,11 +23683,12 @@ export default class Probe extends View {
         assert!(read_calls().is_empty(), "pushed off is not read: every row stays unread in the list");
         cx.run_until_parked();
         let ids = view.update(cx, |this, _| toasts(this));
-        let drawn: Vec<gpui::Bounds<gpui::Pixels>> = ids.iter().filter_map(|id| cx.debug_bounds(Box::leak(format!("overlay-{id}").into_boxed_str()))).collect();
+        let drawn: Vec<gpui::Bounds<gpui::Pixels>> = ids.iter().filter_map(|id| toast_card(cx, id)).collect();
         assert_eq!(drawn.len(), 3, "every toast up is drawn, in a flat list");
         assert!(drawn[2].bottom() < drawn[1].top() && drawn[1].bottom() < drawn[0].top(), "newest on top, apart, none over another: {drawn:?}");
         assert!(drawn.iter().all(|b| b.right() == drawn[0].right() && b.size.width == drawn[0].size.width), "one column: {drawn:?}");
-        // A pointer on the list stops every toast's clock and moves nothing; when it leaves they all go on.
+        // A pointer on the list stops every toast's clock; when it leaves they all go on. That it moves nothing is
+        // toast_list_pointer_window's, with a real pointer.
         let (held, now) = view.update_in(cx, |this, window, cx| {
             let now = Instant::now();
             let held = toasts(this)[2].clone();
@@ -23699,9 +23700,6 @@ export default class Probe extends View {
             cx.notify();
             (held, now)
         });
-        cx.run_until_parked();
-        let still: Vec<_> = ids.iter().map(|id| cx.debug_bounds(Box::leak(format!("overlay-{id}").into_boxed_str()))).collect();
-        assert_eq!(still, drawn.iter().copied().map(Some).collect::<Vec<_>>(), "the pointer moves no toast");
         view.update_in(cx, |this, window, cx| {
             let later = now + Duration::from_secs(60);
             this.hover_toast(&held, false, later);
