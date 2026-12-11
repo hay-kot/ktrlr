@@ -1,9 +1,13 @@
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 // The watchdog runs as root, so its tests run it with fake pgrep, top, ps and killall first on PATH: nothing is restarted.
+// Each test spawns the watchdog and its fakes a dozen times over; at load 15 that alone outlasts bun's 5 s default.
+// There is no condition to wait on, only process starts, so the budget is what moves.
+setDefaultTimeout(60_000);
+
 const script = resolve(import.meta.dir, "dev/fseventsd-watchdog/watchdog.sh");
 
 type Fakes = { pid?: string; mem: string; rssKb: string };
