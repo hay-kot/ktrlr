@@ -871,6 +871,10 @@ impl DriveView {
                 Ok(_) => self.notice("Copied the path", "", false, cx),
                 Err(e) => self.notice("Could not copy the path", &e, true, cx),
             },
+            Action::CopyRelativePath => {
+                self.copy_relative_path(&path, cx);
+                self.notice("Copied the relative path", "", false, cx);
+            }
             Action::CopyMarkdown => self.copy_markdown(project, path, window, cx),
             Action::SaveMarkdown => self.save_markdown(project, path, window, cx),
             Action::CopyShareLink => self.copy_share_link(project, path, window, cx),
@@ -1014,6 +1018,12 @@ impl DriveView {
         let text = actions::copy_path_text(&self.facts(project, false), path).ok_or(actions::NO_ROOT)?;
         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
         Ok(json!({ "text": text }))
+    }
+
+    /// Copy relative path: the path inside the project, the same on every machine, so it needs no root.
+    pub fn copy_relative_path(&self, path: &str, cx: &mut App) -> Value {
+        cx.write_to_clipboard(ClipboardItem::new_string(path.to_owned()));
+        json!({ "text": path })
     }
 
     /// Opens New folder inside `dir` (a folder of the project; empty or none: its top).

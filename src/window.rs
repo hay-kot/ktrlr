@@ -2600,6 +2600,9 @@ impl AppWindow {
     fn drive_path_command(&mut self, name: &str, args: &Value, cx: &mut Context<Self>) -> Result<Value, String> {
         let (view, project, path) = self.drive_target(args, cx)?;
         let path = path.or_else(|| view.read(cx).open_document().map(str::to_owned)).unwrap_or_default();
+        if name == "drive.copy_path" && args.get("relative").and_then(Value::as_bool) == Some(true) {
+            return Ok(view.update(cx, |view, cx| view.copy_relative_path(&path, cx)));
+        }
         if name == "drive.reveal" { view.read(cx).reveal(&project, &path) } else { view.update(cx, |view, cx| view.copy_path(&project, &path, cx)) }
     }
 
@@ -16796,6 +16799,7 @@ mod tests {
         assert_eq!(run(cx, "drive.reveal", json!({ "pane": pane, "project": "box/drive/shared", "path": "a.md" })), json!({ "error": "On box" }), "the file is not on this computer");
         assert_eq!(run(cx, "drive.copy_path", json!({ "pane": pane, "path": "a.md" }))["error"], "This machine's daemon is too old to give the path", "no project list, no path to give");
         assert_eq!(run(cx, "drive.reveal", json!({ "pane": "nope" })), json!({ "error": "no Drive pane \"nope\"" }));
+        assert_eq!(run(cx, "drive.copy_path", json!({ "pane": pane, "path": "a.md", "relative": true })), json!({ "text": "a.md" }), "the path inside the project needs no root");
         assert_eq!(run(cx, "drive.expand_all", json!({ "pane": pane })), json!({ "folded": 0 }));
         assert_eq!(run(cx, "drive.collapse_all", json!({ "pane": "nope" })), json!({ "error": "no Drive pane \"nope\"" }));
         assert_eq!(run(cx, "drive.locate", json!({ "pane": pane, "path": "nope.md" }))["error"], "the tree is still loading", "no daemon, no tree");

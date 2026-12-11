@@ -67,6 +67,7 @@ pub enum Action {
     ExpandAll,
     CollapseToOpen,
     ShowInTree,
+    CopyRelativePath,
 }
 
 impl Action {
@@ -87,11 +88,12 @@ impl Action {
             Action::ExpandAll => "expand-all",
             Action::CollapseToOpen => "collapse-to-open",
             Action::ShowInTree => "show-in-tree",
+            Action::CopyRelativePath => "copy-relative-path",
         }
     }
 }
 
-const ALL: [Action; 15] = [
+const ALL: [Action; 16] = [
     Action::NewFolder,
     Action::Rename,
     Action::Move,
@@ -107,6 +109,7 @@ const ALL: [Action; 15] = [
     Action::ExpandAll,
     Action::CollapseToOpen,
     Action::ShowInTree,
+    Action::CopyRelativePath,
 ];
 
 pub fn parse(id: &str) -> Option<Action> {
@@ -198,6 +201,9 @@ pub fn entries(target: &Target, facts: &Facts, top_bar: bool) -> Vec<MenuEntry> 
         Some(_) => MenuEntry::item(Action::CopyPath.id(), "Copy path", None, false),
         None => MenuEntry::disabled("Copy path", None, NO_ROOT),
     });
+    if *target != Target::Root {
+        out.push(MenuEntry::item(Action::CopyRelativePath.id(), "Copy relative path", None, false));
+    }
     if top_bar && facts.markdown && matches!(target, Target::Document(_)) {
         out.push(MenuEntry::item(Action::CopyMarkdown.id(), "Copy as Markdown", None, false));
         out.push(MenuEntry::item(Action::SaveMarkdown.id(), "Save as Markdown\u{2026}", None, false));
@@ -446,9 +452,9 @@ mod tests {
     #[test]
     fn a_folder_offers_everything_and_a_document_no_new_folder() {
         let folder = labels(&entries(&Target::Folder("plans".into()), &facts(), false));
-        assert_eq!(folder, ["New folder here\u{2026}", "Rename", "Move to\u{2026}", "Edit tags\u{2026}", "-", &reveal(), "Copy path", "-", "Delete folder"]);
+        assert_eq!(folder, ["New folder here\u{2026}", "Rename", "Move to\u{2026}", "Edit tags\u{2026}", "-", &reveal(), "Copy path", "Copy relative path", "-", "Delete folder"]);
         let document = labels(&entries(&Target::Document("plans/a.md".into()), &facts(), false));
-        assert_eq!(document, ["Rename", "Move to\u{2026}", "Edit tags\u{2026}", "-", &reveal(), "Copy path", "Send to agent\u{2026}", "-", "Delete"]);
+        assert_eq!(document, ["Rename", "Move to\u{2026}", "Edit tags\u{2026}", "-", &reveal(), "Copy path", "Copy relative path", "Send to agent\u{2026}", "-", "Delete"]);
     }
 
     #[test]
@@ -457,7 +463,21 @@ mod tests {
         let document = Target::Document("plans/a.md".into());
         assert_eq!(
             labels(&entries(&document, &md, true)),
-            ["Rename", "Move to\u{2026}", "Edit tags\u{2026}", "-", "Show in tree", &reveal(), "Copy path", "Copy as Markdown", "Save as Markdown\u{2026}", "Send to agent\u{2026}", "-", "Delete"]
+            [
+                "Rename",
+                "Move to\u{2026}",
+                "Edit tags\u{2026}",
+                "-",
+                "Show in tree",
+                &reveal(),
+                "Copy path",
+                "Copy relative path",
+                "Copy as Markdown",
+                "Save as Markdown\u{2026}",
+                "Send to agent\u{2026}",
+                "-",
+                "Delete"
+            ]
         );
         assert!(!labels(&entries(&document, &md, false)).iter().any(|l| l.contains("as Markdown")), "the tree menu has neither");
         assert!(!labels(&entries(&document, &facts(), true)).iter().any(|l| l.contains("as Markdown")), "an HTML or other file has neither");
@@ -514,6 +534,7 @@ mod tests {
                 "-",
                 &format!("{} (faded: On box)", reveal()),
                 "Copy path",
+                "Copy relative path",
                 "-",
                 "Delete folder (faded: box is offline)",
             ]
@@ -647,7 +668,7 @@ mod tests {
         let doc = Target::Document("a.md".into());
         let shareable = Facts { markdown: true, shareable: true, ..facts() };
         let top = labels(&entries(&doc, &shareable, true));
-        assert_eq!(&top[6..10], ["Copy path", "Copy as Markdown", "Save as Markdown\u{2026}", "Copy share link"], "{top:?}");
+        assert_eq!(&top[6..11], ["Copy path", "Copy relative path", "Copy as Markdown", "Save as Markdown\u{2026}", "Copy share link"], "{top:?}");
         assert!(labels(&entries(&doc, &shareable, false)).contains(&"Copy share link".to_owned()), "the row menu has it too");
         assert!(!labels(&entries(&doc, &facts(), false)).iter().any(|l| l.starts_with("Copy share link")), "an image or other file has nothing to share");
         assert!(!labels(&entries(&Target::Folder("plans".into()), &shareable, false)).iter().any(|l| l.starts_with("Copy share link")));

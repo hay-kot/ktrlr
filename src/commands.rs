@@ -317,8 +317,8 @@ pub const COMMANDS: &[Command] = &[
     ),
     cmd(
         "drive.copy_path",
-        &[opt("pane"), opt("project"), opt("path")],
-        "Copy the absolute path of a Drive item to the clipboard. path defaults to the open document, else the project folder. Answers { text }: the path on the project's own machine, with the machine in front (box:/srv/drive/a.md) when that is not this computer.",
+        &[opt("pane"), opt("project"), opt("path"), opt("relative")],
+        "Copy the absolute path of a Drive item to the clipboard. path defaults to the open document, else the project folder. Answers { text }: the path on the project's own machine, with the machine in front (box:/srv/drive/a.md) when that is not this computer. relative: true copies the path inside the project instead (plans/a.md, as Copy relative path in a row's menu does), which every machine shares.",
     ),
     cmd(
         "drive.collapse_all",

@@ -1335,7 +1335,8 @@ The main ones:
   `confirmed` is true; an agent's call does neither. `drive.reveal {path?}`
   answers `{path}`, and fails with `On <machine>` for a project of another
   machine; `drive.copy_path {path?}` copies the absolute path (with
-  `<machine>:` in front when it is not this computer) and answers `{text}`.
+  `<machine>:` in front when it is not this computer) and answers `{text}`;
+  with `relative: true` it copies the path inside the project instead.
   `drive.collapse_all` folds every folder of the Files tree and `drive.expand_all`
   opens them (both answer `{folded}`); `drive.locate {path?, alone?}` opens the
   folders above the item (default: the open document), puts the tree's cursor on
