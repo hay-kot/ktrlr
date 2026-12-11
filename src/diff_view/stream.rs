@@ -141,8 +141,21 @@ pub type Expanded = HashMap<(String, usize), Opened>;
 pub struct Opened {
     pub rows: Vec<Row>,
     pub spans: Vec<Vec<(Range<usize>, HighlightStyle)>>,
-    /// Nothing is left to open: a gap between hunks reads whole, the last gap until a read comes back short.
+    /// Nothing is left to open: a gap between hunks has no hidden line left, the last gap until a read comes back short.
     pub complete: bool,
+    /// How many of `rows` sit under the hunk above the gap; the rest sit over the hunk below. The last gap has only the first kind.
+    pub down: usize,
+}
+
+/// Which part of a gap's hidden lines one click opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Step {
+    /// The `MORE_LINES` right under the hunk above.
+    Down,
+    /// The `MORE_LINES` right over the hunk below.
+    Up,
+    /// Everything that is left.
+    All,
 }
 
 /// `@@ -a,b +c,d @@`: the newer side's first line and line count.
@@ -157,18 +170,41 @@ fn new_side(hunk: &Hunk) -> Option<(u32, u32)> {
 /// The newer side's lines in gap `gap` that are not shown yet, first to last. The last gap's
 /// end is unknown, so it offers `MORE_LINES` past what is open.
 pub fn gap_lines(hunks: &[Hunk], gap: usize, opened: Option<&Opened>) -> Option<(u32, u32)> {
+    if gap == hunks.len() {
+        return trailing_lines(hunks, opened);
+    }
     let end_of = |h: &Hunk| new_side(h).map(|(start, count)| if count == 0 { start } else { start + count - 1 });
-    let (from, to) = if gap == hunks.len() {
-        let after = opened.and_then(|o| o.rows.last()).map(|r| r.new_line).or_else(|| end_of(hunks.last()?))?;
-        (after + 1, after + MORE_LINES)
-    } else {
-        let from = if gap == 0 { 1 } else { end_of(&hunks[gap - 1])? + 1 };
-        let (start, count) = new_side(&hunks[gap])?;
-        // A hunk that only removes lines sits after line `start`.
-        let to = if count == 0 { start } else { start - 1 };
-        (from, to)
-    };
+    let mut from = if gap == 0 { 1 } else { end_of(&hunks[gap - 1])? + 1 };
+    let (start, count) = new_side(&hunks[gap])?;
+    // A hunk that only removes lines sits after line `start`.
+    let mut to = if count == 0 { start } else { start - 1 };
+    if let Some(o) = opened {
+        let (down, up) = o.rows.split_at(o.down.min(o.rows.len()));
+        from = down.last().map_or(from, |r| r.new_line + 1);
+        to = up.first().map_or(to, |r| r.new_line.saturating_sub(1));
+    }
     (from <= to && !opened.is_some_and(|o| o.complete)).then_some((from, to))
+}
+
+/// The lines one click on `step` reads. The last gap reads on whatever the step.
+pub fn step_lines(hunks: &[Hunk], gap: usize, opened: Option<&Opened>, step: Step) -> Option<(u32, u32)> {
+    let (from, to) = gap_lines(hunks, gap, opened)?;
+    if gap == hunks.len() {
+        return Some((from, to));
+    }
+    match step {
+        Step::Down if gap == 0 => None,
+        Step::Down => Some((from, to.min(from + MORE_LINES - 1))),
+        Step::Up => Some((from.max((to + 1).saturating_sub(MORE_LINES)), to)),
+        Step::All => Some((from, to)),
+    }
+}
+
+fn trailing_lines(hunks: &[Hunk], opened: Option<&Opened>) -> Option<(u32, u32)> {
+    let end_of = |h: &Hunk| new_side(h).map(|(start, count)| if count == 0 { start } else { start + count - 1 });
+    let after = opened.and_then(|o| o.rows.last()).map(|r| r.new_line).or_else(|| end_of(hunks.last()?))?;
+    let (from, to) = (after + 1, after + MORE_LINES);
+    (!opened.is_some_and(|o| o.complete)).then_some((from, to))
 }
 
 /// The files in the order the rail lists them, open folders or not, so the stream reads top to
@@ -250,15 +286,13 @@ pub fn items_with(
                         for gap in 0..=diff.hunks.len() {
                             if opens {
                                 let opened = expanded.get(&(file.path.clone(), gap));
-                                if gap == diff.hunks.len() {
-                                    items.extend((0..opened.map_or(0, |o| o.rows.len())).map(|i| Item::Opened(f, gap, i)));
-                                }
+                                let shown = opened.map_or(0, |o| o.rows.len());
+                                let under_above = if gap == diff.hunks.len() { shown } else { opened.map_or(0, |o| o.down.min(shown)) };
+                                items.extend((0..under_above).map(|i| Item::Opened(f, gap, i)));
                                 if gap_lines(&diff.hunks, gap, opened).is_some() {
                                     items.push(Item::Expand(f, gap));
                                 }
-                                if gap < diff.hunks.len() {
-                                    items.extend((0..opened.map_or(0, |o| o.rows.len())).map(|i| Item::Opened(f, gap, i)));
-                                }
+                                items.extend((under_above..shown).map(|i| Item::Opened(f, gap, i)));
                             }
                             if let Some(hunk) = diff.hunks.get(gap) {
                                 items.push(Item::Hunk(f, gap));
@@ -514,6 +548,23 @@ mod tests {
         assert_eq!(gap_lines(&hunks, 3, Some(&read)), Some((71, 70 + MORE_LINES)), "the next step starts after what is open");
         assert_eq!(gap_lines(&hunks, 1, Some(&Opened { complete: true, ..Opened::default() })), None);
         assert_eq!(gap_lines(&[hunk("@@ -1 +1 @@")], 0, None), None, "a hunk on line 1 has nothing above it");
+    }
+
+    #[test]
+    fn a_step_reads_twenty_lines_next_to_the_hunk_it_starts_from() {
+        let hunks = [hunk("@@ -1,3 +50,4 @@"), hunk("@@ -20,2 +100,3 @@")];
+        assert_eq!(step_lines(&hunks, 0, None, Step::Down), None, "no hunk above the first gap");
+        assert_eq!(step_lines(&hunks, 0, None, Step::Up), Some((30, 49)));
+        assert_eq!(step_lines(&hunks, 1, None, Step::Down), Some((54, 73)));
+        assert_eq!(step_lines(&hunks, 1, None, Step::Up), Some((80, 99)));
+        assert_eq!(step_lines(&hunks, 1, None, Step::All), Some((54, 99)));
+        let opened = Opened { rows: vec![Row { new_line: 54, ..Row::default() }, Row { new_line: 99, ..Row::default() }], down: 1, ..Opened::default() };
+        assert_eq!(gap_lines(&hunks, 1, Some(&opened)), Some((55, 98)), "what is left lies between the two opened sides");
+        assert_eq!(step_lines(&hunks, 1, Some(&opened), Step::Up), Some((79, 98)));
+        assert_eq!(step_lines(&hunks, 2, None, Step::Up), Some((103, 102 + MORE_LINES)), "the last gap reads on whatever the step");
+        let small = [hunk("@@ -1 +5 @@"), hunk("@@ -9 +9 @@")];
+        assert_eq!(step_lines(&small, 1, None, Step::Down), Some((6, 8)), "a gap under the step is read whole");
+        assert_eq!(step_lines(&small, 1, None, Step::Up), Some((6, 8)));
     }
 
     #[test]

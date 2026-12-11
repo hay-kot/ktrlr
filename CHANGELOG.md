@@ -25,6 +25,7 @@
 - The diff's Overview shows agent comments as threads, as GitHub does: the file, "Comment on lines +5 to +7", the code they are about, the comment, the replies, a Reply box and Resolve. A resolved thread folds to one line.
 - The Overview lists commits in their own Commits section, one row each, that folds. A click on a row shows the commit's message.
 - A diff with a description, a review or comments opens on its Overview.
+- Hidden lines between hunks open 20 at a time from either side, or all at once.
 - The Overview's facts column has clear Comparison, Reviews and Your comments headings, and moves above the page's text in a narrow pane.
 
 #### Fixes

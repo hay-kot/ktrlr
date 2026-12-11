@@ -22,7 +22,7 @@ The pane does not stage or commit. To commit, use the branch picker (see [Git an
 
 ## Read the change
 
-Click a file in the list to scroll to it. Click a file's header to fold it. **Show N unchanged lines** opens the lines between hunks. Drag the list's edge to resize it.
+Click a file in the list to scroll to it. Click a file's header to fold it. A short gap between hunks has **Show N unchanged lines**. A longer one has **Expand down** and **Expand up**, which open 20 lines next to the hunk above or below, and **Show all N**. After the last hunk, **Show 20 more lines** opens the next 20. Drag the list's edge to resize it.
 
 Keys, while the pane has the keyboard:
 

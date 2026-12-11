@@ -34,7 +34,7 @@ use data::{
     Target, ViewedMarks,
 };
 use overview::ThreadCode;
-use stream::{At, Expanded, Extras, Item, Note, Opened, Placed, RailRow, Spans};
+use stream::{At, Expanded, Extras, Item, Note, Placed, RailRow, Spans, Step};
 
 pub const VIEW: &str = "diff";
 
@@ -160,7 +160,7 @@ pub struct DiffView {
     spans: HashMap<String, (String, Option<Arc<Spans>>)>,
     /// Unchanged lines opened between hunks, and the gaps being read.
     expanded: Expanded,
-    opening: HashSet<(String, usize)>,
+    opening: HashSet<(String, usize, Step)>,
     items: Vec<Item>,
     list: ListState,
     tree: bool,
@@ -1072,15 +1072,17 @@ impl DiffView {
         cx.notify();
     }
 
-    /// Reads the unchanged lines of a gap: a gap between hunks whole, the end of a file a step at a time.
-    pub fn expand(&mut self, file: usize, gap: usize, cx: &mut Context<Self>) {
+    /// Reads hidden lines of a gap with `diff.context`: a step of them from either side, all that is left, or at the end of a file the next few.
+    pub fn expand(&mut self, file: usize, gap: usize, step: Step, cx: &mut Context<Self>) {
         let Some(path) = self.path_of(file).map(str::to_owned) else { return };
         let Some(diff) = self.loaded.get(&path) else { return };
-        let key = (path.clone(), gap);
-        let Some((from, to)) = stream::gap_lines(&diff.hunks, gap, self.expanded.get(&key)) else { return };
-        if !self.opening.insert(key.clone()) {
+        let Some((from, to)) = stream::step_lines(&diff.hunks, gap, self.expanded.get(&(path.clone(), gap)), step) else { return };
+        // Two reads of one gap would both start from what is open now and could overlap.
+        if self.opening.iter().any(|(p, g, _)| *p == path && *g == gap) {
             return;
         }
+        let key = (path.clone(), gap);
+        self.opening.insert((path.clone(), gap, step));
         let last = gap == diff.hunks.len();
         let (read, source, session, target) = (self.read, self.source.clone(), self.session.clone(), self.target.clone());
         let styles = ktrlr_shell::SyntaxStyles(crate::markdown::highlight::syntax_colors());
@@ -1093,17 +1095,27 @@ impl DiffView {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
-                this.opening.remove(&key);
+                this.opening.remove(&(key.0.clone(), gap, step));
                 if read != this.read {
                     return;
                 }
                 match result {
                     Ok((rows, spans)) => {
                         let asked = (to - from + 1) as usize;
-                        let opened = this.expanded.entry(key).or_insert_with(Opened::default);
-                        opened.complete = !last || rows.len() < asked;
-                        opened.rows.extend(rows);
-                        opened.spans.extend(spans);
+                        let short = rows.len() < asked;
+                        let opened = this.expanded.entry(key.clone()).or_default();
+                        // The last gap grows at its end; the others take the lines between what is open below and above.
+                        let at = if last { opened.rows.len() } else { opened.down.min(opened.rows.len()) };
+                        let count = rows.len();
+                        opened.rows.splice(at..at, rows);
+                        opened.spans.splice(at..at, spans);
+                        if last || step != Step::Up {
+                            opened.down = at + count;
+                        }
+                        let nothing_left = this.loaded.get(&key.0).is_none_or(|d| stream::gap_lines(&d.hunks, gap, this.expanded.get(&key)).is_none());
+                        if let Some(opened) = this.expanded.get_mut(&key) {
+                            opened.complete = short || nothing_left;
+                        }
                     }
                     Err(e) => this.error = Some(e),
                 }
@@ -2482,28 +2494,45 @@ impl DiffView {
         let diff = self.loaded.get(&file.path);
         let lines = diff.and_then(|d| stream::gap_lines(&d.hunks, gap, self.expanded.get(&(file.path.clone(), gap))));
         let last = diff.is_some_and(|d| gap == d.hunks.len());
-        let label = match lines {
-            _ if last => format!("Show {} more lines", stream::MORE_LINES),
-            Some((from, to)) if to == from => "Show 1 unchanged line".to_owned(),
-            Some((from, to)) => format!("Show {} unchanged lines", to - from + 1),
-            None => String::new(),
+        let hidden = lines.map_or(0, |(from, to)| to - from + 1);
+        let busy = self.opening.iter().any(|(p, g, _)| *p == file.path && *g == gap);
+        let control = |name: &'static str, step: Step, icon: Icon, label: String, cx: &mut Context<Self>| {
+            div()
+                .id((name, f * 10_000 + gap))
+                .debug_selector(move || format!("{name}-{f}-{gap}"))
+                .flex()
+                .items_center()
+                .gap(z(8.0))
+                .when(!busy, |d| d.cursor_pointer().hover(|s| s.text_color(c("foreground"))).on_click(cx.listener(move |this, _, _, cx| this.expand(f, gap, step, cx))))
+                .child(ui::icon(icon, 12.0, c("dim")))
+                .child(label)
         };
-        let busy = self.opening.contains(&(file.path.clone(), gap));
+        let mut controls = Vec::new();
+        if last {
+            controls.push(control("diff-expand-all", Step::All, Icon::Expand, format!("Show {} more lines", stream::MORE_LINES), cx));
+        } else if hidden > 0 && hidden <= stream::MORE_LINES {
+            let label = if hidden == 1 { "Show 1 unchanged line".to_owned() } else { format!("Show {hidden} unchanged lines") };
+            controls.push(control("diff-expand-all", Step::All, Icon::Expand, label, cx));
+        } else if hidden > 0 {
+            if gap > 0 {
+                controls.push(control("diff-expand-down", Step::Down, Icon::ArrowDown, "Expand down".to_owned(), cx));
+            }
+            controls.push(control("diff-expand-up", Step::Up, Icon::ArrowUp, "Expand up".to_owned(), cx));
+            controls.push(control("diff-expand-all", Step::All, Icon::Expand, format!("Show all {hidden}"), cx));
+        }
         div()
             .id(("diff-expand", f * 10_000 + gap))
             .debug_selector(move || format!("diff-expand-{f}-{gap}"))
             .flex()
             .items_center()
-            .gap(z(8.0))
+            .gap(z(16.0))
             .h(z(24.0))
             .px(z(12.0))
             .bg(c("diff_hunk"))
             .text_size(z(tokens::text::BODY))
             .text_color(c("dim"))
             .when(busy, |d| d.opacity(tokens::fade::INACTIVE))
-            .when(!busy, |d| d.cursor_pointer().hover(|s| s.text_color(c("foreground"))).on_click(cx.listener(move |this, _, _, cx| this.expand(f, gap, cx))))
-            .child(ui::icon(Icon::Expand, 12.0, c("dim")))
-            .child(label)
+            .children(controls)
     }
 
     fn toolbar(&self, cx: &mut Context<Self>) -> Div {
@@ -2912,7 +2941,6 @@ fn row_coord(row: &Row) -> (Side, u32) {
 /// A row's pointer handlers and whether a selection covers it.
 const ROW_GROUP: &str = "diff-row";
 
-
 /// The Markdown key of a person's comment. A draft's text changes when the person edits it, so the key carries the text too and
 /// an edit draws a new view.
 fn draft_key(comment: &Comment) -> String {
@@ -3099,7 +3127,7 @@ mod tests {
         Base, ChangedFile, Changes, CommentKind, CommentStatus, CommentWrite, CommitInfo, DiffSource, Dismiss, FileDiff, Hunk, ReviewState, Row, RowKind, SendError, SendRequest, SendTarget,
         SendTargets, Sent, Side, Target,
     };
-    use super::stream::{self, Item};
+    use super::stream::{self, Item, Step};
     use super::{DiffView, target_label};
     use crate::ui;
 
@@ -3110,6 +3138,10 @@ mod tests {
         asked: Arc<Mutex<Vec<Vec<String>>>>,
         /// The target of each `diff.changes` call.
         targets: Arc<Mutex<Vec<Target>>>,
+        /// Hunks as `(header, line)` that `diff.files` answers with; two small ones when empty.
+        hunks: Vec<(&'static str, u32)>,
+        /// The last line `diff.context` can read; 12 when 0.
+        file_end: u32,
         /// `(path, from, to)` of each `diff.context` call.
         context: Arc<Mutex<Vec<(String, u32, u32)>>>,
         /// The session's viewed marks, as review.state answers them.
@@ -3162,11 +3194,20 @@ mod tests {
         fn files(&self, _: &str, _: &Target, paths: &[String]) -> Result<Vec<FileDiff>, String> {
             self.asked.lock().unwrap().push(paths.to_vec());
             let hunk = |header: &str, line| Hunk { header: header.into(), rows: vec![Row { kind: RowKind::Addition, old_line: 0, new_line: line, text: "fn a() {}".into() }] };
-            Ok(paths.iter().map(|p| FileDiff { path: p.clone(), state: "text".into(), version: "v1".into(), hunks: vec![hunk("@@ -5 +5 @@", 5), hunk("@@ -9 +9 @@", 9)], error: None }).collect())
+            Ok(paths
+                .iter()
+                .map(|p| FileDiff {
+                    path: p.clone(),
+                    state: "text".into(),
+                    version: "v1".into(),
+                    hunks: if self.hunks.is_empty() { vec![hunk("@@ -5 +5 @@", 5), hunk("@@ -9 +9 @@", 9)] } else { self.hunks.iter().map(|(h, l)| hunk(h, *l)).collect() },
+                    error: None,
+                })
+                .collect())
         }
         fn context(&self, _: &str, _: &Target, path: &str, from: u32, to: u32) -> Result<Vec<Row>, String> {
             self.context.lock().unwrap().push((path.to_owned(), from, to));
-            Ok((from..=to.min(12)).map(|n| Row { kind: RowKind::Context, old_line: n, new_line: n, text: format!("line {n}") }).collect())
+            Ok((from..=to.min(if self.file_end == 0 { 12 } else { self.file_end })).map(|n| Row { kind: RowKind::Context, old_line: n, new_line: n, text: format!("line {n}") }).collect())
         }
         fn branches(&self, _: &str) -> Result<Vec<String>, String> {
             if *self.no_daemon.lock().unwrap() {
@@ -3401,23 +3442,114 @@ mod tests {
     }
 
     #[gpui::test]
-    fn expand_reads_a_gap_between_hunks_whole_and_the_end_a_step_at_a_time(cx: &mut TestAppContext) {
+    fn expand_reads_a_small_gap_whole_and_the_end_a_step_at_a_time(cx: &mut TestAppContext) {
         let fake = Fake { changes: changed(1), ..Fake::default() };
         let asked = fake.context.clone();
         let (view, cx) = open(cx, fake);
-        let expands =
-            |view: &Entity<DiffView>, cx: &mut VisualTestContext| cx.read(|cx| view.read(cx).items.iter().filter_map(|i| if let Item::Expand(_, g) = i { Some(*g) } else { None }).collect::<Vec<_>>());
         assert_eq!(expands(&view, cx), [0, 1, 2], "above the first hunk, between them and after the last");
-        view.update(cx, |v, cx| v.expand(0, 1, cx));
+        view.update(cx, |v, cx| v.expand(0, 1, Step::All, cx));
         cx.run_until_parked();
         assert_eq!(asked.lock().unwrap().last(), Some(&("src/f0000.rs".to_owned(), 6, 8)));
-        assert_eq!(expands(&view, cx), [0, 2], "a gap between hunks opens whole");
-        let opened = cx.read(|cx| view.read(cx).items.iter().filter(|i| matches!(i, Item::Opened(_, 1, _))).count());
-        assert_eq!(opened, 3);
-        view.update(cx, |v, cx| v.expand(0, 2, cx));
+        assert_eq!(expands(&view, cx), [0, 2], "a gap of at most 20 lines opens whole");
+        assert_eq!(opened_in(&view, cx, 1), 3);
+        view.update(cx, |v, cx| v.expand(0, 2, Step::All, cx));
         cx.run_until_parked();
         assert_eq!(asked.lock().unwrap().last(), Some(&("src/f0000.rs".to_owned(), 10, 9 + stream::MORE_LINES)));
         assert_eq!(expands(&view, cx), [0], "the file ended before the step did");
+    }
+
+    fn expands(view: &Entity<DiffView>, cx: &mut VisualTestContext) -> Vec<usize> {
+        cx.read(|cx| view.read(cx).items.iter().filter_map(|i| if let Item::Expand(_, g) = i { Some(*g) } else { None }).collect())
+    }
+
+    fn opened_in(view: &Entity<DiffView>, cx: &mut VisualTestContext, gap: usize) -> usize {
+        cx.read(|cx| view.read(cx).items.iter().filter(|i| matches!(i, Item::Opened(_, g, _) if *g == gap)).count())
+    }
+
+    /// The line numbers of the opened rows of `gap`, in the order the stream draws them, with `None` where the gap row sits.
+    fn gap_layout(view: &Entity<DiffView>, cx: &mut VisualTestContext, gap: usize) -> Vec<Option<u32>> {
+        cx.read(|cx| {
+            let v = view.read(cx);
+            v.items
+                .iter()
+                .filter_map(|i| match i {
+                    Item::Expand(_, g) if *g == gap => Some(None),
+                    Item::Opened(_, g, r) if *g == gap => v.expanded.get(&("src/f0000.rs".to_owned(), gap)).and_then(|o| o.rows.get(*r)).map(|row| Some(row.new_line)),
+                    _ => None,
+                })
+                .collect()
+        })
+    }
+
+    fn lines(range: std::ops::RangeInclusive<u32>) -> Vec<Option<u32>> {
+        range.map(Some).collect()
+    }
+
+    #[gpui::test]
+    fn a_big_gap_opens_from_either_side_a_step_at_a_time_then_whole(cx: &mut TestAppContext) {
+        let fake = Fake { changes: changed(1), hunks: vec![("@@ -50 +50 @@", 50), ("@@ -100 +100 @@", 100)], file_end: 200, ..Fake::default() };
+        let asked = fake.context.clone();
+        let (view, cx) = open(cx, fake);
+        let last_ask = || asked.lock().unwrap().last().map(|(_, from, to)| (*from, *to));
+        // Gap 1 hides lines 51 to 99.
+        view.update(cx, |v, cx| v.expand(0, 1, Step::Down, cx));
+        cx.run_until_parked();
+        assert_eq!(last_ask(), Some((51, 70)), "down reads the lines under the hunk above");
+        let mut layout = lines(51..=70);
+        layout.push(None);
+        assert_eq!(gap_layout(&view, cx, 1), layout, "they sit before the gap row");
+        let remaining = |cx: &mut VisualTestContext| {
+            cx.read(|cx| {
+                let v = view.read(cx);
+                stream::gap_lines(&v.loaded["src/f0000.rs"].hunks, 1, v.expanded.get(&("src/f0000.rs".to_owned(), 1)))
+            })
+        };
+        assert_eq!(remaining(cx), Some((71, 99)), "the count drops by 20");
+        view.update(cx, |v, cx| v.expand(0, 1, Step::Up, cx));
+        cx.run_until_parked();
+        assert_eq!(last_ask(), Some((80, 99)), "up reads the lines over the hunk below");
+        let mut layout = lines(51..=70);
+        layout.push(None);
+        layout.extend(lines(80..=99));
+        assert_eq!(gap_layout(&view, cx, 1), layout, "they sit after the gap row");
+        assert_eq!(remaining(cx), Some((71, 79)), "9 lines are left: one control opens them");
+        view.update(cx, |v, cx| v.expand(0, 1, Step::All, cx));
+        cx.run_until_parked();
+        assert_eq!(last_ask(), Some((71, 79)), "show all asks for exactly the rest");
+        assert_eq!(gap_layout(&view, cx, 1), lines(51..=99), "the gap row is gone and the lines run on");
+    }
+
+    #[gpui::test]
+    fn the_leading_gap_opens_up_but_not_down_and_show_all_reads_the_rest(cx: &mut TestAppContext) {
+        let fake = Fake { changes: changed(1), hunks: vec![("@@ -50 +50 @@", 50), ("@@ -100 +100 @@", 100)], file_end: 200, ..Fake::default() };
+        let asked = fake.context.clone();
+        let (view, cx) = open(cx, fake);
+        view.update(cx, |v, cx| v.expand(0, 0, Step::Down, cx));
+        cx.run_until_parked();
+        assert!(asked.lock().unwrap().is_empty(), "nothing sits above the first hunk to open down from");
+        view.update(cx, |v, cx| v.expand(0, 0, Step::Up, cx));
+        cx.run_until_parked();
+        assert_eq!(asked.lock().unwrap().last().map(|(_, from, to)| (*from, *to)), Some((30, 49)));
+        let mut layout = vec![None];
+        layout.extend(lines(30..=49));
+        assert_eq!(gap_layout(&view, cx, 0), layout);
+        view.update(cx, |v, cx| v.expand(0, 0, Step::All, cx));
+        cx.run_until_parked();
+        assert_eq!(asked.lock().unwrap().last().map(|(_, from, to)| (*from, *to)), Some((1, 29)));
+        assert_eq!(gap_layout(&view, cx, 0), lines(1..=49));
+    }
+
+    #[gpui::test]
+    fn the_last_gap_keeps_stepping_by_twenty(cx: &mut TestAppContext) {
+        let fake = Fake { changes: changed(1), hunks: vec![("@@ -50 +50 @@", 50), ("@@ -100 +100 @@", 100)], file_end: 200, ..Fake::default() };
+        let asked = fake.context.clone();
+        let (view, cx) = open(cx, fake);
+        for expected in [(101, 120), (121, 140)] {
+            view.update(cx, |v, cx| v.expand(0, 2, Step::Down, cx));
+            cx.run_until_parked();
+            assert_eq!(asked.lock().unwrap().last().map(|(_, from, to)| (*from, *to)), Some(expected));
+        }
+        assert_eq!(gap_layout(&view, cx, 2), [lines(101..=140), vec![None]].concat());
     }
 
     #[gpui::test]

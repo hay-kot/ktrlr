@@ -984,8 +984,10 @@ The main ones:
   Branch (against the default branch or a ref from `ktrl diff branches`),
   Uncommitted, Staged, Unstaged, Last commit or A commit of the branch; the tab
   keeps the choice. `diff.target {base?, against?, commit?, pane?}` does the
-  same from a script. "Show N unchanged lines" between hunks opens the lines in
-  between (`ktrl diff context`), and after the last hunk 20 more at a time.
+  same from a script. A gap of up to 20 hidden lines between hunks opens whole with "Show N
+  unchanged lines"; a bigger one offers "Expand down" and "Expand up" (20 lines
+  from the hunk above or below) and "Show all N" (`ktrl diff context`). After the
+  last hunk "Show 20 more lines" opens 20 at a time.
   Keys (`view:diff` in keys.json, while the file list or the stream has the
   keyboard): `j`/`k` `diff.next_file`/`diff.prev_file`, `n`/`shift-n`
   `diff.next_hunk`/`diff.prev_hunk`, `[`/`]` `diff.prev_commit` (older) and
