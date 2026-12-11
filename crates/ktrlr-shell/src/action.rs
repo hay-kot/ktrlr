@@ -23,8 +23,6 @@
 //! The two are different levels, and a script that only had the first would
 //! have to reimplement the second badly.
 
-use std::any::Any;
-
 use gpui::{Action, SharedString};
 
 /// One action named by a script.
@@ -89,13 +87,4 @@ impl Action for ShellAction {
         })?;
         Ok(Box::new(Self::new(id.to_owned())))
     }
-}
-
-/// Reads the script id out of an action a listener was handed.
-///
-/// A listener registered through GPUI's typed builder already receives a
-/// `&ShellAction`; this exists for the boxed path, where what arrives is a
-/// `&dyn Action` that may well be one of the host's own.
-pub fn script_id(action: &dyn Any) -> Option<&str> {
-    action.downcast_ref::<ShellAction>().map(ShellAction::id)
 }
