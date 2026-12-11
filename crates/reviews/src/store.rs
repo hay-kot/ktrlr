@@ -4,8 +4,8 @@ use gitdiff::Side;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 
 use crate::model::{
-    AuthorKind, Comment, CommentKind, CommentStatus, DocRef, LOCAL_MACHINE, ListFilter, NewDraftComment, NewReview, Reply, Review, ReviewError, ReviewState, ReviewStatus, Severity, Subject, Summary,
-    Timestamp, Viewed,
+    AuthorKind, Comment, CommentKind, CommentStatus, Description, DocRef, LOCAL_MACHINE, ListFilter, NewDraftComment, NewReview, Reply, Review, ReviewError, ReviewState, ReviewStatus, Severity,
+    Subject, Summary, Timestamp, Viewed,
 };
 
 pub(crate) const REVIEW_PREFIX: &str = "rv-";
@@ -66,12 +66,16 @@ ALTER TABLE review_comments ADD COLUMN cloud TEXT;
 ALTER TABLE review_comments ADD COLUMN remote_id TEXT;
 CREATE INDEX reviews_remote ON reviews(machine, project, doc_path, remote_id) WHERE remote_id IS NOT NULL;
 ",
+    "
+ALTER TABLE reviews ADD COLUMN description TEXT NOT NULL DEFAULT '';
+",
 ];
 
 pub(crate) const REVIEW_COLUMNS: &str = "id, machine, session_id, repo, author_kind, author, agent, author_session, head, target, summary, status, created_at, sent_at, subject, project, doc_path";
-/// What `row_to_review` reads: the inserted columns and `cloud`, which only a pulled Ktrlr Cloud thread writes.
+/// What `row_to_review` reads: the inserted columns, `cloud`, which only a pulled Ktrlr Cloud thread writes, and
+/// `description`, which only an agent's review of a diff writes.
 pub(crate) const REVIEW_SELECT: &str =
-    "id, machine, session_id, repo, author_kind, author, agent, author_session, head, target, summary, status, created_at, sent_at, subject, project, doc_path, cloud";
+    "id, machine, session_id, repo, author_kind, author, agent, author_session, head, target, summary, status, created_at, sent_at, subject, project, doc_path, cloud, description";
 pub(crate) const COMMENT_COLUMNS: &str = "id, review_id, parent_id, kind, path, start_side, start_line, end_side, end_line, quote, version, text, severity, status, target, created_at";
 /// What `row_to_comment` reads: the inserted columns, `region`, which only a Drive image's comment writes, `anchor`,
 /// which only a Drive HTML document's comment writes, and `cloud`, which only a pulled Ktrlr Cloud comment writes.
@@ -113,7 +117,7 @@ impl Store {
         let tx = self.conn.transaction()?;
         let target = serde_json::to_string(&new.target).expect("a target serializes");
         tx.execute(
-            &format!("INSERT INTO reviews ({REVIEW_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'diff', NULL, NULL)"),
+            &format!("INSERT INTO reviews ({REVIEW_COLUMNS}, description) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'diff', NULL, NULL, ?)"),
             params![
                 id,
                 LOCAL_MACHINE,
@@ -127,7 +131,8 @@ impl Store {
                 target,
                 new.summary,
                 ReviewStatus::Open.as_str(),
-                created_at.0
+                created_at.0,
+                new.description
             ],
         )?;
         for (seq, (comment, comment_id)) in new.comments.iter().zip(&comment_ids).enumerate() {
@@ -217,7 +222,20 @@ impl Store {
         }
         let mut stmt = self.conn.prepare("SELECT path, version FROM review_viewed WHERE machine = ? AND session_id = ? ORDER BY path")?;
         let viewed = stmt.query_map(params![LOCAL_MACHINE, session], |row| Ok(Viewed { path: row.get(0)?, version: row.get(1)? }))?.collect::<Result<_, _>>()?;
-        Ok(ReviewState { machine: LOCAL_MACHINE.to_owned(), session: session.to_owned(), draft, open, replies, viewed, unseen: self.unseen(session)? })
+        Ok(ReviewState { machine: LOCAL_MACHINE.to_owned(), session: session.to_owned(), draft, open, replies, viewed, unseen: self.unseen(session)?, description: self.description(session)? })
+    }
+
+    fn description(&self, session: &str) -> Result<Option<Description>, ReviewError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, author, agent, head, created_at, description FROM reviews
+                 WHERE machine = ? AND session_id = ? AND subject = 'diff' AND author_kind = 'agent' AND description != ''
+                 ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                params![LOCAL_MACHINE, session],
+                |row| Ok(Description { review: row.get(0)?, author: row.get(1)?, agent: row.get(2)?, head: row.get(3)?, created_at: Timestamp(row.get(4)?), text: row.get(5)? }),
+            )
+            .optional()?)
     }
 
     /// The answers under the open comments of `open`, oldest first. The person's unsent replies are left out: they are in the draft.
@@ -644,6 +662,7 @@ pub(crate) fn row_to_review(row: &rusqlite::Row<'_>) -> rusqlite::Result<Review>
         },
         marked: None,
         cloud: row.get::<_, Option<String>>(17)?.map(|c| serde_json::from_str(&c).map_err(|e| bad(17, format!("unreadable cloud thread: {e}")))).transpose()?,
+        description: row.get(18)?,
     })
 }
 
@@ -734,6 +753,7 @@ mod tests {
             head: "abc".into(),
             target: Target::default(),
             summary: "summary".into(),
+            description: String::new(),
             comments,
         }
     }
@@ -840,6 +860,23 @@ mod tests {
         assert_eq!(store.summary("s-1").unwrap().open, 0);
         store.dismiss_review("s-1", &put.id).unwrap();
         assert!(store.state("s-1").unwrap().open.is_empty());
+    }
+
+    #[test]
+    fn an_agent_review_keeps_its_description_and_a_draft_has_none() {
+        let (mut store, _) = store();
+        let description = "Limits login tries.\n\n```mermaid\nflowchart LR\n  A --> B\n```";
+        let put = store.insert_agent_review(NewReview { description: description.into(), ..review("s-1", "claude", vec![]) }).unwrap();
+        assert_eq!(put.description, description);
+        assert_eq!(store.state("s-1").unwrap().open[0].description, description);
+        assert_eq!(store.get(&put.id).unwrap().description, description);
+        assert_eq!(store.state("s-1").unwrap().description.map(|d| (d.review, d.text)), Some((put.id.clone(), description.to_owned())));
+        store.dismiss_review("s-1", &put.id).unwrap();
+        assert_eq!(store.state("s-1").unwrap().description.map(|d| d.review), Some(put.id.clone()), "the description stays after its review ends");
+        let newer = store.insert_agent_review(NewReview { description: "Newer.".into(), ..review("s-1", "codex", vec![]) }).unwrap();
+        store.insert_agent_review(review("s-1", "pi", vec![])).unwrap();
+        assert_eq!(store.state("s-1").unwrap().description.map(|d| d.review), Some(newer.id), "the newest review that wrote one wins");
+        assert_eq!(store.state("s-2").unwrap().description, None);
     }
 
     #[test]

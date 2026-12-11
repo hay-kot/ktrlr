@@ -211,7 +211,7 @@ ktrlr do file.edit --session box/s-2 --path src/main.rs --line 12
 An agent puts a review of the session's branch with `ktrl review put` (the review's
 comments sit on rows of the same diff); `ktrl review state <session>` and `ktrl review
 list --repo owner/repo` read them. The diff pane shows them: the Overview page (`diff.overview` opens and closes it; the file list's
-Overview row does too) describes the branch by its commit messages beside a facts column and lists every comment, and each comment is a card under its rows in the Branch comparison. `diff.walk` steps
+Overview row does too; a diff with a description, a review or comments opens on it) shows the branch's description (`review.put`'s `description`, the newest one), its commits and every review's comments as threads with the rows they are about, beside a facts column, and each comment is a card under its rows in the Branch comparison. `diff.walk` steps
 through the comments (`diff.next_comment`, `diff.prev_comment`, `diff.dismiss`, `diff.stop_walk`, which also closes the Overview).
 The person's own comments are the session's draft: `diff.comment {path, line, end_line?, side?, text?}` (or `kind: file`),
 `diff.note {path?, text?}` and `diff.reply {comment?, text?}` open a comment box (or save at once with `text`), and

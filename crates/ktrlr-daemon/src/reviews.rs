@@ -339,6 +339,7 @@ fn put(inner: &Arc<Inner>, caller: Option<&Caller>, input: &ReviewPutIn) -> Resu
         head: changes.head.clone(),
         target: changes.resolved.clone(),
         summary: input.summary_text().to_owned(),
+        description: input.description_text().to_owned(),
         comments: stored,
     };
     let mut state = inner.state();

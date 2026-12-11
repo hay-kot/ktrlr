@@ -23,6 +23,8 @@ pub const MAX_AUTHOR: usize = 80;
 pub const MAX_AGENT: usize = 40;
 pub const MAX_TEXT: usize = 8000;
 pub const MAX_SUMMARY: usize = 8000;
+/// A description holds diagrams as well as prose, so it may run longer than a summary.
+pub const MAX_DESCRIPTION: usize = 16000;
 /// The most rows one comment quotes.
 pub const MAX_QUOTED_ROWS: usize = 200;
 pub const DEFAULT_LIST_LIMIT: usize = 50;
@@ -87,10 +89,16 @@ pub struct ReviewPutIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub agent: Option<String>,
-    /// What the review found, as Markdown, ending with a verdict. At most 8000 characters. A review needs a summary or a comment.
+    /// What the review found, as Markdown, ending with a verdict. At most 8000 characters. A review needs a summary, a description or a comment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub summary: Option<String>,
+    /// What the branch changes and why, as Markdown, like a pull request's description: a few lines on what changed and why,
+    /// Mermaid diagrams of the behavior or structure before and after, then risks and notes. The diff pane's Overview shows it
+    /// above the commits. At most 16000 characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub description: Option<String>,
     /// The comments. `ktrl review put --input` reads them as JSON.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[arg(skip)]
@@ -100,6 +108,10 @@ pub struct ReviewPutIn {
 impl ReviewPutIn {
     pub fn summary_text(&self) -> &str {
         self.summary.as_deref().map_or("", str::trim)
+    }
+
+    pub fn description_text(&self) -> &str {
+        self.description.as_deref().map_or("", str::trim)
     }
 
     pub fn author_text(&self) -> Option<&str> {
@@ -123,11 +135,14 @@ impl Validate for ReviewPutIn {
         if self.summary_text().len() > MAX_SUMMARY {
             problems.push(format!("summary is longer than {MAX_SUMMARY} characters"));
         }
+        if self.description_text().len() > MAX_DESCRIPTION {
+            problems.push(format!("description is longer than {MAX_DESCRIPTION} characters"));
+        }
         if self.comments.len() > MAX_COMMENTS {
             problems.push(format!("a review holds at most {MAX_COMMENTS} comments; it has {}", self.comments.len()));
         }
-        if self.summary_text().is_empty() && self.comments.is_empty() {
-            problems.push("a review needs a summary or at least one comment".to_owned());
+        if self.summary_text().is_empty() && self.description_text().is_empty() && self.comments.is_empty() {
+            problems.push("a review needs a summary, a description or at least one comment".to_owned());
         }
         for (index, input) in self.comments.iter().enumerate() {
             let comment = input.normalized();
@@ -164,10 +179,12 @@ impl Op for ReviewPut {
                    Each comment names a file in the branch diff (see diff.changes) and, unless kind is file, the lines: start_line and optionally end_line, \
                    numbered as the branch's file has them, or as the base had them with start_side deletions. The lines must be rows of the diff: changed lines or their context. \
                    Write text for the agent that will act on it: the problem, the proof, the fix. severity is issue, suggestion (default) or note. \
+                   description is the branch's description for the person, shown on the diff's Overview: what changed and why in a few lines, \
+                   then ```mermaid diagrams of the behavior or structure before and after, then risks and notes. \
                    A refused review stores nothing and lists every comment to fix; put again. \
                    The review is of the calling session unless session names another. A session on the default branch has no branch diff and is refused. \
                    From the command line, give the review as JSON on a file or stdin: `ktrl review put --input - <<'EOF'\n{\"summary\":\"Verdict: REQUEST CHANGES.\",\"comments\":[{\"path\":\"src/auth.rs\",\"start_line\":45,\"severity\":\"issue\",\"text\":\"The error is swallowed.\"}]}\nEOF`. \
-                   Limits: 200 comments per review, 8000 characters in each comment's text and in the summary, 200 rows in a comment's run of lines.",
+                   Limits: 200 comments per review, 8000 characters in each comment's text and in the summary, 16000 in the description, 200 rows in a comment's run of lines.",
     };
     type In = ReviewPutIn;
     type Out = Review;
@@ -845,10 +862,12 @@ mod tests {
     }
 
     #[test]
-    fn a_review_needs_a_summary_or_a_comment_and_stays_within_limits() {
-        assert!(put(serde_json::json!({})).validate().unwrap_err().message.contains("needs a summary or at least one comment"));
-        assert!(put(serde_json::json!({"summary": "  "})).validate().is_err());
+    fn a_review_needs_a_summary_a_description_or_a_comment_and_stays_within_limits() {
+        assert!(put(serde_json::json!({})).validate().unwrap_err().message.contains("needs a summary, a description or at least one comment"));
+        assert!(put(serde_json::json!({"summary": "  ", "description": "\n"})).validate().is_err());
         assert!(put(serde_json::json!({"summary": "Verdict: fine."})).validate().is_ok());
+        assert!(put(serde_json::json!({"description": "What changed."})).validate().is_ok());
+        assert!(put(serde_json::json!({"description": "x".repeat(MAX_DESCRIPTION + 1)})).validate().unwrap_err().message.contains("description is longer than 16000"));
         let many = vec![serde_json::json!({"path": "a.rs", "start_line": 1, "text": "x"}); MAX_COMMENTS + 1];
         assert!(put(serde_json::json!({"comments": many})).validate().unwrap_err().message.contains("at most 200 comments"));
         let long = "x".repeat(MAX_TEXT + 1);

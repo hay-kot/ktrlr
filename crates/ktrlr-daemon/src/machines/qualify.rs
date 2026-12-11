@@ -1056,6 +1056,9 @@ fn review_state(machine: &str, state: &mut Value) {
         qualify_field(machine, reply, "review");
         qualify_id_field(machine, reply, "parent");
     }
+    if let Some(description) = state.get_mut("description").filter(|d| d.is_object()) {
+        qualify_field(machine, description, "review");
+    }
 }
 
 /// A row of the `inbox` snapshot.
@@ -1308,6 +1311,13 @@ mod tests {
         let mut relayed = json!({"method": "event", "params": {"seq": 1, "machine": "box", "type": "session.deleted", "data": {"id": "box/s-1"}}});
         own_event(&mut relayed);
         assert_eq!(relayed["params"]["data"]["id"], "box/s-1");
+    }
+
+    #[test]
+    fn a_review_states_description_names_its_review_on_its_machine() {
+        let mut state = json!({"machine": "local", "session": "s-1", "open": [], "replies": [], "viewed": [], "unseen": false, "description": {"review": "rv-1", "text": "t"}});
+        reply("box", "review.state", &mut state);
+        assert_eq!((state["session"].as_str(), state["description"]["review"].as_str()), (Some("box/s-1"), Some("box/rv-1")));
     }
 
     #[test]

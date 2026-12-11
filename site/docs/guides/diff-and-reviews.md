@@ -93,7 +93,13 @@ When an agent reviews a session's branch, the session's row in the sidebar gets 
 
 In the **Branch** comparison, each open comment is a card under its rows. It shows the agent, its weight (**issue**, **suggestion** or **note**) and the lines, such as **L17**. A card whose rows changed since the agent wrote it says it is outdated. The **X** dismisses it.
 
-The **Overview** row (or <kbd>r</kbd>) opens a pull-request-style summary: the commits, each review's summary with **Dismiss all**, and every comment. Click a comment to open it in the diff. <kbd>Esc</kbd> closes the Overview.
+The **Overview** row (or <kbd>r</kbd>) opens a pull-request-style page. A diff with a review, a description or comments opens on it, until you move to a file. The page shows:
+
+- **Description**: what the branch changes and why, with before and after diagrams, as the newest review wrote it.
+- **Commits**: one row per commit. Click a row to read its message, or the heading to fold the section.
+- Each review: the agent, when it reviewed, its verdict and summary, and **Dismiss all**. Each comment is a thread, as on GitHub: the file, the lines ("Comment on lines +5 to +7"), the code it is about, the comment and its replies. **Reply** answers it and **Resolve** dismisses it, so it is not sent. A resolved thread folds to one line.
+
+Click a thread's file or lines to open it in the diff. The facts column beside the page has the counts, the reviewers and **Walk**; in a narrow pane it sits above the description. <kbd>Esc</kbd> closes the Overview.
 
 To step through the comments, press <kbd>w</kbd> or click **Walk**. <kbd>n</kbd> and <kbd>p</kbd> move, <kbd>d</kbd> dismisses, <kbd>r</kbd> replies and <kbd>Esc</kbd> stops.
 
@@ -121,6 +127,8 @@ ktrl review put --input - <<'EOF'
 {"session": "login-limit", "summary": "Verdict: REQUEST CHANGES.", "comments": [{"path": "src/limits.rs", "start_line": 17, "severity": "issue", "text": "bursted never resets, so a client keeps the lower ceiling."}]}
 EOF
 ```
+
+Add `"description"` to give the branch a description for the Overview: a few lines on what changed and why, `mermaid` diagrams of the behavior before and after, then risks. The newest description wins.
 
 Every put adds a review. A session on the default branch has no branch diff, and its review is refused.
 

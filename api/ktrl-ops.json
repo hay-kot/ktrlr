@@ -12332,6 +12332,10 @@
               "created_at": {
                 "$ref": "#/$defs/Timestamp"
               },
+              "description": {
+                "description": "What the branch changes and why, as Markdown with Mermaid diagrams: the pull-request description an agent's review\nof a diff writes. Empty for every other review.",
+                "type": "string"
+              },
               "doc": {
                 "anyOf": [
                   {
@@ -13052,6 +13056,10 @@
               "created_at": {
                 "$ref": "#/$defs/Timestamp"
               },
+              "description": {
+                "description": "What the branch changes and why, as Markdown with Mermaid diagrams: the pull-request description an agent's review\nof a diff writes. Empty for every other review.",
+                "type": "string"
+              },
               "doc": {
                 "anyOf": [
                   {
@@ -13729,6 +13737,10 @@
               },
               "created_at": {
                 "$ref": "#/$defs/Timestamp"
+              },
+              "description": {
+                "description": "What the branch changes and why, as Markdown with Mermaid diagrams: the pull-request description an agent's review\nof a diff writes. Empty for every other review.",
+                "type": "string"
               },
               "doc": {
                 "anyOf": [
@@ -14482,6 +14494,10 @@
               },
               "created_at": {
                 "$ref": "#/$defs/Timestamp"
+              },
+              "description": {
+                "description": "What the branch changes and why, as Markdown with Mermaid diagrams: the pull-request description an agent's review\nof a diff writes. Empty for every other review.",
+                "type": "string"
               },
               "doc": {
                 "anyOf": [
@@ -16600,6 +16616,10 @@
               },
               "created_at": {
                 "$ref": "#/$defs/Timestamp"
+              },
+              "description": {
+                "description": "What the branch changes and why, as Markdown with Mermaid diagrams: the pull-request description an agent's review\nof a diff writes. Empty for every other review.",
+                "type": "string"
               },
               "doc": {
                 "anyOf": [
@@ -35204,6 +35224,41 @@
             ],
             "type": "string"
           },
+          "Description": {
+            "description": "A branch's description and the review that wrote it.",
+            "properties": {
+              "agent": {
+                "type": "string"
+              },
+              "author": {
+                "type": "string"
+              },
+              "created_at": {
+                "$ref": "#/$defs/Timestamp"
+              },
+              "head": {
+                "description": "The session's HEAD commit when it was written.",
+                "type": "string"
+              },
+              "review": {
+                "description": "The review that wrote it: `rv-xxxxxxxx`, `box/rv-xxxxxxxx` for another machine's.",
+                "type": "string"
+              },
+              "text": {
+                "description": "Markdown with Mermaid diagrams.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "review",
+              "author",
+              "agent",
+              "head",
+              "created_at",
+              "text"
+            ],
+            "type": "object"
+          },
           "DocRef": {
             "description": "A document in a Drive project.",
             "properties": {
@@ -35472,6 +35527,10 @@
               "created_at": {
                 "$ref": "#/$defs/Timestamp"
               },
+              "description": {
+                "description": "What the branch changes and why, as Markdown with Mermaid diagrams: the pull-request description an agent's review\nof a diff writes. Empty for every other review.",
+                "type": "string"
+              },
               "doc": {
                 "anyOf": [
                   {
@@ -35669,6 +35728,17 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "description": "What a session's review view needs.",
         "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Description"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The branch's description: the newest one an agent's review of the diff wrote, whatever became of that review since, so\nit stays after the review's threads are resolved or sent."
+          },
           "draft": {
             "anyOf": [
               {
@@ -36096,6 +36166,41 @@
             ],
             "type": "string"
           },
+          "Description": {
+            "description": "A branch's description and the review that wrote it.",
+            "properties": {
+              "agent": {
+                "type": "string"
+              },
+              "author": {
+                "type": "string"
+              },
+              "created_at": {
+                "$ref": "#/$defs/Timestamp"
+              },
+              "head": {
+                "description": "The session's HEAD commit when it was written.",
+                "type": "string"
+              },
+              "review": {
+                "description": "The review that wrote it: `rv-xxxxxxxx`, `box/rv-xxxxxxxx` for another machine's.",
+                "type": "string"
+              },
+              "text": {
+                "description": "Markdown with Mermaid diagrams.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "review",
+              "author",
+              "agent",
+              "head",
+              "created_at",
+              "text"
+            ],
+            "type": "object"
+          },
           "DocRef": {
             "description": "A document in a Drive project.",
             "properties": {
@@ -36364,6 +36469,10 @@
               "created_at": {
                 "$ref": "#/$defs/Timestamp"
               },
+              "description": {
+                "description": "What the branch changes and why, as Markdown with Mermaid diagrams: the pull-request description an agent's review\nof a diff writes. Empty for every other review.",
+                "type": "string"
+              },
               "doc": {
                 "anyOf": [
                   {
@@ -36561,6 +36670,17 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "description": "What a session's review view needs.",
         "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Description"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The branch's description: the newest one an agent's review of the diff wrote, whatever became of that review since, so\nit stays after the review's threads are resolved or sent."
+          },
           "draft": {
             "anyOf": [
               {
@@ -37216,6 +37336,10 @@
               "created_at": {
                 "$ref": "#/$defs/Timestamp"
               },
+              "description": {
+                "description": "What the branch changes and why, as Markdown with Mermaid diagrams: the pull-request description an agent's review\nof a diff writes. Empty for every other review.",
+                "type": "string"
+              },
               "doc": {
                 "anyOf": [
                   {
@@ -37423,7 +37547,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Stores a review of the session's branch against the default branch (or its base) on the session's machine, for the person to read and act on. Every put adds a review: a later put never replaces an earlier one, so put the whole review once. Each comment names a file in the branch diff (see diff.changes) and, unless kind is file, the lines: start_line and optionally end_line, numbered as the branch's file has them, or as the base had them with start_side deletions. The lines must be rows of the diff: changed lines or their context. Write text for the agent that will act on it: the problem, the proof, the fix. severity is issue, suggestion (default) or note. A refused review stores nothing and lists every comment to fix; put again. The review is of the calling session unless session names another. A session on the default branch has no branch diff and is refused. From the command line, give the review as JSON on a file or stdin: `ktrl review put --input - <<'EOF'\n{\"summary\":\"Verdict: REQUEST CHANGES.\",\"comments\":[{\"path\":\"src/auth.rs\",\"start_line\":45,\"severity\":\"issue\",\"text\":\"The error is swallowed.\"}]}\nEOF`. Limits: 200 comments per review, 8000 characters in each comment's text and in the summary, 200 rows in a comment's run of lines.",
+      "guidance": "Stores a review of the session's branch against the default branch (or its base) on the session's machine, for the person to read and act on. Every put adds a review: a later put never replaces an earlier one, so put the whole review once. Each comment names a file in the branch diff (see diff.changes) and, unless kind is file, the lines: start_line and optionally end_line, numbered as the branch's file has them, or as the base had them with start_side deletions. The lines must be rows of the diff: changed lines or their context. Write text for the agent that will act on it: the problem, the proof, the fix. severity is issue, suggestion (default) or note. description is the branch's description for the person, shown on the diff's Overview: what changed and why in a few lines, then ```mermaid diagrams of the behavior or structure before and after, then risks and notes. A refused review stores nothing and lists every comment to fix; put again. The review is of the calling session unless session names another. A session on the default branch has no branch diff and is refused. From the command line, give the review as JSON on a file or stdin: `ktrl review put --input - <<'EOF'\n{\"summary\":\"Verdict: REQUEST CHANGES.\",\"comments\":[{\"path\":\"src/auth.rs\",\"start_line\":45,\"severity\":\"issue\",\"text\":\"The error is swallowed.\"}]}\nEOF`. Limits: 200 comments per review, 8000 characters in each comment's text and in the summary, 16000 in the description, 200 rows in a comment's run of lines.",
       "input_schema": {
         "$defs": {
           "CommentInput": {
@@ -37568,6 +37692,13 @@
             },
             "type": "array"
           },
+          "description": {
+            "description": "What the branch changes and why, as Markdown, like a pull request's description: a few lines on what changed and why,\nMermaid diagrams of the behavior or structure before and after, then risks and notes. The diff pane's Overview shows it\nabove the commits. At most 16000 characters.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "session": {
             "description": "The session to review: its id (`box/s-1a2b` for another machine's), name or slug. Default: the calling session.",
             "type": [
@@ -37576,7 +37707,7 @@
             ]
           },
           "summary": {
-            "description": "What the review found, as Markdown, ending with a verdict. At most 8000 characters. A review needs a summary or a comment.",
+            "description": "What the review found, as Markdown, ending with a verdict. At most 8000 characters. A review needs a summary, a description or a comment.",
             "type": [
               "string",
               "null"
@@ -38118,6 +38249,10 @@
           "created_at": {
             "$ref": "#/$defs/Timestamp"
           },
+          "description": {
+            "description": "What the branch changes and why, as Markdown with Mermaid diagrams: the pull-request description an agent's review\nof a diff writes. Empty for every other review.",
+            "type": "string"
+          },
           "doc": {
             "anyOf": [
               {
@@ -38568,6 +38703,41 @@
             ],
             "type": "string"
           },
+          "Description": {
+            "description": "A branch's description and the review that wrote it.",
+            "properties": {
+              "agent": {
+                "type": "string"
+              },
+              "author": {
+                "type": "string"
+              },
+              "created_at": {
+                "$ref": "#/$defs/Timestamp"
+              },
+              "head": {
+                "description": "The session's HEAD commit when it was written.",
+                "type": "string"
+              },
+              "review": {
+                "description": "The review that wrote it: `rv-xxxxxxxx`, `box/rv-xxxxxxxx` for another machine's.",
+                "type": "string"
+              },
+              "text": {
+                "description": "Markdown with Mermaid diagrams.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "review",
+              "author",
+              "agent",
+              "head",
+              "created_at",
+              "text"
+            ],
+            "type": "object"
+          },
           "DocRef": {
             "description": "A document in a Drive project.",
             "properties": {
@@ -38836,6 +39006,10 @@
               "created_at": {
                 "$ref": "#/$defs/Timestamp"
               },
+              "description": {
+                "description": "What the branch changes and why, as Markdown with Mermaid diagrams: the pull-request description an agent's review\nof a diff writes. Empty for every other review.",
+                "type": "string"
+              },
               "doc": {
                 "anyOf": [
                   {
@@ -39033,6 +39207,17 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "description": "What a session's review view needs.",
         "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Description"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The branch's description: the newest one an agent's review of the diff wrote, whatever became of that review since, so\nit stays after the review's threads are resolved or sent."
+          },
           "draft": {
             "anyOf": [
               {
@@ -39446,6 +39631,41 @@
             ],
             "type": "string"
           },
+          "Description": {
+            "description": "A branch's description and the review that wrote it.",
+            "properties": {
+              "agent": {
+                "type": "string"
+              },
+              "author": {
+                "type": "string"
+              },
+              "created_at": {
+                "$ref": "#/$defs/Timestamp"
+              },
+              "head": {
+                "description": "The session's HEAD commit when it was written.",
+                "type": "string"
+              },
+              "review": {
+                "description": "The review that wrote it: `rv-xxxxxxxx`, `box/rv-xxxxxxxx` for another machine's.",
+                "type": "string"
+              },
+              "text": {
+                "description": "Markdown with Mermaid diagrams.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "review",
+              "author",
+              "agent",
+              "head",
+              "created_at",
+              "text"
+            ],
+            "type": "object"
+          },
           "DocRef": {
             "description": "A document in a Drive project.",
             "properties": {
@@ -39714,6 +39934,10 @@
               "created_at": {
                 "$ref": "#/$defs/Timestamp"
               },
+              "description": {
+                "description": "What the branch changes and why, as Markdown with Mermaid diagrams: the pull-request description an agent's review\nof a diff writes. Empty for every other review.",
+                "type": "string"
+              },
               "doc": {
                 "anyOf": [
                   {
@@ -39911,6 +40135,17 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "description": "What a session's review view needs.",
         "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Description"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The branch's description: the newest one an agent's review of the diff wrote, whatever became of that review since, so\nit stays after the review's threads are resolved or sent."
+          },
           "draft": {
             "anyOf": [
               {
@@ -40401,6 +40636,41 @@
             ],
             "type": "string"
           },
+          "Description": {
+            "description": "A branch's description and the review that wrote it.",
+            "properties": {
+              "agent": {
+                "type": "string"
+              },
+              "author": {
+                "type": "string"
+              },
+              "created_at": {
+                "$ref": "#/$defs/Timestamp"
+              },
+              "head": {
+                "description": "The session's HEAD commit when it was written.",
+                "type": "string"
+              },
+              "review": {
+                "description": "The review that wrote it: `rv-xxxxxxxx`, `box/rv-xxxxxxxx` for another machine's.",
+                "type": "string"
+              },
+              "text": {
+                "description": "Markdown with Mermaid diagrams.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "review",
+              "author",
+              "agent",
+              "head",
+              "created_at",
+              "text"
+            ],
+            "type": "object"
+          },
           "DocRef": {
             "description": "A document in a Drive project.",
             "properties": {
@@ -40669,6 +40939,10 @@
               "created_at": {
                 "$ref": "#/$defs/Timestamp"
               },
+              "description": {
+                "description": "What the branch changes and why, as Markdown with Mermaid diagrams: the pull-request description an agent's review\nof a diff writes. Empty for every other review.",
+                "type": "string"
+              },
               "doc": {
                 "anyOf": [
                   {
@@ -40866,6 +41140,17 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "description": "What a session's review view needs.",
         "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Description"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The branch's description: the newest one an agent's review of the diff wrote, whatever became of that review since, so\nit stays after the review's threads are resolved or sent."
+          },
           "draft": {
             "anyOf": [
               {
@@ -41284,6 +41569,41 @@
             ],
             "type": "string"
           },
+          "Description": {
+            "description": "A branch's description and the review that wrote it.",
+            "properties": {
+              "agent": {
+                "type": "string"
+              },
+              "author": {
+                "type": "string"
+              },
+              "created_at": {
+                "$ref": "#/$defs/Timestamp"
+              },
+              "head": {
+                "description": "The session's HEAD commit when it was written.",
+                "type": "string"
+              },
+              "review": {
+                "description": "The review that wrote it: `rv-xxxxxxxx`, `box/rv-xxxxxxxx` for another machine's.",
+                "type": "string"
+              },
+              "text": {
+                "description": "Markdown with Mermaid diagrams.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "review",
+              "author",
+              "agent",
+              "head",
+              "created_at",
+              "text"
+            ],
+            "type": "object"
+          },
           "DocRef": {
             "description": "A document in a Drive project.",
             "properties": {
@@ -41552,6 +41872,10 @@
               "created_at": {
                 "$ref": "#/$defs/Timestamp"
               },
+              "description": {
+                "description": "What the branch changes and why, as Markdown with Mermaid diagrams: the pull-request description an agent's review\nof a diff writes. Empty for every other review.",
+                "type": "string"
+              },
               "doc": {
                 "anyOf": [
                   {
@@ -41749,6 +42073,17 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "description": "What a session's review view needs.",
         "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Description"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The branch's description: the newest one an agent's review of the diff wrote, whatever became of that review since, so\nit stays after the review's threads are resolved or sent."
+          },
           "draft": {
             "anyOf": [
               {
@@ -42177,6 +42512,41 @@
             ],
             "type": "string"
           },
+          "Description": {
+            "description": "A branch's description and the review that wrote it.",
+            "properties": {
+              "agent": {
+                "type": "string"
+              },
+              "author": {
+                "type": "string"
+              },
+              "created_at": {
+                "$ref": "#/$defs/Timestamp"
+              },
+              "head": {
+                "description": "The session's HEAD commit when it was written.",
+                "type": "string"
+              },
+              "review": {
+                "description": "The review that wrote it: `rv-xxxxxxxx`, `box/rv-xxxxxxxx` for another machine's.",
+                "type": "string"
+              },
+              "text": {
+                "description": "Markdown with Mermaid diagrams.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "review",
+              "author",
+              "agent",
+              "head",
+              "created_at",
+              "text"
+            ],
+            "type": "object"
+          },
           "DocRef": {
             "description": "A document in a Drive project.",
             "properties": {
@@ -42445,6 +42815,10 @@
               "created_at": {
                 "$ref": "#/$defs/Timestamp"
               },
+              "description": {
+                "description": "What the branch changes and why, as Markdown with Mermaid diagrams: the pull-request description an agent's review\nof a diff writes. Empty for every other review.",
+                "type": "string"
+              },
               "doc": {
                 "anyOf": [
                   {
@@ -42642,6 +43016,17 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "description": "What a session's review view needs.",
         "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Description"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The branch's description: the newest one an agent's review of the diff wrote, whatever became of that review since, so\nit stays after the review's threads are resolved or sent."
+          },
           "draft": {
             "anyOf": [
               {

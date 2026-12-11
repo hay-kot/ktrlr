@@ -122,6 +122,7 @@ mod tests {
             doc: None,
             marked: None,
             cloud: None,
+            description: String::new(),
         }
     }
 

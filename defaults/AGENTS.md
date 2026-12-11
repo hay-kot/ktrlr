@@ -997,11 +997,15 @@ The main ones:
   script, and answers `matches` and `match`), `r` `diff.overview`, `w` `diff.walk`, `d` `diff.dismiss`,
   `p` `diff.prev_comment` and `escape` `diff.stop_walk`. An agent's review (`ktrl review put`) shows in the
   pane: the file list's Overview row (`r`, `diff.overview`; Escape closes it) opens the Overview page in place
-  of the diff in two columns. The wide one reads like a pull request: the branch, each commit's subject
-  and message body as its description, each open review's summary and Dismiss all, then every comment in
-  order with its file, lines and replies, your own after them. The facts column beside it (resizable from
-  its edge) holds the comparison's counts, the reviewers and Walk. A click on a comment opens it in the diff
-  (the walk starts on it); the file list lists the files. Each comment is a card under its rows in the Branch comparison (outdated when the rows
+  of the diff in two columns, and a diff with a description, a review or comments opens on it until you move.
+  The wide one reads like a pull request: the branch, its Description (the newest one a review wrote, Markdown
+  with Mermaid diagrams), a foldable Commits section with one row per commit (a click shows its message), then
+  each open review (who, when, its verdict and summary, Dismiss all) with every comment as a thread: its file,
+  "Comment on lines +5 to +7", the diff rows it is about, the comment, the replies, a Reply box and Resolve.
+  Resolve dismisses the comment, so it is not sent, and folds the thread. Your own comments follow. The facts
+  column beside it (resizable from its edge; above the page's text when the pane is narrow) holds the
+  comparison's counts, the reviewers and Walk. A click on a thread's file or lines opens it in the diff (the
+  walk starts on it); the file list lists the files. Each comment is a card under its rows in the Branch comparison (outdated when the rows
   changed since it was written; other comparisons only say so on the Overview). A walk steps the comments in
   file list order: `n`/`diff.next_comment` and `p` move, `d` dismisses, `escape` stops, `r` (`diff.reply`) replies. Opening the pane marks the
   reviews seen, which clears the dot on the session's row. Your own comments are the session's draft
@@ -3768,18 +3772,23 @@ unavailable (exit 5) with the reason and both paths.
   ```sh
   ktrl review put --input - <<'EOF'
   {"author": "claude", "summary": "Verdict: REQUEST CHANGES.",
+   "description": "Login now limits tries per address.\n\n```mermaid\nflowchart LR\n  A[login] --> B{allow?}\n```",
    "comments": [{"path": "src/auth.rs", "start_line": 45, "end_line": 47,
                  "severity": "issue", "text": "The error is swallowed. Fix: return it."}]}
   EOF
   ```
+  `description` is the branch's description for the person, which the diff's Overview shows above
+  the commits: what changed and why in a few lines, then ```mermaid diagrams of the behavior or
+  structure before and after, then risks and notes. The newest review that wrote one wins, and it stays
+  after that review's comments are resolved or sent.
   A comment names a `path` from `ktrl diff changes` and, unless `"kind": "file"`,
   `start_line` (and `end_line`), numbered as the branch's file has them. For removed code
   add `"start_side": "deletions"` and use the base's numbers. The lines must be rows of the
   diff: changed lines or their context. `severity` is `issue`, `suggestion` (default) or
   `note`. `author` is a free label (default: the agent's name); a caller that proved its
   session with `KTRLR_TOKEN` is named by it, and `agent` names the agent otherwise.
-  Limits: 200 comments, 8000 characters in a comment's text and in the summary, 200 rows in
-  a run of lines. A review that breaks a rule stores nothing and lists every comment to fix.
+  Limits: 200 comments, 8000 characters in a comment's text and in the summary, 16000 in the
+  description, 200 rows in a run of lines. A review that breaks a rule stores nothing and lists every comment to fix.
   `ktrl review state <session>` reads what waits (open reviews, `unseen`); `ktrl review seen
   <session>` marks the reviews seen, as opening the diff pane does, so `unseen` stays false until a newer agent review. `ktrl review
   list --session <s>` or `--repo owner/repo [--status sent] [--author a]` lists reviews

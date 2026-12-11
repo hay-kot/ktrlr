@@ -5481,11 +5481,14 @@ fn every_put_adds_a_review_with_quoted_rows_and_publishes_review_changed() {
     let event = sub.event_matching(|kind, _| kind == "review.changed");
     assert_eq!(event, json!({"machine": "local", "session": id, "review": put["id"], "open": 4, "unseen": true}));
 
-    let second = conn.call("review.put", json!({"session": id, "summary": "A second look."})).unwrap();
+    let description = "Limits login tries.\n\n```mermaid\nflowchart LR\n  A --> B\n```";
+    let second = conn.call("review.put", json!({"session": id, "description": format!("  {description}\n")})).unwrap();
     assert_ne!(second["id"], put["id"]);
     let state = conn.call("review.state", json!({"session": id})).unwrap();
     let ids: Vec<&Value> = state["open"].as_array().unwrap().iter().map(|r| &r["id"]).collect();
     assert_eq!(ids, [&put["id"], &second["id"]], "a later put adds a review, oldest first");
+    assert_eq!((state["open"][1]["description"].as_str(), state["open"][1]["summary"].as_str()), (Some(description), Some("")), "a description alone is a review, kept trimmed");
+    assert!(state["open"][0].get("description").is_none(), "a review without one leaves it out");
     assert_eq!(state["unseen"], true);
 
     let snapshot = h.conn().call("events.subscribe", json!({"topics": ["reviews"]})).unwrap();

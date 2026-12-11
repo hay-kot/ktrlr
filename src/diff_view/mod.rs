@@ -7,10 +7,12 @@
 pub mod card;
 pub mod data;
 pub mod inline;
+mod overview;
 pub mod search;
 pub mod stream;
 
 use crate::ui::tokens;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -31,6 +33,7 @@ use data::{
     Base, ChangedFile, Changes, Comment, CommentKind, CommentStatus, CommentWrite, CommitInfo, DiffSource, Dismiss, FileDiff, ReviewState, Row, RowKind, SendRequest, SendTarget, Severity, Side,
     Target, ViewedMarks,
 };
+use overview::ThreadCode;
 use stream::{At, Expanded, Extras, Item, Note, Opened, Placed, RailRow, Spans};
 
 pub const VIEW: &str = "diff";
@@ -209,6 +212,19 @@ pub struct DiffView {
     unplaced: Vec<usize>,
     /// The Overview page shows in place of the diff (Hive's Overview, opened from the row above the files).
     overview: bool,
+    /// The pane already picked between the Overview and the diff: the first review read did, or the person moved. Until then
+    /// the first review read opens the Overview when it has something to read (Hayden, t-of731kkz).
+    overview_settled: bool,
+    /// The Overview's width as last drawn: below a width its facts column stacks into the page.
+    overview_width: Rc<Cell<Pixels>>,
+    /// The Overview's Commits section is folded.
+    commits_folded: bool,
+    /// Commits whose message body the Overview shows.
+    open_commits: HashSet<String>,
+    /// Resolved threads the Overview shows open.
+    open_resolved: HashSet<String>,
+    /// The rows each agent comment's thread embeds on the Overview, by comment id.
+    thread_code: HashMap<String, ThreadCode>,
     composer: Option<Composer>,
     selection: Option<Selection>,
     sending: bool,
@@ -421,6 +437,12 @@ impl DiffView {
             drafts: Vec::new(),
             unplaced: Vec::new(),
             overview: false,
+            overview_settled: false,
+            overview_width: Rc::new(Cell::new(px(f32::MAX))),
+            commits_folded: false,
+            open_commits: HashSet::new(),
+            open_resolved: HashSet::new(),
+            thread_code: HashMap::new(),
             composer: None,
             selection: None,
             sending: false,
@@ -785,6 +807,7 @@ impl DiffView {
         let (draft_places, unplaced) = self.arrange_drafts(&order);
         self.unplaced = unplaced;
         self.sync_markdown();
+        self.thread_code = self.read_thread_code();
         let extras = Extras { cards: placed, drafts: draft_places, composer: self.composer_place() };
         let changes = self.changes.as_ref();
         let files = changes.map_or(&[][..], |c| c.files.as_slice());
@@ -911,7 +934,9 @@ impl DiffView {
         for review in self.reviews.iter().flat_map(|r| &r.open) {
             wanted.push((format!("rv:{}", review.id), review.summary.clone()));
         }
-        wanted.extend(self.reviews.iter().flat_map(|r| &r.open).flat_map(|r| r.open_comments()).map(|c| (c.id.clone(), c.text.clone())));
+        wanted.extend(self.reviews.iter().filter_map(|r| r.description.as_ref()).map(|d| (overview::description_key(d), d.text.clone())));
+        // Resolved threads stay on the Overview, folded, so their text is kept too.
+        wanted.extend(self.reviews.iter().flat_map(|r| &r.open).flat_map(|r| &r.comments).filter(|c| c.parent.is_none()).map(|c| (c.id.clone(), c.text.clone())));
         wanted.extend(self.drafts.iter().map(|draft| (draft_key(draft), draft.text.clone())));
         wanted.extend(self.described_commits().into_iter().filter(|c| !c.body.is_empty()).map(|c| (commit_key(c), c.body.clone())));
         wanted.extend(self.reviews.iter().flat_map(|r| &r.replies).map(|reply| (format!("rp:{}", reply.comment.id), reply.comment.text.clone())));
@@ -1016,6 +1041,7 @@ impl DiffView {
     pub fn reveal(&mut self, file: usize, cx: &mut Context<Self>) {
         let Some(path) = self.path_of(file).map(str::to_owned) else { return };
         self.overview = false;
+        self.overview_settled = true;
         if self.isolate.is_some() && self.isolate.as_deref() != Some(path.as_str()) {
             self.isolate = Some(path);
             self.rebuild(cx);
@@ -1188,6 +1214,10 @@ impl DiffView {
     /// Takes the daemon's word on the reviews. A review the person has not looked at is marked seen: the pane is open on it.
     fn apply_state(&mut self, state: ReviewState, cx: &mut Context<Self>) {
         let unseen = state.unseen;
+        if !self.overview_settled {
+            self.overview_settled = true;
+            self.overview |= Self::has_overview(&state);
+        }
         self.reviews = Some(state);
         self.rebuild(cx);
         if unseen {
@@ -1234,6 +1264,8 @@ impl DiffView {
         if self.cards.is_empty() {
             return Err("no agent comment is waiting".into());
         }
+        self.overview = false;
+        self.overview_settled = true;
         self.walk = Some(0);
         self.focus_walk(cx);
         Ok(())
@@ -1727,12 +1759,14 @@ impl DiffView {
     /// Opens or closes the Overview page. A file row or a comment picked on it closes it again.
     fn set_overview(&mut self, open: bool, cx: &mut Context<Self>) {
         self.overview = open;
+        self.overview_settled = true;
         cx.notify();
     }
 
     /// Leaves the Overview for an agent comment: the walk starts on its card, or, with no card for it (another comparison, a file not in the diff), its file opens.
     fn jump_to_comment(&mut self, id: &str, cx: &mut Context<Self>) {
         self.overview = false;
+        self.overview_settled = true;
         if let Some(at) = self.cards.iter().position(|c| c.comment.id == id) {
             self.walk = Some(at);
             self.focus_walk(cx);
@@ -1748,6 +1782,7 @@ impl DiffView {
     /// Leaves the Overview for a draft drawn in the diff.
     fn jump_to_draft(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.overview = false;
+        self.overview_settled = true;
         if let Some(at) = self.items.iter().position(|i| matches!(i, Item::Draft(_, d) if *d == ix)) {
             let file = self.items[at].file();
             self.cursor = Some(file);
@@ -1886,257 +1921,9 @@ impl DiffView {
         }
     }
 
-    /// The Overview page, in place of the diff, in two columns (Hayden, t-40xfkfof: no file list, a column structure
-    /// with a description). The wide one reads like a pull request: what is compared, each commit's message, then
-    /// every comment in order, each review's under its summary and the person's own after them. The facts column
-    /// beside it holds the counts, the reviewers and Walk. The rail beside the page already lists the files.
-    fn overview_page(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let changes = self.changes.as_ref();
-        let base = changes.map_or(Base::Branch, |c| c.resolved.base);
-        let reviews: Vec<&data::Review> = self.reviews.as_ref().map(|r| r.open.iter().collect()).unwrap_or_default();
-        let mine: Vec<usize> = (0..self.drafts.len()).filter(|&i| self.drafts[i].parent.is_none()).collect();
-        let commits = self.described_commits();
-        let subtitle = if base == Base::Branch { format!("{} into {}", crate::confirm::count(commits.len(), "commit"), self.against()) } else { base.about().to_owned() };
-        let heading = div()
-            .flex()
-            .flex_col()
-            .gap(z(4.0))
-            .child(div().truncate().text_size(z(tokens::text::HEADING)).font_weight(FontWeight::SEMIBOLD).child(changes.map_or("Overview".to_owned(), |c| c.branch.clone())))
-            .child(div().truncate().text_size(z(tokens::text::BODY)).text_color(c("dim")).child(subtitle));
-        let description = (!commits.is_empty()).then(|| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(z(6.0))
-                .child(ui::section_label("Description"))
-                .child(div().flex().flex_col().children(commits.iter().enumerate().map(|(i, commit)| self.overview_commit(i, commit))))
-        });
-        let empty = reviews.is_empty() && mine.is_empty();
-        let main =
-            div().id("diff-overview-main").flex_1().min_w_0().h_full().overflow_y_scroll().child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(z(20.0))
-                    .max_w(z(760.0))
-                    .px(z(28.0))
-                    .pt(z(20.0))
-                    .pb(z(40.0))
-                    .child(heading)
-                    .children(description)
-                    .when(!reviews.is_empty() && !self.shows_branch(), |d| {
-                        d.child(
-                            div()
-                                .text_size(z(tokens::text::BODY))
-                                .text_color(c("muted"))
-                                .child("Agents reviewed the branch against its base. Switch to the Branch comparison to see their comments in place."),
-                        )
-                    })
-                    .children(reviews.iter().enumerate().map(|(i, review)| self.overview_review(i, review, cx)))
-                    .when(!mine.is_empty(), |d| {
-                        d.child(div().flex().flex_col().gap(z(8.0)).child(ui::section_label("Your comments")).children(
-                            mine.iter().map(|&ix| if self.unplaced.contains(&ix) { self.draft_card(ix, true, cx).into_any_element() } else { self.overview_draft(ix, cx).into_any_element() }),
-                        ))
-                    })
-                    .when(empty, |d| {
-                        d.child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(z(4.0))
-                                .px(z(16.0))
-                                .py(z(14.0))
-                                .rounded(z(tokens::radius::LG))
-                                .border_1()
-                                .border_dashed()
-                                .border_color(c("border"))
-                                .text_size(z(tokens::text::BODY))
-                                .child(div().text_color(c("foreground")).child("No comments yet"))
-                                .child(div().text_color(c("dim")).child("Comment on rows of the diff, or ask your agent to review this session.")),
-                        )
-                    }),
-            );
-        div().id("diff-overview").debug_selector(|| "diff-overview".to_owned()).flex().flex_1().min_w_0().h_full().child(main).child(self.overview_facts(&reviews, mine.len(), cx))
-    }
-
     /// What the branch is compared against, by its short name.
     fn against(&self) -> String {
         self.changes.as_ref().map(|c| c.resolved.against.as_deref().map(short_ref).filter(|a| !a.is_empty()).unwrap_or_else(|| c.default_branch.clone())).unwrap_or_default()
-    }
-
-    /// One commit in the Overview's description: its subject, who and when, and the rest of its message.
-    fn overview_commit(&self, i: usize, commit: &CommitInfo) -> Stateful<Div> {
-        let selector = format!("diff-overview-commit-{i}");
-        let meta = [short_id(&commit.id), commit.author.clone(), ui::time::ago_ms(commit.time * 1000)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
-        div()
-            .id(("diff-overview-commit", i))
-            .debug_selector(move || selector.clone())
-            .flex()
-            .flex_col()
-            .gap(z(4.0))
-            .py(z(10.0))
-            .when(i > 0, |d| d.border_t_1().border_color(c("border")))
-            .child(div().text_size(z(tokens::text::FIELD)).font_weight(FontWeight::MEDIUM).child(if commit.subject.is_empty() { "(no subject)".to_owned() } else { commit.subject.clone() }))
-            .child(div().truncate().font_family(mono()).text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(meta))
-            .when(!commit.body.is_empty(), |d| d.child(div().pt(z(2.0)).text_color(c("muted")).child(self.markdown(&commit_key(commit)))))
-    }
-
-    /// The Overview's facts column: the comparison's counts, who reviewed it, the person's drafts and Walk.
-    fn overview_facts(&self, reviews: &[&data::Review], drafts: usize, cx: &mut Context<Self>) -> Stateful<Div> {
-        let files = self.files();
-        let (added, removed) = files.iter().fold((0u32, 0u32), |(a, d), f| (a + f.additions, d + f.deletions));
-        let changes = self.changes.as_ref();
-        let base = changes.map_or(Base::Branch, |c| c.resolved.base);
-        let can_walk = self.shows_branch() && !self.cards.is_empty();
-        let lines = div()
-            .flex()
-            .gap(z(6.0))
-            .font_family(mono())
-            .child(div().text_color(c(FileChange::Added.count_token(added))).child(format!("+{added}")))
-            .child(div().text_color(c(FileChange::Deleted.count_token(removed))).child(format!("-{removed}")));
-        let comparison = div()
-            .flex()
-            .flex_col()
-            .child(fact("Branch", changes.map_or(String::new(), |c| c.branch.clone())))
-            .child(if base == Base::Branch { fact("Into", self.against()) } else { fact("Showing", base.label()) })
-            .when(base == Base::Branch, |d| d.child(fact("Commits", self.described_commits().len().to_string())))
-            .child(fact("Files", files.len().to_string()))
-            .child(fact("Lines", lines));
-        let reviewers = div().flex().flex_col().children(reviews.iter().map(|review| {
-            let by_severity = |severity: Severity| review.open_comments().filter(|c| c.severity.unwrap_or_default() == severity).count();
-            let who = if review.author.is_empty() { review.agent.clone() } else { review.author.clone() };
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(z(6.0))
-                .py(z(4.0))
-                .text_size(z(tokens::text::BODY))
-                .child(card::agent_mark(&review.agent))
-                .child(div().min_w_0().truncate().child(who))
-                .children(Severity::ALL.into_iter().filter(|s| by_severity(*s) > 0).map(|s| card::severity_pill(s, s.count_label(by_severity(s)))))
-        }));
-        let section = |label: &'static str, body: AnyElement| div().flex().flex_col().gap(z(4.0)).child(ui::section_label(label)).child(body);
-        let quiet = |text: String| div().text_size(z(tokens::text::BODY)).text_color(c("dim")).child(text).into_any_element();
-        self.overview_facts
-            .panel("diff-overview-facts-edge", |v: &mut Self| &mut v.overview_facts, cx)
-            .id("diff-overview-facts")
-            .debug_selector(|| "diff-overview-facts".to_owned())
-            .overflow_y_scroll()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(z(18.0))
-                    .px(z(16.0))
-                    .pt(z(20.0))
-                    .pb(z(24.0))
-                    .child(section("Comparison", comparison.into_any_element()))
-                    .child(section("Reviews", if reviews.is_empty() { quiet("None yet".into()) } else { reviewers.into_any_element() }))
-                    .child(section("Your comments", quiet(if drafts == 0 { "None yet".into() } else { crate::confirm::count(drafts, "draft") })))
-                    .child(
-                        div()
-                            .id("diff-walk-start")
-                            .flex_none()
-                            .when(!can_walk, |d| {
-                                d.opacity(tokens::fade::DISABLED).tooltip(|_, cx| cx.new(|_| ui::Tip("Walk goes through the agents' comments in place, against the branch".into())).into())
-                            })
-                            .child(ui::Button::new("diff-walk", "Walk", ui::ButtonKind::Secondary).kbd("w").grow().disabled(!can_walk).on_click(cx.listener(|this, _, _, cx| {
-                                this.overview = false;
-                                this.start_walk(cx).ok();
-                            }))),
-                    ),
-            )
-    }
-
-    /// One agent review on the Overview: who and when, its summary, then its open comments in walk order.
-    fn overview_review(&self, i: usize, review: &data::Review, cx: &mut Context<Self>) -> Div {
-        let order = |c: &Comment| (c.path.as_ref().and_then(|p| self.files().iter().position(|f| &f.path == p)).unwrap_or(usize::MAX), c.kind != CommentKind::File, c.start_line, c.end_line);
-        let mut comments: Vec<&Comment> = review.open_comments().collect();
-        comments.sort_by_key(|c| order(c));
-        let by_severity = |severity: Severity| comments.iter().filter(|c| c.severity.unwrap_or_default() == severity).count();
-        let review_id = review.id.clone();
-        let who = if review.author.is_empty() { review.agent.clone() } else { review.author.clone() };
-        let when = format!("reviewed {} \u{b7} {}", ui::ago_long(&review.created_at), short_id(&review.head));
-        div()
-            .flex()
-            .flex_col()
-            .gap(z(10.0))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(z(8.0))
-                    .child(card::agent_mark(&review.agent))
-                    .child(div().flex_none().font_weight(FontWeight::MEDIUM).text_size(z(tokens::text::FIELD)).child(who))
-                    .child(div().flex_1().min_w_0().truncate().text_size(z(tokens::text::BODY)).text_color(c("dim")).child(when))
-                    .children(Severity::ALL.into_iter().filter(|s| by_severity(*s) > 0).map(|s| card::severity_pill(s, s.count_label(by_severity(s)))))
-                    .child(card::dismiss_button(("diff-review-dismiss", i), cx.listener(move |this, _, _, cx| this.dismiss(Dismiss::Review(review_id.clone()), cx)))),
-            )
-            .when(!review.summary.is_empty(), |d| d.child(self.markdown(&format!("rv:{}", review.id))))
-            .children(comments.into_iter().map(|comment| self.overview_comment(comment, cx)))
-    }
-
-    /// An agent comment on the Overview: a severity bar, where it is, how many answers its thread has, and its text. A click opens it in the diff.
-    fn overview_comment(&self, comment: &Comment, cx: &mut Context<Self>) -> Stateful<Div> {
-        let severity = comment.severity.unwrap_or_default();
-        let bar = match severity {
-            Severity::Issue => ui::danger(),
-            Severity::Suggestion => c("info"),
-            Severity::Note => c("dim"),
-        };
-        let answers = self.reviews.as_ref().map_or(0, |r| r.replies.iter().filter(|r| r.comment.parent.as_deref() == Some(comment.id.as_str())).count())
-            + self.drafts.iter().filter(|d| d.parent.as_deref() == Some(comment.id.as_str())).count();
-        let outdated = self.cards.iter().find(|c| c.comment.id == comment.id).is_some_and(|c| c.outdated);
-        let id = comment.id.clone();
-        let place = comment.path.clone().map_or_else(|| "the changes".to_owned(), |p| p);
-        self.overview_entry(SharedString::from(format!("diff-overview-{}", comment.id)), bar, place, comment.lines_label(), answers, outdated, self.markdown(&comment.id))
-            .on_click(cx.listener(move |this, _, _, cx| this.jump_to_comment(&id, cx)))
-    }
-
-    /// A draft of the person's that the diff draws in place: on the Overview it opens there.
-    fn overview_draft(&self, ix: usize, cx: &mut Context<Self>) -> Stateful<Div> {
-        let comment = &self.drafts[ix];
-        let place = comment.path.clone().unwrap_or_default();
-        self.overview_entry(SharedString::from(format!("diff-overview-{}", comment.id)), c("accent"), place, comment.lines_label(), 0, false, self.markdown(&draft_key(comment)))
-            .on_click(cx.listener(move |this, _, _, cx| this.jump_to_draft(ix, cx)))
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn overview_entry(&self, id: SharedString, bar: Hsla, place: String, lines: String, answers: usize, outdated: bool, text: AnyElement) -> Stateful<Div> {
-        let selector = id.to_string();
-        div()
-            .id(id)
-            .debug_selector(move || selector.clone())
-            .relative()
-            .flex()
-            .flex_col()
-            .gap(z(4.0))
-            .pl(z(16.0))
-            .pr(z(12.0))
-            .py(z(9.0))
-            .rounded(z(tokens::radius::MD))
-            .border_1()
-            .border_color(c("border"))
-            .cursor_pointer()
-            .hover(|s| s.bg(c("row_step")))
-            .child(div().absolute().left(z(5.0)).top(z(8.0)).bottom(z(8.0)).w(z(3.0)).rounded_full().bg(bar))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(z(8.0))
-                    .text_size(z(tokens::text::BODY))
-                    .child(div().min_w_0().truncate().font_family(mono()).text_color(c("muted")).child(place))
-                    .child(
-                        div().flex_none().px(z(5.0)).rounded(z(tokens::radius::SM)).bg(c("chip")).text_color(c("chip_foreground")).font_family(mono()).text_size(z(tokens::text::CAPTION)).child(lines),
-                    )
-                    .when(outdated, |d| d.child(div().flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child("lines changed")))
-                    .when(answers > 0, |d| {
-                        d.child(div().flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(if answers == 1 { "1 reply".to_owned() } else { format!("{answers} replies") }))
-                    }),
-            )
-            .child(text)
     }
 
     /// A person's mark on a card: a user in a chip circle.
@@ -3762,10 +3549,13 @@ mod tests {
         .unwrap()
     }
 
+    /// A reviewed diff, moved from the Overview it opens on to the stream, as a person does.
     fn open_reviewed(cx: &mut TestAppContext, unseen: bool) -> (Entity<DiffView>, &mut VisualTestContext, Fake) {
         let fake = Fake { changes: changed(2), reviews: Arc::new(Mutex::new(reviewed(unseen))), ..Fake::default() };
         let spare = fake.spare();
         let (view, cx) = open(cx, fake);
+        view.update(cx, |v, cx| v.set_overview(false, cx));
+        cx.run_until_parked();
         (view, cx, spare)
     }
 
@@ -3881,6 +3671,8 @@ mod tests {
     fn the_first_walk_lands_on_a_tall_card_it_has_not_measured_yet(cx: &mut TestAppContext) {
         let fake = Fake { changes: changed(40), reviews: Arc::new(Mutex::new(a_tall_card_far_down(30))), ..Fake::default() };
         let (view, cx) = open(cx, fake);
+        view.update(cx, |v, cx| v.set_overview(false, cx));
+        cx.run_until_parked();
         act(&view, cx, "diff.walk", json!({}));
         cx.run_until_parked();
         cx.read(|cx| {
@@ -4219,7 +4011,7 @@ mod tests {
     #[gpui::test]
     fn the_overview_row_opens_a_page_of_every_comment_and_a_comment_opens_in_the_diff(cx: &mut TestAppContext) {
         let (view, cx, _spare) = open_reviewed(cx, false);
-        assert!(cx.debug_bounds("diff-overview").is_none(), "the diff shows first");
+        assert!(cx.debug_bounds("diff-overview").is_none(), "the person left the Overview for the diff");
         let row = cx.debug_bounds("diff-overview-row").expect("the Overview row sits above the files");
         let first_file = cx.debug_bounds("diff-rail-0").expect("the files are listed");
         assert!(row.origin.y < first_file.origin.y);
@@ -4272,6 +4064,94 @@ mod tests {
         assert!(cx.debug_bounds("diff-overview-facts-edge").is_some(), "the facts column resizes from its edge");
         let source = include_str!("mod.rs");
         assert!(!source.contains(&["diff-overview", "-file"].concat()), "the page lists no files: the rail does");
+    }
+
+    #[gpui::test]
+    fn a_reviewed_diff_opens_on_its_overview_until_the_person_moves(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, Fake { changes: changed(2), reviews: Arc::new(Mutex::new(reviewed(false))), ..Fake::default() });
+        cx.read(|cx| assert!(view.read(cx).overview, "a review waits on the Overview, so the diff opens there"));
+        assert!(cx.debug_bounds("diff-overview").is_some());
+        act(&view, cx, "diff.overview", json!({}));
+        view.update(cx, |v, cx| v.read_reviews(cx));
+        cx.run_until_parked();
+        cx.read(|cx| assert!(!view.read(cx).overview, "a later read keeps the person's choice"));
+    }
+
+    #[gpui::test]
+    fn a_diff_with_nothing_on_its_overview_opens_on_its_files(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, Fake { changes: changed(2), ..Fake::default() });
+        cx.read(|cx| assert!(!view.read(cx).overview));
+    }
+
+    #[gpui::test]
+    fn the_overview_shows_the_branch_description_above_commits_that_fold(cx: &mut TestAppContext) {
+        let text = "Limits login tries.\n\n## Before and after\n\nFive tries a minute per address.";
+        let mut state = reviewed(false);
+        state.description = Some(super::data::Description { review: "rv-1".into(), author: "claude".into(), agent: "claude".into(), head: "abc1234".into(), text: text.into(), ..Default::default() });
+        let mut changes = changed(2);
+        changes.commits = vec![CommitInfo { id: "c1".into(), subject: "feat: retry once".into(), body: "The first request drops.".into(), ..CommitInfo::default() }];
+        let (view, cx) = open(cx, Fake { changes, reviews: Arc::new(Mutex::new(state)), ..Fake::default() });
+        let description = cx.debug_bounds("diff-overview-description").expect("the description has its own section");
+        let commits = cx.debug_bounds("diff-overview-commits").expect("the commits have their own labeled section");
+        assert!(description.origin.y < commits.origin.y, "the description leads, the commits follow");
+        cx.read(|cx| assert_eq!(view.read(cx).markdown.get("desc:rv-1").map(String::as_str), Some(text), "the description reads as Markdown"));
+        let row = cx.debug_bounds("diff-overview-commit-0").expect("a commit is one row");
+        cx.simulate_click(row.origin + gpui::point(gpui::px(40.0), gpui::px(10.0)), Modifiers::none());
+        cx.run_until_parked();
+        cx.read(|cx| assert!(view.read(cx).open_commits.contains("c1"), "a click opens the commit's message"));
+        cx.simulate_click(commits.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("diff-overview-commit-0").is_none(), "the section folds");
+    }
+
+    #[gpui::test]
+    fn a_thread_embeds_the_rows_it_is_about_and_resolve_folds_it(cx: &mut TestAppContext) {
+        let (view, cx, spare) = open_reviewed(cx, false);
+        act(&view, cx, "diff.overview", json!({}));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let v = view.read(cx);
+            let rows = |id: &str| v.thread_code[id].rows.iter().map(|r| (r.kind, r.old_line, r.new_line, r.text.clone())).collect::<Vec<_>>();
+            assert_eq!(rows("rc-5"), [(RowKind::Addition, 0, 5, "fn a() {}".to_owned())], "the diff's own rows while they still read as quoted");
+            assert_eq!(rows("rc-9"), [(RowKind::Addition, 0, 9, "something else".to_owned())], "else the rows the comment quoted");
+            assert!(!v.thread_code.contains_key("rc-f"), "a file comment embeds no rows");
+        });
+        assert!(cx.debug_bounds("diff-overview-rc-5-lines").is_some(), "the range says which lines");
+        let review = cx.debug_bounds("diff-overview-review-0").expect("the review's header");
+        let rail = cx.debug_bounds("diff-overview-review-0-threads").expect("the review's rail");
+        let thread = cx.debug_bounds("diff-overview-rc-5").unwrap();
+        assert!(rail.origin.x > review.origin.x && thread.origin.x > rail.origin.x + gpui::px(8.0), "threads sit inset from their review, right of its rail");
+        assert!(rail.origin.y >= review.origin.y + review.size.height && rail.contains(&thread.origin), "the rail runs from under the header along its threads");
+        let reply = cx.debug_bounds("diff-overview-rc-5-reply").expect("each thread has a reply box");
+        cx.simulate_click(reply.center(), Modifiers::none());
+        cx.read(|cx| assert!(matches!(&view.read(cx).composer.as_ref().unwrap().purpose, super::Purpose::Reply { parent } if parent == "rc-5")));
+        view.update_in(cx, |v, window, cx| v.close_composer(window, cx));
+        let resolve = cx.debug_bounds("diff-overview-rc-5-resolve").expect("each thread has Resolve");
+        cx.simulate_click(resolve.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(*spare.dismissed.lock().unwrap(), [Dismiss::Comment("rc-5".into())], "Resolve dismisses the comment, so it is not sent");
+        assert!(cx.debug_bounds("diff-overview-rc-5").is_some(), "a resolved thread stays listed");
+        assert!(cx.debug_bounds("diff-overview-rc-5-lines").is_none(), "folded");
+        let head = cx.debug_bounds("diff-overview-rc-5").unwrap();
+        cx.simulate_click(head.origin + gpui::point(gpui::px(24.0), gpui::px(12.0)), Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("diff-overview-rc-5-lines").is_some(), "a click opens it again");
+        assert!(cx.debug_bounds("diff-overview-rc-5-reply").is_none(), "with no reply box");
+    }
+
+    #[gpui::test]
+    fn a_narrow_overview_stacks_its_facts_above_the_reviews(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, Fake { changes: changed(2), reviews: Arc::new(Mutex::new(reviewed(false))), ..Fake::default() });
+        assert!(cx.debug_bounds("diff-overview-facts-edge").is_some(), "wide, the facts are a column that resizes from its edge");
+        cx.simulate_resize(gpui::size(gpui::px(700.0), gpui::px(900.0)));
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        cx.read(|cx| assert!(view.read(cx).overview_width.get() < gpui::px(720.0)));
+        assert!(cx.debug_bounds("diff-overview-facts-edge").is_none(), "narrow, no side column");
+        let facts = cx.debug_bounds("diff-overview-facts").expect("the facts stay on the page");
+        let thread = cx.debug_bounds("diff-overview-rc-5").unwrap();
+        assert!(facts.origin.y < thread.origin.y && facts.origin.x <= thread.origin.x + gpui::px(1.0), "above the reviews, in the page's column");
     }
 
     #[gpui::test]

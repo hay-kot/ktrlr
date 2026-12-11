@@ -41,7 +41,7 @@ pub fn add_task_input_flag(create: Command) -> Command {
 }
 
 /// The flags that describe the review. The comments come only from the JSON.
-const REVIEW_FLAGS: [&str; 4] = ["session", "author", "agent", "summary"];
+const REVIEW_FLAGS: [&str; 5] = ["session", "author", "agent", "summary", "description"];
 
 /// Adds `--input` to `review put`.
 pub fn add_review_input_flag(put: Command) -> Command {

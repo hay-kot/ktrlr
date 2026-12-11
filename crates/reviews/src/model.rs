@@ -331,6 +331,10 @@ pub struct Review {
     /// resolved on the server; its author is the thread's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloud: Option<CloudThread>,
+    /// What the branch changes and why, as Markdown with Mermaid diagrams: the pull-request description an agent's review
+    /// of a diff writes. Empty for every other review.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
 }
 
 /// One answer in the thread under an agent's comment, with who wrote it. The comment's own fields sit at the top level.
@@ -371,6 +375,24 @@ pub struct ReviewState {
     pub viewed: Vec<Viewed>,
     /// An open agent review is newer than the last time the person looked.
     pub unseen: bool,
+    /// The branch's description: the newest one an agent's review of the diff wrote, whatever became of that review since, so
+    /// it stays after the review's threads are resolved or sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<Description>,
+}
+
+/// A branch's description and the review that wrote it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Description {
+    /// The review that wrote it: `rv-xxxxxxxx`, `box/rv-xxxxxxxx` for another machine's.
+    pub review: String,
+    pub author: String,
+    pub agent: String,
+    /// The session's HEAD commit when it was written.
+    pub head: String,
+    pub created_at: Timestamp,
+    /// Markdown with Mermaid diagrams.
+    pub text: String,
 }
 
 /// What the session tree needs to mark a session: counts, not rows.
@@ -394,6 +416,7 @@ pub struct NewReview {
     pub head: String,
     pub target: Target,
     pub summary: String,
+    pub description: String,
     pub comments: Vec<NewComment>,
 }
 

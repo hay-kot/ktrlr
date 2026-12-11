@@ -309,6 +309,8 @@ pub struct Review {
     pub agent: String,
     pub head: String,
     pub summary: String,
+    /// The branch's description the review wrote: Markdown with Mermaid diagrams.
+    pub description: String,
     /// RFC 3339, as the daemon writes it.
     pub created_at: String,
     pub comments: Vec<Comment>,
@@ -350,6 +352,20 @@ pub struct ReviewState {
     pub replies: Vec<Reply>,
     pub viewed: Vec<Mark>,
     pub unseen: bool,
+    pub description: Option<Description>,
+}
+
+/// The branch's description an agent's review wrote, as `review.state` gives it.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Description {
+    pub review: String,
+    pub author: String,
+    pub agent: String,
+    pub head: String,
+    /// RFC 3339, as the daemon writes it.
+    pub created_at: String,
+    pub text: String,
 }
 
 /// The patch text of the rows from `start` to `end` among a file's rows in diff order, one line per row
@@ -378,6 +394,39 @@ pub fn span_quote(rows: &[&Row], start: (Side, u32), end: (Side, u32)) -> Option
         })
         .collect();
     Some(lines.join("\n"))
+}
+
+/// The rows a comment quoted, read back from its patch text, numbered from where the comment starts. Only the side the comment
+/// starts on can be counted, so the other side's numbers stay 0, which draws no number.
+pub fn quote_rows(quote: &str, (side, line): (Side, u32)) -> Vec<Row> {
+    let (mut old, mut new) = match side {
+        Side::Additions => (0, line),
+        Side::Deletions => (line, 0),
+    };
+    let step = |n: &mut u32| {
+        let at = *n;
+        if at > 0 {
+            *n += 1;
+        }
+        at
+    };
+    quote
+        .lines()
+        .map(|text| {
+            let (kind, rest) = match text.chars().next() {
+                Some('+') => (RowKind::Addition, &text[1..]),
+                Some('-') => (RowKind::Deletion, &text[1..]),
+                Some(' ') => (RowKind::Context, &text[1..]),
+                _ => (RowKind::Context, text),
+            };
+            let (old_line, new_line) = match kind {
+                RowKind::Addition => (0, step(&mut new)),
+                RowKind::Deletion => (step(&mut old), 0),
+                RowKind::Context => (step(&mut old), step(&mut new)),
+            };
+            Row { kind, old_line, new_line, text: rest.to_owned() }
+        })
+        .collect()
 }
 
 /// Where the view reads its diff: the daemon in the app, a fake in tests. Calls block, so the
@@ -732,6 +781,16 @@ mod tests {
             assert_eq!(serde_json::to_value(base).unwrap(), json!(base.name()), "the picker's values are the wire names");
             assert_eq!(Base::from_name(base.name()), Some(base));
         }
+    }
+
+    #[test]
+    fn a_quote_reads_back_as_rows_numbered_on_the_side_it_starts() {
+        let rows = quote_rows("+let a = 1;\n b();\n-old();\n+new();", (Side::Additions, 10));
+        let shape: Vec<(RowKind, u32, u32, &str)> = rows.iter().map(|r| (r.kind, r.old_line, r.new_line, r.text.as_str())).collect();
+        assert_eq!(shape, [(RowKind::Addition, 0, 10, "let a = 1;"), (RowKind::Context, 0, 11, "b();"), (RowKind::Deletion, 0, 0, "old();"), (RowKind::Addition, 0, 12, "new();")]);
+        let removed = quote_rows("-gone();\n kept();", (Side::Deletions, 4));
+        assert_eq!(removed.iter().map(|r| (r.old_line, r.new_line)).collect::<Vec<_>>(), [(4, 0), (5, 0)]);
+        assert!(quote_rows("", (Side::Additions, 1)).is_empty());
     }
 
     #[test]

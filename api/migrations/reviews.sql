@@ -58,3 +58,7 @@ ALTER TABLE review_comments ADD COLUMN cloud TEXT;
 ALTER TABLE review_comments ADD COLUMN remote_id TEXT;
 CREATE INDEX reviews_remote ON reviews(machine, project, doc_path, remote_id) WHERE remote_id IS NOT NULL;
 
+-- ktrlr migration 8
+
+ALTER TABLE reviews ADD COLUMN description TEXT NOT NULL DEFAULT '';
+
