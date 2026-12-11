@@ -3732,9 +3732,15 @@ fn inbox_machines() -> Machines {
     seed_inbox(&machines.local, "Local PR");
     seed_inbox(&machines.remote, "Box PR");
     machines.link(json!({}));
-    // Each daemon has made its first poll, so no poll of the seeded workflow is still to come.
-    wait_for("both daemons to poll once", || machines.local.gh_calls() >= 1 && machines.remote.gh_calls() >= 1);
+    // Each daemon has settled its first poll, so no poll of the seeded workflow is still to come. gh's log only says
+    // a poll began: its answer can land after a test has archived the item or asked for a refresh.
+    test_support::poll("both daemons to settle their first poll", Duration::from_millis(200), || (polled_once(&machines.local) && polled_once(&machines.remote)).then_some(()));
     machines
+}
+
+fn polled_once(scratch: &Scratch) -> bool {
+    let listed = scratch.json(&["workflow", "list", "--machine", "local"]);
+    listed["sources"].as_array().is_some_and(|rows| rows.iter().any(|row| row["kind"] == "github" && row["last_poll_at"].is_i64()))
 }
 
 fn item_titles(listed: &Value) -> Vec<&str> {
