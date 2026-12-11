@@ -77,6 +77,9 @@ record(type="user", message={"role": "user", "content": [{"tool_use_id": "toolu_
 record(type="assistant", message={"id": "msg_h3", "role": "assistant", "content": [{"type": "text", "text": "The e2e run failed on the same case: the form shows the generic banner because it only reads `401`. I'll map `429` to *Too many attempts, try again in N seconds* using `Retry-After`."}]})
 record(type="attachment", attachment={"type": "queued_command", "prompt": "<cross-session-message from=\"uds:/tmp/demo.sock\" from-name=\"web-review\">\nPlease keep the copy under 60 characters.\n</cross-session-message>", "commandMode": "prompt", "origin": {"kind": "peer"}})
 record(type="user", isMeta=True, message={"role": "user", "content": "Stop hook feedback:\n[Run bun run lint before you stop.]"})
+# An asyncRewake Stop hook that woke the agent, as claude files it: a task notification whose reminder calls the hook's
+# exit 2 a "blocking error". The view draws it as a quiet wake row.
+record(type="user", origin={"kind": "task-notification", "producer": "session-task"}, promptSource="system", message={"role": "user", "content": "<task-notification>\n<summary>Stop hook feedback</summary>\n</task-notification>\n<system-reminder>\nStop hook blocking error from command \"Stop\": watch: something changed.\nweb-pricing: busy -> ready\n\n</system-reminder>"})
 record(type="user", origin={"kind": "human"}, message={"role": "user", "content": "Use this copy:\n<pasted_content id=\"a1f3\">\nToo many attempts.\nTry again in {seconds} seconds.\n</pasted_content>"})
 record(type="user", origin={"kind": "human"}, message={"role": "user", "content": "/tmp/demo/old-mockup.png"})
 record(type="assistant", message={"id": "msg_h4", "role": "assistant", "content": [{"type": "text", "text": "That mockup file is gone, so I used the copy you pasted. The banner now reads it with the seconds from `Retry-After`."}]})

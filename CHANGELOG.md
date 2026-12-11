@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Chats
+
+#### Fixes
+
+- In Conversation View, a Stop hook that wakes a claude agent (an `asyncRewake` hook that exits 2) shows as one quiet "Woken: ..." row that opens to the hook's text, not as hook feedback that reads like an error.
+
 ### Machines
 
 #### Features

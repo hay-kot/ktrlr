@@ -1009,14 +1009,20 @@ fn harness_event(origin: Option<&str>, text: &str) -> Option<HarnessEvent> {
     let t = text.trim_start();
     let event = |kind, summary: String, failed| Some(HarnessEvent { kind, summary: one_line(&summary), failed });
     if origin == Some("task-notification") || t.starts_with("<task-notification>") {
+        // claude files an asyncRewake Stop hook's wake as a task notification, its stderr in a reminder that calls it a
+        // "blocking error". Exit 2 is how the hook wakes the agent, so the row is a quiet wake, not a failure.
+        if tag(t, "summary").as_deref() == Some("Stop hook feedback") {
+            let reminder = tag(t, "system-reminder").unwrap_or_default();
+            let feedback = reminder.split_once("Stop hook blocking error from command").and_then(|(_, rest)| rest.split_once(": ")).map_or(reminder.as_str(), |(_, f)| f);
+            return event(EventKind::Hook, wake_summary(feedback), false);
+        }
         let status = tag(t, "status").unwrap_or_default();
         let failed = matches!(status.as_str(), "failed" | "killed" | "error" | "timeout");
         let summary = tag(t, "summary").unwrap_or_else(|| if status.is_empty() { "A background task ended".to_owned() } else { format!("A background task {status}") });
         return event(EventKind::Task, summary, failed);
     }
     if let Some(rest) = t.strip_prefix("Stop hook feedback") {
-        let feedback = rest.trim_start_matches(':').lines().map(|l| l.trim().trim_start_matches('[').trim_end_matches(']')).find(|l| !l.is_empty()).unwrap_or_default();
-        return event(EventKind::Hook, format!("Stop hook: {feedback}"), false);
+        return event(EventKind::Hook, wake_summary(rest.trim_start_matches(':')), false);
     }
     if t.starts_with("This session is being continued from a previous conversation") {
         return event(EventKind::Compacted, "Earlier turns were compacted into a summary".to_owned(), false);
@@ -1049,6 +1055,34 @@ fn tag(text: &str, name: &str) -> Option<String> {
     let start = text.find(&open)? + open.len();
     let end = text[start..].find(&format!("</{name}>"))?;
     Some(text[start..start + end].trim().to_owned())
+}
+
+/// The row of a Stop hook's feedback that woke the agent: "Woken: " and what the hook said changed. A hook that
+/// gives a headline and then detail lines ("orc wait: something changed." then "ktrlr-pages: busy -> ready") is
+/// summed up by the details, each `name: before -> after` as "name after"; a one-line feedback is its own summary.
+fn wake_summary(feedback: &str) -> String {
+    let lines: Vec<&str> = feedback
+        .lines()
+        .map(|l| {
+            let l = l.trim();
+            // claude names the hook command first in its own feedback record ("[hook.sh]: Reply with BANANA."), or
+            // brackets the whole line ("[Run the formatter.]").
+            match l.strip_prefix('[') {
+                Some(rest) => rest.split_once("]: ").map_or_else(|| rest.strip_suffix(']').unwrap_or(l), |(_, said)| said).trim(),
+                None => l,
+            }
+        })
+        .filter(|l| !l.is_empty())
+        .collect();
+    let details = if lines.len() > 1 { &lines[1..] } else { &lines[..] };
+    let said: Vec<String> = details
+        .iter()
+        .map(|line| match line.split_once(": ").and_then(|(name, change)| Some((name, change.rsplit_once(" -> ")?.1))) {
+            Some((name, now)) if !name.contains(' ') => format!("{name} {}", now.trim()),
+            _ => (*line).to_owned(),
+        })
+        .collect();
+    if said.is_empty() { "Woken by a Stop hook".to_owned() } else { format!("Woken: {}", said.join(", ")) }
 }
 
 /// The value of `name="..."` in the first tag of `text`.
@@ -1657,13 +1691,33 @@ mod tests {
         let (items, signals) = fold(&[init.clone(), said("m1", "ok"), result("ok"), hook("h1"), init.clone(), said("m2", "BANANA"), result("BANANA")]);
         assert_eq!(signals, [Signal::TurnBegan, Signal::None, Signal::TurnDone { error: None }, Signal::None, Signal::TurnBegan, Signal::None, Signal::TurnDone { error: None }]);
         let shown: Vec<_> = items.items.iter().map(|i| (i.kind, i.event.as_ref().map(|e| e.summary.clone()))).collect();
-        assert_eq!(shown, [(ItemKind::Assistant, None), (ItemKind::Event, Some("Stop hook: Reply with BANANA.".into())), (ItemKind::Assistant, None)]);
+        assert_eq!(shown, [(ItemKind::Assistant, None), (ItemKind::Event, Some("Woken: Reply with BANANA.".into())), (ItemKind::Assistant, None)]);
 
         let feedback =
             json!({"type": "user", "uuid": "u2", "isSynthetic": true, "message": {"role": "user", "content": [{"type": "text", "text": "Stop hook feedback:\n[hook.sh]: Reply with BANANA.\n"}]}});
         let (items, _) = fold(&[init, said("m1", "ok"), hook("h1"), feedback, said("m2", "BANANA"), result("BANANA")]);
         let events: Vec<_> = items.items.iter().filter(|i| i.kind == ItemKind::Event).map(|i| i.id.as_str()).collect();
         assert_eq!(events, ["u2"], "a hook inside the turn shows once, from claude's own feedback record");
+    }
+
+    /// t-mj8obj76: an asyncRewake Stop hook (the orchestrator's `bin/orc wait`) wakes the agent by exiting 2, and claude
+    /// 2.1.345 files that as a "blocking error". The records are from a real transcript: the live hook event, and the
+    /// task notification claude writes to its file. Both are one quiet wake row whose opened text keeps the feedback.
+    #[test]
+    fn a_stop_hook_that_wakes_the_agent_is_a_quiet_wake_row_not_a_failure() {
+        let stderr = "orc wait: something changed. Run the monitoring pass in AGENTS.md.\nktrlr-themes: busy -> ready\n";
+        let live = json!({"type": "system", "subtype": "hook_response", "hook_name": "Stop", "hook_event": "Stop", "output": stderr, "stdout": "", "stderr": stderr, "exit_code": 2, "outcome": "error", "uuid": "h1"});
+        let filed = json!({"parentUuid": "9d151827", "type": "user", "uuid": "f35a5369", "origin": {"kind": "task-notification", "producer": "session-task"}, "promptSource": "system",
+            "message": {"role": "user", "content": "<task-notification>\n<summary>Stop hook feedback</summary>\n</task-notification>\n<system-reminder>\nStop hook blocking error from command \"Stop\": orc wait: something changed. Run the monitoring pass in AGENTS.md.\nktrlr-themes: busy -> ready\ninbox: 1 unread\n\n</system-reminder>"}});
+        for (record, summary) in [(live, "Woken: ktrlr-themes ready"), (filed, "Woken: ktrlr-themes ready, inbox: 1 unread")] {
+            let (items, _) = fold(&[record.clone()]);
+            let row = &items.items[0];
+            let event = row.event.clone().unwrap_or_else(|| panic!("no event row: {record}"));
+            assert_eq!((row.kind, event.kind, event.summary.as_str(), event.failed), (ItemKind::Event, EventKind::Hook, summary, false), "{record}");
+            assert!(row.text.contains("orc wait: something changed"), "the opened row keeps what the hook said: {}", row.text);
+        }
+        assert_eq!(wake_summary("[hook.sh]: Reply with BANANA.\n"), "Woken: Reply with BANANA.");
+        assert_eq!(wake_summary("  \n"), "Woken by a Stop hook");
     }
 
     /// t-7vt5xrsz: the lines as claude 2.1 writes them after a Read of an image it shrank, from the stream and from its file.
@@ -1710,7 +1764,7 @@ mod tests {
         assert_eq!(event("q1"), (EventKind::Task, "Agent \"Scan the repo\" completed".into(), false));
         assert_eq!(event("q4"), (EventKind::Message, "Message from demo-orchestrator: Please rebase before you push.".into(), false));
         assert_eq!(event("sr2"), (EventKind::Reminder, "Plan mode".into(), false));
-        assert_eq!(event("hook1"), (EventKind::Hook, "Stop hook: Run the formatter before you stop.".into(), false));
+        assert_eq!(event("hook1"), (EventKind::Hook, "Woken: Run the formatter before you stop.".into(), false));
         assert_eq!(event("cmp1").0, EventKind::Compacted);
         assert_eq!(event("bi1"), (EventKind::Command, "! git status".into(), false));
         assert_eq!(event("bo1"), (EventKind::Command, "Output: On branch main".into(), false));

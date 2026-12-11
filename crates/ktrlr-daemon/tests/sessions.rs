@@ -9591,7 +9591,7 @@ fn an_async_stop_hook_wakes_the_conversation_and_shows_why() {
     let woke = conversation_until(&mut conn, &id, |v| v["status"] == "working");
     assert!(woke["turn_started_at"].as_u64().is_some(), "the turn claude started says when: {woke}");
     let hook = woke["items"].as_array().unwrap().iter().find(|i| i["kind"] == "event").cloned().unwrap_or_else(|| panic!("no hook item: {woke}"));
-    assert_eq!(hook["event"]["summary"], "Stop hook: New work is waiting.", "{hook}");
+    assert_eq!(hook["event"]["summary"], "Woken: New work is waiting.", "{hook}");
     assert_eq!(conn.call("session.show", json!({"session": id})).unwrap()["status"], "working", "the session shows the woken agent working");
 
     std::fs::write(bin.join("claude.finish"), "").unwrap();
