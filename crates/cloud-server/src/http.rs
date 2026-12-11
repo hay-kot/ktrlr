@@ -164,10 +164,19 @@ pub fn router(state: AppState) -> Router {
         }))
 }
 
-/// The path as the trace log shows it: without a frame URL's token, which opens a document to whoever holds it, and
-/// without the query.
-fn logged_path(path: &str) -> &str {
-    if path.starts_with(usercontent::RAW_PREFIX) { "/raw/<token>" } else { path }
+/// The path as the trace log shows it: without a frame URL's token or a share link's slug, which open a document to whoever
+/// holds them, and without the query.
+fn logged_path(path: &str) -> std::borrow::Cow<'_, str> {
+    if path.starts_with(usercontent::RAW_PREFIX) {
+        return "/raw/<token>".into();
+    }
+    for prefix in ["/s/", "/api/v1/public/"] {
+        if let Some(rest) = path.strip_prefix(prefix) {
+            let after = rest.find('/').map_or("", |at| &rest[at..]);
+            return format!("{prefix}<slug>{after}").into();
+        }
+    }
+    path.into()
 }
 
 /// Sends a request for the usercontent host to [`usercontent::serve`], and every other request to the app.
@@ -966,6 +975,9 @@ mod tests {
     fn the_trace_log_never_holds_a_frame_token() {
         assert_eq!(super::logged_path("/raw/eyJhIjoxfQ.bWFj"), "/raw/<token>");
         assert_eq!(super::logged_path("/api/v1/me"), "/api/v1/me");
+        assert_eq!(super::logged_path("/s/k3Jq9xZ2"), "/s/<slug>");
+        assert_eq!(super::logged_path("/api/v1/public/k3Jq9xZ2"), "/api/v1/public/<slug>");
+        assert_eq!(super::logged_path("/api/v1/public/k3Jq9xZ2/threads/t1"), "/api/v1/public/<slug>/threads/t1");
     }
 
     use super::is_loopback_host;
