@@ -2787,6 +2787,20 @@ fn chat_folder(h: &Harness) -> String {
     personal(&h.paths.config_home).join("workspaces/home").to_string_lossy().into_owned()
 }
 
+/// Sets `agents.open_in` in daemon.json under the running daemon and waits until it applies.
+fn open_in_live(h: &Harness, open_in: Value) {
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["config"]})).unwrap();
+    std::fs::create_dir_all(&h.paths.config_home).unwrap();
+    std::fs::write(h.paths.config_home.join("daemon.json"), json!({"agents": {"open_in": open_in}}).to_string()).unwrap();
+    sub.event_matching(|kind, _| kind == "config.changed");
+}
+
+/// The terminals named `name` that have not ended, oldest first.
+fn live_agents(h: &Harness, name: &str) -> Vec<Terminal> {
+    h.fake.terminals().into_iter().filter(|t| t.labels["ktrlr.terminal"] == name && !matches!(t.state.as_str(), "ended" | "finished")).collect()
+}
+
 fn chat_terminals(h: &Harness) -> Vec<Terminal> {
     h.fake.terminals().into_iter().filter(|t| t.labels.get("ktrlr.role").is_some_and(|r| r == "agent")).collect()
 }
@@ -9330,11 +9344,10 @@ fn a_terminal_agent_keeps_its_conversation_id_and_start_and_start_agent_continue
     assert!(extra.argv.join(" ").contains("--session-id") && !extra.argv.join(" ").contains(&held), "with a new conversation: {:?}", extra.argv);
 
     let extra_id = extra.labels["ktrlr.agent_session"].clone();
-    let extra_of = |h: &Harness, name: &str| h.fake.terminals().into_iter().filter(|t| t.labels["ktrlr.terminal"] == name && running(t)).last();
     std::fs::write(project.join(format!("{extra_id}.jsonl")), "").unwrap();
     conn.call("session.stop", json!({"session": id})).unwrap();
     conn.call("session.start", json!({"session": id})).unwrap();
-    let back = extra_of(&h, "claude-2").expect("Start brings back the extra");
+    let back = live_agents(&h, "claude-2").pop().expect("Start brings back the extra");
     assert!(back.argv.join(" ").contains(&format!("--resume {extra_id}")), "on its own conversation: {:?}", back.argv);
     assert_eq!((back.labels["ktrlr.agent_slot"].as_str(), back.labels["ktrlr.agent_session"].as_str()), ("extra", extra_id.as_str()));
     assert!(main(&h).argv.join(" ").contains(&format!("--resume {held}")), "and the main agent on its own: {:?}", main(&h).argv);
@@ -9342,7 +9355,7 @@ fn a_terminal_agent_keeps_its_conversation_id_and_start_and_start_agent_continue
     h.fake.exit(&back.address, 0);
     conn.call("session.stop", json!({"session": id})).unwrap();
     conn.call("session.start", json!({"session": id})).unwrap();
-    assert!(extra_of(&h, "claude-2").is_none(), "an extra that ended before the stop stays gone");
+    assert!(live_agents(&h, "claude-2").is_empty(), "an extra that ended before the stop stays gone");
 
     h.fake.exit(&main(&h).address, 0);
     conn.call("session.open", json!({"session": id, "terminal": "agent"})).unwrap();
@@ -9364,7 +9377,7 @@ fn a_clear_in_an_agent_terminal_moves_its_place_to_the_new_conversation() {
     watch_from_the_start(&mut conn);
     let claude = executable(&h.dir.path().join("bin/claude"), STUB_CLAUDE);
     let id = create_id(&mut conn, json!({"name": "clear", "path": h.folder("clear"), "agent": claude.to_string_lossy()}));
-    let agent = |h: &Harness, name: &str| h.fake.terminals().into_iter().filter(|t| t.labels["ktrlr.terminal"] == name && !matches!(t.state.as_str(), "ended" | "finished")).last().unwrap();
+    let agent = |h: &Harness, name: &str| live_agents(h, name).pop().unwrap();
     let main = agent(&h, "claude");
     let plugin = h.paths.data_home.join("wiring/claude-session");
     assert!(main.argv.join(" ").contains(&format!("--plugin-dir {}", plugin.display())), "{:?}", main.argv);
@@ -9410,25 +9423,23 @@ fn a_new_conversation_starts_in_the_same_place_on_a_new_id() {
     let bin = h.dir.path().join("bin");
     let claude = executable(&bin.join("claude"), STUB_CLAUDE);
     let id = create_id(&mut conn, json!({"name": "renew", "path": h.folder("renew"), "agent": claude.to_string_lossy()}));
-    let running =
-        |h: &Harness, name: &str| -> Vec<Terminal> { h.fake.terminals().into_iter().filter(|t| t.labels["ktrlr.terminal"] == name && !matches!(t.state.as_str(), "ended" | "finished")).collect() };
     let first = held_conversation(&mut conn, &id);
-    let old = running(&h, "claude").remove(0);
+    let old = live_agents(&h, "claude").remove(0);
 
     let renewed = conn.call("conversation.new", json!({"session": id})).unwrap();
     assert_eq!(renewed["view"], "terminal", "{renewed}");
     let second = held_conversation(&mut conn, &id);
     assert_ne!(second, first);
-    let now = running(&h, "claude");
+    let now = live_agents(&h, "claude");
     assert_eq!(now.len(), 1, "one agent runs the new conversation: {now:?}");
     assert!(now[0].address != old.address && now[0].argv.join(" ").contains(&format!("--session-id {second}")), "{:?}", now[0].argv);
     assert_eq!((now[0].labels["ktrlr.tab"].as_str(), now[0].labels["ktrlr.agent_session"].as_str()), (old.labels["ktrlr.tab"].as_str(), second.as_str()), "in the same tab");
     assert_eq!(conn.call("session.show", json!({"session": id})).unwrap()["state"], "active");
 
     conn.call("session.open", json!({"session": id, "terminal": "agent"})).unwrap();
-    let extra_first = running(&h, "claude-2").remove(0).labels["ktrlr.agent_session"].clone();
+    let extra_first = live_agents(&h, "claude-2").remove(0).labels["ktrlr.agent_session"].clone();
     conn.call("conversation.new", json!({"session": id, "terminal": "claude-2"})).unwrap();
-    let extra_now = running(&h, "claude-2");
+    let extra_now = live_agents(&h, "claude-2");
     let extra_second = conn.call("session.show", json!({"session": id})).unwrap()["props"]["conversations"]["claude-2"]["agent_session_id"].as_str().unwrap().to_owned();
     assert_ne!(extra_second, extra_first);
     assert!(extra_now.len() == 1 && extra_now[0].argv.join(" ").contains(&format!("--session-id {extra_second}")), "{extra_now:?}");
@@ -9438,7 +9449,7 @@ fn a_new_conversation_starts_in_the_same_place_on_a_new_id() {
     let in_view = conn.call("conversation.new", json!({"session": id})).unwrap();
     let third = held_conversation(&mut conn, &id);
     assert_eq!(in_view["view"], "conversation", "{in_view}");
-    assert!(third != second && running(&h, "claude").is_empty(), "the conversation view starts it with no terminal");
+    assert!(third != second && live_agents(&h, "claude").is_empty(), "the conversation view starts it with no terminal");
 
     conn.call("session.stop", json!({"session": id})).unwrap();
     let stopped = conn.call("conversation.new", json!({"session": id})).unwrap();
@@ -9449,7 +9460,7 @@ fn a_new_conversation_starts_in_the_same_place_on_a_new_id() {
     let cx = create_id(&mut conn, json!({"name": "renew-codex", "path": h.folder("renew-codex"), "agent": codex.to_string_lossy()}));
     conn.call("conversation.new", json!({"session": cx})).unwrap();
     assert_eq!(conn.call("session.show", json!({"session": cx})).unwrap()["agent_session_id"], Value::Null, "codex names its own thread");
-    assert_eq!(running(&h, "codex").len(), 1);
+    assert_eq!(live_agents(&h, "codex").len(), 1);
 }
 
 #[test]
@@ -11862,11 +11873,7 @@ fn real_conversation(program: &str) {
 
     let h = Harness::start_seeded(|paths, _| std::fs::write(paths.data_home.join("real-agents"), "").unwrap());
     let mut conn = h.conn();
-    let mut sub = h.conn();
-    sub.call("events.subscribe", json!({"topics": ["config"]})).unwrap();
-    std::fs::create_dir_all(&h.paths.config_home).unwrap();
-    std::fs::write(h.paths.config_home.join("daemon.json"), json!({"agents": {"open_in": {program: "conversation"}}}).to_string()).unwrap();
-    sub.event_matching(|kind, _| kind == "config.changed");
+    open_in_live(&h, json!({program: "conversation"}));
 
     let prompt = "Remember the word heliotrope. Reply with only the word pong. Use no tools.";
     let id = create_id(&mut conn, json!({"name": format!("real-{program}"), "path": h.folder(program), "agent": path.to_string_lossy(), "prompt": prompt}));
@@ -11926,11 +11933,7 @@ fn real_chat_and_tab(program: &str) {
 
     let h = Harness::start_seeded(|paths, _| std::fs::write(paths.data_home.join("real-agents"), "").unwrap());
     let mut conn = h.conn();
-    let mut sub = h.conn();
-    sub.call("events.subscribe", json!({"topics": ["config"]})).unwrap();
-    std::fs::create_dir_all(&h.paths.config_home).unwrap();
-    std::fs::write(h.paths.config_home.join("daemon.json"), json!({"agents": {"open_in": {program: "conversation"}}}).to_string()).unwrap();
-    sub.event_matching(|kind, _| kind == "config.changed");
+    open_in_live(&h, json!({program: "conversation"}));
 
     let workspace = conn.call("workspace.create", json!({"plugin": "personal", "machine": "local", "dir": format!("ws-{program}"), "name": "Real", "command": path.to_string_lossy()})).unwrap();
     let workspace = workspace["id"].as_str().unwrap().to_owned();
@@ -12137,13 +12140,9 @@ fn an_agents_open_in_setting_picks_the_view_its_new_sessions_and_tabs_start_in()
 fn a_session_whose_agent_starts_in_the_conversation_view_has_its_checkout_trusted_for_claude() {
     let h = Harness::start();
     let mut conn = h.conn();
-    let mut sub = h.conn();
-    sub.call("events.subscribe", json!({"topics": ["config"]})).unwrap();
     let bin = h.dir.path().join("bin");
     let claude = executable(&bin.join("claude"), STUB_CLAUDE);
-    std::fs::create_dir_all(&h.paths.config_home).unwrap();
-    std::fs::write(h.paths.config_home.join("daemon.json"), json!({"agents": {"open_in": {"claude": "conversation"}}}).to_string()).unwrap();
-    sub.event_matching(|kind, _| kind == "config.changed");
+    open_in_live(&h, json!({"claude": "conversation"}));
     let config = h.paths.data_home.join("claude/.claude.json");
     std::fs::create_dir_all(config.parent().unwrap()).unwrap();
     std::fs::write(&config, json!({"numStartups": 3}).to_string()).unwrap();
@@ -12164,13 +12163,9 @@ fn a_session_whose_agent_starts_in_the_conversation_view_has_its_checkout_truste
 fn opening_the_agent_of_a_conversation_view_session_whose_agent_does_not_run_reopens_its_conversation() {
     let h = Harness::start();
     let mut conn = h.conn();
-    let mut sub = h.conn();
-    sub.call("events.subscribe", json!({"topics": ["config"]})).unwrap();
     let bin = h.dir.path().join("bin");
     let claude = executable(&bin.join("claude"), STUB_CLAUDE);
-    std::fs::create_dir_all(&h.paths.config_home).unwrap();
-    std::fs::write(h.paths.config_home.join("daemon.json"), json!({"agents": {"open_in": {"claude": "conversation"}}}).to_string()).unwrap();
-    sub.event_matching(|kind, _| kind == "config.changed");
+    open_in_live(&h, json!({"claude": "conversation"}));
     let id = create_id(&mut conn, json!({"name": "reopen", "path": h.folder("reopen"), "agent": claude.to_string_lossy()}));
     let extras = |conn: &mut Conn| conn.call("session.show", json!({"session": id})).unwrap()["props"]["conversations"].as_object().map_or(0, |c| c.len());
 
