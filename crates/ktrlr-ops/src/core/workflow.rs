@@ -454,8 +454,9 @@ pub struct WorkflowChangeIn {
     #[arg(index = 1)]
     pub workflow: String,
     /// The changes, in order, as a JSON list: `[{"op": "add_node", "type": "notify", "pos": [480, 120]}, {"op": "add_wire", "from": "prs", "to": "notify-1"}]`.
+    // The full path stops clap from reading a Vec as a repeated flag: --changes is one JSON list, and parse_changes makes the whole Vec.
     #[arg(long, value_name = "JSON", value_parser = parse_changes)]
-    pub changes: Vec<WorkflowChangeItem>,
+    pub changes: ::std::vec::Vec<WorkflowChangeItem>,
     /// The machine that holds the workflow. Default: the machine part of the id, else `local`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]

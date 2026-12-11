@@ -4355,6 +4355,32 @@ fn two_machines_workflow_rename() {
 }
 
 #[test]
+fn two_machines_workflow_change() {
+    let machines = inbox_machines();
+    let changed = machines.local.json(&["workflow", "change", "box/personal:work", "--changes", r#"[{"op": "move_node", "id": "prs", "pos": [40, 80]}]"#]);
+    assert_eq!((changed["id"].as_str(), changed["machine"].as_str(), changed["added"].clone()), (Some("box/personal:work"), Some(REMOTE), json!([])), "{changed}");
+    let there = machines.local.json(&["workflow", "get", "box/personal:work"]);
+    assert_eq!(there["graph"]["nodes"][0]["pos"], json!([40.0, 80.0]), "the remote wrote its own file: {there}");
+    assert_eq!(machines.local.json(&["workflow", "get", "personal:work"])["text"], WORKFLOW, "the local workflow is untouched");
+    let here = machines.local.json(&["workflow", "change", "personal:work", "--changes", r#"[{"op": "move_node", "id": "mine", "pos": [0, 0]}]"#]);
+    assert_eq!(here["machine"], "local", "no machine means local: {here}");
+    let unknown = machines.local.run(&["workflow", "change", "personal:work", "--machine", "nowhere", "--changes", r#"[{"op": "remove_node", "id": "mine"}]"#]);
+    assert_eq!(unknown.status.code(), Some(3), "{}", stderr(&unknown));
+}
+
+#[test]
+fn two_machines_workflow_node_types() {
+    let machines = inbox_machines();
+    let there = machines.local.json(&["workflow", "node_types", "--machine", REMOTE]);
+    assert_eq!(there["machine"], REMOTE, "{there}");
+    assert!(there["types"].as_array().is_some_and(|types| types.iter().any(|t| t["type"] == "deliver")), "{there}");
+    let here = machines.local.json(&["workflow", "node_types"]);
+    assert_eq!(here["machine"], "local", "no machine means local: {here}");
+    let unknown = machines.local.run(&["workflow", "node_types", "--machine", "nowhere"]);
+    assert_eq!(unknown.status.code(), Some(3), "{}", stderr(&unknown));
+}
+
+#[test]
 fn two_machines_workflow_put() {
     let machines = inbox_machines();
     let text = WORKFLOW.replace("name: Work", "name: Box only");

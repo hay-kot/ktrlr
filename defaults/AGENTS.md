@@ -4631,6 +4631,14 @@ part picks that machine; a bare id (`in-3k9x0abq`) is this machine's, unless
   only if it is good, writes the file in one step and applies it at once, as an
   edit of the file does. A bad workflow is `invalid` with the first problem and
   writes nothing. It makes the workflow when none has that id.
+- `ktrl workflow change [<machine>/]<workflow> --changes <json>` applies a list
+  of graph changes in order and writes the file once, with the same checks as
+  `workflow put`: `add_node {type, id?, pos?, fields?}`, `remove_node {id}`,
+  `add_wire {from, out?, to}`, `remove_wire {from, out?, to}` and
+  `move_node {id, pos}`. A failed change writes nothing. It answers the ids it
+  `added`; undo with the opposite change. The file is written again from its
+  graph, so comments go. `ktrl workflow node_types [--machine <m>]` lists the
+  node types a machine runs, grouped, with the fields a new node starts with.
 - `ktrl workflow preview [<machine>/]<workflow> [--text <yaml>]
   [--input <json>]` runs the workflow, or the unsaved `--text`, and
   commits nothing: no items, no memberships and no `kv` writes (those stay in
