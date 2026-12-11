@@ -84,18 +84,21 @@ impl CreateDialog {
             state.set_value(value, window, cx);
             state
         });
+        // The scoped machine when the picker offers it, else this computer.
+        let machine = crate::machine_scope::default_machine();
+        let machine = if spec.machines.iter().any(|m| m.value.as_ref() == machine) { machine } else { LOCAL_MACHINE.to_owned() };
         let picker = (!spec.machines.is_empty()).then(|| {
             cx.new(|cx| {
                 let mut select = Select::new("name-dialog-machine", window, cx);
                 select.set_leading_icon(Some(Icon::Terminal));
                 select.set_items(spec.machines.clone(), cx);
-                select.set_selected(spec.machines.iter().find(|m| m.value == LOCAL_MACHINE).cloned(), cx);
+                select.set_selected(spec.machines.iter().find(|m| m.value.as_ref() == machine).or_else(|| spec.machines.iter().find(|m| m.value == LOCAL_MACHINE)).cloned(), cx);
                 select
             })
         });
         let plugin_picker = spec.plugins.map(|choices| {
             cx.new(|cx| {
-                let mut picker = PluginPicker::new("name-dialog-plugin", LOCAL_MACHINE, window, cx);
+                let mut picker = PluginPicker::new("name-dialog-plugin", &machine, window, cx);
                 picker.set_plugins(choices.plugins, choices.remembered, cx);
                 picker
             })
@@ -129,18 +132,7 @@ impl CreateDialog {
                 cx.stop_propagation();
             }
         }));
-        CreateDialog {
-            noun: spec.label,
-            title: spec.title.into(),
-            icon: spec.icon,
-            name,
-            picker,
-            plugin_picker,
-            machine: LOCAL_MACHINE.to_owned(),
-            error: None,
-            focus: cx.focus_handle(),
-            _subscriptions: subscriptions,
-        }
+        CreateDialog { noun: spec.label, title: spec.title.into(), icon: spec.icon, name, picker, plugin_picker, machine, error: None, focus: cx.focus_handle(), _subscriptions: subscriptions }
     }
 
     #[cfg(test)]
@@ -344,6 +336,19 @@ mod tests {
             d.submit_now(cx);
         });
         assert_eq!(*events.borrow(), [CreateDialogEvent::Submit { name: "Triage".into(), machine: Some("local".into()), plugin: Some("lab".into()) }]);
+    }
+
+    /// t-ot2x2ch6: with the window scoped to a machine, a new workflow, inbox or folder starts there.
+    #[gpui::test]
+    fn the_machine_picker_starts_on_the_scoped_machine(cx: &mut TestAppContext) {
+        crate::machine_scope::set(Some("box"));
+        let (dialog, events, cx) = workflow_dialog(cx);
+        crate::machine_scope::set(None);
+        dialog.update_in(cx, |d, window, cx| {
+            d.type_name("Triage", window, cx);
+            d.submit_now(cx);
+        });
+        assert_eq!(*events.borrow(), [CreateDialogEvent::Submit { name: "Triage".into(), machine: Some("box".into()), plugin: Some("ops".into()) }]);
     }
 
     #[gpui::test]

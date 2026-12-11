@@ -7944,7 +7944,7 @@ impl AppWindow {
                 let filter = tabs.active_tab().filter(|t| t.kind == self.layout_name && t.kind != crate::tasks_view::PAGE).and_then(|t| t.query.clone()).unwrap_or_default();
                 let (machine, repo) = crate::sessions::filter::new_session_defaults(&filter);
                 let want = Self::owned(a, "repo").or(repo);
-                let machine = Self::owned(a, "machine").or(machine);
+                let machine = Self::owned(a, "machine").or(crate::machine_scope::get().0).or(machine);
                 let chat = Self::arg(a, "kind") == Some("chat") || Self::arg(a, "workspace").is_some();
                 let workspace = Self::owned(a, "workspace");
                 self.open_new_session(want, machine, chat.then_some(workspace), None, window, cx);

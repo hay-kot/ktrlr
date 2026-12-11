@@ -129,6 +129,8 @@ pub struct TasksView {
     /// Where a new epic goes. A new child shows its parent's machine instead.
     machine: Entity<Select>,
     machine_chosen: String,
+    /// The window's machine scope `machine_chosen` last followed: a new scope is where new epics go.
+    scope_seen: crate::machine_scope::Scope,
     /// What `machine` shows now, so a render only touches the select when that changes.
     machine_shown: Option<MachineSelect>,
     new_comment: Entity<TextareaState>,
@@ -485,7 +487,8 @@ impl TasksView {
             new_title,
             composer_noun: composer_noun(None),
             machine,
-            machine_chosen: LOCAL_MACHINE.to_owned(),
+            machine_chosen: crate::machine_scope::default_machine(),
+            scope_seen: crate::machine_scope::get(),
             machine_shown: None,
             new_comment,
             error: None,
@@ -936,6 +939,11 @@ impl TasksView {
 
     /// Keeps the machine picker in step with what the daemon knows. It is touched only when it would change, because a select that notifies in every render never lets the window rest.
     fn sync_machine_select(&mut self, items: &BTreeMap<String, Value>, selected: Option<&Value>, cx: &mut Context<Self>) {
+        let scope = crate::machine_scope::get();
+        if scope != self.scope_seen {
+            self.machine_chosen = crate::machine_scope::default_machine();
+            self.scope_seen = scope;
+        }
         let wanted = machine_select(&linked_machines(), items, selected, &self.machine_chosen);
         if wanted == self.machine_shown {
             return;

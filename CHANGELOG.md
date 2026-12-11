@@ -19,6 +19,7 @@
 
 - The machine picker moved from the foot of the Code sidebar to the page bar, so it shows on every page. A remote machine shows a dot for its link, and the menu says when a machine is offline or needs a login. Cmd+Shift+M (Ctrl+Shift+M) opens it, and Cmd+Ctrl+M (Ctrl+Alt+M) switches between All machines and the last machine picked.
 - With one machine picked, the Tasks and Runs pages list only that machine's tasks and runs, and Drive's project picker lists only its projects. A project on another machine gives way to the first one on the picked machine.
+- With one machine picked, new sessions, chats, tasks, workflows, inboxes, folders and schedules start on that machine. Each create dialog still lets you pick another one.
 
 ## [0.1.244] - 2026-12-11
 

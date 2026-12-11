@@ -18,6 +18,12 @@ impl Scope {
     }
 }
 
+/// Where a new session, chat, task, workflow, inbox or schedule starts when nothing else says: the scoped machine,
+/// else this computer.
+pub fn default_machine() -> String {
+    get().0.unwrap_or_else(|| crate::daemon::LOCAL_MACHINE.to_owned())
+}
+
 /// Whether the window lists one machine: lists then drop their machine labels, since every row is on it.
 pub fn one_machine() -> bool {
     get().0.is_some()
