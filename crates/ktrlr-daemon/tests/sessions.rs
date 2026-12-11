@@ -11818,6 +11818,111 @@ fn an_installed_plugin_asks_for_trust_once_runs_from_a_read_only_copy_and_update
     assert_eq!((sources["sources"][0]["removed"].clone(), sources["sources"][0]["installed"].clone()), (json!(["graveyard"]), json!([])), "{sources}");
 }
 
+/// A repo that is one plugin, with no ktrlr-plugins.yaml, served as a bare repo the way a git host serves it. Branch `next` has a
+/// second edition of the workspace's AGENTS.md.
+fn one_plugin_bare_repo(dir: &Path) -> PathBuf {
+    let work = dir.join("lab-tools-work");
+    let workspace = work.join("workspaces/graveyard");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::create_dir_all(work.join("workflows")).unwrap();
+    std::fs::write(workspace.join("agent-workspace.yaml"), format!("version: 6\nname: Graveyard\ncommand: {CHAT_COMMAND:?}\n")).unwrap();
+    std::fs::write(workspace.join("AGENTS.md"), "# Lab\n").unwrap();
+    std::fs::write(work.join("workflows/sweep.yaml"), SWEEP).unwrap();
+    std::fs::write(work.join("plugin.yaml"), "schema: 1\n").unwrap();
+    test_support::git(&work, &["init", "-q", "-b", "main"]);
+    test_support::git(&work, &["add", "-A"]);
+    test_support::git(&work, &["commit", "-q", "-m", "lab"]);
+    test_support::git(&work, &["checkout", "-q", "-b", "next"]);
+    std::fs::write(workspace.join("AGENTS.md"), "# Lab, next\n").unwrap();
+    test_support::git(&work, &["commit", "-q", "-am", "next"]);
+    test_support::git(&work, &["checkout", "-q", "main"]);
+    let bare = dir.join("Lab-Tools.git");
+    test_support::git(dir, &["clone", "-q", "--bare", work.to_str().unwrap(), bare.to_str().unwrap()]);
+    bare
+}
+
+/// Install from a pasted git URL: the catalog shows what the plugin adds at a ref, the install waits for the person to trust the source,
+/// and update and remove work off the URL and ref it recorded. A repo with no plugin and a collection of several are refused.
+#[test]
+fn a_pasted_git_url_shows_what_it_adds_waits_for_trust_and_updates_and_removes_at_its_ref() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let bare = one_plugin_bare_repo(h.dir.path());
+    let url = format!("file://{}", bare.display());
+
+    let catalog = conn.call("plugin.catalog", json!({"source": url, "ref": "next"})).unwrap();
+    assert_eq!(
+        (catalog["kind"].as_str(), catalog["name"].as_str(), catalog["ref"].as_str(), catalog["trusted"].as_bool()),
+        (Some("plugin"), Some("lab-tools"), Some("next"), Some(false)),
+        "{catalog}"
+    );
+    let offered = &catalog["plugins"][0];
+    assert_eq!(offered["spec"], format!("lab-tools@{url}#next"), "{catalog}");
+    assert_eq!((offered["adds"]["workflows"].clone(), offered["adds"]["workspaces"][0]["name"].clone()), (json!([{"name": "sweep", "nodes": ["chat", "cron"]}]), json!("graveyard")), "{catalog}");
+
+    let twice = conn.call("plugin.install", json!({"spec": format!("{url}#next"), "ref": "main"})).unwrap_err();
+    assert!(twice["message"].as_str().unwrap().contains("give the ref once"), "{twice}");
+    let asked = conn.call("plugin.install", json!({"spec": url, "ref": "next"})).unwrap();
+    assert_eq!((asked["plugin"].as_str(), asked["row"].clone(), asked["needs_trust"]["collection"].as_str()), (Some("lab-tools"), Value::Null, Some("lab-tools")), "{asked}");
+    assert_eq!(asked["needs_trust"]["adds"]["workflows"], offered["adds"]["workflows"], "the trust prompt says what the catalog said: {asked}");
+    let installed_root = h.paths.data_home.join("plugins");
+    assert!(!installed_root.join("lab-tools").exists(), "nothing from the repo is on disk before the person trusts it");
+    assert!(conn.call("plugin.list", json!({})).unwrap()["plugins"].as_array().unwrap().iter().all(|row| row["name"] != "lab-tools"));
+
+    let trusted = conn.call("plugin_source.trust", json!({"source": url})).unwrap();
+    assert_eq!((trusted["installed"][0]["name"].as_str(), trusted["failed"].clone()), (Some("lab-tools"), json!([])), "{trusted}");
+    let row = plugin_row(&mut conn, "lab-tools");
+    assert_eq!(
+        (row["origin"].as_str(), row["enabled"].as_bool(), row["installed"]["git_ref"].as_str(), row["installed"]["pinned"].as_bool()),
+        (Some("installed"), Some(true), Some("next"), Some(true)),
+        "{row}"
+    );
+    let copy = installed_root.join("lab-tools/lab-tools");
+    assert_eq!(std::fs::read_to_string(copy.join("workspaces/graveyard/AGENTS.md")).unwrap(), "# Lab, next\n");
+    assert!(copy.join("plugin.yaml").is_file() && !copy.join(".git").exists());
+    assert_eq!(job_row(&mut conn, "workflow:lab-tools:sweep")["on"], true);
+    let catalog = conn.call("plugin.catalog", json!({"source": url})).unwrap();
+    assert_eq!((catalog["trusted"].as_bool(), catalog["plugins"][0]["installed"].as_str()), (Some(true), Some("lab-tools")), "{catalog}");
+
+    let work = h.dir.path().join("lab-tools-work");
+    test_support::git(&work, &["checkout", "-q", "next"]);
+    std::fs::write(work.join("workspaces/graveyard/AGENTS.md"), "# Lab, third\n").unwrap();
+    test_support::git(&work, &["commit", "-q", "-am", "third"]);
+    test_support::git(&work, &["push", "-q", bare.to_str().unwrap(), "next"]);
+    let updated = conn.call("plugin.update", json!({"plugin": "lab-tools"})).unwrap();
+    assert_eq!((updated["changed"].as_bool(), updated["plugin"]["installed"]["git_ref"].as_str()), (Some(true), Some("next")), "an update pulls the recorded ref: {updated}");
+    assert_eq!(std::fs::read_to_string(copy.join("workspaces/graveyard/AGENTS.md")).unwrap(), "# Lab, third\n");
+
+    let removed = conn.call("plugin.remove", json!({"plugin": "lab-tools"})).unwrap();
+    assert_eq!(removed["plugin"], "lab-tools");
+    assert!(!copy.exists());
+    assert!(conn.call("plugin.list", json!({})).unwrap()["plugins"].as_array().unwrap().iter().all(|row| row["name"] != "lab-tools"));
+
+    let notes = h.dir.path().join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    std::fs::write(notes.join("README.md"), "notes\n").unwrap();
+    test_support::git(&notes, &["init", "-q", "-b", "main"]);
+    test_support::git(&notes, &["add", "-A"]);
+    test_support::git(&notes, &["commit", "-q", "-m", "notes"]);
+    let notes_url = format!("file://{}", notes.display());
+    for (op, input) in [("plugin.install", json!({"spec": notes_url})), ("plugin.catalog", json!({"source": notes_url}))] {
+        let refused = conn.call(op, input).unwrap_err();
+        assert!(refused["message"].as_str().unwrap().contains("holds no plugin"), "{op}: {refused}");
+    }
+
+    let collection = graveyard_repo(h.dir.path());
+    std::fs::create_dir_all(collection.join("second")).unwrap();
+    std::fs::write(collection.join("second/plugin.yaml"), "schema: 1\n").unwrap();
+    let index = std::fs::read_to_string(collection.join("ktrlr-plugins.yaml")).unwrap() + "  - {name: second, folder: second, description: Two.}\n";
+    std::fs::write(collection.join("ktrlr-plugins.yaml"), index).unwrap();
+    test_support::git(&collection, &["add", "-A"]);
+    test_support::git(&collection, &["commit", "-q", "-m", "second"]);
+    let many = conn.call("plugin.install", json!({"spec": format!("file://{}", collection.display())})).unwrap_err();
+    let message = many["message"].as_str().unwrap();
+    assert!(message.contains("with 2 plugins (graveyard, second)") && many.to_string().contains("ktrl plugin install graveyard@file://"), "{many}");
+    assert!(!installed_root.join("hay-kot").exists());
+}
+
 /// `requires` in plugin.yaml: an install or update whose `requires.ktrlr` leaves this daemon out is refused before anything changes,
 /// and a plugin it needs that the machine lacks is a problem row with the command that installs it.
 #[test]

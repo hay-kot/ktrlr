@@ -28254,32 +28254,85 @@
     },
     {
       "effect": "read",
-      "guidance": "The machine reads the source's ktrlr-plugins.yaml (for git, at the default branch's newest commit) and answers each plugin with its description and version, the id it is installed as there, and a problem for one that cannot be installed (an outside path). Nothing is installed or trusted.",
+      "guidance": "The machine reads the source's ktrlr-plugins.yaml (for git, at the default branch's newest commit, or at ref) and answers each plugin with its description and version, the spec plugin.install takes, what it adds (workspaces, workflows, schedules, MCP servers, mods, skills, bin), the id it is installed as there, and a problem for one that cannot be installed (an outside path, a ktrlr too old). A repo or folder with no index but a plugin at its top (plugin.yaml, workspaces/, workflows/, skills/, mods/ or layouts/) is kind plugin with one row named after the repo; one with neither is refused. Nothing is installed or trusted.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "machine": {
             "default": "local",
-            "description": "The machine whose trust changes. Default: local, the daemon's own machine.",
+            "description": "The machine that reads the source. Default: local, the daemon's own machine.",
             "type": "string"
           },
+          "ref": {
+            "description": "A branch, tag or commit to read instead of the default branch.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "source": {
-            "description": "The source: a git URL, `github.com/<owner>/<repo>`, a folder on that machine, its key or its name, as plugin_source.list shows it.",
+            "description": "The source: a git URL (https, ssh or `git@host:owner/repo`), `github.com/<owner>/<repo>`, a folder on that machine, or the key or\nname of a source it knows.",
             "type": "string"
           }
         },
         "required": [
           "source"
         ],
-        "title": "SourceRef",
+        "title": "CatalogIn",
         "type": "object"
       },
       "layer": "agent",
       "name": "plugin.catalog",
       "output_schema": {
         "$defs": {
+          "AddedWorkflow": {
+            "description": "A workflow an installed plugin brings, with the node types it runs: `exec` runs commands, `chat` starts agents.",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "nodes": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "name",
+              "nodes"
+            ],
+            "type": "object"
+          },
+          "AddedWorkspace": {
+            "description": "A workspace an installed plugin brings, and the agent command it starts.",
+            "properties": {
+              "command": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "command"
+            ],
+            "type": "object"
+          },
           "CatalogRow": {
             "properties": {
+              "adds": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/PluginAdds"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What it adds to a machine once installed: read before Install, since its workflows, schedules and bin run code."
+              },
               "description": {
                 "type": "string"
               },
@@ -28301,6 +28354,11 @@
                   "null"
                 ]
               },
+              "spec": {
+                "default": "",
+                "description": "What plugin.install takes to install this plugin at the ref read.",
+                "type": "string"
+              },
               "title": {
                 "description": "The entry's `title`: the name to show. None: show `name`.",
                 "type": [
@@ -28321,23 +28379,96 @@
               "description"
             ],
             "type": "object"
+          },
+          "PluginAdds": {
+            "description": "What a plugin adds to a machine, for the person to read before they trust its source.",
+            "properties": {
+              "bin": {
+                "description": "Executables its plugin.yaml puts on PATH.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "mcps": {
+                "description": "MCP servers its plugin.yaml defines.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "mods": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "requires": {
+                "default": [],
+                "description": "The plugins its `requires.plugins` names, as written (`feed` or `feed@hay-kot`). It installs without them; each one missing on\nthe machine is a `requires_plugin` problem on its row.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "schedules": {
+                "description": "The workspace schedules it brings, as `<workspace>#<schedule>`.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "skills": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "workflows": {
+                "items": {
+                  "$ref": "#/$defs/AddedWorkflow"
+                },
+                "type": "array"
+              },
+              "workspaces": {
+                "items": {
+                  "$ref": "#/$defs/AddedWorkspace"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "workspaces",
+              "workflows",
+              "schedules",
+              "mcps",
+              "mods",
+              "skills",
+              "bin"
+            ],
+            "type": "object"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "commit": {
             "default": null,
-            "description": "The commit of the default branch it was read at. None for a folder that is not a git repository.",
+            "description": "The commit it was read at. None for a folder that is not a git repository.",
             "type": [
               "string",
               "null"
             ]
           },
+          "kind": {
+            "default": "",
+            "description": "`collection` for a source with a ktrlr-plugins.yaml, `plugin` for a repo or folder that is one plugin.",
+            "type": "string"
+          },
           "machine": {
             "type": "string"
           },
           "name": {
-            "description": "The source's collection name.",
+            "description": "The source's collection name; for a one-plugin source, its plugin's name.",
             "type": "string"
           },
           "plugins": {
@@ -28345,6 +28476,13 @@
               "$ref": "#/$defs/CatalogRow"
             },
             "type": "array"
+          },
+          "ref": {
+            "description": "The ref it was read at. None: the default branch.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "source": {
             "type": "string"
@@ -28363,7 +28501,7 @@
         "title": "CatalogOut",
         "type": "object"
       },
-      "summary": "List the plugins a source offers, read from its index on its default branch",
+      "summary": "List the plugins a source offers and what each adds, read at its default branch or a ref",
       "toolset": "plugins"
     },
     {
@@ -29158,7 +29296,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Fetches only the plugin's folder at the tag `<plugin>-v<version>` (`:<version>`), a ref (`#<ref>`) or the default branch into the machine's `plugins.installed` folder, as a read-only copy, and switches it and its jobs on there. Its workspaces run in `plugin-state/<id>/workspaces/<name>` on that machine; the copy is never written. A machine that does not trust the source yet installs nothing: the answer has needs_trust with what the plugin adds (workspaces and their commands, workflows and their exec and chat nodes, schedules, MCP servers, mods, skills, bin), and the request waits until the person runs plugin_source.trust there. Refused when the id is taken (pass as), already installed (use plugin.update), reserved, or when the source's entry is an outside path.",
+      "guidance": "Fetches only the plugin's folder at the tag `<plugin>-v<version>` (`:<version>`), a ref (`#<ref>` or ref) or the default branch into the machine's `plugins.installed` folder, as a read-only copy, and switches it and its jobs on there. A git URL alone installs the repo when it is one plugin (no ktrlr-plugins.yaml, but plugin.yaml, workspaces/, workflows/, skills/, mods/ or layouts/ at its top), or the only plugin its collection lists; a collection of several is refused with the specs to use (plugin.catalog lists them), and a repo that is neither is refused. Its workspaces run in `plugin-state/<id>/workspaces/<name>` on that machine; the copy is never written. A machine that does not trust the source yet installs nothing: the answer has needs_trust with what the plugin adds (workspaces and their commands, workflows and their exec and chat nodes, schedules, MCP servers, mods, skills, bin), and the request waits until the person runs plugin_source.trust there. Refused when the id is taken (pass as), already installed (use plugin.update), reserved, or when the source's entry is an outside path.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -29174,8 +29312,15 @@
             "description": "The machine that installs it. Default: local, the daemon's own machine.",
             "type": "string"
           },
+          "ref": {
+            "description": "A branch, tag or commit to install, the same as `#<ref>` on the spec.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "spec": {
-            "description": "`<plugin>@<source>`, then `:<version>` for that version's tag or `#<ref>` for a branch or commit; none follows the default branch.\nThe source is a git URL, `github.com/<owner>/<repo>`, a folder on that machine, or the name of a source it trusts.",
+            "description": "`<plugin>@<source>`, then `:<version>` for that version's tag or `#<ref>` for a branch or commit; none follows the default branch.\nThe source is a git URL, `github.com/<owner>/<repo>`, a folder on that machine, or the name of a source it trusts. A git URL alone\n(https, ssh or `git@host:owner/repo`, optionally with `#<ref>`) installs the plugin the repo is, or the one plugin its collection\nlists.",
             "type": "string"
           }
         },

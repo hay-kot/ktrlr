@@ -9,12 +9,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use ::plugins::fetch::{self, Location, Spec, Want};
+use ::plugins::fetch::{self, Location, Spec, Target, Want};
 use ::plugins::index::{BUILT_IN, valid_name, valid_version};
 use ::plugins::{Parsed, Registry};
 use ktrlr_kernel::Timestamp;
 use ktrlr_ops::agent::plugin_installs::{
-    AddedWorkflow, AddedWorkspace, CatalogOut, CatalogRow, FailedInstall, InstallIn, InstallOut, PinIn, PluginAdds, PluginCatalog, PluginInstall, PluginPin, PluginRemove, PluginSourceList,
+    AddedWorkflow, AddedWorkspace, CatalogIn, CatalogOut, CatalogRow, FailedInstall, InstallIn, InstallOut, PinIn, PluginAdds, PluginCatalog, PluginInstall, PluginPin, PluginRemove, PluginSourceList,
     PluginSourceTrust, PluginSourceUntrust, PluginUpdate, PluginVersions, RemoveIn, RemoveOut, SourceListIn, SourceListOut, SourceRef, SourceRow, TrustOut, TrustRequest, UpdateIn, UpdateOut,
     VersionsIn, VersionsOut, WaitingInstall,
 };
@@ -282,36 +282,68 @@ fn untrust(inner: &Arc<Inner>, input: &SourceRef) -> Result<SourceRow, RpcError>
     source_row(inner, &resolved)
 }
 
-fn catalog(inner: &Arc<Inner>, input: &SourceRef) -> Result<CatalogOut, RpcError> {
+/// A ref the person gave on its own, as a `Want`.
+fn ref_want(git_ref: Option<&str>) -> Result<Option<Want>, RpcError> {
+    match git_ref.map(str::trim).filter(|r| !r.is_empty()) {
+        None => Ok(None),
+        Some(r) if r.starts_with('-') => Err(invalid(format!("ref {r:?} starts with '-'"))),
+        Some(r) => Ok(Some(Want::Ref(r.to_owned()))),
+    }
+}
+
+fn catalog(inner: &Arc<Inner>, input: &CatalogIn) -> Result<CatalogOut, RpcError> {
     check_this_machine(&input.machine)?;
     let resolved = resolve(inner, &input.source)?;
-    let read = fetch::read_index(&resolved.location, "", &Want::Default, &scratch(inner)?, &home()).map_err(|e| RpcError::new(ErrorKind::Unavailable, e))?;
+    let want = ref_want(input.git_ref.as_deref())?.unwrap_or(Want::Default);
     let (installs, trusted) = with_db(inner, |db| Ok::<_, rusqlite::Error>((db.installs()?, db.is_trusted(&resolved.key)?))).map_err(db_error)?;
     let installed_as = |name: &str| installs.iter().find(|i| i.source_key == resolved.key && i.plugin == name).map(|i| i.id.clone());
-    let plugins = read
-        .index
-        .entries
-        .iter()
-        .map(|parsed| match parsed {
-            Parsed::Good(entry) => CatalogRow {
-                name: entry.name.clone(),
-                title: entry.title.clone(),
-                description: entry.description.clone(),
-                version: entry.version.clone(),
-                installed: installed_as(&entry.name),
-                problem: matches!(entry.location, ::plugins::Location::Path(_)).then(|| "an outside path: only a folder of the collection can be installed".to_owned()),
-            },
-            Parsed::Bad(bad) => CatalogRow {
-                name: bad.label.clone(),
-                title: bad.title.clone(),
-                description: bad.description.clone().unwrap_or_default(),
-                version: None,
-                installed: None,
-                problem: Some(bad.problem.message.clone()),
-            },
-        })
-        .collect();
-    Ok(CatalogOut { machine: LOCAL.to_owned(), source: resolved.source, name: read.index.name, commit: read.commit, trusted, plugins })
+    let spec_of = |name: &str| format!("{name}@{}{}", resolved.source, spec_suffix(&want));
+    let offer = fetch::with_offer(&resolved.location, &want, &scratch(inner)?, &home(), |read, root| {
+        let plugins = read
+            .index
+            .entries
+            .iter()
+            .map(|parsed| match parsed {
+                Parsed::Good(entry) => {
+                    let folder = match &entry.location {
+                        ::plugins::Location::Folder(folder) => Some(root.join(folder)),
+                        ::plugins::Location::Path(_) => None,
+                    };
+                    let problem = match &folder {
+                        None => Some("an outside path: only a folder of the collection can be installed".to_owned()),
+                        Some(folder) => too_new(folder).err().map(|e| e.message.trim_end_matches("; nothing changed").to_owned()),
+                    };
+                    CatalogRow {
+                        name: entry.name.clone(),
+                        spec: spec_of(&entry.name),
+                        adds: folder.as_deref().map(adds_of),
+                        title: entry.title.clone(),
+                        description: entry.description.clone(),
+                        version: entry.version.clone(),
+                        installed: installed_as(&entry.name),
+                        problem,
+                    }
+                }
+                Parsed::Bad(bad) => CatalogRow {
+                    name: bad.label.clone(),
+                    spec: spec_of(&bad.label),
+                    adds: None,
+                    title: bad.title.clone(),
+                    description: bad.description.clone().unwrap_or_default(),
+                    version: None,
+                    installed: None,
+                    problem: Some(bad.problem.message.clone()),
+                },
+            })
+            .collect();
+        Ok((read.index.name.clone(), read.kind, read.commit.clone(), plugins))
+    });
+    let (name, kind, commit, plugins) = offer.map_err(|e| RpcError::new(ErrorKind::Unavailable, redact_source(&e, &resolved.source, &resolved.key)))?;
+    let git_ref = match &want {
+        Want::Ref(r) => Some(r.clone()),
+        _ => None,
+    };
+    Ok(CatalogOut { machine: LOCAL.to_owned(), source: resolved.source, name, kind: kind.as_str().to_owned(), git_ref, commit, trusted, plugins })
 }
 
 fn versions(inner: &Arc<Inner>, input: &VersionsIn) -> Result<VersionsOut, RpcError> {
@@ -362,13 +394,57 @@ fn usable_id(inner: &Inner, id: &str) -> Result<(), RpcError> {
     taken.unwrap_or(Ok(()))
 }
 
+/// The plugin a pasted repo URL installs: the repo itself when it is one plugin, else the one plugin its collection can install.
+fn repo_spec(inner: &Inner, resolved: &Resolved, want: Want) -> Result<Spec, RpcError> {
+    let read = fetch::read_index(&resolved.location, "", &want, &scratch(inner)?, &home()).map_err(|e| unavailable(redact_source(&e, &resolved.source, &resolved.key)))?;
+    let names: Vec<&str> = read
+        .index
+        .entries
+        .iter()
+        .filter_map(|parsed| match parsed {
+            Parsed::Good(entry) if matches!(entry.location, ::plugins::Location::Folder(_)) => Some(entry.name.as_str()),
+            _ => None,
+        })
+        .collect();
+    match names.as_slice() {
+        [one] => Ok(Spec { plugin: (*one).to_owned(), source: resolved.source.clone(), want }),
+        [] => Err(invalid(format!("collection {} in {} lists no plugin that can be installed", read.index.name, resolved.key)).hint(format!("ktrl plugin catalog {} says why", resolved.key))),
+        many => Err(invalid(format!("{} is collection {} with {} plugins ({}): name the one to install", resolved.key, read.index.name, many.len(), many.join(", "))).hint(format!(
+            "ktrl plugin install {}@{}{}",
+            many[0],
+            resolved.source,
+            spec_suffix(&want)
+        ))),
+    }
+}
+
 fn install(inner: &Arc<Inner>, input: &InstallIn) -> Result<InstallOut, RpcError> {
     check_this_machine(&input.machine)?;
-    let spec = fetch::parse_spec(input.spec.trim()).map_err(invalid)?;
+    let asked_ref = ref_want(input.git_ref.as_deref())?;
+    let (spec, resolved) = match fetch::parse_target(input.spec.trim()).map_err(invalid)? {
+        Target::Spec(mut spec) => {
+            if let Some(want) = asked_ref {
+                if spec.want != Want::Default {
+                    return Err(invalid("give the version or ref once: on the spec or as ref"));
+                }
+                spec.want = want;
+            }
+            let resolved = resolve(inner, &spec.source)?;
+            (spec, resolved)
+        }
+        Target::Repo { source, want } => {
+            let want = match (want, asked_ref) {
+                (want, None) => want,
+                (Want::Default, Some(asked)) => asked,
+                _ => return Err(invalid("give the ref once: after '#' or as ref")),
+            };
+            let resolved = resolve(inner, &source)?;
+            (repo_spec(inner, &resolved, want)?, resolved)
+        }
+    };
     let id = input.as_id.as_deref().map(str::trim).filter(|id| !id.is_empty()).unwrap_or(&spec.plugin).to_owned();
     let _one = lock(&INSTALLING);
     usable_id(inner, &id)?;
-    let resolved = resolve(inner, &spec.source)?;
     if with_db(inner, |db| db.is_trusted(&resolved.key)).map_err(db_error)? {
         let row = install_now(inner, &spec, &id, &resolved)?;
         return Ok(InstallOut { machine: LOCAL.to_owned(), plugin: id, row: Some(row), needs_trust: None });

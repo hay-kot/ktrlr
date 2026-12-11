@@ -64,9 +64,15 @@ pub struct InstallIn {
     #[arg(long, default_value = LOCAL)]
     pub machine: String,
     /// `<plugin>@<source>`, then `:<version>` for that version's tag or `#<ref>` for a branch or commit; none follows the default branch.
-    /// The source is a git URL, `github.com/<owner>/<repo>`, a folder on that machine, or the name of a source it trusts.
+    /// The source is a git URL, `github.com/<owner>/<repo>`, a folder on that machine, or the name of a source it trusts. A git URL alone
+    /// (https, ssh or `git@host:owner/repo`, optionally with `#<ref>`) installs the plugin the repo is, or the one plugin its collection
+    /// lists.
     #[arg(index = 1)]
     pub spec: String,
+    /// A branch, tag or commit to install, the same as `#<ref>` on the spec.
+    #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
+    #[arg(long = "ref")]
+    pub git_ref: Option<String>,
     /// The id it gets on the machine, when another plugin there holds its name.
     #[serde(default, rename = "as", skip_serializing_if = "Option::is_none")]
     #[arg(long = "as")]
@@ -75,7 +81,7 @@ pub struct InstallIn {
 
 impl Validate for InstallIn {
     fn validate(&self) -> Result<(), RpcError> {
-        check(&self.machine, "plugin to install: <plugin>@<source>", &self.spec)
+        check(&self.machine, "plugin to install: <plugin>@<source> or a git URL", &self.spec)
     }
 }
 
@@ -114,7 +120,8 @@ impl Op for PluginInstall {
         layer: Layer::Agent,
         toolset: TOOLSET,
         summary: "Install a plugin from a git repository or a folder onto a machine",
-        guidance: "Fetches only the plugin's folder at the tag `<plugin>-v<version>` (`:<version>`), a ref (`#<ref>`) or the default branch into the machine's `plugins.installed` folder, as a read-only copy, and switches it and its jobs on there. \
+        guidance: "Fetches only the plugin's folder at the tag `<plugin>-v<version>` (`:<version>`), a ref (`#<ref>` or ref) or the default branch into the machine's `plugins.installed` folder, as a read-only copy, and switches it and its jobs on there. \
+                   A git URL alone installs the repo when it is one plugin (no ktrlr-plugins.yaml, but plugin.yaml, workspaces/, workflows/, skills/, mods/ or layouts/ at its top), or the only plugin its collection lists; a collection of several is refused with the specs to use (plugin.catalog lists them), and a repo that is neither is refused. \
                    Its workspaces run in `plugin-state/<id>/workspaces/<name>` on that machine; the copy is never written. \
                    A machine that does not trust the source yet installs nothing: the answer has needs_trust with what the plugin adds (workspaces and their commands, workflows and their exec and chat nodes, schedules, MCP servers, mods, skills, bin), and the request waits until the person runs plugin_source.trust there. \
                    Refused when the id is taken (pass as), already installed (use plugin.update), reserved, or when the source's entry is an outside path.",
@@ -257,9 +264,41 @@ impl Op for PluginSourceUntrust {
     type Out = SourceRow;
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct CatalogIn {
+    /// The machine that reads the source. Default: local, the daemon's own machine.
+    #[serde(default = "crate::core::machines::local")]
+    #[arg(long, default_value = LOCAL)]
+    pub machine: String,
+    /// The source: a git URL (https, ssh or `git@host:owner/repo`), `github.com/<owner>/<repo>`, a folder on that machine, or the key or
+    /// name of a source it knows.
+    #[arg(index = 1)]
+    pub source: String,
+    /// A branch, tag or commit to read instead of the default branch.
+    #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
+    #[arg(long = "ref")]
+    pub git_ref: Option<String>,
+}
+
+impl Validate for CatalogIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check(&self.machine, "source", &self.source)?;
+        if self.git_ref.as_deref().is_some_and(|r| r.trim().starts_with('-')) {
+            return Err(invalid("a ref cannot start with '-'"));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CatalogRow {
     pub name: String,
+    /// What plugin.install takes to install this plugin at the ref read.
+    #[serde(default)]
+    pub spec: String,
+    /// What it adds to a machine once installed: read before Install, since its workflows, schedules and bin run code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adds: Option<PluginAdds>,
     /// The entry's `title`: the name to show. None: show `name`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -278,9 +317,15 @@ pub struct CatalogRow {
 pub struct CatalogOut {
     pub machine: String,
     pub source: String,
-    /// The source's collection name.
+    /// The source's collection name; for a one-plugin source, its plugin's name.
     pub name: String,
-    /// The commit of the default branch it was read at. None for a folder that is not a git repository.
+    /// `collection` for a source with a ktrlr-plugins.yaml, `plugin` for a repo or folder that is one plugin.
+    #[serde(default)]
+    pub kind: String,
+    /// The ref it was read at. None: the default branch.
+    #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
+    pub git_ref: Option<String>,
+    /// The commit it was read at. None for a folder that is not a git repository.
     #[serde(default)]
     pub commit: Option<String>,
     pub trusted: bool,
@@ -295,11 +340,12 @@ impl Op for PluginCatalog {
         effect: Effect::Read,
         layer: Layer::Agent,
         toolset: TOOLSET,
-        summary: "List the plugins a source offers, read from its index on its default branch",
-        guidance: "The machine reads the source's ktrlr-plugins.yaml (for git, at the default branch's newest commit) and answers each plugin with its description and version, the id it is installed as there, and a problem for one that cannot be installed (an outside path). \
+        summary: "List the plugins a source offers and what each adds, read at its default branch or a ref",
+        guidance: "The machine reads the source's ktrlr-plugins.yaml (for git, at the default branch's newest commit, or at ref) and answers each plugin with its description and version, the spec plugin.install takes, what it adds (workspaces, workflows, schedules, MCP servers, mods, skills, bin), the id it is installed as there, and a problem for one that cannot be installed (an outside path, a ktrlr too old). \
+                   A repo or folder with no index but a plugin at its top (plugin.yaml, workspaces/, workflows/, skills/, mods/ or layouts/) is kind plugin with one row named after the repo; one with neither is refused. \
                    Nothing is installed or trusted.",
     };
-    type In = SourceRef;
+    type In = CatalogIn;
     type Out = CatalogOut;
 }
 
