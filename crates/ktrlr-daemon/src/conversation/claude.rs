@@ -870,7 +870,9 @@ fn user(items: &mut Transcript, record: &Value) -> Vec<String> {
             }
         }
     }
-    if let Some(id) = record["uuid"].as_str().filter(|_| !texts.is_empty() || !images.is_empty()) {
+    // A subagent's prompt reaches the stream as a user record of the Agent call; the person never wrote it (t-dq3zdml1).
+    let in_subagent = !record["parent_tool_use_id"].is_null() || record["isSidechain"] == true;
+    if let Some(id) = record["uuid"].as_str().filter(|_| !in_subagent && (!texts.is_empty() || !images.is_empty())) {
         changed.extend(said(items, id, record["origin"]["kind"].as_str(), &texts.join("\n"), images));
     }
     changed
@@ -1419,6 +1421,20 @@ mod tests {
         let mut fold = Fold::default();
         let signals = records.iter().map(|r| fold.apply(&mut items, r).1).collect();
         (items, signals)
+    }
+
+    /// t-dq3zdml1: claude streams a subagent's prompt as a user record of its Agent call. It is not the person's message,
+    /// but the subagent's tool results still fill their rows.
+    #[test]
+    fn a_subagents_prompt_is_not_the_persons_message() {
+        let (items, _) = fold(&[
+            json!({"type": "user", "uuid": "p1", "parent_tool_use_id": "task1", "message": {"role": "user", "content": [{"type": "text", "text": "I need facts"}]}}),
+            json!({"type": "user", "uuid": "p2", "isSidechain": true, "message": {"role": "user", "content": "Look around"}}),
+            json!({"type": "assistant", "parent_tool_use_id": "task1", "message": {"id": "m2", "content": [{"type": "tool_use", "id": "g1", "name": "Grep", "input": {"pattern": "x"}}]}}),
+            json!({"type": "user", "uuid": "r1", "parent_tool_use_id": "task1", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "g1", "content": "src/a.ts"}]}}),
+        ]);
+        assert!(items.items.iter().all(|i| i.kind != ItemKind::User), "no person's message: {:?}", items.items.iter().map(|i| (&i.id, i.kind)).collect::<Vec<_>>());
+        assert_eq!(items.get("g1").and_then(|i| i.tool.as_ref()).map(|t| (t.status, t.output.as_str())), Some((ToolStatus::Done, "src/a.ts")));
     }
 
     #[test]

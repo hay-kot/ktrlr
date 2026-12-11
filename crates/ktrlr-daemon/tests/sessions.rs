@@ -8993,6 +8993,55 @@ while IFS= read -r line; do
 done
 "#;
 
+/// A claude that stamps its records as claude does: each user turn streams a subagent's prompt and then an answer whose
+/// `timestamp` is minute n of 2030-01-01 UTC, after any message the test sends.
+#[cfg(unix)]
+const STAMPED_CLAUDE: &str = r#"#!/bin/sh
+printf '%s\n' "$*" >> "$0.args"
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'
+n=0
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"user"'*)
+      n=$((n + 1))
+      printf '{"type":"system","subtype":"init","session_id":"stub"}\n'
+      printf '{"type":"user","uuid":"sub-%s","parent_tool_use_id":"task-%s","timestamp":"2030-01-01T00:0%s:00.000Z","message":{"role":"user","content":[{"type":"text","text":"subagent prompt %s"}]}}\n' "$n" "$n" "$n" "$n"
+      printf '{"type":"assistant","timestamp":"2030-01-01T00:0%s:00.000Z","message":{"id":"m%s","content":[{"type":"text","text":"reply %s"}]}}\n' "$n" "$n" "$n"
+      printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"done"}' ;;
+  esac
+done
+"#;
+
+/// t-dq3zdml1: a daemon that takes over a hosted agent replays its log. The replayed rows got the time of the replay,
+/// so every turn read as hours long and the person's messages stood out of time; and a subagent's prompt showed as the
+/// person's message. After a restart the feed has the same rows in the same order, each at the time the agent gave it.
+#[cfg(unix)]
+#[test]
+fn a_restart_keeps_each_rows_order_and_time_and_no_subagent_prompt_is_the_persons() {
+    let mut h = Harness::start();
+    let mut conn = h.conn();
+    let claude = executable(&h.dir.path().join("bin/claude"), STAMPED_CLAUDE);
+    let id = create_id(&mut conn, json!({"name": "stamped", "path": h.folder("stamped"), "agent": claude.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    let replied = |n: u32| move |v: &Value| v["status"] == "idle" && texts(v).contains(&format!("assistant: reply {n}"));
+    for (n, text) in [(1, "one"), (2, "two")] {
+        conn.call("conversation.send", json!({"session": id, "text": text})).unwrap();
+        conversation_until(&mut conn, &id, replied(n));
+    }
+    let rows = |v: &Value| v["items"].as_array().unwrap().iter().map(|i| (i["id"].as_str().unwrap().to_owned(), i["kind"].as_str().unwrap().to_owned())).collect::<Vec<_>>();
+    let before = conversation_until(&mut conn, &id, replied(2));
+    assert_eq!(texts(&before), ["user: one", "assistant: reply 1", "user: two", "assistant: reply 2"], "{before}");
+
+    h.restart();
+    let mut conn = h.conn();
+    let after = conversation_until(&mut conn, &id, replied(2));
+    assert_eq!(rows(&after), rows(&before), "the same rows in the same order: {after}");
+    let at = |v: &Value, text: &str| v["items"].as_array().unwrap().iter().find(|i| i["text"] == text).and_then(|i| i["started_at"].as_u64());
+    let minute = |n: u64| 1_893_456_000_000 + n * 60_000;
+    assert_eq!((at(&after, "reply 1"), at(&after, "reply 2")), (Some(minute(1)), Some(minute(2))), "a replayed row keeps the time the agent gave it: {after}");
+    assert_eq!((at(&after, "one"), at(&after, "two")), (at(&before, "one"), at(&before, "two")), "the person's messages keep theirs: {after}");
+}
+
 fn texts(view: &Value) -> Vec<String> {
     view["items"].as_array().unwrap().iter().map(|i| format!("{}: {}", i["kind"].as_str().unwrap_or_default(), i["text"].as_str().unwrap_or_default())).collect()
 }

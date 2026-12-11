@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Chats
+
+#### Fixes
+
+- After a restart, a Conversation View chat whose agent kept running shows each turn at the time it happened. Before, every reply took the time of the restart, so turns read as hours long and your messages looked out of place. A subagent's prompt no longer shows as a message you sent.
+
 ### Plugins
 
 #### Fixes

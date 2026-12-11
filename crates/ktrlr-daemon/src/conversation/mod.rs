@@ -476,6 +476,9 @@ struct Conversation {
     /// A daemon that took over a hosted agent replays what it said while no daemon read it: the records fold as they
     /// came, but nothing goes out (no events, no replies, which the agent had already been sent) until it catches up.
     replaying: bool,
+    /// The newest time a replayed record or noted item carried (ms since the epoch). A replay stamps its items with it,
+    /// not with the time the daemon read them, so the turns keep their times and durations (t-dq3zdml1).
+    replay_clock: u64,
     /// Finished `!command` runs the agent gets at the start of the next message.
     pending_shell: Vec<shell::Run>,
 }
@@ -522,6 +525,15 @@ impl Conversation {
         self.activity = words;
         moved
     }
+}
+
+/// When replayed `record` happened: its own `timestamp` when it has one, else the newest time the replay saw (`clock`).
+/// claude stamps its user and assistant records but not the stream events before them, so those take the record before.
+fn replayed_at(clock: &mut u64, record: &Value) -> u64 {
+    if let Some(at) = record["timestamp"].as_str().and_then(|t| t.parse::<jiff::Timestamp>().ok()).and_then(|t| u64::try_from(t.as_millisecond()).ok()) {
+        *clock = (*clock).max(at);
+    }
+    if *clock == 0 { now_ms() } else { *clock }
 }
 
 fn now_ms() -> u64 {
@@ -2129,6 +2141,7 @@ fn reattach(inner: &Arc<Inner>, found: host::Found) -> Result<(), String> {
         conversation.loaded = true;
         conversation.history_read = true;
         conversation.replaying = true;
+        conversation.replay_clock = 0;
     }
     let (reader, (pid, link, replay_to)) = (Arc::clone(inner), (meta.pid, found.link.clone(), found.replay_to));
     let held = (slot.session.agent_session_id == meta.history_id).then_some(meta.history_len);
@@ -2222,6 +2235,9 @@ fn restore_item(inner: &Arc<Inner>, key: &ConvKey, generation: u64, item: &Item)
     let mut state = inner.state();
     let Some(conversation) = state.conversations.by_key.get_mut(key).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation)) else { return };
     conversation.transcript.entry(&item.id, || item.clone());
+    if let Some(at) = item.started_at {
+        conversation.replay_clock = conversation.replay_clock.max(at);
+    }
     if item.kind == ItemKind::User {
         if !matches!(conversation.status, ConversationStatus::Working | ConversationStatus::Blocked) || conversation.turn_started_at.is_none() {
             conversation.turn_started_at = item.started_at;
@@ -2249,6 +2265,7 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value) {
     let Some(driver) = conversation.driver.as_mut() else { return };
     let (mut changed, signal, replies) = driver.apply(&mut conversation.transcript, record);
     let restarted = std::mem::take(&mut conversation.transcript.restarted);
+    let wall = if conversation.replaying { replayed_at(&mut conversation.replay_clock, record) } else { now_ms() };
     if let Some(agent) = conversation.agent {
         for id in &changed {
             if let Some(item) = conversation.transcript.get_mut(id) {
@@ -2273,10 +2290,9 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value) {
     status_moved |= keep_news(conversation, news);
     match signal {
         Signal::TurnDone { error } => {
-            let now = now_ms();
             for item in conversation.transcript.items.iter_mut().filter(|i| i.streaming) {
                 item.streaming = false;
-                stamp(item, now);
+                stamp(item, wall);
                 changed.push(item.id.clone());
             }
             conversation.end_turn();
@@ -2301,7 +2317,7 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value) {
         }
         // A turn nobody sent: the view shows it working until its result, as a terminal does.
         Signal::TurnBegan if conversation.status == ConversationStatus::Idle => {
-            conversation.turn_started_at = Some(now_ms());
+            conversation.turn_started_at = Some(wall);
             conversation.status = ConversationStatus::Working;
             conversation.error = None;
             status_moved = true;
@@ -2315,7 +2331,6 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value) {
     }
     let replaying = conversation.replaying;
     let stdin = (!replies.is_empty() && !replaying).then(|| conversation.process.as_ref().map(|p| Arc::clone(&p.stdin))).flatten();
-    let wall = now_ms();
     for id in &changed {
         if let Some(item) = conversation.transcript.get_mut(id) {
             stamp(item, wall);
