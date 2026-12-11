@@ -148,6 +148,8 @@ pub struct Wiring {
     pub open: Open,
     /// The tip over each marked glossary term, by its `ktrlr-term:` URL.
     pub terms: Tips,
+    /// The document's machine (`None`: this computer): a loopback web link in it names that machine's port.
+    pub machine: Option<String>,
 }
 
 /// Tooltip texts by URL, set when an answer lands and read while the pointer rests on one.
@@ -166,11 +168,11 @@ impl Tips {
 
 impl Wiring {
     pub fn on_click(&self) -> impl Fn(&SharedString, &gpui::ClickEvent, &mut Window, &mut App) + Send + Sync + 'static {
-        let (links, open) = (self.links.clone(), self.open.clone());
+        let (links, open, machine) = (self.links.clone(), self.open.clone(), self.machine.clone());
         move |url, _, window, cx| match click(&links, url) {
             Click::Open(target) => open(target.project, target.path, window, cx),
             Click::Nothing => {}
-            Click::System => cx.open_url(url),
+            Click::System => crate::links::open_url_from(url, machine.as_deref(), cx),
         }
     }
 }

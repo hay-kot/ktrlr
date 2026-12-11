@@ -1304,10 +1304,17 @@ impl ConversationView {
         }
     }
 
+    /// The machine the session runs on, `None` for this computer: its links name that machine's ports.
+    fn machine(&self) -> Option<String> {
+        crate::address::machine(&self.session).map(str::to_owned)
+    }
+
     /// The agent's reply, with copy buttons in its corner that show on hover: the Markdown as written, and plain text.
     fn render_reply(&self, id: &str, markdown: String, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let plain = markdown_to_plain(&markdown);
-        let body = crate::markdown::Body::new(format!("conversation-answer-{id}"), markdown.clone()).long_form(crate::markdown::reader::settings_for(crate::markdown::reader::Surface::Conversation));
+        let body = crate::markdown::Body::new(format!("conversation-answer-{id}"), markdown.clone())
+            .from_machine(self.machine())
+            .long_form(crate::markdown::reader::settings_for(crate::markdown::reader::Surface::Conversation));
         let plain_button = div()
             .id(SharedString::from(format!("conversation-copy-plain-{id}")))
             .flex()
@@ -1368,7 +1375,7 @@ impl ConversationView {
             .map(|segment| match segment {
                 Segment::Text(words) => {
                     texts += 1;
-                    user_words(format!("conversation-user-{id}-{texts}"), words).into_any_element()
+                    user_words(format!("conversation-user-{id}-{texts}"), words).from_machine(self.machine()).into_any_element()
                 }
                 Segment::Pasted(pasted) => {
                     pastes += 1;
@@ -1703,7 +1710,9 @@ impl ConversationView {
     /// Approve, Approve and accept edits, or Keep planning with a note for the agent. Once answered the buttons give way
     /// to one dim line that says which.
     fn plan_card(&mut self, id: &str, plan: &str, asking: Option<String>, tool: &Value, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let body = crate::markdown::Body::new(format!("conversation-plan-{id}"), plan.to_owned()).long_form(crate::markdown::reader::settings_for(crate::markdown::reader::Surface::Conversation));
+        let body = crate::markdown::Body::new(format!("conversation-plan-{id}"), plan.to_owned())
+            .from_machine(self.machine())
+            .long_form(crate::markdown::reader::settings_for(crate::markdown::reader::Surface::Conversation));
         let card = div()
             .flex()
             .flex_col()

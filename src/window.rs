@@ -5601,32 +5601,15 @@ impl AppWindow {
 
     /// Opens a link no mod took. A loopback web link from another machine's terminal names that
     /// machine's port: it is forwarded here first (`port.forward`), then opened on the forward.
-    fn open_native(&mut self, target: crate::links::Target, machine: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let remote = match (&target, machine) {
-            (crate::links::Target::Url(url), Some(machine)) if machine != crate::daemon::LOCAL_MACHINE => crate::links::Loopback::parse(url).map(|l| (l, machine)),
-            _ => None,
+    fn open_native(target: crate::links::Target, machine: Option<String>, cx: &mut App) {
+        let remote = match &target {
+            crate::links::Target::Url(url) => crate::links::remote_loopback(url, machine.as_deref()),
+            crate::links::Target::File(_) => None,
         };
-        let Some((loopback, machine)) = remote else {
-            crate::links::open(&target);
-            return;
-        };
-        cx.spawn_in(window, async move |this, cx| {
-            let port = loopback.port;
-            let on = machine.clone();
-            let reply = cx.background_executor().spawn(async move { crate::daemon::call("port.forward", json!({ "machine": on, "port": port })) }).await;
-            match reply.map(|r| r["local_port"].as_u64().and_then(|p| u16::try_from(p).ok())) {
-                Ok(Some(local)) => crate::links::open(&crate::links::Target::Url(loopback.here(local))),
-                failed => {
-                    let body = match failed {
-                        Err(e) if e.data.hint.is_empty() => e.message,
-                        Err(e) => format!("{}\n\n{}", e.message, e.data.hint),
-                        Ok(_) => "port.forward answered no local port".to_owned(),
-                    };
-                    let _ = this.update_in(cx, |this, window, cx| this.error_notice(&format!("Couldn't open port {port} of {machine}"), &body, window, cx));
-                }
-            }
-        })
-        .detach();
+        match remote {
+            Some((loopback, machine)) => crate::links::open_forwarded(loopback, machine, cx),
+            None => crate::links::open(&target),
+        }
     }
 
     fn handle_link(&mut self, block: &str, address: &str, click: &crate::links::Click, window: &mut Window, cx: &mut Context<Self>) {
@@ -5667,7 +5650,7 @@ impl AppWindow {
                 match result {
                     Ok(false) => {
                         if let Some(target) = native {
-                            this.open_native(target, machine, window, cx);
+                            Self::open_native(target, machine, cx);
                         }
                     }
                     Ok(true) => {}

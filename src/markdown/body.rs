@@ -21,12 +21,20 @@ pub struct Body {
     source: String,
     hard_breaks: bool,
     long_form: Option<Reader>,
+    machine: Option<String>,
 }
 
 impl Body {
     /// `id` keys the text view's state, so it stays the same while the text is the same item.
     pub fn new(id: impl Into<SharedString>, source: impl Into<String>) -> Self {
-        Body { id: id.into(), source: source.into(), hard_breaks: false, long_form: None }
+        Body { id: id.into(), source: source.into(), hard_breaks: false, long_form: None, machine: None }
+    }
+
+    /// The machine whose output the text is (`None` or `local`: this computer): a loopback link in it names that
+    /// machine's port, so a click forwards it here first (`links::open_url_from`).
+    pub fn from_machine(mut self, machine: Option<String>) -> Self {
+        self.machine = machine;
+        self
     }
 
     /// Keeps the line breaks the text was typed with (a comment), as `hard_breaks` does.
@@ -82,6 +90,12 @@ impl RenderOnce for Body {
             Some(tips) => super::glossary::wire(view, tips),
             None => view,
         };
+        let machine = self.machine;
+        let view = view.on_link_click(move |url, _, _, cx| {
+            if !super::glossary::is_term_url(url) {
+                crate::links::open_url_from(url, machine.as_deref(), cx);
+            }
+        });
         let view = super::code_header::with_headers(view).when_some(reader, |view, reader| view.style(super::typography::style(crate::mods::text_view_style(&gpui_base::Theme::global(cx)), &reader)));
         div()
             .relative()

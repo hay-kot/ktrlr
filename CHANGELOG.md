@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Machines
+
+#### Features
+
+- A `localhost` link in a conversation, a Drive document or a diff from another machine opens that machine's port, forwarded here first, as a terminal link already did.
+- The machine menu in the page bar lists your forwarded ports under **Forwarded ports**. Pick one to stop forwarding it.
+
 ## [0.1.252] - 2026-12-11
 
 ### Chats

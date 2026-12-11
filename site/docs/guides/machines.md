@@ -158,7 +158,9 @@ ktrl port list
 ktrl port close box 3000
 ```
 
-In a terminal on another machine, <kbd>Cmd</kbd>-click a `localhost`, `127.0.0.1`, `0.0.0.0` or `[::1]` link (<kbd>Ctrl</kbd>-click on Linux and Windows). ktrlr forwards the port first. Then it opens the link here.
+In a terminal on another machine, <kbd>Cmd</kbd>-click a `localhost`, `127.0.0.1`, `0.0.0.0` or `[::1]` link (<kbd>Ctrl</kbd>-click on Linux and Windows). ktrlr forwards the port first. Then it opens the link here. A click on such a link in a conversation on that machine, a Drive document of a project on it or a diff does the same.
+
+The machine menu at the right of the page bar lists your live forwards under **Forwarded ports**. Pick one to stop it.
 
 Files you drop or paste onto a terminal on another machine are copied there, and the terminal gets their paths. A folder goes over as a tar.
 

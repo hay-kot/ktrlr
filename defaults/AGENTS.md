@@ -4965,7 +4965,10 @@ its own. Its run shows which: `Add to herdr-core`, `Check the core session`,
   `[::1]` web link in a terminal on the machine forwards that port first
   (`port.forward`) and opens the link on the forward here, path kept. A link
   handler mod that takes the link runs instead; a failed forward shows a toast
-  with ssh's reason.
+  with ssh's reason. A click on such a link in the machine's conversation, a
+  Drive document of a project on it, or a diff's Markdown does the same.
+- The page bar's machine menu lists live forwards under "Forwarded ports"
+  (`box:3000`, with its port here); picking one stops it (`port.close`).
 
 ## Plugins: `ktrlr-plugins.yaml` and `plugin.yaml`
 

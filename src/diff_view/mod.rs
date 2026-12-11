@@ -1984,7 +1984,12 @@ impl DiffView {
 
     fn markdown_sized(&self, key: &str, size: f32) -> AnyElement {
         match self.markdown.get(key) {
-            Some(text) => div().w_full().min_w_0().text_size(z(size)).child(crate::markdown::Body::new(format!("diff-md-{key}"), text.clone())).into_any_element(),
+            Some(text) => div()
+                .w_full()
+                .min_w_0()
+                .text_size(z(size))
+                .child(crate::markdown::Body::new(format!("diff-md-{key}"), text.clone()).from_machine(crate::address::machine(&self.session).map(str::to_owned)))
+                .into_any_element(),
             None => div().into_any_element(),
         }
     }

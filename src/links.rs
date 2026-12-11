@@ -497,6 +497,45 @@ impl Loopback {
     }
 }
 
+/// The loopback link and its machine when `url`, shown by `machine` (`None` or `local`: this computer), names a port
+/// of another machine.
+pub fn remote_loopback(url: &str, machine: Option<&str>) -> Option<(Loopback, String)> {
+    let machine = machine.filter(|m| *m != crate::daemon::LOCAL_MACHINE)?;
+    Some((Loopback::parse(url)?, machine.to_owned()))
+}
+
+/// Opens a web link that `machine` showed (in its terminal, a conversation, a document). A loopback link of another
+/// machine names that machine's port: it is forwarded here first and opened on the forward. Anything else opens as it is.
+pub fn open_url_from(url: &str, machine: Option<&str>, cx: &mut gpui::App) {
+    match remote_loopback(url, machine) {
+        Some((loopback, machine)) => open_forwarded(loopback, machine, cx),
+        None => cx.open_url(url),
+    }
+}
+
+/// Forwards the loopback link's port of `machine` here (`port.forward`, which reuses a live forward) and opens the
+/// link on the forward. A failure says why in a toast.
+pub fn open_forwarded(loopback: Loopback, machine: String, cx: &mut gpui::App) {
+    let port = loopback.port;
+    let on = machine.clone();
+    let reply = cx.background_executor().spawn(async move { crate::daemon::call("port.forward", json!({ "machine": on, "port": port })) });
+    cx.spawn(async move |_| {
+        let failed = match reply.await.map(|r| r["local_port"].as_u64().and_then(|p| u16::try_from(p).ok())) {
+            Ok(Some(local)) => return open(&Target::Url(loopback.here(local))),
+            Err(e) if e.data.hint.is_empty() => e.message,
+            Err(e) => format!("{}\n\n{}", e.message, e.data.hint),
+            Ok(None) => "port.forward answered no local port".to_owned(),
+        };
+        let title = format!("Couldn't open port {port} of {machine}");
+        tracing::warn!(toast = %title, "{}", ktrlr_proto::log::redact(&failed));
+        crate::mods::request(crate::mods::Request::OpenOverlay {
+            id: crate::mods::new_overlay_id(),
+            spec: json!({ "kind": "toast", "notification": { "title": title, "body": failed, "level": "error" } }),
+        });
+    })
+    .detach();
+}
+
 /// Hands the target to the system's default handler.
 pub fn open(target: &Target) {
     // The app's own link opens here, not through the system: a dev build has no registered scheme.
@@ -653,7 +692,16 @@ fn run_opener(command: &mut std::process::Command) {
 
 #[cfg(test)]
 mod loopback_tests {
-    use super::Loopback;
+    use super::{Loopback, remote_loopback};
+
+    #[test]
+    fn only_a_loopback_link_from_another_machine_needs_a_forward() {
+        let (link, machine) = remote_loopback("http://localhost:3000/x", Some("box")).unwrap();
+        assert_eq!((link.port, machine.as_str()), (3000, "box"));
+        assert!(remote_loopback("http://localhost:3000", None).is_none(), "this computer's port opens as it is");
+        assert!(remote_loopback("http://localhost:3000", Some("local")).is_none(), "local is this computer too");
+        assert!(remote_loopback("https://example.com", Some("box")).is_none(), "a link to another host needs no forward");
+    }
 
     #[test]
     fn a_loopback_link_names_its_port_and_moves_to_the_forward_with_its_path() {

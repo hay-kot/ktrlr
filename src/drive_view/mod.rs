@@ -1425,7 +1425,12 @@ impl DriveView {
         let open: doc_links::Open = Arc::new(move |project, path, window, cx| {
             this.update(cx, |this, cx| this.open(Some(project), Some(path), window, cx)).ok();
         });
-        doc_links::Wiring { links: self.links.clone(), open, terms: self.term_tips.clone() }
+        let machine = match (&self.file, &self.project) {
+            (Some((machine, _)), _) => Some(machine.clone()),
+            (None, Some(project)) => crate::address::machine(project).map(str::to_owned),
+            (None, None) => None,
+        };
+        doc_links::Wiring { links: self.links.clone(), open, terms: self.term_tips.clone(), machine }
     }
 
     /// Reads the linked file of a file view again, and asks its machine to tell when it changes.
