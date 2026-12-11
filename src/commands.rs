@@ -608,6 +608,11 @@ pub const COMMANDS: &[Command] = &[
     cmd("terminal.search", &[], "Search the focused terminal's screen and scrollback; the find bar and query stay with that terminal."),
     cmd("sessions.focus", &[], "Move the keyboard to the sessions tree in the sidebar: arrows move and open or close, Enter opens a session or terminal, Escape goes back."),
     cmd("agent.focus", &[req("terminal")], "Show an agent (sub-agents too)."),
+    cmd(
+        "nav.go",
+        &[opt("session"), opt("terminal"), opt("tab"), opt("pane")],
+        "Go to a session or chat (session: an id, `box/s-1a2b` on another machine), an agent or terminal (terminal: its address), a session's tab or a pane: exactly one of them. It picks the page tab first: the one that shows it or showed it last, if its filter still lists it; else the open tab whose filter lists it and is the narrowest (ties: the shown tab, then the one shown last); else a new Code tab with no filter. Then it shows the space, tab and pane, with the keyboard on it. A session with no open tab shows as its sidebar row would open it. The palette, notifications, the bell and session chips go here; space.select, tab.select and pane.focus stay in the shown page tab.",
+    ),
     cmd("sessions.sort", &[opt("by")], "Order the Sessions section: by priority, repo (default), machine or tag. Without by, open its sort menu."),
     cmd("nav.back", &[], "Go back to what this page showed before: the task selected or the session shown (mouse back button too). Each page tab keeps its own history."),
     cmd("nav.forward", &[], "Go forward again after nav.back (mouse forward button too)."),

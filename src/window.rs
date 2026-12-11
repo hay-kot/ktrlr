@@ -12,6 +12,7 @@ mod empty_view;
 mod floats;
 mod layout_facts;
 mod movable;
+mod nav;
 mod pane_drag;
 mod pane_size;
 mod plugin_move;
@@ -3590,6 +3591,9 @@ impl AppWindow {
         if kinds.iter().any(|k| k.layout == layout) {
             tabs.show_kind(layout, &kinds);
         }
+        if tabs.active != leaving {
+            tabs.stamp_active(model::now_ms());
+        }
         // `layout.switch` by name arrives here without the callers that remember the page it leaves.
         if tabs.active != leaving
             && let Some(left) = leaving
@@ -3653,7 +3657,8 @@ impl AppWindow {
         let layout = self.layout_name.clone();
         let shown = self.shown_empty_session().or_else(|| self.model.active.clone());
         if let Some(tab) = tabs.active.clone().and_then(|id| tabs.open.iter_mut().find(|t| t.id == id)).filter(|t| t.kind == layout) {
-            tab.space = shown;
+            // A space the tab can't list (a session picked while a Tasks or a filtered tab showed) is not the tab's to keep.
+            tab.space = shown.filter(|s| self.page_lists(tab, s));
         }
     }
 
@@ -9055,6 +9060,11 @@ impl AppWindow {
                 }
             }
             // ---- agents
+            "nav.go" => {
+                let r = nav::Target::from_args(a).and_then(|t| self.nav_go(t, person, window, cx));
+                self.answer(r);
+                self.sync_pane_views(window, cx);
+            }
             "agent.focus" => {
                 let t = Self::arg(a, "terminal").unwrap_or_default().to_owned();
                 if !self.live.contains_key(&t) {
@@ -9507,6 +9517,7 @@ impl AppWindow {
                         }
                     }
                 };
+                tabs.stamp_active(model::now_ms());
                 crate::pages::save(&tabs);
                 match shown {
                     Some(kind) => self.switch_layout(Some(&kind), window, cx),
@@ -15691,6 +15702,90 @@ mod tests {
             let saved = crate::pages::load(&crate::pages::kinds());
             assert_eq!(saved.get("my-chats").and_then(|t| t.space.as_deref()), Some("s-2"), "saved for a restart");
             assert_eq!(saved.get(&a).and_then(|t| t.space.as_deref()), Some("s-1"));
+        });
+    }
+
+    #[test]
+    fn nav_go_picks_the_page_tab_that_lists_the_target() {
+        in_own_process("nav_go_page_tabs");
+    }
+
+    /// t-ooy6fcav (Hayden's report): with Code, a Chats tab (`kind:chat`) and a Billing tab (`tag:billing`) open, a
+    /// go-to from the palette or a notification shows its target in the tab that lists it, not in the shown one.
+    #[gpui::test]
+    fn nav_go_page_tabs(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("nav_go_page_tabs") {
+            return;
+        }
+        let layout = json!({ "id":"root", "type":"row", "children":[
+            {"id":"tree","type":"block","content":{"view":"sessions"}}, {"id":"main","type":"block","content":{"panes": "active"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout.clone());
+        std::fs::create_dir_all(crate::window::layout_path("code").parent().unwrap()).unwrap();
+        std::fs::write(crate::window::layout_path("code"), layout.to_string()).unwrap();
+        crate::daemon::set_sessions_for_test(vec![
+            json!({"id": "s-1", "name": "web", "kind": "code", "state": "active", "path": "/r/web", "repo": "a/web", "terminals": [{"address": "t1"}]}),
+            json!({"id": "s-2", "name": "invoices", "kind": "code", "state": "active", "path": "/r/bill", "repo": "a/bill", "tags": ["billing"], "terminals": [{"address": "t2"}]}),
+            json!({"id": "s-3", "name": "refunds", "kind": "code", "state": "active", "path": "/r/bill", "repo": "a/bill", "tags": ["billing"], "terminals": [{"address": "t3"}]}),
+            json!({"id": "c-1", "name": "dns", "kind": "chat", "workspace": "local/workspace/homelab", "state": "active", "path": "/ws", "terminals": [{"address": "t4"}]}),
+        ]);
+        crate::daemon::set_workspaces_for_test(vec![json!({"id": "local/workspace/homelab", "machine": "local", "name": "homelab", "key": "homelab"})]);
+        let page = |this: &super::AppWindow| -> (String, Option<String>) { (crate::pages::load(&crate::pages::kinds()).active.unwrap_or_default(), this.model.active.clone()) };
+        view.update_in(cx, |this, window, cx| {
+            for (i, id) in ["s-1", "s-2", "s-3", "c-1"].into_iter().enumerate() {
+                let n = i + 1;
+                this.model.add_space(id, "", "/r", crate::model::Tab::new(&format!("tab{n}"), "", &format!("p{n}"), &format!("t{n}")));
+                this.live.insert(format!("t{n}"), json!({ "address": format!("t{n}") }));
+            }
+            this.documents.entry(String::new()).or_default().available = true;
+            this.sync(window, cx);
+            let code = crate::pages::load(&crate::pages::kinds()).active.expect("a Code tab");
+            this.run_as("page.select", json!({ "id": code }), false, window, cx);
+            this.run_as("space.select", json!({ "id": "s-1" }), false, window, cx);
+            let chats = this.run_as("page.duplicate", json!({}), false, window, cx)["id"].as_str().expect("a Chats tab").to_owned();
+            this.run_as("page.filter", json!({ "id": chats, "filter": "kind:chat" }), false, window, cx);
+            this.run_as("space.select", json!({ "id": "c-1" }), false, window, cx);
+            let bill = this.run_as("page.duplicate", json!({}), false, window, cx)["id"].as_str().expect("a Billing tab").to_owned();
+            this.run_as("page.filter", json!({ "id": bill, "filter": "tag:billing" }), false, window, cx);
+            this.run_as("space.select", json!({ "id": "s-2" }), false, window, cx);
+            this.run_as("page.select", json!({ "id": code }), false, window, cx);
+            assert_eq!(page(this), (code.clone(), Some("s-1".into())));
+
+            let go = |this: &mut super::AppWindow, window: &mut gpui::Window, cx: &mut gpui::Context<super::AppWindow>, args: serde_json::Value| {
+                let reply = this.run_as("nav.go", args, false, window, cx);
+                assert!(reply.get("error").is_none(), "{reply}");
+            };
+            go(this, window, cx, json!({ "session": "s-2" }));
+            assert_eq!(page(this), (bill.clone(), Some("s-2".into())), "P1: a billing session goes to Billing");
+            go(this, window, cx, json!({ "session": "c-1" }));
+            assert_eq!(page(this), (chats.clone(), Some("c-1".into())), "P2: a chat goes to Chats");
+            go(this, window, cx, json!({ "tab": "tab1" }));
+            assert_eq!(page(this), (code.clone(), Some("s-1".into())), "P3: a code session's tab goes to Code");
+            go(this, window, cx, json!({ "terminal": "t2" }));
+            assert_eq!(page(this), (bill.clone(), Some("s-2".into())), "a notification about an agent goes to its tab");
+            assert_eq!(this.model.focused_pane().as_deref(), Some("p2"), "with the keyboard in its pane");
+
+            // The tab that holds a target wins over a narrower one that lists it too.
+            this.run_as("page.select", json!({ "id": code }), false, window, cx);
+            this.run_as("space.select", json!({ "id": "s-3" }), false, window, cx);
+            this.run_as("page.select", json!({ "id": chats }), false, window, cx);
+            go(this, window, cx, json!({ "session": "s-3" }));
+            assert_eq!(page(this), (code.clone(), Some("s-3".into())), "Code showed it last");
+
+            // A space picked in place where the tab's filter can't list it is not the tab's to keep.
+            this.run_as("page.select", json!({ "id": chats }), false, window, cx);
+            this.run_as("space.select", json!({ "id": "s-1" }), false, window, cx);
+            this.run_as("page.select", json!({ "id": code }), false, window, cx);
+            assert_eq!(crate::pages::load(&crate::pages::kinds()).get(&chats).and_then(|t| t.space.clone()), None);
+
+            // No open tab lists it: a new Code tab with no filter shows it.
+            this.run_as("page.close", json!({ "id": code }), false, window, cx);
+            this.run_as("page.select", json!({ "id": bill }), false, window, cx);
+            go(this, window, cx, json!({ "session": "s-1" }));
+            let tabs = crate::pages::load(&crate::pages::kinds());
+            let shown = tabs.active_tab().expect("a shown tab");
+            assert!(shown.id != bill && shown.id != chats && shown.kind == "code" && shown.query.is_none(), "{shown:?}");
+            assert_eq!(this.model.active.as_deref(), Some("s-1"));
         });
     }
 

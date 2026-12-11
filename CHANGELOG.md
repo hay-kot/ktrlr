@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Features
+
+- [UI coming] `nav.go` shows a session, chat, agent, tab or pane in the page tab that lists it: the tab that showed it last, else the narrowest filter that lists it, else a new Code tab. The palette, notifications and the bell move to it next.
+
+#### Fixes
+
+- A page tab no longer keeps a session its filter hides, such as a code session picked while a Chats tab showed.
+
 ### Machines
 
 #### Improvements

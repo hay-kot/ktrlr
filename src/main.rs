@@ -59,6 +59,7 @@ mod mod_files;
 mod mod_schema;
 mod model;
 mod mods;
+mod nav;
 mod new_session;
 mod pages;
 mod persist;

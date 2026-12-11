@@ -44,6 +44,9 @@ pub struct PageTab {
     /// The space (session or terminals) it showed when another tab took over.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space: Option<String>,
+    /// When it was last shown, in Unix ms: a go-to picks the most recent of two equal tabs (`nav`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown_at: Option<u64>,
 }
 
 impl PageTab {
@@ -263,6 +266,13 @@ impl Tabs {
         }
         self.active = Some(id.clone());
         Some(id)
+    }
+
+    /// Notes that the active tab is shown now (`PageTab::shown_at`).
+    pub fn stamp_active(&mut self, now: u64) {
+        if let Some(tab) = self.active.clone().and_then(|id| self.open.iter_mut().find(|t| t.id == id)) {
+            tab.shown_at = Some(now);
+        }
     }
 
     /// Makes the tab for `kind` active: the active one when it is that kind,

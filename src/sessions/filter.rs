@@ -132,6 +132,11 @@ impl Filter {
         self.rules.is_empty() && self.words.is_empty()
     }
 
+    /// How many terms narrow it: qualifiers and name words. More terms is a narrower filter.
+    pub fn terms(&self) -> usize {
+        self.rules.len() + self.words.len()
+    }
+
     /// Whether the filter lets this kind of row through at all (`kind:`).
     pub fn shows(&self, kind: Kind) -> bool {
         self.rules.iter().filter(|(_, k, _)| *k == Key::Kind).all(|(neg, _, v)| v.iter().any(|v| v == kind.name()) != *neg)

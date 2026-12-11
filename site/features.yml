@@ -27,11 +27,12 @@ features:
   # Sessions and terminals
   - { id: sessions, area: Sessions, title: Coding sessions (checkouts, worktrees, recycle), page: guides/sessions.md, status: page, media: shot, since: 0.1.32 }
   - { id: terminals, area: Sessions, title: Tabs, panes, splits, peek and reopen closed tab, page: guides/terminals.md, status: page, media: shot, since: 0.1.0 }
+  - { id: nav-go, area: Sessions, title: Go to a session, chat or agent in the page tab that lists it (nav.go), page: guides/terminals.md#go-to, status: guide-only, media: none, since: 0.1.243 }
   - { id: agents, area: Sessions, title: Agent presets, status and permission levels, page: guides/agents.md, status: page, media: shot, since: 0.1.54 }
   - { id: agent-switch, area: Sessions, title: Switch a session's agent, page: guides/agents.md#switch-a-sessions-agent, status: page, media: shot, since: 0.1.210 }
   - { id: conversation-view, area: Sessions, title: Conversation View, page: guides/conversation-view.md, status: page, media: shot, since: 0.1.124 }
   - { id: conversation-acp, area: Sessions, title: Conversation View for gemini, copilot and opencode (ACP), page: guides/conversation-view.md#use-gemini-copilot-or-opencode, status: page, media: none, since: 0.1.197 }
-  - { id: conversation-new, area: Sessions, title: Start a new conversation in the same place, page: guides/conversation-view.md#start-a-new-conversation, status: page, media: none, since: 0.1.242 }
+  - { id: conversation-new, area: Sessions, title: Start a new conversation in the same place, page: guides/conversation-view.md#start-a-new-conversation, status: page, media: none, since: 0.1.243 }
   - { id: conversation-shell, area: Sessions, title: Run a shell command from the conversation view (!), page: guides/conversation-view.md#run-a-shell-command, status: page, media: none, since: 0.1.235 }
   - { id: ask, area: Sessions, title: Agents ask the person a question, page: guides/conversation-view.md#answer-an-agents-question, status: page, media: shot, since: 0.1.197 }
   - { id: git-statusbar, area: Sessions, title: Session status bar, branch picker, commit, push, catch up, page: guides/git.md, status: page, media: shot, since: 0.1.62 }
