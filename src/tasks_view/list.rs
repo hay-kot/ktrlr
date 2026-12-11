@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::query::Query;
 use super::tree::{self, Header, Line, Row};
-use super::{MenuFor, TasksView, blocked, machine_tag, many_machines, mono, offline_reason, status_icon, text, tip};
+use super::{MenuFor, TasksView, blocked, machine_tag, mono, offline_reason, spans_machines, status_icon, text, tip};
 use crate::settings::{color as c, z};
 use crate::ui::{self, Icon, Tone, sidebar_icons};
 
@@ -28,7 +28,10 @@ impl TasksView {
         cx: &mut Context<Self>,
     ) -> Div {
         let lines = tree::lines(items, self.segment, query, &self.collapsed, &self.display, &self.sessions, &self.declared);
-        let many = many_machines(items, &super::linked_machines());
+        let many = spans_machines(lines.iter().filter_map(|line| match line {
+            Line::Task(row) => items.get(&row.id),
+            Line::Header(_) => None,
+        }));
         let empty = loaded && lines.is_empty();
         let list = div()
             .id("tasks-list")

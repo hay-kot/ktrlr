@@ -12,16 +12,21 @@ use serde_json::{Value, json};
 use super::group::{Group, split_tag};
 use super::query::{Query, STATUSES};
 use super::tree::{self, BoardColumn};
-use super::{MenuFor, TasksView, blocked, machine_tag, many_machines, mono, offline_reason, status_icon, text, tip};
+use super::{MenuFor, TasksView, blocked, machine_tag, mono, offline_reason, spans_machines, status_icon, text, tip};
 use crate::settings::{self, color as c, z};
 use crate::ui::{self, Icon, Tone};
 
 /// The hover group of a card, whose "more" button shows only while the card is hovered.
 const CARD: &str = "tasks-card";
 
-/// The narrowest a column gets: past this the board scrolls sideways, so the detail panel never hides a column.
-/// At 160 the four columns fit beside the panel's default width (42%) in a 1280 px window.
-const COLUMN_MIN: f32 = 160.0;
+/// A column with cards shares the page's width between these: wide enough that a title reads in two or three
+/// lines, narrow enough that a wide window does not stretch cards into long lines. Past the minimum the board
+/// scrolls sideways, so the detail panel never squeezes a column.
+const COLUMN_MIN: f32 = 248.0;
+const COLUMN_MAX: f32 = 360.0;
+
+/// A card's title stops after this many lines; the detail has the rest.
+const TITLE_LINES: usize = 3;
 
 /// Done alone can hold thousands of cards; past this a column says how many more.
 const CARDS_PER_COLUMN: usize = 200;
@@ -29,7 +34,7 @@ const CARDS_PER_COLUMN: usize = 200;
 impl TasksView {
     pub(super) fn board(&self, items: &BTreeMap<String, Value>, query: &Query, selected: Option<&Value>, progress: &HashMap<String, (usize, usize)>, cx: &mut Context<Self>) -> Div {
         let columns = tree::board_columns(items, self.segment, query, &self.display, &self.sessions, &self.declared);
-        let many = many_machines(items, &super::linked_machines());
+        let many = spans_machines(columns.iter().flat_map(|column| column.ids.iter().take(CARDS_PER_COLUMN)).filter_map(|id| items.get(id)));
         let group = self.display.group.clone();
         let board = div()
             .id("tasks-board")
@@ -51,17 +56,14 @@ impl TasksView {
         let refusal = drop_refusal(group, &column.key);
         let key = column.key.clone();
         let (over_group, over_key, drop_key) = (group.clone(), column.key.clone(), column.key.clone());
-        let empty_note = match (&column.tag, column.status) {
-            (Some(tag), _) => format!("Drop a card to tag it {tag}"),
-            (None, Some(_)) => format!("No {} tasks", column.label.to_lowercase()),
-            (None, None) => "No tasks".to_owned(),
-        };
+        let slim = total == 0;
+        let drop_hint = refusal.map(str::to_owned).unwrap_or_else(|| empty_column_hint(&column));
         div()
             .id(SharedString::from(format!("tasks-lane-{key}")))
             .flex()
             .flex_col()
-            .flex_1()
-            .min_w(z(COLUMN_MIN))
+            // An empty column is only its header, so the columns with cards get the width; it still takes a drop.
+            .map(|d| if slim { d.flex_none() } else { d.flex_1().min_w(z(COLUMN_MIN)).max_w(z(COLUMN_MAX)) })
             .h_full()
             .rounded(z(tokens::radius::XL))
             .bg(c("chrome"))
@@ -103,21 +105,7 @@ impl TasksView {
                     .px(z(8.0))
                     .pb(z(8.0))
                     .overflow_y_scroll()
-                    .when(total == 0, |d| {
-                        d.child(
-                            div()
-                                .text_center()
-                                .px(z(12.0))
-                                .py(z(18.0))
-                                .rounded(z(tokens::radius::LG))
-                                .border_1()
-                                .border_dashed()
-                                .border_color(c("border"))
-                                .text_size(z(tokens::text::BODY))
-                                .text_color(c("dim"))
-                                .child(empty_note),
-                        )
-                    })
+                    .when(slim, |d| d.tooltip(tip(drop_hint)))
                     .children(cards)
                     .when(total > CARDS_PER_COLUMN, |d| {
                         d.child(div().py(z(8.0)).text_center().text_size(z(tokens::text::BODY)).text_color(c("dim")).child(format!("{} more; narrow the search to see them", total - CARDS_PER_COLUMN)))
@@ -143,20 +131,6 @@ impl TasksView {
         let offline = offline_reason(item);
         let draggable = offline.is_none();
         let selected = self.selected.as_deref() == Some(id.as_str());
-        let epic = text(item, "type") == "epic";
-        let parent = items.get(text(item, "parent_id"));
-        let children = progress.get(&id).copied();
-        let mut chips: Vec<Div> = Vec::new();
-        if epic {
-            let label = children.map_or_else(|| "Epic".to_owned(), |(done, total)| format!("Epic \u{00b7} {done}/{total}"));
-            chips.push(ui::chip(label, Some(Icon::Layers), Tone::Accent));
-        }
-        if let Some(parent) = parent {
-            chips.push(ui::chip(text(parent, "title").to_owned(), Some(Icon::Layers), Tone::Outline));
-        }
-        if blocked(item, children.map_or(0, |(_, t)| t)) {
-            chips.push(ui::chip("Blocked", Some(Icon::Ban), Tone::Danger));
-        }
         let more_button = {
             let id = id.clone();
             let anchor = format!("card-more-{place}");
@@ -177,8 +151,9 @@ impl TasksView {
             .flex()
             .flex_col()
             .flex_none()
-            .gap(z(6.0))
-            .p(z(12.0))
+            .gap(z(8.0))
+            .px(z(12.0))
+            .py(z(10.0))
             .rounded(z(tokens::radius::LG))
             .border_1()
             .border_color(if selected { ui::warm() } else { c("border") })
@@ -192,26 +167,35 @@ impl TasksView {
                     this.clicked(id.clone(), cx);
                 }
             }))
-            .child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .text_size(z(tokens::text::DETAIL))
-                    .text_color(c("dim"))
-                    .child(div().flex().gap(z(8.0)).child(div().font_family(mono()).child(id.clone())).children(machine_tag(item, many).map(|m| div().child(m.to_owned()))))
-                    .child(div().flex().items_center().gap(z(4.0)).child(ui::ago(text(item, "updated_at"))).child(more_button)),
-            )
+            .child(card_title(item))
             .child(
                 div()
                     .flex()
                     .items_start()
-                    .gap(z(8.0))
-                    .child(div().pt(z(2.0)).child(status_icon(text(item, "status"), 14.0)))
-                    .child(div().flex_1().min_w_0().text_size(z(tokens::text::FIELD)).line_height(z(19.0)).child(text(item, "title").to_owned())),
+                    .gap(z(6.0))
+                    .child(div().flex().flex_1().min_w_0().flex_wrap().items_center().gap(z(6.0)).children(self.card_meta(item, &place, items, progress, many)))
+                    // The time and the card's menu share one slot: hovering swaps them, as in the list.
+                    .child(
+                        div()
+                            .relative()
+                            .flex_none()
+                            .w(z(28.0))
+                            .h(z(20.0))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_end()
+                                    .text_size(z(tokens::text::DETAIL))
+                                    .text_color(c("dim"))
+                                    .group_hover(CARD, |s| s.opacity(0.0))
+                                    .child(ui::ago(text(item, "updated_at"))),
+                            )
+                            .child(div().absolute().inset_0().flex().items_center().justify_end().child(more_button)),
+                    ),
             )
-            .when(!chips.is_empty() || !text(item, "session_id").is_empty(), |d| {
-                d.child(div().flex().flex_wrap().gap(z(6.0)).children(chips).children(super::session_chip(item, &self.sessions, text(item, "id"))))
-            })
             .child(self.anchors.track(grab.clone()))
             .when_some(offline, |d, why| d.opacity(tokens::fade::INACTIVE).tooltip(tip(why)))
             .when(draggable, |d| {
@@ -220,6 +204,50 @@ impl TasksView {
                     cx.new(|_| CardDrag { width, ..drag.clone() })
                 })
             })
+    }
+
+    /// A card's one meta line, wrapping only when the card is too narrow: the id, the machine when cards come from
+    /// more than one, the epic's progress, Blocked, the parent and the session. Long names end in an ellipsis and
+    /// say themselves in full on hover.
+    fn card_meta(&self, item: &Value, place: &str, items: &BTreeMap<String, Value>, progress: &HashMap<String, (usize, usize)>, many: bool) -> Vec<AnyElement> {
+        let id = text(item, "id");
+        let children = progress.get(id).copied();
+        let mut meta: Vec<AnyElement> = vec![div().flex_none().font_family(mono()).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(id.to_owned()).into_any_element()];
+        if let Some(machine) = machine_tag(item, many) {
+            meta.push(div().flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(machine.to_owned()).into_any_element());
+        }
+        if text(item, "type") == "epic" {
+            let label = children.map_or_else(|| "Epic".to_owned(), |(done, total)| format!("Epic \u{00b7} {done}/{total}"));
+            meta.push(ui::chip(label, Some(Icon::Layers), Tone::Accent).into_any_element());
+        }
+        if blocked(item, children.map_or(0, |(_, t)| t)) {
+            meta.push(ui::chip("Blocked", Some(Icon::Ban), Tone::Danger).into_any_element());
+        }
+        if let Some(parent) = items.get(text(item, "parent_id")) {
+            let title = text(parent, "title").to_owned();
+            meta.push(ui::chip(title.clone(), Some(Icon::Layers), Tone::Outline).id(SharedString::from(format!("tasks-card-parent-{place}"))).tooltip(tip(title)).into_any_element());
+        }
+        meta.extend(super::session_chip(item, &self.sessions, place).map(IntoElement::into_any_element));
+        meta
+    }
+}
+
+/// A card's status and title, the title stopped at `TITLE_LINES`. The drag image draws the same.
+fn card_title(item: &Value) -> Div {
+    div()
+        .flex()
+        .items_start()
+        .gap(z(8.0))
+        .child(div().flex_none().pt(z(2.0)).child(status_icon(text(item, "status"), 14.0)))
+        .child(div().flex_1().min_w_0().text_size(z(tokens::text::FIELD)).line_height(z(18.0)).line_clamp(TITLE_LINES).child(text(item, "title").to_owned()))
+}
+
+/// What an empty column says on hover: what a card dropped there gets.
+fn empty_column_hint(column: &BoardColumn) -> String {
+    match (&column.tag, column.status) {
+        (Some(tag), _) => format!("Drop a card here to tag it {tag}"),
+        (None, Some(_)) => format!("Drop a card here to set it to {}", column.label),
+        (None, None) => format!("Drop a card here to move it to {}", column.label),
     }
 }
 
@@ -241,20 +269,14 @@ impl Render for CardDrag {
             .debug_selector(|| "tasks-card-drag".into())
             .flex()
             .flex_col()
-            .gap(z(6.0))
-            .p(z(12.0))
+            .gap(z(8.0))
+            .px(z(12.0))
+            .py(z(10.0))
             .rounded(z(tokens::radius::LG))
             .when_some(self.width, |d, w| d.w(w))
             .text_color(c("foreground"))
-            .child(div().font_family(mono()).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(self.id.clone()))
-            .child(
-                div()
-                    .flex()
-                    .items_start()
-                    .gap(z(8.0))
-                    .child(div().pt(z(2.0)).child(status_icon(text(&self.item, "status"), 14.0)))
-                    .child(div().flex_1().min_w_0().text_size(z(tokens::text::FIELD)).line_height(z(19.0)).child(text(&self.item, "title").to_owned())),
-            );
+            .child(card_title(&self.item))
+            .child(div().font_family(mono()).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(self.id.clone()));
         ui::lifted_row(card)
     }
 }
@@ -324,7 +346,7 @@ pub(super) fn drop_update(group: &Group, item: &Value, from: &str, to: &str) -> 
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::{Group, Value, drop_refusal, drop_update, json};
+    use super::{BoardColumn, Group, Value, drop_refusal, drop_update, empty_column_hint, json};
 
     fn task(id: &str, kind: &str, tags: &[&str]) -> Value {
         json!({ "id": id, "type": kind, "status": "open", "title": id, "tags": tags, "parent_id": "" })
@@ -397,6 +419,14 @@ mod tests {
         item["machine"] = json!("box");
         item["parent_id"] = json!("box/t-old");
         assert_eq!(drop_update(&Group::Epic, &item, "epic:box/t-old", "epic:box/t-9"), Some(json!({ "id": "box/t-1", "parent_id": "box/t-9" })));
+    }
+
+    #[test]
+    fn an_empty_column_says_what_a_card_dropped_there_gets() {
+        let column = |label: &str, status, tag: Option<&str>| BoardColumn { key: String::new(), label: label.into(), status, ids: Vec::new(), tag: tag.map(str::to_owned) };
+        assert_eq!(empty_column_hint(&column("Research", None, Some("stage/research"))), "Drop a card here to tag it stage/research");
+        assert_eq!(empty_column_hint(&column("Done", Some("done"), None)), "Drop a card here to set it to Done");
+        assert_eq!(empty_column_hint(&column("No stage", None, None)), "Drop a card here to move it to No stage");
     }
 
     #[test]

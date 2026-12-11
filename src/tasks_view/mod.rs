@@ -215,6 +215,13 @@ pub(crate) fn many_machines(items: &BTreeMap<String, Value>, linked: &[Value]) -
     !linked.is_empty() || items.values().any(|i| machine_of(i) != LOCAL_MACHINE)
 }
 
+/// Whether the tasks shown come from more than one machine. Only then does a row or card name its machine: when every
+/// task is this computer's, "This computer" on each would only be noise.
+pub(crate) fn spans_machines<'a>(shown: impl IntoIterator<Item = &'a Value>) -> bool {
+    let mut machines = shown.into_iter().map(machine_of);
+    machines.next().is_some_and(|first| machines.any(|m| m != first))
+}
+
 /// The machine to name beside a task, when the app knows more than one.
 pub(crate) fn machine_tag(item: &Value, many: bool) -> Option<&str> {
     many.then(|| machine_label(machine_of(item)))
@@ -1338,7 +1345,7 @@ fn session_chip(item: &Value, sessions: &BTreeMap<String, Value>, row: &str) -> 
     let shown = session_shown(item, sessions)?;
     let element_id = SharedString::from(format!("tasks-session-{row}-{}", shown.key));
     let key = shown.key.clone();
-    Some(ui::chip(shown.label, Some(Icon::Terminal), shown.tone).id(element_id).cursor_pointer().on_click(move |_, _, _| {
+    Some(ui::chip(shown.label.clone(), Some(Icon::Terminal), shown.tone).id(element_id).tooltip(tip(shown.label)).cursor_pointer().on_click(move |_, _, _| {
         crate::mods::request(crate::mods::Request::Run { name: "nav.go".into(), args: json!({ "session": key }) });
     }))
 }
@@ -1347,7 +1354,7 @@ fn session_chip(item: &Value, sessions: &BTreeMap<String, Value>, row: &str) -> 
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
     use super::{
-        NewTask, TaskGroups, apply_seed, assignable, create_params, detail_after, group_items, machine_select, machine_tag, many_machines, new_task, offline_reason, opens_filter, opens_new_task,
+        NewTask, TaskGroups, apply_seed, assignable, create_params, detail_after, group_items, machine_select, machine_tag, many_machines, new_task, offline_reason, opens_filter, opens_new_task, spans_machines,
         session_shown, without_newline_before,
     };
     use crate::ui::Tone;
@@ -1405,6 +1412,15 @@ mod tests {
         let remote = tasks(vec![json!({"id": "t-1"}), json!({"id": "box/t-1", "machine": "box"})]);
         assert!(many_machines(&remote, &[]), "so does a task of another machine");
         assert_eq!((machine_tag(&remote["t-1"], true), machine_tag(&remote["box/t-1"], true)), (Some("This computer"), Some("box")));
+    }
+
+    #[test]
+    fn rows_and_cards_name_their_machine_only_when_the_shown_tasks_span_machines() {
+        let mixed = tasks(vec![json!({"id": "t-1"}), json!({"id": "t-2", "machine": "local"}), json!({"id": "box/t-1", "machine": "box"})]);
+        assert!(!spans_machines(std::iter::empty()), "nothing shown");
+        assert!(!spans_machines([&mixed["t-1"], &mixed["t-2"]]), "every shown task is this computer's, though another machine is linked");
+        assert!(spans_machines(mixed.values()));
+        assert!(!spans_machines([&mixed["box/t-1"]]), "one machine, even when it is not this computer");
     }
 
     #[test]
