@@ -99,7 +99,7 @@ When herdr-core loses its terminals, ktrlr starts each agent again in its tab. T
 | An agent that you exited | A shell |
 | A stopped session | Nothing: the session stays stopped |
 
-After a computer restart, open Ktrlr. The agents come back when Ktrlr starts herdr-core. On Windows, agent terminals come back as shells.
+After a computer restart, open Ktrlr. Terminal agents come back when Ktrlr starts herdr-core. Conversation View agents come back when Ktrlr starts the ktrl daemon. On Windows, agent terminals come back as shells.
 
 ## Recycle or delete a session
 

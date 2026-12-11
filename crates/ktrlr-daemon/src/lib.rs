@@ -507,6 +507,7 @@ impl Daemon {
         agent_sessions::ensure_watching(&inner);
         // Before the listener takes calls: a view that loaded first would start a second process.
         conversation::host::reattach_all(&inner);
+        conversation::resume_all_at_start(&inner);
         pins::start_migration(&inner);
         agent_alerts::start(&inner);
         cloud_news::start(&inner);

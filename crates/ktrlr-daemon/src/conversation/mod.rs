@@ -1083,6 +1083,46 @@ pub(crate) fn resume(inner: &Arc<Inner>, session: &Session) {
     }
 }
 
+/// Starts the Conversation View agents of the active sessions that nothing kept running (t-hc9oqqbd). A daemon restart
+/// reattaches hosted agents first (`host::reattach_all`), so this starts only those whose host is gone: after a reboot
+/// or a crash they came back only when someone opened them. It runs on a thread of its own, so the daemon does not
+/// wait on agent starts; `load` marks a conversation loaded before it starts one, so a look at the same time starts
+/// no second process.
+pub(crate) fn resume_all_at_start(inner: &Arc<Inner>) {
+    let inner = Arc::downgrade(inner);
+    std::thread::spawn(move || {
+        let Some(inner) = inner.upgrade() else { return };
+        let Ok(sessions) = inner.state().sessions.list() else { return };
+        for session in sessions.iter().filter(|s| s.state == SessionState::Active) {
+            resume(&inner, session);
+            let extras: Vec<String> = session
+                .props
+                .get(CONVERSATIONS_PROP)
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+                .filter(|(_, entry)| entry.get("view").and_then(Value::as_str) == Some(AgentView::Conversation.as_str()))
+                .map(|(name, _)| name.clone())
+                .collect();
+            for name in extras {
+                // A person may switch it to its terminal since the list was read; that switch wins.
+                let still = inner
+                    .state()
+                    .sessions
+                    .get(&session.id)
+                    .ok()
+                    .is_some_and(|s| s.props.get(CONVERSATIONS_PROP).and_then(|c| c.get(&name)).and_then(|e| e.get("view")).and_then(Value::as_str) == Some(AgentView::Conversation.as_str()));
+                if !still {
+                    continue;
+                }
+                if let Err(e) = show(&inner, &session.id, Some(&name)) {
+                    tracing::warn!(session = %session.id, terminal = %name, "cannot bring back the extra agent: {}", e.message);
+                }
+            }
+        }
+    });
+}
+
 /// The conversation agent terminal `terminal` holds, for its tab's tooltip (resume model rule 6, t-c1l39iu1): its first
 /// message and when its transcript last changed. `prompts` keeps each first message found, so a transcript is read once.
 /// None for a terminal that names no conversation (a shell, a codex that has not said its thread).

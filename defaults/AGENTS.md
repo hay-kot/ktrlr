@@ -2038,7 +2038,9 @@ every agent terminal ktrlr starts runs through `ktrl hook agent-launch`, which
 tells core to run `ktrl hook agent-revive` in its place after a loss; that asks
 `ktrl session revive --terminal <t>` (`session.revive`) for the agent's line on
 the conversation its place holds then. An agent that had exited comes back as a
-shell, and a stopped session stays stopped.
+shell, and a stopped session stays stopped. A Conversation View agent whose
+process is gone (after a restart of the computer) starts again when the daemon
+starts.
 
 A session's main agent keeps one conversation id (`agent_session_id`) from its
 first start: claude and pi start on an id ktrlr gives them, codex and ACP agents

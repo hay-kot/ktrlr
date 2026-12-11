@@ -8963,6 +8963,32 @@ fn a_stopped_conversation_view_chat_stays_stopped_across_a_daemon_restart() {
     assert!(conversation_hosts(&h, &id).is_empty(), "no agent runs for it");
 }
 
+/// t-hc9oqqbd: after a reboot no host of a Conversation View agent is left, and the next daemon starts the agent of
+/// every active session itself, with no look at it. A host that a daemon restart finds alive is reattached instead.
+#[cfg(unix)]
+#[test]
+fn a_conversation_view_agent_whose_host_is_gone_starts_again_with_the_daemon() {
+    let mut h = conversation_chat_harness("claude", STUB_CLAUDE);
+    let mut conn = h.conn();
+    let created = conn.call("session.create", json!({"name": "Cv reboot", "workspace": "local/workspace/personal:cv", "prompt": "make a file"})).unwrap();
+    let id = bare(created["id"].as_str().unwrap()).to_owned();
+    conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    let before = conversation_hosts(&h, &id);
+    assert_eq!(before.len(), 1, "{before:?}");
+
+    h.restart_after(|_| {
+        for (dir, pid) in &before {
+            std::process::Command::new("kill").args(["-9", "--", &format!("-{pid}")]).status().unwrap();
+            wait_until("the host to end, as a reboot ends it", || !process_runs(*pid));
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    });
+    wait_until("the daemon to start the agent again", || conversation_hosts(&h, &id).iter().any(|(_, pid)| process_runs(*pid)));
+    let after = conversation_hosts(&h, &id);
+    assert_eq!(after.len(), 1, "one agent runs for it: {after:?}");
+    assert_eq!(h.conn().call("session.show", json!({"session": id})).unwrap()["state"], "active");
+}
+
 /// Hayden, #286 (t-318g19vj): a stopped chat opens read-only, and Send in its composer starts it. The composer's
 /// `conversation.send` passes `start`: the chat starts and the message goes to its resumed conversation. Without
 /// `start` a stopped chat refuses the message.
@@ -9500,10 +9526,7 @@ fn an_extra_agent_terminal_has_its_own_conversation_that_survives_a_daemon_resta
     assert!(agent(&h, "claude-2").is_none(), "its terminal closed");
     assert_eq!(conn.call("session.show", json!({"session": id})).unwrap()["props"].get("conversations"), None);
 
-    // Since the restart nothing runs the main agent: opening the agent opens its conversation again, no extra
-    // (t-l1iw411l). Beside the main agent that now runs, the next one is an extra.
-    let reopened = conn.call("session.open", json!({"session": id, "terminal": "agent"})).unwrap();
-    assert_eq!((reopened.get("terminal"), reopened["conversation"]["terminal"].as_str()), (None, None), "{reopened}");
+    // The main agent started again with the daemon (t-hc9oqqbd), so opening the agent opens an extra beside it.
     // A stop keeps the extras: the next start brings back the main agent and each extra, in the view each was in.
     conn.call("session.open", json!({"session": id, "terminal": "agent"})).unwrap();
     let name = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent").unwrap().labels["ktrlr.terminal"].clone();
@@ -9902,7 +9925,9 @@ fn session_read_shows_a_codex_threads_history_before_the_view_opens_it() {
     std::fs::create_dir_all(&day).unwrap();
     std::fs::write(day.join("rollout-2026-12-07T00-00-00-th-1.jsonl"), format!("{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"th-1\",\"cwd\":\"{folder}\"}}}}\n")).unwrap();
 
-    // A new daemon holds nothing of the conversation, and nothing opened the view since.
+    // A new daemon holds nothing of the conversation. The session is stopped: an active one's agent starts with the
+    // daemon (t-hc9oqqbd).
+    conn.call("session.stop", json!({"session": id})).unwrap();
     h.restart();
     let mut conn = h.conn();
     let started = || std::fs::read_to_string(bin.join("codex.args")).unwrap().lines().count();
