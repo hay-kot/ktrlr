@@ -1768,8 +1768,11 @@ impl AppWindow {
                     None => return,
                 }
             }
-            // A stopped chat resumes on a click, as its Start button does; a machine that is down leaves the empty view to say why.
-            NodeId::Session(id) if self.stopped_chat_can_start(&id) => self.run("session.start", json!({ "id": id }), window, cx),
+            // A stopped chat opens read-only (Hayden, #286): its conversation shows, and only Send or a Start button starts it.
+            // A machine that is down leaves the empty view to say why.
+            NodeId::Session(id) if self.model.space(&id).is_none() && self.stopped_chat_reads_its_conversation(&id) => {
+                return self.open_unshown_conversation(&id, None, window, cx);
+            }
             // An agent that runs in the conversation view with no tab showing it opens there, not in a second agent.
             NodeId::Session(id) if self.model.space(&id).is_none() && self.runs_unshown_conversation(&id) => {
                 return self.open_unshown_conversation(&id, None, window, cx);
@@ -1810,8 +1813,8 @@ impl AppWindow {
         cx.notify();
     }
 
-    fn stopped_chat_can_start(&self, id: &str) -> bool {
-        crate::daemon::with_sessions(|d| d.items.get(id).is_some_and(|s| s["kind"] == "chat" && s["state"] == "stopped" && Offline::of(s).is_none()))
+    fn stopped_chat_reads_its_conversation(&self, id: &str) -> bool {
+        crate::daemon::with_sessions(|d| d.items.get(id).is_some_and(|s| s["kind"] == "chat" && s["state"] == "stopped" && s["props"]["ktrlr.view"] == "conversation" && Offline::of(s).is_none()))
     }
 
     /// Gives the keyboard back to the focused pane.

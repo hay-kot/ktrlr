@@ -4,6 +4,10 @@
 
 ### Chats
 
+#### Improvements
+
+- Opening a stopped chat no longer starts it. A click in the sidebar or its ended list, the palette, a notification or `nav.go` shows the conversation read-only. Send a message or click **Start** to start it again (`ktrl conversation send --start`).
+
 #### Fixes
 
 - A stopped chat in Conversation View stays stopped when the daemon restarts on an update. Stop ends the chat's claude agent even when no terminal runs it, and a claude agent still running for a stopped chat ends at the next restart instead of being taken over.

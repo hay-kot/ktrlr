@@ -818,7 +818,7 @@ pub(crate) fn start_new(inner: &Arc<Inner>, session: &str, terminal: Option<&str
     let view = show(inner, session, terminal)?;
     inner.state().hub.publish(Topic::Sessions, "conversation.changed", serde_json::to_value(view).expect("a view is JSON"));
     if let Some(text) = prompt.filter(|p| !p.trim().is_empty()) {
-        send(inner, ConversationSendIn { session: session.to_owned(), terminal: terminal.map(str::to_owned), text: text.to_owned(), attachments: Vec::new() })?;
+        send(inner, ConversationSendIn { session: session.to_owned(), terminal: terminal.map(str::to_owned), text: text.to_owned(), attachments: Vec::new(), start: false })?;
     }
     Ok(())
 }
@@ -1514,6 +1514,9 @@ fn conversation_session(inner: &Arc<Inner>, reference: &str, terminal: Option<&s
 }
 
 fn send(inner: &Arc<Inner>, input: ConversationSendIn) -> Result<ConversationView, RpcError> {
+    if input.start && resolve(&inner.state(), &input.session)?.state == SessionState::Stopped {
+        agent_sessions::start(inner, &input.session)?;
+    }
     let (slot, agent) = conversation_session(inner, &input.session, input.terminal.as_deref())?;
     let attachments = Attachments::of(&input.attachments)?;
     load(inner, &slot, agent)?;
@@ -1607,7 +1610,7 @@ pub(crate) fn deliver(inner: &Arc<Inner>, reference: &str, terminal: Option<&str
             return Err(RpcError::new(ErrorKind::Conflict, format!("the agent of session {} is {word}, not {wanted}; nothing sent", session.id)));
         }
     }
-    send(inner, ConversationSendIn { session: session.id.clone(), terminal: slot.key.terminal.clone(), text: text.to_owned(), attachments: Vec::new() })?;
+    send(inner, ConversationSendIn { session: session.id.clone(), terminal: slot.key.terminal.clone(), text: text.to_owned(), attachments: Vec::new(), start: false })?;
     if options.wait {
         let deadline = Instant::now() + Duration::from_secs_f64(options.timeout.unwrap_or(DEFAULT_WAIT_S));
         while matches!(status(&inner.state()), ConversationStatus::Working | ConversationStatus::Starting) && Instant::now() < deadline {

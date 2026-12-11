@@ -508,6 +508,11 @@ pub struct ConversationSendIn {
     #[arg(long = "attach")]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<String>,
+    /// Starts the session first when it is stopped, as `session.start` does, so the message resumes its conversation.
+    /// Without it a stopped session refuses the message.
+    #[arg(long)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub start: bool,
 }
 
 impl Validate for ConversationSendIn {

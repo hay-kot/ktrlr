@@ -1027,7 +1027,7 @@ fn end(inner: &Arc<Inner>, caller: Option<&Caller>, delay_s: u32) -> Result<Sess
     Ok(SessionEndOut { session: session.id, delay_s, ends_at })
 }
 
-fn start(inner: &Arc<Inner>, reference: &str) -> Result<SessionView, RpcError> {
+pub(crate) fn start(inner: &Arc<Inner>, reference: &str) -> Result<SessionView, RpcError> {
     let session = resolve(&inner.state(), reference)?;
     if session.state != SessionState::Stopped {
         return Err(wrong_state(&session));

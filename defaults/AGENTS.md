@@ -2320,7 +2320,10 @@ The sidebar's + opens the new-session dialog on its Chats segment.
   > terminals, with one group per workspace, and a workspace with no chat has no row. A workspace
   lists its running chats; ended (stopped) chats fold into an "N ended" row at
   the end that a click, Enter or Right opens in place. An ended chat is dimmed
-  there, and a click resumes it (`session.start`); the palette finds it too.
+  there. Opening it (a click, the palette, a notification, `nav.go`) never starts
+  it: a Conversation View chat shows its conversation read-only, a terminal chat
+  the empty view with its Start. Send in the composer (`conversation.send` with
+  `start`) or a Start button (`session.start`) starts it.
   An ended chat's kept Conversation View pane draws no agent row. A chat a schedule started (session prop
   `ktrlr.schedule`) has a clock on its row. A pinned chat is also listed here.
   Before claude starts in a chat's folder, the daemon marks that folder trusted in
@@ -3678,7 +3681,8 @@ unavailable (exit 5) with the reason and both paths.
   edit, grep, glob, web, todo, agent, skill; absent for MCP tools).
   `ktrl conversation send <session> "text" [--attach <path>]...` sends the next turn and starts the
   agent's process when none runs (a switch to the conversation, or opening
-  the view, already starts it idle). `--attach` names a file that exists on the
+  the view, already starts it idle). `--start` starts a stopped session first,
+  as `session.start` does; without it a stopped session refuses the message. `--attach` names a file that exists on the
   session's machine (absolute path; `ktrl conversation attach <session> <name>
   --data <base64>` puts one there and answers its path, up to 8 MiB), and the
   text may then be empty. A tool that asks has `status` asking and a

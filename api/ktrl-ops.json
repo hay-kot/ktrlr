@@ -7486,6 +7486,10 @@
             "description": "The session's id, or an active session's name or slug.",
             "type": "string"
           },
+          "start": {
+            "description": "Starts the session first when it is stopped, as `session.start` does, so the message resumes its conversation.\nWithout it a stopped session refuses the message.",
+            "type": "boolean"
+          },
           "terminal": {
             "description": "The agent terminal, by its name in the session (`pi-2`). Absent, `agent` or the main agent's name: the\nsession's main agent.",
             "type": [

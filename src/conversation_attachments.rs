@@ -102,8 +102,10 @@ pub fn check(path: &Path) -> Result<(), String> {
 }
 
 /// The params of `conversation.send` for a message and the paths its files have on the session's machine.
+/// The composer's `conversation.send`: `start` because Send is how a person starts a stopped chat they opened
+/// read-only (Hayden, #286).
 pub fn send_params(text: &str, uploaded: &[String]) -> Value {
-    let mut params = json!({ "text": text });
+    let mut params = json!({ "text": text, "start": true });
     if !uploaded.is_empty() {
         params["attachments"] = json!(uploaded);
     }

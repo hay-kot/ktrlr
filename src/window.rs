@@ -18030,6 +18030,59 @@ mod tests {
     }
 
     #[test]
+    fn a_stopped_chat_opens_read_only_from_the_tree_and_nav_go() {
+        in_own_process("stopped_chat_opens_read_only");
+    }
+
+    /// Hayden, #286 (t-318g19vj): opening a stopped chat never starts it. A chat in the conversation view opens its
+    /// conversation read-only, from the tree (and its "N ended" fold) or `nav.go` (notifications, the palette); a chat in
+    /// a terminal gets the empty view and its Start button. Only Send or a Start button starts it.
+    #[gpui::test]
+    fn stopped_chat_opens_read_only(cx: &mut gpui::TestAppContext) {
+        use crate::sessions::tree::{Action, NodeId};
+        use serde_json::json;
+        if !running_alone("stopped_chat_opens_read_only") {
+            return;
+        }
+        let layout = json!({ "id":"root", "type":"row", "children":[
+            {"id":"tree","type":"block","content":{"view":"sessions"}},
+            {"id":"main","type":"block","content":{"panes": "active"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        view.update(cx, |this, _| this.documents.entry(String::new()).or_default().available = true);
+        let chat = |id: &str, view: &str| {
+            json!({"id": id, "name": id, "kind": "chat", "state": "stopped", "path": format!("/w/{id}"), "machine": "local", "terminals": [],
+                "refuses": ["session.recycle", "session.open:agent", "session.switch"], "props": {"ktrlr.view": view}})
+        };
+        crate::daemon::set_sessions_for_test(vec![chat("c-1", "conversation"), chat("c-2", "conversation"), chat("c-3", "terminal")]);
+        let fake = FakeCalls::new();
+        view.update(cx, |this, _| this.session_calls = fake.clone());
+        let shows_conversation = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext, id: &str| {
+            view.update(cx, |this, _| {
+                this.model.space(id).is_some_and(|p| {
+                    p.tabs
+                        .iter()
+                        .flat_map(|t| t.root.panes())
+                        .any(|n| matches!(n.content(), Some(super::Content::View { view, props }) if view == crate::conversation_view::VIEW && props["session"] == id))
+                })
+            })
+        };
+
+        view.update_in(cx, |this, window, cx| this.session_tree_open(Some(Action::Open(NodeId::Session("c-1".into()))), window, cx));
+        cx.run_until_parked();
+        assert!(shows_conversation(&view, cx, "c-1"), "the tree opens the stopped chat's conversation");
+        assert_eq!(view.update(cx, |this, _| this.model.active.clone()).as_deref(), Some("c-1"));
+
+        view.update_in(cx, |this, window, cx| this.run("nav.go", json!({ "session": "c-2" }), window, cx));
+        cx.run_until_parked();
+        assert!(shows_conversation(&view, cx, "c-2"), "nav.go opens it the same way");
+
+        view.update_in(cx, |this, window, cx| this.session_tree_open(Some(Action::Open(NodeId::Session("c-3".into()))), window, cx));
+        cx.run_until_parked();
+        assert_eq!(view.update(cx, |this, _| this.shown_empty_session()).as_deref(), Some("c-3"), "a terminal chat shows the empty view with Start");
+        assert!(fake.calls.lock().unwrap().is_empty(), "opening starts nothing: {:?}", fake.calls.lock().unwrap());
+    }
+
+    #[test]
     fn a_stopped_chat_stays_shown_and_its_neighbor_is_untouched() {
         in_own_process("ended_session_stays_shown");
     }

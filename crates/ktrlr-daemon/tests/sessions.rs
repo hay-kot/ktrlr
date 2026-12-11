@@ -9036,6 +9036,32 @@ fn a_stopped_conversation_view_chat_stays_stopped_across_a_daemon_restart() {
     assert!(conversation_hosts(&h, &id).is_empty(), "no agent runs for it");
 }
 
+/// Hayden, #286 (t-318g19vj): a stopped chat opens read-only, and Send in its composer starts it. The composer's
+/// `conversation.send` passes `start`: the chat starts and the message goes to its resumed conversation. Without
+/// `start` a stopped chat refuses the message.
+#[cfg(unix)]
+#[test]
+fn a_send_with_start_starts_a_stopped_conversation_view_chat_and_delivers_the_message() {
+    let h = conversation_chat_harness("claude", STUB_CLAUDE);
+    let mut conn = h.conn();
+    let created = conn.call("session.create", json!({"name": "Cv send", "workspace": "local/workspace/personal:cv", "prompt": "make a file"})).unwrap();
+    let id = bare(created["id"].as_str().unwrap()).to_owned();
+    conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    wait_until("the chat's agent to end", || conversation_hosts(&h, &id).is_empty());
+
+    let shown = conn.call("conversation.show", json!({"session": id})).unwrap();
+    assert!(shown["items"].as_array().unwrap().iter().any(|i| i["text"] == "make a file"), "a look reads its history: {shown}");
+    assert_eq!(conn.call("session.show", json!({"session": id})).unwrap()["state"], "stopped", "and starts nothing");
+    let refused = conn.call("conversation.send", json!({"session": id, "text": "again"})).unwrap_err();
+    assert_eq!(kind(&refused), "conflict", "{refused}");
+
+    conn.call("conversation.send", json!({"session": id, "text": "again", "start": true})).unwrap();
+    assert_eq!(conn.call("session.show", json!({"session": id})).unwrap()["state"], "active", "Send started the chat");
+    conversation_until(&mut conn, &id, |v| v["items"].as_array().unwrap().iter().any(|i| i["kind"] == "user" && i["text"] == "again"));
+    assert_eq!(conversation_hosts(&h, &id).len(), 1, "one agent runs for it");
+}
+
 /// A `claude` that keeps every message it gets in `$0.stdin` and ends each turn at once.
 const RECORDING_CLAUDE: &str = r#"#!/bin/sh
 printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'
