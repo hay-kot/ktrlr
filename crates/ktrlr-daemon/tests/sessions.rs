@@ -8948,6 +8948,94 @@ fn a_conversation_agent_survives_a_daemon_restart_mid_turn_and_its_turn_finishes
     assert_eq!(texts(&after).len(), 9, "the taken-over agent takes new messages: {after}");
 }
 
+/// The hosted agents on disk for `session`: each folder and the host's pid from its meta file.
+#[cfg(unix)]
+fn conversation_hosts(h: &Harness, session: &str) -> Vec<(PathBuf, u32)> {
+    let Ok(entries) = std::fs::read_dir(h.paths.data_home.join("conversation-hosts")) else { return Vec::new() };
+    entries
+        .flatten()
+        .filter_map(|e| {
+            let meta: Value = serde_json::from_slice(&std::fs::read(e.path().join("meta.json")).ok()?).ok()?;
+            (meta["session"] == session).then(|| (e.path(), meta["pid"].as_u64().unwrap() as u32))
+        })
+        .collect()
+}
+
+#[cfg(unix)]
+fn process_runs(pid: u32) -> bool {
+    std::process::Command::new("kill").arg("-0").arg(pid.to_string()).stderr(std::process::Stdio::null()).status().unwrap().success()
+}
+
+/// A hosted agent for `session` that no daemon started: a `sleep` leading its own process group, in a host folder of
+/// its own, as a process that started behind a stop or that an earlier daemon left would be.
+#[cfg(unix)]
+fn plant_conversation_host(data_home: &Path, session: &str, name: &str) -> (PathBuf, std::process::Child) {
+    use std::os::unix::process::CommandExt;
+    let dir = data_home.join("conversation-hosts").join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    assert!(std::process::Command::new("mkfifo").arg(dir.join("in")).status().unwrap().success());
+    std::fs::write(dir.join("out"), "").unwrap();
+    let child = std::process::Command::new("sleep").arg("300").process_group(0).spawn().unwrap();
+    let meta = json!({"session": session, "terminal": null, "agent": "claude", "pid": child.id(), "history_id": null, "history_len": 0});
+    std::fs::write(dir.join("meta.json"), meta.to_string()).unwrap();
+    (dir, child)
+}
+
+/// t-f9lcdv8o: Stop on a Conversation View chat, which has no terminal, ends its hosted agent and any other agent of
+/// the chat left on disk, and the chat is stopped.
+#[cfg(unix)]
+#[test]
+fn stopping_a_conversation_view_chat_with_no_terminal_ends_its_agents_and_stops_it() {
+    let h = conversation_chat_harness("claude", STUB_CLAUDE);
+    let mut conn = h.conn();
+    let created = conn.call("session.create", json!({"name": "Cv stop", "workspace": "local/workspace/personal:cv", "prompt": "make a file"})).unwrap();
+    let id = bare(created["id"].as_str().unwrap()).to_owned();
+    conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    assert!(chat_terminals(&h).is_empty(), "the chat runs in the view: {:?}", chat_terminals(&h));
+    let held = conversation_hosts(&h, &id);
+    assert_eq!(held.len(), 1, "one hosted agent: {held:?}");
+    let (planted, mut stray) = plant_conversation_host(&h.paths.data_home, &id, "stray");
+
+    let stopped = conn.call("session.stop", json!({"session": id})).unwrap();
+    assert_eq!(stopped["state"], "stopped", "{stopped}");
+    wait_until("the chat's hosted agent to end", || !process_runs(held[0].1));
+    wait_until("the stray agent to end", || stray.try_wait().unwrap().is_some());
+    assert!(!planted.exists(), "the stray host's folder goes");
+    wait_until("every host folder of the chat to go", || conversation_hosts(&h, &id).is_empty());
+    let shown = conn.call("session.show", json!({"session": id})).unwrap();
+    assert_eq!(shown["state"], "stopped", "{shown}");
+    let view = conn.call("conversation.show", json!({"session": id})).unwrap();
+    assert_ne!(view["status"], "starting", "a look at a stopped chat starts no agent: {view}");
+    assert!(conversation_hosts(&h, &id).is_empty(), "nor a host");
+}
+
+/// t-f9lcdv8o: a stopped Conversation View chat stays stopped across a daemon restart (every ktrlr update). An agent of
+/// it that still runs, one its stop missed, ends instead of bringing the conversation back.
+#[cfg(unix)]
+#[test]
+fn a_stopped_conversation_view_chat_stays_stopped_across_a_daemon_restart() {
+    let mut h = conversation_chat_harness("claude", STUB_CLAUDE);
+    let mut conn = h.conn();
+    let created = conn.call("session.create", json!({"name": "Cv restart", "workspace": "local/workspace/personal:cv", "prompt": "make a file"})).unwrap();
+    let id = bare(created["id"].as_str().unwrap()).to_owned();
+    conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    wait_until("the chat's agents to end", || conversation_hosts(&h, &id).is_empty());
+
+    let mut left = None;
+    h.restart_after(|paths| left = Some(plant_conversation_host(&paths.data_home, &id, "left")));
+    let (planted, mut stray) = left.unwrap();
+    let mut conn = h.conn();
+    wait_until("the left agent to end", || stray.try_wait().unwrap().is_some());
+    assert!(!planted.exists(), "its folder goes, so no later daemon takes it over");
+    let shown = conn.call("session.show", json!({"session": id})).unwrap();
+    assert_eq!(shown["state"], "stopped", "the chat stays stopped: {shown}");
+    assert!(shown["status"].is_null(), "no agent status for a stopped chat: {shown}");
+    let view = conn.call("conversation.show", json!({"session": id})).unwrap();
+    assert_ne!(view["status"], "starting", "{view}");
+    assert!(conversation_hosts(&h, &id).is_empty(), "no agent runs for it");
+}
+
 /// A `claude` that keeps every message it gets in `$0.stdin` and ends each turn at once.
 const RECORDING_CLAUDE: &str = r#"#!/bin/sh
 printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'

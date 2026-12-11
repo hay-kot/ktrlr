@@ -171,6 +171,8 @@ pub(crate) fn start(inner: &Arc<Inner>, session: &Session) -> Result<SessionView
             }
         })?
     };
+    // Every other state change logs through `mark`; without this line a chat that came back showed no cause.
+    tracing::info!(session = %session.id, kind = session.kind.as_str(), from = session.state.as_str(), to = "active", "session state changed");
 
     let token = match agent_sessions::issue_token(inner, &active.session.id) {
         Ok(token) => token,

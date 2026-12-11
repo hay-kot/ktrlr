@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Chats
+
+#### Fixes
+
+- A stopped chat in Conversation View stays stopped when the daemon restarts on an update. Stop ends the chat's claude agent even when no terminal runs it, and a claude agent still running for a stopped chat ends at the next restart instead of being taken over.
+
 ### Settings
 
 #### Features

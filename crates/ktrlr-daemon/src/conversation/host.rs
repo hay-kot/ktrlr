@@ -241,6 +241,18 @@ pub(super) fn end(pid: u32) {
     let _ = pid;
 }
 
+/// Ends every hosted agent of `session` on disk, the ones this daemon holds and any it does not (a process that
+/// started while the session stopped, or one an earlier daemon left), and removes their folders so no later daemon
+/// takes them over.
+pub(super) fn end_session(inner: &Inner, session: &str) {
+    let Ok(entries) = std::fs::read_dir(root(inner)) else { return };
+    for dir in entries.flatten().map(|e| e.path()) {
+        let Some(meta) = read_meta(&dir).filter(|meta| meta.session == session) else { continue };
+        end(meta.pid);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 /// How long the tail waits between looks at a quiet log, from a fresh write to a long quiet.
 const NAP_MIN: std::time::Duration = std::time::Duration::from_millis(10);
 const NAP_MAX: std::time::Duration = std::time::Duration::from_millis(200);

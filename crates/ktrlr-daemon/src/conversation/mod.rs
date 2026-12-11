@@ -1931,6 +1931,12 @@ fn ensure_process(inner: &Arc<Inner>, slot: &Slot, agent: Agent) -> Result<Input
     if let Some(stdin) = inner.state().conversations.by_key.get(key).and_then(|c| c.process.as_ref().map(|p| Arc::clone(&p.stdin))) {
         return Ok(stdin);
     }
+    // The caller checked the session before a stop landed: a stopped session's agent must not start behind the stop.
+    if let Ok(stored) = inner.state().sessions.get(&key.session)
+        && !matches!(stored.state, SessionState::Active | SessionState::Creating)
+    {
+        return Err(agent_sessions::wrong_state(&stored));
+    }
     crate::claude_trust::trust_for(inner, command, std::path::Path::new(&session.path));
     let settings = settings_of(session);
     // Before `launch`, which may give the slot a new conversation id: the mark is of the transcript the view read.
@@ -2003,6 +2009,10 @@ fn reattach(inner: &Arc<Inner>, found: host::Found) -> Result<(), String> {
     let agent = Agent::named(&meta.agent).ok_or_else(|| format!("no agent named {}", meta.agent))?;
     let driver = agent.adapter().reattach_fold().ok_or_else(|| format!("{} does not run hosted", meta.agent))?;
     let session = resolve(&inner.state(), &meta.session).map_err(|e| e.message)?;
+    // A stopped session runs no agent: one its stop missed must not bring the conversation back (t-f9lcdv8o).
+    if session.state != SessionState::Active {
+        return Err(format!("its session is {}", session.state.as_str()));
+    }
     let command = agent_command(inner, &session).map_err(|e| e.message)?;
     let slot = slot(inner, &session, meta.terminal.as_deref(), command).map_err(|e| e.message)?;
     if slot.key.terminal != meta.terminal {
@@ -2320,14 +2330,18 @@ fn image(inner: &Arc<Inner>, input: ConversationImageIn) -> Result<ConversationI
 /// Stops a session's conversation processes and forgets their items, when the session goes.
 pub(crate) fn forget(inner: &Inner, session: &str) {
     inner.state().conversations.forget(session);
+    host::end_session(inner, session);
 }
 
 /// Stops a session's conversation processes, when the session stops: each running one shows as stopped, with its items.
 pub(crate) fn stop_session(inner: &Inner, session: &str) {
-    let mut state = inner.state();
-    for key in state.conversations.stop(session) {
-        publish_changed(&mut state, &key);
+    {
+        let mut state = inner.state();
+        for key in state.conversations.stop(session) {
+            publish_changed(&mut state, &key);
+        }
     }
+    host::end_session(inner, session);
 }
 
 /// Ends an extra agent's conversation: its process, its terminal when one runs, and its `props.conversations` entry.
