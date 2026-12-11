@@ -2501,9 +2501,15 @@ when the feature is on again; only closing a tab removes it.
   `shared("machine.scope")` (`{machine, last}`; `last` is the one machine picked
   before). A scope on a machine the daemon no longer links to goes back to All
   machines. It scopes Sessions, Chats, Terminals, Pinned, Agents and the other
-  sidebar lists. New sessions, terminals and launchers with no machine of their
-  own start on the scoped machine (else on the one machine the tab's filter
-  names, else this computer). An offline machine stays in the picker; its
+  sidebar lists, the Tasks and Runs pages and Drive's project picker. New
+  sessions, chats, terminals, launchers, tasks, workflows, inboxes and folders
+  with no machine of their own start on the scoped machine (else on the one
+  machine the tab's filter names, else this computer). Another machine's
+  notifications toast only when they need you or report an error, and the
+  bell counts only its needs-you rows. The palette's Go to lists the scoped
+  machine's places, and another machine's under "Other machines" only when
+  nothing in scope matches. `nav.go` to a target on another machine sets the
+  scope back to All machines. An offline machine stays in the picker; its
   sessions show faded with the reason.
   Each Code tab also keeps its own clicks on the layout (sections shown,
   hidden, folded or moved, and widths), in `layouts/.state/code@<tab id>.json`,

@@ -18,6 +18,21 @@ impl Scope {
     }
 }
 
+fn row_machine(row: &Value) -> &str {
+    row["machine"].as_str().filter(|m| !m.is_empty()).unwrap_or(crate::daemon::LOCAL_MACHINE)
+}
+
+/// Whether a notification row may toast, sound or reach the desktop: one from another machine does only when it
+/// needs the person or reports an error (t-ot2x2ch6).
+pub fn speaks(row: &Value) -> bool {
+    get().shows(Some(row_machine(row))) || matches!(row["level"].as_str(), Some("needs" | "error"))
+}
+
+/// Whether the bell counts and lists a notification row: one from another machine only when it needs the person.
+pub fn bell_lists(row: &Value) -> bool {
+    get().shows(Some(row_machine(row))) || row["level"] == "needs"
+}
+
 /// Where a new session, chat, task, workflow, inbox or schedule starts when nothing else says: the scoped machine,
 /// else this computer.
 pub fn default_machine() -> String {
@@ -92,6 +107,19 @@ mod tests {
         let boxed = Scope(Some("box".into()));
         assert!(boxed.shows(Some("Box")) && !boxed.shows(Some("lab")) && !boxed.shows(None));
         assert!(Scope(Some("local".into())).shows(None));
+    }
+
+    #[test]
+    fn other_machines_speak_only_when_they_need_you_or_fail() {
+        let row = |machine: &str, level: &str| json!({ "machine": machine, "level": level });
+        set(Some("box"));
+        assert!(speaks(&row("box", "info")) && bell_lists(&row("box", "info")));
+        assert!(!speaks(&row("local", "info")) && !bell_lists(&row("local", "info")));
+        assert!(speaks(&row("local", "needs")) && bell_lists(&row("local", "needs")));
+        assert!(speaks(&row("local", "error")) && !bell_lists(&row("local", "error")), "an error toasts but the bell counts only needs-you");
+        assert!(!speaks(&json!({ "level": "info" })), "a row with no machine is this computer's");
+        set(None);
+        assert!(speaks(&row("local", "info")) && bell_lists(&row("vps", "info")));
     }
 
     #[test]

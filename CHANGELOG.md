@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Machines
+
+#### Improvements
+
+- With one machine picked, other machines' notifications toast only when they need you or report an error, and the bell counts only their needs-you rows. The palette lists other machines' places under "Other machines" when nothing on the picked machine matches. Going to something on another machine switches back to All machines.
+
 ## [0.1.245] - 2026-12-11
 
 ### Sessions

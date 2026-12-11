@@ -278,7 +278,7 @@ function places(unopened = []) {
     const title = chat ? w.title : tabLabel(tab, lead);
     const target = chat ? { name: "nav.go", args: { session: w.id } } : { name: "nav.go", args: { tab: tab.id } };
     return {
-      ...target, id: `${target.name}:${JSON.stringify(target.args)}`,
+      ...target, id: `${target.name}:${JSON.stringify(target.args)}`, machine: ownSpace(w) ? null : w.machine ?? "local",
       group: chat ? "Chats" : spaceTitle(w), title, place: { w, first: chat ? null : ws[0], key, tab, lead, who: who.filter((n) => n !== title).join(" · ") },
       words: `${w.repo ?? ""} ${w.branch ?? ""} ${who.join(" ")} ${w.id}`,
     };
@@ -289,7 +289,7 @@ function places(unopened = []) {
     const args = { session: ownId(s.id) };
     const svg = chat ? "mods/page-bar/chats.svg" : "mods/page-bar/code.svg";
     return {
-      name: "nav.go", args, id: `nav.go:${JSON.stringify(args)}`, group: chat ? "Chats" : "Other sessions", title: s.name,
+      name: "nav.go", args, id: `nav.go:${JSON.stringify(args)}`, machine: s.machine ?? "local", group: chat ? "Chats" : "Other sessions", title: s.name,
       place: { w: { active: false }, first: null, key: chat ? "chats" : "other sessions", tab: { view: { svg }, status: null }, lead: null, who: "" },
       words: `${s.repo ?? ""} ${s.branch ?? ""} ${s.machine ?? ""} ${s.id}`,
     };
@@ -300,6 +300,16 @@ function places(unopened = []) {
   const at = lastChat < 0 ? found.length : lastChat + 1;
   return tellApart([...found.slice(0, at), ...chats, ...found.slice(at), ...shut.filter((e) => e.place.key !== "chats")]);
 }
+
+// With one machine picked (machine.scope), the places on other machines show only under "Other machines", and only
+// when nothing in scope matches what you typed. nav.go then shows every machine again.
+const OTHER_MACHINES = "Other machines";
+// A page's, inbox's or workflow's own space belongs to this window, whatever machine is picked.
+const ownSpace = (w) => /^(page|inbox|workflow):/.test(w.id);
+const outOfScope = (e) => {
+  const scope = (shared("machine.scope")?.machine ?? "").toLowerCase();
+  return Boolean(scope && e.machine && e.machine.toLowerCase() !== scope);
+};
 
 // Chats are one group, a row each (the chat's name), not a heading each.
 const isChat = (w) => w.kind === "chat";
@@ -492,7 +502,8 @@ export default class Palette extends View {
 
   // The rows to show: grouped when empty, ranked while typing.
   rows(bound = keyIndex(keys())) {
-    const all = this.pool(bound);
+    const pool = this.pool(bound);
+    const all = pool.filter((e) => !outOfScope(e));
     const q = this.query.trim().toLowerCase().replace(/\s+/g, "");
     if (!q) {
       const head = (e) => ({ e, head: e.place?.key ?? e.group, session: e.place?.first });
@@ -505,7 +516,7 @@ export default class Palette extends View {
       return [...recent.map((e) => ({ e, head: "Recent" })), ...here.map(head), ...[...rest, ...others].map(head)];
     }
     const rank = (e) => this.recent.indexOf(e.id);
-    return all
+    const ranked = (entries) => entries
       .map((e) => {
         const title = fuzzy(q, e.title);
         const more = fuzzy(q, `${e.group} ${e.title} ${e.place ? "" : e.name} ${e.words}`);
@@ -514,6 +525,9 @@ export default class Palette extends View {
       })
       .filter(Boolean)
       .sort((a, b) => b.score - a.score || (rank(a.e) < 0 ? 99 : rank(a.e)) - (rank(b.e) < 0 ? 99 : rank(b.e)));
+    const found = ranked(all);
+    if (found.some((r) => r.e.place)) return found;
+    return [...found, ...ranked(pool.filter(outOfScope)).map((r) => ({ ...r, head: OTHER_MACHINES }))];
   }
 
   title(t, text, hits, on) {
@@ -569,7 +583,7 @@ export default class Palette extends View {
     const tops = [];
     let y = 0;
     rows.forEach((r, i) => {
-      const head = !this.query && (i === 0 || r.head !== rows[i - 1].head);
+      const head = (!this.query || r.head === OTHER_MACHINES) && (i === 0 || r.head !== rows[i - 1].head);
       tops.push({ head, title: y, row: y + (head ? HEAD_H : 0) });
       y += (head ? HEAD_H : 0) + ROW_H;
     });

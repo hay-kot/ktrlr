@@ -53,6 +53,11 @@ function relativeTime(d, now) {
 // A bare id on the row's machine, as the commands take it: another machine's prefix.
 const address = (n, id) => (n.machine && n.machine !== "local" ? `${n.machine}/${id}` : id);
 const remote = n => (n.machine && n.machine !== "local" ? n.machine : null);
+// With one machine picked (machine.scope), other machines' rows show only when they need you, as the bell counts them.
+const inScope = (n) => {
+  const scope = (shared("machine.scope")?.machine ?? "").toLowerCase();
+  return !scope || (n.machine || "local").toLowerCase() === scope || n.level === "needs";
+};
 
 // What a row is about, so repeats fold together; a row about nothing stays alone.
 function targetKey(n) {
@@ -273,7 +278,7 @@ export default class Notifications extends View {
       this.loadedFor = state.changed;
       this.load(cx);
     }
-    const rows = this.rows ?? [];
+    const rows = (this.rows ?? []).filter(inScope);
     const needle = this.query.trim().toLowerCase();
     const active = FILTERS.find(f => f.key === this.filter);
     const shown = rows.filter(n => active.test(n) && (!this.unreadOnly || !n.read_at) && (!needle || this.matches(n, needle)));

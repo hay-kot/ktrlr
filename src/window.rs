@@ -4353,6 +4353,9 @@ impl AppWindow {
         use crate::sessions::notify;
         let (kind, mode, tags) = self.row_facts(row, address);
         let settings = settings::get();
+        if !crate::machine_scope::speaks(row) {
+            return notify::Delivery::default();
+        }
         notify::delivery(
             &settings.notifications,
             &notify::Row { event: notify::Event::from_row(row["event"].as_str().unwrap_or_default()), needs: row["level"] == "needs", kind, mode, tags: &tags },
@@ -4375,6 +4378,7 @@ impl AppWindow {
         let badge = if settings.notifications.badge {
             let rows = crate::daemon::with_unread_notifications(<[Value]>::to_vec);
             rows.iter()
+                .filter(|row| crate::machine_scope::bell_lists(row))
                 .filter(|row| {
                     let address = row_address(row);
                     let (kind, mode, tags) = self.row_facts(row, address.as_deref());
@@ -9400,8 +9404,9 @@ impl AppWindow {
             }
             "machine.scope" => {
                 crate::machine_scope::set(Self::arg(a, "machine"));
-                // spaces()[].listed and every sidebar list follow the scope.
+                // spaces()[].listed and every sidebar list follow the scope, and so does the bell.
                 self.publish(cx);
+                self.republish_notifications(cx);
                 cx.notify();
                 return;
             }
@@ -15879,6 +15884,15 @@ mod tests {
             assert_eq!(page(this), (bill.clone(), Some("s-2".into())), "back crosses page tabs");
             this.run_as("nav.forward", json!({}), false, window, cx);
             assert_eq!(this.model.active.as_deref(), Some("s-1"), "and forward again");
+
+            // t-ot2x2ch6: a go-to outside the window's machine scope shows every machine again; one inside keeps it.
+            this.run_as("machine.scope", json!({ "machine": "local" }), false, window, cx);
+            this.run_as("nav.go", json!({ "session": "s-2" }), false, window, cx);
+            assert_eq!(crate::machine_scope::get(), crate::machine_scope::Scope(Some("local".into())));
+            this.run_as("machine.scope", json!({ "machine": "box" }), false, window, cx);
+            this.run_as("nav.go", json!({ "session": "s-2" }), false, window, cx);
+            assert_eq!(crate::machine_scope::get(), crate::machine_scope::Scope(None), "s-2 is this computer's");
+            assert_eq!(this.model.active.as_deref(), Some("s-2"));
         });
     }
 

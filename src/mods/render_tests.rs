@@ -714,6 +714,27 @@ fn showing_spaces_never_assigns_them_a_color(cx: &mut TestAppContext) {
     }
 }
 
+/// t-ot2x2ch6: with one machine picked the palette lists that machine's places, and another machine's only under
+/// "Other machines" when nothing in scope matches.
+#[gpui::test]
+fn the_palette_lists_the_scoped_machines_places(cx: &mut TestAppContext) {
+    cx.update(ktrlr_shell::init);
+    let staged = Staged::new();
+    let palette = |cx: &mut TestAppContext, scope: Value, query: &str| {
+        let mut values = fixture(true, props(), updates("current", "current"));
+        values.insert("checking".into(), json!(true));
+        values.insert("sharedSeed".into(), json!({ "machine.scope": scope }));
+        let setup = format!("this.scope = 'goto'; this.query = {query:?}; cx.notify();");
+        describe_with_values(cx, &staged, "frame/palette", values, Some(&setup)).unwrap()
+    };
+    let tree = palette(cx, json!({ "machine": "remote" }), "");
+    assert!(tree.contains("text \"Remote\"") && !tree.contains("text \"Local\""), "only remote's places: {tree}");
+    let tree = palette(cx, json!({ "machine": "remote" }), "build");
+    assert!(tree.contains("text \"Other machines\""), "nothing on remote matches, so this computer's shows apart: {tree}");
+    let tree = palette(cx, json!(null), "build");
+    assert!(!tree.contains("Other machines"), "every machine is in scope: {tree}");
+}
+
 #[gpui::test]
 fn ktrlr_sidebar_renders_its_lists_and_menus(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);

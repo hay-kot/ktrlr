@@ -105,6 +105,14 @@ impl AppWindow {
                 Target::Pane(id) => format!("no pane {id:?}"),
             });
         }
+        // A target on a machine the window's scope leaves out shows every machine again, so its row is listed.
+        if let Some(machine) = self.target_machine(space.as_deref(), session.as_deref())
+            && !crate::machine_scope::get().shows(Some(&machine))
+        {
+            crate::machine_scope::set(None);
+            self.publish(cx);
+            self.republish_notifications(cx);
+        }
         let page = self.nav_page(space.as_deref(), session.as_deref());
         match &page {
             crate::nav::Pick::Page(id) if crate::pages::load(&crate::pages::kinds()).active.as_deref() != Some(id.as_str()) => self.dispatch("page.select", &json!({ "id": id }), person, window, cx),
@@ -148,6 +156,15 @@ impl AppWindow {
             tracing::warn!("showing the new session {id}: {e}");
             self.model.active = Some(id);
         }
+    }
+
+    /// The machine a target lives on; none for a space of the window's own, which every scope shows.
+    fn target_machine(&self, space: Option<&str>, session: Option<&str>) -> Option<String> {
+        if let Some(machine) = session.and_then(|id| crate::daemon::with_sessions(|d| d.items.get(id).map(|s| crate::daemon::machine_of(s).to_owned()))) {
+            return Some(machine);
+        }
+        let space = self.model.space(space?)?;
+        (!space.is_window_space()).then(|| space.machine.clone().unwrap_or_else(|| crate::daemon::LOCAL_MACHINE.to_owned()))
     }
 
     /// The page tab a target goes to (`crate::nav::pick`).
