@@ -315,7 +315,6 @@ impl Tabs {
         if self.open.iter().chain(self.parked.iter().map(|p| &p.tab)).any(|t| t.id == tab.id) {
             tab.id = self.new_id(k);
         }
-        tab.space = None;
         let id = tab.id.clone();
         self.open.insert(at.min(self.open.len()), tab);
         self.active = Some(id.clone());
@@ -572,12 +571,14 @@ mod tests {
         assert!(t.others("inbox", true).unwrap().is_empty());
         assert!(t.others("gone", false).is_err());
 
-        let closed = t.get("tasks-2").unwrap().clone();
+        let mut closed = t.get("tasks-2").unwrap().clone();
+        closed.space = Some("s-1".into());
         t.close("tasks-2", &k).unwrap();
         t.open("tasks", &k);
         assert_eq!(t.reopen(closed, 2, &k).as_deref(), Some("tasks-3"), "its id was taken again, so it gets a new one");
         assert_eq!(ids(&t), ["code", "tasks-1", "tasks-3", "inbox", "tasks-2"]);
         assert_eq!(t.active.as_deref(), Some("tasks-3"));
+        assert_eq!(t.get("tasks-3").and_then(|t| t.space.as_deref()), Some("s-1"), "it comes back to what it showed");
         let inbox = t.get("inbox").unwrap().clone();
         assert_eq!(t.reopen(inbox, 0, &k).as_deref(), Some("inbox"), "a single kind's open tab is shown, not doubled");
         assert_eq!(t.open.len(), 5);

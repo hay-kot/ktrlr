@@ -1331,7 +1331,7 @@ fn session_chip(item: &Value, sessions: &BTreeMap<String, Value>, row: &str) -> 
     let element_id = SharedString::from(format!("tasks-session-{row}-{}", shown.key));
     let key = shown.key.clone();
     Some(ui::chip(shown.label, Some(Icon::Terminal), shown.tone).id(element_id).cursor_pointer().on_click(move |_, _, _| {
-        crate::mods::request(crate::mods::Request::Run { name: "space.select".into(), args: json!({ "id": key }) });
+        crate::mods::request(crate::mods::Request::Run { name: "nav.go".into(), args: json!({ "session": key }) });
     }))
 }
 

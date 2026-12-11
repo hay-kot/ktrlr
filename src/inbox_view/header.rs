@@ -146,7 +146,7 @@ impl InboxView {
                 .cursor_pointer()
                 .tooltip(tip("Show this session"))
                 .child(ui::chip(name, Some(Icon::Terminal), Tone::Outline))
-                .on_click(cx.listener(move |_, _, _, cx| cx.emit(InboxViewEvent::Command("space.select", json!({ "id": shown })))))
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(InboxViewEvent::Command("nav.go", json!({ "session": shown })))))
         });
         Some(
             div()

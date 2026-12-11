@@ -159,7 +159,7 @@ export class AgentList {
         else if (this.hovered === a.address) this.hovered = null;
         cx.notify();
       })
-      .on_click(() => run("pane.focus", a.pane ? { pane: a.pane } : { terminal: a.address }))
+      .on_click(() => run("nav.go", a.pane ? { pane: a.pane } : { terminal: a.address }))
       .on_mouse_down("right", () => openOverlay({ mod: "sidebar", kind: "popup", width: 190, height: 106,
         props: { menu: "agent", terminal: a.address } }))
       .when(Boolean(pic), el => el.child(div().id(`agent-icon-${a.address}`).flex_none().child(pic)
@@ -196,7 +196,7 @@ export class AgentList {
     const pic = appIcon(k.program, ROW_ICON, t);
     return h_flex().id(`helper-${parent}-${k.address}`).h(26).pl(ROW_INSET + 20).pr(ROW_RIGHT).flex_none().items_center()
       .when(k.address === shown, el => quietSelection(el, t)).hover(s => s.bg(t.row_step)).cursor_pointer()
-      .on_click(() => run(listed.has(k.address) ? "pane.focus" : "terminal.peek", { terminal: k.address }))
+      .on_click(() => run(listed.has(k.address) ? "nav.go" : "terminal.peek", { terminal: k.address }))
       .children(lines.map(line => div().self_start().mt(-4).w(9).h(17).mr(4).flex_none()
         .when(Boolean(line), el => el.border_l(1.5).border_color(t.input))
         .when(line === "└" || line === "├", el => el.border_b(1.5).rounded_bl(6))))

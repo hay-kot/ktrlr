@@ -89,6 +89,13 @@ impl AppWindow {
 
     /// `nav.go`: shows the target in the page tab `crate::nav` picks, then its space, tab and pane, with the keyboard on it.
     pub(super) fn nav_go(&mut self, target: Target, person: bool, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        // A terminal the shown layout draws as a block of its own is not in a page tab's pane area: focus it in place.
+        if let Target::Terminal(addr) = &target
+            && self.shown_chrome().visible_blocks().iter().any(|n| n.terminal() == Some(addr.as_str()))
+        {
+            self.dispatch("pane.focus", &json!({ "terminal": addr }), person, window, cx);
+            return Ok(json!({ "terminal": addr }));
+        }
         let (space, session) = self.target_space(&target);
         if space.is_none() && session.is_none() {
             return Err(match &target {
@@ -126,6 +133,21 @@ impl AppWindow {
         self.refocus_pane(window, cx);
         let page = crate::pages::load(&crate::pages::kinds()).active;
         Ok(json!({ "page": page, "space": self.model.active, "tab": self.model.active_tab().map(|t| t.id.clone()), "pane": self.model.focused_pane() }))
+    }
+
+    /// Shows a session that just started or was made: in the shown page tab when it lists it (the person started it
+    /// there), else where `nav.go` takes it, so a session made from a Chats or a tag's tab is not shown in a tab that
+    /// hides it.
+    pub(super) fn show_arrived(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let tabs = crate::pages::load(&crate::pages::kinds());
+        if tabs.active_tab().filter(|t| t.kind == self.layout_name).is_some_and(|t| self.page_lists(t, &id)) {
+            self.model.active = Some(id);
+            return;
+        }
+        if let Err(e) = self.nav_go(Target::Session(id.clone()), false, window, cx) {
+            tracing::warn!("showing the new session {id}: {e}");
+            self.model.active = Some(id);
+        }
     }
 
     /// The page tab a target goes to (`crate::nav::pick`).

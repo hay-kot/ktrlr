@@ -5918,12 +5918,12 @@ impl AppWindow {
 
     /// Shows the pending space when it exists. A session whose terminals never
     /// arrive stops waiting after a minute, so a later adoption does not jump.
-    fn show_pending_space(&mut self, cx: &mut Context<Self>) {
+    fn show_pending_space(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((id, since)) = self.pending_space.clone() else { return };
         match pending_space(&self.model, &id, since.elapsed()) {
             Pending::Show => {
-                self.model.active = Some(id);
                 self.pending_space = None;
+                self.show_arrived(id, window, cx);
                 cx.notify();
             }
             Pending::GiveUp => self.pending_space = None,
@@ -5983,7 +5983,7 @@ impl AppWindow {
                     .collect::<Vec<_>>();
                 if !verified.is_empty() {
                     this.adopt(verified);
-                    this.show_pending_space(cx);
+                    this.show_pending_space(window, cx);
                     this.sync(window, cx);
                     this.flush_documents(false, window, cx);
                 }
@@ -7747,7 +7747,7 @@ impl AppWindow {
             this.close_new_session(window, cx);
             if let crate::new_session::NewSessionEvent::Created(Some(id)) = event {
                 if this.model.space(id).is_some() {
-                    this.run("space.select", json!({ "id": id }), window, cx);
+                    this.show_arrived(id.clone(), window, cx);
                 } else {
                     this.pending_space = Some((id.clone(), std::time::Instant::now()));
                 }
@@ -15815,6 +15815,14 @@ mod tests {
             this.run_as("space.select", json!({ "id": "s-1" }), false, window, cx);
             this.run_as("page.select", json!({ "id": code }), false, window, cx);
             assert_eq!(crate::pages::load(&crate::pages::kinds()).get(&chats).and_then(|t| t.space.clone()), None);
+
+            // A session that just started shows in the shown tab when it lists it, else where nav.go takes it.
+            this.run_as("page.select", json!({ "id": bill }), false, window, cx);
+            this.show_arrived("s-2".into(), window, cx);
+            assert_eq!(page(this), (bill.clone(), Some("s-2".into())), "Billing lists it: it stays");
+            this.run_as("page.select", json!({ "id": chats }), false, window, cx);
+            this.show_arrived("s-1".into(), window, cx);
+            assert_eq!(page(this), (code.clone(), Some("s-1".into())), "Chats hides a code session: it goes to Code");
 
             // A session with no tab open here (a bell row, a palette row) shows its empty view on the tab that lists it.
             crate::daemon::set_sessions_for_test(vec![

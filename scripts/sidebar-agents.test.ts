@@ -232,7 +232,7 @@ for (const sort of ["priority", "grouped"]) test(`${sort}: a kept sub-agent show
   expect(ids).not.toContain("agent-t3");
   expect(order).toEqual(["t1"]);
   clicks.get(helper("t1", "t3"))!();
-  expect(writes).toContainEqual(["pane.focus", { terminal: "t3" }]);
+  expect(writes).toContainEqual(["nav.go", { terminal: "t3" }]);
 });
 
 for (const sort of ["priority", "grouped"]) test(`${sort}: a kept sub-agent under a pane-less one shows once in the tree`, () => {

@@ -1217,7 +1217,7 @@ fn use_row(i: usize, row: &UseRow, cx: &mut Context<DriveView>) -> Div {
             .debug_selector(move || format!("drive-memory-use-session-{i}"))
             .cursor_pointer()
             .hover(|s| s.underline())
-            .on_click(cx.listener(move |_, _, _, cx| cx.emit(super::DriveEvent::Run { name: "space.select", args: json!({ "id": space }) })))
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(super::DriveEvent::Run { name: "nav.go", args: json!({ "session": space }) })))
             .into_any_element(),
         None => session.into_any_element(),
     };
@@ -1489,7 +1489,7 @@ mod tests {
         click(cx, "drive-memory-use-session-1");
         assert_eq!(
             runs(&events),
-            [("space.select".to_owned(), json!({ "id": "box/s-1a2b" })), ("space.select".to_owned(), json!({ "id": "s-9" }))],
+            [("nav.go".to_owned(), json!({ "session": "box/s-1a2b" })), ("nav.go".to_owned(), json!({ "session": "s-9" }))],
             "this machine's session is named bare, as its space is"
         );
     }
