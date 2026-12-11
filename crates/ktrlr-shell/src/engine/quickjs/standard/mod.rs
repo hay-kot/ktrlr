@@ -18,6 +18,7 @@ mod fs;
 mod net;
 mod os;
 mod process;
+mod tls;
 mod websocket;
 
 #[cfg(test)]

@@ -197,6 +197,7 @@ fn rewrite_redirect_request(status: reqwest::StatusCode, method: &mut reqwest::M
 }
 
 fn client_builder() -> reqwest::blocking::ClientBuilder {
+    super::tls::install_provider();
     reqwest::blocking::Client::builder().timeout(TIMEOUT).redirect(reqwest::redirect::Policy::none())
 }
 

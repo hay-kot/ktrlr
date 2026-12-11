@@ -122,6 +122,7 @@ fn connect<'js>(ctx: Ctx<'js>, url: String, options: Opt<ConnectOptions>) -> Res
         let handshake_timeout = network_connect::remaining_io_timeout(deadline, "WebSocket handshake")?;
         stream.set_read_timeout(Some(handshake_timeout)).map_err(|error| format!("setting WebSocket handshake timeout failed: {error}"))?;
         stream.set_write_timeout(Some(handshake_timeout)).map_err(|error| format!("setting WebSocket handshake timeout failed: {error}"))?;
+        super::tls::install_provider();
         let (mut socket, _) = tungstenite::client_tls_with_config(request, stream, Some(config), None).map_err(|error| match error {
             HandshakeError::Interrupted(_) => "WebSocket handshake timed out".to_owned(),
             HandshakeError::Failure(tungstenite::Error::Io(error)) if matches!(error.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) => {

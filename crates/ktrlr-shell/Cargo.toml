@@ -24,6 +24,7 @@ quickjs = [
     "dep:quickjs-jit-stdlib",
     "dep:reqwest",
     "dep:tungstenite",
+    "dep:rustls",
 ]
 
 [dependencies]
@@ -54,12 +55,15 @@ reqwest = { version = "=0.12.15", default-features = false, features = [
     "http2",
     "macos-system-configuration",
     "multipart",
-    "rustls-tls-native-roots",
+    "rustls-tls-native-roots-no-provider",
     "socks",
     "stream",
     "blocking",
 ], optional = true }
 tungstenite = { version = "=0.29.0", features = ["rustls-tls-webpki-roots", "url"], optional = true }
+# reqwest and tungstenite build their TLS config with rustls's process default, which is aws-lc-rs because it is the only provider
+# compiled in: X25519MLKEM768 first, the classical groups after.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"], optional = true }
 
 anyhow = "1"
 # Decode only bytes fetched through the document's network grant. Codec features

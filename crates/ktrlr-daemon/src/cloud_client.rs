@@ -78,11 +78,14 @@ impl std::fmt::Display for CallError {
     }
 }
 
-// rustls deprecates ring for lacking post-quantum key exchange and points at aws-lc-rs, which needs cmake and a C toolchain on every
-// build machine. The workspace builds on ring (lettre, reqwest), so this does too.
-#[allow(deprecated)]
+/// rustls's aws-lc-rs provider, which offers the hybrid X25519MLKEM768 group first and the classical groups after it, so a server
+/// without ML-KEM still connects.
+fn tls_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::aws_lc_rs::default_provider()
+}
+
 fn agent(deadline: Duration) -> ureq::Agent {
-    let tls = TlsConfig::builder().provider(TlsProvider::Rustls).root_certs(RootCerts::WebPki).unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider())).build();
+    let tls = TlsConfig::builder().provider(TlsProvider::Rustls).root_certs(RootCerts::WebPki).unversioned_rustls_crypto_provider(Arc::new(tls_provider())).build();
     ureq::Agent::config_builder()
         .timeout_global(Some(deadline))
         .timeout_connect(Some(CONNECT_DEADLINE))
@@ -275,4 +278,16 @@ fn answer<T: serde::de::DeserializeOwned>(response: Result<ureq::http::Response<
         401 | 403 => CallError::Refused(status, message),
         _ => CallError::Server(status, message),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use rustls::NamedGroup;
+
+    #[test]
+    fn cloud_calls_offer_post_quantum_key_exchange_first_with_a_classical_fallback() {
+        let groups: Vec<NamedGroup> = super::tls_provider().kx_groups.iter().map(|group| group.name()).collect();
+        assert_eq!(groups.first(), Some(&NamedGroup::X25519MLKEM768), "{groups:?}");
+        assert!(groups.contains(&NamedGroup::X25519), "{groups:?}");
+    }
 }

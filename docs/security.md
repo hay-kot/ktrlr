@@ -82,6 +82,17 @@ Nothing uploads by itself.
 While a server is set, the daemon pulls the comment threads of documents it pushed every 5 minutes (`cloud.pull_minutes`; 0 pulls only when asked).
 The server is the one at the address you gave; [Deploying Ktrlr Cloud](cloud-deploy.md) covers running your own.
 
+## Network encryption
+
+The TLS connections Ktrlr makes itself (the daemon's calls to Ktrlr Cloud, the Cloud server's connection to its mail relay, and mods' `fetch` and `WebSocket`) use rustls with the aws-lc-rs provider.
+They offer the hybrid post-quantum key exchange X25519MLKEM768 first, and X25519, P-256 and P-384 after it, so a server without post-quantum support still connects.
+The Cloud deploy's Caddy offers X25519MLKEM768 too.
+
+Some connections are not Ktrlr's to choose.
+Update checks, update downloads and the herdr-core download go through the system `curl`, so they use whatever your operating system's TLS offers.
+Machine links and port forwards go through your `ssh`, which picks its key exchange from your ssh config (OpenSSH 9.0 and later prefer a post-quantum hybrid).
+Certificates and ssh keys are still classical signatures: only the key exchange is post-quantum today.
+
 ## Usage data
 
 An installed ktrlr app sends one anonymous count a day, so the ktrlr author knows how many installs are in use. Once per UTC day it posts an `App active` event to the ktrlr.app site on Plausible, self-hosted by the ktrlr author at `https://analytics.hay-kot.dev/api/event`.

@@ -4,6 +4,10 @@
 
 ### Cloud
 
+#### Improvements
+
+- Ktrlr Cloud calls from the daemon, the Cloud server's mail relay connection, and mods' `fetch` and `WebSocket` offer post-quantum key exchange (hybrid X25519MLKEM768) first, and fall back to X25519 for a server that does not support it.
+
 #### Fixes
 
 - The Cloud server closes a connection whose request headers do not arrive within 30 seconds, and answers 408 to a request whose body and answer take longer than 60 seconds. Live comment streams stay open. Set both in `cloud.json` under `timeouts`.
