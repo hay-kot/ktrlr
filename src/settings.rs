@@ -1289,6 +1289,36 @@ fn every_theme_colours_each_syntax_scope() {
     }
 }
 
+/// t-236kfx4d: code stays readable in the shipped pair: every syntax scope's colour stands off the page it is drawn on.
+#[test]
+fn every_syntax_scope_reads_on_hive_and_hive_light() {
+    use crate::markdown::highlight::SYNTAX_TOKENS;
+    let rgb = |v: &str| u32::from_str_radix(v.trim_start_matches('#').get(..6).unwrap(), 16).unwrap();
+    let lum = |c: u32| {
+        let ch = |s: u32| {
+            let v = ((c >> s) & 255) as f32 / 255.0;
+            if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * ch(16) + 0.7152 * ch(8) + 0.0722 * ch(0)
+    };
+    let contrast = |a: u32, b: u32| {
+        let (a, b) = (lum(a), lum(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    };
+    for name in ["hive", "hive-light"] {
+        let (p, o) = palette(name).unwrap();
+        let t = resolve(&p, &o);
+        for page in ["background", "raised"] {
+            for (scope, token) in SYNTAX_TOKENS {
+                let ratio = contrast(rgb(&t[*token]), rgb(&t[page]));
+                // Comments are meant to recede, so they get the lower bar of large or incidental text.
+                let least = if *scope == "comment" { 2.5 } else { 3.0 };
+                assert!(ratio >= least, "{name}: {scope} ({token} {}) on {page} {} reads at {ratio:.2}:1, under {least}:1", t[*token], t[page]);
+            }
+        }
+    }
+}
+
 /// t-f8twf973: every theme offers the 14 swatches, each its own colour, darker on a light page.
 #[test]
 fn every_theme_has_fourteen_distinct_swatches() {

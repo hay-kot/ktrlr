@@ -225,6 +225,8 @@ pub struct DiffView {
     open_resolved: HashSet<String>,
     /// The rows each agent comment's thread embeds on the Overview, by comment id.
     thread_code: HashMap<String, ThreadCode>,
+    /// The theme's syntax colors the spans were made with; a theme switch makes them again.
+    syntax_colors: HashMap<String, Hsla>,
     composer: Option<Composer>,
     selection: Option<Selection>,
     sending: bool,
@@ -443,6 +445,7 @@ impl DiffView {
             open_commits: HashSet::new(),
             open_resolved: HashSet::new(),
             thread_code: HashMap::new(),
+            syntax_colors: crate::markdown::highlight::syntax_colors(),
             composer: None,
             selection: None,
             sending: false,
@@ -751,6 +754,21 @@ impl DiffView {
         }
         self.highlight(cx);
         self.rebuild(cx);
+    }
+
+    fn recolor_on_theme_change(&mut self, cx: &mut Context<Self>) {
+        let colors = crate::markdown::highlight::syntax_colors();
+        if colors == self.syntax_colors {
+            return;
+        }
+        self.syntax_colors = colors;
+        self.spans.clear();
+        self.highlight(cx);
+        let styles = ktrlr_shell::SyntaxStyles(self.syntax_colors.clone());
+        for ((path, _), opened) in &mut self.expanded {
+            opened.spans = stream::highlight_rows(path, &opened.rows, &styles);
+        }
+        self.thread_code = self.read_thread_code();
     }
 
     /// Colors the files whose version has none yet, off the UI thread.
@@ -3006,6 +3024,7 @@ impl Focusable for DiffView {
 impl Render for DiffView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.settle_nudge(cx);
+        self.recolor_on_theme_change(cx);
         for input in self.composer.iter().map(|c| &c.input).chain(self.note.iter().map(|n| &n.input)) {
             input.update(cx, |state, _| state.set_editor_style(ui::input_style()));
         }
@@ -4137,6 +4156,27 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("diff-overview-rc-5-lines").is_some(), "a click opens it again");
         assert!(cx.debug_bounds("diff-overview-rc-5-reply").is_none(), "with no reply box");
+    }
+
+    #[gpui::test]
+    fn a_theme_switch_recolors_a_threads_code(cx: &mut TestAppContext) {
+        let (view, cx, _spare) = open_reviewed(cx, false);
+        act(&view, cx, "diff.overview", json!({}));
+        cx.run_until_parked();
+        let colors = |cx: &mut gpui::VisualTestContext| cx.read(|cx| view.read(cx).thread_code["rc-5"].spans.concat().into_iter().map(|(_, s)| s.color).collect::<Vec<_>>());
+        let before = colors(cx);
+        assert!(before.iter().any(Option::is_some), "the thread's code is colored");
+        let original = crate::settings::get();
+        let other = if original.theme == "hive-light" { "hive" } else { "hive-light" }.to_owned();
+        let theirs = crate::markdown::highlight::syntax_colors();
+        let changed = crate::settings::set(crate::settings::Settings { theme: other.clone(), ..(*original).clone() });
+        assert!(changed, "set {other:?} over {:?}", original.theme);
+        assert_ne!(crate::markdown::highlight::syntax_colors(), theirs, "the themes color code apart");
+        view.update(cx, |v, cx| v.recolor_on_theme_change(cx));
+        cx.run_until_parked();
+        let after = colors(cx);
+        crate::settings::set((*original).clone());
+        assert_ne!(before, after, "the other theme's colors");
     }
 
     #[gpui::test]

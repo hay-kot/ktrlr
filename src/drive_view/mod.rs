@@ -2194,11 +2194,11 @@ impl DriveView {
                         .child(canvas(move |b, _, _| bounds.set(Some(b)), |_, _, _, _| {}).absolute().inset_0())
                         .into_any_element()
                 }
-                None => html_source(doc, self.code.as_ref().map(|(_, state)| state)),
+                None => html_source(doc, self.code.as_ref().map(|(_, state)| state), cx),
             },
             (Kind::Image, _) => self.render_picture(doc, cx),
             (Kind::Other, _) => match &self.code {
-                Some((_, state)) => code::code_view(state).into_any_element(),
+                Some((_, state)) => code::code_view(state, cx).into_any_element(),
                 None => div().into_any_element(),
             },
             (Kind::Markdown, Some(state)) => {
@@ -2301,7 +2301,7 @@ fn header(doc: &Document) -> reader::Header {
 
 /// An HTML document's source under a one-line note, where the page cannot render here: the note
 /// offers the system browser instead.
-fn html_source(doc: &Document, code: Option<&Entity<gpui_base::input::EditorState>>) -> AnyElement {
+fn html_source(doc: &Document, code: Option<&Entity<gpui_base::input::EditorState>>, cx: &mut App) -> AnyElement {
     let copy = doc.clone();
     let open = div().id("drive-open-in-browser").flex_none().text_color(c("accent")).cursor_pointer().hover(|s| s.underline()).child("Open in browser").on_click(move |_, _, _| {
         if let Err(e) = browser::open(&copy, &std::env::temp_dir().join("ktrlr-drive")) {
@@ -2322,7 +2322,7 @@ fn html_source(doc: &Document, code: Option<&Entity<gpui_base::input::EditorStat
         .child(div().flex_1().min_w_0().truncate().child("This ktrlr shows HTML as source. The browser runs it without the sandbox."))
         .child(open);
     let source = match code {
-        Some(state) => code::code_view(state).into_any_element(),
+        Some(state) => code::code_view(state, cx).into_any_element(),
         None => div().into_any_element(),
     };
     div().flex().flex_col().size_full().child(note).child(div().flex_1().min_h_0().child(source)).into_any_element()

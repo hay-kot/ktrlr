@@ -15,6 +15,10 @@
 - A diff with a description, a review or comments opens on its Overview.
 - The Overview's facts column has clear Comparison, Reviews and Your comments headings, and moves above the page's text in a narrow pane.
 
+#### Fixes
+
+- Code in the diff, in review threads and in Drive's code viewer takes the new theme's colors when the theme or the system appearance changes. It used to keep the old theme's colors, so names and punctuation turned near-black on a dark theme or near-white on a light one.
+
 ## [0.1.248] - 2026-12-11
 
 ### Sessions
