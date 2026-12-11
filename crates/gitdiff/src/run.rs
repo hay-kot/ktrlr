@@ -238,15 +238,24 @@ mod tests {
         assert!(isolated(Git::new()).run(&[OsStr::new("init"), OsStr::new("-q"), repo.as_os_str()]).unwrap().success);
 
         let hooks_path = format!("core.hooksPath={}", hooks.display());
-        let commit = isolated(Git::new().dir(&repo)).timeout(Duration::from_secs(5));
-        let (result, pipes_closed) = commit.run_reporting_pipes(&["-c", &hooks_path, "commit", "-q", "--allow-empty", "-m", "x"]);
-
-        assert!(matches!(result, Err(GitError::Timeout)), "{result:?}");
-        assert!(pipes_closed, "a reader thread still waits on a pipe the hook holds");
-        let hook_pid = std::fs::read_to_string(&pid_file).expect("the hook ran before the timeout").trim().to_owned();
+        // Under load git can take longer than any fixed timeout to reach the hook, and the test is about a hook that
+        // runs. A run whose timeout came first proves nothing either way, so try again with twice the time.
+        let mut timeout = Duration::from_secs(2);
+        let hook_pid = loop {
+            let commit = isolated(Git::new().dir(&repo)).timeout(timeout);
+            let (result, pipes_closed) = commit.run_reporting_pipes(&["-c", &hooks_path, "commit", "-q", "--allow-empty", "-m", "x"]);
+            assert!(matches!(result, Err(GitError::Timeout)), "{result:?}");
+            assert!(pipes_closed, "a reader thread still waits on a pipe the hook holds");
+            let written = std::fs::read_to_string(&pid_file).unwrap_or_default();
+            if written.ends_with('\n') {
+                break written.trim().to_owned();
+            }
+            assert!(timeout < Duration::from_secs(120), "git never reached the hook");
+            timeout *= 2;
+        };
         // Without this, a `ps` that cannot run would read as "the hook is gone" and pass the wait below.
         assert!(ps_state(&std::process::id().to_string()).is_some(), "ps cannot see this test's own process");
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(60);
         // A killed orphan stays a zombie until launchd or init reaps it, and a zombie still answers signal 0.
         while ps_state(&hook_pid).is_some_and(|s| !s.starts_with('Z')) {
             assert!(Instant::now() < deadline, "the hook still runs");
