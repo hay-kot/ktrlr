@@ -21444,6 +21444,7 @@ export default class TestSettings extends Settings {
         options.insert("zebra".into(), zebra);
         std::fs::write(&path, written.to_string()).unwrap();
         cx.update(|window, cx| view.update(cx, |this, cx| this.check_layout_file(window, cx)));
+        cx.run_until_parked();
         assert!(!settings_order(cx));
 
         let shipped = super::layout_path("main");
