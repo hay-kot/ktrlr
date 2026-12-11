@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.263] - 2026-12-11
+
 ### Workflows
 
 #### Improvements
