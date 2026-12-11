@@ -53,6 +53,25 @@ export class SidebarMenu {
     cx.spawn(async cx => {
       try { this.coreMachines = await coreMachines(); cx.notify(); } catch {}
     });
+    // Ports of other machines forwarded here (a localhost link clicked in a remote session): listed so they can stop.
+    cx.spawn(async cx => {
+      const reply = await daemonCall("port.list", {});
+      if (!reply.ok) return;
+      this.forwards = reply.result.forwards ?? [];
+      cx.notify();
+    });
+  }
+
+  forwardItems() {
+    return (this.forwards ?? []).map((f, i) => ({
+      heading: i === 0 ? "Forwarded ports" : undefined, separated: i === 0,
+      label: `${f.machine}:${f.port}`, icon: "x", hint: `localhost:${f.local_port}`,
+      tip: `Stop forwarding port ${f.port} of ${f.machine} (open here on 127.0.0.1:${f.local_port})`,
+      action: () => {
+        closeOverlay(props().overlay);
+        daemonCall("port.close", { machine: f.machine, port: f.port });
+      },
+    }));
   }
 
   // The window's machine scope (machine.scope in shared state): All machines or one machine.
@@ -78,6 +97,7 @@ export class SidebarMenu {
       ...[...names].sort().map(name => pick(name, "server", name)),
       { label: "Add machine", icon: "plus", action: () => { close(); run("mod.open", { name: "machine-add" }); } },
       { label: "Manage machines", icon: "settings", action: () => { close(); run("app.settings", { section: "machines" }); } },
+      ...this.forwardItems(),
     ];
   }
 
