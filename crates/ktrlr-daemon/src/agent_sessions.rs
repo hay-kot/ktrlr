@@ -587,11 +587,16 @@ pub(crate) fn agent_argv(shell: &str, agent: &str, prompt: Option<&str>) -> Vec<
     posix_agent_argv(shell, agent, prompt)
 }
 
+/// A fish single-quoted word: inside one, fish reads only `\\` and `\'` as escapes.
+fn fish_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"))
+}
+
 fn posix_agent_argv(shell: &str, agent: &str, prompt: Option<&str>) -> Vec<String> {
     let name = Path::new(shell).file_name().and_then(|s| s.to_str()).unwrap_or_default();
     let mut argv: Vec<String> = match name {
         "sh" | "bash" | "zsh" | "dash" | "ksh" => vec![shell.into(), "-lic".into(), format!("{agent} \"$@\"; exec \"$0\" -li"), shell.into()],
-        "fish" => vec![shell.into(), "-lic".into(), format!("{agent} $argv; exec {shell} -li")],
+        "fish" => vec![shell.into(), "-lic".into(), format!("{agent} $argv; exec {} -li", fish_quote(shell))],
         // Other shells cannot parse the wrapper: sh runs the agent, then the person's shell takes over.
         _ => vec!["/bin/sh".into(), "-lc".into(), format!("{agent} \"$@\"; exec \"$0\" -i"), shell.into()],
     };
@@ -1493,7 +1498,8 @@ mod tests {
     #[test]
     fn an_agent_runs_in_the_login_shell_and_leaves_it_open() {
         assert_eq!(posix_agent_argv("/bin/zsh", "claude --verbose", Some("fix it")), ["/bin/zsh", "-lic", "claude --verbose \"$@\"; exec \"$0\" -li", "/bin/zsh", "fix it"]);
-        assert_eq!(posix_agent_argv("/opt/fish", "claude", None), ["/opt/fish", "-lic", "claude $argv; exec /opt/fish -li"]);
+        assert_eq!(posix_agent_argv("/opt/fish", "claude", None), ["/opt/fish", "-lic", "claude $argv; exec '/opt/fish' -li"]);
+        assert_eq!(posix_agent_argv("/my shells/it's\\/fish", "claude", None)[2], r"claude $argv; exec '/my shells/it\'s\\/fish' -li");
         assert_eq!(posix_agent_argv("/usr/bin/nu", "claude", None)[..2], ["/bin/sh", "-lc"]);
     }
 
