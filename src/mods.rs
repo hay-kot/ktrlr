@@ -1323,6 +1323,11 @@ pub fn publish_updates(v: Value) -> bool {
 pub fn publish_notifications(v: Value) -> bool {
     publish("notifications", |s| (std::mem::replace(&mut s.notifications, v.clone()), v))
 }
+/// What mods read as `layout()` now.
+#[cfg(test)]
+pub fn published_layout() -> Value {
+    SNAPSHOT.with(|s| s.borrow().layout.clone())
+}
 /// What mods read as `notifications()` now.
 #[cfg(test)]
 pub fn published_notifications() -> Value {
