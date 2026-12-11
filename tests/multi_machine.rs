@@ -365,6 +365,7 @@ const DISK_AND_PROCESS: &[(&str, &str)] = &[
         "src/conversation_attachments.rs",
         "home-only: reads the files a person picked, dropped or pasted on this computer and saves a pasted image in the app's own folder; each file is written on the session's machine through conversation.attach",
     ),
+    ("src/drive_view/drag.rs", "home-only: a Drive row dragged out to the file manager here; another machine's document comes as a copy that drive.file sent, written in the app's own folder"),
     ("src/drive_view/upload.rs", "home-only: reads the files a person dropped or pasted on this computer; each is written through drive.mkdir and drive.upload on the project's machine"),
     ("src/macos_check.rs", "home-only: the app's launchd job"),
     ("src/mod_files.rs", "app state: mods' own storage"),

@@ -70,6 +70,8 @@ Right-click a row of the tree or of **Recent**, or click **...**. The reader's *
 
 To move a file or folder, drag its row onto a folder, or onto the **Files** heading for the project's top. The toast's **Undo** moves it back.
 
+To copy a document out, drag its row to Finder, the desktop or another app. A document on another machine comes over as a copy. Folders drag out only from projects on this computer.
+
 To add files, drag them from Finder or the desktop onto a folder. Or copy files or an image and press <kbd>Cmd</kbd>+<kbd>V</kbd> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> on Linux and Windows). A pasted image becomes `screenshot-<UTC time>.png`. Files over 8 MB and hidden files stay behind.
 
 Tags from **Edit tags...** show in the Drive section of the Code sidebar.

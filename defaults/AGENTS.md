@@ -1335,7 +1335,10 @@ The main ones:
   (Ctrl+Shift+V off macOS) with copied files, or an image, writes them into
   the open document's folder: each goes through `drive.upload` on the
   project's machine, a taken name gets a number (`a 2.md`), files over 8 MB
-  and hidden files stay behind, and one file opens.
+  and hidden files stay behind, and one file opens. A row dragged out of the
+  window to Finder or another app is copied there: a file or folder of this
+  computer as it is, another machine's document as a copy that `drive.file`
+  fetches as the drag starts (another machine's folder stays behind).
   The same actions are commands, which
   take `pane` (a Drive pane id, `page` for the Drive page; default the first
   Drive view on screen), `project` (default the one it shows) and `path`

@@ -8,6 +8,12 @@
 
 - A claude terminal whose program name has capitals, such as `/Applications/Claude`, now gets the session hook, so a `/clear` in it moves the session to the new conversation as it does for `claude`.
 
+### Drive
+
+#### Features
+
+- Drag a Drive row out to Finder or another app to copy it there. A document on another machine comes over as a copy.
+
 ## [0.1.255] - 2026-12-11
 
 ### Cloud

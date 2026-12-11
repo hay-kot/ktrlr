@@ -61,6 +61,7 @@ features:
   - { id: charts, area: Drive, title: ktrlr-chart charts, page: guides/drive-markdown.md#charts, status: verified, media: shot, since: 0.1.189 }
   - { id: glossary, area: Drive, title: Glossary fences and project glossaries, page: guides/drive-markdown.md#glossary, status: page, media: none, since: 0.1.192 }
   - { id: drive-tree-folds, area: Drive, title: Collapse all, expand all and show in tree, page: guides/drive.md#fold-the-tree, status: page, media: none, since: 0.1.247 }
+  - { id: drive-drag-out, area: Drive, title: Drag documents out to Finder or another app, page: guides/drive.md, status: page, media: none, since: 0.1.255 }
   - { id: drive-open-in-editor, area: Drive, title: Open a document in your editor on any machine, page: guides/drive.md#file-links, status: page, media: none, since: 0.1.255 }
   - { id: html-docs, area: Drive, title: HTML documents, page: guides/drive.md#html-documents, status: verified, media: shot, since: 0.1.52 }
   - { id: images, area: Drive, title: Images, zoom and pan, page: guides/drive.md#images, status: verified, media: shot, since: 0.1.118 }
