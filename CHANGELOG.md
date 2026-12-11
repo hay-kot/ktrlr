@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Chats
+
+#### Fixes
+
+- After a ktrlr update or another restart of the ktrl daemon, your new messages in a Conversation View chat show again. Before, a message could take the place of one you sent before the restart and not show at all.
+- A Conversation View chat you cleared with `/clear` comes back on the conversation it went on in after the clear. Before, a restart or a stop and start could bring it back on a conversation claude never wrote.
+
 ### Workflows
 
 #### Features

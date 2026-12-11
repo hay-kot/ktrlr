@@ -145,6 +145,8 @@ pub(crate) struct ModelNews {
     pub(crate) context_window: Option<u64>,
     /// The agent emptied its context (`/clear`), so the tokens it last reported no longer hold.
     pub(crate) context_cleared: bool,
+    /// The conversation the agent now runs, when it moved to another one (claude's first turn after `/clear`).
+    pub(crate) conversation: Option<String>,
 }
 
 /// What an agent refused to change while it runs.
@@ -1570,7 +1572,10 @@ fn send(inner: &Arc<Inner>, input: ConversationSendIn) -> Result<ConversationVie
     let stdin = ensure_process(inner, &slot, agent)?;
     let records = {
         let mut state = inner.state();
-        let id = format!("local-{}", REQUESTS.fetch_add(1, Ordering::Relaxed));
+        // Unique across daemons: a hosted agent outlives the daemon that started it, and the next daemon replays the
+        // earlier daemon's messages (`host::Link::note`). A counter that starts again at 1 gave a new message the id of
+        // a replayed one, and the transcript kept the old item in its place.
+        let id = format!("local-{}", sessions::new_uuid());
         let conversation = entry(&mut state, &slot.key, agent);
         let now = now_ms();
         // The bubble shows the person's words and a thumbnail per image; the files that are not images show as the
@@ -2218,8 +2223,8 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value) {
         }
         status_moved = true;
     }
+    let mut adopted = news.conversation.take();
     status_moved |= keep_news(conversation, news);
-    let mut adopted = None;
     match signal {
         Signal::TurnDone { error } => {
             let now = now_ms();

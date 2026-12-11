@@ -8917,6 +8917,83 @@ fn a_conversation_agent_survives_a_daemon_restart_mid_turn_and_its_turn_finishes
     assert_eq!(texts(&after).len(), 9, "the taken-over agent takes new messages: {after}");
 }
 
+/// A claude that streams as 2.1.345 does: an `init` naming its conversation at start and on every turn, and on
+/// `/clear` a reset record whose `new_conversation_id` claude never writes a transcript for; the next turn's `init`
+/// names the real one. On "two" it streams a message the person typed in its terminal before it answers.
+#[cfg(unix)]
+const CLEARING_CLAUDE: &str = r#"#!/bin/sh
+printf '%s\n' "$*" >> "$0.args"
+sid=c1
+case " $* " in *" --resume "*) sid=$(printf '%s' "$*" | sed 's/.*--resume \([^ ]*\).*/\1/') ;; esac
+printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$sid"
+n=0
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"user"'*'/clear'*|*'/clear'*'"type":"user"'*)
+      printf '{"type":"conversation_reset","new_conversation_id":"c-ghost","uuid":"c-ghost","trigger":"clear","session_id":"%s"}\n' "$sid"
+      sid=c2
+      printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":""}' ;;
+    *'"type":"user"'*)
+      n=$((n + 1))
+      printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$sid"
+      case "$line" in *'"two"'*)
+        printf '{"type":"user","uuid":"typed-%s","origin":{"kind":"human"},"message":{"role":"user","content":"typed in the terminal"}}\n' "$n" ;;
+      esac
+      printf '{"type":"assistant","message":{"id":"m%s","content":[{"type":"text","text":"reply %s"}]}}\n' "$n" "$n"
+      printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"done"}' ;;
+  esac
+done
+"#;
+
+/// t-2vi9mqb6: the person's messages stayed out of the view after a daemon restart, and a chat cleared with `/clear`
+/// came back on a conversation claude never wrote. A hosted agent outlives its daemon, and the next daemon replays the
+/// earlier one's messages: each message needs an id no other daemon gives out. The conversation to resume after a
+/// clear is the one the next turn's `init` names.
+#[cfg(unix)]
+#[test]
+fn the_persons_messages_show_in_order_across_a_clear_a_daemon_restart_and_a_resume() {
+    let mut h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("cleared");
+    let bin = h.dir.path().join("bin");
+    let claude = executable(&bin.join("claude"), CLEARING_CLAUDE);
+    let id = create_id(&mut conn, json!({"name": "cleared", "path": folder, "agent": claude.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    let said = |v: &Value| texts(v).into_iter().filter(|t| t.starts_with("user: ") || t.starts_with("assistant: ")).collect::<Vec<_>>();
+    let replied = |n: u32| move |v: &Value| v["status"] == "idle" && texts(v).contains(&format!("assistant: reply {n}"));
+
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    conversation_until(&mut conn, &id, replied(1));
+    conn.call("conversation.send", json!({"session": id, "text": "/clear"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && v["items"].as_array().unwrap().iter().any(|i| i["event"]["summary"] == "Context cleared"));
+    conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+    let cleared = conversation_until(&mut conn, &id, replied(2));
+    assert_eq!(cleared["agent_session_id"], "c2", "the conversation claude goes on in after the clear, not the reset's id: {cleared}");
+
+    h.restart();
+    let mut conn = h.conn();
+    conversation_until(&mut conn, &id, replied(2));
+    conn.call("conversation.send", json!({"session": id, "text": "three"})).unwrap();
+    let after = conversation_until(&mut conn, &id, replied(3));
+    let want = ["user: one", "assistant: reply 1", "user: /clear", "user: two", "user: typed in the terminal", "assistant: reply 2", "user: three", "assistant: reply 3"];
+    assert_eq!(said(&after), want, "every message once, in order, after the restart: {after}");
+    let ids: Vec<&str> = after["items"].as_array().unwrap().iter().map(|i| i["id"].as_str().unwrap()).collect();
+    assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>().len(), ids.len(), "no two items share an id: {ids:?}");
+    assert_eq!(after["agent_session_id"], "c2", "{after}");
+
+    let project = h.paths.data_home.join("claude/projects").join(folder.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "-"));
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("c2.jsonl"), "").unwrap();
+    let launches = || std::fs::read_to_string(bin.join("claude.args")).unwrap().lines().map(str::to_owned).collect::<Vec<_>>();
+    let before = launches().len();
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    conn.call("session.start", json!({"session": id})).unwrap();
+    wait_until("the agent to start again", || launches().len() > before);
+    assert!(launches().last().unwrap().contains("--resume c2"), "the resume continues the cleared conversation: {:?}", launches());
+    let resumed = conversation_until(&mut conn, &id, |v| v["status"] != "stopped");
+    assert_eq!(said(&resumed), want, "the resumed chat keeps every message: {resumed}");
+}
+
 /// The hosted agents on disk for `session`: each folder and the host's pid from its meta file.
 #[cfg(unix)]
 fn conversation_hosts(h: &Harness, session: &str) -> Vec<(PathBuf, u32)> {

@@ -448,6 +448,8 @@ pub(crate) struct Fold {
     background: std::collections::HashSet<String>,
     /// The model of the main thread's last model call, whose entry in a `result`'s `modelUsage` has its context window.
     main_model: Option<String>,
+    /// The conversation the last `init` named.
+    running: Option<String>,
 }
 
 impl Fold {
@@ -610,6 +612,15 @@ impl Fold {
         match record["type"].as_str().unwrap_or_default() {
             "system" if record["subtype"] == "init" => {
                 self.news.model = record["model"].as_str().map(str::to_owned);
+                // Each turn's init names the conversation claude writes. After /clear it is a new one, and only the
+                // init says which: claude 2.1.345's reset record names an id it never writes a transcript for. The
+                // first init is the one the process started on, which the place already holds.
+                if let Some(id) = record["session_id"].as_str().filter(|id| !id.is_empty())
+                    && let Some(was) = self.running.replace(id.to_owned())
+                    && was != id
+                {
+                    self.news.conversation = Some(id.to_owned());
+                }
                 self.turn_open = true;
                 (Vec::new(), Signal::TurnBegan)
             }
@@ -623,15 +634,11 @@ impl Fold {
                 self.news.commands = Some(commands_of(&record["response"]["response"]));
                 (Vec::new(), Signal::None)
             }
-            // `/clear`: claude drops what the model saw and goes on under a new id, which the session must resume.
+            // `/clear`: claude drops what the model saw. The id it goes on under comes with the next turn's `init`.
             "conversation_reset" => {
                 let id = record["uuid"].as_str().or(record["new_conversation_id"].as_str()).unwrap_or("cleared").to_owned();
-                let changed = cleared(items, &id);
                 self.news.context_cleared = true;
-                match record["new_conversation_id"].as_str() {
-                    Some(next) => (changed, Signal::SessionId(next.to_owned())),
-                    None => (changed, Signal::None),
-                }
+                (cleared(items, &id), Signal::None)
             }
             "stream_event" => (self.stream(items, &record["event"]), Signal::None),
             "assistant" => {
@@ -1655,13 +1662,30 @@ mod tests {
         assert_eq!(record["response"]["response"]["updatedInput"]["questions"], input["questions"]);
     }
 
+    /// t-2vi9mqb6: claude 2.1.345's reset names an id it never writes; the next turn's `init` names the conversation to
+    /// resume. Each `init` that names another conversation than the one before it reports it, and no other does.
+    #[test]
+    fn the_conversation_to_resume_after_a_clear_is_the_one_the_next_init_names() {
+        let mut fold = Fold::default();
+        let mut items = Transcript::default();
+        let init = |id: &str| json!({"type": "system", "subtype": "init", "session_id": id});
+        fold.apply(&mut items, &init("c1"));
+        assert_eq!(fold.news.conversation.take(), None, "the process started on the conversation the place holds");
+        fold.apply(&mut items, &init("c1"));
+        assert_eq!(fold.news.conversation.take(), None, "a turn in the same conversation reports nothing");
+        let (_, signal) = fold.apply(&mut items, &json!({"type": "conversation_reset", "new_conversation_id": "c-ghost", "uuid": "c-ghost", "trigger": "clear", "session_id": "c1"}));
+        assert_eq!((signal, fold.news.conversation.take()), (Signal::None, None), "the reset's id is never adopted");
+        let (_, signal) = fold.apply(&mut items, &init("c2"));
+        assert_eq!((signal, fold.news.conversation.take().as_deref()), (Signal::TurnBegan, Some("c2")), "the turn still begins");
+    }
+
     /// Records as claude 2.1.341 streams them for `/clear` and `/compact` (t-pchklviz): a reset row with the new id to
     /// resume, and each command's output in its row rather than nowhere.
     #[test]
     fn clear_draws_a_cleared_row_and_moves_the_id_and_a_commands_output_fills_its_row() {
         let reset = json!({"type": "conversation_reset", "new_conversation_id": "c2", "uuid": "c2", "trigger": "clear", "session_id": "c1"});
         let (items, signals) = fold(&[reset]);
-        assert_eq!(signals, [Signal::SessionId("c2".into())], "the session resumes the conversation the clear opened");
+        assert_eq!(signals, [Signal::None], "the reset's id is not the conversation claude goes on in (t-2vi9mqb6)");
         let cleared = &items.items[0];
         assert_eq!((cleared.kind, cleared.event.as_ref().map(|e| (e.kind, e.summary.as_str()))), (ItemKind::Event, Some((EventKind::Cleared, "Context cleared"))));
 
