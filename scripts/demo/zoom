@@ -1,0 +1,189 @@
+#!/usr/bin/env -S swift -suppress-warnings
+// Adds CleanShot-style zooms to a recording from drive.swift's event log: it
+// eases in on each click, drag and typing burst, holds while the actions stay
+// close together, pans to the next spot, and eases back out when there is a
+// pause. Core Image does the transform per frame, so zooms and pans move by
+// sub-pixel steps instead of whole pixels.
+//
+//   scripts/demo/zoom <clip.mov> <events.jsonl> <out.mov> [--offset S] [--max Z] [--window WxH]
+//
+// The clip must show exactly the window the events were driven in. Event points
+// are in window points; the clip's width over the window's gives the scale.
+// --offset is the clip time of the driver's t=0; by default it comes from
+// <clip>.json (record.swift's first_frame_epoch) and the log's start epoch.
+// --window gives the window size when the log has none. A step with "zoom": false
+// never zooms; one with "frame": [x, y, w, h] frames that box instead of its point.
+import AVFoundation
+import CoreImage
+import Foundation
+
+func fail(_ why: String) -> Never { FileHandle.standardError.write("zoom: \(why)\n".data(using: .utf8)!); exit(1) }
+
+var positional: [String] = []
+var offsetArg: Double?
+var maxZoom = 1.7
+var windowArg: CGSize?
+var it = CommandLine.arguments.dropFirst().makeIterator()
+while let a = it.next() {
+    switch a {
+    case "--offset":
+        guard let v = Double(it.next() ?? "") else { fail("--offset needs seconds") }
+        offsetArg = v
+    case "--max":
+        guard let v = Double(it.next() ?? "") else { fail("--max needs a number") }
+        maxZoom = v
+    case "--window":
+        let p = (it.next() ?? "").split(separator: "x").compactMap { Double($0) }
+        guard p.count == 2 else { fail("--window needs WxH") }
+        windowArg = CGSize(width: p[0], height: p[1])
+    default: positional.append(a)
+    }
+}
+guard positional.count == 3 else { fail("usage: zoom <clip.mov> <events.jsonl> <out.mov> [--offset S] [--max Z] [--window WxH]") }
+let clipURL = URL(fileURLWithPath: positional[0])
+let outURL = URL(fileURLWithPath: positional[2])
+
+struct Event { let t: Double; let kind: String; let at: CGPoint?; let to: CGPoint?; let dur: Double; let frame: CGRect?; let zoom: Bool }
+guard let lines = try? String(contentsOfFile: positional[1], encoding: .utf8) else { fail("cannot read \(positional[1])") }
+var events: [Event] = []
+var startEpoch: Double?
+var logWindow: CGSize?
+for line in lines.split(separator: "\n") {
+    guard let o = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { continue }
+    let pt = { (k: String) -> CGPoint? in (o[k] as? [Double]).map { CGPoint(x: $0[0], y: $0[1]) } }
+    let kind = o["do"] as? String ?? ""
+    if kind == "start" {
+        startEpoch = o["epoch"] as? Double
+        if let w = o["window"] as? [Double] { logWindow = CGSize(width: w[0], height: w[1]) }
+    }
+    let frame = (o["frame"] as? [Double]).map { CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) }
+    events.append(Event(t: o["t"] as? Double ?? 0, kind: kind, at: pt("at"), to: pt("to"), dur: o["dur"] as? Double ?? 0, frame: frame, zoom: o["zoom"] as? Bool ?? true))
+}
+
+let asset = AVURLAsset(url: clipURL)
+guard let track = asset.tracks(withMediaType: .video).first else { fail("no video track in \(clipURL.path)") }
+let size = track.naturalSize.applying(track.preferredTransform)
+let frame = CGSize(width: abs(size.width), height: abs(size.height))
+guard let window = windowArg ?? logWindow else { fail("the log has no window size; pass --window WxH") }
+let scale = frame.width / window.width
+
+var offset = offsetArg ?? 0
+if offsetArg == nil {
+    let metaURL = URL(fileURLWithPath: clipURL.path + ".json")
+    guard let start = startEpoch, let data = try? Data(contentsOf: metaURL),
+          let meta = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let first = meta["first_frame_epoch"] as? Double
+    else { fail("no \(metaURL.lastPathComponent) or no start epoch in the log; pass --offset") }
+    offset = start - first
+}
+
+// Where the action is, in clip pixels, and for how long.
+struct Action { let start: Double; let end: Double; let box: CGRect }
+var actions: [Action] = []
+var cursor: CGPoint?
+for e in events {
+    let t = e.t + offset
+    if !e.zoom {
+        if let p = e.to ?? e.at { cursor = p }
+        continue
+    }
+    // A step's frame is what the shot must show besides the action itself, such as the
+    // comment box a key opens beside a selection.
+    if let f = e.frame {
+        actions.append(Action(start: t, end: t + max(e.dur, 0.3), box: f))
+        if let p = e.to ?? e.at { cursor = p }
+        continue
+    }
+    switch e.kind {
+    case "click", "right-click":
+        guard let p = e.at else { continue }
+        cursor = p
+        actions.append(Action(start: t, end: t + 0.3, box: CGRect(origin: p, size: .zero)))
+    case "drag":
+        guard let a = e.at, let b = e.to else { continue }
+        cursor = b
+        actions.append(Action(start: t, end: t + max(e.dur, 0.6), box: CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y))))
+    case "key", "type":
+        guard let p = cursor else { continue }
+        actions.append(Action(start: t, end: t + max(e.dur, 0.3), box: CGRect(origin: p, size: .zero)))
+    case "move":
+        if let p = e.at { cursor = p }
+    default: continue
+    }
+}
+
+// One shot per run of actions that are close in time and fit on screen together.
+let lead = 0.55, hold = 1.0, easeOut = 0.7, mergeGap = 2.2
+let pad = CGSize(width: window.width * 0.22, height: window.height * 0.22)
+func zoomFor(_ box: CGRect) -> Double {
+    let fit = min(window.width / (box.width + pad.width), window.height / (box.height + pad.height))
+    return min(maxZoom, max(1, fit))
+}
+struct Shot { var start: Double; var end: Double; var box: CGRect }
+var shots: [Shot] = []
+for a in actions {
+    if var last = shots.last, a.start - last.end < mergeGap, zoomFor(last.box.union(a.box)) >= min(maxZoom, 1.35) {
+        last.end = max(last.end, a.end)
+        last.box = last.box.union(a.box)
+        shots[shots.count - 1] = last
+    } else {
+        shots.append(Shot(start: a.start, end: a.end, box: a.box))
+    }
+}
+
+// Keyframes of (zoom, center) in clip pixels; between them the camera eases.
+struct Key { let t: Double; let z: Double; let c: CGPoint }
+let home = Key(t: 0, z: 1, c: CGPoint(x: frame.width / 2, y: frame.height / 2))
+func focus(_ s: Shot, at t: Double) -> Key {
+    let z = zoomFor(s.box)
+    let mid = CGPoint(x: s.box.midX * scale, y: s.box.midY * scale)
+    // Keep the zoomed view inside the frame.
+    let hw = frame.width / (2 * z), hh = frame.height / (2 * z)
+    return Key(t: t, z: z, c: CGPoint(x: min(max(mid.x, hw), frame.width - hw), y: min(max(mid.y, hh), frame.height - hh)))
+}
+var keys: [Key] = [home]
+for (i, s) in shots.enumerated() {
+    let inAt = max(s.start - lead, (keys.last?.t ?? 0) + 0.05)
+    if keys.last!.z == 1 { keys.append(Key(t: inAt, z: 1, c: keys.last!.c)) }
+    keys.append(focus(s, at: max(s.start - 0.05, inAt + 0.3)))
+    keys.append(focus(s, at: s.end + hold))
+    let next = i + 1 < shots.count ? shots[i + 1].start - lead : .infinity
+    if next > s.end + hold + easeOut + 0.4 {
+        keys.append(Key(t: s.end + hold + easeOut, z: 1, c: home.c))
+    }
+}
+
+func ease(_ x: Double) -> Double { x < 0.5 ? 4 * x * x * x : 1 - pow(-2 * x + 2, 3) / 2 }
+func camera(at t: Double) -> Key {
+    guard let i = keys.lastIndex(where: { $0.t <= t }) else { return home }
+    guard i + 1 < keys.count else { return keys[i] }
+    let a = keys[i], b = keys[i + 1]
+    let u = ease(min(1, max(0, (t - a.t) / max(b.t - a.t, 0.001))))
+    // Zoom moves in log space, so a zoom in and a zoom out feel the same speed.
+    let z = exp(log(a.z) + (log(b.z) - log(a.z)) * u)
+    return Key(t: t, z: z, c: CGPoint(x: a.c.x + (b.c.x - a.c.x) * u, y: a.c.y + (b.c.y - a.c.y) * u))
+}
+
+let composition = AVMutableVideoComposition(asset: asset) { request in
+    let t = CMTimeGetSeconds(request.compositionTime)
+    let cam = camera(at: t)
+    // Core Image puts y = 0 at the bottom; the log's points start at the top.
+    let cy = frame.height - cam.c.y
+    let moved = request.sourceImage
+        .transformed(by: CGAffineTransform(translationX: -cam.c.x, y: -cy))
+        .transformed(by: CGAffineTransform(scaleX: cam.z, y: cam.z))
+        .transformed(by: CGAffineTransform(translationX: frame.width / 2, y: frame.height / 2))
+    request.finish(with: moved.cropped(to: CGRect(origin: .zero, size: frame)), context: nil)
+}
+composition.frameDuration = CMTime(value: 1, timescale: 60)
+composition.renderSize = frame
+
+try? FileManager.default.removeItem(at: outURL)
+guard let export = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetHighestQuality) else { fail("cannot export") }
+export.videoComposition = composition
+export.outputURL = outURL
+export.outputFileType = outURL.pathExtension.lowercased() == "mp4" ? .mp4 : .mov
+let done = DispatchSemaphore(value: 0)
+export.exportAsynchronously { done.signal() }
+done.wait()
+guard export.status == .completed else { fail("export failed: \(export.error.map { "\($0)" } ?? "unknown")") }
+print("\(shots.count) zooms, offset \(String(format: "%.2f", offset)) s -> \(outURL.path)")
