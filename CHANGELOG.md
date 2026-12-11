@@ -8,6 +8,12 @@
 
 - The x on a session's agent row in the sidebar stops the session, in a terminal or the Conversation View. Before, it closed only the view, and the agent kept running with its row in place. While the agent is working or waiting on you, the row asks "Stop the agent?" first. A stopped code session in the Conversation View opens its conversation read-only, as a stopped chat does.
 
+### Chats
+
+#### Fixes
+
+- In the conversation view, Enter on a slash command in the command list now sends it, as the agent's terminal does: `/cle` and Enter runs `/clear`. Tab completes the command and leaves the cursor after a space for its arguments, and Esc closes the list.
+
 ### Machines
 
 #### Fixes

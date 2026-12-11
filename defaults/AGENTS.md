@@ -2155,7 +2155,10 @@ doesn't show.
   (fuzzy, changed files first) and accepting one inserts `@path`; `/` as the
   first word lists the agent's own commands and skills with their
   descriptions (codex has skills only, run as `$name`, which `$` also lists).
-  Up and Down move, Tab or Enter accepts, Esc closes.
+  Up and Down move, Tab accepts (a command gets a space after it, for its
+  arguments), Esc closes. Enter on a command accepts it and sends it at once,
+  as the agent's terminal does (`/cle` + Enter runs `/clear`); Enter on a
+  file only accepts it. Shift+Enter still adds a newline.
   The composer is one box: the text on top, and under it the `+`, the model
   and mode chips and the send button (an up arrow, faded while there is
   nothing to send). A quiet line under the box says where the conversation

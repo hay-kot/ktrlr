@@ -71,6 +71,7 @@ Type in the **Reply** box. <kbd>Enter</kbd> sends, <kbd>Shift</kbd>+<kbd>Enter</
 
 - Type `@` to insert the path of a file or folder of the session.
 - Type `/` as the first word to list the agent's commands and skills. Codex skills run as `$name`. A command tagged **Terminal**, such as `/login`, switches the pane to the terminal and runs there.
+- In that list, <kbd>Enter</kbd> sends the highlighted command at once, as in the agent's terminal: `/cle` and <kbd>Enter</kbd> runs `/clear`. <kbd>Tab</kbd> completes it and leaves the cursor after a space, so you can type its arguments. <kbd>Esc</kbd> closes the list.
 - To attach files or images, click **+**, drop them on the conversation, or paste with <kbd>Cmd</kbd>+<kbd>V</kbd>. To remove one, click its x. A folder goes over as a whole, and a large file goes in parts. A session on another machine gets them on that machine. ktrlr refuses files over 1 GiB.
 - The model chip, such as **Opus 5**, picks the model and then the effort level. Claude's default model shows the model it runs, such as **Default (Opus 5.5)**.
 - The ring beside the send button shows how much of the agent's context window the conversation uses. Hover it for the tokens, such as 117k of 1M. It shows once the agent reports its usage, after the first answer for Claude and Codex. It takes the warning colour from 80%.

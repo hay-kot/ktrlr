@@ -2192,8 +2192,10 @@ impl ConversationView {
         cx.notify();
     }
 
-    /// Up and Down move (wrapping), Tab and Enter accept, Esc closes until the text changes. Letters stay with the
-    /// composer, which narrows the list. A modified key is left to the composer.
+    /// Up and Down move (wrapping), Tab accepts, Esc closes until the text changes. Enter on a command accepts it and
+    /// sends, as the agent's own TUI does, so `/cle` + Enter runs `/clear`; Enter on a file only accepts, since the
+    /// message goes on after it (t-45hou29k). Letters stay with the composer, which narrows the list. A modified key
+    /// (Shift+Enter's newline) is left to the composer.
     fn completion_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let m = keystroke.modifiers;
         if m.platform || m.control || m.alt || m.shift {
@@ -2205,7 +2207,11 @@ impl ConversationView {
             "down" => ui::list_nav::NavKey::Down,
             "tab" | "enter" => {
                 let at = completion.at.min(completion.rows.len().saturating_sub(1));
+                let sends = keystroke.key == "enter" && matches!(completion.trigger.kind, completions::Kind::Commands(_));
                 self.accept_completion(at, window, cx);
+                if sends {
+                    self.send(window, cx);
+                }
                 return true;
             }
             "escape" => {
@@ -3839,6 +3845,100 @@ mod tests {
         assert_eq!(hint.top(), context.top(), "nothing moves");
         typed("ls", &view, cx);
         assert!(cx.debug_bounds("conversation-context").is_some() && cx.debug_bounds("conversation-shell-hint").is_none());
+    }
+
+    fn command_view<'a>(cx: &'a mut gpui::TestAppContext, session: &str) -> (gpui::Entity<super::ConversationView>, &'a mut gpui::VisualTestContext) {
+        use crate::daemon;
+        use gpui::AppContext as _;
+        cx.update(gpui_base::init);
+        let commands = json!([
+            {"name": "clear", "insert": "/clear", "description": "Start a new conversation", "kind": "command"},
+            {"name": "compact", "insert": "/compact", "hint": "[instructions]", "description": "Summarize the conversation", "kind": "command"},
+        ]);
+        daemon::set_conversation(session, None, json!({"view": "conversation", "agent": "claude", "status": "idle", "items": [], "commands": commands}));
+        let (pane, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| super::ConversationView::from_props(&json!({"session": session}), window, cx));
+            Pane(view)
+        });
+        let view = pane.read_with(cx, |p, _| p.0.clone());
+        redraw(cx);
+        (view, cx)
+    }
+
+    fn type_text(view: &gpui::Entity<super::ConversationView>, cx: &mut gpui::VisualTestContext, text: &str) {
+        view.update_in(cx, |view, window, cx| {
+            view.composer.update(cx, |s, cx| {
+                s.set_value(text.to_owned(), window, cx);
+                s.set_selected_range(text.len()..text.len(), cx);
+            });
+            view.composer_changed(cx);
+        });
+        redraw(cx);
+    }
+
+    fn completion_key(view: &gpui::Entity<super::ConversationView>, cx: &mut gpui::VisualTestContext, key: &'static str) -> bool {
+        let keystroke = gpui::Keystroke::parse(key).unwrap();
+        let taken = view.update_in(cx, |view, window, cx| view.completion_key(&keystroke, window, cx));
+        redraw(cx);
+        taken
+    }
+
+    fn composer_text(view: &gpui::Entity<super::ConversationView>, cx: &mut gpui::VisualTestContext) -> String {
+        view.read_with(cx, |view, cx| view.composer.read(cx).value().to_string())
+    }
+
+    fn menu_open(view: &gpui::Entity<super::ConversationView>, cx: &mut gpui::VisualTestContext) -> bool {
+        view.read_with(cx, |view, _| view.completion.as_ref().is_some_and(|c| !c.rows.is_empty()))
+    }
+
+    /// t-45hou29k: Enter on a whole command sends it at once, as the terminal does; the composer empties.
+    #[gpui::test]
+    fn enter_on_a_whole_command_sends_it(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = command_view(cx, "s-enter-whole");
+        type_text(&view, cx, "/clear");
+        assert!(menu_open(&view, cx), "the command menu opens");
+        assert!(completion_key(&view, cx, "enter"));
+        assert_eq!(composer_text(&view, cx), "", "sent, not only picked");
+        assert!(!menu_open(&view, cx));
+    }
+
+    /// t-45hou29k: Enter on a partial command completes the highlighted one and sends it: /cle runs /clear.
+    #[gpui::test]
+    fn enter_on_a_partial_command_completes_and_sends_it(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = command_view(cx, "s-enter-partial");
+        type_text(&view, cx, "/cle");
+        let highlighted = view.read_with(cx, |view, _| view.completion.as_ref().map(|c| c.rows[c.at].insert.clone()));
+        assert_eq!(highlighted.as_deref(), Some("/clear"));
+        assert!(completion_key(&view, cx, "enter"));
+        assert_eq!(composer_text(&view, cx), "");
+    }
+
+    /// t-45hou29k: Tab completes without sending and leaves the cursor after a space, so arguments follow.
+    #[gpui::test]
+    fn tab_completes_a_command_and_leaves_room_for_arguments(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = command_view(cx, "s-tab");
+        type_text(&view, cx, "/comp");
+        assert!(completion_key(&view, cx, "tab"));
+        assert_eq!(composer_text(&view, cx), "/compact ");
+        let caret = view.read_with(cx, |view, cx| view.composer.read(cx).cursor());
+        assert_eq!(caret, "/compact ".len(), "the cursor waits after the space");
+        assert!(!menu_open(&view, cx), "the menu closes for the arguments");
+        type_text(&view, cx, "/compact keep the plan");
+        assert!(!menu_open(&view, cx), "arguments open no menu");
+        assert!(!completion_key(&view, cx, "enter"), "Enter with the menu closed is the composer's send, not the menu's");
+    }
+
+    /// t-45hou29k: Esc closes the menu and keeps the text; Shift+Enter is left to the composer for a newline.
+    #[gpui::test]
+    fn escape_closes_the_command_menu_and_shift_enter_is_the_composers(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = command_view(cx, "s-esc");
+        type_text(&view, cx, "/cl");
+        assert!(!completion_key(&view, cx, "shift-enter"), "a modified Enter is the composer's newline");
+        assert!(menu_open(&view, cx));
+        assert!(completion_key(&view, cx, "down"), "arrows still move the highlight");
+        assert!(completion_key(&view, cx, "escape"));
+        assert!(!menu_open(&view, cx));
+        assert_eq!(composer_text(&view, cx), "/cl", "Esc keeps what was typed");
     }
 
     fn question(text: &str, multi: bool) -> serde_json::Value {
