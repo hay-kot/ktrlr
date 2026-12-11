@@ -936,7 +936,7 @@ pub struct AppWindow {
     /// Pin keys in the order a drag just chose, tagged with the pins seq it was made against: rows keep it until the daemon's next `pins` event (a new seq) so they do not snap back while `pin.move` runs.
     pending_pin_order: Option<(u64, Vec<String>)>,
     /// Back and forward for each page tab (or layout off pages), `nav.back`.
-    histories: HashMap<String, crate::history::History>,
+    history: crate::history::History,
     session_tree_focus: FocusHandle,
     chats_focus: FocusHandle,
     pinned_focus: FocusHandle,
@@ -1162,7 +1162,7 @@ impl AppWindow {
             _visibility: None,
             // The sort the Sessions section's menu picked, kept like agents.sort.
             session_tree: crate::sessions::tree::TreeState::new(crate::mods::shared("sessions.sort").and_then(|v| v.as_str().and_then(crate::sessions::tree::Order::from_key)).unwrap_or_default()),
-            histories: HashMap::new(),
+            history: crate::history::History::default(),
             chats_tree: crate::sessions::tree::TreeState::default(),
             pinned_tree: crate::sessions::tree::TreeState::folded(),
             pending_pin_order: None,
@@ -3829,11 +3829,6 @@ impl AppWindow {
     }
 
     /// The tasks view of the page tab shown, or the window's own off pages.
-    /// Whose history the shown page writes: its page tab, else the layout.
-    fn history_key(&self) -> String {
-        let tabs = crate::pages::load(&crate::pages::kinds());
-        tabs.active_tab().filter(|t| t.kind == self.layout_name).map_or_else(|| self.layout_name.clone(), |t| t.id.clone())
-    }
 
     /// The tasks view people look at now: the focused tasks pane, else one the layout shows.
     fn visible_tasks_view(&self) -> Option<Entity<crate::tasks_view::TasksView>> {
@@ -3846,7 +3841,8 @@ impl AppWindow {
 
     fn location(&self, cx: &App) -> crate::history::Location {
         let task = self.visible_tasks_view().and_then(|v| v.read(cx).selected().map(str::to_owned));
-        crate::history::Location { space: self.model.active.clone(), task }
+        let page = crate::pages::load(&crate::pages::kinds()).active_tab().filter(|t| t.kind == self.layout_name).map(|t| t.id.clone());
+        crate::history::Location { page, space: self.model.active.clone(), task }
     }
 
     /// Notes where the shown page is, once a frame: every way of selecting a
@@ -3854,15 +3850,19 @@ impl AppWindow {
     fn note_location(&mut self, cx: &App) {
         let at = self.location(cx);
         if at.space.is_some() || at.task.is_some() {
-            self.histories.entry(self.history_key()).or_default().visit(at);
+            self.history.visit(at);
         }
     }
 
-    /// `nav.back` / `nav.forward`: shows the session and selects the task the page had then.
+    /// `nav.back` / `nav.forward`: shows the page tab and session and selects the task the window had then. A page tab
+    /// closed since is passed over to the session alone.
     fn navigate(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.note_location(cx);
-        let history = self.histories.entry(self.history_key()).or_default();
-        let Some(to) = (if back { history.back() } else { history.forward() }) else { return };
+        let Some(to) = (if back { self.history.back() } else { self.history.forward() }) else { return };
+        let tabs = crate::pages::load(&crate::pages::kinds());
+        if let Some(page) = to.page.filter(|p| tabs.get(p).is_some() && tabs.active.as_deref() != Some(p.as_str())) {
+            self.run_as("page.select", json!({ "id": page }), false, window, cx);
+        }
         if let Some(space) = to.space.filter(|s| self.model.space(s).is_some() && self.model.active.as_deref() != Some(s.as_str())) {
             self.run_as("space.select", json!({ "id": space }), false, window, cx);
         }
@@ -6559,7 +6559,7 @@ impl AppWindow {
     }
 
     /// Shows a session's own `view` pane: the tab that has one already, else a new tab in the session.
-    fn open_session_view(&mut self, session: String, view: &str) -> Result<Value, String> {
+    fn open_session_view(&mut self, session: String, view: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
         let open = self.model.space(&session).and_then(|space| {
             space.tabs.iter().find_map(|t| {
                 let pane = t.root.panes().into_iter().find(|n| matches!(n.content(), Some(Content::View { view: v, .. }) if v == view))?;
@@ -6567,19 +6567,14 @@ impl AppWindow {
             })
         });
         match open {
-            Some((tab, pane)) => {
-                self.model.active = Some(session.clone());
-                self.model.select_tab(&tab);
-                self.model.focus_pane(&pane);
-                Ok(json!({ "space": session, "tab": tab, "pane": pane }))
-            }
+            Some((_, pane)) => self.nav_go(nav::Target::Pane(pane), false, window, cx),
             None => self.new_view_tab(Some(session), "", view, Value::Null, true),
         }
     }
 
     /// Opens a `ktrlr://file/<machine>/<path>` link in the Drive reader, in a new tab of the active session.
     /// A tab that shows the file already is shown instead.
-    fn open_link(&mut self, url: &str) -> Result<Value, String> {
+    fn open_link(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
         let link = crate::file_link::FileLink::parse(url)?;
         let props = json!({ "machine": link.machine, "file": link.path });
         let open = self.model.spaces.iter().find_map(|space| {
@@ -6593,19 +6588,14 @@ impl AppWindow {
             })
         });
         match open {
-            Some((space, tab, pane)) => {
-                self.model.active = Some(space.clone());
-                self.model.select_tab(&tab);
-                self.model.focus_pane(&pane);
-                Ok(json!({ "space": space, "tab": tab, "pane": pane }))
-            }
+            Some((_, _, pane)) => self.nav_go(nav::Target::Pane(pane), false, window, cx),
             None => self.new_view_tab(None, link.name(), crate::drive_view::VIEW, props, true),
         }
     }
 
     /// A link a browser or another app opened: the window comes forward with it, and a bad link says why in a toast.
     fn open_link_from_system(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
-        match self.open_link(url) {
+        match self.open_link(url, window, cx) {
             Ok(_) => {
                 self.sync_pane_views(window, cx);
                 window.activate_window();
@@ -8108,7 +8098,7 @@ impl AppWindow {
                 if let Some(why) = Self::kind_refusal(&id, name) {
                     return self.fail(why);
                 }
-                let r = self.open_session_view(id, view);
+                let r = self.open_session_view(id, view, window, cx);
                 self.answer(r);
                 self.sync_pane_views(window, cx);
             }
@@ -8613,7 +8603,7 @@ impl AppWindow {
             }
             "link.open" => {
                 let Some(url) = Self::owned(a, "url") else { return self.fail("link.open needs url") };
-                let r = self.open_link(&url);
+                let r = self.open_link(&url, window, cx);
                 self.answer(r);
                 self.sync_pane_views(window, cx);
             }
@@ -15872,6 +15862,24 @@ mod tests {
             assert!(shown.id != bill && shown.id != chats && shown.kind == "code" && shown.query.is_none(), "{shown:?}");
             assert_eq!(this.model.active.as_deref(), Some("s-1"));
         });
+
+        // Back after a go-to to another page tab returns to the tab it left, with its session.
+        let frame = |cx: &mut gpui::VisualTestContext| cx.update(|window, cx| window.draw(cx).clear(cx));
+        let bill = crate::pages::load(&crate::pages::kinds()).open.iter().find(|t| t.query.as_deref() == Some("tag:billing")).map(|t| t.id.clone()).expect("Billing");
+        view.update_in(cx, |this, window, cx| {
+            this.run_as("page.select", json!({ "id": bill }), false, window, cx);
+            this.run_as("space.select", json!({ "id": "s-2" }), false, window, cx);
+        });
+        frame(cx);
+        view.update_in(cx, |this, window, cx| assert!(this.run_as("nav.go", json!({ "session": "s-1" }), false, window, cx).get("error").is_none()));
+        frame(cx);
+        view.update_in(cx, |this, window, cx| {
+            assert_ne!(page(this).0, bill);
+            this.run_as("nav.back", json!({}), false, window, cx);
+            assert_eq!(page(this), (bill.clone(), Some("s-2".into())), "back crosses page tabs");
+            this.run_as("nav.forward", json!({}), false, window, cx);
+            assert_eq!(this.model.active.as_deref(), Some("s-1"), "and forward again");
+        });
     }
 
     /// t-u0xhz4by: a view's session given qualified (`local/s-1`) is kept bare, as the app keys sessions and as the
@@ -16405,12 +16413,12 @@ mod tests {
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"rest","type":"block","content":{"panes": "active"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []})]);
-        view.update_in(cx, |this, _, _| {
+        view.update_in(cx, |this, window, cx| {
             this.model.add_space("s-1", "", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
             this.model.active = Some("s-1".into());
             this.documents.entry(String::new()).or_default().available = true;
             let url = "ktrlr://file/box/srv/notes/plan%20v2.md";
-            let first = this.open_link(url).unwrap();
+            let first = this.open_link(url, window, cx).unwrap();
             let (tab, pane) = (first["tab"].as_str().unwrap().to_owned(), first["pane"].as_str().unwrap().to_owned());
             assert_eq!(this.model.tab(&tab).unwrap().name, "plan v2.md");
             let content = this.model.tab_of(&pane).and_then(|t| t.root.find(&pane)).and_then(|n| n.content().cloned());
@@ -16418,9 +16426,9 @@ mod tests {
             assert_eq!((view.as_str(), props["machine"].as_str(), props["file"].as_str()), (crate::drive_view::VIEW, Some("box"), Some("/srv/notes/plan v2.md")));
 
             this.model.select_tab("a");
-            let again = this.open_link(url).unwrap();
+            let again = this.open_link(url, window, cx).unwrap();
             assert_eq!((again["tab"].as_str(), this.model.active_tab().map(|t| t.id.as_str())), (Some(tab.as_str()), Some(tab.as_str())), "the open tab comes forward");
-            assert!(this.open_link("ktrlr://file/box").is_err(), "a link with no path opens nothing");
+            assert!(this.open_link("ktrlr://file/box", window, cx).is_err(), "a link with no path opens nothing");
         });
     }
 

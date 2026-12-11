@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Fixes
+
+- Back and forward now cross page tabs, so back after a jump to another tab returns to the tab you left.
+- A Drive link or session view that is already open shows in the page tab that lists its session.
+
 ### Machines
 
 #### Improvements

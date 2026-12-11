@@ -614,7 +614,7 @@ pub const COMMANDS: &[Command] = &[
         "Go to a session or chat (session: an id, `box/s-1a2b` on another machine), an agent or terminal (terminal: its address), a session's tab or a pane: exactly one of them. It picks the page tab first: the one that shows it or showed it last, if its filter still lists it; else the open tab whose filter lists it and is the narrowest (ties: the shown tab, then the one shown last); else a new Code tab with no filter. Then it shows the space, tab and pane, with the keyboard on it. A session with no open tab shows as its sidebar row would open it. The palette, notifications, the bell and session chips go here; space.select, tab.select and pane.focus stay in the shown page tab.",
     ),
     cmd("sessions.sort", &[opt("by")], "Order the Sessions section: by priority, repo (default), machine or tag. Without by, open its sort menu."),
-    cmd("nav.back", &[], "Go back to what this page showed before: the task selected or the session shown (mouse back button too). Each page tab keeps its own history."),
+    cmd("nav.back", &[], "Go back to what the window showed before: the page tab, the session shown and the task selected (mouse back button too)."),
     cmd("nav.forward", &[], "Go forward again after nav.back (mouse forward button too)."),
     cmd("agent.next", &[], "Show the next agent, in the order the agents list shows them."),
     cmd("agent.prev", &[], "Show the previous agent."),

@@ -385,6 +385,45 @@ fn mods_run_a_shell_only_where_listed() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// Shipped mods and views that run `space.select` or `tab.select`, and how many times. Those change only the shown page
+/// tab: right for a tab bar or a list inside the tab, wrong for a go-to from anywhere else, which runs `nav.go` so it
+/// lands in the page tab that lists its target (t-ooy6fcav). These may only shrink.
+const IN_PLACE_SELECTS: &[(&str, usize, &str)] = &[
+    ("defaults/frame/palette/main.js", 3, "the command names in its hidden and named lists, not Go to rows"),
+    ("defaults/mods/peek/main.js", 1, "shows the peeked terminal's space in the shown tab"),
+    ("defaults/mods/session-tabs/main.js", 1, "the session's tab bar"),
+    ("defaults/mods/sheet-tabs/main.js", 1, "the session's tab bar"),
+    ("defaults/mods/sidebar/spaces.js", 2, "a row of the tab's own sidebar list"),
+    ("defaults/mods/terminals-bar/main.js", 1, "the Terminals tab bar"),
+    ("defaults/mods/toast/main.js", 1, "the button label of an older notification's action"),
+    ("defaults/mods/win98/desktop.js", 2, "the theme's desktop icons for the shown page"),
+    ("defaults/mods/win98/dialog.js", 1, "the theme's window list"),
+    ("defaults/mods/win98/taskbar.js", 3, "the theme's taskbar buttons"),
+];
+
+fn in_place_selects(text: &str) -> usize {
+    ["\"space.select\"", "\"tab.select\""].iter().map(|s| text.matches(s).count()).sum()
+}
+
+#[test]
+fn a_go_to_runs_nav_go_and_in_place_selects_stay_where_listed() {
+    let mut sources = Vec::new();
+    files(&root().join("defaults"), &["js", "ts"], &mut sources);
+    for dir in ["src/tasks_view", "src/inbox_view", "src/drive_view", "src/conversation_view", "src/flow_view", "src/diff_view"] {
+        files(&root().join(dir), &["rs"], &mut sources);
+    }
+    let mut wrong = Vec::new();
+    for path in &sources {
+        let file = relative(path);
+        let count = in_place_selects(&read(path));
+        let cap = IN_PLACE_SELECTS.iter().find(|(f, _, _)| *f == file).map_or(0, |(_, n, _)| *n);
+        if count != cap {
+            wrong.push(format!("{file}: {count} space.select/tab.select, listed {cap} (a go-to runs nav.go; lower the entry when it shrinks)"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// App files that still name an agent program, and how many times. Which agent can do what is the daemon's to say
 /// (`.hive/workflows/2026-12-08-agent-generic-review.md`); the app shows what it is sent. These may only shrink.
 const APP_AGENT_NAMES: &[(&str, usize, &str)] =

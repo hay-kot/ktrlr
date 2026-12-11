@@ -1,9 +1,11 @@
-//! Back and forward through what a page showed (hc-7i3y36lb): the selected
-//! task, the shown session. Each page tab keeps its own stack, in the window.
+//! Back and forward through what the window showed (hc-7i3y36lb): the page
+//! tab, the shown session and the selected task. One stack for the window, so
+//! back after a go-to to another page tab returns to the tab it left (t-ooy6fcav).
 
-/// Where a page was: the space it showed and the task selected in it.
+/// Where the window was: the page tab shown, the space it showed and the task selected in it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Location {
+    pub page: Option<String>,
     pub space: Option<String>,
     pub task: Option<String>,
 }
@@ -25,7 +27,7 @@ impl History {
             self.current = Some(at);
             return;
         };
-        if current == at || (at.task.is_none() && at.space == current.space) {
+        if current == at || (at.task.is_none() && at.space == current.space && at.page == current.page) {
             self.current = Some(current);
             return;
         }
@@ -56,7 +58,7 @@ mod tests {
     use super::*;
 
     fn task(t: &str) -> Location {
-        Location { space: Some("s".into()), task: Some(t.into()) }
+        Location { page: Some("tasks".into()), space: Some("s".into()), task: Some(t.into()) }
     }
 
     #[test]
@@ -79,12 +81,22 @@ mod tests {
     fn closing_a_detail_is_not_a_stop() {
         let mut h = History::default();
         h.visit(task("a"));
-        h.visit(Location { space: Some("s".into()), task: None });
+        h.visit(Location { page: Some("tasks".into()), space: Some("s".into()), task: None });
         h.visit(task("b"));
         assert_eq!(h.back(), Some(task("a")));
-        let other = Location { space: Some("t".into()), task: None };
+        let other = Location { page: Some("tasks".into()), space: Some("t".into()), task: None };
         h.visit(other.clone());
         assert_eq!(h.back(), Some(task("a")), "another space is");
         assert_eq!(h.forward(), Some(other));
+    }
+
+    #[test]
+    fn another_page_tab_is_a_stop() {
+        let mut h = History::default();
+        let code = Location { page: Some("code".into()), space: Some("s".into()), task: None };
+        let bill = Location { page: Some("bill".into()), space: Some("s".into()), task: None };
+        h.visit(code.clone());
+        h.visit(bill);
+        assert_eq!(h.back(), Some(code), "the same session in another tab");
     }
 }
