@@ -1413,21 +1413,34 @@ fn workflow_change(inner: &Arc<Inner>, input: &WorkflowChangeIn) -> Result<Workf
     let text = read_workflow_file(inner, id, &path)?;
     let mut graph = graph::from_text(id, &text).map_err(|e| invalid_workflow(format!("the file does not pass the checks, so fix it first: {e}")))?;
     let inbox = first_inbox(inner);
-    let mut added = Vec::new();
+    let (mut added, mut undo, mut warnings) = (Vec::new(), Vec::new(), Vec::new());
     for (index, item) in input.changes.iter().enumerate() {
         let change = match item.clone() {
-            WorkflowChangeItem::AddNode { kind, id, pos, fields } => graph::Change::AddNode { kind, id, pos, fields },
+            WorkflowChangeItem::AddNode { kind, id, pos, fields, description } => graph::Change::AddNode { kind, id, pos, fields, description },
             WorkflowChangeItem::RemoveNode { id } => graph::Change::RemoveNode { id },
             WorkflowChangeItem::AddWire { from, out, to } => graph::Change::AddWire { from, out, to },
             WorkflowChangeItem::RemoveWire { from, out, to } => graph::Change::RemoveWire { from, out, to },
             WorkflowChangeItem::MoveNode { id, pos } => graph::Change::MoveNode { id, pos },
         };
-        let made = graph::apply(&mut graph, &change, &inbox).map_err(|e| invalid_workflow(format!("changes[{index}]: {e}")))?;
-        added.extend(made);
+        let applied = graph::apply(&mut graph, &change, &inbox).map_err(|e| invalid_workflow(format!("changes[{index}]: {e}")))?;
+        added.extend(applied.added);
+        // The last change is taken back first.
+        undo.insert(0, applied.undo.into_iter().map(change_item).collect::<Vec<_>>());
+        warnings.extend(applied.warnings);
     }
     let changed = graph::to_text(&graph).map_err(invalid_workflow)?;
     workflow_put(inner, &WorkflowPutIn { workflow: id.to_owned(), text: changed, machine: None })?;
-    Ok(WorkflowChangeOut { id: id.to_owned(), machine: LOCAL.to_owned(), added })
+    Ok(WorkflowChangeOut { id: id.to_owned(), machine: LOCAL.to_owned(), added, undo: undo.concat(), warnings })
+}
+
+fn change_item(change: graph::Change) -> WorkflowChangeItem {
+    match change {
+        graph::Change::AddNode { kind, id, pos, fields, description } => WorkflowChangeItem::AddNode { kind, id, pos, fields, description },
+        graph::Change::RemoveNode { id } => WorkflowChangeItem::RemoveNode { id },
+        graph::Change::AddWire { from, out, to } => WorkflowChangeItem::AddWire { from, out, to },
+        graph::Change::RemoveWire { from, out, to } => WorkflowChangeItem::RemoveWire { from, out, to },
+        graph::Change::MoveNode { id, pos } => WorkflowChangeItem::MoveNode { id, pos },
+    }
 }
 
 fn node_types(inner: &Arc<Inner>) -> WorkflowNodeTypesOut {

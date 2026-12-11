@@ -428,6 +428,9 @@ pub enum WorkflowChangeItem {
         pos: Option<[f64; 2]>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fields: Option<Map<String, Value>>,
+        /// Markdown notes on the node, for people.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
     },
     /// Remove a node and every wire to or from it.
     RemoveNode { id: String },
@@ -484,6 +487,13 @@ pub struct WorkflowChangeOut {
     pub machine: String,
     /// The ids of the nodes `add_node` made, in the order of the changes.
     pub added: Vec<String>,
+    /// The changes that take these back, to send as one `workflow.change`. A removed node comes back with its settings, place,
+    /// description and wires. A move of a node that had no place has none.
+    #[serde(default)]
+    pub undo: Vec<WorkflowChangeItem>,
+    /// What the changes left for a person to see to, such as a node whose settings still name a removed node.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 pub struct WorkflowChange;

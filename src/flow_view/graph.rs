@@ -90,6 +90,16 @@ pub struct Graph {
 }
 
 impl Graph {
+    /// The index of the wire with these ends.
+    pub fn wire_index(&self, wire: &super::WireRef) -> Option<usize> {
+        self.wires.iter().position(|w| self.nodes[w.from].id == wire.from && w.out == wire.out && self.nodes[w.to].id == wire.to)
+    }
+
+    pub fn wire_ref(&self, index: usize) -> super::WireRef {
+        let wire = &self.wires[index];
+        super::WireRef { from: self.nodes[wire.from].id.clone(), out: wire.out, to: self.nodes[wire.to].id.clone() }
+    }
+
     /// Each node's top-left corner: its place in the file, else the automatic layout's.
     pub fn places(&self) -> Vec<Point> {
         let shapes: Vec<NodeShape> = self.nodes.iter().map(|n| n.shape.clone()).collect();

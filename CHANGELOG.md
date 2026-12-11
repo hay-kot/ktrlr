@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Workflows
+
+#### Features
+
+- In a workflow tab, click a node or a wire and press Delete or Backspace, or right-click it and pick **Remove**, to take it out of the workflow. A node goes with its wires, and Cmd-Z (Ctrl-Z off macOS) brings either back. A toast says when another node's settings still name the removed node.
+
 ## [0.1.266] - 2026-12-11
 
 ### Sessions

@@ -6,7 +6,7 @@ use std::collections::HashSet;
 
 use gpui::*;
 use gpui_base::input::InputState;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::graph::Kind;
 use crate::settings::{color as c, z};
@@ -80,21 +80,6 @@ pub fn lines(types: &[NodeType], query: &str, folded: &HashSet<String>) -> Vec<L
         }
     }
     lines
-}
-
-/// The changes that undo `changes`, last first. `added` holds the ids the daemon gave the nodes `add_node` made, in order.
-pub fn inverse(changes: &[Value], added: &[String]) -> Vec<Value> {
-    let mut ids = added.iter();
-    let mut undo: Vec<Value> = changes
-        .iter()
-        .filter_map(|change| match change["op"].as_str() {
-            Some("add_node") => ids.next().map(|id| json!({ "op": "remove_node", "id": id })),
-            Some("add_wire") => Some(json!({ "op": "remove_wire", "from": change["from"], "out": change["out"].as_u64().unwrap_or(0), "to": change["to"] })),
-            _ => None,
-        })
-        .collect();
-    undo.reverse();
-    undo
 }
 
 /// A row in hand: the row itself, lifted (`ui::lifted_row`).
@@ -239,7 +224,7 @@ pub fn body<V: 'static>(
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::{HashSet, Icon, Kind, Line, NodeType, inverse, lines};
+    use super::{HashSet, Icon, Kind, Line, NodeType, lines};
     use serde_json::json;
 
     fn types() -> Vec<NodeType> {
@@ -269,12 +254,5 @@ mod tests {
         assert_eq!(lines(&types, "sched", &folded), [group("Sources", 1, false), Line::Type(1)], "a match shows inside a folded group");
         assert_eq!(lines(&types, "logic", &none), [group("Logic", 1, false), Line::Type(2)], "the group name matches too");
         assert!(lines(&types, "nothing", &none).is_empty());
-    }
-
-    #[test]
-    fn undo_removes_what_a_change_added_last_first() {
-        let changes = [json!({ "op": "add_node", "type": "notify", "pos": [0, 0] }), json!({ "op": "add_wire", "from": "prs", "out": 1, "to": "notify-1" })];
-        assert_eq!(inverse(&changes, &["notify-1".to_owned()]), [json!({ "op": "remove_wire", "from": "prs", "out": 1, "to": "notify-1" }), json!({ "op": "remove_node", "id": "notify-1" })]);
-        assert!(inverse(&[json!({ "op": "move_node", "id": "a", "pos": [0, 0] })], &[]).is_empty());
     }
 }

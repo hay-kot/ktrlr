@@ -141,6 +141,31 @@ pub fn wire_target(nodes: &[(Point, NodeShape)], p: Point, from: usize) -> Optio
     on_port.map(|(i, _)| i).or_else(|| node_at(nodes, p).filter(|&i| takes(i)))
 }
 
+/// How far from a wire a press still takes it, in screen px.
+pub const WIRE_REACH: f32 = 6.0;
+
+/// The point at `t` (0 to 1) along a cubic curve.
+fn on_curve(c: &[Point; 4], t: f32) -> Point {
+    let u = 1.0 - t;
+    let (a, b, d, e) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
+    (a * c[0].0 + b * c[1].0 + d * c[2].0 + e * c[3].0, a * c[0].1 + b * c[1].1 + d * c[2].1 + e * c[3].1)
+}
+
+fn to_segment(p: Point, a: Point, b: Point) -> f32 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let length = dx * dx + dy * dy;
+    let t = if length == 0.0 { 0.0 } else { (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / length).clamp(0.0, 1.0) };
+    (p.0 - (a.0 + t * dx)).hypot(p.1 - (a.1 + t * dy))
+}
+
+/// The wire nearest `p` within `reach`, by its index in `curves`. Each curve is measured as 32 straight pieces: close enough
+/// for a pointer, and cheap.
+pub fn wire_at(curves: &[[Point; 4]], p: Point, reach: f32) -> Option<usize> {
+    const PIECES: usize = 32;
+    let distance = |curve: &[Point; 4]| (0..PIECES).map(|i| to_segment(p, on_curve(curve, i as f32 / PIECES as f32), on_curve(curve, (i + 1) as f32 / PIECES as f32))).fold(f32::INFINITY, f32::min);
+    curves.iter().enumerate().map(|(i, curve)| (i, distance(curve))).filter(|(_, d)| *d <= reach).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i)
+}
+
 /// The box around some nodes, `(left, top, right, bottom)`.
 pub fn content_bounds(nodes: &[(Point, NodeShape)]) -> Option<(f32, f32, f32, f32)> {
     nodes.iter().map(|(origin, node)| (origin.0, origin.1, origin.0 + NODE_WIDTH, origin.1 + node_height(node.outputs))).reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
@@ -210,6 +235,15 @@ mod tests {
         assert_eq!(wire_target(&nodes, (400.0, 230.0), 0), None, "a source has no input");
         assert_eq!(wire_target(&nodes, (400.0, 40.0), 1), None, "not onto its own source");
         assert_eq!(wire_target(&nodes, (900.0, 900.0), 0), None);
+    }
+
+    #[test]
+    fn a_press_near_a_wire_takes_the_nearest_one() {
+        let low = wire_curve((0.0, 0.0), (200.0, 0.0));
+        let high = wire_curve((0.0, 40.0), (200.0, 40.0));
+        assert_eq!(wire_at(&[low, high], (100.0, 4.0), WIRE_REACH), Some(0));
+        assert_eq!(wire_at(&[low, high], (100.0, 37.0), WIRE_REACH), Some(1));
+        assert_eq!(wire_at(&[low, high], (100.0, 20.0), WIRE_REACH), None, "between them is the grid");
     }
 
     #[test]

@@ -4850,8 +4850,11 @@ error in the workflow's tab, not as a toast (only `daemon.json` errors toast).
   header's palette button) lists the node types of the workflow's machine,
   grouped, with a filter: drag one onto the graph, or double-click it, and the
   daemon adds that node to the file (`ktrl workflow change`). A drag from a
-  node's output port onto another node wires them. Cmd-Z
-  (Ctrl-Z off macOS, `workflow.undo`) takes the tab's last change (a node or a
+  node's output port onto another node wires them. A click selects a node or a
+  wire, and Delete or Backspace (or Remove in its right-click menu,
+  `workflow.remove`) removes it, a node with its wires; a toast names any
+  other node whose settings still name a removed one. Cmd-Z
+  (Ctrl-Z off macOS, `workflow.undo`) takes the tab's last change (a node, a removal or a
   wire) back.
   Everything else changes by editing the file. Its one header row has the name, the machine, Open in
   editor (`file.edit {workflow}`, also in a workflow row's menu) and Preview,

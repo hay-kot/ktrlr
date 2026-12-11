@@ -120,6 +120,8 @@ pub struct FlowView {
     panning: Option<Point2>,
     /// A wire being drawn from an output port, while the button is down.
     wiring: Option<Wiring>,
+    /// The wire a click picked. A node and a wire are never both selected.
+    selected_wire: Option<WireRef>,
     events_seen: u64,
     /// The node the side panel shows, by id, so it stays selected across reads of the file.
     selected: Option<String>,
@@ -144,6 +146,29 @@ pub enum FlowViewEvent {
     Titled(String),
     /// Open in editor: the window opens the workflow's file in the person's editor (`file.edit`).
     Edit(String),
+    /// A right-click on a node or a wire: the window opens its menu at the pointer. The value is the `workflow.remove` arguments
+    /// that name it.
+    Menu(Value),
+    /// A notification the window shows as a toast.
+    Toast(Value),
+}
+
+/// A wire by the ids of its ends, so a selection outlives a read of the file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WireRef {
+    pub from: String,
+    pub out: usize,
+    pub to: String,
+}
+
+impl WireRef {
+    pub fn from_args(args: &Value) -> Option<WireRef> {
+        Some(WireRef { from: args["from"].as_str()?.to_owned(), out: args["out"].as_u64().unwrap_or(0) as usize, to: args["to"].as_str()?.to_owned() })
+    }
+
+    fn args(&self) -> Value {
+        json!({ "from": self.from, "out": self.out, "to": self.to })
+    }
 }
 
 impl EventEmitter<FlowViewEvent> for FlowView {}
@@ -162,6 +187,15 @@ impl crate::ui::side_width::OwnSidebar for FlowView {
     fn sidebar_hidden(&self) -> bool {
         self.side_width.hidden()
     }
+}
+
+/// The toast for what a change left behind (`warnings` of `workflow.change`), if anything.
+fn warnings_toast(warnings: &Value) -> Option<Value> {
+    let lines: Vec<&str> = warnings.as_array()?.iter().filter_map(Value::as_str).collect();
+    if lines.is_empty() {
+        return None;
+    }
+    Some(json!({ "title": "Removed, but other nodes still name it", "body": lines.join("\n"), "level": "needs" }))
 }
 
 /// A wire in hand: from output `out` of node `from` (an index into the graph), with the pointer at `at` in world px.
@@ -193,6 +227,7 @@ impl FlowView {
             fitted: false,
             panning: None,
             wiring: None,
+            selected_wire: None,
             events_seen: daemon::inbox_changes(),
             selected: None,
             side_width: SideWidth::load(SIDE),
@@ -254,12 +289,18 @@ impl FlowView {
 
     /// The daemon's answer to the changes in flight: keep their undo, select the node a drop made and read the file again.
     fn changed(&mut self, result: Result<Value, String>, undoable: bool, cx: &mut Context<Self>) {
-        let Some(changes) = self.sending.take() else { return };
+        if self.sending.take().is_none() {
+            return;
+        }
         match result {
             Ok(reply) => {
                 let added: Vec<String> = reply["added"].as_array().into_iter().flatten().filter_map(|id| id.as_str().map(str::to_owned)).collect();
-                if undoable {
-                    self.undo.push(palette::inverse(&changes, &added));
+                let undo = reply["undo"].as_array().cloned().unwrap_or_default();
+                if undoable && !undo.is_empty() {
+                    self.undo.push(undo);
+                }
+                if let Some(toast) = warnings_toast(&reply["warnings"]) {
+                    cx.emit(FlowViewEvent::Toast(toast));
                 }
                 if let Some(id) = added.last() {
                     self.selected = Some(id.clone());
@@ -269,6 +310,21 @@ impl FlowView {
             Err(e) => self.change_error = Some(e),
         }
         cx.notify();
+    }
+
+    /// Removes `node` or `wire`, else what is selected, with its undo. False when there is nothing to remove or a change is on its way.
+    pub fn remove(&mut self, node: Option<String>, wire: Option<WireRef>, cx: &mut Context<Self>) -> bool {
+        let change = match (node.or_else(|| self.selected.clone()), wire.or_else(|| self.selected_wire.clone())) {
+            (Some(id), _) => json!({ "op": "remove_node", "id": id }),
+            (None, Some(wire)) => json!({ "op": "remove_wire", "from": wire.from, "out": wire.out, "to": wire.to }),
+            (None, None) => return false,
+        };
+        let sent = self.change(vec![change], true, cx);
+        if sent {
+            self.selected = None;
+            self.selected_wire = None;
+        }
+        sent
     }
 
     /// Sends the opposite of the last change this tab made. False when there is none, or a change is on its way.
@@ -419,6 +475,9 @@ impl FlowView {
         if !workflow.graph.as_ref().is_some_and(|g| self.selected.as_ref().is_some_and(|id| g.nodes.iter().any(|n| &n.id == id))) {
             self.selected = None;
         }
+        if !workflow.graph.as_ref().is_some_and(|g| self.selected_wire.as_ref().is_some_and(|w| g.wire_index(w).is_some())) {
+            self.selected_wire = None;
+        }
         self.load = Load::Ready(workflow);
         self.fit_if_pending();
     }
@@ -542,18 +601,58 @@ impl FlowView {
     }
 
     /// The wires as curves in canvas px, each with whether the preview sent messages along it.
-    fn wire_curves(&self, graph: &Graph) -> Vec<([Point; 4], bool)> {
+    fn wire_curves(&self, graph: &Graph) -> Vec<([Point; 4], bool, bool)> {
+        let chosen = self.selected_wire.as_ref().and_then(|w| graph.wire_index(w));
+        self.world_wires(graph)
+            .into_iter()
+            .zip(&graph.wires)
+            .enumerate()
+            .map(|(i, (curve, wire))| {
+                let from = &graph.nodes[wire.from];
+                let lit = self.node_state(from) == NodeState::Done && matches!(self.node_state(&graph.nodes[wire.to]), NodeState::Done | NodeState::Failed);
+                (curve.map(|p| self.viewport.to_screen(p)), lit, chosen == Some(i))
+            })
+            .collect()
+    }
+
+    /// Each wire's curve in world px, in the graph's order.
+    fn world_wires(&self, graph: &Graph) -> Vec<[Point; 4]> {
         graph
             .wires
             .iter()
-            .map(|wire| {
-                let from = &graph.nodes[wire.from];
-                let start = geometry::output_port(self.places[wire.from], &from.shape, wire.out);
-                let end = geometry::input_port(self.places[wire.to]);
-                let lit = self.node_state(from) == NodeState::Done && matches!(self.node_state(&graph.nodes[wire.to]), NodeState::Done | NodeState::Failed);
-                (geometry::wire_curve(start, end).map(|p| self.viewport.to_screen(p)), lit)
-            })
+            .map(|wire| geometry::wire_curve(geometry::output_port(self.places[wire.from], &graph.nodes[wire.from].shape, wire.out), geometry::input_port(self.places[wire.to])))
             .collect()
+    }
+
+    /// The wire under a window position, by its ends.
+    fn wire_under(&self, position: gpui::Point<Pixels>) -> Option<WireRef> {
+        let graph = self.graph()?;
+        let at = self.viewport.to_world(self.canvas_point(position));
+        let index = geometry::wire_at(&self.world_wires(graph), at, geometry::WIRE_REACH / self.viewport.zoom)?;
+        Some(graph.wire_ref(index))
+    }
+
+    /// A right-click on a node or a wire selects it and asks the window for its menu.
+    fn context_menu(&mut self, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        let at = self.viewport.to_world(self.canvas_point(position));
+        let node = self.graph().and_then(|graph| geometry::node_at(&self.placed(graph), at).map(|i| graph.nodes[i].id.clone()));
+        let args = match (node, self.wire_under(position)) {
+            (Some(id), _) => {
+                self.selected = Some(id.clone());
+                self.selected_wire = None;
+                json!({ "node": id })
+            }
+            (None, Some(wire)) => {
+                self.selected = None;
+                let args = json!({ "wire": wire.args() });
+                self.selected_wire = Some(wire);
+                args
+            }
+            (None, None) => return,
+        };
+        cx.notify();
+        cx.emit(FlowViewEvent::Menu(args));
     }
 
     /// The wire in hand as a curve in canvas px: to the target's input port once it is over one, else to the pointer.
@@ -568,7 +667,7 @@ impl FlowView {
         NodeState::of(self.preview.as_ref(), self.previewing, &node.id, node.shape.inputs > 0)
     }
 
-    /// A press on an output port starts a wire; on a node it selects the node; anywhere else it starts a pan and shows the
+    /// A press on an output port starts a wire; on a node or a wire it selects it; anywhere else it starts a pan and shows the
     /// workflow in the side panel.
     fn press(&mut self, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
@@ -579,9 +678,14 @@ impl FlowView {
             return;
         }
         let hit = self.graph().and_then(|graph| geometry::node_at(&self.placed(graph), at).map(|i| graph.nodes[i].id.clone()));
-        match hit {
-            Some(id) => self.selected = Some(id),
-            None => {
+        self.selected_wire = None;
+        match (hit, self.wire_under(position)) {
+            (Some(id), _) => self.selected = Some(id),
+            (None, Some(wire)) => {
+                self.selected = None;
+                self.selected_wire = Some(wire);
+            }
+            (None, None) => {
                 self.selected = None;
                 self.panning = Some(position);
             }
@@ -615,16 +719,23 @@ impl FlowView {
         cx.notify();
     }
 
-    fn key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+    /// `canvas_has_keys`: the graph holds the keyboard, not the palette's filter, so Delete and Backspace are not typing.
+    fn key(&mut self, event: &KeyDownEvent, canvas_has_keys: bool, cx: &mut Context<Self>) -> bool {
         let key = &event.keystroke;
-        if key.modifiers.modified() || key.key != "escape" {
+        if key.modifiers.modified() {
             return false;
         }
-        if self.wiring.take().is_some() || self.panning.take().is_some() || self.selected.take().is_some() {
-            cx.notify();
-            return true;
+        match key.key.as_str() {
+            "delete" | "backspace" if canvas_has_keys => self.remove(None, None, cx),
+            "escape" => {
+                let dropped = self.wiring.take().is_some() || self.panning.take().is_some() || self.selected.take().is_some() || self.selected_wire.take().is_some();
+                if dropped {
+                    cx.notify();
+                }
+                dropped
+            }
+            _ => false,
         }
-        false
     }
 
     fn top_bar(&self, cx: &mut Context<Self>) -> Div {
@@ -768,6 +879,7 @@ impl FlowView {
         let held = self.held_wire(graph);
         let drag = c(settings::DRAG);
         let quiet = c("dim");
+        let focus = c("focus");
         let lit = c(RunStatus::Succeeded.token());
         let view = cx.entity().downgrade();
         let origin = self.canvas_origin.clone();
@@ -779,12 +891,21 @@ impl FlowView {
                 let size = (f32::from(bounds.size.width) / zoom, f32::from(bounds.size.height) / zoom);
                 let _ = view.update(cx, |view, cx| view.measured(size, cx));
                 let at = |p: Point| bounds.origin + gpui::point(z(p.0), z(p.1));
-                for (curve, ran) in &curves {
-                    let mut path = PathBuilder::stroke(z(WIRE_WIDTH));
+                for (curve, ran, chosen) in &curves {
+                    let mut path = PathBuilder::stroke(z(if *chosen { WIRE_WIDTH * 2.0 } else { WIRE_WIDTH }));
                     path.move_to(at(curve[0]));
                     path.cubic_bezier_to(at(curve[3]), at(curve[1]), at(curve[2]));
                     if let Ok(path) = path.build() {
-                        window.paint_path(path, if *ran { lit } else { quiet });
+                        window.paint_path(
+                            path,
+                            if *chosen {
+                                focus
+                            } else if *ran {
+                                lit
+                            } else {
+                                quiet
+                            },
+                        );
                     }
                 }
                 if let Some(curve) = held {
@@ -1107,6 +1228,7 @@ impl Render for FlowView {
             .drag_over::<palette::PaletteDrag>(|style, _, _, _| style.border_color(c(settings::DRAG)))
             .on_drop(cx.listener(|this, drag: &palette::PaletteDrag, window, cx| this.drop_type(&drag.kind, window.mouse_position(), cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, window, cx| this.press(event.position, window, cx)))
+            .on_mouse_down(MouseButton::Right, cx.listener(|this, event: &MouseDownEvent, window, cx| this.context_menu(event.position, window, cx)))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                 if this.wiring.is_some() {
                     let at = this.viewport.to_world(this.canvas_point(event.position));
@@ -1157,8 +1279,9 @@ impl Render for FlowView {
             .id("flow-view")
             .debug_selector(|| "flow-view".into())
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if this.key(event, cx) {
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let canvas_has_keys = this.focus.is_focused(window);
+                if this.key(event, canvas_has_keys, cx) {
                     cx.stop_propagation();
                 }
             }))
@@ -1365,11 +1488,11 @@ mod tests {
             assert!(v.add_node("notify", (100.0, 50.0), cx));
             assert!(!v.add_node("github", (0.0, 0.0), cx), "one change at a time");
             assert_eq!(v.sending.as_ref().unwrap()[0]["pos"], json!([96.0, 48.0]));
-            v.changed(Ok(json!({ "id": "wf-1", "machine": "box", "added": ["notify-1"] })), true, cx);
+            v.changed(Ok(json!({ "id": "wf-1", "machine": "box", "added": ["notify-1"], "undo": [{ "op": "remove_node", "id": "notify-1" }] })), true, cx);
             assert_eq!(v.selected_node(), Some("notify-1"), "the new node is selected");
             assert!(v.undo(cx));
             assert_eq!(v.sending.clone().unwrap(), [json!({ "op": "remove_node", "id": "notify-1" })]);
-            v.changed(Ok(json!({ "id": "wf-1", "machine": "box", "added": [] })), false, cx);
+            v.changed(Ok(json!({ "id": "wf-1", "machine": "box", "added": [], "undo": [{ "op": "add_node", "type": "notify", "id": "notify-1" }] })), false, cx);
             assert!(!v.undo(cx), "an undo is not itself undone");
 
             assert!(v.add_node("notify", (0.0, 0.0), cx));
@@ -1423,10 +1546,108 @@ mod tests {
         view.update(visual, |v, cx| {
             assert_eq!(v.sending.clone().unwrap(), [json!({ "op": "add_wire", "from": "prs", "out": 0, "to": "ping" })]);
             assert_eq!(v.selected_node(), None, "a wire drag does not select its source");
-            v.changed(Ok(json!({ "id": "wf-1", "machine": "box", "added": [] })), true, cx);
+            v.changed(Ok(json!({ "id": "wf-1", "machine": "box", "added": [], "undo": [{ "op": "remove_wire", "from": "prs", "out": 0, "to": "ping" }] })), true, cx);
             assert!(v.undo(cx));
             assert_eq!(v.sending.clone().unwrap(), [json!({ "op": "remove_wire", "from": "prs", "out": 0, "to": "ping" })]);
         });
+    }
+
+    /// t-lqnu5cbn: Delete on a selected node removes it; Backspace on a clicked wire removes the wire; each undoes with what the
+    /// daemon answered. Backspace while the palette's filter has the keyboard is typing and removes nothing.
+    #[gpui::test]
+    fn delete_removes_the_selected_node_and_backspace_a_clicked_wire_and_both_undo(cx: &mut gpui::TestAppContext) {
+        use gpui::{Modifiers, MouseButton, point};
+        use serde_json::json;
+        cx.update(ktrlr_shell::init);
+        let (view, visual) = cx.add_window_view(|_, cx| super::FlowView::from_props(&json!({ "workflow": "box/wf-1" }), cx));
+        view.update(visual, |v, cx| v.seed(&workflow(None), cx));
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        visual.run_until_parked();
+        let on_window = |v: &super::FlowView, world: super::Point| {
+            let (x, y) = v.viewport.to_screen(world);
+            v.canvas_origin.get() + point(crate::settings::z(x), crate::settings::z(y))
+        };
+        let click = |visual: &mut gpui::VisualTestContext, at: gpui::Point<gpui::Pixels>| {
+            visual.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+            visual.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        };
+
+        let mine = view.read_with(visual, |v, _| on_window(v, (v.places[1].0 + 100.0, v.places[1].1 + 30.0)));
+        click(visual, mine);
+        assert_eq!(view.read_with(visual, |v, _| v.selected_node().map(str::to_owned)), Some("mine".to_owned()));
+        visual.simulate_keystrokes("delete");
+        view.update(visual, |v, cx| {
+            assert_eq!(v.sending.clone().unwrap(), [json!({ "op": "remove_node", "id": "mine" })]);
+            assert_eq!(v.selected_node(), None, "the removed node is no longer selected");
+            let back = json!([{ "op": "add_node", "type": "deliver", "id": "mine", "fields": { "inbox": "in-1" } }, { "op": "add_wire", "from": "prs", "out": 0, "to": "mine" }]);
+            v.changed(Ok(json!({ "id": "wf-1", "machine": "box", "added": [], "undo": back.clone() })), true, cx);
+            assert!(v.undo(cx));
+            assert_eq!(json!(v.sending.clone().unwrap()), back, "undo sends what the daemon said brings it back");
+            v.changed(Ok(json!({ "id": "wf-1", "machine": "box", "added": ["mine"], "undo": [] })), false, cx);
+            v.select(None, cx);
+        });
+
+        let middle = view.read_with(visual, |v, _| {
+            let curve = v.world_wires(v.graph().unwrap())[0];
+            on_window(v, ((curve[0].0 + curve[3].0) / 2.0, (curve[0].1 + curve[3].1) / 2.0))
+        });
+        click(visual, middle);
+        view.read_with(visual, |v, _| {
+            assert_eq!(v.selected_wire, Some(super::WireRef { from: "prs".into(), out: 0, to: "mine".into() }), "a click on a wire selects it");
+            assert!(v.panning.is_none(), "and does not pan");
+        });
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        let filter = view.read_with(visual, |v, _| v.palette.filter.clone()).expect("the palette's filter");
+        visual.update(|window, cx| filter.update(cx, |f, cx| f.focus(window, cx)));
+        visual.simulate_keystrokes("backspace");
+        assert!(view.read_with(visual, |v, _| v.sending.is_none()), "Backspace in the filter is typing");
+        view.update_in(visual, |v, window, cx| window.focus(&v.focus, cx));
+        visual.simulate_keystrokes("backspace");
+        view.update(visual, |v, cx| {
+            assert_eq!(v.sending.clone().unwrap(), [json!({ "op": "remove_wire", "from": "prs", "out": 0, "to": "mine" })]);
+            v.changed(Ok(json!({ "id": "wf-1", "machine": "box", "added": [], "undo": [{ "op": "add_wire", "from": "prs", "out": 0, "to": "mine" }] })), true, cx);
+            assert!(v.undo(cx));
+            assert_eq!(v.sending.clone().unwrap(), [json!({ "op": "add_wire", "from": "prs", "out": 0, "to": "mine" })]);
+        });
+    }
+
+    /// A right-click on a node selects it and asks for its menu, named by the arguments of workflow.remove; a removal that leaves a
+    /// node naming the removed one asks for a toast.
+    #[gpui::test]
+    fn a_right_click_asks_for_the_remove_menu_and_warnings_ask_for_a_toast(cx: &mut gpui::TestAppContext) {
+        use gpui::{Modifiers, MouseButton, point};
+        use serde_json::json;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        cx.update(ktrlr_shell::init);
+        let (view, visual) = cx.add_window_view(|_, cx| super::FlowView::from_props(&json!({ "workflow": "box/wf-1" }), cx));
+        let events: Rc<RefCell<Vec<serde_json::Value>>> = Rc::default();
+        let seen = events.clone();
+        visual.update(|_, cx| {
+            cx.subscribe(&view, move |_, event: &super::FlowViewEvent, _| match event {
+                super::FlowViewEvent::Menu(args) => seen.borrow_mut().push(json!({ "menu": args })),
+                super::FlowViewEvent::Toast(toast) => seen.borrow_mut().push(json!({ "toast": toast })),
+                _ => {}
+            })
+            .detach();
+        });
+        view.update(visual, |v, cx| v.seed(&workflow(None), cx));
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        visual.run_until_parked();
+        let at = view.read_with(visual, |v, _| {
+            let (x, y) = v.viewport.to_screen((v.places[0].0 + 100.0, v.places[0].1 + 30.0));
+            v.canvas_origin.get() + point(crate::settings::z(x), crate::settings::z(y))
+        });
+        visual.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+        assert_eq!(events.borrow().as_slice(), [json!({ "menu": { "node": "prs" } })]);
+        view.update(visual, |v, cx| {
+            assert_eq!(v.selected_node(), Some("prs"));
+            assert!(v.remove(None, None, cx));
+            v.changed(Ok(json!({ "id": "wf-1", "machine": "box", "added": [], "undo": [], "warnings": ["node \"split\" names \"prs\" in code"] })), true, cx);
+            assert!(!v.undo(cx), "an empty undo is not kept");
+        });
+        let last = events.borrow().last().cloned().unwrap();
+        assert_eq!(last["toast"]["body"], "node \"split\" names \"prs\" in code", "{last}");
     }
 
     /// Esc leaves the node and shows the workflow again; a second Esc has nothing to do.
@@ -1439,9 +1660,9 @@ mod tests {
         view.update(visual, |v, cx| {
             v.seed(&workflow(None), cx);
             v.select(Some("prs"), cx);
-            assert!(v.key(&escape, cx));
+            assert!(v.key(&escape, true, cx));
             assert_eq!(v.selected_node(), None);
-            assert!(!v.key(&escape, cx));
+            assert!(!v.key(&escape, true, cx));
         });
     }
 }

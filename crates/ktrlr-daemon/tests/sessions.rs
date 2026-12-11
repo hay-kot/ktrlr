@@ -6798,10 +6798,21 @@ fn workflow_change_adds_wires_and_undoes_nodes_and_writes_nothing_on_a_bad_chang
     assert_eq!(kind(&bad), "invalid");
     assert_eq!(conn.call("workflow.get", json!({"workflow": "personal:work"})).unwrap()["text"], text, "a refused change writes nothing");
 
-    conn.call("workflow.change", json!({"workflow": "personal:work", "changes": [{"op": "remove_node", "id": "notify-1"}]})).unwrap();
-    let undone = conn.call("workflow.get", json!({"workflow": "personal:work"})).unwrap();
-    assert!(undone["graph"]["nodes"].as_array().unwrap().iter().all(|n| n["id"] != "notify-1"), "{undone}");
-    assert!(undone["graph"]["wires"].as_array().unwrap().iter().all(|w| w["to"] != "notify-1"), "{undone}");
+    assert_eq!(changed["undo"], json!([{"op": "remove_wire", "from": "by-repo", "out": 1, "to": "notify-1"}, {"op": "remove_node", "id": "notify-1"}]), "{changed}");
+    let graph_of = |conn: &mut Conn| conn.call("workflow.get", json!({"workflow": "personal:work"})).unwrap()["graph"].clone();
+    let with_node = graph_of(&mut conn);
+
+    let removed = conn.call("workflow.change", json!({"workflow": "personal:work", "changes": [{"op": "remove_node", "id": "notify-1"}]})).unwrap();
+    let gone = graph_of(&mut conn);
+    assert!(gone["nodes"].as_array().unwrap().iter().all(|n| n["id"] != "notify-1"), "{gone}");
+    assert!(gone["wires"].as_array().unwrap().iter().all(|w| w["to"] != "notify-1"), "{gone}");
+    conn.call("workflow.change", json!({"workflow": "personal:work", "changes": removed["undo"]})).unwrap();
+    assert_eq!(graph_of(&mut conn), with_node, "undo puts the node back with its settings, place and wire");
+
+    let cut = conn.call("workflow.change", json!({"workflow": "personal:work", "changes": [{"op": "remove_wire", "from": "by-repo", "out": 1, "to": "notify-1"}]})).unwrap();
+    assert_eq!(cut["undo"], json!([{"op": "add_wire", "from": "by-repo", "out": 1, "to": "notify-1"}]), "{cut}");
+    conn.call("workflow.change", json!({"workflow": "personal:work", "changes": cut["undo"]})).unwrap();
+    assert_eq!(graph_of(&mut conn), with_node, "undo puts the wire back");
 }
 
 #[test]

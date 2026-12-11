@@ -153,6 +153,7 @@ pub enum Change {
         id: Option<String>,
         pos: Option<[f64; 2]>,
         fields: Option<Map<String, Value>>,
+        description: Option<String>,
     },
     /// A node and every wire to or from it.
     RemoveNode {
@@ -174,9 +175,20 @@ pub enum Change {
     },
 }
 
-/// Applies `change` to a graph as `from_text` answers it. Answers the id of a node it added. `inbox` is what a new deliver node
-/// names. The caller checks the whole workflow after: this only refuses what it can tell from the graph.
-pub fn apply(graph: &mut Value, change: &Change, inbox: &str) -> Result<Option<String>, String> {
+/// What one change did.
+#[derive(Debug, Default, PartialEq)]
+pub struct Applied {
+    /// The id of the node an `add_node` made.
+    pub added: Option<String>,
+    /// The changes that take it back, in order. A removed node comes back with its fields, place, description and wires.
+    pub undo: Vec<Change>,
+    /// What the change left behind that a person should know, such as another node whose settings name a removed node.
+    pub warnings: Vec<String>,
+}
+
+/// Applies `change` to a graph as `from_text` answers it. `inbox` is what a new deliver node names. The caller checks the whole
+/// workflow after: this only refuses what it can tell from the graph.
+pub fn apply(graph: &mut Value, change: &Change, inbox: &str) -> Result<Applied, String> {
     let nodes = graph["nodes"].as_array().cloned().unwrap_or_default();
     let find = |id: &str| nodes.iter().find(|n| n["id"] == id).cloned();
     let outputs_of = |node: &Value| -> usize {
@@ -191,7 +203,7 @@ pub fn apply(graph: &mut Value, change: &Change, inbox: &str) -> Result<Option<S
         graph["wires"] = json!([]);
     }
     match change {
-        Change::AddNode { kind, id, pos, fields } => {
+        Change::AddNode { kind, id, pos, fields, description } => {
             if node_type(kind).is_none() {
                 return Err(format!("{kind:?} is not a node type: {}", NODE_TYPES.iter().map(|t| t.name).collect::<Vec<_>>().join(", ")));
             }
@@ -201,15 +213,30 @@ pub fn apply(graph: &mut Value, change: &Change, inbox: &str) -> Result<Option<S
                 None => (1..).map(|n| format!("{kind}-{n}")).find(|id| find(id).is_none()).expect("a free id"),
             };
             let fields = fields.clone().unwrap_or_else(|| default_fields(kind, inbox));
-            let node = json!({"id": id, "type": kind, "description": null, "pos": pos.map(|p| json!([p[0].round(), p[1].round()])), "fields": fields});
+            let node = json!({"id": id, "type": kind, "description": description, "pos": pos.map(|p| json!([p[0].round(), p[1].round()])), "fields": fields});
             graph["nodes"].as_array_mut().ok_or("graph.nodes is a list")?.push(node);
-            Ok(Some(id))
+            Ok(Applied { added: Some(id.clone()), undo: vec![Change::RemoveNode { id }], warnings: Vec::new() })
         }
         Change::RemoveNode { id } => {
-            find(id).ok_or_else(|| format!("no node {id:?}"))?;
+            let node = find(id).ok_or_else(|| format!("no node {id:?}"))?;
             graph["nodes"].as_array_mut().ok_or("graph.nodes is a list")?.retain(|n| n["id"] != id.as_str());
-            graph["wires"].as_array_mut().expect("wires is a list").retain(|w| w["from"] != id.as_str() && w["to"] != id.as_str());
-            Ok(None)
+            let wires = graph["wires"].as_array_mut().expect("wires is a list");
+            let (gone, kept): (Vec<Value>, Vec<Value>) = wires.drain(..).partition(|w| w["from"] == id.as_str() || w["to"] == id.as_str());
+            *wires = kept;
+            let mut undo = vec![Change::AddNode {
+                kind: node["type"].as_str().unwrap_or_default().to_owned(),
+                id: Some(id.clone()),
+                pos: serde_json::from_value(node["pos"].clone()).ok(),
+                fields: node["fields"].as_object().cloned(),
+                description: node["description"].as_str().map(str::to_owned),
+            }];
+            undo.extend(gone.iter().map(|w| Change::AddWire {
+                from: w["from"].as_str().unwrap_or_default().to_owned(),
+                out: w["out"].as_u64().unwrap_or(0) as u32,
+                to: w["to"].as_str().unwrap_or_default().to_owned(),
+            }));
+            let warnings = nodes.iter().filter(|n| n["id"] != id.as_str()).flat_map(|n| mentions_of(n, id)).collect();
+            Ok(Applied { added: None, undo, warnings })
         }
         Change::AddWire { from, out, to } => {
             let source = find(from).ok_or_else(|| format!("no node {from:?}"))?;
@@ -229,7 +256,7 @@ pub fn apply(graph: &mut Value, change: &Change, inbox: &str) -> Result<Option<S
                 return Err(format!("{from} already wires to {to}"));
             }
             wires.push(if *out == 0 { json!({"from": from, "to": to}) } else { json!({"from": from, "out": out, "to": to}) });
-            Ok(None)
+            Ok(Applied { undo: vec![Change::RemoveWire { from: from.clone(), out: *out, to: to.clone() }], ..Applied::default() })
         }
         Change::RemoveWire { from, out, to } => {
             let wires = graph["wires"].as_array_mut().expect("wires is a list");
@@ -238,14 +265,50 @@ pub fn apply(graph: &mut Value, change: &Change, inbox: &str) -> Result<Option<S
             if wires.len() == before {
                 return Err(format!("no wire from {from} (output {out}) to {to}"));
             }
-            Ok(None)
+            Ok(Applied { undo: vec![Change::AddWire { from: from.clone(), out: *out, to: to.clone() }], ..Applied::default() })
         }
         Change::MoveNode { id, pos } => {
             let node = graph["nodes"].as_array_mut().ok_or("graph.nodes is a list")?.iter_mut().find(|n| n["id"] == id.as_str()).ok_or_else(|| format!("no node {id:?}"))?;
+            let before: Option<[f64; 2]> = serde_json::from_value(node["pos"].clone()).ok();
             node["pos"] = json!([pos[0].round(), pos[1].round()]);
-            Ok(None)
+            // A node with no place had the automatic layout's, which no change can ask for again.
+            let undo = before.map(|pos| Change::MoveNode { id: id.clone(), pos }).into_iter().collect();
+            Ok(Applied { undo, ..Applied::default() })
         }
     }
+}
+
+/// A warning for each setting of `node` that names `id` as a whole word: a script that checks `msg.from === "prs"`, say. Only
+/// wires are removed with a node, so such a setting keeps naming a node that is gone.
+fn mentions_of(node: &Value, id: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for (key, value) in node["fields"].as_object().into_iter().flatten() {
+        let mut texts = Vec::new();
+        collect_text(value, &mut texts);
+        if texts.iter().any(|text| names(text, id)) {
+            found.push(format!("node {:?} names {id:?} in {key}", node["id"].as_str().unwrap_or_default()));
+        }
+    }
+    found
+}
+
+fn collect_text<'a>(value: &'a Value, into: &mut Vec<&'a str>) {
+    match value {
+        Value::String(text) => into.push(text),
+        Value::Array(items) => items.iter().for_each(|item| collect_text(item, into)),
+        Value::Object(map) => map.values().for_each(|item| collect_text(item, into)),
+        _ => {}
+    }
+}
+
+/// Whether `text` has `id` with no node-id character on either side.
+fn names(text: &str, id: &str) -> bool {
+    let id_char = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
+    text.match_indices(id).any(|(at, _)| {
+        let before = text[..at].chars().next_back();
+        let after = text[at + id.len()..].chars().next();
+        !before.is_some_and(id_char) && !after.is_some_and(id_char)
+    })
 }
 
 fn on_machine(what: &str, machine: Option<&str>) -> String {
@@ -700,7 +763,7 @@ mod tests {
     /// The graph's text after the changes, checked as a workflow.
     fn changed(changes: &[Change]) -> (String, Vec<Option<String>>) {
         let mut graph = graph_of(WORKFLOW);
-        let added = changes.iter().map(|c| apply(&mut graph, c, "in-new").unwrap()).collect();
+        let added = changes.iter().map(|c| apply(&mut graph, c, "in-new").unwrap().added).collect();
         let text = to_text(&graph).unwrap();
         workflow::parse("work", &text).unwrap_or_else(|e| panic!("{e}\n{text}"));
         (text, added)
@@ -708,7 +771,7 @@ mod tests {
 
     #[test]
     fn a_new_node_gets_a_free_id_its_type_defaults_and_its_place() {
-        let add = |kind: &str| Change::AddNode { kind: kind.into(), id: None, pos: Some([240.4, 96.0]), fields: None };
+        let add = |kind: &str| Change::AddNode { kind: kind.into(), id: None, pos: Some([240.4, 96.0]), fields: None, description: None };
         let (text, added) = changed(&[add("deliver"), add("deliver"), add("script")]);
         assert_eq!(added, [Some("deliver-1".into()), Some("deliver-2".into()), Some("script-1".into())]);
         assert!(text.contains("  - id: deliver-2\n    type: deliver\n    inbox: in-new\n    pos: [240, 96]\n"), "{text}");
@@ -719,7 +782,7 @@ mod tests {
     fn every_node_type_starts_with_fields_that_pass_the_checks() {
         for t in NODE_TYPES {
             let mut graph = json!({"name": "New", "nodes": [], "wires": []});
-            apply(&mut graph, &Change::AddNode { kind: t.name.into(), id: None, pos: None, fields: None }, "in-new").unwrap();
+            apply(&mut graph, &Change::AddNode { kind: t.name.into(), id: None, pos: None, fields: None, description: None }, "in-new").unwrap();
             let text = to_text(&graph).unwrap();
             workflow::parse("new", &text).unwrap_or_else(|e| panic!("{}: {e}\n{text}", t.name));
             assert_eq!(cards(&workflow::parse("new", &text).unwrap())[format!("{}-1", t.name)]["icon"], t.icon);
@@ -729,7 +792,7 @@ mod tests {
     #[test]
     fn wires_join_an_output_to_an_input_once_and_go_with_their_node() {
         let wire = |from: &str, out: u32, to: &str| Change::AddWire { from: from.into(), out, to: to.into() };
-        let add = Change::AddNode { kind: "notify".into(), id: Some("ping".into()), pos: None, fields: None };
+        let add = Change::AddNode { kind: "notify".into(), id: Some("ping".into()), pos: None, fields: None, description: None };
         let (text, _) = changed(&[add.clone(), wire("split", 1, "ping")]);
         assert!(text.contains("  - { from: split, out: 1, to: ping }\n"), "{text}");
 
@@ -752,6 +815,49 @@ mod tests {
     }
 
     #[test]
+    fn undo_brings_a_removed_node_back_with_its_settings_and_wires_and_a_removed_wire_back() {
+        let mut graph = graph_of(WORKFLOW);
+        let before = to_text(&graph).unwrap();
+        let undo_all = |graph: &mut Value, undo: Vec<Change>| {
+            for change in undo {
+                apply(graph, &change, "in-new").unwrap();
+            }
+        };
+        let removed = apply(&mut graph, &Change::RemoveNode { id: "split".into() }, "in-new").unwrap();
+        assert!(graph["wires"].as_array().unwrap().iter().all(|w| w["from"] != "split" && w["to"] != "split"));
+        assert!(matches!(&removed.undo[0], Change::AddNode { id: Some(id), fields: Some(_), .. } if id == "split"), "{:?}", removed.undo);
+        undo_all(&mut graph, removed.undo);
+        let restored = workflow::parse("work", &to_text(&graph).unwrap()).unwrap();
+        let original = workflow::parse("work", &before).unwrap();
+        assert_eq!(restored.node("split"), original.node("split"), "the node comes back as it was");
+        let sorted = |w: &workflow::Workflow| {
+            let mut wires = w.wires.clone();
+            wires.sort_by(|a, b| (&a.from, a.out, &a.to).cmp(&(&b.from, b.out, &b.to)));
+            wires
+        };
+        assert_eq!(sorted(&restored), sorted(&original), "and so do its wires");
+
+        let wire = Change::RemoveWire { from: "prs".into(), out: 0, to: "split".into() };
+        let removed = apply(&mut graph, &wire, "in-new").unwrap();
+        assert_eq!(removed.undo, [Change::AddWire { from: "prs".into(), out: 0, to: "split".into() }]);
+        let added = apply(&mut graph, &Change::AddNode { kind: "notify".into(), id: None, pos: None, fields: None, description: None }, "in-new").unwrap();
+        assert_eq!(added.undo, [Change::RemoveNode { id: "notify-1".into() }]);
+        apply(&mut graph, &Change::RemoveNode { id: "notify-1".into() }, "in-new").unwrap();
+        let again = apply(&mut graph, &Change::AddNode { kind: "notify".into(), id: None, pos: None, fields: None, description: None }, "in-new").unwrap();
+        assert_eq!(again.added.as_deref(), Some("notify-1"), "a removed node's id is free again");
+    }
+
+    #[test]
+    fn removing_a_node_that_another_node_names_in_its_settings_warns() {
+        let mut graph = graph_of(WORKFLOW);
+        let code = json!({"code": "if (msg.via === 'mine') return msg;\nreturn null;\n"}).as_object().cloned();
+        apply(&mut graph, &Change::AddNode { kind: "script".into(), id: Some("check".into()), pos: None, fields: code, description: None }, "in-new").unwrap();
+        let removed = apply(&mut graph, &Change::RemoveNode { id: "mine".into() }, "in-new").unwrap();
+        assert_eq!(removed.warnings, ["node \"check\" names \"mine\" in code"]);
+        assert!(!names("my-mine-2", "mine") && names("x(mine)", "mine") && !names("minefield", "mine"));
+    }
+
+    #[test]
     fn a_change_round_trips_the_rest_of_the_file_and_keeps_scripts_as_blocks() {
         let (text, _) = changed(&[Change::MoveNode { id: "split".into(), pos: [300.0, 48.0] }]);
         let before = workflow::parse("work", WORKFLOW).unwrap();
@@ -767,7 +873,7 @@ mod tests {
     fn text_over_several_lines_is_a_block_in_any_field() {
         let mut graph = json!({"name": "New", "nodes": [], "wires": []});
         let fields = json!({"workspace": "personal", "prompt": "Look at {{ title }}.\nThen fix it.\n"}).as_object().cloned();
-        apply(&mut graph, &Change::AddNode { kind: "chat".into(), id: None, pos: None, fields }, "").unwrap();
+        apply(&mut graph, &Change::AddNode { kind: "chat".into(), id: None, pos: None, fields, description: None }, "").unwrap();
         let text = to_text(&graph).unwrap();
         assert!(text.contains("    prompt: |\n      Look at {{ title }}.\n      Then fix it.\n"), "{text}");
     }

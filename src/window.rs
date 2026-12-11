@@ -2201,6 +2201,16 @@ impl AppWindow {
                 cx.subscribe_in(&view, window, move |this, _, event: &crate::flow_view::FlowViewEvent, window, cx| match event {
                     crate::flow_view::FlowViewEvent::Titled(name) => this.pane_titled(&titled, name, window, cx),
                     crate::flow_view::FlowViewEvent::Edit(workflow) => this.run("file.edit", json!({ "workflow": workflow, "pane": titled }), window, cx),
+                    crate::flow_view::FlowViewEvent::Menu(names) => {
+                        let label = if names.get("node").is_some() { "Remove node" } else { "Remove wire" };
+                        let mut args = names.clone();
+                        args["pane"] = json!(titled);
+                        let spec = session_tree::items_menu(&[(label.to_owned(), "x", "workflow.remove", args, false)]);
+                        this.open_overlay(crate::mods::new_overlay_id(), spec, window, cx);
+                    }
+                    crate::flow_view::FlowViewEvent::Toast(notification) => {
+                        this.open_overlay(crate::mods::new_overlay_id(), json!({ "kind": "toast", "notification": notification }), window, cx);
+                    }
                 })
                 .detach();
                 self.flow_views.insert(pane, view);
@@ -8368,6 +8378,11 @@ impl AppWindow {
                         json!({ "shown": v.palette_shown() })
                     })
                 });
+                self.answer(r);
+            }
+            "workflow.remove" => {
+                let (node, wire) = (Self::owned(a, "node"), crate::flow_view::WireRef::from_args(&a["wire"]));
+                let r = self.flow_view_for(a).map(|view| view.update(cx, |v, cx| json!({ "removed": v.remove(node, wire, cx) })));
                 self.answer(r);
             }
             "workflow.undo" => {

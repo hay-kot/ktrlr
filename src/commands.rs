@@ -377,6 +377,11 @@ pub const COMMANDS: &[Command] = &[
         "In a workflow tab (default: the focused one, else the only one), show or hide the node palette on the left: the node types of the workflow's machine, grouped, with a filter. Drag a type onto the graph, or double-click it, to add a node (`workflow.change` of the daemon). Every workflow tab shares the choice. Replies {shown}. The tab's palette button does the same.",
     ),
     cmd(
+        "workflow.remove",
+        &[opt("pane"), opt("node"), opt("wire")],
+        "In a workflow tab (default: the focused one, else the only one), remove a node with its wires, or a wire (`wire`: {from, out, to}), from the workflow through `workflow.change` of the daemon. With neither, it removes the selected node or wire. Cmd-Z (`workflow.undo`) brings it back. A toast names any other node whose settings still name a removed one. Replies {removed}: false when there is nothing to remove or a change is still on its way. Delete or Backspace on the graph, and Remove in a node's or a wire's right-click menu, do the same.",
+    ),
+    cmd(
         "workflow.undo",
         &[opt("pane")],
         "In a workflow tab (default: the focused one, else the only one), undo the last change the tab made to the workflow (a node added from the palette, a wire drawn between ports), by sending its opposite to the daemon. Replies {undone}: false when the tab has nothing to undo or a change is still on its way. Cmd-Z (Ctrl-Z off macOS) in the tab does the same.",

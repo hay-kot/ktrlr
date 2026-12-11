@@ -57288,6 +57288,13 @@
                 "additionalProperties": false,
                 "description": "Add a node. `id` defaults to `<type>-<n>`, the first free one. `fields` default to what `workflow.node_types` says a new node starts with. `pos` is `[x, y]` on the canvas.",
                 "properties": {
+                  "description": {
+                    "description": "Markdown notes on the node, for people.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
                   "fields": {
                     "additionalProperties": true,
                     "type": [
@@ -57462,6 +57469,164 @@
       "layer": "core",
       "name": "workflow.change",
       "output_schema": {
+        "$defs": {
+          "WorkflowChangeItem": {
+            "description": "One change to a workflow's graph.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "Add a node. `id` defaults to `<type>-<n>`, the first free one. `fields` default to what `workflow.node_types` says a new node starts with. `pos` is `[x, y]` on the canvas.",
+                "properties": {
+                  "description": {
+                    "description": "Markdown notes on the node, for people.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "fields": {
+                    "additionalProperties": true,
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "op": {
+                    "const": "add_node",
+                    "type": "string"
+                  },
+                  "pos": {
+                    "items": {
+                      "format": "double",
+                      "type": "number"
+                    },
+                    "maxItems": 2,
+                    "minItems": 2,
+                    "type": [
+                      "array",
+                      "null"
+                    ]
+                  },
+                  "type": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "op",
+                  "type"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Remove a node and every wire to or from it.",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "op": {
+                    "const": "remove_node",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "op",
+                  "id"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Wire output `out` (default 0) of `from` to the input of `to`.",
+                "properties": {
+                  "from": {
+                    "type": "string"
+                  },
+                  "op": {
+                    "const": "add_wire",
+                    "type": "string"
+                  },
+                  "out": {
+                    "default": 0,
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "to": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "op",
+                  "from",
+                  "to"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "from": {
+                    "type": "string"
+                  },
+                  "op": {
+                    "const": "remove_wire",
+                    "type": "string"
+                  },
+                  "out": {
+                    "default": 0,
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "to": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "op",
+                  "from",
+                  "to"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Put a node at `pos`, `[x, y]` on the canvas.",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "op": {
+                    "const": "move_node",
+                    "type": "string"
+                  },
+                  "pos": {
+                    "items": {
+                      "format": "double",
+                      "type": "number"
+                    },
+                    "maxItems": 2,
+                    "minItems": 2,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "op",
+                  "id",
+                  "pos"
+                ],
+                "type": "object"
+              }
+            ]
+          }
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "added": {
@@ -57476,6 +57641,21 @@
           },
           "machine": {
             "type": "string"
+          },
+          "undo": {
+            "default": [],
+            "description": "The changes that take these back, to send as one `workflow.change`. A removed node comes back with its settings, place,\ndescription and wires. A move of a node that had no place has none.",
+            "items": {
+              "$ref": "#/$defs/WorkflowChangeItem"
+            },
+            "type": "array"
+          },
+          "warnings": {
+            "description": "What the changes left for a person to see to, such as a node whose settings still name a removed node.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
