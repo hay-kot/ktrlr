@@ -232,7 +232,10 @@ impl Root {
         match fs::symlink_metadata(&from_full) {
             Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {}
             Ok(_) => return Err(DriveError::Invalid(format!("{from} is not a folder"))),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => match file_in_the_way(&from_full) {
+                Some(file) => return Err(io_error(&file, std::io::Error::from(std::io::ErrorKind::NotADirectory))),
+                None => return Ok(false),
+            },
             Err(e) => return Err(io_error(&from_full, e)),
         }
         match fs::symlink_metadata(&to_full) {
@@ -752,6 +755,12 @@ fn split_front_matter(text: &str) -> (Option<serde_json::Value>, &str) {
         offset += line.len();
     }
     (None, text)
+}
+
+/// The nearest existing ancestor of `path`, when that is a file. Unix reports a file in the middle of a path as an error
+/// of its own, but Windows calls it not found, which would read as a project with nothing to move.
+fn file_in_the_way(path: &Path) -> Option<PathBuf> {
+    path.ancestors().skip(1).find(|a| fs::metadata(a).is_ok()).filter(|a| !a.is_dir()).map(Path::to_path_buf)
 }
 
 pub mod glossary;
