@@ -35,6 +35,7 @@ pub struct Button {
     disabled: bool,
     grow: bool,
     compact: bool,
+    in_row: bool,
     icon: Option<Icon>,
     tip: Option<SharedString>,
     danger_ink: bool,
@@ -44,7 +45,21 @@ pub struct Button {
 
 impl Button {
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>, kind: ButtonKind) -> Self {
-        Button { id: id.into(), label: label.into(), kind, kbd: None, disabled: false, grow: false, compact: false, icon: None, tip: None, danger_ink: false, selected: false, on_click: None }
+        Button {
+            id: id.into(),
+            label: label.into(),
+            kind,
+            kbd: None,
+            disabled: false,
+            grow: false,
+            compact: false,
+            in_row: false,
+            icon: None,
+            tip: None,
+            danger_ink: false,
+            selected: false,
+            on_click: None,
+        }
     }
 
     /// An icon-only toolbar button named by its tooltip.
@@ -97,6 +112,13 @@ impl Button {
         self
     }
 
+    /// A button inside a sidebar row: as tall as the row's own buttons (`sidebar_icons::ROW_BUTTON`), for an answer the
+    /// row asks for in place.
+    pub fn in_row(mut self) -> Self {
+        self.in_row = true;
+        self
+    }
+
     /// A primary in a dialog that deletes or removes something becomes `Danger`.
     pub(crate) fn destructive(mut self) -> Self {
         if self.kind == ButtonKind::Primary {
@@ -133,7 +155,14 @@ impl RenderOnce for Button {
         // A labelled button sits in a form whose fields take Tab; an icon button sits in a toolbar, so it is its own stop.
         let icon_only = self.icon.is_some() && self.label.is_empty();
         let focus = (icon_only && !self.disabled).then(|| window.use_keyed_state(SharedString::from(format!("{selector}-focus")), cx, |_, cx| cx.focus_handle().tab_stop(true)).read(cx).clone());
-        let side = z(if self.compact { 28.0 } else { 40.0 });
+        let (side, pad, radius, text) = if self.in_row {
+            (crate::ui::sidebar_icons::ROW_BUTTON, 8.0, tokens::radius::CONTROL_SM, tokens::text::DETAIL)
+        } else if self.compact {
+            (28.0, 12.0, 8.0, 12.0)
+        } else {
+            (40.0, 16.0, 10.0, 13.0)
+        };
+        let side = z(side);
         div()
             .debug_selector(move || selector)
             .id(self.id)
@@ -143,9 +172,9 @@ impl RenderOnce for Button {
             .gap(z(8.0))
             .h(side)
             .when(icon_only, |d| d.w(side))
-            .when(!icon_only, |d| d.px(z(if self.compact { 12.0 } else { 16.0 })))
-            .rounded(z(if self.compact { 8.0 } else { 10.0 }))
-            .text_size(z(if self.compact { 12.0 } else { 13.0 }))
+            .when(!icon_only, |d| d.px(z(pad)))
+            .rounded(z(radius))
+            .text_size(z(text))
             .font_weight(if primary { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
             .text_color(fg)
             .when(self.grow, |d| d.flex_1())

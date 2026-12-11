@@ -145,7 +145,11 @@ the highlighted line shows where it will land.
   tab, so the tree and the tab bar show one name. The X on a tab or a
   terminal row closes it. Hovering a session row in the tree shows + (a
   terminal, agent, view or launcher in that session) and ⋮ (its right-click
-  menu, where Recycle is); a terminal row shows ⋮ and its X. The tree lists a session's terminals in its tab
+  menu, where Recycle is); a terminal row shows ⋮ and its X. The X on a session's main agent row (its
+  terminal, its Conversation View pane, or the row of a conversation no tab shows) stops the session
+  (`session.stop`) instead of closing a view; while the agent works or waits on the person, the row
+  asks "Stop the agent?" in place first (Keep or Esc leaves it, Stop or Enter stops it). A stopped
+  session in the Conversation View, code session or chat, opens read-only, as an ended chat does. The tree lists a session's terminals in its tab
   order: `tab.move` moves both, and dragging a terminal row within its
   session (or within its space in the Terminals section) runs it. Dragging a session
   or chat row within its repo or workspace group reorders the group (stopped ones stay

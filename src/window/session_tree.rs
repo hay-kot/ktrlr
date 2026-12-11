@@ -17,7 +17,7 @@ use crate::status::AgentStatus;
 use crate::ui::list_nav::{NavKey, nav_key};
 use crate::ui::tokens;
 use crate::ui::tree;
-use crate::ui::{self, Icon, Tip, hover_only, icon, sidebar_icons};
+use crate::ui::{self, Button, ButtonKind, Icon, Tip, hover_only, icon, sidebar_icons};
 use crate::workspace_view::strings;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
@@ -140,6 +140,14 @@ pub(super) struct TreeRename {
     place: Place,
     pub(super) input: Entity<InputState>,
     _events: Subscription,
+}
+
+/// A busy main agent's row asking "Stop the agent?" in place of its label before its x stops the session, because a
+/// stop mid-turn loses the turn (t-ispv3uah, option D). Keep or Esc leaves it running; Stop or Enter stops it.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct StopAsk {
+    node: NodeId,
+    place: Place,
 }
 
 /// Which list a tree row is drawn in. The same session can show in Pinned and in the Sessions tree, so element ids, anchors and a rename in progress belong to one place.
@@ -1007,6 +1015,7 @@ impl AppWindow {
                 let el = self.session_file_drop(el, session.clone(), cx);
                 self.row_actions(el, row, place, cx)
             }
+            NodeId::Terminal { .. } if self.asks_to_stop(&row.id, place) => self.stop_ask_row(el, row, place, cx),
             NodeId::Terminal { session, pane } => {
                 let el = self.terminal_row(el, row, place, cx);
                 let el = if place == Place::Pinned { el } else { self.row_reorder(el, session, pane, row, cx) };
@@ -1080,14 +1089,13 @@ impl AppWindow {
                     this.open_row_menu(&id, window, cx);
                 })))
             })
-            // A session's Recycle lives in its menu; a terminal row closes from its X, as its tab does.
+            // A session's Recycle lives in its menu; a terminal row closes from its X, as its tab does. A main agent's row
+            // stops its session, and asks first while the agent is mid-turn.
             .when(matches!(row.id, NodeId::Terminal { .. }) && self.tree_close_command(&row.id).is_some(), |d| {
-                let id = row.id.clone();
+                let (id, busy) = (row.id.clone(), agent_busy(row));
                 d.child(button("close", Icon::Close).on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
-                    if let Some((name, args)) = this.tree_close_command(&id) {
-                        this.run(name, args, window, cx);
-                    }
+                    this.close_tree_row(&id, place, busy, window, cx);
                 })))
             });
         el.group(ROW)
@@ -1309,6 +1317,7 @@ impl AppWindow {
     /// first when the checkout has work at risk.
     pub(super) fn tree_close_command(&self, node: &NodeId) -> Option<(&'static str, Value)> {
         match node {
+            NodeId::Terminal { .. } if let Some(id) = self.main_agent_session(node) => Some(("session.stop", json!({ "id": id }))),
             NodeId::Terminal { pane, .. } => self.model.tab_of(pane).map(|_| ("pane.close", json!({ "pane": pane }))),
             // A failed create has nothing to recycle: its X deletes it. A creating one has no X until its run ends.
             NodeId::Session(id) => match crate::daemon::with_sessions(|d| d.items.get(id).map(|s| s["state"].as_str().unwrap_or_default().to_owned()))?.as_str() {
@@ -1319,6 +1328,71 @@ impl AppWindow {
             },
             _ => None,
         }
+    }
+
+    /// The session whose main agent a terminal row shows, while it runs: the agent's terminal, its conversation pane, or
+    /// the row of a conversation no pane shows. Closing only its view left the agent running and the row in place, so
+    /// this row's x stops the session instead (t-ispv3uah).
+    pub(super) fn main_agent_session(&self, node: &NodeId) -> Option<String> {
+        let NodeId::Terminal { session, pane } = node else { return None };
+        let main = match crate::sessions::unshown_conversation(pane) {
+            Some((shown, terminal)) => shown == *session && terminal.is_none(),
+            None => match self.model.tabs().find_map(|t| t.root.find(pane)).and_then(|n| n.content()) {
+                Some(crate::layout::Content::View { view, props }) => view == crate::conversation_view::VIEW && props["session"] == session.as_str() && props["terminal"].is_null(),
+                _ => self.model.address_of(pane).is_some_and(|address| super::agent_slot(session, &address) == Some(None)),
+            },
+        };
+        let stops = main && self.session_state(session).as_deref() == Some("active") && Self::kind_refusal(session, "session.stop").is_none();
+        stops.then(|| session.clone())
+    }
+
+    /// A row's x, as `tree_close_command` says, except that a busy main agent's row asks first.
+    pub(super) fn close_tree_row(&mut self, node: &NodeId, place: Place, busy: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if busy && self.main_agent_session(node).is_some() {
+            self.tree_stop_ask = Some(StopAsk { node: node.clone(), place });
+            // The question takes Enter and Esc through the tree's keys.
+            self.place_focus(place).focus(window, cx);
+            cx.notify();
+            return;
+        }
+        if let Some((name, args)) = self.tree_close_command(node) {
+            self.run(name, args, window, cx);
+        }
+    }
+
+    fn answer_stop_ask(&mut self, stop: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ask) = self.tree_stop_ask.take() else { return };
+        if stop && let Some((name, args)) = self.tree_close_command(&ask.node) {
+            self.run(name, args, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn asks_to_stop(&self, node: &NodeId, place: Place) -> bool {
+        self.tree_stop_ask.as_ref().is_some_and(|a| a.node == *node && a.place == place) && self.main_agent_session(node).is_some()
+    }
+
+    fn place_focus(&self, place: Place) -> &FocusHandle {
+        match place {
+            Place::Tree => &self.session_tree_focus,
+            Place::Chats => &self.chats_focus,
+            Place::Pinned => &self.pinned_focus,
+        }
+    }
+
+    /// A busy main agent's row while it asks: the question where its label was, Keep and Stop at its end.
+    fn stop_ask_row(&self, el: Stateful<Div>, row: &Row, place: Place, cx: &mut Context<Self>) -> Stateful<Div> {
+        let key = place.key(&row.id);
+        let quiet = Row { status: None, ..row.clone() };
+        let question = div().flex_1().min_w_0().truncate().child("Stop the agent?").into_any_element();
+        let answer = |name: &str, label: &'static str, kind: ButtonKind, stop: bool| {
+            Button::new(SharedString::from(format!("sessions-{name}-{key}")), label, kind).in_row().on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.answer_stop_ask(stop, window, cx);
+            }))
+        };
+        let (keep, stop) = (answer("stop-keep", "Keep", ButtonKind::Secondary, false), answer("stop", "Stop", ButtonKind::Primary, true));
+        terminal_row_body(el, &quiet, question, false).text_color(c("muted")).child(div().flex().flex_none().gap(z(2.0)).child(keep).child(stop))
     }
 
     /// Where a terminal's tab sits among its space's tabs.
@@ -1735,6 +1809,11 @@ impl AppWindow {
         if k.modifiers.modified() {
             return None;
         }
+        if self.tree_stop_ask.is_some() && matches!(k.key.as_str(), "enter" | "escape") {
+            cx.stop_propagation();
+            self.answer_stop_ask(k.key == "enter", window, cx);
+            return None;
+        }
         if k.key == "escape" {
             cx.stop_propagation();
             self.leave_session_tree(window, cx);
@@ -1775,9 +1854,10 @@ impl AppWindow {
                     None => return,
                 }
             }
-            // A stopped chat opens read-only (Hayden, #286): its conversation shows, and only Send or a Start button starts it.
+            // A stopped chat or code session in the conversation view opens read-only (Hayden, #286): its conversation
+            // shows, and only Send or a Start button starts it.
             // A machine that is down leaves the empty view to say why.
-            NodeId::Session(id) if self.model.space(&id).is_none() && self.stopped_chat_reads_its_conversation(&id) => {
+            NodeId::Session(id) if self.model.space(&id).is_none() && self.stopped_session_reads_its_conversation(&id) => {
                 return self.open_unshown_conversation(&id, None, window, cx);
             }
             // An agent that runs in the conversation view with no tab showing it opens there, not in a second agent.
@@ -1820,8 +1900,8 @@ impl AppWindow {
         cx.notify();
     }
 
-    fn stopped_chat_reads_its_conversation(&self, id: &str) -> bool {
-        crate::daemon::with_sessions(|d| d.items.get(id).is_some_and(|s| s["kind"] == "chat" && s["state"] == "stopped" && s["props"]["ktrlr.view"] == "conversation" && Offline::of(s).is_none()))
+    fn stopped_session_reads_its_conversation(&self, id: &str) -> bool {
+        crate::daemon::with_sessions(|d| d.items.get(id).is_some_and(|s| s["state"] == "stopped" && s["props"]["ktrlr.view"] == "conversation" && Offline::of(s).is_none()))
     }
 
     /// Gives the keyboard back to the focused pane.
@@ -1957,6 +2037,11 @@ fn terminal_row_body<E: ParentElement + Styled>(el: E, row: &Row, label: AnyElem
 /// callers' rows are already a `Stateful` with their own parts.
 fn tree_shape<E: ParentElement + Styled>(el: E, depth: usize) -> E {
     el.relative().mt(z(tree::SESSIONS.gap_above())).h(z(tree::ROW_HEIGHT)).pl(z(tree::SESSIONS.indent(depth))).pr(z(tree::SESSIONS.right())).gap(z(tree::SESSIONS.part_gap()))
+}
+
+/// An agent mid-turn: working, or waiting on the person inside its turn. Stopping it loses the turn.
+fn agent_busy(row: &Row) -> bool {
+    row.status.and_then(AgentStatus::parse).is_some_and(|s| matches!(s, AgentStatus::Working | AgentStatus::Blocked))
 }
 
 /// A stopped session's or chat's zzz in the status column, dim like its row, with "Stopped" on hover.

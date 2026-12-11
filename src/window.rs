@@ -981,6 +981,8 @@ pub struct AppWindow {
     session_tree_by_keyboard: crate::ui::list_nav::ByKeyboard,
     /// The tree row being renamed in place.
     tree_rename: Option<session_tree::TreeRename>,
+    /// A busy main agent's row that asks "Stop the agent?" before its x stops the session.
+    tree_stop_ask: Option<session_tree::StopAsk>,
     /// Where each terminal row of the session tree was drawn, so a drag can lift the whole row.
     tree_rows: crate::ui::Anchors,
 }
@@ -1206,6 +1208,7 @@ impl AppWindow {
             sidebar_tab: None,
             tree_keyboard_back: false,
             tree_rename: None,
+            tree_stop_ask: None,
             tree_rows: Default::default(),
         };
         if let Some(saved) = &w.initial_view {
@@ -17725,6 +17728,106 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(fake.calls.lock().unwrap().as_slice(), [("session.stop".to_owned(), json!({ "session": "c-1" }))], "nothing reached the daemon but the chat's stop");
         assert!(fake.risked.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn closing_a_main_agents_row_stops_its_session_and_asks_first_while_it_works() {
+        in_own_process("main_agent_row_close");
+    }
+
+    /// t-ispv3uah (Hayden picked option D): the x on a session's main agent row stops the session, since closing only its
+    /// view left the agent running and the row in place. An idle agent stops at once; a busy one asks in its row first,
+    /// and Keep or Esc leaves it running. Once the session stopped, the row stays gone.
+    #[gpui::test]
+    fn main_agent_row_close(cx: &mut gpui::TestAppContext) {
+        use crate::sessions::tree::NodeId;
+        use serde_json::json;
+        if !running_alone("main_agent_row_close") {
+            return;
+        }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        let session = |state: &str, status: &str| {
+            json!({"id": "s-1", "name": "app", "kind": "code", "state": state, "status": status, "path": "/r/app", "repo": "a/app", "terminals": [], "refuses": [],
+                "launch": {"agent": "claude"}, "props": {"ktrlr.view": "conversation"}})
+        };
+        let fake = FakeCalls::new();
+        view.update(cx, |this, _| this.session_calls = fake.clone());
+        fn draw(cx: &mut gpui::VisualTestContext) {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
+            draw(cx);
+            let at = cx.debug_bounds(selector).unwrap_or_else(|| panic!("no {selector:?}")).center();
+            cx.simulate_click(at, Default::default());
+            cx.run_until_parked();
+        }
+        const ROW: &str = "sessions-row-t\0conversation\0s-1\0";
+        const CLOSE: &str = "sessions-close-t\0conversation\0s-1\0";
+        const ASKS: &str = "sessions-stop-t\0conversation\0s-1\0";
+        const KEEP: &str = "sessions-stop-keep-t\0conversation\0s-1\0";
+        let stops = |fake: &std::sync::Arc<FakeCalls>| fake.calls.lock().unwrap().iter().filter(|(name, args)| name == "session.stop" && args["session"] == "s-1").count();
+
+        crate::daemon::set_sessions_for_test(vec![session("active", "idle")]);
+        click(cx, CLOSE);
+        assert_eq!(stops(&fake), 1, "an idle agent's x stops its session at once: {:?}", fake.calls.lock().unwrap());
+        assert!(view.update(cx, |this, _| this.tree_stop_ask.is_none()));
+
+        crate::daemon::set_sessions_for_test(vec![session("stopped", "idle")]);
+        draw(cx);
+        assert!(cx.debug_bounds(ROW).is_none(), "a stopped session's agent row does not come back");
+        assert!(cx.debug_bounds("sessions-row-s\0s-1").is_some(), "the session stays, stopped");
+
+        fake.calls.lock().unwrap().clear();
+        crate::daemon::set_sessions_for_test(vec![session("active", "working")]);
+        click(cx, CLOSE);
+        draw(cx);
+        assert_eq!(stops(&fake), 0, "a busy agent's x asks before it stops anything");
+        assert!(cx.debug_bounds(ASKS).is_some() && cx.debug_bounds(KEEP).is_some(), "the row asks with Keep and Stop");
+        click(cx, KEEP);
+        draw(cx);
+        assert_eq!(stops(&fake), 0, "Keep leaves the agent running");
+        assert!(cx.debug_bounds(ASKS).is_none() && cx.debug_bounds(ROW).is_some(), "Keep puts the row back as it was");
+
+        click(cx, CLOSE);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(stops(&fake), 0, "Esc keeps it too");
+        assert!(view.update(cx, |this, _| this.tree_stop_ask.is_none()));
+
+        click(cx, CLOSE);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(stops(&fake), 1, "Enter stops it");
+
+        crate::daemon::set_sessions_for_test(vec![session("stopped", "idle")]);
+        view.update(cx, |this, _| this.documents.entry(String::new()).or_default().available = true);
+        click(cx, "sessions-row-s\0s-1");
+        let reopened = view.update(cx, |this, _| {
+            this.model
+                .space("s-1")
+                .into_iter()
+                .flat_map(|s| s.tabs.iter().flat_map(|t| t.root.panes()))
+                .any(|n| matches!(n.content(), Some(super::Content::View { view, .. }) if view == crate::conversation_view::VIEW))
+        });
+        assert!(reopened, "a click on the stopped code session opens its conversation read-only, as a stopped chat's does");
+        assert_eq!(stops(&fake), 1, "and starts nothing");
+        assert!(!fake.calls.lock().unwrap().iter().any(|(name, _)| name == "session.start"), "{:?}", fake.calls.lock().unwrap());
+
+        // A terminal-view main agent stops its session the same way; a shell and an agent opened beside it close as before.
+        crate::daemon::set_sessions_for_test(vec![json!({"id": "s-2", "name": "api", "kind": "code", "state": "active", "path": "/r/api", "repo": "a/api", "refuses": [],
+            "terminals": [{"name": "claude", "role": "agent", "address": "t1", "slot": "main"}, {"name": "zsh", "role": "shell", "address": "t2"}, {"name": "claude-2", "role": "agent", "address": "t3", "slot": "extra"}]})]);
+        view.update(cx, |this, _| {
+            this.model.add_space("s-2", "api", "/r/api", crate::model::Tab::new("a", "", "pa", "t1"));
+            let tabs = &mut this.model.space_mut("s-2").unwrap().tabs;
+            tabs.push(crate::model::Tab::new("b", "", "pb", "t2"));
+            tabs.push(crate::model::Tab::new("c", "", "pc", "t3"));
+            let close = |pane: &str| this.tree_close_command(&NodeId::Terminal { session: "s-2".into(), pane: pane.into() });
+            assert_eq!(close("pa"), Some(("session.stop", json!({ "id": "s-2" }))), "the main agent's terminal stops its session");
+            assert_eq!(close("pb"), Some(("pane.close", json!({ "pane": "pb" }))), "a shell closes its pane");
+            assert_eq!(close("pc"), Some(("pane.close", json!({ "pane": "pc" }))), "an agent opened beside the main one closes its pane");
+        });
     }
 
     #[test]

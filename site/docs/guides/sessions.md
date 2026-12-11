@@ -74,6 +74,8 @@ ktrl session update <id> --name login-burst --add-tag security --remove-tag draf
 
 **Stop** ends the session's terminals and keeps its checkout and name. **Start** runs its agent and shells again in the same checkout, with no prompt. The agent continues the conversation it had, in its terminal or in the Conversation View. **Start agent** after the agent exits continues it too. A second agent beside a running one starts a new conversation, and Start brings it back too, on its own conversation. A second agent you closed or that exited before the stop stays closed.
 
+The **x** on the agent's row under the session in the sidebar stops the session too. If the agent is working or waiting on you, the row asks **Stop the agent?** first: **Stop** (or Enter) stops it, **Keep** (or Esc) leaves it running. A stopped session dims and moves to the bottom of its group. Click it to read its conversation; that does not start it. Send a message or click **Start** to continue.
+
 Hover an agent's tab to see which conversation it has: its first message and when it was last used.
 
 After `/clear` in a Claude terminal, the next Start continues the new conversation, not the cleared one. Ktrlr adds a small plugin to the Claude terminals it starts, and the plugin reports the new conversation.
