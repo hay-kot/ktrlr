@@ -251,11 +251,6 @@ fn same_report(a: &Option<Status>, b: &Option<Status>) -> bool {
     fields(a) == fields(b)
 }
 
-/// Core leaves `state` out of some records (a `labels` event's own): those count as live.
-fn is_live(terminal: &Terminal) -> bool {
-    terminal.state.is_empty() || terminal.state == "live"
-}
-
 /// A free function so a caller can read it while it holds a mutable borrow of the board's terminals.
 fn first_value<'a>(keys: &[String], terminal: &'a Terminal) -> Option<&'a String> {
     keys.iter().find_map(|key| terminal.labels.get(key))
@@ -281,8 +276,8 @@ impl StatusBoard {
         let mut out = Vec::new();
         match change {
             Change::Snapshot(terminals) => {
-                self.ended = terminals.iter().filter(|t| !is_live(t)).map(|t| t.address.clone()).collect();
-                let fresh: Vec<&Terminal> = terminals.iter().filter(|t| self.value_of(t).is_some() && is_live(t)).collect();
+                self.ended = terminals.iter().filter(|t| !t.is_live()).map(|t| t.address.clone()).collect();
+                let fresh: Vec<&Terminal> = terminals.iter().filter(|t| self.value_of(t).is_some() && t.is_live()).collect();
                 let gone: Vec<String> = self.terminals.keys().filter(|a| !fresh.iter().any(|t| &t.address == *a)).cloned().collect();
                 for address in gone {
                     self.remove(&address, &mut out);
@@ -347,7 +342,7 @@ impl StatusBoard {
 
     /// A whole record: the terminal gains, keeps or loses the key.
     fn replace(&mut self, terminal: Terminal, out: &mut Vec<StatusChange>) {
-        if self.value_of(&terminal).is_some() && is_live(&terminal) && !self.ended.contains(&terminal.address) {
+        if self.value_of(&terminal).is_some() && terminal.is_live() && !self.ended.contains(&terminal.address) {
             self.upsert(terminal, out);
         } else {
             self.remove(&terminal.address.clone(), out);

@@ -97,7 +97,7 @@ impl Tracker {
             Change::Snapshot(terminals) => {
                 let quiet = !self.primed;
                 self.primed = true;
-                self.terminals.retain(|address, _| terminals.iter().any(|t| &t.address == address && is_live(t)));
+                self.terminals.retain(|address, _| terminals.iter().any(|t| &t.address == address && t.is_live()));
                 for t in terminals {
                     self.record(t, quiet, &mut raised);
                 }
@@ -141,7 +141,7 @@ impl Tracker {
 
     fn record(&mut self, t: &Terminal, quiet: bool, raised: &mut Vec<Raised>) {
         // A finished terminal's status clears with its program; that is not an agent that stopped.
-        if !is_live(t) {
+        if !t.is_live() {
             self.terminals.remove(&t.address);
             return;
         }
@@ -161,10 +161,6 @@ impl Tracker {
         }
         self.terminals.insert(t.address.clone(), now);
     }
-}
-
-fn is_live(t: &Terminal) -> bool {
-    t.state.is_empty() || t.state == "live"
 }
 
 fn raise(address: &str, t: &Tracked, alert: Alert) -> Raised {

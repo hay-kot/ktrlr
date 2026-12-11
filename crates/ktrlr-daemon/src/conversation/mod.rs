@@ -1240,7 +1240,7 @@ fn send_when_ready(inner: &Arc<Inner>, address: String, text: String) {
                     }
                     return;
                 }
-                Ok(t) if !agent_sessions::is_live(&t) => return,
+                Ok(t) if !t.is_live() => return,
                 Err(e) if e.kind() == ErrorKind::NotFound => return,
                 _ => {}
             }
@@ -2449,8 +2449,7 @@ fn adopt(inner: &Arc<Inner>, caller: Option<&Caller>, input: ConversationAdoptIn
     let wanted = input.terminal.as_deref().unwrap_or_default();
     let short = |address: &str| address.rsplit('/').next().unwrap_or(address).to_owned();
     let live = agent_sessions::live_terminals(inner, &session);
-    let Some(terminal) = live.iter().find(|t| agent_sessions::is_live(t) && t.labels.get(sessions::view::ROLE_LABEL).is_some_and(|r| r == Role::Agent.as_str()) && short(&t.address) == short(wanted))
-    else {
+    let Some(terminal) = live.iter().find(|t| t.is_live() && t.labels.get(sessions::view::ROLE_LABEL).is_some_and(|r| r == Role::Agent.as_str()) && short(&t.address) == short(wanted)) else {
         return Err(RpcError::new(ErrorKind::NotFound, format!("session {} has no running agent terminal {wanted}", session.id)));
     };
     let name = terminal.labels.get(TERMINAL_LABEL).cloned().unwrap_or_default();

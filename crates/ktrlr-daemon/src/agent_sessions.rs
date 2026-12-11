@@ -117,7 +117,7 @@ pub(crate) fn view(state: &State, session: &Session) -> SessionView {
             let about = state.live.about.get(&t.address).cloned();
             SessionTerminal { context: state.live.context.get(&t.address).cloned(), input: state.live.input.get(&t.address).cloned(), conversation, conversation_off, about, ..row }
         };
-        state.live.terminals.get(&session.id).map(|ts| ts.iter().filter(|t| t.state.is_empty() || t.state == "live").map(with_context).collect()).unwrap_or_default()
+        state.live.terminals.get(&session.id).map(|ts| ts.iter().filter(|t| t.is_live()).map(with_context).collect()).unwrap_or_default()
     } else {
         Vec::new()
     };
@@ -150,25 +150,21 @@ pub(crate) fn publish(state: &mut State, session: &Session, kind: &str) -> Sessi
     current
 }
 
-pub(crate) fn is_live(t: &Terminal) -> bool {
-    t.state.is_empty() || t.state == "live"
-}
-
 /// The session's main agent terminal among `terminals`: the live one labelled main, else (started before the label)
 /// the first live agent terminal with no slot label. An extra agent is never the main one, even once the main one
 /// has closed.
 pub(crate) fn main_agent(terminals: &[Terminal]) -> Option<&Terminal> {
-    let agents = || terminals.iter().filter(|t| is_live(t) && t.labels.get(ROLE_LABEL).is_some_and(|r| r == Role::Agent.as_str()));
+    let agents = || terminals.iter().filter(|t| t.is_live() && t.labels.get(ROLE_LABEL).is_some_and(|r| r == Role::Agent.as_str()));
     agents().find(|t| t.labels.get(AGENT_SLOT_LABEL).is_some_and(|s| s == MAIN_AGENT_SLOT)).or_else(|| agents().find(|t| !t.labels.contains_key(AGENT_SLOT_LABEL)))
 }
 
 /// The live agent terminal named `name` among `terminals`.
 pub(crate) fn agent_terminal<'a>(terminals: &'a [Terminal], name: &str) -> Option<&'a Terminal> {
-    terminals.iter().find(|t| is_live(t) && t.labels.get(ROLE_LABEL).is_some_and(|r| r == Role::Agent.as_str()) && t.labels.get(TERMINAL_LABEL).is_some_and(|n| n == name))
+    terminals.iter().find(|t| t.is_live() && t.labels.get(ROLE_LABEL).is_some_and(|r| r == Role::Agent.as_str()) && t.labels.get(TERMINAL_LABEL).is_some_and(|n| n == name))
 }
 
 fn has_live(terminals: Option<&Vec<Terminal>>) -> bool {
-    terminals.is_some_and(|ts| ts.iter().any(is_live))
+    terminals.is_some_and(|ts| ts.iter().any(Terminal::is_live))
 }
 
 /// Replaces the live terminals and publishes every session whose view moved.
@@ -202,7 +198,7 @@ fn set_live(state: &mut State, terminals: impl IntoIterator<Item = Terminal>) ->
 fn stop_ended(inner: &Arc<Inner>, ids: Vec<String>) {
     for id in ids {
         let Ok(session) = inner.state().sessions.get(&id) else { continue };
-        if session.state != SessionState::Active || live_terminals(inner, &session).iter().any(is_live) {
+        if session.state != SessionState::Active || live_terminals(inner, &session).iter().any(Terminal::is_live) {
             continue;
         }
         let mut state = inner.state();
@@ -511,7 +507,7 @@ struct ScreenReads {
 
 impl ScreenReads {
     fn follow<'a>(&mut self, inner: &Arc<Inner>, terminals: impl Iterator<Item = &'a Terminal>) {
-        let agents: Vec<&Terminal> = terminals.filter(|t| is_live(t) && t.labels.get(ROLE_LABEL).is_some_and(|r| r == Role::Agent.as_str())).collect();
+        let agents: Vec<&Terminal> = terminals.filter(|t| t.is_live() && t.labels.get(ROLE_LABEL).is_some_and(|r| r == Role::Agent.as_str())).collect();
         let mut due = Vec::new();
         for t in &agents {
             let mark = (t.status.as_ref().map(|s| s.state.clone()).unwrap_or_default(), t.turn);
@@ -1055,7 +1051,7 @@ pub(crate) fn start(inner: &Arc<Inner>, reference: &str) -> Result<SessionView, 
 /// conversation view holds it with no terminal: the main agent (`agent_name` of its command) or an extra
 /// (`props.conversations`).
 fn unique_name(session: &Session, taken: &[Terminal], wanted: &str) -> String {
-    let mut names: Vec<&str> = taken.iter().filter(|t| is_live(t)).filter_map(|t| t.labels.get(TERMINAL_LABEL).map(String::as_str)).collect();
+    let mut names: Vec<&str> = taken.iter().filter(|t| t.is_live()).filter_map(|t| t.labels.get(TERMINAL_LABEL).map(String::as_str)).collect();
     names.extend(session.props.get(CONVERSATIONS_PROP).and_then(Value::as_object).into_iter().flat_map(|m| m.keys().map(String::as_str)));
     let main = agent_name(session.launch.agent.as_deref().unwrap_or(DEFAULT_AGENT));
     if AgentView::of(&session.props) == AgentView::Conversation {
@@ -1071,7 +1067,7 @@ fn unique_name(session: &Session, taken: &[Terminal], wanted: &str) -> String {
 /// agent (in its terminal or in the conversation view) when it runs. A second process on one conversation would write
 /// over the first one's transcript.
 fn holds_conversation(session: &Session, taken: &[Terminal], main_runs: bool, id: &str) -> bool {
-    let extra = taken.iter().any(|t| is_live(t) && t.labels.get(AGENT_SESSION_LABEL).is_some_and(|held| held == id));
+    let extra = taken.iter().any(|t| t.is_live() && t.labels.get(AGENT_SESSION_LABEL).is_some_and(|held| held == id));
     extra || (main_runs && session.agent_session_id.as_deref() == Some(id))
 }
 

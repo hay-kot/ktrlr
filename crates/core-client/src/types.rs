@@ -110,6 +110,13 @@ pub struct Terminal {
     pub extra: Map<String, Value>,
 }
 
+impl Terminal {
+    /// Core leaves `state` out of some records (a `labels` event's own): those count as live.
+    pub fn is_live(&self) -> bool {
+        self.state.is_empty() || self.state == "live"
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct ReadResult {
     pub text: String,

@@ -141,7 +141,7 @@ fn wait(inner: &Arc<Inner>, run: &RunHandle, labels: &Labels, address: &str) -> 
         }
         match inner.terminals.list(labels, true) {
             Ok(all) => match all.iter().find(|t| t.address == address) {
-                Some(t) if t.state == "live" || t.state.is_empty() => {}
+                Some(t) if t.is_live() => {}
                 Some(t) => return Ended::Exited(t.exit_code),
                 None => return Ended::Closed,
             },
