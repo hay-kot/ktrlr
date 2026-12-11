@@ -4,7 +4,7 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::Path;
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ktrlr_cloud_proto::{Account, Health, Version};
 use ktrlr_cloud_server::Server;
@@ -97,11 +97,7 @@ async fn config_edits_apply_live_and_a_bad_edit_keeps_the_last_good_config() {
     tokio::time::timeout(PATIENCE, moved.wait_for(|a| *a == free)).await.expect("listen to move").unwrap();
     eventually("cloud.error to clear", async || !error_file.exists()).await;
     assert_eq!(get_async(free, "/healthz").await.unwrap().0, 200);
-    let start = Instant::now();
-    while get_async(first, "/healthz").await.is_ok() {
-        assert!(start.elapsed() < PATIENCE, "the old address still answers");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    eventually("the old address to stop answering", async || get_async(first, "/healthz").await.is_err()).await;
 
     // An address the server cannot take is a bad edit too: it stays where it is.
     let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

@@ -109,6 +109,7 @@ async fn a_failed_send_is_retried_and_fixing_the_relay_sends_at_once() {
     ask_code(&server, "ada@example.com");
     eventually("a failed attempt", async || outbox(&server).is_some_and(|(attempts, error, sent)| attempts >= 1 && error.is_some() && !sent)).await;
     let (attempts, ..) = outbox(&server).unwrap();
+    // timing: no retry may come within this window of the backoff
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(outbox(&server).unwrap().0, attempts, "the next try waits out the backoff");
 
@@ -136,6 +137,7 @@ async fn with_no_relay_mail_waits_and_dev_log_mail_turns_on_live() {
     write_config(dir.path(), &config(""));
     let server = Server::start(dir.path(), None).await.unwrap();
     ask_code(&server, "ada@example.com");
+    // timing: the mail must stay untouched within this window
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(outbox(&server), Some((0, None, false)), "with nowhere to send, the mail waits untouched");
 

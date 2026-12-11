@@ -528,8 +528,6 @@ fn the_daemon_writes_files_through_write_atomic() {
 /// line above, and then does not count. These may only shrink.
 const TIMED_WAITS: &[(&str, usize, usize)] = &[
     ("crates/cloud-server/src/config.rs", 2, 0),
-    ("crates/cloud-server/tests/mail.rs", 2, 0),
-    ("crates/cloud-server/tests/server.rs", 1, 0),
     ("crates/core-client/src/watch.rs", 1, 0),
     ("crates/gitdiff/src/run.rs", 1, 0),
     ("crates/gitdiff/tests/targets.rs", 1, 0),
