@@ -2,11 +2,13 @@
 
 ## [Unreleased]
 
+## [0.1.264] - 2026-12-11
+
 ### Workflows
 
 #### Features
 
-- [CLI only] `ktrl workflow change` adds, removes, wires and moves a workflow's nodes in one write, with the same checks as `ktrl workflow put`. A new node gets a free id and fields that pass the checks. The file is written again from its graph: keys keep a fixed order, scripts and other text over several lines stay `|` blocks, and comments are dropped. `ktrl workflow node_types` lists the node types a machine runs. The workflow view's node palette uses both.
+- `ktrl workflow change` adds, removes, wires and moves a workflow's nodes in one write, with the same checks as `ktrl workflow put`. A new node gets a free id and fields that pass the checks. The file is written again from its graph: keys keep a fixed order, scripts and other text over several lines stay `|` blocks, and comments are dropped. `ktrl workflow node_types` lists the node types a machine runs. The workflow view's node palette uses both.
 - A workflow tab has a **Nodes** palette on the left: the node types of the workflow's machine in groups, with a filter. Drag a type onto the graph, or double-click it, to add that node to the workflow file. Cmd-Z (Ctrl-Z off macOS) takes the last added node back. The palette's right edge resizes it, and the header's palette button hides it.
 
 ## [0.1.263] - 2026-12-11
