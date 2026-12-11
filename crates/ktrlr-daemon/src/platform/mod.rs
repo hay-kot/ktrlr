@@ -46,6 +46,7 @@ pub fn run(paths: Paths) -> anyhow::Result<()> {
     // backlog for its hello reply. A socket that is missing while daemon.lock is held made the next starter spawn a daemon that
     // lost the lock and exited.
     let listener = Listener::bind(&paths.socket)?;
+    os::make_socket_private(&paths.socket)?;
     let log = crate::init_logging(&crate::Config::default());
     let mut options = DaemonOptions::new(paths.clone());
     options.on_config = Some(std::sync::Arc::new(move |config| log.apply(config)));

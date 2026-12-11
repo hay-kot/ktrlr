@@ -14,9 +14,23 @@ pub(super) fn socket_path_len(socket: &Path) -> usize {
     socket.as_os_str().as_bytes().len()
 }
 
+/// Makes the folder, or narrows one that exists, to 0700. A folder another user owns (`KTRLR_SOCKET` in a shared place) keeps
+/// its mode: changing it is not ours to do, and the socket's own mode still protects the socket.
 pub(super) fn create_private_dir(path: &Path) -> io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(path)
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(path)?;
+    let meta = std::fs::metadata(path)?;
+    // SAFETY: geteuid has no failure mode.
+    if meta.uid() == unsafe { libc::geteuid() } && meta.permissions().mode() & 0o077 != 0 {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+/// Connecting to a socket needs write permission on it, so 0600 keeps other users out whatever the umask was at bind.
+pub(super) fn make_socket_private(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
 }
 
 /// The process at the other end of a connection, for `debug.stats` to find the apps.
@@ -100,5 +114,22 @@ mod tests {
         assert!(unsafe { libc::kill(pid as libc::pid_t, 0) } == 0);
         child.wait().unwrap();
         assert!(!alive(pid));
+    }
+
+    #[test]
+    fn the_run_folder_and_socket_are_private_whatever_the_umask_left() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        std::fs::create_dir(&run).unwrap();
+        std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o755)).unwrap();
+        create_private_dir(&run).unwrap();
+        assert_eq!(mode(&run), 0o700, "an existing folder is narrowed too");
+        let socket = run.join("s.sock");
+        let _listener = Listener::bind(&socket).unwrap();
+        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o777)).unwrap();
+        make_socket_private(&socket).unwrap();
+        assert_eq!(mode(&socket), 0o600);
     }
 }

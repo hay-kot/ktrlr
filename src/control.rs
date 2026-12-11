@@ -16,6 +16,18 @@ fn socket() -> PathBuf {
     mods::app_dir().join("ktrlr.sock")
 }
 
+#[cfg(unix)]
+fn make_private(path: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+}
+
+// Windows has no modes; the socket inherits the profile folder's ACL.
+#[cfg(windows)]
+fn make_private(_path: &std::path::Path) -> std::io::Result<()> {
+    Ok(())
+}
+
 /// Serves the socket for this window. A live socket means another window owns this home.
 pub fn listen(tx: async_channel::Sender<Request>) {
     let path = socket();
@@ -28,6 +40,10 @@ pub fn listen(tx: async_channel::Sender<Request>) {
         Ok(l) => l,
         Err(e) => return tracing::warn!("cannot serve {}: {e}", path.display()),
     };
+    // The socket drives the whole window; connecting needs write permission, so 0600 keeps other users out whatever the umask.
+    if let Err(e) = make_private(&path) {
+        tracing::warn!("cannot make {} private: {e}", path.display());
+    }
     let _ = std::thread::Builder::new().name("ktrlr-control".into()).spawn(move || {
         for stream in listener.incoming().flatten() {
             let tx = tx.clone();
@@ -255,6 +271,20 @@ pub fn fail(message: &str) -> i32 {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_control_socket_is_private_whatever_the_umask_left() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("ktrlr-ctl-mode-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ktrlr.sock");
+        let _ = std::fs::remove_file(&path);
+        let _listener = UnixListener::bind(&path).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o777)).unwrap();
+        make_private(&path).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_control_request_is_named_by_its_command_or_first_key() {

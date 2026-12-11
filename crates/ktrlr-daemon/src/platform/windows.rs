@@ -24,6 +24,11 @@ pub(super) fn create_private_dir(path: &Path) -> io::Result<()> {
     std::fs::create_dir_all(path)
 }
 
+/// Windows has no modes; the socket inherits the profile folder's ACL.
+pub(super) fn make_socket_private(_path: &Path) -> io::Result<()> {
+    Ok(())
+}
+
 /// Whether `pid` still runs. A process that has exited signals its handle, so
 /// one that is gone but still held open by someone counts as gone.
 pub(super) fn alive(pid: u32) -> bool {
