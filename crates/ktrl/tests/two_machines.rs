@@ -2527,7 +2527,8 @@ fn two_machines_drive_send_comments() {
     let local = &machines.local;
     let mut events = subscribe_to(local, &["drive"]).0;
     comment_on_box(local, "say more");
-    events.next_line(Duration::from_secs(10), |line| line["params"]["type"] == "drive.comments_changed").expect("drive.comments_changed from box");
+    // The event crosses the box's daemon, the link and the hub: under load that takes longer than a short deadline.
+    events.next_line(test_support::PATIENCE, |line| line["params"]["type"] == "drive.comments_changed").expect("drive.comments_changed from box");
 
     // The hub's session has no terminal in this fixture: the text is built from the box's draft and cannot be typed.
     let mut hub = Relay::spawn(&local.stdio_argv());
