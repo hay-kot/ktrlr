@@ -2279,7 +2279,6 @@ impl DiffView {
         div()
             .id((key, f))
             .debug_selector(move || format!("{key}-{f}"))
-            .group(FILE_HEADER)
             .flex()
             .items_center()
             .gap(z(8.0))
@@ -2318,12 +2317,6 @@ impl DiffView {
             .child(self.viewed_box(f, &file.path, cx))
     }
 
-    /// Shows a header's hover buttons also on the file the keys went to, so the keyboard's place shows what the pointer finds.
-    /// It reads `cursor`, not `key_file`: a header draws inside the list, which must not read its own scroll while it draws.
-    fn header_action(&self, f: usize, element: Stateful<Div>) -> Stateful<Div> {
-        if self.cursor == Some(f) || self.file_menu.is_some_and(|m| m.file == f) { element } else { ui::hover_only(element, FILE_HEADER) }
-    }
-
     /// Comment on the whole file: the same box as a line comment, drawn under the header.
     fn file_comment_button(&self, key: &'static str, f: usize, file: &ChangedFile, cx: &mut Context<Self>) -> Stateful<Div> {
         let path = file.path.clone();
@@ -2338,7 +2331,7 @@ impl DiffView {
                 this.comment_on_file(&path, window, cx);
             }))
             .child(ui::icon_button((SharedString::from(format!("{key}-comment-icon")), f), Icon::Chat, false));
-        self.header_action(f, button)
+        button
     }
 
     /// ⋮: the file's menu, hung from the button. Right-click on the header opens the same menu at the pointer.
@@ -2364,7 +2357,7 @@ impl DiffView {
             }))
             .child(ui::icon_button((SharedString::from(format!("{key}-menu-icon")), f), Icon::MoreVertical, self.file_menu.is_some_and(|m| m.file == f)))
             .child(self.anchors.track(anchor));
-        self.header_action(f, button)
+        button
     }
 
     /// A key press while the Send or file menu is open, unless a field has the keyboard. Answers whether the menu took it.
@@ -2919,8 +2912,6 @@ fn row_coord(row: &Row) -> (Side, u32) {
 /// A row's pointer handlers and whether a selection covers it.
 const ROW_GROUP: &str = "diff-row";
 
-/// A file header's hover group: its buttons show while the pointer is on it.
-const FILE_HEADER: &str = "diff-file-header";
 
 /// The Markdown key of a person's comment. A draft's text changes when the person edits it, so the key carries the text too and
 /// an edit draws a new view.

@@ -29,6 +29,7 @@
 
 #### Fixes
 
+- A file's header in the diff shows its comment, Viewed and ⋮ buttons all the time, the same set as the header that stays at the top while you scroll. They used to show only on hover there.
 - Code in the diff, in review threads and in Drive's code viewer takes the new theme's colors when the theme or the system appearance changes. It used to keep the old theme's colors, so names and punctuation turned near-black on a dark theme or near-white on a light one.
 
 ## [0.1.248] - 2026-12-11
