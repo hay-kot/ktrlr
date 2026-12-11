@@ -42,6 +42,52 @@ pub struct Spec {
     pub want: Want,
 }
 
+/// What an install names: one plugin of a source, or a git repo alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    Spec(Spec),
+    /// A pasted git URL with an optional `#<ref>`: the repo is one plugin, or a collection to pick a plugin from.
+    Repo {
+        source: String,
+        want: Want,
+    },
+}
+
+/// Reads a bare git URL (`https://`, `ssh://`, `git://`, `file://`, `host.tld/owner/repo` or scp's `user@host:owner/repo`), then an
+/// optional `#<ref>`, as a repo; anything else as a spec ([`parse_spec`]).
+pub fn parse_target(text: &str) -> Result<Target, String> {
+    let text = text.trim();
+    let (base, git_ref) = match text.rfind('#') {
+        Some(at) => (&text[..at], Some(&text[at + 1..])),
+        None => (text, None),
+    };
+    if !is_bare_repo_url(base) {
+        return parse_spec(text).map(Target::Spec);
+    }
+    let want = match git_ref {
+        None => Want::Default,
+        Some("") => return Err(format!("{text:?} has an empty ref after the '#'")),
+        // git reads an argument that starts with '-' as an option.
+        Some(r) if r.starts_with('-') => return Err(format!("{text:?} has a ref that starts with '-'")),
+        Some(r) => Want::Ref(r.to_owned()),
+    };
+    Ok(Target::Repo { source: base.to_owned(), want })
+}
+
+fn is_bare_repo_url(text: &str) -> bool {
+    if SCHEMES.iter().any(|scheme| text.starts_with(scheme)) {
+        return true;
+    }
+    if !text.contains('@') {
+        let parts: Vec<&str> = text.split('/').collect();
+        return parts.len() >= 3 && parts[0].contains('.') && parts.iter().all(|part| !part.is_empty());
+    }
+    // scp's path always has an owner and a repo, so `plugin@known-source:1.0.0` stays a spec.
+    text.matches('@').count() == 1 && is_scp_like(text) && text.split_once(':').is_some_and(|(_, path)| path.contains('/'))
+}
+
+const SCHEMES: [&str; 5] = ["https://", "http://", "ssh://", "git://", "file://"];
+
 /// Reads `plugin@source`, `plugin@source:<semver>` or `plugin@source#<ref>`. The source is not resolved here.
 pub fn parse_spec(text: &str) -> Result<Spec, String> {
     let (plugin, rest) = text.split_once('@').ok_or_else(|| format!("{text:?} is not plugin@source: write for example graveyard@hay-kot"))?;
@@ -103,7 +149,6 @@ impl Location {
 
 /// Where a source is. The caller resolves bare names (`hay-kot`) first; one here is an error.
 pub fn locate(source: &str, home: &Path) -> Result<Location, String> {
-    const SCHEMES: [&str; 5] = ["https://", "http://", "ssh://", "git://", "file://"];
     if SCHEMES.iter().any(|scheme| source.starts_with(scheme)) || is_scp_like(source) {
         return Ok(Location::Git(source.to_owned()));
     }
@@ -244,26 +289,133 @@ fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
         .then_with(|| a.cmp(b))
 }
 
-/// A source's index as of a `Want`, with the commit it came from.
+/// What a source holds: a collection with its index, or one plugin at its top.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceKind {
+    Collection,
+    Plugin,
+}
+
+impl SourceKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SourceKind::Collection => "collection",
+            SourceKind::Plugin => "plugin",
+        }
+    }
+}
+
+/// What makes a folder a plugin when it has no index: the files and folders the plugin scan reads.
+pub const PLUGIN_MARKERS: [&str; 6] = [crate::MANIFEST_FILE, "workspaces", "workflows", "skills", "mods", "layouts"];
+
+/// A source's index as of a `Want`, with the commit it came from. A one-plugin source gets an index made up here, with one entry at
+/// folder `.` named after the repo or folder, so install, update and remove treat it as a collection of one.
 #[derive(Debug)]
 pub struct IndexAt {
     pub index: Index,
     pub text: String,
     pub commit: Option<String>,
+    pub kind: SourceKind,
+}
+
+/// The name a one-plugin source's plugin gets: the repo or folder name in plugin-name form.
+pub fn one_plugin_name(location: &Location) -> String {
+    let key = source_key(location);
+    let last = key.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or_default().to_lowercase();
+    let last = last.strip_suffix(".git").unwrap_or(&last);
+    let mut name = String::new();
+    for c in last.chars() {
+        if c.is_ascii_lowercase() || c.is_ascii_digit() {
+            name.push(c);
+        } else if !name.is_empty() && !name.ends_with('-') {
+            name.push('-');
+        }
+    }
+    let name = name.trim_end_matches('-');
+    match name {
+        "" => "plugin".to_owned(),
+        index::BUILT_IN => format!("{}-plugin", index::BUILT_IN),
+        name => name.to_owned(),
+    }
+}
+
+/// The index of a source whose top has `names`: its own, read by `read_own`, or one made up for a one-plugin source.
+fn index_of(location: &Location, names: &[String], home: &Path, read_own: impl FnOnce() -> Result<String, String>) -> Result<(Index, String, SourceKind), String> {
+    let source = location.describe();
+    if names.iter().any(|name| name == INDEX_FILE) {
+        let text = read_own()?;
+        let index = parse_index(&text, &source, home)?;
+        return Ok((index, text, SourceKind::Collection));
+    }
+    if !names.iter().any(|name| PLUGIN_MARKERS.contains(&name.as_str())) {
+        return Err(format!(
+            "{source} holds no plugin: it has no {INDEX_FILE} (a collection) and no {} at its top (one plugin)",
+            PLUGIN_MARKERS.iter().map(|m| if m.contains('.') { (*m).to_owned() } else { format!("{m}/") }).collect::<Vec<_>>().join(", ")
+        ));
+    }
+    let name = one_plugin_name(location);
+    let entry = serde_yaml::Mapping::from_iter([("name".into(), name.clone().into()), ("folder".into(), ".".into()), ("description".into(), format!("The plugin in {}", source_key(location)).into())]);
+    let document =
+        serde_yaml::Mapping::from_iter([("schema".into(), serde_yaml::Value::from(crate::SCHEMA)), ("name".into(), name.into()), ("plugins".into(), serde_yaml::Value::Sequence(vec![entry.into()]))]);
+    let text = serde_yaml::to_string(&document).map_err(|e| format!("cannot write the index of {source}: {e}"))?;
+    let index = parse_index(&text, &source, home)?;
+    Ok((index, text, SourceKind::Plugin))
 }
 
 pub fn read_index(location: &Location, plugin: &str, want: &Want, scratch: &Path, home: &Path) -> Result<IndexAt, String> {
     match remote_url(location, want)? {
         Some(url) => with_checkout(&url, plugin, want, scratch, |tmp, commit| {
-            let text = show_index(tmp, &url)?;
-            let index = parse_index(&text, &url, home)?;
-            Ok(IndexAt { index, text, commit: Some(commit.to_owned()) })
+            let (index, text, kind) = fetched_index(tmp, &url, location, home)?;
+            Ok(IndexAt { index, text, commit: Some(commit.to_owned()), kind })
         }),
         None => {
             let Location::Folder(dir) = location else { unreachable!("a git location always has a url") };
-            let (index, text) = read_folder_index(dir, home)?;
-            Ok(IndexAt { index, text, commit: folder_commit(dir) })
+            let (index, text, kind) = read_folder_index(location, dir, home)?;
+            Ok(IndexAt { index, text, commit: folder_commit(dir), kind })
         }
+    }
+}
+
+/// Hands `f` the source's index as of `want` and a folder where every plugin it can install is checked out, so the caller reads what
+/// each one adds before anything is installed or trusted. A version names one plugin's tag, so `want` is the default branch or a ref.
+pub fn with_offer<T>(location: &Location, want: &Want, scratch: &Path, home: &Path, f: impl FnOnce(&IndexAt, &Path) -> Result<T, String>) -> Result<T, String> {
+    if let Want::Version(version) = want {
+        return Err(format!("version {version} names one plugin's tag: read a source at its default branch or a ref"));
+    }
+    match remote_url(location, want)? {
+        Some(url) => with_checkout(&url, "", want, scratch, |tmp, commit| {
+            let (index, text, kind) = fetched_index(tmp, &url, location, home)?;
+            let mut specs: Vec<String> = index
+                .entries
+                .iter()
+                .filter_map(|parsed| match parsed {
+                    Parsed::Good(Entry { location: index::Location::Folder(folder), .. }) => Some(sparse_spec(folder)),
+                    _ => None,
+                })
+                .collect();
+            if !specs.is_empty() {
+                specs.sort();
+                specs.dedup();
+                let mut args = vec!["sparse-checkout", "set", "--no-cone"];
+                args.extend(specs.iter().map(String::as_str));
+                git(Some(tmp), &args, "limit the checkout to the plugin folders")?;
+                git(Some(tmp), &["-c", "advice.detachedHead=false", "-c", "core.autocrlf=false", "checkout", "-q", "FETCH_HEAD"], "check out the plugin folders")?;
+            }
+            f(&IndexAt { index, text, commit: Some(commit.to_owned()), kind }, tmp)
+        }),
+        None => {
+            let Location::Folder(dir) = location else { unreachable!("a git location always has a url") };
+            let (index, text, kind) = read_folder_index(location, dir, home)?;
+            f(&IndexAt { index, text, commit: folder_commit(dir), kind }, dir)
+        }
+    }
+}
+
+/// The sparse-checkout pattern for one plugin folder; `.` is the whole repo.
+fn sparse_spec(folder: &Path) -> String {
+    match folder_text(folder).as_str() {
+        "." | "" => "/*".to_owned(),
+        text => format!("/{text}/"),
     }
 }
 
@@ -305,11 +457,10 @@ fn fetch_into(location: &Location, plugin: &str, want: &Want, dest: &Path, scrat
     };
     let (commit, (entry_folder, entry_version, description, title), collection) = match remote_url(location, want)? {
         Some(url) => with_checkout(&url, plugin, want, scratch, |tmp, commit| {
-            let text = show_index(tmp, &url)?;
-            let index = parse_index(&text, &url, home)?;
+            let (index, _, _) = fetched_index(tmp, &url, location, home)?;
             let picked = pick(&index, plugin, &url, want, git_ref.as_deref())?;
             let folder = picked.0.clone();
-            let spec = format!("/{}/", folder_text(&folder));
+            let spec = sparse_spec(&folder);
             git(Some(tmp), &["sparse-checkout", "set", "--no-cone", &spec], "limit the checkout to the plugin folder")?;
             git(Some(tmp), &["-c", "advice.detachedHead=false", "-c", "core.autocrlf=false", "checkout", "-q", "FETCH_HEAD"], "check out the plugin folder")?;
             let from = tmp.join(&folder);
@@ -321,7 +472,7 @@ fn fetch_into(location: &Location, plugin: &str, want: &Want, dest: &Path, scrat
         })?,
         None => {
             let Location::Folder(dir) = location else { unreachable!("a git location always has a url") };
-            let (index, _) = read_folder_index(dir, home)?;
+            let (index, _, _) = read_folder_index(location, dir, home)?;
             let picked = pick(&index, plugin, &source, want, None)?;
             let from = dir.join(&picked.0);
             if !from.is_dir() {
@@ -382,11 +533,10 @@ fn parse_index(text: &str, source: &str, home: &Path) -> Result<Index, String> {
     index::parse(text, home).map_err(|reason| format!("{INDEX_FILE} in {source}: {reason}"))
 }
 
-fn read_folder_index(dir: &Path, home: &Path) -> Result<(Index, String), String> {
+fn read_folder_index(location: &Location, dir: &Path, home: &Path) -> Result<(Index, String, SourceKind), String> {
+    let names: Vec<String> = fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?.flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
     let file = dir.join(INDEX_FILE);
-    let text = fs::read_to_string(&file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
-    let index = parse_index(&text, &dir.display().to_string(), home)?;
-    Ok((index, text))
+    index_of(location, &names, home, || fs::read_to_string(&file).map_err(|e| format!("cannot read {}: {e}", file.display())))
 }
 
 fn folder_commit(dir: &Path) -> Option<String> {
@@ -450,9 +600,11 @@ fn with_checkout<T>(url: &str, plugin: &str, want: &Want, scratch: &Path, f: imp
     f(tmp, &commit)
 }
 
-fn show_index(tmp: &Path, source: &str) -> Result<String, String> {
-    git(Some(tmp), &["show", &format!("FETCH_HEAD:{INDEX_FILE}")], &format!("read {INDEX_FILE} in {source}"))
-        .map_err(|e| format!("{source} has no {INDEX_FILE}, so it is not a plugin collection ({e})"))
+/// The fetched commit's index, from the names at its top.
+fn fetched_index(tmp: &Path, url: &str, location: &Location, home: &Path) -> Result<(Index, String, SourceKind), String> {
+    let top = git(Some(tmp), &["ls-tree", "--name-only", "FETCH_HEAD"], &format!("list the top of {url}"))?;
+    let names: Vec<String> = top.lines().map(str::to_owned).collect();
+    index_of(location, &names, home, || git(Some(tmp), &["show", &format!("FETCH_HEAD:{INDEX_FILE}")], &format!("read {INDEX_FILE} in {url}")))
 }
 
 /// Runs git within `GIT_LIMIT` and returns stdout.
@@ -595,6 +747,102 @@ mod tests {
         {
             assert!(parse_spec(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_bare_git_url_is_a_repo_and_a_plugin_at_a_source_stays_a_spec() {
+        let repo = |text: &str| match parse_target(text).unwrap() {
+            Target::Repo { source, want } => (source, want),
+            Target::Spec(spec) => panic!("{text} read as a spec: {spec:?}"),
+        };
+        assert_eq!(repo("https://github.com/o/r"), ("https://github.com/o/r".into(), Want::Default));
+        assert_eq!(repo(" https://github.com/o/r.git#v1.2 "), ("https://github.com/o/r.git".into(), Want::Ref("v1.2".into())));
+        assert_eq!(repo("git@github.com:o/r.git"), ("git@github.com:o/r.git".into(), Want::Default));
+        assert_eq!(repo("git@gitlab.example.com:group/sub/r.git#main"), ("git@gitlab.example.com:group/sub/r.git".into(), Want::Ref("main".into())));
+        assert_eq!(repo("ssh://git@host:2222/o/r.git#0a1b2c3"), ("ssh://git@host:2222/o/r.git".into(), Want::Ref("0a1b2c3".into())));
+        assert_eq!(repo("github.com/o/r"), ("github.com/o/r".into(), Want::Default));
+        assert_eq!(repo("file:///srv/plugins.git"), ("file:///srv/plugins.git".into(), Want::Default));
+        for spec in ["graveyard@hay-kot", "graveyard@hay-kot:1.0.0", "graveyard@https://host/x.git#main", "graveyard@github.com/o/r", "graveyard@git@github.com:o/r.git:1.0.0"] {
+            assert!(matches!(parse_target(spec), Ok(Target::Spec(_))), "{spec}");
+        }
+        for bad in ["https://host/x#", "git@github.com:o/r.git#--upload-pack=x", "hay-kot", "relative/dir"] {
+            assert!(parse_target(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_one_plugin_source_is_named_after_its_repo() {
+        let name = |source: &str| one_plugin_name(&locate(source, &home()).unwrap());
+        assert_eq!(name("https://github.com/o/My_Plugin.git"), "my-plugin");
+        assert_eq!(name("git@github.com:o/graveyard"), "graveyard");
+        assert_eq!(name("https://github.com/o/ktrlr"), "ktrlr-plugin");
+        assert_eq!(name("/srv/--odd--name--/"), "odd-name");
+    }
+
+    /// A repo with a plugin at its top and no ktrlr-plugins.yaml.
+    fn one_plugin_repo(dir: &Path, home: &Path) -> PathBuf {
+        let repo = dir.join("Lab-Tools.git");
+        fs::create_dir_all(repo.join("workflows")).unwrap();
+        fs::write(repo.join("plugin.yaml"), "schema: 1\n").unwrap();
+        fs::write(repo.join("workflows/sweep.yaml"), "nodes: []\n").unwrap();
+        fs::write(repo.join("README.md"), "lab\n").unwrap();
+        sh(&repo, home, &["init", "-q", "-b", "main"]);
+        sh(&repo, home, &["add", "."]);
+        sh(&repo, home, &["commit", "-q", "-m", "one"]);
+        sh(&repo, home, &["checkout", "-q", "-b", "next"]);
+        fs::write(repo.join("workflows/sweep.yaml"), "nodes: [next]\n").unwrap();
+        sh(&repo, home, &["commit", "-q", "-am", "next"]);
+        sh(&repo, home, &["checkout", "-q", "main"]);
+        repo
+    }
+
+    #[test]
+    fn a_repo_that_is_one_plugin_installs_whole_at_a_ref() {
+        let f = fixture();
+        let repo = one_plugin_repo(f._dir.path(), &f.home);
+        let loc = Location::Git(format!("file://{}", repo.display()));
+        let at = read_index(&loc, "", &Want::Default, &f.scratch, &f.home).unwrap();
+        assert_eq!((at.kind, at.index.name.as_str()), (SourceKind::Plugin, "lab-tools"));
+        let got = fetch(&loc, "lab-tools", &Want::Ref("next".into()), &f.dest, &f.scratch, &f.home).unwrap();
+        assert_eq!((got.folder.as_str(), got.collection.as_str(), got.git_ref.as_deref()), (".", "lab-tools", Some("next")));
+        assert_eq!(fs::read_to_string(f.dest.join("workflows/sweep.yaml")).unwrap(), "nodes: [next]\n");
+        assert!(f.dest.join("README.md").is_file() && !f.dest.join(".git").exists());
+        assert_eq!(leftovers(&f.scratch), 0);
+
+        let folder = Location::Folder(repo.clone());
+        let same = fetch(&folder, "lab-tools", &Want::Default, &f.dest.with_file_name("folder"), &f.scratch, &f.home).unwrap();
+        assert_eq!(same.folder, ".");
+    }
+
+    #[test]
+    fn a_repo_with_no_plugin_says_what_it_looked_for_and_leaves_nothing() {
+        let f = fixture();
+        let repo = f._dir.path().join("notes");
+        fs::create_dir_all(&repo).unwrap();
+        fs::write(repo.join("README.md"), "just notes\n").unwrap();
+        sh(&repo, &f.home, &["init", "-q", "-b", "main"]);
+        sh(&repo, &f.home, &["add", "."]);
+        sh(&repo, &f.home, &["commit", "-q", "-m", "one"]);
+        let loc = Location::Git(format!("file://{}", repo.display()));
+        let e = fetch(&loc, "notes", &Want::Default, &f.dest, &f.scratch, &f.home).unwrap_err();
+        assert!(e.contains("holds no plugin") && e.contains(INDEX_FILE) && e.contains("plugin.yaml, workspaces/"), "{e}");
+        let e = with_offer(&loc, &Want::Default, &f.scratch, &f.home, |_, _| Ok(())).unwrap_err();
+        assert!(e.contains("holds no plugin"), "{e}");
+        assert!(!f.dest.exists());
+        assert_eq!(leftovers(&f.scratch), 0);
+    }
+
+    #[test]
+    fn an_offer_checks_out_every_plugin_folder_at_the_ref() {
+        let f = fixture();
+        let loc = Location::Git(format!("file://{}", f.repo.display()));
+        let seen = with_offer(&loc, &Want::Ref("graveyard-v0.1.0".into()), &f.scratch, &f.home, |at, root| {
+            Ok((at.kind, fs::read_to_string(root.join("graveyard/plugin.yaml")).unwrap(), root.join("other/plugin.yaml").is_file()))
+        })
+        .unwrap();
+        assert_eq!(seen, (SourceKind::Collection, "old\n".to_owned(), true));
+        assert!(with_offer(&loc, &Want::Version("0.1.0".into()), &f.scratch, &f.home, |_, _| Ok(())).is_err());
+        assert_eq!(leftovers(&f.scratch), 0);
     }
 
     #[test]
