@@ -275,10 +275,22 @@ fn spawn_daemon(paths: &Paths, launcher: &Launcher) -> Result<Child, RpcError> {
     command.spawn().map_err(|e| unavailable(format!("cannot start the ktrl daemon ({}): {e}", launcher.exe.display())))
 }
 
+/// The data home and `daemon.log` are made private here, before the daemon opens its stores in them: the daemon's own lockdown
+/// (`private_data`) runs only after that.
 fn open_log(paths: &Paths) -> io::Result<File> {
-    fs::create_dir_all(&paths.data_home)?;
+    let mut dir = fs::DirBuilder::new();
+    dir.recursive(true);
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        dir.mode(0o700);
+        options.mode(0o600);
+    }
+    dir.create(&paths.data_home)?;
     let path = paths.log();
-    let log = OpenOptions::new().create(true).append(true).open(&path)?;
+    let log = options.open(&path)?;
     if log.metadata()?.len() > LOG_LIMIT {
         log.set_len(0)?;
     }
@@ -339,5 +351,23 @@ fn lock_is_free(path: &Path) -> bool {
     match OpenOptions::new().write(true).open(path) {
         Ok(file) => file.try_lock().is_ok(),
         Err(_) => true,
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn the_daemon_log_and_a_new_data_home_are_private_from_the_start() {
+        let root = std::env::temp_dir().join(format!("ktrlr-open-log-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let data_home = root.join("data");
+        let paths = super::Paths { config_home: root.join("config"), data_home: data_home.clone(), run_dir: root.join("run"), socket: root.join("run/s.sock") };
+        super::open_log(&paths).unwrap();
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&data_home), 0o700);
+        assert_eq!(mode(&paths.log()), 0o600);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
