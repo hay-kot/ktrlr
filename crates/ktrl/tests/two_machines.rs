@@ -5184,6 +5184,21 @@ fn two_machines_conversation_switch() {
 
 #[cfg(unix)]
 #[test]
+fn two_machines_conversation_new() {
+    let c = Conversations::with_remote_conversation("c-1");
+    let renewed = c.ktrl("new", &[&Fixture::qualified()]);
+    assert_eq!((renewed["session"].as_str(), renewed["view"].as_str()), (Some("box/s-same0001"), Some("terminal")), "{renewed}");
+    let there = c.f.there();
+    let new_id = there["agent_session_id"].as_str().expect("the remote session holds the new conversation's id");
+    assert_ne!(new_id, "c-1", "{there}");
+    assert!(c.f.here()["agent_session_id"].is_null(), "the local session must not change");
+    let runs = std::fs::read_to_string(c.f.machines.remote.path("runs.log")).unwrap();
+    assert!(runs.contains("agent/claude") && runs.contains(new_id), "the remote core started claude on the new conversation: {runs}");
+    assert!(!c.f.machines.local.path("runs.log").exists(), "nothing started on the local machine");
+}
+
+#[cfg(unix)]
+#[test]
 fn two_machines_session_switch() {
     let c = Conversations::with_remote_conversation("c-1");
     let remote = &c.f.machines.remote;
