@@ -55,8 +55,8 @@ const GAP = 2;
 // sidebar mod's, so the list and the checks have one owner.
 const openMachineMenu = () => openOverlay({ mod: "sidebar", kind: "popup", width: 240, props: { menu: "machines" } });
 
-// All machines is a plain icon button. One machine picked is a chip in the accent's tint with the machine's name, as a
-// zoomed pane's "Show all panes" is: a window scoped to one machine must be obvious at a glance (t-v8yvywwi).
+// The picker is a plain icon button. One machine picked tints its icon with the accent, and the tooltip names the
+// machine: a scoped window shows at a glance without a wide pill in the bar (t-tvvh0y9b).
 function machineChip(t, stop) {
   const machine = shared("machine.scope")?.machine ?? null;
   const label = machine === null ? "All machines" : machine === "local" ? "This computer" : machine;
@@ -67,19 +67,13 @@ function machineChip(t, stop) {
   const said = link && !connected && link.error ? `${label}: ${state}. ${link.error}` : state ? `${label}: ${state}` : label;
   const tip = hint ? `${said} (${hint})` : said;
   const glyph = svg(`icons/ui/${machine === "local" ? "monitor" : "server"}.svg`).size(machine === null ? 15 : 14).flex_none();
-  const chip = h_flex().id("page-machine").flex_none().h(28).items_center().rounded(RADIUS.lg).cursor_pointer()
-    .accessibility_label(`Machine: ${label}`).tooltip(tip)
-    .on_mouse_down("left", stop).on_click(openMachineMenu);
-  if (machine === null) {
-    return chip.w(28).justify_center().text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).child(glyph);
-  }
-  return chip.max_w(160).px(8).gap(6).text_size(TEXT.body).text_color(t.foreground)
-    .bg(tint(t.accent, "wash")).border_1().border_color(tint(t.accent, "edge"))
-    .hover(s => s.bg(tint(t.accent, "fill")))
-    .child(glyph.text_color(t.accent))
-    .child(div().min_w(0).truncate().child(label))
-    // A remote machine's link: the rail badge's colours, and the words in the tooltip.
-    .when(Boolean(link), el => el.child(div().size(6).flex_none().rounded_full().bg(connected ? t.working : t.dim)));
+  return h_flex().id("page-machine").relative().flex_none().size(28).items_center().justify_center().rounded(RADIUS.lg)
+    .cursor_pointer().accessibility_label(`Machine: ${label}`).tooltip(tip)
+    .on_mouse_down("left", stop).on_click(openMachineMenu)
+    .text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
+    .child(machine === null ? glyph : glyph.text_color(t.accent))
+    // A remote machine's link: the rail badge's colours on the icon's corner, and the words in the tooltip.
+    .when(Boolean(link), el => el.child(div().absolute().top(5).right(5).size(6).rounded_full().bg(connected ? t.working : t.dim)));
 }
 
 export default class PageBar extends View {

@@ -159,8 +159,9 @@ test("the sidebar button folds a layout's sidebar node, or the page's own sideba
   expect(none.ran).toEqual([]);
 });
 
-// t-v8yvywwi: the picker sits at the bar's far right. All machines is an icon alone; one machine shows its name on the accent's tint.
-test("the machine picker is the last control: an icon for All machines, the name on a tint for one machine", async () => {
+// t-v8yvywwi: the picker sits at the bar's far right. t-tvvh0y9b: it is an icon alone in every scope; one machine tints the
+// icon with the accent and the tooltip names the machine.
+test("the machine picker is the last control: an icon alone, tinted with the accent for one machine", async () => {
   const texts = (el: Element): string[] => el.nodes.flatMap(n => typeof n === "string" ? [n] : n?.nodes ? texts(n) : []);
   const order = (row: Element) => row.nodes.map(n => (n?.nodes?.[0] as Element | undefined)?.calls?.id?.[0] ?? n?.calls?.id?.[0]);
 
@@ -173,8 +174,12 @@ test("the machine picker is the last control: an icon for All machines, the name
   expect(icon.calls.tooltip[0]).toContain("All machines");
   expect(icon.calls.tooltip[0]).toContain("M");
   expect(icon.calls.bg).toBeUndefined();
+  expect((icon.nodes[0] as Element).calls.text_color).toBeUndefined();
 
   const one = (await pageBar(tabs, { "machine.scope": { machine: "box" } }, { platform: "macos" })).render().findById("page-machine")!;
-  expect(texts(one)).toEqual(["box"]);
-  expect(String(one.calls.bg[0])).toContain("wash");
+  expect(texts(one)).toEqual([]);
+  expect(one.calls.tooltip[0]).toContain("box");
+  expect(one.calls.bg).toBeUndefined();
+  expect(one.calls.size[0]).toBe(28);
+  expect((one.nodes[0] as Element).calls.text_color).toBeDefined();
 });

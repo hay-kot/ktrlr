@@ -2504,12 +2504,13 @@ when the feature is on again; only closing a tab removes it.
   (`spaces()[].listed` whether it can list the space's terminals at all).
   The machine picker at the far right of the page bar, on every page, sets
   the window's machine scope: All machines (the default, an icon alone) or
-  one machine (the icon in the accent with the machine's name), with
+  one machine (the same icon button, its icon in the accent and the machine
+  named in its tooltip), with
   `machine.scope {"machine"?: "box"}` (no machine: every machine).
   `machine.menu` opens the picker (Cmd+Shift+M, Ctrl+Shift+M off macOS) and
   `machine.toggle` switches between All machines and the machine picked last
   (Cmd+Ctrl+M, Ctrl+Alt+M). The picker shows a remote machine's link: a dot
-  in the bar, its state beside it in the menu. The scope is the
+  on its icon, its state beside it in the menu. The scope is the
   window's, not a tab's: every page tab lists inside it, and a tab's own
   `machine:` term narrows further. It survives a restart, and mods read it as
   `shared("machine.scope")` (`{machine, last}`; `last` is the one machine picked

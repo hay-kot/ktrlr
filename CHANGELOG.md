@@ -14,6 +14,12 @@
 
 - The Tasks list is a table with ID, Title, Status, Tags, Parent, Session and Updated columns. Click a header to sort by it, again to reverse, and a third time to go back to the work order. Tasks stay under their parents, and a tab keeps its sort. Drag a header's edge to resize a column; the width is kept. A narrow list drops the less useful columns first.
 
+### Machines
+
+#### Improvements
+
+- With the window scoped to one machine, the page bar's machine picker stays a small icon button with its icon in yellow, instead of a wide pill with the machine's name. Hover it to see the machine.
+
 ## [0.1.250] - 2026-12-11
 
 ### Sessions

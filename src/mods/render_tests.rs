@@ -774,7 +774,8 @@ fn the_sections_menu_opens_with_no_row_highlighted_and_an_icon_per_section(cx: &
 
 /// t-ot2x2ch6: the page bar shows the window's machine scope (shared `machine.scope`) on every page, and its menu
 /// checks one choice and gives a machine that does not answer its link state. t-v8yvywwi: the picker sits at the
-/// bar's far right; All machines is an icon alone and one machine shows its name.
+/// bar's far right. t-tvvh0y9b: it is an icon alone in every scope, one machine tints it with the accent, and the
+/// tooltip names the machine.
 #[gpui::test]
 fn the_machine_picker_shows_the_windows_machine_scope(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
@@ -789,11 +790,11 @@ fn the_machine_picker_shows_the_windows_machine_scope(cx: &mut TestAppContext) {
         let bar = describe_with_values(cx, &staged, "mods/page-bar", values, None).unwrap();
         let picker = bar.find("page-machine").map(|at| &bar[at..]).unwrap_or_else(|| panic!("no picker: {bar}"));
         assert!(picker.contains(&format!(":tooltip[Str(\"{label}")), "{label}: {bar}");
-        if scope["machine"].is_string() {
-            assert!(picker.contains(&format!("text \"{label}\"")), "one machine shows its name: {bar}");
-        } else {
-            assert!(!bar.contains(&format!("text \"{label}\"")), "All machines is an icon alone: {bar}");
-        }
+        assert!(!bar.contains(&format!("text \"{label}\"")), "the picker is an icon alone: {bar}");
+        let picker_end = picker.find("page-bell").unwrap_or(picker.len());
+        let icon = picker[..picker_end].lines().find(|l| l.contains("svg \"icons/ui/")).unwrap_or_default();
+        let tinted = icon.contains(".text_color");
+        assert_eq!(tinted, scope["machine"].is_string(), "only one machine picked tints the icon: {picker}");
         assert!(bar.find("page-bell").is_some_and(|bell| bell < bar.find("page-machine").unwrap()), "the picker sits right of the bell: {bar}");
 
         let mut values = fixture(true, json!({"menu":"machines"}), updates("current", "current"));
