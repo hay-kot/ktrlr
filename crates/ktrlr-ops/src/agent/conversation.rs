@@ -520,11 +520,18 @@ impl Validate for ConversationSendIn {
         if self.text.trim().is_empty() && self.attachments.is_empty() {
             return Err(RpcError::new(ErrorKind::Invalid, "text is empty"));
         }
-        if let Some(path) = self.attachments.iter().find(|p| !std::path::Path::new(p.as_str()).is_absolute()) {
+        if let Some(path) = self.attachments.iter().find(|p| !absolute_on_any_os(p)) {
             return Err(RpcError::new(ErrorKind::Invalid, format!("attachment {path} is not an absolute path")));
         }
         Ok(())
     }
+}
+
+/// The paths are the session's machine's, which can run another OS than the one checking them, so this reads them as
+/// text instead of with `Path::is_absolute`.
+fn absolute_on_any_os(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    path.starts_with(['/', '\\']) || (bytes.len() > 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'/' | b'\\'))
 }
 
 pub struct ConversationSend;
@@ -1110,6 +1117,8 @@ mod tests {
         assert_eq!(valid::<ConversationSendIn>(json!({"session": "s", "attachments": ["/tmp/a.png"]})), Ok(()));
         assert_eq!(valid::<ConversationSendIn>(json!({"session": "s", "text": " "})), Err("text is empty".into()));
         assert_eq!(valid::<ConversationSendIn>(json!({"session": "s", "text": "hi", "attachments": ["a.png"]})), Err("attachment a.png is not an absolute path".into()));
+        assert_eq!(valid::<ConversationSendIn>(json!({"session": "s", "attachments": ["C:\\shots\\a.png", "\\\\box\\share\\b.png"]})), Ok(()));
+        assert_eq!(valid::<ConversationSendIn>(json!({"session": "s", "attachments": ["C:a.png"]})), Err("attachment C:a.png is not an absolute path".into()));
 
         assert_eq!(valid::<ConversationModeIn>(json!({"session": "s", "mode": "plan"})), Ok(()));
         assert_eq!(valid::<ConversationModeIn>(json!({"session": "s", "mode": " "})), Err("mode is empty".into()));

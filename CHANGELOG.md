@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Chats
+
+#### Fixes
+
+- A file sent to a chat on another machine is no longer refused when the two machines run different systems, such as a Windows computer sending `C:\shots\a.png` to a chat on a Mac, or the reverse.
+
 ### Drive
 
 #### Improvements
