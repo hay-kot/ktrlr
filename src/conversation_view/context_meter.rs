@@ -87,7 +87,7 @@ pub(super) fn meter(view: &Value) -> Option<AnyElement> {
             .flex()
             .flex_none()
             .items_center()
-            .gap(z(space::HAIR))
+            .gap(z(space::TIGHT))
             .h(z(20.0))
             .px(z(6.0))
             .text_size(z(tokens::text::CAPTION))
