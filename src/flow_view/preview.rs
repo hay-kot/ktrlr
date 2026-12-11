@@ -2,6 +2,8 @@
 
 use serde_json::Value;
 
+use crate::status::RunStatus;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct NodeRun {
     pub id: String,
@@ -48,15 +50,54 @@ impl Preview {
 }
 
 impl NodeRun {
-    /// The count line on the node's card.
+    /// The count line on the node's card. A node with no output (an inbox, a notification) counts the items that reached it.
     pub fn summary(&self) -> String {
         match self.kind.as_str() {
-            "deliver" => format!("{} {}", self.items.len(), if self.items.len() == 1 { "item" } else { "items" }),
+            _ if self.emitted.is_empty() => format!("{} {}", self.items.len(), if self.items.len() == 1 { "item" } else { "items" }),
             "script" => {
                 let out: Vec<String> = self.emitted.iter().map(|(count, _)| count.to_string()).collect();
                 format!("{} in \u{b7} {} out \u{b7} {} dropped", self.received, out.join("/"), self.dropped)
             }
             _ => format!("{} out", self.emitted.iter().map(|(count, _)| count).sum::<usize>()),
+        }
+    }
+}
+
+/// Where a node stands in the preview, as its card draws it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NodeState {
+    /// No preview has run.
+    Idle,
+    Running,
+    Done,
+    Failed,
+    /// The preview ran without reaching the node: nothing came in.
+    Skipped,
+}
+
+impl NodeState {
+    /// A node's state from the last preview. A node with an input that took nothing in was skipped; so was one the run left out.
+    pub fn of(preview: Option<&Preview>, previewing: bool, id: &str, has_input: bool) -> NodeState {
+        if previewing {
+            return NodeState::Running;
+        }
+        let Some(preview) = preview else { return NodeState::Idle };
+        match preview.of(id) {
+            None => NodeState::Skipped,
+            Some(run) if run.error.is_some() => NodeState::Failed,
+            Some(run) if has_input && run.received == 0 => NodeState::Skipped,
+            Some(_) => NodeState::Done,
+        }
+    }
+
+    /// The run status whose token and mark the card takes. A skipped node reads as a cancelled run.
+    pub fn run_status(self) -> Option<RunStatus> {
+        match self {
+            NodeState::Idle => None,
+            NodeState::Running => Some(RunStatus::Running),
+            NodeState::Done => Some(RunStatus::Succeeded),
+            NodeState::Failed => Some(RunStatus::Failed),
+            NodeState::Skipped => Some(RunStatus::Cancelled),
         }
     }
 }
@@ -85,5 +126,22 @@ mod tests {
         assert_eq!((split.logs.as_slice(), split.error.as_deref()), (&["hi".to_owned()][..], Some("boom")));
         assert_eq!(preview.of("prs").unwrap().emitted[0].1, [json!({ "id": "a#1" })]);
         assert!(preview.of("ghost").is_none());
+    }
+
+    #[test]
+    fn every_run_state_comes_from_the_preview_and_takes_its_run_status() {
+        let mut reply = reply();
+        reply["nodes"].as_array_mut().unwrap().push(json!({ "id": "idle", "kind": "deliver", "received": 0, "emitted": [], "dropped": 0, "logs": [], "error": null, "items": [] }));
+        let preview = Preview::from_reply(&reply);
+        let state = |id: &str, has_input: bool| NodeState::of(Some(&preview), false, id, has_input);
+        assert_eq!(NodeState::of(None, false, "prs", false), NodeState::Idle, "no preview yet");
+        assert_eq!(NodeState::of(Some(&preview), true, "prs", false), NodeState::Running, "a preview runs");
+        assert_eq!(state("prs", false), NodeState::Done, "a source takes nothing in and still ran");
+        assert_eq!(state("mine", true), NodeState::Done);
+        assert_eq!(state("split", true), NodeState::Failed, "a script error fails the node");
+        assert_eq!(state("idle", true), NodeState::Skipped, "nothing reached it");
+        assert_eq!(state("ghost", true), NodeState::Skipped, "the run left it out");
+        let statuses: Vec<Option<RunStatus>> = [NodeState::Idle, NodeState::Running, NodeState::Done, NodeState::Failed, NodeState::Skipped].iter().map(|s| s.run_status()).collect();
+        assert_eq!(statuses, [None, Some(RunStatus::Running), Some(RunStatus::Succeeded), Some(RunStatus::Failed), Some(RunStatus::Cancelled)]);
     }
 }

@@ -6,7 +6,8 @@
 
 use serde_json::{Map, Value, json};
 
-use crate::workflow::{self, NodeKind, Workflow};
+use crate::start::Start;
+use crate::workflow::{self, NodeKind, Source, Workflow};
 
 /// The keys of a node type in the order a workflow file writes them. `to_text` uses it, so a written file reads the same way every time.
 fn field_order(kind: &str) -> &'static [&'static str] {
@@ -35,6 +36,59 @@ pub fn ports(workflow: &Workflow) -> Value {
         ports.insert(node.id.clone(), json!({"inputs": inputs, "outputs": outputs}));
     }
     Value::Object(ports)
+}
+
+/// How each node of a workflow is drawn on a card: `{<node id>: {icon, label, summary}}`. `icon` is one of `pull-request`, `terminal`,
+/// `clock`, `code`, `inbox`, `bell`, `chat` or `play`, so a view draws a node without knowing its type.
+pub fn cards(workflow: &Workflow) -> Value {
+    let mut cards = Map::new();
+    for node in &workflow.nodes {
+        let (icon, label, summary) = card(&node.kind);
+        cards.insert(node.id.clone(), json!({"icon": icon, "label": label, "summary": summary}));
+    }
+    Value::Object(cards)
+}
+
+fn card(kind: &NodeKind) -> (&'static str, &'static str, String) {
+    match kind {
+        NodeKind::Source(Source::Github(github)) => ("pull-request", "GitHub search", format!("{} \u{b7} {}", github.query, short_duration(github.interval))),
+        NodeKind::Source(Source::Exec(exec)) => ("terminal", "Command", format!("{} \u{b7} {}", exec.command, short_duration(exec.interval))),
+        NodeKind::Source(Source::Cron(cron)) => ("clock", "Schedule", cron.schedule.clone()),
+        NodeKind::Script(script) => {
+            let lines = script.code.lines().filter(|line| !line.trim().is_empty()).count();
+            let outputs = if script.outputs == 1 { "1 output".to_owned() } else { format!("{} outputs", script.outputs) };
+            ("code", "Script", format!("{outputs} \u{b7} {lines} {}", if lines == 1 { "line" } else { "lines" }))
+        }
+        NodeKind::Deliver(deliver) => ("inbox", "Inbox", deliver.inbox.clone()),
+        NodeKind::Notify(notify) => ("bell", "Notification", notify.title.clone()),
+        NodeKind::Start(Start::Chat(chat)) => ("chat", "Chat", on_machine(&chat.workspace, chat.machine.as_deref())),
+        NodeKind::Start(Start::Session(session)) => {
+            let what = match &session.agent {
+                Some(agent) => format!("{agent} \u{b7} {}", session.remote),
+                None => session.remote.clone(),
+            };
+            ("play", "Session", on_machine(&what, session.machine.as_deref()))
+        }
+    }
+}
+
+fn on_machine(what: &str, machine: Option<&str>) -> String {
+    match machine {
+        Some(machine) => format!("{what} on {machine}"),
+        None => what.to_owned(),
+    }
+}
+
+/// `90s`, `5m`, `2h`, `1d`: the largest unit that divides the duration, so a poll interval reads as it was written.
+fn short_duration(duration: std::time::Duration) -> String {
+    let secs = duration.as_secs();
+    match secs {
+        0 => format!("{}ms", duration.as_millis()),
+        s if s % 86_400 == 0 => format!("{}d", s / 86_400),
+        s if s % 3_600 == 0 => format!("{}h", s / 3_600),
+        s if s % 60 == 0 => format!("{}m", s / 60),
+        s => format!("{s}s"),
+    }
 }
 
 /// The graph of a workflow text that parses. `fields` holds every key of the node as written, but `id`, `type`, `description` and `pos`.
@@ -447,5 +501,20 @@ mod tests {
     fn ports_follow_the_node_kind_and_the_scripts_outputs() {
         let workflow = workflow::parse("work", WORKFLOW).unwrap();
         assert_eq!(ports(&workflow), json!({"prs": {"inputs": 0, "outputs": 1}, "split": {"inputs": 1, "outputs": 2}, "mine": {"inputs": 1, "outputs": 0}}));
+    }
+
+    #[test]
+    fn each_node_gets_an_icon_a_label_and_a_summary_of_its_settings() {
+        let workflow = workflow::parse("work", WORKFLOW).unwrap();
+        let drawn = cards(&workflow);
+        assert_eq!(drawn["prs"], json!({"icon": "pull-request", "label": "GitHub search", "summary": "is:open is:pr \u{b7} 2m"}));
+        assert_eq!(drawn["split"], json!({"icon": "code", "label": "Script", "summary": "2 outputs \u{b7} 2 lines"}), "blank lines do not count");
+        assert_eq!(drawn["mine"]["icon"], "inbox");
+
+        let more = "nodes:\n  - id: builds\n    type: exec\n    command: ./list.sh\n    timeout: 30s\n    interval: 90s\n  - id: morning\n    type: cron\n    schedule: \"0 9 * * 1-5\"\n  - id: ping\n    type: notify\n    title: \"{{ title }}\"\nwires:\n  - from: builds\n    to: ping\n  - from: morning\n    to: ping\n";
+        let drawn = cards(&workflow::parse("more", more).unwrap());
+        assert_eq!(drawn["builds"]["summary"], "./list.sh \u{b7} 90s");
+        assert_eq!((drawn["morning"]["icon"].as_str(), drawn["morning"]["summary"].as_str()), (Some("clock"), Some("0 9 * * 1-5")));
+        assert_eq!((drawn["ping"]["icon"].as_str(), drawn["ping"]["summary"].as_str()), (Some("bell"), Some("{{ title }}")));
     }
 }

@@ -4,6 +4,7 @@
 use serde_json::{Map, Value};
 
 use super::geometry::{NodeShape, Point};
+use crate::ui::Icon;
 
 /// What a node does in the workflow, from its ports. It picks the tint of the node's edge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +45,33 @@ pub struct Node {
     pub description: Option<String>,
     /// The fields as the file wrote them: defaults are not filled in.
     pub fields: Map<String, Value>,
+    pub card: Card,
+}
+
+/// How the daemon says to draw a node (`cards` in `workflow.get`), so the view keeps no table of node types.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Card {
+    /// A name from the daemon's short list: `pull-request`, `terminal`, ...
+    pub icon: String,
+    /// The node type in words. The raw type when the daemon sent no card.
+    pub label: String,
+    pub summary: String,
+}
+
+impl Card {
+    pub fn icon(&self) -> Icon {
+        match self.icon.as_str() {
+            "pull-request" => Icon::PullRequest,
+            "terminal" => Icon::Terminal,
+            "clock" => Icon::Clock,
+            "code" => Icon::Code,
+            "inbox" => Icon::Inbox,
+            "bell" => Icon::Bell,
+            "chat" => Icon::Chat,
+            "play" => Icon::Play,
+            _ => Icon::Layers,
+        }
+    }
 }
 
 /// A wire between two nodes, by their index in `Graph::nodes`.
@@ -126,7 +154,11 @@ fn graph(reply: &Value) -> Graph {
                     let pos = node["pos"].as_array().and_then(|p| Some((p.first()?.as_f64()? as f32, p.get(1)?.as_f64()? as f32)));
                     let description = node["description"].as_str().filter(|d| !d.trim().is_empty()).map(str::to_owned);
                     let fields = node["fields"].as_object().cloned().unwrap_or_default();
-                    Node { id, node_type, kind: Kind::of(inputs, outputs), shape: NodeShape { pos, inputs, outputs }, description, fields }
+                    let card = &reply["cards"][id.as_str()];
+                    let text = |key: &str| card[key].as_str().unwrap_or_default().to_owned();
+                    let label = Some(text("label")).filter(|l| !l.is_empty()).unwrap_or_else(|| node_type.clone());
+                    let card = Card { icon: text("icon"), label, summary: text("summary") };
+                    Node { id, node_type, kind: Kind::of(inputs, outputs), shape: NodeShape { pos, inputs, outputs }, description, fields, card }
                 })
                 .collect()
         })
@@ -187,6 +219,16 @@ mod tests {
         assert_eq!(graph.nodes[1].shape.pos, None);
         assert_eq!((graph.nodes[1].shape.inputs, graph.nodes[1].shape.outputs), (1, 2));
         assert_eq!(graph.nodes[1].node_type, "script");
+    }
+
+    #[test]
+    fn a_card_comes_from_the_daemon_and_a_missing_one_falls_back_to_the_type() {
+        let mut reply = reply();
+        reply["cards"] = json!({ "prs": { "icon": "pull-request", "label": "GitHub search", "summary": "is:open \u{b7} 1m" }, "split": { "icon": "sparkles", "label": "Script", "summary": "" } });
+        let graph = Workflow::from_reply(&reply).graph.unwrap();
+        assert_eq!((graph.nodes[0].card.icon(), graph.nodes[0].card.label.as_str(), graph.nodes[0].card.summary.as_str()), (Icon::PullRequest, "GitHub search", "is:open \u{b7} 1m"));
+        assert_eq!(graph.nodes[1].card.icon(), Icon::Layers, "an icon the app does not know draws a generic one");
+        assert_eq!((graph.nodes[2].card.label.as_str(), graph.nodes[2].card.summary.as_str()), ("deliver", ""), "an older daemon sends no cards");
     }
 
     #[test]

@@ -372,6 +372,11 @@ pub const COMMANDS: &[Command] = &[
         "In a workflow tab (default: the focused one, else the only one), show or hide the descriptions panel so the graph takes the whole width. Every workflow tab shares the choice, and it is kept across restarts. Replies {shown}. The tab's panel button and B do the same.",
     ),
     cmd(
+        "workflow.preview",
+        &[opt("pane")],
+        "In a workflow tab (default: the focused one, else the only one), run Preview: `workflow.preview` of the daemon on the saved workflow, which saves nothing. Each node card then shows its run (done with its counts, failed with its error, or skipped when nothing reached it). Replies {started}: false while a preview already runs or the workflow has no graph. The tab's Preview button does the same.",
+    ),
+    cmd(
         "workflow.delete",
         &[req("workflow"), opt("confirmed")],
         "Delete a workflow (`workflow.delete` of the daemon): its file goes, the items it delivered stay in their inboxes, and its tabs close. workflow is `<machine>/<id>` or a bare `<id>` for this machine. A person confirms first unless confirmed is true; an agent's call deletes at once. A row's menu in the Workflows section does the same. Needs the inbox feature.",

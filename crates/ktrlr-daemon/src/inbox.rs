@@ -31,7 +31,7 @@ use ktrlr_ops::core::inbox::{
 };
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_ops::core::workflow::{
-    NodePorts, PreviewNode, PreviewPort, SourceRow, WorkflowCreate, WorkflowCreateIn, WorkflowCreateOut, WorkflowDelete, WorkflowDeleteIn, WorkflowDeleteOut, WorkflowGet, WorkflowGetIn,
+    NodeCard, NodePorts, PreviewNode, PreviewPort, SourceRow, WorkflowCreate, WorkflowCreateIn, WorkflowCreateOut, WorkflowDelete, WorkflowDeleteIn, WorkflowDeleteOut, WorkflowGet, WorkflowGetIn,
     WorkflowGetOut, WorkflowGraph, WorkflowList, WorkflowListIn, WorkflowListOut, WorkflowMigrate, WorkflowPreview, WorkflowPreviewIn, WorkflowPreviewOut, WorkflowPut, WorkflowPutIn, WorkflowPutOut,
     WorkflowRefresh, WorkflowRefreshIn, WorkflowRefreshOut, WorkflowRename, WorkflowRenameIn, WorkflowRow, WorkflowRun, WorkflowRunIn, WorkflowRunOut,
 };
@@ -1358,14 +1358,16 @@ fn workflow_get(inner: &Arc<Inner>, input: &WorkflowGetIn) -> Result<WorkflowGet
     let path = locate(inner, id).ok_or_else(|| no_workflow(inner, id))?.path;
     let text = read_workflow_file(inner, id, &path)?;
     let mut error = inner.state().inbox.errors.get(id).cloned();
-    let (graph, ports) = match graph::from_text(id, &text) {
+    let (graph, ports, cards) = match graph::from_text(id, &text) {
         Ok(graph) => {
-            let ports = workflow::parse(id, &text).map(|workflow| graph::ports(&workflow)).unwrap_or_default();
-            (Some(from_json::<WorkflowGraph>(graph)?), from_json::<BTreeMap<String, NodePorts>>(ports)?)
+            let parsed = workflow::parse(id, &text);
+            let ports = parsed.as_ref().map(graph::ports).unwrap_or_default();
+            let cards = parsed.as_ref().map(graph::cards).unwrap_or_default();
+            (Some(from_json::<WorkflowGraph>(graph)?), from_json::<BTreeMap<String, NodePorts>>(ports)?, from_json::<BTreeMap<String, NodeCard>>(cards)?)
         }
         Err(parse_error) => {
             error.get_or_insert(parse_error);
-            (None, BTreeMap::new())
+            (None, BTreeMap::new(), BTreeMap::new())
         }
     };
     let node_errors = {
@@ -1386,7 +1388,7 @@ fn workflow_get(inner: &Arc<Inner>, input: &WorkflowGetIn) -> Result<WorkflowGet
         }
         errors
     };
-    Ok(WorkflowGetOut { id: id.to_owned(), machine: LOCAL.to_owned(), path: absolute_path(&path), text, error, graph, ports, node_errors })
+    Ok(WorkflowGetOut { id: id.to_owned(), machine: LOCAL.to_owned(), path: absolute_path(&path), text, error, graph, ports, cards, node_errors })
 }
 
 fn workflow_put(inner: &Arc<Inner>, input: &WorkflowPutIn) -> Result<WorkflowPutOut, RpcError> {

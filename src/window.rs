@@ -8361,6 +8361,10 @@ impl AppWindow {
                 let r = self.diff_view_for(a).and_then(|view| view.update(cx, |v, cx| v.act(n, a, window, cx)));
                 self.answer(r);
             }
+            "workflow.preview" => {
+                let r = self.flow_view_for(a).map(|view| view.update(cx, |v, cx| json!({ "started": v.run_preview(cx) })));
+                self.answer(r);
+            }
             "workflow.panel" => {
                 let r = self.flow_view_for(a).map(|view| {
                     view.update(cx, |v, cx| {

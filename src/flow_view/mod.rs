@@ -20,12 +20,13 @@ use serde_json::{Value, json};
 
 use crate::daemon;
 use crate::settings::{self, color as c, z};
+use crate::status::RunStatus;
 use crate::ui::mono;
 use crate::ui::side_width::{Side, SideWidth, Size, Spec};
 use crate::ui::{self, Button, ButtonKind, Icon};
-use geometry::{FIT_PADDING, MAX_ZOOM, MIN_ZOOM, NODE_WIDTH, NodeShape, Point, Viewport, ZOOM_STEP};
+use geometry::{FIT_PADDING, MAX_ZOOM, MIN_ZOOM, NODE_GAP, NODE_HEADER, NODE_LINE, NODE_PAD_Y, NODE_WIDTH, NodeShape, OUTPUT_ROW, Point, Viewport, ZOOM_STEP};
 use graph::{Graph, Workflow};
-use preview::Preview;
+use preview::{NodeState, Preview};
 
 pub const VIEW: &str = "workflow";
 /// The sidebar section id of the Workflows panel, and the content id its view answers to.
@@ -40,8 +41,11 @@ const GRID_SPACING: f32 = 24.0;
 const GRID_LEAST_SPACING: f32 = 8.0;
 const WIRE_WIDTH: f32 = 1.5;
 const PORT_SIZE: f32 = 8.0;
-const KIND_DOT: f32 = 6.0;
-const NODE_RADIUS: f32 = 8.0;
+const TILE_SIZE: f32 = 24.0;
+const TILE_ICON: f32 = 14.0;
+const MARK_SIZE: f32 = 14.0;
+const NODE_PAD_LEFT: f32 = 10.0;
+const NODE_PAD_RIGHT: f32 = 12.0;
 const LINE_HEIGHT_FOR_WHEEL: f32 = 20.0;
 /// Wheel pixels per e-fold of zoom while the modifier is held.
 const WHEEL_ZOOM_PIXELS: f32 = 100.0;
@@ -104,6 +108,9 @@ pub struct FlowView {
     canvas_origin: Rc<Cell<Point2>>,
     /// The graph is fitted to the canvas as soon as both are known: on the first load and on Fit.
     fit_pending: bool,
+    /// The last fit still holds: nothing panned or zoomed since, so a canvas that changes size (the panel folds, the window
+    /// grows) fits the graph again.
+    fitted: bool,
     /// Where the last pan event was, while the pointer pans.
     panning: Option<Point2>,
     events_seen: u64,
@@ -161,6 +168,7 @@ impl FlowView {
             canvas: Rc::new(Cell::new(None)),
             canvas_origin: Rc::new(Cell::new(Point2::default())),
             fit_pending: true,
+            fitted: false,
             panning: None,
             events_seen: daemon::inbox_changes(),
             selected: None,
@@ -266,15 +274,16 @@ impl FlowView {
         }
     }
 
-    fn run_preview(&mut self, cx: &mut Context<Self>) {
+    /// Starts a preview of the saved workflow. False when one already runs or there is no graph to run.
+    pub fn run_preview(&mut self, cx: &mut Context<Self>) -> bool {
         if self.previewing || self.graph().is_none() {
-            return;
+            return false;
         }
         self.previewing = true;
         self.preview_error = None;
         cx.notify();
         if cfg!(test) {
-            return;
+            return true;
         }
         let workflow = self.workflow.clone();
         cx.spawn(async move |this, cx| {
@@ -289,6 +298,7 @@ impl FlowView {
             });
         })
         .detach();
+        true
     }
 
     /// The graph the canvas draws, while it has nodes.
@@ -308,10 +318,14 @@ impl FlowView {
         let (Some(bounds), Some(canvas)) = (self.bounds(), self.canvas.get()) else { return false };
         self.viewport = Viewport::fit(bounds, canvas);
         self.fit_pending = false;
+        self.fitted = true;
         true
     }
 
     fn measured(&mut self, size: Point, cx: &mut Context<Self>) {
+        if self.canvas.get() != Some(size) && self.fitted {
+            self.fit_pending = true;
+        }
         self.canvas.set(Some(size));
         if self.fit_if_pending() {
             cx.notify();
@@ -324,6 +338,7 @@ impl FlowView {
 
     fn zoom_by(&mut self, factor: f32, anchor: Point, cx: &mut Context<Self>) {
         self.viewport = self.viewport.zoomed_about(anchor, self.viewport.zoom * factor);
+        self.fitted = false;
         cx.notify();
     }
 
@@ -339,6 +354,7 @@ impl FlowView {
             self.zoom_by((delta.1 / WHEEL_ZOOM_PIXELS).exp(), anchor, cx);
         } else {
             self.viewport = self.viewport.panned(delta);
+            self.fitted = false;
             cx.notify();
         }
     }
@@ -352,18 +368,23 @@ impl FlowView {
         Self::to_design(position - self.canvas_origin.get())
     }
 
-    /// The wires as curves in canvas px.
-    fn wire_curves(&self, graph: &Graph) -> Vec<[Point; 4]> {
+    /// The wires as curves in canvas px, each with whether the preview sent messages along it.
+    fn wire_curves(&self, graph: &Graph) -> Vec<([Point; 4], bool)> {
         graph
             .wires
             .iter()
             .map(|wire| {
-                let (from, to) = (&graph.nodes[wire.from], &graph.nodes[wire.to]);
+                let from = &graph.nodes[wire.from];
                 let start = geometry::output_port(self.places[wire.from], &from.shape, wire.out);
-                let end = geometry::input_port(self.places[wire.to], &to.shape, 0);
-                geometry::wire_curve(start, end).map(|p| self.viewport.to_screen(p))
+                let end = geometry::input_port(self.places[wire.to]);
+                let lit = self.node_state(from) == NodeState::Done && matches!(self.node_state(&graph.nodes[wire.to]), NodeState::Done | NodeState::Failed);
+                (geometry::wire_curve(start, end).map(|p| self.viewport.to_screen(p)), lit)
             })
             .collect()
+    }
+
+    fn node_state(&self, node: &graph::Node) -> NodeState {
+        NodeState::of(self.preview.as_ref(), self.previewing, &node.id, node.shape.inputs > 0)
     }
 
     /// A press on a node selects it; anywhere else it starts a pan and shows the workflow in the side panel.
@@ -384,6 +405,7 @@ impl FlowView {
     fn pan_to(&mut self, position: gpui::Point<Pixels>, cx: &mut Context<Self>) {
         let Some(last) = self.panning.replace(position) else { return };
         self.viewport = self.viewport.panned(Self::to_design(position - last));
+        self.fitted = false;
         cx.notify();
     }
 
@@ -436,7 +458,17 @@ impl FlowView {
                 |this, cx| cx.emit(FlowViewEvent::Edit(this.workflow.clone())),
                 cx,
             ))
-            .child(self.bar_button("flow-preview", "Preview", ButtonKind::Secondary, preview_tip, can_preview, |this, cx| this.run_preview(cx), cx))
+            .child(self.bar_button(
+                "flow-preview",
+                "Preview",
+                ButtonKind::Secondary,
+                preview_tip,
+                can_preview,
+                |this, cx| {
+                    this.run_preview(cx);
+                },
+                cx,
+            ))
             .child(
                 ui::icon_button("flow-panel", Icon::Sidebar, !self.side_width.hidden())
                     .debug_selector(|| "flow-panel".into())
@@ -522,6 +554,7 @@ impl FlowView {
     fn wires(&self, graph: &Graph, cx: &mut Context<Self>) -> impl IntoElement {
         let curves = self.wire_curves(graph);
         let quiet = c("dim");
+        let lit = c(RunStatus::Succeeded.token());
         let view = cx.entity().downgrade();
         let origin = self.canvas_origin.clone();
         canvas(
@@ -532,12 +565,12 @@ impl FlowView {
                 let size = (f32::from(bounds.size.width) / zoom, f32::from(bounds.size.height) / zoom);
                 let _ = view.update(cx, |view, cx| view.measured(size, cx));
                 let at = |p: Point| bounds.origin + gpui::point(z(p.0), z(p.1));
-                for curve in &curves {
+                for (curve, ran) in &curves {
                     let mut path = PathBuilder::stroke(z(WIRE_WIDTH));
                     path.move_to(at(curve[0]));
                     path.cubic_bezier_to(at(curve[3]), at(curve[1]), at(curve[2]));
                     if let Ok(path) = path.build() {
-                        window.paint_path(path, quiet);
+                        window.paint_path(path, if *ran { lit } else { quiet });
                     }
                 }
             },
@@ -550,58 +583,99 @@ impl FlowView {
         let node = &graph.nodes[index];
         let k = self.viewport.zoom;
         let (x, y) = self.viewport.to_screen(self.places[index]);
-        let height = geometry::node_height(node.shape.inputs, node.shape.outputs);
+        let outputs = node.shape.outputs;
         let tint = c(node.kind.token());
         let port = |left: f32, offset: f32| {
             div().absolute().left(z((left - PORT_SIZE / 2.0) * k)).top(z((offset - PORT_SIZE / 2.0) * k)).size(z(PORT_SIZE * k)).rounded_full().bg(tint).border_1().border_color(c("surface"))
         };
         let selected = self.selected.as_deref() == Some(node.id.as_str());
+        let state = self.node_state(node);
         let run = self.preview.as_ref().and_then(|p| p.of(&node.id));
-        let broken = self.workflow().is_some_and(|w| w.node_error(&node.id).is_some());
-        let inputs = (0..node.shape.inputs).map(|i| port(0.0, geometry::port_offset(i, node.shape.inputs, height)));
-        let outputs = (0..node.shape.outputs).map(|i| port(NODE_WIDTH, geometry::port_offset(i, node.shape.outputs, height)));
+        let problem = self.workflow().and_then(|w| w.node_error(&node.id)).map(str::to_owned);
+        let failed = state == NodeState::Failed || problem.is_some();
+        let (run_line, run_color) = Self::run_line(state, run, problem);
+        let line = |text: String| div().h(z(NODE_LINE * k)).flex().items_center().min_w_0().child(div().min_w_0().truncate().child(text));
+        let mark = div().flex_none().size(z(MARK_SIZE * k)).flex().items_center().justify_center().children(state.run_status().map(|status| match state {
+            NodeState::Skipped => ui::icon(Icon::Ban, MARK_SIZE * k, c(status.token())).into_any_element(),
+            _ => ui::status_mark::run_mark(status, MARK_SIZE * k),
+        }));
+        let tile = div().flex_none().size(z(TILE_SIZE * k)).rounded(z(tokens::radius::MD * k)).bg(tokens::tint(tint, tokens::Tint::Fill)).flex().items_center().justify_center().child(ui::icon(
+            node.card.icon(),
+            TILE_ICON * k,
+            tint,
+        ));
+        let header = div()
+            .h(z(NODE_HEADER * k))
+            .flex()
+            .items_center()
+            .gap(z(8.0 * k))
+            .child(tile)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div().truncate().text_size(z(tokens::text::BODY * k)).font_weight(FontWeight::SEMIBOLD).text_color(if selected { c("focus") } else { c("foreground") }).child(node.id.clone()),
+                    )
+                    .child(div().truncate().text_size(z(tokens::text::CAPTION * k)).text_color(c("dim")).child(node.card.label.clone())),
+            )
+            .child(mark);
+        let output_rows = (outputs > 1).then(|| {
+            div().flex().flex_col().mr(z(-NODE_PAD_RIGHT * k)).children((0..outputs).map(|i| {
+                div().h(z(OUTPUT_ROW * k)).flex().items_center().justify_end().pr(z(NODE_PAD_RIGHT * k)).text_size(z(tokens::text::CAPTION * k)).text_color(c("dim")).child(format!("Output {}", i + 1))
+            }))
+        });
+        let input = (node.shape.inputs > 0).then(|| port(0.0, geometry::HEADER_PORT));
+        let output_ports = (0..outputs).map(|i| port(NODE_WIDTH, geometry::output_offset(i, outputs)));
         div()
             .absolute()
             .left(z(x))
             .top(z(y))
             .w(z(NODE_WIDTH * k))
-            .h(z(height * k))
-            .rounded(z(NODE_RADIUS * k))
+            .h(z(geometry::node_height(outputs) * k))
+            .rounded(z(tokens::radius::LG * k))
             .bg(if selected { c("row_step") } else { c("raised") })
             .border_1()
             .border_color(if selected {
                 c("focus")
-            } else if broken {
+            } else if failed {
                 ui::danger()
             } else {
                 c("border")
             })
+            .when(state == NodeState::Skipped, |d| d.opacity(tokens::fade::INACTIVE))
             .child(
                 div()
                     .size_full()
                     .flex()
                     .flex_col()
-                    .justify_center()
-                    .gap(z(2.0 * k))
-                    .pl(z(14.0 * k))
-                    .pr(z(12.0 * k))
+                    .gap(z(NODE_GAP * k))
+                    .py(z(NODE_PAD_Y * k))
+                    .pl(z(NODE_PAD_LEFT * k))
+                    .pr(z(NODE_PAD_RIGHT * k))
                     .overflow_hidden()
-                    .child(div().truncate().text_size(z(12.5 * k)).text_color(if selected { c("focus") } else { c("foreground") }).child(node.id.clone()))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(z(6.0 * k))
-                            .child(div().flex_none().size(z(KIND_DOT * k)).rounded_full().bg(tint))
-                            .child(div().truncate().text_size(z(11.0 * k)).text_color(c("dim")).child(node.node_type.clone())),
-                    )
-                    .children(run.map(|run| {
-                        let color = if run.error.is_some() { ui::danger() } else { c("muted") };
-                        div().truncate().text_size(z(10.5 * k)).text_color(color).child(run.summary())
-                    })),
+                    .child(header)
+                    .child(line(node.card.summary.clone()).font_family(mono()).text_size(z(tokens::text::CAPTION * k)).text_color(c("muted")))
+                    .child(line(run_line).text_size(z(tokens::text::CAPTION * k)).text_color(run_color))
+                    .children(output_rows),
             )
-            .children(inputs)
-            .children(outputs)
+            .children(input)
+            .children(output_ports)
+    }
+
+    /// A card's run line: what the preview did with the node, or what is wrong with it.
+    fn run_line(state: NodeState, run: Option<&preview::NodeRun>, problem: Option<String>) -> (String, Hsla) {
+        let first_line = |text: &str| text.lines().next().unwrap_or_default().to_owned();
+        match (state, run) {
+            (NodeState::Failed, Some(run)) => (first_line(run.error.as_deref().unwrap_or_default()), ui::danger()),
+            _ if problem.is_some() && state != NodeState::Running => (first_line(&problem.unwrap_or_default()), ui::danger()),
+            (NodeState::Running, _) => ("Running".to_owned(), c("muted")),
+            (NodeState::Done, Some(run)) => (run.summary(), c("muted")),
+            (NodeState::Skipped, _) => ("No input this run".to_owned(), c("dim")),
+            _ => ("Not run yet".to_owned(), c("dim")),
+        }
     }
 
     /// The side panel: the selected node, else the workflow. Descriptions are Markdown.
@@ -947,6 +1021,46 @@ mod tests {
             fewer["graph"]["wires"] = json!([]);
             v.seed(&fewer, cx);
             assert_eq!(v.selected_node(), None, "a node that left the file is no longer selected");
+        });
+    }
+
+    /// Each run state gets its own line on the card; a node's problem shows until a preview runs it.
+    #[gpui::test]
+    fn every_run_state_has_its_own_run_line(cx: &mut gpui::TestAppContext) {
+        use super::NodeState::*;
+        use serde_json::json;
+        cx.update(ktrlr_shell::init);
+        cx.update(|_| {
+            let preview = super::Preview::from_reply(&json!({ "nodes": [
+                { "id": "a", "kind": "script", "received": 3, "emitted": [{ "count": 2, "sample": [] }], "dropped": 1, "logs": [], "error": null, "items": [] },
+                { "id": "b", "kind": "script", "received": 1, "emitted": [{ "count": 0, "sample": [] }], "dropped": 1, "logs": [], "error": "boom\nat line 2", "items": [] }
+            ] }));
+            let line = |state, id: &str, problem: Option<&str>| super::FlowView::run_line(state, preview.of(id), problem.map(str::to_owned)).0;
+            assert_eq!(line(Idle, "x", None), "Not run yet");
+            assert_eq!(line(Idle, "x", Some("no inbox in-gone")), "no inbox in-gone");
+            assert_eq!(line(Running, "a", Some("no inbox in-gone")), "Running");
+            assert_eq!(line(Done, "a", None), "3 in \u{b7} 2 out \u{b7} 1 dropped");
+            assert_eq!(line(Failed, "b", None), "boom", "the error's first line");
+            assert_eq!(line(Skipped, "x", None), "No input this run");
+        });
+    }
+
+    /// The graph fits again when the canvas changes size (the panel folds), until the person pans or zooms.
+    #[gpui::test]
+    fn the_fit_follows_the_canvas_until_the_view_is_moved(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        cx.update(ktrlr_shell::init);
+        let (view, visual) = cx.add_window_view(|_, cx| super::FlowView::from_props(&json!({ "workflow": "box/wf-1" }), cx));
+        view.update(visual, |v, cx| {
+            v.seed(&workflow(None), cx);
+            v.measured((300.0, 400.0), cx);
+            let narrow = v.viewport;
+            v.measured((1200.0, 400.0), cx);
+            assert_ne!(v.viewport, narrow, "a wider canvas fits again");
+            v.zoom_by(1.25, (10.0, 10.0), cx);
+            let moved = v.viewport;
+            v.measured((600.0, 400.0), cx);
+            assert_eq!(v.viewport, moved, "a zoom keeps the view where the person put it");
         });
     }
 

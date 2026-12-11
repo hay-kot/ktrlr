@@ -3,9 +3,16 @@
 //! World units are design px at 100% zoom.
 
 pub const NODE_WIDTH: f32 = 208.0;
-const NODE_MIN_HEIGHT: f32 = 60.0;
-const NODE_PORT_MARGIN: f32 = 22.0;
-pub const PORT_PITCH: f32 = 20.0;
+/// Room above a node's header and under its last row.
+pub const NODE_PAD_Y: f32 = 9.0;
+/// A node's header: its icon tile beside its id and type.
+pub const NODE_HEADER: f32 = 30.0;
+/// A node's summary line and its run line.
+pub const NODE_LINE: f32 = 14.0;
+/// Between a node's rows.
+pub const NODE_GAP: f32 = 6.0;
+/// One labeled output of a node with several outputs, at the bottom of the node.
+pub const OUTPUT_ROW: f32 = 18.0;
 const COLUMN_GAP: f32 = 88.0;
 const ROW_GAP: f32 = 28.0;
 const WIRE_HANDLE_MIN: f32 = 56.0;
@@ -29,15 +36,23 @@ pub struct NodeShape {
     pub outputs: usize,
 }
 
-pub fn node_height(inputs: usize, outputs: usize) -> f32 {
-    let ports = inputs.max(outputs) as f32;
-    NODE_MIN_HEIGHT.max(ports * PORT_PITCH + NODE_PORT_MARGIN)
+/// A node's height: the header, the summary and run lines, and a labeled row per output when it has several. The run line keeps
+/// its room before any preview, so a preview never moves a node.
+pub fn node_height(outputs: usize) -> f32 {
+    let rows = if outputs > 1 { NODE_GAP + outputs as f32 * OUTPUT_ROW } else { 0.0 };
+    2.0 * NODE_PAD_Y + NODE_HEADER + 2.0 * (NODE_GAP + NODE_LINE) + rows
 }
 
-/// Where the `index`th of `count` ports sits down a node's edge, from the node's top.
-pub fn port_offset(index: usize, count: usize, height: f32) -> f32 {
-    let middle = (count.saturating_sub(1)) as f32 / 2.0;
-    height / 2.0 + (index as f32 - middle) * PORT_PITCH
+/// Where a node's input sits from its top, and its output when it has one: beside the header.
+pub const HEADER_PORT: f32 = NODE_PAD_Y + NODE_HEADER / 2.0;
+
+/// Where the `index`th of `count` outputs sits from the node's top: beside the header when it is the only one, else on its
+/// labeled row.
+pub fn output_offset(index: usize, count: usize) -> f32 {
+    if count <= 1 {
+        return HEADER_PORT;
+    }
+    node_height(count) - NODE_PAD_Y - (count - index) as f32 * OUTPUT_ROW + OUTPUT_ROW / 2.0
 }
 
 /// The depth of each node: the longest path from a node with no incoming wire. A cycle does not
@@ -76,7 +91,7 @@ pub fn layout(nodes: &[NodeShape], wires: &[(usize, usize)]) -> Vec<Point> {
                 next_top.resize(depth[i] + 1, 0.0);
             }
             let top = next_top[depth[i]];
-            next_top[depth[i]] = top + node_height(node.inputs, node.outputs) + ROW_GAP;
+            next_top[depth[i]] = top + node_height(node.outputs) + ROW_GAP;
             (depth[i] as f32 * (NODE_WIDTH + COLUMN_GAP), top)
         })
         .collect()
@@ -84,14 +99,12 @@ pub fn layout(nodes: &[NodeShape], wires: &[(usize, usize)]) -> Vec<Point> {
 
 /// Where a wire starts: the right edge of `from`.
 pub fn output_port(origin: Point, node: &NodeShape, index: usize) -> Point {
-    let height = node_height(node.inputs, node.outputs);
-    (origin.0 + NODE_WIDTH, origin.1 + port_offset(index, node.outputs, height))
+    (origin.0 + NODE_WIDTH, origin.1 + output_offset(index, node.outputs))
 }
 
-/// Where a wire ends: the left edge of `to`.
-pub fn input_port(origin: Point, node: &NodeShape, index: usize) -> Point {
-    let height = node_height(node.inputs, node.outputs);
-    (origin.0, origin.1 + port_offset(index, node.inputs, height))
+/// Where a wire ends: the left edge of `to`. A node has one input at most.
+pub fn input_port(origin: Point) -> Point {
+    (origin.0, origin.1 + HEADER_PORT)
 }
 
 /// A wire's cubic curve: it leaves to the right and arrives from the left, with handles half
@@ -103,15 +116,12 @@ pub fn wire_curve(from: Point, to: Point) -> [Point; 4] {
 
 /// The node under a world point. Later nodes are drawn over earlier ones, so they win.
 pub fn node_at(nodes: &[(Point, NodeShape)], p: Point) -> Option<usize> {
-    nodes.iter().rposition(|(origin, node)| p.0 >= origin.0 && p.0 <= origin.0 + NODE_WIDTH && p.1 >= origin.1 && p.1 <= origin.1 + node_height(node.inputs, node.outputs))
+    nodes.iter().rposition(|(origin, node)| p.0 >= origin.0 && p.0 <= origin.0 + NODE_WIDTH && p.1 >= origin.1 && p.1 <= origin.1 + node_height(node.outputs))
 }
 
 /// The box around some nodes, `(left, top, right, bottom)`.
 pub fn content_bounds(nodes: &[(Point, NodeShape)]) -> Option<(f32, f32, f32, f32)> {
-    nodes
-        .iter()
-        .map(|(origin, node)| (origin.0, origin.1, origin.0 + NODE_WIDTH, origin.1 + node_height(node.inputs, node.outputs)))
-        .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
+    nodes.iter().map(|(origin, node)| (origin.0, origin.1, origin.0 + NODE_WIDTH, origin.1 + node_height(node.outputs))).reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
 }
 
 /// Screen = world * zoom + pan, both in design px of the canvas.
@@ -181,7 +191,7 @@ mod tests {
     fn rows_stack_by_node_height_so_tall_nodes_do_not_overlap() {
         let nodes = [shape(None, 0, 5), shape(None, 0, 1)];
         let at = layout(&nodes, &[]);
-        assert_eq!(at[1].1, node_height(0, 5) + ROW_GAP);
+        assert_eq!(at[1].1, node_height(5) + ROW_GAP);
     }
 
     #[test]
@@ -201,22 +211,28 @@ mod tests {
     }
 
     #[test]
-    fn ports_spread_evenly_around_the_middle_of_the_edge() {
-        let height = node_height(1, 3);
-        let offsets: Vec<f32> = (0..3).map(|i| port_offset(i, 3, height)).collect();
-        assert_eq!(offsets[1], height / 2.0);
-        assert_eq!(offsets[1] - offsets[0], PORT_PITCH);
-        assert_eq!(offsets[2] - offsets[1], PORT_PITCH);
-        assert_eq!(port_offset(0, 1, height), height / 2.0);
-        assert!(offsets[0] > 0.0 && offsets[2] < height, "every port sits inside the node");
+    fn a_lone_port_sits_by_the_header_and_several_outputs_sit_on_their_rows() {
+        assert_eq!(output_offset(0, 1), HEADER_PORT);
+        assert_eq!(output_offset(0, 0), HEADER_PORT);
+        let height = node_height(3);
+        let offsets: Vec<f32> = (0..3).map(|i| output_offset(i, 3)).collect();
+        assert_eq!(offsets[1] - offsets[0], OUTPUT_ROW);
+        assert_eq!(offsets[2] - offsets[1], OUTPUT_ROW);
+        assert_eq!(offsets[2], height - NODE_PAD_Y - OUTPUT_ROW / 2.0, "the last output sits on the last row");
+        assert!(offsets[0] > HEADER_PORT + NODE_HEADER / 2.0, "the rows sit under the header");
+    }
+
+    #[test]
+    fn only_several_outputs_make_a_node_taller() {
+        assert_eq!(node_height(0), node_height(1));
+        assert_eq!(node_height(2) - node_height(1), NODE_GAP + 2.0 * OUTPUT_ROW);
     }
 
     #[test]
     fn a_wire_runs_from_the_right_edge_of_its_source_to_the_left_edge_of_its_target() {
         let source = shape(None, 0, 2);
-        let target = shape(None, 1, 0);
         let from = output_port((0.0, 0.0), &source, 1);
-        let to = input_port((400.0, 100.0), &target, 0);
+        let to = input_port((400.0, 100.0));
         assert_eq!(from.0, NODE_WIDTH);
         assert_eq!(to.0, 400.0);
         let curve = wire_curve(from, to);
@@ -277,7 +293,7 @@ mod tests {
         let nodes = [((0.0, 0.0), shape(None, 0, 1)), ((300.0, 200.0), shape(None, 1, 0))];
         let bounds = content_bounds(&nodes).unwrap();
         assert_eq!((bounds.0, bounds.1, bounds.2), (0.0, 0.0, 300.0 + NODE_WIDTH));
-        assert_eq!(bounds.3, 200.0 + node_height(1, 0));
+        assert_eq!(bounds.3, 200.0 + node_height(0));
         assert!(content_bounds(&[]).is_none());
     }
 }

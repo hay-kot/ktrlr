@@ -4821,10 +4821,14 @@ error in the workflow's tab, not as a toast (only `daemon.json` errors toast).
   graph takes the width, for every workflow tab and across restarts) shows the workflow's `description` (Markdown) and file path, or,
   after a click on a node, that node's `description`, its problem (a missing
   inbox), its settings as the file has them and its last preview; Esc or a click
-  on the empty canvas goes back to the workflow. Preview runs `workflow.preview`
-  on the saved workflow, which saves nothing: each card gets a count line (`3 in
-  · 2/1 out · 0 dropped` for a script, items for an inbox), and the panel of the
-  selected node shows its logs, error and the messages it sent on. A new read of
+  on the empty canvas goes back to the workflow. Each node is a card: an icon
+  for its type, its id, its main settings on one line (from `cards` in
+  `workflow.get`) and a run line. Preview (or `workflow.preview` in the window)
+  runs `workflow.preview` on the saved workflow, which saves nothing: each card
+  gets a mark and its run line, done with a count (`3 in · 2/1 out · 0 dropped`
+  for a script, items for an inbox), failed with the error, or skipped when
+  nothing reached it, and the panel of the selected node shows its logs, error
+  and the messages it sent on. A new read of
   a changed workflow clears the results.
 - `inbox.edit {id, kind?}` opens Edit for an inbox (`kind` `inbox`, the default, `id` like `local/in-3k9x0abq`) or a folder
   (`kind` `folder`, `id` like `local/fo-3k9x0abq`): its name and its tags in one dialog, the same Edit that terminals and tasks

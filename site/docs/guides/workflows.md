@@ -144,7 +144,7 @@ It starts one chat or session at once, even when the workflow is off or the node
 
 Click a workflow in the section to open its graph. Drag to pan. Zoom with <kbd>Cmd</kbd> (<kbd>Ctrl</kbd> on Linux) and the scroll wheel. Click a node to see its settings and any problem. <kbd>Esc</kbd> goes back to the workflow. <kbd>B</kbd> hides the panel.
 
-Click **Preview** to run the saved workflow without a save. The selected node's panel shows its logs, errors and sent messages. From a terminal, `--text` runs unsaved text:
+Click **Preview** to run the saved workflow without a save. Each node then shows how its run went: a check and its counts when it ran, a red cross and the error when it failed, a slashed circle when nothing reached it. The selected node's panel shows its logs, errors and sent messages. From a terminal, `--text` runs unsaved text:
 
 ```sh
 ktrl workflow preview <workflow>

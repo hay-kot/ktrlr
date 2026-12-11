@@ -6789,6 +6789,8 @@ fn a_workflow_reads_as_a_graph_with_descriptions_and_its_file_path() {
     assert_eq!(graph["nodes"][1]["fields"], json!({"code": format!("{SPLIT_BY_REPO}\n"), "outputs": 2}));
     assert_eq!(graph["wires"][2], json!({"from": "by-repo", "out": 1, "to": "other"}));
     assert_eq!(got["ports"], json!({"prs": {"inputs": 0, "outputs": 1}, "by-repo": {"inputs": 1, "outputs": 2}, "app": {"inputs": 1, "outputs": 0}, "other": {"inputs": 1, "outputs": 0}}));
+    assert_eq!((got["cards"]["prs"]["icon"].as_str(), got["cards"]["prs"]["label"].as_str()), (Some("pull-request"), Some("GitHub search")), "{got}");
+    assert_eq!(got["cards"]["by-repo"]["icon"], "code");
     assert!(got.get("types").is_none(), "{got}");
 
     // A put writes the text as given, comments included.

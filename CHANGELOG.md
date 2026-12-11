@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Workflows
+
+#### Improvements
+
+- Workflow nodes are cards: an icon for the node's type, its id, its main settings on one line (a query and its interval, a command, a schedule, an inbox), and a run line. After **Preview**, each node shows a mark and a line for how its run went: done with its counts, failed with the error, or skipped when nothing reached it. Wires that carried messages turn green. A node with several outputs labels each one. The graph fits the view again when the panel folds or the window resizes, until you pan or zoom. `ktrlr do workflow.preview` runs Preview from a script or an agent.
+
 ## [0.1.262] - 2026-12-11
 
 ### Sessions

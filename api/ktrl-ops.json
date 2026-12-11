@@ -57221,6 +57221,29 @@
             ],
             "type": "object"
           },
+          "NodeCard": {
+            "description": "How a node is drawn on its card, so a view needs no table of node types.",
+            "properties": {
+              "icon": {
+                "description": "The card's icon: `pull-request`, `terminal`, `clock`, `code`, `inbox`, `bell`, `chat` or `play`. A view draws a generic icon for a name it does not know.",
+                "type": "string"
+              },
+              "label": {
+                "description": "The node type in words: `GitHub search`, `Command`, `Script`, ...",
+                "type": "string"
+              },
+              "summary": {
+                "description": "The node's main settings on one line: a query and its interval, a command, a schedule, an inbox.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "icon",
+              "label",
+              "summary"
+            ],
+            "type": "object"
+          },
           "NodePorts": {
             "properties": {
               "inputs": {
@@ -57284,6 +57307,14 @@
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "cards": {
+            "additionalProperties": {
+              "$ref": "#/$defs/NodeCard"
+            },
+            "default": {},
+            "description": "How each node of `graph` is drawn, by node id. Empty when `graph` is null, and from a machine whose daemon predates it.",
+            "type": "object"
+          },
           "error": {
             "description": "Why the newest text of the file was refused; the last good version keeps running. Null when the file is fine.",
             "type": [

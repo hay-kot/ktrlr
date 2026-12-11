@@ -322,6 +322,17 @@ pub struct NodePorts {
     pub outputs: usize,
 }
 
+/// How a node is drawn on its card, so a view needs no table of node types.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct NodeCard {
+    /// The card's icon: `pull-request`, `terminal`, `clock`, `code`, `inbox`, `bell`, `chat` or `play`. A view draws a generic icon for a name it does not know.
+    pub icon: String,
+    /// The node type in words: `GitHub search`, `Command`, `Script`, ...
+    pub label: String,
+    /// The node's main settings on one line: a query and its interval, a command, a schedule, an inbox.
+    pub summary: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct WorkflowGetOut {
     /// The workflow's id, the file name without `.yaml`.
@@ -337,6 +348,9 @@ pub struct WorkflowGetOut {
     pub graph: Option<WorkflowGraph>,
     /// The ports of each node of `graph`, by node id. Empty when `graph` is null.
     pub ports: BTreeMap<String, NodePorts>,
+    /// How each node of `graph` is drawn, by node id. Empty when `graph` is null, and from a machine whose daemon predates it.
+    #[serde(default)]
+    pub cards: BTreeMap<String, NodeCard>,
     /// What is wrong with a node of the running workflow, by node id: a deliver node whose inbox is missing or on another machine. A node that works has no entry.
     pub node_errors: BTreeMap<String, String>,
 }
