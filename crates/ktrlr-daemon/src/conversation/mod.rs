@@ -18,6 +18,7 @@ pub(crate) mod codex;
 pub(crate) mod files;
 pub(crate) mod group;
 pub(crate) mod handoff;
+pub(crate) mod host;
 pub(crate) mod images;
 pub(crate) mod pi;
 pub(crate) mod read;
@@ -400,13 +401,19 @@ pub(crate) fn resume_flags_in(line: &str, program: &str) -> Vec<String> {
     words.iter().zip(&drop).filter(|(_, d)| **d).map(|(w, _)| line[w.clone()].to_owned()).collect()
 }
 
+/// Where records for the agent go: its stdin pipe, or a hosted agent's FIFO.
+type Input = Arc<Mutex<Box<dyn Write + Send>>>;
+
 /// A running structured process. `generation` tells its reader thread apart from a later process of the same session.
 struct Process {
-    stdin: Arc<Mutex<ChildStdin>>,
-    child: Arc<Mutex<Child>>,
-    /// The agent's pid, which leads its process group (`group`).
+    stdin: Input,
+    /// The daemon's own child; None for a hosted agent, which is not one after a restart.
+    child: Option<Arc<Mutex<Child>>>,
+    /// The agent's pid, or its host's, which leads its process group (`group`).
     pid: u32,
     generation: u64,
+    /// Set for a hosted agent, which outlives the daemon.
+    host: Option<host::Link>,
 }
 
 #[derive(Default)]
@@ -449,6 +456,9 @@ struct Conversation {
     seen_effort: Option<String>,
     /// The person's `!command` that runs now (`conversation.shell`).
     shell: Option<shell::Running>,
+    /// A daemon that took over a hosted agent replays what it said while no daemon read it: the records fold as they
+    /// came, but nothing goes out (no events, no replies, which the agent had already been sent) until it catches up.
+    replaying: bool,
     /// Finished `!command` runs the agent gets at the start of the next message.
     pending_shell: Vec<shell::Run>,
 }
@@ -1527,6 +1537,9 @@ fn send(inner: &Arc<Inner>, input: ConversationSendIn) -> Result<ConversationVie
         let text =
             if plain && !conversation.pending_shell.is_empty() { format!("{}{}", shell::for_agent(agent, &std::mem::take(&mut conversation.pending_shell)), input.text) } else { input.text.clone() };
         let records = conversation.driver.as_mut().map(|d| d.send(&text, &attachments)).unwrap_or_default();
+        if let Some(link) = conversation.process.as_ref().and_then(|p| p.host.as_ref()) {
+            link.note(&item);
+        }
         publish_item(&mut state, &slot.key, &item);
         publish_changed(&mut state, &slot.key);
         records
@@ -1884,7 +1897,7 @@ fn set_model(inner: &Arc<Inner>, input: ConversationModelIn) -> Result<Conversat
     Ok(view_of(&state, &slot.key, &session, agent.as_str(), false))
 }
 
-fn write_record(stdin: &Mutex<ChildStdin>, record: &Value) -> Result<(), RpcError> {
+fn write_record(stdin: &Mutex<Box<dyn Write + Send>>, record: &Value) -> Result<(), RpcError> {
     let mut line = serde_json::to_vec(record).expect("a record is JSON");
     line.push(b'\n');
     let mut stdin = lock(stdin);
@@ -1892,53 +1905,122 @@ fn write_record(stdin: &Mutex<ChildStdin>, record: &Value) -> Result<(), RpcErro
 }
 
 /// The running process's stdin, starting the process when none runs.
-fn ensure_process(inner: &Arc<Inner>, slot: &Slot, agent: Agent) -> Result<Arc<Mutex<ChildStdin>>, RpcError> {
+fn ensure_process(inner: &Arc<Inner>, slot: &Slot, agent: Agent) -> Result<Input, RpcError> {
     let (key, session, command) = (&slot.key, &slot.session, slot.command.as_str());
     if let Some(stdin) = inner.state().conversations.by_key.get(key).and_then(|c| c.process.as_ref().map(|p| Arc::clone(&p.stdin))) {
         return Ok(stdin);
     }
     crate::claude_trust::trust_for(inner, command, std::path::Path::new(&session.path));
     let settings = settings_of(session);
+    // Before `launch`, which may give the slot a new conversation id: the mark is of the transcript the view read.
+    let history = history_mark(inner, slot, agent);
     let (line, mut driver) = agent.adapter().launch(inner, slot, &settings)?;
     let opening = driver.start();
     let argv = agent_sessions::command_argv(&agent_sessions::login_shell(), &line);
-    let mut cmd = Command::new(&argv[0]);
-    cmd.args(&argv[1..]).current_dir(&session.path).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    cmd.env("KTRLR_SESSION", format!("{}/{}", inner.machines.machine_id, session.id));
-    cmd.envs(crate::plugin_bindings::session_env(inner, session));
-    group::own_group(&mut cmd);
-    let mut child = spawn::spawn(&mut cmd).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot start {}: {e}", program(command))))?;
-    let pid = child.id();
-    inner.conversation_groups.add(pid);
-    let stdin = Arc::new(Mutex::new(child.stdin.take().expect("stdin is piped")));
-    let stdout = child.stdout.take().expect("stdout is piped");
-    let stderr = child.stderr.take().expect("stderr is piped");
+    let prepare = |cmd: &mut Command| {
+        cmd.current_dir(&session.path);
+        cmd.env("KTRLR_SESSION", format!("{}/{}", inner.machines.machine_id, session.id));
+        cmd.envs(crate::plugin_bindings::session_env(inner, session));
+    };
+    let cannot_start = |e: std::io::Error| RpcError::new(ErrorKind::Unavailable, format!("cannot start {}: {e}", program(command)));
     let generation = GENERATION.fetch_add(1, Ordering::Relaxed);
-    let child = Arc::new(Mutex::new(child));
+    let (stdin, process, reader): (Input, Process, Box<dyn FnOnce() + Send>) = if host::hosts(agent) {
+        let started = host::start(inner, key, agent, &argv, history, prepare).map_err(cannot_start)?;
+        let stdin: Input = Arc::new(Mutex::new(Box::new(started.stdin)));
+        let (reader, reader_key, pid, link) = (Arc::clone(inner), key.clone(), started.pid, started.link);
+        let process = Process { stdin: Arc::clone(&stdin), child: None, pid, generation, host: Some(link.clone()) };
+        (stdin, process, Box::new(move || host::tail(&reader, &reader_key, generation, &link, pid, 0)))
+    } else {
+        let mut cmd = Command::new(&argv[0]);
+        cmd.args(&argv[1..]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        prepare(&mut cmd);
+        group::own_group(&mut cmd);
+        let mut child = spawn::spawn(&mut cmd).map_err(cannot_start)?;
+        let pid = child.id();
+        inner.conversation_groups.add(pid);
+        let stdin: Input = Arc::new(Mutex::new(Box::new(child.stdin.take().expect("stdin is piped"))));
+        let stdout = child.stdout.take().expect("stdout is piped");
+        let stderr = child.stderr.take().expect("stderr is piped");
+        let child = Arc::new(Mutex::new(child));
+        let tail = Arc::new(Mutex::new(String::new()));
+        {
+            let tail = Arc::clone(&tail);
+            std::thread::Builder::new().name("conversation-stderr".into()).spawn(move || read_stderr(stderr, &tail)).map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string()))?;
+        }
+        let process = Process { stdin: Arc::clone(&stdin), child: Some(Arc::clone(&child)), pid, generation, host: None };
+        let (reader, reader_key) = (Arc::clone(inner), key.clone());
+        (stdin, process, Box::new(move || read_stdout(&reader, &reader_key, generation, stdout, &child, &tail)))
+    };
     {
         let mut state = inner.state();
         let conversation = entry(&mut state, key, agent);
-        conversation.process = Some(Process { stdin: Arc::clone(&stdin), child: Arc::clone(&child), pid, generation });
+        conversation.process = Some(process);
         conversation.driver = Some(driver);
         conversation.status = ConversationStatus::Starting;
         conversation.asking.clear();
+        conversation.replaying = false;
         conversation.refresh_activity();
     }
     for record in &opening {
         write_record(&stdin, record)?;
     }
-    let tail = Arc::new(Mutex::new(String::new()));
-    {
-        let tail = Arc::clone(&tail);
-        std::thread::Builder::new().name("conversation-stderr".into()).spawn(move || read_stderr(stderr, &tail)).map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string()))?;
+    std::thread::Builder::new().name("conversation".into()).spawn(reader).map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string()))?;
+    Ok(stdin)
+}
+
+/// The conversation id the slot's transcript has now and that file's length, for a hosted agent's reattach.
+fn history_mark(inner: &Inner, slot: &Slot, agent: Agent) -> (Option<String>, u64) {
+    let Some(id) = slot.session.agent_session_id.clone() else { return (None, 0) };
+    let len = agent.adapter().store(inner).and_then(|store| store.file(&slot.session.path, &id)).and_then(|file| std::fs::metadata(file).ok()).map_or(0, |m| m.len());
+    (Some(id), len)
+}
+
+/// Takes over a hosted agent an earlier daemon started: its conversation gets the history up to where the process
+/// started, then a replay of everything the process said, then its live records.
+fn reattach(inner: &Arc<Inner>, found: host::Found) -> Result<(), String> {
+    let meta = &found.meta;
+    let agent = Agent::named(&meta.agent).ok_or_else(|| format!("no agent named {}", meta.agent))?;
+    let driver = agent.adapter().reattach_fold().ok_or_else(|| format!("{} does not run hosted", meta.agent))?;
+    let session = resolve(&inner.state(), &meta.session).map_err(|e| e.message)?;
+    let command = agent_command(inner, &session).map_err(|e| e.message)?;
+    let slot = slot(inner, &session, meta.terminal.as_deref(), command).map_err(|e| e.message)?;
+    if slot.key.terminal != meta.terminal {
+        return Err("the conversation's agent changed".to_owned());
     }
-    let reader = Arc::clone(inner);
-    let reader_key = key.clone();
+    let generation = GENERATION.fetch_add(1, Ordering::Relaxed);
+    let stdin: Input = Arc::new(Mutex::new(Box::new(found.stdin)));
+    {
+        let mut state = inner.state();
+        let conversation = entry(&mut state, &slot.key, agent);
+        conversation.process = Some(Process { stdin, child: None, pid: meta.pid, generation, host: Some(found.link.clone()) });
+        conversation.driver = Some(driver);
+        conversation.status = ConversationStatus::Starting;
+        conversation.asking.clear();
+        // The view finds it loaded: the history and the replay below fill it, and a second process never starts.
+        conversation.loaded = true;
+        conversation.history_read = true;
+        conversation.replaying = true;
+    }
+    let (reader, (pid, link, replay_to)) = (Arc::clone(inner), (meta.pid, found.link.clone(), found.replay_to));
+    let held = (slot.session.agent_session_id == meta.history_id).then_some(meta.history_len);
     std::thread::Builder::new()
         .name("conversation".into())
-        .spawn(move || read_stdout(&reader, &reader_key, generation, stdout, &child, &tail))
-        .map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string()))?;
-    Ok(stdin)
+        .spawn(move || {
+            let mut transcript = match held {
+                Some(len) if len > 0 => agent.adapter().read_history_prefix(&reader, &slot, len).unwrap_or_else(|e| {
+                    tracing::warn!(session = %slot.session.id, agent = agent.adapter().name(), "cannot read the conversation's history: {e}");
+                    Transcript::default()
+                }),
+                _ => Transcript::default(),
+            };
+            transcript.items.iter_mut().for_each(|item| adapter::set_tool_kind(agent.adapter(), item));
+            if let Some(conversation) = reader.state().conversations.by_key.get_mut(&slot.key).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation)) {
+                conversation.transcript = transcript;
+            }
+            host::tail(&reader, &slot.key, generation, &link, pid, replay_to);
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 fn read_stderr(stderr: impl Read, tail: &Mutex<String>) {
@@ -1958,11 +2040,7 @@ fn read_stdout(inner: &Arc<Inner>, key: &ConvKey, generation: u64, stdout: impl 
     let mut dropped = 0usize;
     for line in BufReader::new(stdout).lines() {
         let Ok(line) = line else { break };
-        let Ok(record) = serde_json::from_str::<Value>(&line) else {
-            dropped += usize::from(!line.trim().is_empty());
-            continue;
-        };
-        apply(inner, key, generation, &record);
+        dropped += usize::from(!apply_line(inner, key, generation, line.as_bytes()));
     }
     // By count only: a line the agent printed is the conversation's, and may quote the person's files.
     if dropped > 0 {
@@ -1973,19 +2051,61 @@ fn read_stdout(inner: &Arc<Inner>, key: &ConvKey, generation: u64, stdout: impl 
     // The agent ended, but a process it started may still run in its group: end that too.
     group::kill(pid);
     inner.conversation_groups.remove(pid);
+    let failed = status.map_or(true, |s| !s.success());
+    let tail = lock(tail).trim().to_owned();
+    process_ended(inner, key, generation, failed, &tail);
+}
+
+/// Applies one line of the agent's stdout. False for a line that is not a JSON record (blank lines aside).
+fn apply_line(inner: &Arc<Inner>, key: &ConvKey, generation: u64, line: &[u8]) -> bool {
+    match serde_json::from_slice::<Value>(line) {
+        Ok(record) => {
+            apply(inner, key, generation, &record);
+            true
+        }
+        Err(_) => line.trim_ascii().is_empty(),
+    }
+}
+
+/// The process of generation `generation` ended; `tail` is the end of what it wrote on stderr.
+fn process_ended(inner: &Arc<Inner>, key: &ConvKey, generation: u64, failed: bool, tail: &str) {
     let mut state = inner.state();
     let Some(conversation) = state.conversations.by_key.get_mut(key).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation)) else { return };
     conversation.process = None;
     conversation.driver = None;
     conversation.asking.clear();
-    let failed = status.map_or(true, |s| !s.success());
+    conversation.replaying = false;
     let was = conversation.status;
     conversation.status = ConversationStatus::Stopped;
     conversation.end_turn();
     if failed && was != ConversationStatus::Idle {
-        let tail = lock(tail).trim().to_owned();
-        conversation.error = Some(if tail.is_empty() { "the agent's process ended".to_owned() } else { tail });
+        conversation.error = Some(if tail.is_empty() { "the agent's process ended".to_owned() } else { tail.to_owned() });
     }
+    publish_changed(&mut state, key);
+}
+
+/// Puts back an item a replay's log does not hold (`host::Link::note`). A person's message starts a turn, as its send did.
+fn restore_item(inner: &Arc<Inner>, key: &ConvKey, generation: u64, item: &Item) {
+    let mut state = inner.state();
+    let Some(conversation) = state.conversations.by_key.get_mut(key).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation)) else { return };
+    conversation.transcript.entry(&item.id, || item.clone());
+    if item.kind == ItemKind::User {
+        if !matches!(conversation.status, ConversationStatus::Working | ConversationStatus::Blocked) || conversation.turn_started_at.is_none() {
+            conversation.turn_started_at = item.started_at;
+        }
+        conversation.status = ConversationStatus::Working;
+        conversation.error = None;
+    }
+}
+
+/// A reattached conversation replayed what its agent said while no daemon read it: the view gets all of it at once.
+fn caught_up(inner: &Arc<Inner>, key: &ConvKey, generation: u64) {
+    let mut state = inner.state();
+    let Some(conversation) = state.conversations.by_key.get_mut(key).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation)) else { return };
+    conversation.replaying = false;
+    conversation.unsent.clear();
+    conversation.refresh_activity();
+    publish_restarted(&mut state, key);
     publish_changed(&mut state, key);
 }
 
@@ -2060,7 +2180,8 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value) {
             }
         }
     }
-    let stdin = (!replies.is_empty()).then(|| conversation.process.as_ref().map(|p| Arc::clone(&p.stdin))).flatten();
+    let replaying = conversation.replaying;
+    let stdin = (!replies.is_empty() && !replaying).then(|| conversation.process.as_ref().map(|p| Arc::clone(&p.stdin))).flatten();
     let wall = now_ms();
     for id in &changed {
         if let Some(item) = conversation.transcript.get_mut(id) {
@@ -2080,16 +2201,19 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value) {
         conversation.unsent.remove(&item.id);
     }
     conversation.unsent.extend(held);
-    let flush = !conversation.unsent.is_empty() && !std::mem::replace(&mut conversation.flush_due, true);
-    if restarted {
-        publish_restarted(&mut state, key);
-    } else {
-        for item in &due {
-            publish_item(&mut state, key, item);
+    let flush = !replaying && !conversation.unsent.is_empty() && !std::mem::replace(&mut conversation.flush_due, true);
+    // A replay publishes nothing until it catches up (`caught_up`).
+    if !replaying {
+        if restarted {
+            publish_restarted(&mut state, key);
+        } else {
+            for item in &due {
+                publish_item(&mut state, key, item);
+            }
         }
-    }
-    if status_moved {
-        publish_changed(&mut state, key);
+        if status_moved {
+            publish_changed(&mut state, key);
+        }
     }
     let stale = adopted.filter(|id| state.sessions.get(session_id).is_ok_and(|s| as_slot(&s, key).agent_session_id.as_deref() != Some(id.as_str())));
     drop(state);
@@ -2142,15 +2266,22 @@ fn flush_unsent(inner: &Arc<Inner>, key: &ConvKey) {
 
 fn stop_process(process: Option<Process>) {
     let Some(process) = process else { return };
+    // A hosted agent's host keeps its input open, so closing ours does not end it: its group gets a signal instead.
+    if process.host.is_some() {
+        host::end(process.pid);
+        return;
+    }
     // Closing stdin asks claude to finish; the kill covers a process that does not, and what it started.
     drop(process.stdin);
     let (child, pid) = (process.child, process.pid);
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(2));
         group::kill(pid);
-        let mut child = lock(&child);
-        if matches!(child.try_wait(), Ok(None)) {
-            let _ = child.kill();
+        if let Some(child) = child {
+            let mut child = lock(&child);
+            if matches!(child.try_wait(), Ok(None)) {
+                let _ = child.kill();
+            }
         }
     });
 }

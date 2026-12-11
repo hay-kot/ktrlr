@@ -147,6 +147,18 @@ pub(crate) trait AgentAdapter: Sync {
         None
     }
 
+    /// A fresh fold for a process that ran on while the daemon restarted, for the agents whose process runs hosted
+    /// (`host`) and so outlives the daemon. None keeps the agent the daemon's child, which ends with it.
+    fn reattach_fold(&self) -> Option<Box<dyn Fold>> {
+        None
+    }
+
+    /// The earlier turns as the first `len` bytes of the slot's transcript hold them: the transcript as it was when a
+    /// hosted process started, whose own records the reattach replays, so no turn shows twice.
+    fn read_history_prefix(&self, _inner: &Arc<Inner>, _slot: &Slot, _len: u64) -> Result<Transcript, String> {
+        Err(format!("{} cannot read part of a transcript", self.name()))
+    }
+
     /// The command line that starts the structured process for `slot`, and the fold for its protocol. Holds on to
     /// the conversation id for the agents that pick it up front.
     fn launch(&self, inner: &Arc<Inner>, slot: &Slot, settings: &Settings) -> Result<(String, Box<dyn Fold>), RpcError>;

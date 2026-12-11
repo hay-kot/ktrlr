@@ -8890,6 +8890,61 @@ fn a_turns_status_changes_carry_no_items_so_the_streamed_feed_survives_them() {
     assert_eq!((feed[0]["text"].as_str(), feed[2]["text"].as_str()), (Some("Hello world"), Some("done")));
 }
 
+/// A `claude` whose turn n says "first n", waits for the file `$0.go<n>`, then says "second n" and ends the turn.
+const PAUSING_CLAUDE: &str = r#"#!/bin/sh
+printf '%s\n' "$*" >> "$0.args"
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'
+n=0
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"user"'*)
+      n=$((n + 1))
+      printf '{"type":"assistant","message":{"id":"m%sa","content":[{"type":"text","text":"first %s"}]}}\n' "$n" "$n"
+      while [ ! -e "$0.go$n" ]; do sleep 0.05; done
+      printf '{"type":"assistant","message":{"id":"m%sb","content":[{"type":"text","text":"second %s"}]}}\n' "$n" "$n"
+      printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"done"}' ;;
+  esac
+done
+"#;
+
+fn texts(view: &Value) -> Vec<String> {
+    view["items"].as_array().unwrap().iter().map(|i| format!("{}: {}", i["kind"].as_str().unwrap_or_default(), i["text"].as_str().unwrap_or_default())).collect()
+}
+
+/// t-ftjxpzfc: a ktrlr update restarts the daemon, and a Conversation View agent must not die with it. The agent runs
+/// on under its host, the next daemon takes it over mid-turn, and the turn finishes in the view with every item once.
+#[cfg(unix)]
+#[test]
+fn a_conversation_agent_survives_a_daemon_restart_mid_turn_and_its_turn_finishes_in_the_view() {
+    let mut h = Harness::start();
+    let mut conn = h.conn();
+    let bin = h.dir.path().join("bin");
+    let claude = executable(&bin.join("claude"), PAUSING_CLAUDE);
+    let go = |n: u32| std::fs::write(format!("{}.go{n}", claude.display()), "").unwrap();
+    let id = create_id(&mut conn, json!({"name": "survive", "path": h.folder("survive"), "agent": claude.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    go(1);
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && texts(v).contains(&"assistant: second 1".to_owned()));
+    conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "working" && texts(v).contains(&"assistant: first 2".to_owned()));
+
+    h.restart();
+    let mut conn = h.conn();
+    let resumed = conversation_until(&mut conn, &id, |v| texts(v).contains(&"assistant: first 2".to_owned()));
+    assert_eq!(resumed["status"], "working", "the turn in flight still runs: {resumed}");
+    go(2);
+    let done = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && texts(v).contains(&"assistant: second 2".to_owned()));
+    assert_eq!(texts(&done), ["user: one", "assistant: first 1", "assistant: second 1", "user: two", "assistant: first 2", "assistant: second 2"], "every item once: {done}");
+    let started = std::fs::read_to_string(format!("{}.args", claude.display())).unwrap();
+    assert_eq!(started.lines().count(), 1, "one agent process across the restart: {started}");
+
+    go(3);
+    conn.call("conversation.send", json!({"session": id, "text": "three"})).unwrap();
+    let after = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && texts(v).contains(&"assistant: second 3".to_owned()));
+    assert_eq!(texts(&after).len(), 9, "the taken-over agent takes new messages: {after}");
+}
+
 /// A `claude` that keeps every message it gets in `$0.stdin` and ends each turn at once.
 const RECORDING_CLAUDE: &str = r#"#!/bin/sh
 printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'
@@ -9339,7 +9394,8 @@ fn an_extra_agent_terminal_has_its_own_conversation_that_survives_a_daemon_resta
     assert!(main_view["items"].as_array().unwrap().is_empty(), "{main_view}");
     assert_ne!(main_view["agent_session_id"].as_str(), Some(launched.as_str()));
 
-    h.restart();
+    // Their agents ended while no daemon ran (their hosts' folders went), so the next daemon finds none running.
+    h.restart_after(|paths| std::fs::remove_dir_all(paths.data_home.join("conversation-hosts")).unwrap());
     let mut conn = h.conn();
     let back = conn.call("conversation.show", json!({"session": id, "terminal": "claude-2"})).unwrap();
     assert_eq!((back["view"].as_str(), back["agent_session_id"].as_str(), back["terminal"].as_str()), (Some("conversation"), Some(launched.as_str()), Some("claude-2")), "{back}");

@@ -1060,6 +1060,27 @@ fn result_text(content: &Value) -> String {
 /// claude's side of `AgentAdapter`.
 pub(crate) struct Adapter;
 
+impl Adapter {
+    /// The file of the slot's conversation, when it has one claude kept.
+    fn transcript_of(&self, inner: &Arc<Inner>, slot: &Slot) -> Option<PathBuf> {
+        let session = &slot.session;
+        self.store(inner)?.file(&session.path, session.agent_session_id.as_deref()?)
+    }
+
+    fn fold_history(&self, session: &str, file: &Path, text: &str) -> Transcript {
+        let mut transcript = Transcript::default();
+        let (records, dropped) = super::store::json_lines(text);
+        super::store::log_dropped(session, self.name(), file, dropped);
+        let mut fold = Fold::default();
+        for record in &records {
+            fold.apply(&mut transcript, record);
+        }
+        lose_unended(&fold, &mut transcript);
+        transcript.items.iter_mut().for_each(adapter::settle);
+        transcript
+    }
+}
+
 impl AgentAdapter for Adapter {
     fn terminal_commands(&self) -> &'static [(&'static str, &'static str)] {
         &[
@@ -1092,22 +1113,27 @@ impl AgentAdapter for Adapter {
     }
 
     fn read_history(&self, inner: &Arc<Inner>, slot: &Slot) -> Result<Transcript, String> {
-        let mut transcript = Transcript::default();
         let session = &slot.session;
-        if let (Some(id), Some(store)) = (&session.agent_session_id, self.store(inner))
-            && let Some(file) = store.file(&session.path, id)
+        if let Some(file) = self.transcript_of(inner, slot)
             && let Some(text) = super::store::read_transcript(&session.id, self.name(), &file)
         {
-            let (records, dropped) = super::store::json_lines(&text);
-            super::store::log_dropped(&session.id, self.name(), &file, dropped);
-            let mut fold = Fold::default();
-            for record in &records {
-                fold.apply(&mut transcript, record);
-            }
-            lose_unended(&fold, &mut transcript);
-            transcript.items.iter_mut().for_each(adapter::settle);
+            return Ok(self.fold_history(&session.id, &file, &text));
         }
-        Ok(transcript)
+        Ok(Transcript::default())
+    }
+
+    fn reattach_fold(&self) -> Option<Box<dyn FoldApi>> {
+        Some(Box::new(Fold::default()))
+    }
+
+    fn read_history_prefix(&self, inner: &Arc<Inner>, slot: &Slot, len: u64) -> Result<Transcript, String> {
+        use std::io::Read;
+        let Some(file) = self.transcript_of(inner, slot) else { return Ok(Transcript::default()) };
+        let mut bytes = Vec::new();
+        std::fs::File::open(&file).and_then(|f| f.take(len).read_to_end(&mut bytes)).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+        // A line claude was still writing at the mark belongs to the replay.
+        bytes.truncate(bytes.iter().rposition(|b| *b == b'\n').map_or(0, |end| end + 1));
+        Ok(self.fold_history(&slot.session.id, &file, &String::from_utf8_lossy(&bytes)))
     }
 
     fn tool_kind(&self, name: &str) -> Option<ToolKind> {

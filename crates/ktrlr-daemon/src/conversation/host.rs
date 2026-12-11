@@ -1,0 +1,395 @@
+//! A conversation agent that outlives the daemon (t-ftjxpzfc). The daemon restarts on every ktrlr update, and an agent
+//! that is its child dies with it, a turn in flight included. A hosted agent runs under a small detached `/bin/sh`
+//! instead, in a folder of its own under the data home: it reads its stdin from a FIFO the host keeps open, appends its
+//! stdout to a log, and leaves its exit code in a file. A daemon writes to the FIFO and tails the log by offset, so the
+//! next daemon replays the log from the start and goes on live with no gap (`reattach_all`).
+//!
+//! hc was the first idea and does not fit: its terminals are PTYs, and it hands back a rendered screen and a capped
+//! history, not the program's bytes from an offset (the design doc, `conversation-survives-restart`). The host is
+//! plain sh so it needs no binary of ours, and an in-process test daemon hosts the same way a real one does.
+//!
+//! Unix only: elsewhere an agent stays a child of the daemon and ends with it.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use ktrlr_ops::agent::conversation::Item;
+
+use super::{Agent, ConvKey};
+use crate::Inner;
+
+/// What a daemon needs to find a hosted agent again, written beside it once it runs.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(super) struct Meta {
+    pub session: String,
+    pub terminal: Option<String>,
+    pub agent: String,
+    /// The host's pid, which leads the process group of the host and the agent.
+    pub pid: u32,
+    /// The conversation id the agent's transcript had when the process started, and that file's length then: a
+    /// reattach reads the history up to there and replays the log for the rest, so no turn shows twice.
+    pub history_id: Option<String>,
+    pub history_len: u64,
+}
+
+/// A hosted agent that just started.
+pub(super) struct Started {
+    pub stdin: std::fs::File,
+    pub pid: u32,
+    pub link: Link,
+}
+
+/// A daemon's hold on a hosted agent: its folder, and how much of its log the daemon has applied.
+#[derive(Clone)]
+pub(super) struct Link {
+    pub dir: PathBuf,
+    applied: Arc<AtomicU64>,
+}
+
+/// An item the daemon made itself (the person's message), kept with the log offset it came at. The agent's log does
+/// not hold it, so a replay puts it back there.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Noted {
+    at: u64,
+    item: Item,
+}
+
+impl Link {
+    fn new(dir: PathBuf) -> Link {
+        Link { dir, applied: Arc::new(AtomicU64::new(0)) }
+    }
+
+    /// Keeps `item` for a later daemon's replay. Best effort: a lost note costs that daemon one bubble, not the turn.
+    pub(super) fn note(&self, item: &Item) {
+        use std::io::Write;
+        let mut line = serde_json::to_vec(&Noted { at: self.applied.load(Ordering::SeqCst), item: item.clone() }).expect("an item is JSON");
+        line.push(b'\n');
+        let written = std::fs::OpenOptions::new().create(true).append(true).open(self.dir.join("noted")).and_then(|mut f| f.write_all(&line));
+        if let Err(e) = written {
+            tracing::warn!(dir = %self.dir.display(), "cannot keep the message for a replay: {e}");
+        }
+    }
+}
+
+fn read_noted(dir: &Path) -> std::collections::VecDeque<Noted> {
+    let text = std::fs::read_to_string(dir.join("noted")).unwrap_or_default();
+    let mut noted: Vec<Noted> = text.lines().filter_map(|line| serde_json::from_str(line).ok()).collect();
+    noted.sort_by_key(|n| n.at);
+    noted.into()
+}
+
+/// How long a host waits for a daemon after its own one is gone. A daemon restart takes seconds; a daemon that
+/// never comes back must not leave agents running forever.
+pub(super) const ORPHAN_SECS: u64 = 15 * 60;
+
+/// The host. Its arguments: the folder, the orphan timeout in seconds, then the agent's argv. A watcher in the
+/// background ends the whole group when the folder goes (its conversation was dropped, or a test's home was removed),
+/// when the process `KTRLR_DAEMON_EXIT_WITH` names is gone (a dev daemon ends with its app, a test daemon with its test), or when
+/// no live daemon has owned it for the timeout. fd 3 keeps a writer on the FIFO, so the agent never reads an end of
+/// input while no daemon writes.
+#[cfg(unix)]
+const HOST: &str = r#"D=$1; orphan=$2; shift 2
+exec 3<>"$D/in"
+(
+  trap '' TERM
+  idle=0
+  while [ -d "$D" ]; do
+    owner=
+    read -r owner < "$D/owner" 2>/dev/null
+    if [ -n "$owner" ] && kill -0 "$owner" 2>/dev/null; then idle=0; else idle=$((idle + 2)); fi
+    [ "$idle" -ge "$orphan" ] && break
+    if [ -n "$KTRLR_DAEMON_EXIT_WITH" ] && ! kill -0 "$KTRLR_DAEMON_EXIT_WITH" 2>/dev/null; then break; fi
+    sleep 2
+  done
+  kill -TERM 0
+  sleep 2
+  kill -KILL 0
+) </dev/null >/dev/null 2>&1 &
+watcher=$!
+"$@" <"$D/in" >>"$D/out" 2>>"$D/err" 3>&-
+code=$?
+kill "$watcher" 2>/dev/null
+printf '%s\n' "$code" >"$D/exit.part" && mv "$D/exit.part" "$D/exit"
+"#;
+
+/// Whether `agent`'s process runs hosted, so it outlives the daemon.
+pub(super) fn hosts(agent: Agent) -> bool {
+    cfg!(unix) && agent.adapter().reattach_fold().is_some()
+}
+
+fn root(inner: &Inner) -> PathBuf {
+    inner.options.paths.data_home.join("conversation-hosts")
+}
+
+/// A folder per process, not per conversation: a stopped process's tail removes its folder once the process ends,
+/// which can be after the next process of the same conversation started.
+fn folder(inner: &Inner, key: &ConvKey) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let name = match &key.terminal {
+        Some(terminal) => format!("{}--{terminal}", key.session),
+        None => key.session.clone(),
+    };
+    let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '_' }).collect();
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    root(inner).join(format!("{safe}.{}.{stamp}.{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)))
+}
+
+/// The hosts left for conversation `key`, by folder.
+fn hosts_of(inner: &Inner, key: &ConvKey) -> Vec<(PathBuf, Meta)> {
+    let Ok(entries) = std::fs::read_dir(root(inner)) else { return Vec::new() };
+    entries.flatten().map(|e| e.path()).filter_map(|dir| read_meta(&dir).map(|meta| (dir, meta))).filter(|(_, meta)| meta.session == key.session && meta.terminal == key.terminal).collect()
+}
+
+/// Starts `argv` under a host for conversation `key`. `prepare` sets the working folder and the environment, as for a child.
+/// A host left from an earlier process of the same conversation ends first.
+#[cfg(unix)]
+pub(super) fn start(inner: &Inner, key: &ConvKey, agent: Agent, argv: &[String], history: (Option<String>, u64), prepare: impl FnOnce(&mut std::process::Command)) -> std::io::Result<Started> {
+    use std::os::unix::fs::DirBuilderExt;
+    // A conversation runs one process: one a stop did not end yet must not answer beside the new one.
+    for (_, old) in hosts_of(inner, key) {
+        end(old.pid);
+    }
+    let dir = folder(inner, key);
+    std::fs::create_dir_all(root(inner))?;
+    std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+    make_fifo(&dir.join("in"))?;
+    std::fs::write(dir.join("out"), "")?;
+    own(&dir)?;
+    // Read and write, so the open never waits for the host's end: a FIFO opened for writing alone blocks until a
+    // reader comes.
+    let stdin = std::fs::OpenOptions::new().read(true).write(true).open(dir.join("in"))?;
+    let mut command = std::process::Command::new("/bin/sh");
+    command.arg("-c").arg(HOST).arg("sh").arg(&dir).arg(ORPHAN_SECS.to_string()).args(argv);
+    prepare(&mut command);
+    command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    super::group::own_group(&mut command);
+    let mut child = match spawn::spawn(&mut command) {
+        Ok(child) => child,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(e);
+        }
+    };
+    let pid = child.id();
+    // The host is this daemon's child until the daemon ends: something has to reap it.
+    std::thread::Builder::new().name("conversation-host-reaper".into()).spawn(move || drop(child.wait()))?;
+    let meta = Meta { session: key.session.clone(), terminal: key.terminal.clone(), agent: agent.as_str().to_owned(), pid, history_id: history.0, history_len: history.1 };
+    write_meta(&dir, &meta)?;
+    Ok(Started { stdin, pid, link: Link::new(dir) })
+}
+
+#[cfg(not(unix))]
+pub(super) fn start(_: &Inner, _: &ConvKey, _: Agent, _: &[String], _: (Option<String>, u64), _: impl FnOnce(&mut std::process::Command)) -> std::io::Result<Started> {
+    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "agents run hosted only on Unix"))
+}
+
+#[cfg(unix)]
+fn make_fifo(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(std::io::Error::other)?;
+    // SAFETY: mkfifo reads a NUL-terminated path and a mode.
+    if unsafe { libc::mkfifo(path.as_ptr(), 0o600) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Marks this daemon as the host's owner, so its watcher knows a live daemon still reads it.
+fn own(dir: &Path) -> std::io::Result<()> {
+    std::fs::write(dir.join("owner"), format!("{}\n", std::process::id()))
+}
+
+fn read_meta(dir: &Path) -> Option<Meta> {
+    serde_json::from_slice(&std::fs::read(dir.join("meta.json")).ok()?).ok()
+}
+
+fn write_meta(dir: &Path, meta: &Meta) -> std::io::Result<()> {
+    let part = dir.join("meta.json.part");
+    std::fs::write(&part, serde_json::to_vec(meta).expect("meta is JSON"))?;
+    std::fs::rename(part, dir.join("meta.json"))
+}
+
+/// Whether process `pid` still runs.
+pub(super) fn alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        let Ok(pid) = libc::pid_t::try_from(pid) else { return false };
+        // SAFETY: signal 0 only checks that the process exists.
+        unsafe { libc::kill(pid, 0) == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM) }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+/// Asks the host's group to end, then kills what is left of it.
+pub(super) fn end(pid: u32) {
+    #[cfg(unix)]
+    if let Ok(group) = libc::pid_t::try_from(pid) {
+        // SAFETY: killpg takes plain integers; it fails with ESRCH when the group is gone.
+        unsafe {
+            libc::killpg(group, libc::SIGTERM);
+        }
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            super::group::kill(pid);
+        });
+    }
+    #[cfg(not(unix))]
+    let _ = pid;
+}
+
+/// How long the tail waits between looks at a quiet log, from a fresh write to a long quiet.
+const NAP_MIN: std::time::Duration = std::time::Duration::from_millis(10);
+const NAP_MAX: std::time::Duration = std::time::Duration::from_millis(200);
+/// How much of the agent's stderr an error shows.
+const ERR_TAIL: u64 = 4096;
+
+/// Follows a hosted agent's log from its start and applies each record to generation `generation` of
+/// conversation `key`. Records before `replay_to` came while no daemon read them, so they apply as a replay, with the
+/// items the daemon noted put back where they came. Ends when the agent ends, and removes the host's folder; a daemon
+/// that stops leaves it for the next one.
+pub(super) fn tail(inner: &Arc<Inner>, key: &ConvKey, generation: u64, link: &Link, pid: u32, replay_to: u64) {
+    use std::io::Read;
+    let dir = &link.dir;
+    let mut replaying = replay_to > 0;
+    let mut noted = if replaying { read_noted(dir) } else { Default::default() };
+    let mut log = match std::fs::File::open(dir.join("out")) {
+        Ok(log) => log,
+        Err(e) => {
+            super::process_ended(inner, key, generation, true, &format!("the agent's output is gone: {e}"));
+            end(pid);
+            return;
+        }
+    };
+    let (mut applied, mut pending, mut dropped) = (0u64, Vec::<u8>::new(), 0usize);
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut nap = NAP_MIN;
+    let mut exit: Option<Option<i32>> = None;
+    let catch_up = |noted: &mut std::collections::VecDeque<Noted>, upto: Option<u64>| {
+        while let Some(next) = noted.front().filter(|n| upto.is_none_or(|at| n.at <= at)) {
+            super::restore_item(inner, key, generation, &next.item);
+            noted.pop_front();
+        }
+    };
+    loop {
+        if inner.stopping.load(Ordering::SeqCst) {
+            return;
+        }
+        let n = log.read(&mut buf).unwrap_or(0);
+        if n > 0 {
+            nap = NAP_MIN;
+            pending.extend_from_slice(&buf[..n]);
+            while let Some(end) = pending.iter().position(|b| *b == b'\n') {
+                if replaying {
+                    catch_up(&mut noted, Some(applied));
+                }
+                let line: Vec<u8> = pending.drain(..=end).collect();
+                dropped += usize::from(!super::apply_line(inner, key, generation, &line));
+                applied += line.len() as u64;
+                link.applied.store(applied, Ordering::SeqCst);
+                if replaying && applied >= replay_to {
+                    catch_up(&mut noted, None);
+                    replaying = false;
+                    super::caught_up(inner, key, generation);
+                }
+            }
+            continue;
+        }
+        if replaying {
+            catch_up(&mut noted, None);
+            replaying = false;
+            super::caught_up(inner, key, generation);
+        }
+        if exit.is_some() {
+            break;
+        }
+        // Looked at after an empty read and before one more: the host writes the exit code only once the agent and
+        // its writes to the log are done.
+        if let Some(code) = exit_code(dir) {
+            exit = Some(code);
+            continue;
+        }
+        if !alive(pid) {
+            exit = Some(None);
+            continue;
+        }
+        std::thread::sleep(nap);
+        nap = (nap * 2).min(NAP_MAX);
+    }
+    if dropped > 0 {
+        tracing::info!(conversation = %key.address(), dropped, "the agent printed lines on stdout that are not JSON records");
+    }
+    let failed = exit.flatten() != Some(0);
+    let tail = if failed { err_tail(dir) } else { String::new() };
+    super::process_ended(inner, key, generation, failed, &tail);
+    // Whatever the agent started may still run in its group.
+    super::group::kill(pid);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The exit code the host wrote: Some(None) for one that does not parse.
+fn exit_code(dir: &Path) -> Option<Option<i32>> {
+    std::fs::read_to_string(dir.join("exit")).ok().map(|text| text.trim().parse().ok())
+}
+
+fn err_tail(dir: &Path) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(dir.join("err")) else { return String::new() };
+    let len = file.metadata().map_or(0, |m| m.len());
+    let _ = file.seek(SeekFrom::Start(len.saturating_sub(ERR_TAIL)));
+    let mut bytes = Vec::new();
+    let _ = file.read_to_end(&mut bytes);
+    String::from_utf8_lossy(&bytes).trim().to_owned()
+}
+
+/// A hosted agent a stopped daemon left, found again.
+pub(super) struct Found {
+    pub meta: Meta,
+    pub link: Link,
+    pub stdin: std::fs::File,
+    /// The log's length when found: what came before is a replay.
+    pub replay_to: u64,
+}
+
+/// Takes over every hosted agent an earlier daemon of this home left running, and clears the folders of the ones that
+/// ended while no daemon ran: their transcripts hold what they did.
+pub(crate) fn reattach_all(inner: &Arc<Inner>) {
+    let Ok(entries) = std::fs::read_dir(root(inner)) else { return };
+    let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    dirs.sort_by_key(|dir| std::fs::metadata(dir).and_then(|m| m.modified()).ok());
+    // Newest first: a conversation whose stopped process had not ended yet takes over its newest one only.
+    dirs.reverse();
+    let mut taken = std::collections::HashSet::new();
+    for dir in dirs {
+        let Some(meta) = read_meta(&dir) else {
+            // A host that never got its meta file: its watcher ends it once the folder goes.
+            let _ = std::fs::remove_dir_all(&dir);
+            continue;
+        };
+        if exit_code(&dir).is_some() || !alive(meta.pid) {
+            super::group::kill(meta.pid);
+            let _ = std::fs::remove_dir_all(&dir);
+            continue;
+        }
+        if !taken.insert((meta.session.clone(), meta.terminal.clone())) {
+            end(meta.pid);
+            continue;
+        }
+        let found = own(&dir).and_then(|()| {
+            let stdin = std::fs::OpenOptions::new().read(true).write(true).open(dir.join("in"))?;
+            let replay_to = std::fs::metadata(dir.join("out"))?.len();
+            Ok(Found { meta: meta.clone(), link: Link::new(dir.clone()), stdin, replay_to })
+        });
+        let taken = found.map_err(|e| e.to_string()).and_then(|found| super::reattach(inner, found));
+        if let Err(e) = taken {
+            tracing::warn!(session = %meta.session, agent = %meta.agent, "cannot take over the conversation's running agent, so it ends: {e}");
+            end(meta.pid);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}

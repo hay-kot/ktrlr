@@ -501,6 +501,8 @@ impl Daemon {
         // Sessions from before a restart keep their status current without waiting for a call, and the herdr labels
         // follow a phone's change with no session open.
         agent_sessions::ensure_watching(&inner);
+        // Before the listener takes calls: a view that loaded first would start a second process.
+        conversation::host::reattach_all(&inner);
         pins::start_migration(&inner);
         agent_alerts::start(&inner);
         cloud_news::start(&inner);
