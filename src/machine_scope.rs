@@ -18,19 +18,15 @@ impl Scope {
     }
 }
 
-fn row_machine(row: &Value) -> &str {
-    row["machine"].as_str().filter(|m| !m.is_empty()).unwrap_or(crate::daemon::LOCAL_MACHINE)
-}
-
 /// Whether a notification row may toast, sound or reach the desktop: one from another machine does only when it
 /// needs the person or reports an error (t-ot2x2ch6).
 pub fn speaks(row: &Value) -> bool {
-    get().shows(Some(row_machine(row))) || matches!(row["level"].as_str(), Some("needs" | "error"))
+    get().shows(Some(crate::daemon::machine_of(row))) || matches!(row["level"].as_str(), Some("needs" | "error"))
 }
 
 /// Whether the bell counts and lists a notification row: one from another machine only when it needs the person.
 pub fn bell_lists(row: &Value) -> bool {
-    get().shows(Some(row_machine(row))) || row["level"] == "needs"
+    get().shows(Some(crate::daemon::machine_of(row))) || row["level"] == "needs"
 }
 
 /// Where a new session, chat, task, workflow, inbox or schedule starts when nothing else says: the scoped machine,
