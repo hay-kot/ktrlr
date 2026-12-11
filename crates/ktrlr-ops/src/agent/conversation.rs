@@ -964,6 +964,57 @@ impl Op for ConversationNew {
     type Out = ConversationView;
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ConversationAdoptIn {
+    /// The conversation id the agent now runs, as the agent names it.
+    #[arg(index = 1)]
+    pub id: String,
+    /// The calling agent's terminal, as core names it (`HC_TERMINAL_ID`, which ktrl fills in).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub terminal: Option<String>,
+}
+
+impl Validate for ConversationAdoptIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.id.trim().is_empty() {
+            return Err(RpcError::new(ErrorKind::Invalid, "id is empty"));
+        }
+        if self.terminal.as_deref().is_none_or(|t| t.trim().is_empty()) {
+            return Err(RpcError::new(ErrorKind::Invalid, "terminal is missing").hint("run it in the agent's terminal, where HC_TERMINAL_ID is set"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ConversationAdoptOut {
+    pub session: String,
+    /// The agent terminal's name in the session (`claude`, `claude-2`).
+    pub terminal: String,
+    /// The conversation id the agent's place now holds.
+    pub agent_session_id: String,
+}
+
+pub struct ConversationAdopt;
+
+impl Op for ConversationAdopt {
+    const SPEC: Spec = Spec {
+        name: "conversation.adopt",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Tell ktrlr the conversation an agent terminal moved to (experimental)",
+        guidance: "Records that the calling agent terminal now runs conversation id, as after /clear in the terminal, so its next start, reopen and view switch continue that one. \
+                   ktrlr's claude terminals call it from a SessionStart hook (`ktrl hook claude-session-start`); it is rarely called by hand. \
+                   The caller is the session whose KTRLR_SESSION the connection sent in hello (KTRLR_TOKEN is not needed: an agent terminal opened on a running session has none), and terminal is one of its agent terminals. \
+                   Fails with kind invalid without a caller, and with kind not_found when the terminal is not one of the caller's running agent terminals. \
+                   It always acts on the daemon the caller is connected to and is never forwarded to another machine.",
+    };
+    type In = ConversationAdoptIn;
+    type Out = ConversationAdoptOut;
+}
+
 #[cfg(test)]
 mod tests {
     use serde::de::DeserializeOwned;
@@ -1005,6 +1056,10 @@ mod tests {
 
         assert_eq!(valid::<ConversationNewIn>(json!({"session": "s", "terminal": "pi-2", "force": true})), Ok(()));
         assert_eq!(valid::<ConversationNewIn>(json!({"session": "s"})), Ok(()));
+        assert_eq!(valid::<ConversationAdoptIn>(json!({"id": "c-2", "terminal": "t1"})), Ok(()));
+        assert_eq!(valid::<ConversationAdoptIn>(json!({"id": " ", "terminal": "t1"})), Err("id is empty".into()));
+        assert_eq!(valid::<ConversationAdoptIn>(json!({"id": "c-2"})), Err("terminal is missing".into()));
+        assert_eq!(valid::<ConversationAdoptIn>(json!({"id": "c-2", "terminal": ""})), Err("terminal is missing".into()));
         assert_eq!(valid::<ConversationNewIn>(json!({"session": "s", "terminal": " "})), Err("terminal is empty".into()));
         assert_eq!(valid::<ConversationSendIn>(json!({"session": "s", "text": "hi"})), Ok(()));
         assert_eq!(valid::<ConversationShellIn>(json!({"session": "s", "command": "git status"})), Ok(()));

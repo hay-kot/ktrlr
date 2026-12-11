@@ -1996,6 +1996,13 @@ last_used_ms?}`, and `first_prompt` and `last_used_ms` on `conversation.show`),
 or "New conversation" before the first message. A pane's `conversation_tip`
 gives mods the same text.
 
+A `/clear` in a claude terminal moves its place to the new conversation: every
+claude terminal ktrlr starts loads the `ktrlr-session` plugin (in the data
+folder's `wiring/claude-session`), whose SessionStart hook runs
+`ktrl hook claude-session-start`, and that calls `conversation.adopt {id,
+terminal}` with the new id. The conversation view follows `/clear` from claude's
+own stream.
+
 A session's main agent keeps one conversation id (`agent_session_id`) from its
 first start: claude and pi start on an id ktrlr gives them, codex and ACP agents
 on the one they report. `session.start` and `session.open agent` continue it

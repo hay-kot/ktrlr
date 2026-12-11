@@ -30,6 +30,13 @@ fn root() -> Command {
         .arg_required_else_help(true)
         .subcommand(daemon)
         .subcommand(
+            Command::new("hook")
+                .about("Run as an agent's hook: ktrlr installs these in its session agents")
+                .hide(true)
+                .subcommand_required(true)
+                .subcommand(Command::new("claude-session-start").about("claude's SessionStart hook: after /clear, tell ktrlr the new conversation's id")),
+        )
+        .subcommand(
             Command::new("ops")
                 .about("Print the op catalog as JSON: every op, its layer and its schemas"),
         )
@@ -179,6 +186,20 @@ fn run(matches: &clap::ArgMatches) -> Result<Option<Value>, RpcError> {
         return Ok(Some(catalog.document()));
     }
     let caller = std::env::var("KTRLR_SESSION").ok().filter(|s| !s.is_empty());
+    // A hook's stdout goes to the agent as context, and a failed hook must not get in its way: nothing on stdout, a
+    // warning on stderr, and success.
+    if let Some(("hook", hook)) = matches.subcommand()
+        && hook.subcommand_name() == Some("claude-session-start")
+    {
+        let mut payload = String::new();
+        let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut payload);
+        if let Some(input) = claude_session_start(&payload, std::env::var("HC_TERMINAL_ID").ok())
+            && let Err(e) = connect(&paths, caller).and_then(|mut client| client.call("conversation.adopt", input))
+        {
+            eprintln!("ktrl: cannot tell ktrlr the agent's new conversation: {}", e.message);
+        }
+        return Ok(None);
+    }
     if let Some(("notify", notify)) = matches.subcommand() {
         let mut input = json!({"title": notify.get_one::<String>("title"), "source": "ktrl"});
         for field in ["body", "session", "level"] {
@@ -261,15 +282,27 @@ fn run(matches: &clap::ArgMatches) -> Result<Option<Value>, RpcError> {
     Ok(Some(reply))
 }
 
-/// Names the terminal an `ask.create` comes from, so the app shows the card over that terminal only. `terminal` is the
-/// caller's `HC_TERMINAL_ID`: core sets it in every terminal it starts.
+/// Names the terminal an `ask.create` comes from, so the app shows the card over that terminal only, and the agent
+/// terminal a `conversation.adopt` is about. `terminal` is the caller's `HC_TERMINAL_ID`: core sets it in every terminal
+/// it starts.
 pub(crate) fn with_asking_terminal(method: &str, input: &mut Value, terminal: Option<String>) {
-    if method == "ask.create"
+    if matches!(method, "ask.create" | "conversation.adopt")
         && input.get("terminal").is_none_or(Value::is_null)
         && let Some(terminal) = terminal.filter(|t| !t.is_empty())
     {
         input["terminal"] = json!(terminal);
     }
+}
+
+/// The `conversation.adopt` input for claude's SessionStart hook payload (`session_id`, `source`): only a `/clear` moves
+/// the terminal to another conversation. None for any other start and outside a core terminal.
+fn claude_session_start(payload: &str, terminal: Option<String>) -> Option<Value> {
+    let payload: Value = serde_json::from_str(payload).ok()?;
+    if payload["source"] != "clear" {
+        return None;
+    }
+    let id = payload["session_id"].as_str().filter(|id| !id.trim().is_empty())?;
+    Some(json!({"id": id, "terminal": terminal.filter(|t| !t.is_empty())?}))
 }
 
 fn with_key(mut input: Value, matches: &clap::ArgMatches) -> Value {
@@ -427,6 +460,17 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn a_claude_clear_names_the_new_conversation_and_any_other_start_does_not() {
+        let payload = |source: &str| json!({"session_id": "c-new", "transcript_path": "/x/c-new.jsonl", "cwd": "/w", "hook_event_name": "SessionStart", "source": source}).to_string();
+        assert_eq!(super::claude_session_start(&payload("clear"), Some("t7".into())), Some(json!({"id": "c-new", "terminal": "t7"})));
+        for source in ["startup", "resume", "compact"] {
+            assert_eq!(super::claude_session_start(&payload(source), Some("t7".into())), None, "{source}");
+        }
+        assert_eq!(super::claude_session_start(&payload("clear"), None), None, "outside a core terminal");
+        assert_eq!(super::claude_session_start("not json", Some("t7".into())), None);
+    }
+
+    #[test]
     fn an_ask_names_the_terminal_it_comes_from_unless_it_names_one() {
         let mut ask = json!({"question": "Which repo?"});
         super::with_asking_terminal("ask.create", &mut ask, Some("t7".into()));
@@ -436,6 +480,9 @@ mod tests {
         assert_eq!(given["terminal"], "t1");
         let mut outside = json!({"question": "Which repo?"});
         super::with_asking_terminal("ask.create", &mut outside, None);
+        let mut adopt = json!({"id": "c-2"});
+        super::with_asking_terminal("conversation.adopt", &mut adopt, Some("t7".into()));
+        assert_eq!(adopt["terminal"], "t7", "the agent terminal a clear happened in");
         assert!(outside.get("terminal").is_none(), "outside a terminal no terminal asks");
         let mut other = json!({"id": "ask-1"});
         super::with_asking_terminal("ask.wait", &mut other, Some("t7".into()));

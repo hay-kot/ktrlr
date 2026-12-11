@@ -2958,6 +2958,58 @@
     },
     {
       "effect": "write",
+      "guidance": "Records that the calling agent terminal now runs conversation id, as after /clear in the terminal, so its next start, reopen and view switch continue that one. ktrlr's claude terminals call it from a SessionStart hook (`ktrl hook claude-session-start`); it is rarely called by hand. The caller is the session whose KTRLR_SESSION the connection sent in hello (KTRLR_TOKEN is not needed: an agent terminal opened on a running session has none), and terminal is one of its agent terminals. Fails with kind invalid without a caller, and with kind not_found when the terminal is not one of the caller's running agent terminals. It always acts on the daemon the caller is connected to and is never forwarded to another machine.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "id": {
+            "description": "The conversation id the agent now runs, as the agent names it.",
+            "type": "string"
+          },
+          "terminal": {
+            "description": "The calling agent's terminal, as core names it (`HC_TERMINAL_ID`, which ktrl fills in).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "ConversationAdoptIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "conversation.adopt",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent_session_id": {
+            "description": "The conversation id the agent's place now holds.",
+            "type": "string"
+          },
+          "session": {
+            "type": "string"
+          },
+          "terminal": {
+            "description": "The agent terminal's name in the session (`claude`, `claude-2`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session",
+          "terminal",
+          "agent_session_id"
+        ],
+        "title": "ConversationAdoptOut",
+        "type": "object"
+      },
+      "summary": "Tell ktrlr the conversation an agent terminal moved to (experimental)",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "write",
       "guidance": "Answer the approval a tool call item waits on (status asking, with request). allow lets it run; without allow it is declined with message. Fails with kind not_found when no tool waits on that request. Answers the conversation view without items.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",

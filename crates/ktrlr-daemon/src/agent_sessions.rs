@@ -731,7 +731,7 @@ pub(crate) fn spawn_terminals(inner: &Arc<Inner>, session: &Session, prompt: Opt
     if let Some(agent) = session.launch.agent.as_ref().filter(|_| AgentView::of(&session.props) != AgentView::Conversation) {
         let wired = wired_agent(inner, agent, log);
         let (line, id) = main_agent_line(inner, session, &wired, |_| false);
-        let mut spec = run_spec(inner, session, Some(&token), &agent_name(agent), Role::Agent, agent_argv(&shell, &crate::conversation::with_terminal_flags(&line), prompt));
+        let mut spec = run_spec(inner, session, Some(&token), &agent_name(agent), Role::Agent, agent_argv(&shell, &crate::conversation::terminal_launch(inner, &line), prompt));
         if let Some(id) = &id {
             spec.labels.insert(AGENT_SESSION_LABEL.to_owned(), id.clone());
         }
@@ -1125,7 +1125,7 @@ fn open(inner: &Arc<Inner>, input: &SessionOpenIn) -> Result<SessionOpenOut, Rpc
                         line
                     }
                 };
-                (agent_name(agent), Role::Agent, agent_argv(&login_shell(), &crate::conversation::with_terminal_flags(&line), None))
+                (agent_name(agent), Role::Agent, agent_argv(&login_shell(), &crate::conversation::terminal_launch(inner, &line), None))
             }
             "shell" => (DEFAULT_SHELL.to_owned(), Role::Shell, Vec::new()),
             launch if session.launch.terminals.iter().any(|t| t == launch) => (launch.to_owned(), Role::Shell, Vec::new()),

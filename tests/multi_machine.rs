@@ -80,6 +80,7 @@ const ADDRESSED: &[(&str, &str)] = &[
     ("conversation.image", "the session id carries the machine (`box/s-1a2b`); the hub routes it"),
     ("conversation.close", "the session id carries the machine (`box/s-1a2b`); the hub routes it"),
     ("conversation.new", "the session id carries the machine (`box/s-1a2b`); the hub routes it"),
+    ("conversation.adopt", "acts on the token-verified caller's own session, on the daemon the caller is connected to"),
     ("session.open", "the id carries the machine (`box/s-1a2b`); the hub routes it"),
     ("session.read", "the id carries the machine (`box/s-1a2b`); the hub routes it"),
     ("session.recycle", "the id carries the machine (`box/s-1a2b`); the hub routes it"),

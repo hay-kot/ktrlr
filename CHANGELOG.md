@@ -4,6 +4,10 @@
 
 ### Sessions
 
+#### Improvements
+
+- After `/clear` in a claude terminal, Start, reopen and the switch to Conversation View continue the new conversation. They used to go back to the cleared one.
+
 #### Fixes
 
 - Back and forward now cross page tabs, so back after a jump to another tab returns to the tab you left.

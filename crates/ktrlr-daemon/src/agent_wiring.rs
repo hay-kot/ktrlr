@@ -101,6 +101,34 @@ fn remove_file(path: &Path) -> io::Result<()> {
     }
 }
 
+/// `line` with the ktrlr session plugin, when it starts claude in a terminal: its SessionStart hook reports the id of
+/// the conversation `/clear` starts (`ktrl hook claude-session-start`, then `conversation.adopt`), so the agent's place
+/// keeps following its conversation (resume model, t-c1l39iu1). The conversation view needs none: claude's stream tells
+/// it. The flag goes right after the program word, before any prompt, and it is not `agent_wiring`'s to turn off,
+/// because nothing else tells ktrlr the new id. A plugin that cannot be written leaves the line as it is.
+pub(crate) fn with_session_hooks(line: &str, dir: &Path, ktrl: &Path) -> String {
+    if crate::agent_sessions::agent_name(line) != "claude" {
+        return line.to_owned();
+    }
+    let plugin = dir.join("claude-session");
+    if let Err(e) = session_plugin(&plugin, ktrl) {
+        tracing::warn!(error = %e, "cannot write the claude session plugin; a /clear in the terminal goes unseen");
+        return line.to_owned();
+    }
+    let Some(word) = ::workspaces::command::program_word(line) else { return line.to_owned() };
+    let end = word.as_ptr() as usize - line.as_ptr() as usize + word.len();
+    format!("{} --plugin-dir {}{}", &line[..end], shell_word(&plugin.to_string_lossy()), &line[end..])
+}
+
+fn session_plugin(plugin: &Path, ktrl: &Path) -> io::Result<()> {
+    fs::create_dir_all(plugin.join(".claude-plugin"))?;
+    fs::create_dir_all(plugin.join("hooks"))?;
+    write_if_changed(&plugin.join(".claude-plugin/plugin.json"), &json!({"name": "ktrlr-session", "description": "Tells ktrlr which conversation its session's claude runs"}).to_string())?;
+    let command = format!("{} hook claude-session-start", shell_word(&ktrl.to_string_lossy()));
+    let hooks = json!({"hooks": {"SessionStart": [{"matcher": "clear", "hooks": [{"type": "command", "command": command}]}]}});
+    write_if_changed(&plugin.join("hooks/hooks.json"), &hooks.to_string())
+}
+
 /// Where the wiring files of this daemon live.
 pub(crate) fn dir(data_home: &Path) -> PathBuf {
     data_home.join("wiring")
@@ -142,6 +170,18 @@ mod tests {
         assert_eq!(line, r#"codex --no-daemon -c 'mcp_servers.ktrl.command="/opt/k trl"' -c 'mcp_servers.ktrl.args=["mcp"]' -c 'mcp_servers.ktrl.env_vars=["KTRLR_SESSION","KTRLR_TOKEN"]'"#);
         let line = wired("pi", &wiring("pi", false, true), dir.path(), Path::new("/k"), &skills()).unwrap();
         assert_eq!(line, format!("pi --skill {}", shell_word(&dir.path().join("pi").join("skills").join("ktrl-tasks").to_string_lossy())));
+    }
+
+    #[test]
+    fn a_claude_terminal_gets_the_session_plugin_whose_hook_reports_a_clear() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugin = dir.path().join("claude-session");
+        let line = with_session_hooks("/opt/claude --resume c-1", dir.path(), Path::new("/opt/k trl"));
+        assert_eq!(line, format!("/opt/claude --plugin-dir {} --resume c-1", shell_word(&plugin.to_string_lossy())));
+        let hooks: serde_json::Value = serde_json::from_str(&fs::read_to_string(plugin.join("hooks/hooks.json")).unwrap()).unwrap();
+        assert_eq!(hooks["hooks"]["SessionStart"][0], json!({"matcher": "clear", "hooks": [{"type": "command", "command": "'/opt/k trl' hook claude-session-start"}]}));
+        assert!(plugin.join(".claude-plugin/plugin.json").is_file());
+        assert_eq!(with_session_hooks("codex --no-daemon", dir.path(), Path::new("/k")), "codex --no-daemon", "only claude has the hook");
     }
 
     #[test]

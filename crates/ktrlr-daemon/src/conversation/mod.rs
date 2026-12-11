@@ -40,10 +40,10 @@ use store::{HistoryMeta, TranscriptStore};
 
 use core_client::types::{Labels, Terminal};
 use ktrlr_ops::agent::conversation::{
-    AgentView, CONVERSATIONS_PROP, CommandChoice, ConversationAnswer, ConversationAnswerIn, ConversationAttach, ConversationAttachIn, ConversationAttached, ConversationClose, ConversationCloseIn,
-    ConversationFiles, ConversationFilesIn, ConversationFilesOut, ConversationImage, ConversationImageIn, ConversationImageShow, ConversationInterrupt, ConversationMode, ConversationModeIn,
-    ConversationModel, ConversationModelIn, ConversationNew, ConversationNewIn, ConversationSend, ConversationSendIn, ConversationShell, ConversationShow, ConversationStatus, ConversationSwitch,
-    ConversationView, ConversationViewIn, EFFORT_PROP, Item, ItemKind, MODE_PROP, MODEL_PROP, ModeInfo, ModelChoice, ToolStatus, VIEW_PROP,
+    AgentView, CONVERSATIONS_PROP, CommandChoice, ConversationAdopt, ConversationAdoptIn, ConversationAdoptOut, ConversationAnswer, ConversationAnswerIn, ConversationAttach, ConversationAttachIn,
+    ConversationAttached, ConversationClose, ConversationCloseIn, ConversationFiles, ConversationFilesIn, ConversationFilesOut, ConversationImage, ConversationImageIn, ConversationImageShow,
+    ConversationInterrupt, ConversationMode, ConversationModeIn, ConversationModel, ConversationModelIn, ConversationNew, ConversationNewIn, ConversationSend, ConversationSendIn, ConversationShell,
+    ConversationShow, ConversationStatus, ConversationSwitch, ConversationView, ConversationViewIn, EFFORT_PROP, Item, ItemKind, MODE_PROP, MODEL_PROP, ModeInfo, ModelChoice, ToolStatus, VIEW_PROP,
 };
 use ktrlr_ops::core::terminals::{SendText, SentOut};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
@@ -54,7 +54,7 @@ use sessions::{Kind, Session, State as SessionState};
 use self::adapter::{AgentAdapter, Fold};
 use self::attachments::Attachments;
 use crate::agent_sessions::{self, agent_name, publish, resolve, run_spec, update_record};
-use crate::{Inner, Router, State, lock};
+use crate::{Caller, Inner, Router, State, lock};
 // The lines built here run in the login shell, as a profile's line does (`agent_sessions::command_argv`): PowerShell on
 // Windows, so they quote the same way. Model ids carry brackets (`claude-opus-4-8[1m]`), which a shell reads as a glob.
 use crate::rules::shell_word;
@@ -1360,7 +1360,7 @@ fn to_terminal(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool) -> Res
         },
         _ => agent.adapter().with_settings(&command, &settings, false),
     };
-    let line = with_terminal_flags(&line);
+    let line = terminal_launch(inner, &line);
     let argv = match session.kind {
         Kind::Code => agent_sessions::agent_argv(&agent_sessions::login_shell(), &line, None),
         Kind::Chat => agent_sessions::command_argv(&agent_sessions::login_shell(), &line),
@@ -1382,6 +1382,19 @@ fn to_terminal(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool) -> Res
     state.live.terminals.insert(record.id.clone(), terminals);
     publish_changed(&mut state, &key);
     Ok(address)
+}
+
+/// The line an agent terminal runs: `line` with ktrlr's session hooks (`agent_wiring::with_session_hooks`) and the flags
+/// its agent's terminal launch always carries.
+pub(crate) fn terminal_launch(inner: &Inner, line: &str) -> String {
+    let hooked = match std::env::current_exe() {
+        Ok(ktrl) => crate::agent_wiring::with_session_hooks(line, &crate::agent_wiring::dir(&inner.options.paths.data_home), &ktrl),
+        Err(e) => {
+            tracing::warn!("cannot find the ktrl binary for the agent's session hooks: {e}");
+            line.to_owned()
+        }
+    };
+    with_terminal_flags(&hooked)
 }
 
 /// `line` with the flags its agent's terminal launch always carries (`AgentAdapter::terminal_flags`) put after the
@@ -2252,6 +2265,42 @@ fn new_conversation(inner: &Arc<Inner>, input: ConversationNewIn) -> Result<Conv
     Ok(view_of(&state, &slot.key, &as_slot(&record, &slot.key), agent.as_str(), false))
 }
 
+/// `conversation.adopt`: the calling agent terminal moved to conversation `id` (claude's /clear, reported by the
+/// SessionStart hook `agent_wiring::with_session_hooks` installs), so its place holds that id from now on (resume model,
+/// t-c1l39iu1 slice f). The terminal is named by core's id, which `HC_TERMINAL_ID` gives without the machine.
+///
+/// The caller need not prove itself with `KTRLR_TOKEN`: a terminal opened on a running session (an extra agent, one
+/// brought back by Start) gets none, since the daemon keeps only the token's hash. The terminal must still be one of
+/// the named session's running agent terminals, and the most a false claim does is move that place to another id.
+fn adopt(inner: &Arc<Inner>, caller: Option<&Caller>, input: ConversationAdoptIn) -> Result<ConversationAdoptOut, RpcError> {
+    let Some(caller) = caller else {
+        return Err(RpcError::new(ErrorKind::Invalid, "conversation.adopt needs the calling session").hint("run it in the session's agent terminal, where KTRLR_SESSION is set"));
+    };
+    let session = resolve(&inner.state(), &caller.id)?;
+    let wanted = input.terminal.as_deref().unwrap_or_default();
+    let short = |address: &str| address.rsplit('/').next().unwrap_or(address).to_owned();
+    let live = agent_sessions::live_terminals(inner, &session);
+    let Some(terminal) = live.iter().find(|t| agent_sessions::is_live(t) && t.labels.get(sessions::view::ROLE_LABEL).is_some_and(|r| r == Role::Agent.as_str()) && short(&t.address) == short(wanted))
+    else {
+        return Err(RpcError::new(ErrorKind::NotFound, format!("session {} has no running agent terminal {wanted}", session.id)));
+    };
+    let name = terminal.labels.get(TERMINAL_LABEL).cloned().unwrap_or_default();
+    let key = if terminal.labels.get(AGENT_SLOT_LABEL).is_some_and(|s| s == EXTRA_AGENT_SLOT) { ConvKey::extra(&session.id, &name) } else { ConvKey::main(&session.id) };
+    let id = input.id.trim().to_owned();
+    let held = id.clone();
+    update_slot(inner, &key, move |_, slot_id| *slot_id = Some(held))?;
+    if let Err(e) = inner.terminals.label(&terminal.address, &Labels::from([(AGENT_SESSION_LABEL.to_owned(), id.clone())])) {
+        tracing::warn!(terminal = %terminal.address, "cannot label the agent terminal with its new conversation: {}", e.message);
+    }
+    tracing::info!(session = %session.id, terminal = %name, "the agent terminal moved to another conversation");
+    let record = resolve(&inner.state(), &session.id)?;
+    let terminals = agent_sessions::live_terminals(inner, &record);
+    let mut state = inner.state();
+    state.live.terminals.insert(record.id.clone(), terminals);
+    publish(&mut state, &record, "session.updated");
+    Ok(ConversationAdoptOut { session: record.id, terminal: name, agent_session_id: id })
+}
+
 pub fn conversation_handlers(router: &mut Router) {
     router.bind_free::<ConversationShow>(|inner, _, input| show(inner, &input.session, input.terminal.as_deref()));
     router.bind_free::<ConversationSwitch>(|inner, _, input| switch(inner, input));
@@ -2267,6 +2316,7 @@ pub fn conversation_handlers(router: &mut Router) {
     router.bind_free::<ConversationImageShow>(|inner, _, input| image(inner, input));
     router.bind_free::<ConversationClose>(|inner, _, input| close(inner, input));
     router.bind_free::<ConversationNew>(|inner, _, input| new_conversation(inner, input));
+    router.bind_free::<ConversationAdopt>(|inner, caller, input| adopt(inner, caller, input));
 }
 
 #[cfg(test)]

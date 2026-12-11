@@ -1732,12 +1732,15 @@ fn agent_wiring_edits_apply_to_the_next_session_start() {
     std::fs::write(&file, json!({"agent_wiring": {"claude": {"mcp": true, "skills": true}}}).to_string()).unwrap();
     sub.event_matching(|kind, _| kind == "config.changed");
     let plugin = h.paths.data_home.join("wiring/claude");
-    assert!(agent_line(&mut conn, "one").contains(&format!("claude --plugin-dir {}", plugin.display())), "applied without a restart");
+    let loads = |line: &str, dir: &std::path::Path| line.split_whitespace().collect::<Vec<_>>().windows(2).any(|w| w[0] == "--plugin-dir" && w[1] == dir.to_string_lossy());
+    assert!(loads(&agent_line(&mut conn, "one"), &plugin), "applied without a restart");
     assert!(plugin.join(".mcp.json").is_file() && plugin.join("skills/ktrlr-mcp/SKILL.md").is_file());
 
     std::fs::write(&file, "{}").unwrap();
     sub.event_matching(|kind, _| kind == "config.changed");
-    assert!(!agent_line(&mut conn, "two").contains("--plugin-dir"), "turned off live");
+    let two = agent_line(&mut conn, "two");
+    assert!(!loads(&two, &plugin), "turned off live");
+    assert!(loads(&two, &h.paths.data_home.join("wiring/claude-session")), "the session plugin is not the wiring's to turn off: {two}");
 }
 
 #[test]
@@ -9003,7 +9006,7 @@ fn a_claude_session_moves_to_the_conversation_view_asks_for_approval_and_moves_b
     let back = conn.call("conversation.switch", json!({"session": id, "view": "terminal"})).unwrap();
     assert_eq!((back["view"].as_str(), back["status"].as_str()), (Some("terminal"), Some("stopped")));
     let agent = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent").expect("the agent terminal is back");
-    assert!(agent.argv.iter().any(|a| a.contains(&format!("claude --resume {agent_session_id}"))), "{:?}", agent.argv);
+    assert!(agent.argv.iter().any(|a| a.contains("claude --plugin-dir") && a.contains(&format!("--resume {agent_session_id}"))), "{:?}", agent.argv);
     assert_eq!(conn.call("session.show", json!({"session": id})).unwrap()["props"].get("ktrlr.view"), None);
 }
 
@@ -9178,6 +9181,51 @@ fn a_terminal_agent_keeps_its_conversation_id_and_start_and_start_agent_continue
     let codex = executable(&bin.join("codex"), STUB_CODEX);
     let cx = create_id(&mut conn, json!({"name": "cx", "path": h.folder("cx"), "agent": codex.to_string_lossy()}));
     assert_eq!(conn.call("session.show", json!({"session": cx})).unwrap()["agent_session_id"], Value::Null, "codex picks its own thread: nothing is made up");
+}
+
+/// The resume model follows `/clear` in a terminal (t-c1l39iu1, slice f): a claude terminal starts with ktrlr's session
+/// plugin, whose SessionStart hook reports the new id with `conversation.adopt`, and the agent's place keeps that id.
+#[test]
+fn a_clear_in_an_agent_terminal_moves_its_place_to_the_new_conversation() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    watch_from_the_start(&mut conn);
+    let claude = executable(&h.dir.path().join("bin/claude"), STUB_CLAUDE);
+    let id = create_id(&mut conn, json!({"name": "clear", "path": h.folder("clear"), "agent": claude.to_string_lossy()}));
+    let agent = |h: &Harness, name: &str| h.fake.terminals().into_iter().filter(|t| t.labels["ktrlr.terminal"] == name && !matches!(t.state.as_str(), "ended" | "finished")).last().unwrap();
+    let main = agent(&h, "claude");
+    let plugin = h.paths.data_home.join("wiring/claude-session");
+    assert!(main.argv.join(" ").contains(&format!("--plugin-dir {}", plugin.display())), "{:?}", main.argv);
+    let hooks = std::fs::read_to_string(plugin.join("hooks/hooks.json")).unwrap();
+    assert!(hooks.contains(r#""matcher":"clear""#) && hooks.contains("hook claude-session-start"), "{hooks}");
+    let token = token_of(&h, &id);
+    conn.call("session.open", json!({"session": id, "terminal": "agent"})).unwrap();
+    let extra = agent(&h, "claude-2");
+    assert!(!h.fake.core.lock().unwrap().env[&extra.address].contains_key("KTRLR_TOKEN"), "an agent opened on a running session has no token");
+
+    let mut caller = conn_as(&h, Some(&id), Some(&token));
+    let short = |address: &str| address.rsplit('/').next().unwrap().to_owned();
+    let adopted = caller.call("conversation.adopt", json!({"id": "c-cleared", "terminal": short(&main.address)})).unwrap();
+    assert_eq!((adopted["terminal"].as_str(), adopted["agent_session_id"].as_str()), (Some("claude"), Some("c-cleared")), "{adopted}");
+    assert_eq!(held_conversation(&mut conn, &id), "c-cleared");
+    assert_eq!(agent(&h, "claude").labels["ktrlr.agent_session"], "c-cleared", "the terminal names its conversation too");
+    let mut tokenless = conn_as(&h, Some(&id), None);
+    tokenless.call("conversation.adopt", json!({"id": "c-extra-cleared", "terminal": short(&extra.address)})).unwrap();
+    assert_eq!(conn.call("session.show", json!({"session": id})).unwrap()["props"]["conversations"]["claude-2"]["agent_session_id"], "c-extra-cleared");
+    assert_eq!(held_conversation(&mut conn, &id), "c-cleared", "the main agent keeps its own");
+
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    conn.call("session.start", json!({"session": id})).unwrap();
+    assert!(agent(&h, "claude").argv.join(" ").contains("--session-id c-cleared"), "Start continues the cleared conversation: {:?}", agent(&h, "claude").argv);
+    assert!(agent(&h, "claude-2").argv.join(" ").contains("--session-id c-extra-cleared"), "{:?}", agent(&h, "claude-2").argv);
+
+    assert_eq!(kind(&tokenless.call("conversation.adopt", json!({"id": "c-x", "terminal": "t999"})).unwrap_err()), "not_found");
+    let other = create_id(&mut conn, json!({"name": "other", "path": h.folder("other"), "agent": claude.to_string_lossy()}));
+    let mut neighbor = conn_as(&h, Some(&other), None);
+    let first = h.fake.terminals().into_iter().filter(|t| t.labels["ktrlr.session"] == bare(&id) && t.labels["ktrlr.terminal"] == "claude").last().unwrap();
+    let current = short(&first.address);
+    assert_eq!(kind(&neighbor.call("conversation.adopt", json!({"id": "c-x", "terminal": current})).unwrap_err()), "not_found", "only the caller's own terminals");
+    assert_eq!(kind(&h.conn().call("conversation.adopt", json!({"id": "c-x", "terminal": "t1"})).unwrap_err()), "invalid", "no caller");
 }
 
 /// `conversation.new` (resume model rule 3, Hayden's Q3): a new conversation in the agent's own place, whichever view it
