@@ -1759,13 +1759,12 @@ Set what a page tab's sidebar lists (default: the shown tab), in the tasks searc
 | `id` | no |
 | `filter` | no |
 
-## `page.machine`
+## `machine.scope`
 
-Set the machine a Code tab (default: the shown one) lists: one machine (local: this computer), or every machine without machine. It swaps the machine: terms of the tab's filter and keeps the rest. New sessions, terminals, chats and launchers then start on that machine; with every machine, on this computer. The sidebar's machine picker runs it.
+Set the window's machine scope: one machine (local: this computer), whose items alone every view lists, or every machine without machine. Kept across restarts. A page tab's machine: filter terms narrow inside it. New sessions, terminals and launchers start on the scoped machine; with every machine, on this computer. The machine picker runs it.
 
 | Argument | Required |
 |---|---|
-| `id` | no |
 | `machine` | no |
 
 ## `page.duplicate`

@@ -2473,14 +2473,18 @@ when the feature is on again; only closing a tab removes it.
   its right-click menu offers Filter… and Duplicate. `panes()[].listed` says
   whether the Terminals section lists a terminal under the shown tab's filter
   (`spaces()[].listed` whether it can list the space's terminals at all).
-  The machine picker at the foot of the sidebar is the same filter: All
-  machines (the default) or one machine, written as the tab's `machine:` term
-  by `page.machine {"id"?: ..., "machine"?: "box"}` (no machine: every machine;
-  the rest of the filter stays). It scopes Sessions, Terminals, Pinned and
-  Agents, and its label reads the term (`pages()[].machines`). New sessions,
-  terminals, chats and launchers with no machine of their own start on the one
-  machine the tab names, else on this computer. An offline machine stays in the
-  picker; its sessions show faded with the reason.
+  The machine picker at the foot of the sidebar sets the window's machine
+  scope: All machines (the default) or one machine, with
+  `machine.scope {"machine"?: "box"}` (no machine: every machine). It is the
+  window's, not a tab's: every page tab lists inside it, and a tab's own
+  `machine:` term narrows further. It survives a restart, and mods read it as
+  `shared("machine.scope")` (`{machine, last}`; `last` is the one machine picked
+  before). A scope on a machine the daemon no longer links to goes back to All
+  machines. It scopes Sessions, Chats, Terminals, Pinned, Agents and the other
+  sidebar lists. New sessions, terminals and launchers with no machine of their
+  own start on the scoped machine (else on the one machine the tab's filter
+  names, else this computer). An offline machine stays in the picker; its
+  sessions show faded with the reason.
   Each Code tab also keeps its own clicks on the layout (sections shown,
   hidden, folded or moved, and widths), in `layouts/.state/code@<tab id>.json`,
   and the session or terminals it last showed. A new tab starts from the

@@ -32,6 +32,8 @@ pub const STATUSES: [&str; 4] = ["active", "stopped", "creating", "failed"];
 pub struct Filter {
     rules: Vec<(bool, Key, Vec<String>)>,
     words: Vec<String>,
+    /// The window's machine scope: the text's `machine:` terms narrow inside it.
+    scope: crate::machine_scope::Scope,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,6 +111,13 @@ impl Filter {
         f
     }
 
+    /// This filter inside the window's machine scope.
+    pub fn within(mut self, scope: crate::machine_scope::Scope) -> Filter {
+        self.scope = scope;
+        self
+    }
+
+    /// Whether the text is empty: the scope is not part of the text.
     pub fn is_empty(&self) -> bool {
         self.rules.is_empty() && self.words.is_empty()
     }
@@ -163,10 +172,10 @@ impl Filter {
         self.matches(&both)
     }
 
-    /// Whether something on `machine` (None: this computer) passes the `machine:` terms.
+    /// Whether something on `machine` (None: this computer) is in the window's scope and passes the `machine:` terms.
     pub fn shows_machine(&self, machine: Option<&str>) -> bool {
         let here = machine.unwrap_or("local").to_lowercase();
-        self.rules.iter().filter(|(_, k, _)| *k == Key::Machine).all(|(neg, _, v)| v.contains(&here) != *neg)
+        self.scope.shows(machine) && self.rules.iter().filter(|(_, k, _)| *k == Key::Machine).all(|(neg, _, v)| v.contains(&here) != *neg)
     }
 
     /// Whether a session or a chat passes. A chat has no repository, so `repo:` passes it.
@@ -328,13 +337,6 @@ pub fn scoped_machines(text: &str) -> Vec<String> {
     typed_values(text, "machine")
 }
 
-/// `text` with every `machine:` term, negated ones too, replaced by one for
-/// `machine`; None drops them, so the filter takes every machine again.
-pub fn with_machine(text: &str, machine: Option<&str>) -> String {
-    let rest = text.split_whitespace().filter(|t| shape(t).is_none_or(|(_, k, _)| k != "machine"));
-    machine.map(|m| format!("machine:{m}")).into_iter().chain(rest.map(str::to_owned)).collect::<Vec<_>>().join(" ")
-}
-
 /// The values of every un-negated `key:` token in `text`.
 fn typed_values(text: &str, key: &str) -> Vec<String> {
     text.split_whitespace().filter_map(shape).filter(|(neg, k, _)| !neg && k == key).flat_map(|(_, _, v)| v.split(',').filter(|v| !v.is_empty()).map(str::to_owned).collect::<Vec<_>>()).collect()
@@ -389,10 +391,10 @@ mod tests {
     }
 
     #[test]
-    fn the_machine_picker_swaps_only_the_machine_terms() {
-        assert_eq!(with_machine("repo:a/b -machine:local api", Some("box")), "machine:box repo:a/b api");
-        assert_eq!(with_machine("machine:box,local tag:x", None), "tag:x");
-        assert_eq!(with_machine("", Some("local")), "machine:local");
+    fn machine_terms_narrow_inside_the_windows_scope() {
+        let boxed = crate::machine_scope::Scope(Some("box".into()));
+        assert!(Filter::parse("").within(boxed.clone()).shows_machine(Some("box")) && !Filter::parse("").within(boxed.clone()).shows_machine(None));
+        assert!(!Filter::parse("machine:local").within(boxed).shows_machine(None), "a term outside the scope lists nothing");
         assert_eq!(scoped_machines("machine:box tag:x"), ["box"]);
         assert!(scoped_machines("-machine:box tag:x").is_empty(), "a negated machine scopes to no one machine");
         assert!(Filter::parse("machine:box").shows_machine(Some("box")) && !Filter::parse("machine:box").shows_machine(None));

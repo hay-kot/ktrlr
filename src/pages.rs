@@ -406,8 +406,6 @@ impl Tabs {
                     "view": view.map(|v| json!({ "id": v.id, "name": v.name, "edited": edited(t, v) })),
                     "icon": view.and_then(|v| v.icon.clone()).unwrap_or_else(|| k.icon.clone()),
                     "feature": k.feature, "single": k.single, "active": self.active.as_deref() == Some(&t.id),
-                    // A Tasks tab's search has its own grammar: it scopes no machine.
-                    "machines": if t.kind == crate::tasks_view::PAGE { Vec::new() } else { crate::sessions::filter::scoped_machines(t.query.as_deref().unwrap_or_default()) },
                 }))
             })
             .collect()

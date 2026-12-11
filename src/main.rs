@@ -45,6 +45,7 @@ mod layout;
 mod layout_sync;
 mod links;
 mod machine_prompt;
+mod machine_scope;
 #[cfg(any(target_os = "macos", test))]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod macos;

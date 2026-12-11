@@ -55,7 +55,7 @@ export class SidebarMenu {
     });
   }
 
-  // The shown Code tab's machine scope: one state, the tab's machine: term.
+  // The window's machine scope (machine.scope in shared state): All machines or one machine.
   machines() {
     const close = () => closeOverlay(props().overlay);
     const scope = scopeOf();
@@ -63,7 +63,7 @@ export class SidebarMenu {
     for (const space of spaces()) if (space.machine) names.add(space.machine);
     const pick = (label, icon, machine) => ({
       label, icon, checked: machine === null ? scope.length === 0 : scope.length === 1 && scope[0] === machine,
-      action: () => { close(); run("page.machine", machine === null ? {} : { machine }); },
+      action: () => { close(); run("machine.scope", machine === null ? {} : { machine }); },
     });
     return [
       pick("All machines", "server", null),
@@ -298,14 +298,14 @@ export class SidebarMenu {
   }
 }
 
-/** The machines the shown tab's filter names; empty: every machine. */
+/** The window's machine scope as a list: empty for every machine, else the one machine (`local`: this computer). */
 export function scopeOf() {
-  return pages().find(p => p.active)?.machines ?? [];
+  const machine = shared("machine.scope")?.machine;
+  return machine ? [machine] : [];
 }
 
 /** The picker's label for a scope. */
 export function scopeLabel(scope) {
   if (scope.length === 0) return "All machines";
-  if (scope.length > 1) return `${scope.length} machines`;
   return scope[0] === "local" ? "This computer" : scope[0];
 }

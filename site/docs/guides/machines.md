@@ -57,7 +57,7 @@ Removing a machine closes the link. Its data and terminals stay on the machine.
 
 ## Work on a machine
 
-The machine picker at the foot of the Code sidebar sets the tab's `machine:` filter: **All machines** (the default), **This computer** or one machine. New sessions, terminals and chats from that tab start on that machine. The new-session dialog also has a **Machine** select. A machine that is not connected stays in the list, faded, with the reason.
+The machine picker at the foot of the Code sidebar sets the window's machine scope: **All machines** (the default), **This computer** or one machine. Every page tab lists only that machine's sessions, chats and terminals, and the choice stays across restarts. A tab's own `machine:` filter narrows further. New sessions and terminals start on the scoped machine. The new-session dialog also has a **Machine** select. A machine that is not connected stays in the list, faded, with the reason.
 
 Every id names its machine: `box/s-1a2b` is a session on `box`. Pass such an id to any `ktrl` command and it runs there. Create and list commands take `--machine`:
 

@@ -667,9 +667,9 @@ pub const COMMANDS: &[Command] = &[
         "Set what a page tab's sidebar lists (default: the shown tab), in the tasks search grammar: machine: (local: this computer), repo:, tag:, status: (a session's active, stopped, creating, failed; a run's running, failed), kind: (session, chat, terminal, inbox, workflow, task, schedule, run, drive), - to negate, other words match an item's name. A qualifier an item's kind lacks (a chat's repo:, an inbox's status:) lets it through. Empty: everything. On a Tasks tab it sets the tab's search instead (is:, tag:, status: and the rest of the tasks grammar). The tab keeps it across restarts. Without filter, the sidebar's filter field takes the keyboard.",
     ),
     cmd(
-        "page.machine",
-        &[opt("id"), opt("machine")],
-        "Set the machine a Code tab (default: the shown one) lists: one machine (local: this computer), or every machine without machine. It swaps the machine: terms of the tab's filter and keeps the rest. New sessions, terminals, chats and launchers then start on that machine; with every machine, on this computer. The sidebar's machine picker runs it.",
+        "machine.scope",
+        &[opt("machine")],
+        "Set the window's machine scope: one machine (local: this computer), whose items alone every view lists, or every machine without machine. Kept across restarts. A page tab's machine: filter terms narrow inside it. New sessions, terminals and launchers start on the scoped machine; with every machine, on this computer. The machine picker runs it.",
     ),
     cmd("page.duplicate", &[opt("id")], "Open a copy of a page tab (default: the shown one), with its name, view and query, right after it."),
     cmd(

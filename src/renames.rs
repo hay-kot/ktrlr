@@ -19,7 +19,8 @@ use std::path::{Path, PathBuf};
 
 /// Old command name, new command name.
 pub const COMMANDS: &[(&str, &str)] = &[
-    ("page.scope", "page.machine"),
+    ("page.scope", "machine.scope"),
+    ("page.machine", "machine.scope"),
     ("view.list", "saved_view.list"),
     ("view.open", "saved_view.open"),
     ("view.apply", "saved_view.apply"),
@@ -575,7 +576,7 @@ mod tests {
                 home.read(file),
                 json!({
                   "global": {
-                    "ctrl-shift-m": "page.machine",
+                    "ctrl-shift-m": "machine.scope",
                     "ctrl-shift-v": "saved_view.open:tasks",
                     "ctrl-shift-s": { "command": "saved_view.save", "args": { "new": true } },
                     "ctrl-shift-t": "tab.new",
@@ -597,7 +598,7 @@ mod tests {
     #[test]
     fn a_keys_file_without_old_names_is_not_touched() {
         let home = scratch("keys-new");
-        let text = r#"{"global":{"ctrl-shift-m":"page.machine","ctrl-shift-t":"tab.new"}}"#;
+        let text = r#"{"global":{"ctrl-shift-m":"machine.scope","ctrl-shift-t":"tab.new"}}"#;
         std::fs::write(home.join("keys.json"), text).unwrap();
         assert!(migrate_home(&home).is_empty());
         assert_eq!(std::fs::read_to_string(home.join("keys.json")).unwrap(), text);

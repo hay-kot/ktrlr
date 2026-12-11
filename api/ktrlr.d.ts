@@ -601,9 +601,6 @@ export interface Page extends PageKind {
   named: boolean;
   /** What it lists: a Code tab's sidebar filter, a Tasks tab's search (`page.filter`). */
   query: string | null;
-  /** The machines a Code tab's `machine:` terms name (`local`: this computer).
-   *  Empty: every machine. `page.machine` sets them. */
-  machines: string[];
   /** A Tasks tab's "board"; null: the list. */
   mode: "board" | null;
   /** The saved view it opened from (settings.json `views`), if it still exists: `edited`

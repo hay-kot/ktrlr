@@ -1263,6 +1263,7 @@ impl AppWindow {
                         // A mod that waits on the daemon (the welcome's Next) reads its state through `updates()`.
                         let updates = mods::publish_updates(serde_json::to_value(crate::daemon::status()).unwrap_or_default());
                         let surfaces = mods::publish_surfaces(crate::daemon::surface_hashes());
+                        crate::machine_scope::forget_removed(crate::daemon::with_machines(|m| m.loaded.then(|| m.items.keys().cloned().collect::<Vec<_>>())).as_deref());
                         if mods::publish_daemon_machines(Value::Array(crate::daemon::with_machines(|m| m.list()))) || surfaces || workspaces || notifications || plugins || updates {
                             this.refresh_snapshot_mods(cx);
                         }
@@ -3805,9 +3806,12 @@ impl AppWindow {
         self.publish(cx);
     }
 
-    /// The one machine the shown Code tab's filter names, where new things
-    /// start: None for every machine or several, which start on this computer.
+    /// Where new things start: the window's machine scope, else the one machine
+    /// the shown Code tab's filter names. None (every machine, or several) is this computer.
     pub(super) fn scoped_machine(&self) -> Option<String> {
+        if let Some(scoped) = crate::machine_scope::get().0 {
+            return Some(scoped);
+        }
         let tabs = crate::pages::load(&crate::pages::kinds());
         let query = tabs.active_tab().filter(|t| t.kind != crate::tasks_view::PAGE).and_then(|t| t.query.clone()).unwrap_or_default();
         crate::sessions::filter::scoped_machine(&query)
@@ -3816,7 +3820,7 @@ impl AppWindow {
     /// The shown page tab's sidebar filter.
     pub(super) fn code_filter(&self) -> crate::sessions::filter::Filter {
         let tabs = crate::pages::load(&crate::pages::kinds());
-        crate::sessions::filter::Filter::parse(tabs.active_tab().filter(|t| t.kind != crate::tasks_view::PAGE).and_then(|t| t.query.as_deref()).unwrap_or_default())
+        crate::sessions::filter::Filter::parse(tabs.active_tab().filter(|t| t.kind != crate::tasks_view::PAGE).and_then(|t| t.query.as_deref()).unwrap_or_default()).within(crate::machine_scope::get())
     }
 
     /// The tasks view of the page tab shown, or the window's own off pages.
@@ -9373,17 +9377,11 @@ impl AppWindow {
                 cx.notify();
                 return;
             }
-            "page.machine" => {
-                let tabs = crate::pages::load(&crate::pages::kinds());
-                let Some(id) = Self::owned(a, "id").or_else(|| tabs.active.clone()) else {
-                    return self.fail("no page to set a machine on".to_owned());
-                };
-                let query = tabs.get(&id).and_then(|t| t.query.clone()).unwrap_or_default();
-                let filter = crate::sessions::filter::with_machine(&query, Self::arg(a, "machine").filter(|m| !m.is_empty()));
-                let reply = self.run_as("page.filter", json!({ "id": id, "filter": filter }), person, window, cx);
-                if let Some(e) = reply.get("error").and_then(Value::as_str) {
-                    return self.fail(e.to_owned());
-                }
+            "machine.scope" => {
+                crate::machine_scope::set(Self::arg(a, "machine"));
+                // spaces()[].listed and every sidebar list follow the scope.
+                self.publish(cx);
+                cx.notify();
                 return;
             }
             "page.duplicate" => {
@@ -15748,17 +15746,20 @@ mod tests {
             assert_eq!(names(this, cx), ["api"], "the local tab lists the local session");
             assert_eq!(this.code_filter.read(cx).text(cx), "machine:local");
 
-            // hc-igoad824: the sidebar's machine picker swaps only the machine: term, and new things start there.
-            assert_eq!(this.scoped_machine().as_deref(), Some("local"));
-            this.run_as("page.machine", json!({ "id": copy, "machine": "box" }), false, window, cx);
+            // t-ot2x2ch6: the machine scope is the window's, every tab lists inside it, and the tab's machine: term narrows further.
+            assert_eq!(this.scoped_machine().as_deref(), Some("local"), "no scope: the tab's one machine");
+            this.run_as("machine.scope", json!({ "machine": "box" }), false, window, cx);
+            assert_eq!(names(this, cx), Vec::<String>::new(), "machine:local inside box lists nothing");
+            assert_eq!(this.code_filter.read(cx).text(cx), "machine:local", "the scope never writes the tab's filter");
             this.run_as("page.select", json!({ "id": copy }), false, window, cx);
-            assert_eq!(this.code_filter.read(cx).text(cx), "machine:box kind:session", "the other terms stay");
+            assert_eq!(names(this, cx), ["web"], "the other tab shares the scope");
             assert_eq!(this.scoped_machine().as_deref(), Some("box"), "new sessions, terminals and launchers start on the box");
-            this.run_as("page.machine", json!({}), false, window, cx);
-            assert_eq!(this.code_filter.read(cx).text(cx), "kind:session", "All machines drops the term");
-            assert_eq!(names(this, cx), ["api", "web"], "every machine's sessions");
+            this.run_as("page.filter", json!({ "id": copy, "filter": "kind:session" }), false, window, cx);
+            assert_eq!(names(this, cx), ["web"], "a tab with no machine: term lists the scoped machine only");
+            this.run_as("machine.scope", json!({}), false, window, cx);
+            assert_eq!(names(this, cx), ["api", "web"], "All machines: every machine's sessions");
             assert_eq!(this.scoped_machine(), None, "All machines: new things start on this computer");
-            assert_eq!(crate::pages::load(&crate::pages::kinds()).get(&first).and_then(|t| t.query.clone()).as_deref(), Some("machine:local"), "each tab keeps its own scope");
+            assert_eq!(crate::machine_scope::last().as_deref(), Some("box"), "the last machine stays for the toggle");
             this.run_as("page.select", json!({ "id": first }), false, window, cx);
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -15806,7 +15807,7 @@ mod tests {
             for machine in ["", "box"] {
                 this.documents.entry(machine.into()).or_default().available = true;
             }
-            this.run_as("page.machine", json!({ "machine": "box" }), false, window, cx);
+            this.run_as("machine.scope", json!({ "machine": "box" }), false, window, cx);
             assert_eq!(this.scoped_machine().as_deref(), Some("box"));
 
             let made = this.run_as("tab.new", json!({}), false, window, cx);
@@ -15821,7 +15822,7 @@ mod tests {
             let made = this.run_as("space.new", json!({}), false, window, cx);
             assert_eq!(ran_on(&runs), Some(json!("box")), "a new space too: {made}");
 
-            this.run_as("page.machine", json!({}), false, window, cx);
+            this.run_as("machine.scope", json!({}), false, window, cx);
             let made = this.run_as("tab.new", json!({ "machine": "" }), false, window, cx);
             assert_eq!(made["space"], "terminals", "All machines: this computer: {made}");
             assert_eq!(ran_on(&runs), Some(serde_json::Value::Null));

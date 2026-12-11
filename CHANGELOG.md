@@ -8,6 +8,12 @@
 
 - New conversation in an agent pane's right-click menu starts that agent on a new conversation in the same tab, in its terminal or in Conversation View (`ktrl conversation new <session>`). The old conversation stays saved.
 
+### Machines
+
+#### Improvements
+
+- The machine picker sets one machine scope for the whole window: every page tab lists only the picked machine's sessions, chats and terminals, and the choice stays across restarts. It used to set only the shown Code tab's filter, so switching tabs changed the machine. A tab's own `machine:` filter still narrows inside it. `page.machine` is now `machine.scope`.
+
 ## [0.1.241] - 2026-12-11
 
 ### Sessions
