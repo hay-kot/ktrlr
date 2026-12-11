@@ -16326,7 +16326,12 @@ mod tests {
             );
         });
         // t-fso4aeee: the Display choices (Group by, Show empty groups, a section's fold) outlive a restart too.
-        let grouped = crate::tasks_view::group::Display { group: crate::tasks_view::group::Group::Tag("stage".into()), show_empty: true, folds: [("tag:stage/review".to_owned(), true)].into() };
+        let grouped = crate::tasks_view::group::Display {
+            group: crate::tasks_view::group::Group::Tag("stage".into()),
+            show_empty: true,
+            folds: [("tag:stage/review".to_owned(), true)].into(),
+            ..Default::default()
+        };
         view.update_in(cx, |this, window, cx| {
             this.pane_views[&backlog_pane].clone().update(cx, |v, cx| {
                 v.set_display(grouped.clone(), cx);

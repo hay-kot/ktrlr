@@ -89,6 +89,8 @@ The **Open**, **Active**, **Done** and **All** segments pick which statuses show
 
 Other words match the title or the id. Click **Filter**, or press <kbd>F</kbd>, to build the query from a menu.
 
+The list is a table: **ID**, **Title**, **Status**, **Tags**, **Parent**, **Session** and **Updated**. Click a column's header to sort by it: titles and names A to Z, **Updated** newest first. Click it again to reverse the order, and a third time to go back to the work order. Tasks stay under their parents, and each level sorts on its own. A narrow list drops **Tags** first, then **Parent**, **Session**, **ID** and **Status**. The tab keeps its sort across a restart.
+
 ## Use the board
 
 Click the board button at the left of the toolbar. Click the list button to go back. Drag a card to another column to change the task:
@@ -98,6 +100,8 @@ Click the board button at the left of the toolbar. Click the list button to go b
 - In an epic column, the task moves under that epic.
 
 Repo, machine and session columns take no drop. To assign a session, use the task's menu.
+
+A column with no cards shrinks to its header, so the columns with cards get the room. It still takes a drop: hover it to see what a drop does.
 
 ## Group the list and the board
 

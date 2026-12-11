@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde_json::Value;
 
-use super::group::{Display, Group, Seed, split_tag};
+use super::group::{Display, Group, Seed, Sort, SortBy, split_tag};
 use super::query::{Query, STATUSES, assigned_session};
 use crate::daemon::TaskGroups;
 use crate::ui::list_nav::{Edge, Nav, NavItem, NavKey, PAGE, step};
@@ -128,6 +128,13 @@ impl<'a> Index<'a> {
         Index { items, children }
     }
 
+    /// Puts every list of siblings in the column's order instead of the work order.
+    fn sort(&mut self, sort: Sort, sessions: &BTreeMap<String, Value>) {
+        for list in self.children.values_mut() {
+            sort_by_column(list, self.items, sort, sessions);
+        }
+    }
+
     fn kids(&self, id: &str) -> &[&'a str] {
         self.children.get(id).map_or(&[], Vec::as_slice)
     }
@@ -144,7 +151,10 @@ impl<'a> Index<'a> {
 /// the query, or when something under it does, so a done epic with open work
 /// keeps its place. Collapsed tasks hide their children.
 pub fn rows(items: &BTreeMap<String, Value>, segment: Segment, query: &Query, collapsed: &HashSet<String>) -> Vec<Row> {
-    let index = Index::new(items);
+    rows_of(&Index::new(items), segment, query, collapsed)
+}
+
+fn rows_of(index: &Index, segment: Segment, query: &Query, collapsed: &HashSet<String>) -> Vec<Row> {
     let mut visible = HashSet::new();
     fn mark<'a>(id: &'a str, index: &Index<'a>, segment: Segment, query: &Query, visible: &mut HashSet<&'a str>) -> bool {
         let mut any = false;
@@ -159,7 +169,7 @@ pub fn rows(items: &BTreeMap<String, Value>, segment: Segment, query: &Query, co
         shown
     }
     for root in index.kids("") {
-        mark(root, &index, segment, query, &mut visible);
+        mark(root, index, segment, query, &mut visible);
     }
     fn walk(parent: &str, depth: usize, index: &Index, visible: &HashSet<&str>, collapsed: &HashSet<String>, out: &mut Vec<Row>) {
         for id in index.kids(parent).iter().filter(|id| visible.contains(**id)) {
@@ -171,8 +181,39 @@ pub fn rows(items: &BTreeMap<String, Value>, segment: Segment, query: &Query, co
         }
     }
     let mut out = Vec::new();
-    walk("", 0, &index, &visible, collapsed, &mut out);
+    walk("", 0, index, &visible, collapsed, &mut out);
     out
+}
+
+/// What a task shows in a sortable column, as it sorts: empty when it shows nothing there.
+fn sort_value(items: &BTreeMap<String, Value>, id: &str, by: SortBy, sessions: &BTreeMap<String, Value>) -> String {
+    let item = &items[id];
+    match by {
+        SortBy::Title => lowercase(text(item, "title")),
+        SortBy::Status => SECTION_STATUSES.iter().position(|s| *s == section_of(text(item, "status"))).unwrap_or_default().to_string(),
+        SortBy::Tags => {
+            let mut tags: Vec<String> = item["tags"].as_array().into_iter().flatten().filter_map(Value::as_str).map(lowercase).collect();
+            tags.sort();
+            tags.join(",")
+        }
+        SortBy::Parent => items.get(text(item, "parent_id")).map(|parent| lowercase(text(parent, "title"))).unwrap_or_default(),
+        SortBy::Session => match assigned_session(item) {
+            Some(_) => lowercase(&super::session_name(item, sessions)),
+            None => String::new(),
+        },
+        SortBy::Updated => text(item, "updated_at").to_owned(),
+    }
+}
+
+/// Orders siblings by a column. A task with nothing in the column goes last whichever way it sorts, as in a spreadsheet; ties
+/// keep id order, so rows never trade places between renders.
+pub fn sort_by_column(list: &mut Vec<&str>, items: &BTreeMap<String, Value>, sort: Sort, sessions: &BTreeMap<String, Value>) {
+    let mut keyed: Vec<(String, &str)> = list.iter().map(|id| (sort_value(items, id, sort.by, sessions), *id)).collect();
+    keyed.sort_by(|(a, a_id), (b, b_id)| {
+        let by_value = if sort.descending { b.cmp(a) } else { a.cmp(b) };
+        a.is_empty().cmp(&b.is_empty()).then(by_value).then(a_id.cmp(b_id))
+    });
+    *list = keyed.into_iter().map(|(_, id)| id).collect();
 }
 
 /// The status sections, in the order they show.
@@ -467,10 +508,13 @@ fn shown_sections<'a>(items: &'a BTreeMap<String, Value>, segment: Segment, quer
 /// A folded section keeps its band and count only. `sessions` are the daemon's, for the session group's names. A tag namespace a machine
 /// declared (`declared`) has a section for each declared value, in its order, even with no task.
 pub fn lines(items: &BTreeMap<String, Value>, segment: Segment, query: &Query, collapsed: &HashSet<String>, display: &Display, sessions: &BTreeMap<String, Value>, declared: &TaskGroups) -> Vec<Line> {
-    if !display.grouped() {
-        return rows(items, segment, query, collapsed).into_iter().map(Line::Task).collect();
+    let mut index = Index::new(items);
+    if let Some(sort) = display.sort {
+        index.sort(sort, sessions);
     }
-    let index = Index::new(items);
+    if !display.grouped() {
+        return rows_of(&index, segment, query, collapsed).into_iter().map(Line::Task).collect();
+    }
     let mut out = Vec::new();
     for section in shown_sections(items, segment, query, display, sessions, declared) {
         let folded = display.folded(&section.key);
@@ -480,7 +524,9 @@ pub fn lines(items: &BTreeMap<String, Value>, segment: Segment, query: &Query, c
         }
         let members: HashSet<&str> = section.members.iter().copied().collect();
         let mut tops: Vec<&str> = section.members.iter().copied().filter(|id| !members.contains(text(&items[*id], "parent_id"))).collect();
-        if section.epic.is_some() {
+        if let Some(sort) = display.sort {
+            sort_by_column(&mut tops, items, sort, sessions);
+        } else if section.epic.is_some() {
             work_order(&mut tops, items);
         } else {
             tops.sort_by(|a, b| text(&items[*b], "created_at").cmp(text(&items[*a], "created_at")).then(b.cmp(a)));
@@ -609,7 +655,7 @@ pub fn progress(items: &BTreeMap<String, Value>) -> HashMap<String, (usize, usiz
 
 #[cfg(test)]
 mod tests {
-    use super::super::group::{Group, Seed};
+    use super::super::group::{Group, Seed, Sort, SortBy};
     use super::super::query::parse;
     use super::*;
     use serde_json::json;
@@ -626,6 +672,47 @@ mod tests {
 
     fn ids(rows: &[Row]) -> Vec<(&str, usize)> {
         rows.iter().map(|r| (r.id.as_str(), r.depth)).collect()
+    }
+
+    fn sorted(items: &BTreeMap<String, Value>, by: SortBy, descending: bool) -> Vec<(String, usize)> {
+        let display = Display { sort: Some(Sort { by, descending }), ..Display::default() };
+        lines(items, Segment::All, &Query::default(), &HashSet::new(), &display, &BTreeMap::new(), &TaskGroups::new())
+            .into_iter()
+            .filter_map(|line| match line {
+                Line::Task(row) => Some((row.id, row.depth)),
+                Line::Header(_) => None,
+            })
+            .collect()
+    }
+
+    fn owned(list: &[(&str, usize)]) -> Vec<(String, usize)> {
+        list.iter().map(|(id, depth)| ((*id).to_owned(), *depth)).collect()
+    }
+
+    #[test]
+    fn a_column_sort_orders_siblings_at_every_level_and_keeps_the_tree() {
+        let list = items(&[("t-b", "", "open"), ("t-a", "", "in_progress"), ("t-c", "t-b", "done"), ("t-d", "t-b", "open")]);
+        assert_eq!(sorted(&list, SortBy::Title, false), owned(&[("t-a", 0), ("t-b", 0), ("t-c", 1), ("t-d", 1)]));
+        assert_eq!(sorted(&list, SortBy::Title, true), owned(&[("t-b", 0), ("t-d", 1), ("t-c", 1), ("t-a", 0)]));
+        assert_eq!(sorted(&list, SortBy::Status, false), owned(&[("t-a", 0), ("t-b", 0), ("t-d", 1), ("t-c", 1)]), "in progress, open, then finished, as the status sections go");
+    }
+
+    #[test]
+    fn a_task_with_nothing_in_the_sorted_column_goes_last_either_way() {
+        let mut list = items(&[("t-a", "", "open"), ("t-b", "", "open"), ("t-c", "", "open")]);
+        list.get_mut("t-b").unwrap()["tags"] = json!(["stage/review"]);
+        list.get_mut("t-c").unwrap()["tags"] = json!(["Area/UI"]);
+        assert_eq!(sorted(&list, SortBy::Tags, false), owned(&[("t-c", 0), ("t-b", 0), ("t-a", 0)]), "tags compare without case");
+        assert_eq!(sorted(&list, SortBy::Tags, true), owned(&[("t-b", 0), ("t-c", 0), ("t-a", 0)]));
+        assert_eq!(sorted(&list, SortBy::Session, true), owned(&[("t-a", 0), ("t-b", 0), ("t-c", 0)]), "all empty: id order");
+    }
+
+    #[test]
+    fn a_grouped_list_sorts_inside_each_section() {
+        let list = items(&[("t-1", "", "open"), ("t-2", "", "open"), ("t-3", "", "in_progress")]);
+        let display = Display { group: Group::Status, sort: Some(Sort { by: SortBy::Updated, descending: false }), ..Display::default() };
+        let shown: Vec<String> = lines(&list, Segment::All, &Query::default(), &HashSet::new(), &display, &BTreeMap::new(), &TaskGroups::new()).iter().map(Line::id).collect();
+        assert_eq!(shown, ["group:status:in_progress", "status:in_progress\u{1f}t-3", "group:status:open", "status:open\u{1f}t-1", "status:open\u{1f}t-2"], "oldest first inside Open");
     }
 
     #[test]

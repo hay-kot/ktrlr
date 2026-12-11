@@ -121,6 +121,8 @@ pub struct TasksView {
     focus: FocusHandle,
     menu: Option<OpenMenu>,
     detail_width: SideWidth,
+    /// How wide the list last drew, unzoomed: which of its table's columns fit (`list::shown_columns`).
+    table_width: std::rc::Rc<std::cell::Cell<f32>>,
     /// Where the menu buttons are, so their menus hang from them.
     anchors: ui::Anchors,
     new_title: Entity<InputState>,
@@ -490,6 +492,7 @@ impl TasksView {
             focus: cx.focus_handle(),
             menu: None,
             detail_width: SideWidth::load(detail_spec(place)),
+            table_width: Default::default(),
             anchors: ui::Anchors::default(),
             new_title,
             composer_noun: composer_noun(None),
@@ -842,6 +845,12 @@ impl TasksView {
         }
         cx.notify();
         true
+    }
+
+    /// A click on a column's header in the list.
+    fn sort_by(&mut self, by: group::SortBy, cx: &mut Context<Self>) {
+        self.display.sort = group::Sort::clicked(self.display.sort, by);
+        self.scope_changed(cx);
     }
 
     /// A click on a section's band, or Enter on it.
@@ -1354,8 +1363,8 @@ fn session_chip(item: &Value, sessions: &BTreeMap<String, Value>, row: &str) -> 
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
     use super::{
-        NewTask, TaskGroups, apply_seed, assignable, create_params, detail_after, group_items, machine_select, machine_tag, many_machines, new_task, offline_reason, opens_filter, opens_new_task, spans_machines,
-        session_shown, without_newline_before,
+        NewTask, TaskGroups, apply_seed, assignable, create_params, detail_after, group_items, machine_select, machine_tag, many_machines, new_task, offline_reason, opens_filter, opens_new_task,
+        session_shown, spans_machines, without_newline_before,
     };
     use crate::ui::Tone;
     use gpui::Keystroke;

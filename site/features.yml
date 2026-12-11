@@ -52,6 +52,7 @@ features:
   # Tasks
   - { id: tasks, area: Tasks, title: Tasks, epics and blockers, page: guides/tasks.md, status: page, media: shot, since: 0.1.32 }
   - { id: task-board, area: Tasks, title: Tasks board and grouping, page: guides/tasks.md#group-the-list-and-the-board, status: page, media: shot, since: 0.1.199 }
+  - { id: task-table, area: Tasks, title: Tasks table and column sort, page: guides/tasks.md#find-tasks, status: page, media: none, since: 0.1.249 }
 
   # Drive
   - { id: drive, area: Drive, title: Drive documents and projects, page: guides/drive.md, status: verified, media: shot, since: 0.1.39 }

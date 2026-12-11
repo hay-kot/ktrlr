@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Tasks
+
+#### Features
+
+- The Tasks list is a table with ID, Title, Status, Tags, Parent, Session and Updated columns. Click a header to sort by it, again to reverse, and a third time to go back to the work order. Tasks stay under their parents, and a tab keeps its sort. A narrow list drops the less useful columns first.
+
+#### Improvements
+
+- Board columns size to their cards: a title reads in two or three lines instead of six or more. An empty column shrinks to its header and still takes a drop.
+- A board card shows its status and title first, then one line with the id, epic progress, Blocked, the parent and the session. Hover a cut-off parent or session to see its full name.
+- Rows and cards name their machine only when the tasks shown come from more than one machine.
+
 ### Sessions
 
 #### Features

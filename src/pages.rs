@@ -41,6 +41,9 @@ pub struct PageTab {
     /// The folds a Tasks tab's sections were set to (`tasks_view::group::Display::folds`); a section not named starts as its group says.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub folds: std::collections::BTreeMap<String, bool>,
+    /// A Tasks tab's list sort (`tasks_view::group::Sort::key`); None: the work order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort: Option<String>,
     /// The space (session or terminals) it showed when another tab took over.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space: Option<String>,
@@ -52,7 +55,8 @@ pub struct PageTab {
 impl PageTab {
     /// How a Tasks tab shows its list.
     pub fn display(&self) -> crate::tasks_view::group::Display {
-        crate::tasks_view::group::Display { group: self.group.as_deref().map(crate::tasks_view::group::Group::parse).unwrap_or_default(), show_empty: self.show_empty, folds: self.folds.clone() }
+        use crate::tasks_view::group::{Display, Group, Sort};
+        Display { group: self.group.as_deref().map(Group::parse).unwrap_or_default(), show_empty: self.show_empty, folds: self.folds.clone(), sort: self.sort.as_deref().and_then(Sort::parse) }
     }
 }
 
@@ -221,6 +225,7 @@ impl Tabs {
         tab.group = display.group.stored();
         tab.show_empty = display.show_empty;
         tab.folds = display.folds.clone();
+        tab.sort = display.sort.map(|s| s.key());
         Ok(())
     }
 
@@ -383,6 +388,7 @@ impl Tabs {
         tab.group = view.and_then(|v| v.group.clone());
         tab.show_empty = view.is_some_and(|v| v.show_empty);
         tab.folds.clear();
+        tab.sort = None;
         Ok(())
     }
 
@@ -509,19 +515,19 @@ mod tests {
 
     #[test]
     fn a_tab_keeps_its_list_display_and_a_view_opens_with_it_and_is_edited_by_it() {
-        use crate::tasks_view::group::{Display, Group};
+        use crate::tasks_view::group::{Display, Group, Sort, SortBy};
         let k = kinds();
         let mut t = Tabs::default();
         t.sync(&k);
         t.open("tasks", &k);
-        let mut display = Display { group: Group::Status, show_empty: true, ..Display::default() };
+        let mut display = Display { group: Group::Status, show_empty: true, sort: Some(Sort { by: SortBy::Title, descending: true }), ..Display::default() };
         display.toggle_fold("status:done");
         t.set_display("tasks-1", &display).unwrap();
         assert_eq!(t.get("tasks-1").unwrap().display(), display);
         let back: Tabs = serde_json::from_value(serde_json::to_value(&t).unwrap()).unwrap();
-        assert_eq!(back.get("tasks-1").unwrap().display(), display, "group, show_empty and the folds survive a save");
+        assert_eq!(back.get("tasks-1").unwrap().display(), display, "group, show_empty, the folds and the sort survive a save");
         let plain = serde_json::to_value(PageTab { id: "x".into(), kind: "tasks".into(), ..PageTab::default() }).unwrap();
-        assert!(plain.get("group").is_none() && plain.get("show_empty").is_none() && plain.get("folds").is_none(), "defaults are not written: {plain}");
+        assert!(["group", "show_empty", "folds", "sort"].iter().all(|key| plain.get(key).is_none()), "defaults are not written: {plain}");
 
         let view = crate::views::View { id: "v".into(), name: "V".into(), group: Some("status".into()), ..Default::default() };
         let opened = t.open_view("tasks", &view, &k).unwrap();
@@ -534,6 +540,8 @@ mod tests {
         folded.toggle_fold("status:open");
         t.set_display(&opened, &folded).unwrap();
         assert!(!edited(t.get(&opened).unwrap(), &view), "a fold is not");
+        t.set_display(&opened, &Display { sort: Some(Sort { by: SortBy::Updated, descending: true }), ..folded.clone() }).unwrap();
+        assert!(!edited(t.get(&opened).unwrap(), &view), "nor a sort");
 
         let after = crate::views::View { group: None, ..view.clone() };
         t.follow_view("tasks", &view, &after);
@@ -541,6 +549,7 @@ mod tests {
         t.apply_view(&opened, Some(&view)).unwrap();
         let tab = t.get(&opened).unwrap();
         assert_eq!((tab.group.as_deref(), tab.folds.is_empty()), (Some("status"), true), "applying a view takes its grouping and drops the folds");
+        assert_eq!(tab.sort, None, "and the sort");
         t.apply_view(&opened, None).unwrap();
         assert_eq!(t.get(&opened).unwrap().display(), Display::default());
     }

@@ -115,6 +115,70 @@ pub struct Seed {
     pub note: Option<String>,
 }
 
+/// A column the list can sort by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SortBy {
+    Title,
+    Status,
+    Tags,
+    Parent,
+    Session,
+    Updated,
+}
+
+impl SortBy {
+    pub const ALL: [SortBy; 6] = [SortBy::Title, SortBy::Status, SortBy::Tags, SortBy::Parent, SortBy::Session, SortBy::Updated];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            SortBy::Title => "title",
+            SortBy::Status => "status",
+            SortBy::Tags => "tags",
+            SortBy::Parent => "parent",
+            SortBy::Session => "session",
+            SortBy::Updated => "updated",
+        }
+    }
+
+    /// How the first click on its header sorts: times newest first, everything else A to Z.
+    fn first_descending(self) -> bool {
+        self == SortBy::Updated
+    }
+}
+
+/// The list's order when the person picked a column: siblings sort by it at every level, so the tree and the
+/// sections stay. None is the work order (`tree::work_order`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sort {
+    pub by: SortBy,
+    pub descending: bool,
+}
+
+impl Sort {
+    /// The stored form: `title`, `updated:desc`.
+    pub fn key(&self) -> String {
+        if self.descending { format!("{}:desc", self.by.key()) } else { self.by.key().to_owned() }
+    }
+
+    /// The sort a stored string names; one no column has (a later version's, a typo) is no sort.
+    pub fn parse(key: &str) -> Option<Sort> {
+        let (by, descending) = match key.trim().strip_suffix(":desc") {
+            Some(by) => (by, true),
+            None => (key.trim(), false),
+        };
+        SortBy::ALL.into_iter().find(|s| s.key() == by).map(|by| Sort { by, descending })
+    }
+
+    /// What a click on `by`'s header makes of `current`: sort by it, then the other way, then back to the work order.
+    pub fn clicked(current: Option<Sort>, by: SortBy) -> Option<Sort> {
+        match current {
+            Some(sort) if sort.by == by && sort.descending == by.first_descending() => Some(Sort { by, descending: !sort.descending }),
+            Some(sort) if sort.by == by => None,
+            _ => Some(Sort { by, descending: by.first_descending() }),
+        }
+    }
+}
+
 /// How a tab shows its list apart from the query and the segment.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Display {
@@ -124,6 +188,8 @@ pub struct Display {
     /// Sections whose fold the person set, by section key (`status:done`), and whether it is folded.
     /// A section the person never touched is folded by `starts_folded`.
     pub folds: BTreeMap<String, bool>,
+    /// The list's column sort. Like the folds, a tab keeps it and a saved view does not.
+    pub sort: Option<Sort>,
 }
 
 impl Display {
@@ -148,16 +214,21 @@ impl Display {
         self.set_folded(key, !self.folded(key));
     }
 
-    /// The display a Tasks pane's props keep, under the keys a page tab uses (`group`, `show_empty`, `folds`).
+    /// The display a Tasks pane's props keep, under the keys a page tab uses (`group`, `show_empty`, `folds`, `sort`).
     pub fn from_props(props: &serde_json::Value) -> Display {
         let folds = props["folds"].as_object().map(|f| f.iter().filter_map(|(k, v)| Some((k.clone(), v.as_bool()?))).collect()).unwrap_or_default();
-        Display { group: props["group"].as_str().map(Group::parse).unwrap_or_default(), show_empty: props["show_empty"].as_bool().unwrap_or(false), folds }
+        Display {
+            group: props["group"].as_str().map(Group::parse).unwrap_or_default(),
+            show_empty: props["show_empty"].as_bool().unwrap_or(false),
+            folds,
+            sort: props["sort"].as_str().and_then(Sort::parse),
+        }
     }
 
     /// Writes the display into a Tasks pane's props, leaving out what is the default.
     pub fn write_props(&self, props: &mut serde_json::Value) {
         let Some(props) = props.as_object_mut() else { return };
-        for key in ["group", "show_empty", "folds"] {
+        for key in ["group", "show_empty", "folds", "sort"] {
             props.remove(key);
         }
         if let Some(group) = self.group.stored() {
@@ -168,6 +239,9 @@ impl Display {
         }
         if !self.folds.is_empty() {
             props.insert("folds".into(), serde_json::json!(self.folds));
+        }
+        if let Some(sort) = self.sort {
+            props.insert("sort".into(), sort.key().into());
         }
     }
 }
@@ -200,14 +274,39 @@ mod tests {
 
     #[test]
     fn a_panes_props_keep_the_display_and_leave_out_the_default() {
-        let display = Display { group: Group::Tag("stage".into()), show_empty: true, folds: [("status:done".to_owned(), false)].into() };
+        let display = Display { group: Group::Tag("stage".into()), show_empty: true, folds: [("status:done".to_owned(), false)].into(), sort: Some(Sort { by: SortBy::Updated, descending: true }) };
         let mut props = serde_json::json!({ "scope": "session:c-1", "group": "status" });
         display.write_props(&mut props);
-        assert_eq!(props, serde_json::json!({ "scope": "session:c-1", "group": "tag:stage", "show_empty": true, "folds": { "status:done": false } }));
+        assert_eq!(props, serde_json::json!({ "scope": "session:c-1", "group": "tag:stage", "show_empty": true, "folds": { "status:done": false }, "sort": "updated:desc" }));
         assert_eq!(Display::from_props(&props), display);
         Display::default().write_props(&mut props);
         assert_eq!(props, serde_json::json!({ "scope": "session:c-1" }), "the default writes nothing");
         assert_eq!(Display::from_props(&props), Display::default());
+    }
+
+    #[test]
+    fn a_sort_round_trips_through_its_string_and_an_unknown_one_is_no_sort() {
+        for by in SortBy::ALL {
+            for descending in [false, true] {
+                let sort = Sort { by, descending };
+                assert_eq!(Sort::parse(&sort.key()), Some(sort));
+            }
+        }
+        assert_eq!(Sort { by: SortBy::Title, descending: false }.key(), "title");
+        assert_eq!((Sort::parse("priority"), Sort::parse(""), Sort::parse(":desc")), (None, None, None));
+    }
+
+    #[test]
+    fn a_header_click_sorts_then_reverses_then_goes_back_to_the_work_order() {
+        let title = Sort::clicked(None, SortBy::Title);
+        assert_eq!(title, Some(Sort { by: SortBy::Title, descending: false }), "text starts A to Z");
+        let reversed = Sort::clicked(title, SortBy::Title);
+        assert_eq!(reversed, Some(Sort { by: SortBy::Title, descending: true }));
+        assert_eq!(Sort::clicked(reversed, SortBy::Title), None);
+        let updated = Sort::clicked(None, SortBy::Updated);
+        assert_eq!(updated, Some(Sort { by: SortBy::Updated, descending: true }), "times start newest first");
+        assert_eq!(Sort::clicked(updated, SortBy::Updated), Some(Sort { by: SortBy::Updated, descending: false }));
+        assert_eq!(Sort::clicked(reversed, SortBy::Status), Some(Sort { by: SortBy::Status, descending: false }), "another column starts over");
     }
 
     #[test]
