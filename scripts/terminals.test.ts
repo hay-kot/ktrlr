@@ -77,7 +77,7 @@ async function list() {
     ...icons,
     div: element, svg: element, h_flex: element, Rename, appIcon: () => null, mark: element, shell: () => shellStub(),
     spaces: () => world.spaces, panes: () => world.panes, run: (...args: unknown[]) => ran.push(args),
-    openOverlay: (spec: unknown) => opened.push(spec), theme: () => ({ drag: "drag" }),
+    openOverlay: (spec: unknown) => opened.push(spec), theme: () => ({ drag: "drag" }), scopeOf: () => [],
   };
   const TerminalRows = new Function(...Object.keys(values), await source("terminals.js", "TerminalRows"))(...Object.values(values));
   const rows = new TerminalRows();
