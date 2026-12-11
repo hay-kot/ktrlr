@@ -13,8 +13,6 @@ use crate::library::{McpLibrary, McpServer};
 use crate::manifest::{Workspace, load_workspace};
 use crate::skills::{RenderedSkill, SharedSkill, SkillLibrary, load_shared_skills, load_skill_library, skill_library_path, skill_names};
 
-/// The old workspace root's MCP library. Only the drop-default migration reads it.
-pub const LIBRARY_FILE: &str = "mcps.yaml";
 pub const MANIFEST_FILE: &str = "agent-workspace.yaml";
 
 /// Whether a change to `path` needs a reload. `AGENTS.md` is left out
