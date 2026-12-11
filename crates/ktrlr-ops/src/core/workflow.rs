@@ -823,3 +823,25 @@ impl Op for WorkflowMigrate {
     type In = WorkflowMigrateIn;
     type Out = WorkflowMigrateOut;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[derive(Parser)]
+    struct Cli {
+        #[command(flatten)]
+        args: WorkflowChangeIn,
+    }
+
+    /// The daemon tests call the op over JSON, so only this one goes through clap.
+    #[test]
+    fn changes_parse_from_the_command_line_as_one_json_list() {
+        let changes = r#"[{"op": "add_node", "type": "notify", "pos": [480, 120]}, {"op": "add_wire", "from": "prs", "to": "notify-1"}]"#;
+        let cli = Cli::try_parse_from(["ktrl", "personal:wf", "--changes", changes]).expect("parses");
+        assert_eq!(cli.args.changes.len(), 2);
+        assert!(matches!(&cli.args.changes[1], WorkflowChangeItem::AddWire { out: 0, .. }));
+        assert!(Cli::try_parse_from(["ktrl", "personal:wf", "--changes", "[{\"op\": \"nope\"}]"]).is_err());
+    }
+}
