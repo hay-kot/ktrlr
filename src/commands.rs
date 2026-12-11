@@ -671,6 +671,8 @@ pub const COMMANDS: &[Command] = &[
         &[opt("id"), opt("filter")],
         "Set what a page tab's sidebar lists (default: the shown tab), in the tasks search grammar: machine: (local: this computer), repo:, tag:, status: (a session's active, stopped, creating, failed; a run's running, failed), kind: (session, chat, terminal, inbox, workflow, task, schedule, run, drive), - to negate, other words match an item's name. A qualifier an item's kind lacks (a chat's repo:, an inbox's status:) lets it through. Empty: everything. On a Tasks tab it sets the tab's search instead (is:, tag:, status: and the rest of the tasks grammar). The tab keeps it across restarts. Without filter, the sidebar's filter field takes the keyboard.",
     ),
+    cmd("machine.menu", &[], "Open the machine picker: All machines, this computer or one machine, with each machine's link state."),
+    cmd("machine.toggle", &[], "Switch the window's machine scope between All machines and the one machine picked last."),
     cmd(
         "machine.scope",
         &[opt("machine")],

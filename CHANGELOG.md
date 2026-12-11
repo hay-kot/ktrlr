@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Machines
+
+#### Improvements
+
+- The machine picker moved from the foot of the Code sidebar to the page bar, so it shows on every page. A remote machine shows a dot for its link, and the menu says when a machine is offline or needs a login. Cmd+Shift+M (Ctrl+Shift+M) opens it, and Cmd+Ctrl+M (Ctrl+Alt+M) switches between All machines and the last machine picked.
+
 ## [0.1.244] - 2026-12-11
 
 ### Sessions

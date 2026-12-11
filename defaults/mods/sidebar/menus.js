@@ -1,6 +1,6 @@
 import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { agents, closeOverlay, daemonCall, keys, machines, pages, props, run, shared, spaces, window, shell, SectionLabel } from "ktrlr";
+import { agents, closeOverlay, daemonCall, daemonMachines, keys, machines, props, run, shared, spaces, window, shell, SectionLabel } from "ktrlr";
 import { formatShortcut } from "ktrlr-ui";
 import { coreMachines, PALETTE, markFill } from "./spaces.js";
 import { canAuto, groupedSections, isAuto, moveSection, moveTarget, sidebarSections, toggleAuto, toggleSection } from "./sections.js";
@@ -59,10 +59,17 @@ export class SidebarMenu {
   machines() {
     const close = () => closeOverlay(props().overlay);
     const scope = scopeOf();
-    const names = new Set([...machines(), ...(this.coreMachines ?? [])].map(m => m.name).filter(n => n && n !== "local"));
+    const linked = daemonMachines();
+    const names = new Set([...machines(), ...(this.coreMachines ?? []), ...linked].map(m => m.name).filter(n => n && n !== "local"));
     for (const space of spaces()) if (space.machine) names.add(space.machine);
+    // A machine that does not answer can still be picked (its sessions show from the hub's copy): its link state says why.
+    const state = machine => {
+      const link = linked.find(m => m.name === machine);
+      return link && link.link !== "connected" ? { hint: (link.link ?? "offline").replace(/_/g, " "), tip: link.error || undefined } : {};
+    };
     const pick = (label, icon, machine) => ({
       label, icon, checked: machine === null ? scope.length === 0 : scope.length === 1 && scope[0] === machine,
+      ...(machine && machine !== "local" ? state(machine) : {}),
       action: () => { close(); run("machine.scope", machine === null ? {} : { machine }); },
     });
     return [
@@ -304,8 +311,3 @@ export function scopeOf() {
   return machine ? [machine] : [];
 }
 
-/** The picker's label for a scope. */
-export function scopeLabel(scope) {
-  if (scope.length === 0) return "All machines";
-  return scope[0] === "local" ? "This computer" : scope[0];
-}

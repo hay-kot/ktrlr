@@ -1,5 +1,7 @@
 {
   "global": {
+    "ctrl-shift-m": "machine.menu",
+    "ctrl-alt-m": "machine.toggle",
     "alt-1": "space.select:1",
     "alt-2": "space.select:2",
     "alt-3": "space.select:3",

@@ -3,7 +3,7 @@ import { h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { checking, keys, layout, openOverlay, props, run, shell, spaces, theme, updates, window } from "ktrlr";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, formatShortcut, sidebarMode, rememberWidth, toggleSidebar } from "ktrlr-ui";
 import { AgentList, agents, groupedBySpace } from "./agents.js";
-import { SidebarMenu, icon, scopeLabel, scopeOf } from "./menus.js";
+import { SidebarMenu, icon } from "./menus.js";
 import { emptyHint, HINT_END, ROWS_END } from "./rows.js";
 import { SpaceList } from "./spaces.js";
 import { TerminalRows, newPlainTerminal, plainTerminals } from "./terminals.js";
@@ -115,23 +115,12 @@ export default class SheetSide extends View {
   }
 
   footer(t, narrow) {
-    const scope = scopeOf();
-    const label = scopeLabel(scope);
-    const scopeIcon = scope.length === 1 && scope[0] === "local" ? "monitor" : "server";
-    const openMachines = () => openOverlay({ mod: "sidebar", kind: "popup", width: 220, height: 320,
-      props: { menu: "machines" } });
     const settings = this.button(t, "sidebar-settings", "settings", "Settings", () => run("app.settings"))
       .relative().when(Boolean(updates().app.ready), el => el.child(div().absolute().top(3).right(3).size(5).rounded_full().bg(t.accent)));
-    if (narrow) return h_flex().size_full().items_center().justify_center()
-      .child(this.button(t, "sidebar-machines", scopeIcon, label, openMachines).w(22))
-      .child(settings.w(22));
+    if (narrow) return h_flex().size_full().items_center().justify_center().child(settings.w(22));
 
     // A hairline like the one over Agents: a long list ends here instead of running into the footer.
-    return h_flex().size_full().px(8).items_center().justify_between().border_t(1).border_color(t.border)
-      .child(h_flex().id("sidebar-machines").h(28).min_w(0).px(8).gap(9).items_center().rounded(RADIUS.control)
-        .text_size(TEXT.body).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer().on_click(openMachines)
-        .child(icon(scopeIcon, CHROME_ICON))
-        .child(div().min_w(0).truncate().child(label)).child(icon("chevron-down", CHEVRON)))
+    return h_flex().size_full().px(8).items_center().justify_end().border_t(1).border_color(t.border)
       .child(settings);
   }
 

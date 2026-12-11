@@ -722,7 +722,7 @@ fn ktrlr_sidebar_renders_its_lists_and_menus(cx: &mut TestAppContext) {
         (json!({"part":"spaces"}), "Sessions"),
         (json!({"part":"agents"}), "Agents"),
         (json!({"part":"top"}), "Search"),
-        (json!({"part":"foot"}), "All machines"),
+        (json!({"part":"foot"}), "sidebar-settings"),
         (json!({"menu":"machines"}), "Manage machines"),
         (json!({"menu":"space","space":"s1"}), "Color"),
     ] {
@@ -751,27 +751,35 @@ fn the_sections_menu_opens_with_no_row_highlighted_and_an_icon_per_section(cx: &
     assert!(!tree.contains("\"icons/ui/square.svg\""), "no section falls back to the square: {tree}");
 }
 
-/// t-ot2x2ch6: the machine picker shows the window's machine scope (shared `machine.scope`), one choice checked.
+/// t-ot2x2ch6: the page bar shows the window's machine scope (shared `machine.scope`) on every page, and its menu
+/// checks one choice and gives a machine that does not answer its link state.
 #[gpui::test]
 fn the_machine_picker_shows_the_windows_machine_scope(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();
+    let linked = json!([{ "name": "remote", "link": "offline", "error": "ssh: timed out" }]);
     for (scope, label) in
         [(json!(null), "All machines"), (json!({ "machine": "remote" }), "remote"), (json!({ "machine": "local" }), "This computer"), (json!({ "machine": null, "last": "remote" }), "All machines")]
     {
-        let mut values = fixture(true, json!({"part":"foot"}), updates("current", "current"));
+        let mut values = fixture(true, json!({}), updates("current", "current"));
         values.insert("sharedSeed".into(), json!({ "machine.scope": scope }));
-        let foot = describe_with_values(cx, &staged, "mods/sidebar", values, None).unwrap();
-        assert!(foot.contains(&format!("text \"{label}\"")), "{label}: {foot}");
+        values.insert("daemonMachines".into(), linked.clone());
+        let bar = describe_with_values(cx, &staged, "mods/page-bar", values, None).unwrap();
+        assert!(bar.contains("page-machine") && bar.contains(&format!("text \"{label}\"")), "{label}: {bar}");
 
         let mut values = fixture(true, json!({"menu":"machines"}), updates("current", "current"));
         values.insert("sharedSeed".into(), json!({ "machine.scope": scope }));
+        values.insert("daemonMachines".into(), linked.clone());
         let menu = describe_with_values(cx, &staged, "mods/sidebar", values, None).unwrap();
-        for item in ["All machines", "This computer", "Add machine", "Manage machines"] {
+        for item in ["All machines", "This computer", "remote", "offline", "Add machine", "Manage machines"] {
             assert!(menu.contains(&format!("\"{item}\"")), "{item} missing: {menu}");
         }
         assert_eq!(menu.matches("check.svg").count(), 1, "one scope is checked: {menu}");
     }
+    let mut values = fixture(true, json!({"part":"foot"}), updates("current", "current"));
+    values.insert("sharedSeed".into(), json!({ "machine.scope": { "machine": "remote" } }));
+    let foot = describe_with_values(cx, &staged, "mods/sidebar", values, None).unwrap();
+    assert!(!foot.contains("sidebar-machines"), "the picker left the sidebar foot: {foot}");
 }
 
 /// hc-bsqvyci8, hc-ql3lreiy: the page menu lists each page's saved views under it. t-nw9jcpju: a view hangs

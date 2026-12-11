@@ -9392,6 +9392,22 @@ impl AppWindow {
                 cx.notify();
                 return;
             }
+            "machine.menu" => {
+                let spec = json!({ "mod": "sidebar", "kind": "popup", "width": 240, "props": { "menu": "machines" } });
+                self.open_overlay_from(crate::mods::new_overlay_id(), spec, self.machine_chip_bounds(), window, cx);
+                return;
+            }
+            "machine.toggle" => {
+                let to = match crate::machine_scope::get().0 {
+                    Some(_) => None,
+                    None => match crate::machine_scope::last() {
+                        Some(last) => Some(last),
+                        None => return self.fail("no machine picked yet: pick one with machine.scope {machine} or the machine picker".to_owned()),
+                    },
+                };
+                self.run_as("machine.scope", to.map_or_else(|| json!({}), |m| json!({ "machine": m })), person, window, cx);
+                return;
+            }
             "machine.scope" => {
                 crate::machine_scope::set(Self::arg(a, "machine"));
                 // spaces()[].listed and every sidebar list follow the scope.
@@ -10033,6 +10049,16 @@ impl AppWindow {
             .into_iter()
             .find(|n| matches!(n.content(), Some(Content::Mod { name: m, props }) if m == name && props.get("slot").is_some()))
             .and_then(|n| bounds.get(&n.id).copied())
+    }
+
+    /// Where the page bar's machine picker sits, for a menu opened by key to hang from it as a click's would. A mod's
+    /// elements have no bounds the window can read, so this is the bar's right end, where the picker sits beside the
+    /// bell; None on a page with no page bar.
+    fn machine_chip_bounds(&self) -> Option<Bounds<Pixels>> {
+        let bounds = self.bounds.borrow();
+        let bar = self.shown_chrome().visible_blocks().into_iter().find(|n| matches!(n.content(), Some(Content::Mod { name, .. }) if name == "page-bar")).and_then(|n| bounds.get(&n.id).copied())?;
+        let width = px(240.0);
+        Some(Bounds::new(point((bar.right() - width - px(48.0)).max(bar.left()), bar.top()), size(width, bar.size.height)))
     }
 
     /// Whether `bounds` (what was just clicked) lies in a toast.
@@ -15914,6 +15940,10 @@ mod tests {
             assert_eq!(names(this, cx), ["api", "web"], "All machines: every machine's sessions");
             assert_eq!(this.scoped_machine(), None, "All machines: new things start on this computer");
             assert_eq!(crate::machine_scope::last().as_deref(), Some("box"), "the last machine stays for the toggle");
+            this.run_as("machine.toggle", json!({}), false, window, cx);
+            assert_eq!(crate::machine_scope::get().0.as_deref(), Some("box"), "the toggle goes back to the last machine");
+            this.run_as("machine.toggle", json!({}), false, window, cx);
+            assert_eq!(crate::machine_scope::get().0, None, "and back to All machines");
             this.run_as("page.select", json!({ "id": first }), false, window, cx);
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));

@@ -8,7 +8,7 @@
 // the page its own name back.
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { pages, layout, pageSidebar, notifications, shared, setShared, run, openOverlay, theme, shell, window, settings, nextCommand, BarButton } from "ktrlr";
+import { pages, layout, pageSidebar, notifications, shared, setShared, run, openOverlay, theme, shell, window, settings, nextCommand, daemonMachines, BarButton } from "ktrlr";
 import { Reorder, Rename, findNode } from "ktrlr-ui";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
@@ -50,6 +50,29 @@ function go(h, step, open) {
 }
 
 const GAP = 2;
+
+// The window's machine scope (machine.scope): its picker sits in the bar so every page shows it. The menu is the
+// sidebar mod's, so the list and the checks have one owner.
+const openMachineMenu = () => openOverlay({ mod: "sidebar", kind: "popup", width: 240, props: { menu: "machines" } });
+
+function machineChip(t, stop) {
+  const machine = shared("machine.scope")?.machine ?? null;
+  const label = machine === null ? "All machines" : machine === "local" ? "This computer" : machine;
+  const link = machine && machine !== "local" ? daemonMachines().find(m => m.name === machine) : null;
+  const connected = link?.link === "connected";
+  const state = link ? (connected ? "connected" : (link.link ?? "offline").replace(/_/g, " ")) : null;
+  const tip = link && !connected && link.error ? `${label}: ${state}. ${link.error}` : state ? `${label}: ${state}` : label;
+  return h_flex().id("page-machine").flex_none().max_w(180).h(28).px(8).gap(6).items_center().rounded(RADIUS.lg)
+    .text_size(TEXT.body).text_color(machine === null ? t.muted : t.foreground)
+    .when(machine !== null, el => el.border_1().border_color(t.border))
+    .cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground))
+    .accessibility_label(`Machine: ${label}`).tooltip(tip)
+    .on_mouse_down("left", stop).on_click(openMachineMenu)
+    .child(svg(`icons/ui/${machine === "local" ? "monitor" : "server"}.svg`).size(14).flex_none())
+    .child(div().min_w(0).truncate().child(label))
+    // A remote machine's link: the rail badge's colours, and the words in the tooltip.
+    .when(Boolean(link), el => el.child(div().size(6).flex_none().rounded_full().bg(connected ? t.working : t.dim)));
+}
 
 export default class PageBar extends View {
   init(_props, cx) {
@@ -167,6 +190,7 @@ export default class PageBar extends View {
         .children(tabs.map(tab))
         .child(button("page-add", "mods/page-bar/plus.svg", "Open a page", () => openOverlay({ mod: "page-menu", kind: "popup", width: 280 }))))
       .when(Boolean(w?.dev), el => el.child(devChip(w.dev)))
+      .child(div().flex_none().ml(8).mr(2).child(machineChip(t, stop)))
       .child(bell())
       .when(sidebarRight, el => el.child(sidebarButton()))
       .when(Boolean(w?.buttons), el => el.child(h_flex().ml(10).gap(4).flex_none()
