@@ -29,6 +29,7 @@ type DismissHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 pub struct Dialog {
     id: ElementId,
     title: SharedString,
+    subtitle: Option<SharedString>,
     icon: Icon,
     trailing: Vec<AnyElement>,
     body: Vec<AnyElement>,
@@ -41,7 +42,13 @@ pub struct Dialog {
 
 impl Dialog {
     pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>, icon: Icon) -> Self {
-        Dialog { id: id.into(), title: title.into(), icon, trailing: Vec::new(), body: Vec::new(), error: None, actions: None, on_dismiss: None, narrow: false, danger: false }
+        Dialog { id: id.into(), title: title.into(), subtitle: None, icon, trailing: Vec::new(), body: Vec::new(), error: None, actions: None, on_dismiss: None, narrow: false, danger: false }
+    }
+
+    /// Dim text right after the title, such as the repository a dialog is about. It gives way before the title does.
+    pub fn subtitle(mut self, subtitle: impl Into<SharedString>) -> Self {
+        self.subtitle = Some(subtitle.into());
+        self
     }
 
     /// A control in the header, left of the close button.
@@ -116,6 +123,7 @@ impl RenderOnce for Dialog {
             .actions
             .map(|(cancel, primary)| (cancel, if danger { primary.destructive() } else { primary }))
             .map(|(cancel, primary)| if narrow { (cancel.fit(), primary.fit()) } else { (cancel.fit(), primary.grow()) });
+        let (title_selector, subtitle_selector, has_subtitle) = (format!("{}-title", self.id), format!("{}-subtitle", self.id), self.subtitle.is_some());
         let dismiss = self.on_dismiss;
         let close = dismiss.clone();
         let scrim_dismiss = dismiss;
@@ -141,7 +149,27 @@ impl RenderOnce for Dialog {
                     .border_color(Hsla { a: 0.34, ..tile })
                     .child(icon(self.icon, 15.0, glyph)),
             )
-            .child(div().flex_1().min_w_0().text_size(z(tokens::text::TITLE)).font_weight(FontWeight::SEMIBOLD).text_color(c("foreground")).child(self.title))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_baseline()
+                    .gap(z(8.0))
+                    .child(
+                        div()
+                            .debug_selector(move || title_selector)
+                            .min_w_0()
+                            .when(has_subtitle, |d| d.flex_none())
+                            .text_size(z(tokens::text::TITLE))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c("foreground"))
+                            .child(self.title),
+                    )
+                    .when_some(self.subtitle, |d, subtitle| {
+                        d.child(div().debug_selector(move || subtitle_selector).min_w_0().truncate().text_size(z(tokens::text::BODY)).text_color(c("dim")).child(subtitle))
+                    }),
+            )
             .children(self.trailing)
             .child(icon_button("dialog-close", Icon::Close, false).when_some(close, |d, close| d.on_click(move |_, window, cx| close(window, cx))));
         let selector = self.id.to_string();
@@ -213,11 +241,16 @@ mod tests {
 
     struct Shown {
         narrow: bool,
+        subtitle: Option<&'static str>,
     }
 
     impl Render for Shown {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let dialog = Dialog::new("shown", "Title", Icon::Ban).actions(Button::new("shown-cancel", "Cancel", ButtonKind::Secondary), Button::new("shown-ok", "Go", ButtonKind::Primary));
+            let dialog = match self.subtitle {
+                Some(subtitle) => dialog.subtitle(subtitle),
+                None => dialog,
+            };
             div().size_full().child(if self.narrow { dialog.narrow() } else { dialog })
         }
     }
@@ -225,7 +258,7 @@ mod tests {
     #[gpui::test]
     fn a_form_dialog_fills_its_footer_with_the_primary_and_a_narrow_one_keeps_both_right(cx: &mut TestAppContext) {
         for narrow in [false, true] {
-            let window = cx.add_window(|_, _| Shown { narrow });
+            let window = cx.add_window(|_, _| Shown { narrow, subtitle: None });
             let mut context = VisualTestContext::from_window(window.into(), cx);
             context.run_until_parked();
             context.update(|window, cx| window.draw(cx).clear(cx));
@@ -243,5 +276,25 @@ mod tests {
                 assert!(cancel.left() - panel.left() < gpui::px(24.0), "Cancel starts at the left: {cancel:?}");
             }
         }
+    }
+
+    #[gpui::test]
+    fn a_subtitle_follows_the_title_and_leaves_the_close_button_alone(cx: &mut TestAppContext) {
+        let window = cx.add_window(|_, _| Shown { narrow: false, subtitle: Some("acme/web") });
+        let mut context = VisualTestContext::from_window(window.into(), cx);
+        context.run_until_parked();
+        context.update(|window, cx| window.draw(cx).clear(cx));
+        let panel = context.debug_bounds("shown").expect("panel drawn");
+        let title = context.debug_bounds("shown-title").expect("title drawn");
+        let subtitle = context.debug_bounds("shown-subtitle").expect("subtitle drawn");
+        let gap = subtitle.left() - title.right();
+        assert!(gap > gpui::px(0.0) && gap < gpui::px(16.0), "the subtitle sits right after the title: {title:?} {subtitle:?}");
+        assert!(panel.right() - subtitle.right() > gpui::px(60.0), "the subtitle does not sit beside the close button: {subtitle:?} {panel:?}");
+
+        let window = cx.add_window(|_, _| Shown { narrow: false, subtitle: None });
+        let mut context = VisualTestContext::from_window(window.into(), cx);
+        context.run_until_parked();
+        context.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(context.debug_bounds("shown-subtitle").is_none(), "no subtitle, none drawn");
     }
 }

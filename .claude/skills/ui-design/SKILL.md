@@ -132,7 +132,7 @@ Every group heading in the command palette is one quiet style: sentence case, `m
 
 Every dialog puts its buttons in the same order, as macOS does: Cancel (or the dismissing action) on the left, the primary action on the right (Hayden, hc-ikq30o6j). A dialog has a header with an X. No list in it stays open by default. Dialogs stay one column; sections are for panes.
 
-- Component: `ui::Dialog` (`src/ui/dialog.rs`): scrim and panel, a header (icon tile, title, `.trailing()` controls, X), the body, an `.error()` band and the footer's `.actions(cancel, primary)`. Every Rust dialog uses it: New Session (`src/new_session.rs`, the worked example), Edit (`src/item_edit.rs`, a session's or chat's name and tags together, hc-nkvw2nl6), the confirms (`src/confirm.rs`) and the session risk dialog (`src/session_risk.rs`).
+- Component: `ui::Dialog` (`src/ui/dialog.rs`): scrim and panel, a header (icon tile, title with an optional dim `.subtitle()` after it such as the repository, `.trailing()` controls, X), the body, an `.error()` band and the footer's `.actions(cancel, primary)`. Every Rust dialog uses it: New Session (`src/new_session.rs`, the worked example), Edit (`src/item_edit.rs`, a session's or chat's name and tags together, hc-nkvw2nl6), the confirms (`src/confirm.rs`) and the session risk dialog (`src/session_risk.rs`).
 - Sizes: a form is 520 px, its Cancel fits its label and the primary fills the rest of the footer; a confirm (a short question, "Close 1 terminal?") calls `.narrow()`: 400 px, both buttons sized to their labels at the right. `Dialog` sets these widths; callers never `.grow()` a dialog button. A destructive answer passes `.danger(true)`, which makes the primary red.
 - Mods: `defaults/mods/prompt` adds Cancel first, then the primary. Do the same in a new mod dialog.
 - A dialog of pages, as Settings, grows with the window (Hayden, t-d7g80z2g): a share of it (`width: 0.8, height: 0.85`) held by `minWidth`/`maxWidth`/`minHeight`/`maxHeight`, and a fixed height so switching pages never resizes it. The pages scroll inside, their column capped (`PAGE_WIDTH` in `defaults/frame/settings/main.js`) and centered, so a wide window doesn't stretch a row's label away from its control. The spec is `app.settings` in `src/window.rs`.
@@ -148,7 +148,7 @@ Keys (`dialog::key_answer(key, modifiers, enter_types)`, called from the owner's
 
 States: ready; primary disabled (faded, `fade::DISABLED`) until the form is valid; working (the primary says so); failed (the `.error()` band, the dialog stays open with what was typed).
 
-Tests: `esc_cancels_and_enter_confirms_unless_a_text_area_types_it`, `a_form_dialog_fills_its_footer_with_the_primary_and_a_narrow_one_keeps_both_right` (`src/ui/dialog.rs`); `a_failed_create_stays_in_the_dialog_plainly`.
+Tests: `esc_cancels_and_enter_confirms_unless_a_text_area_types_it`, `a_form_dialog_fills_its_footer_with_the_primary_and_a_narrow_one_keeps_both_right`, `a_subtitle_follows_the_title_and_leaves_the_close_button_alone` (`src/ui/dialog.rs`); `a_failed_create_stays_in_the_dialog_plainly`.
 
 ## Inline rename and row actions
 

@@ -396,6 +396,10 @@ impl DiffView {
                     cx.stop_propagation();
                     return;
                 }
+                if this.update(cx, |v, cx| v.publish_key(&event.keystroke, window, cx)) {
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.update(cx, |v, cx| v.text_key(&event.keystroke, window, cx)) {
                     cx.stop_propagation();
                     return;
@@ -3405,7 +3409,7 @@ impl Render for DiffView {
             })
         });
         let note = self.note_dialog(cx);
-        let publish = self.publish_dialog(cx);
+        let publish = self.publish_dialog(window, cx);
         let shows_rail = !self.rail.hidden() && self.changes.as_ref().is_some_and(|c| c.unavailable.is_none() && !c.files.is_empty());
         let rail = shows_rail.then(|| self.rail(cx));
         let body = self.body(cx);
@@ -5318,6 +5322,90 @@ mod tests {
         cx.read(|cx| assert_eq!(ids(&view.read(cx).publish.as_ref().unwrap().chosen()), ["rc-d1", "rc-d2", "rc-5"], "a comment already posted has no box to tick"));
         assert!(view.update_in(cx, |v, window, cx| v.escape_typing(window, cx)));
         cx.read(|cx| assert!(view.read(cx).publish.is_none(), "Esc cancels"));
+    }
+
+    fn stop(view: &Entity<DiffView>, cx: &mut VisualTestContext) -> Option<super::publish::Stop> {
+        view.update_in(cx, |v, window, cx| v.publish.as_ref().unwrap().focused_stop(window, cx))
+    }
+
+    fn ticked_ids(view: &Entity<DiffView>, cx: &mut VisualTestContext) -> Vec<String> {
+        cx.read(|cx| ids(&view.read(cx).publish.as_ref().unwrap().chosen()))
+    }
+
+    #[gpui::test]
+    fn tab_walks_the_rows_skipping_a_posted_one_and_space_ticks_the_focused_row(cx: &mut TestAppContext) {
+        use super::publish::Stop;
+        let (view, cx, _) = open_postable(cx, |_| {});
+        act(&view, cx, "diff.send", json!({ "open": "github" }));
+        assert_eq!(stop(&view, cx), Some(Stop::Summary), "the summary has the keyboard when the dialog opens");
+        cx.simulate_keystrokes("tab");
+        assert_eq!(stop(&view, cx), Some(Stop::Row(0)), "Tab reaches the first row");
+        cx.read(|cx| assert!(view.read(cx).publish.as_ref().unwrap().by_keyboard.shows()));
+        cx.simulate_keystrokes("space");
+        assert_eq!(ticked_ids(&view, cx), ["rc-d2"], "Space unticks the focused row");
+        cx.simulate_keystrokes("space");
+        assert_eq!(ticked_ids(&view, cx), ["rc-d1", "rc-d2"], "and ticks it again");
+        for expected in [Stop::Row(1), Stop::Row(3), Stop::Row(4), Stop::Event, Stop::Summary, Stop::Row(0)] {
+            cx.simulate_keystrokes("tab");
+            assert_eq!(stop(&view, cx), Some(expected), "row 2 is on the pull request already and is no stop");
+        }
+        for expected in [Stop::Summary, Stop::Event, Stop::Row(4), Stop::Row(3), Stop::Row(1), Stop::Row(0)] {
+            cx.simulate_keystrokes("shift-tab");
+            assert_eq!(stop(&view, cx), Some(expected));
+        }
+        cx.simulate_keystrokes("tab tab space");
+        assert_eq!(ticked_ids(&view, cx), ["rc-d1", "rc-d2", "rc-5"], "Space on an agent's row ticks it");
+        cx.simulate_keystrokes("tab tab");
+        assert_eq!(stop(&view, cx), Some(super::publish::Stop::Event));
+        cx.simulate_keystrokes("space");
+        assert_eq!(stop(&view, cx), Some(super::publish::Stop::Event), "Space on the review control ticks nothing");
+        assert_eq!(ticked_ids(&view, cx), ["rc-d1", "rc-d2", "rc-5"]);
+    }
+
+    #[gpui::test]
+    fn arrows_pick_the_review_while_it_has_the_keyboard_and_a_click_drops_the_focus_mark(cx: &mut TestAppContext) {
+        use super::publish::Stop;
+        let (view, cx, _) = open_postable(cx, |_| {});
+        act(&view, cx, "diff.send", json!({ "open": "github" }));
+        cx.simulate_keystrokes("shift-tab");
+        assert_eq!(stop(&view, cx), Some(Stop::Event));
+        let event = |view: &Entity<DiffView>, cx: &mut VisualTestContext| cx.read(|cx| view.read(cx).publish.as_ref().unwrap().event);
+        cx.simulate_keystrokes("right");
+        assert_eq!(event(&view, cx), PublishEvent::Approve);
+        cx.simulate_keystrokes("left left");
+        assert_eq!(event(&view, cx), PublishEvent::Pending, "the choice wraps");
+        let row = cx.debug_bounds("diff-publish-row-1").expect("row drawn");
+        cx.simulate_click(row.center(), Modifiers::default());
+        assert_eq!(stop(&view, cx), Some(Stop::Row(1)), "a click puts the keyboard on the row");
+        cx.read(|cx| assert!(!view.read(cx).publish.as_ref().unwrap().by_keyboard.shows(), "and shows no keyboard mark"));
+        assert_eq!(ticked_ids(&view, cx), ["rc-d1"], "the click ticked the row");
+    }
+
+    #[gpui::test]
+    fn esc_cancels_and_the_secondary_enter_posts_from_a_focused_row(cx: &mut TestAppContext) {
+        let secondary = if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" };
+        let (view, cx, spare) = open_postable(cx, |_| {});
+        act(&view, cx, "diff.send", json!({ "open": "github" }));
+        cx.simulate_keystrokes("tab");
+        cx.simulate_keystrokes("escape");
+        cx.read(|cx| assert!(view.read(cx).publish.is_none(), "Esc cancels with a row focused"));
+        act(&view, cx, "diff.send", json!({ "open": "github" }));
+        cx.simulate_keystrokes("tab");
+        cx.simulate_keystrokes(secondary);
+        cx.run_until_parked();
+        let posts: Vec<_> = spare.published.lock().unwrap().iter().filter(|r| !r.dry_run).cloned().collect();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert_eq!(posts[0].comments, ["rc-d1", "rc-d2"]);
+        cx.read(|cx| assert!(view.read(cx).publish.is_none(), "the post closes the dialog"));
+    }
+
+    #[gpui::test]
+    fn the_dialog_names_the_repository_after_its_title(cx: &mut TestAppContext) {
+        let (view, cx, _) = open_postable(cx, |_| {});
+        act(&view, cx, "diff.send", json!({ "open": "github" }));
+        let title = cx.debug_bounds("diff-publish-title").expect("title drawn");
+        let repo = cx.debug_bounds("diff-publish-subtitle").expect("the repository is drawn");
+        assert!(repo.left() > title.right() && repo.left() - title.right() < px(16.0), "{title:?} {repo:?}");
     }
 
     #[test]

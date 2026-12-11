@@ -1034,7 +1034,7 @@ The main ones:
   ones; `cmd-enter` or `ctrl-enter`, `diff.send {note?, to?, terminal?}`) types them into the session's agent
   (`ktrl review send`); its chevron adds Send with a note and Send to another agent terminal of the session or a chat on the
   same machine, then Post to GitHub PR #n when the session's branch has an open GitHub pull request (a dialog that lists your comments
-  ticked and the agent's unticked, with the verdict and a summary; it runs `ktrl review publish`). `diff.send {open: "menu"}`, `{open: "note"}` or `{open: "github"}` shows the menu, the note box or that dialog. Send fades, with
+  ticked and the agent's unticked, with the verdict and a summary; it runs `ktrl review publish`; Tab and Shift-Tab walk the comments, the verdict and the summary, Space ticks a comment, Left and Right pick the verdict). `diff.send {open: "menu"}`, `{open: "note"}` or `{open: "github"}` shows the menu, the note box or that dialog. Send fades, with
   the reason, when there is nothing to send or the agent waits on a prompt (the other places still work). After a send the window shows the terminal the review went to (`pane.focus {terminal}`), on its machine. A failed send raises a toast that offers Copy comments (`app.copy {text}`), which keeps the formatted text. Comments and replies render Markdown; the comment box is plain text.
   Each takes `pane`; without it, the focused diff pane, else the only one.
   `file.edit {session, path, line?, pane?}` opens a file of a session's checkout

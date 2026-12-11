@@ -6,14 +6,18 @@ use std::collections::HashSet;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use gpui_base::input::{InputEvent, TextareaState};
+use gpui_base::input::TextareaState;
 use serde_json::json;
 
 use super::data::{Comment, CommentKind, PublishError, PublishEvent, PublishRequest, Published, Side, bare_id};
 use super::{DiffEvent, DiffView};
 use crate::settings::{color as c, z};
+use crate::ui::list_nav::ByKeyboard;
 use crate::ui::tokens::{self, Tint};
-use crate::ui::{self, Icon};
+use crate::ui::{self, Icon, dialog};
+
+/// How far a row's keyboard mark reaches past its text, on each side.
+const ROW_REACH: f32 = 8.0;
 
 /// One comment the dialog lists.
 pub(super) struct PublishRow {
@@ -32,12 +36,24 @@ pub(super) struct PublishDialog {
     pub(super) ticked: HashSet<String>,
     pub(super) event: PublishEvent,
     pub(super) summary: Entity<TextareaState>,
+    /// One keyboard stop per row, in the rows' order. A posted row has no box and Tab skips it.
+    pub(super) row_focus: Vec<FocusHandle>,
+    pub(super) event_focus: FocusHandle,
+    /// The focus mark shows only while the keyboard put focus there, never after a click.
+    pub(super) by_keyboard: ByKeyboard,
     /// The dry run's answer. It covers every row, so ticking never asks again.
     pub(super) plan: Option<Published>,
     pub(super) planning: bool,
     pub(super) posting: bool,
     pub(super) error: Option<PublishError>,
-    pub(super) _submit: Subscription,
+}
+
+/// What Tab visits, in the dialog's order.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Stop {
+    Row(usize),
+    Event,
+    Summary,
 }
 
 impl PublishDialog {
@@ -47,6 +63,28 @@ impl PublishDialog {
 
     pub(super) fn summary_focused(&self, window: &Window, cx: &App) -> bool {
         self.summary.read(cx).focus_handle(cx).is_focused(window)
+    }
+
+    /// Each comment row that can still be ticked, then the review control, then the summary.
+    pub(super) fn stops(&self) -> Vec<Stop> {
+        let rows = self.rows.iter().enumerate().filter(|(_, r)| !self.posted(&r.id)).map(|(i, _)| Stop::Row(i));
+        rows.chain([Stop::Event, Stop::Summary]).collect()
+    }
+
+    fn handle(&self, stop: Stop, cx: &App) -> FocusHandle {
+        match stop {
+            Stop::Row(i) => self.row_focus[i].clone(),
+            Stop::Event => self.event_focus.clone(),
+            Stop::Summary => self.summary.read(cx).focus_handle(cx),
+        }
+    }
+
+    pub(super) fn focused_stop(&self, window: &Window, cx: &App) -> Option<Stop> {
+        self.stops().into_iter().find(|stop| self.handle(*stop, cx).is_focused(window))
+    }
+
+    fn shows_focus(&self, handle: &FocusHandle, window: &Window) -> bool {
+        self.by_keyboard.shows() && handle.is_focused(window)
     }
 
     pub(super) fn posted(&self, id: &str) -> bool {
@@ -163,11 +201,7 @@ impl DiffView {
             return Ok(());
         }
         let summary = self.comment_input("Summary (optional)", "", window, cx);
-        let submit = cx.subscribe_in(&summary, window, |this, _, event: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { secondary: true, .. } = event {
-                this.post_review(window, cx);
-            }
-        });
+        let row_focus = rows.iter().map(|_| cx.focus_handle()).collect();
         self.publish_seq += 1;
         let ticked = rows.iter().filter(|r| !r.agent).map(|r| r.id.clone()).collect();
         self.publish = Some(PublishDialog {
@@ -177,11 +211,13 @@ impl DiffView {
             ticked,
             event: PublishEvent::Comment,
             summary,
+            row_focus,
+            event_focus: cx.focus_handle(),
+            by_keyboard: ByKeyboard::default(),
             plan: None,
             planning: true,
             posting: false,
             error: None,
-            _submit: submit,
         });
         self.plan_publish(window, cx);
         cx.notify();
@@ -234,6 +270,57 @@ impl DiffView {
         }
     }
 
+    /// Tab and Shift-Tab walk the dialog's stops and wrap. The dialog is modal, so they never leave it, also while focus
+    /// is still behind it.
+    fn move_publish_focus(&mut self, backwards: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = self.publish.as_mut() else { return };
+        dialog.by_keyboard.key();
+        let stops = dialog.stops();
+        let at = dialog.focused_stop(window, cx).and_then(|stop| stops.iter().position(|s| *s == stop));
+        let next = match at {
+            Some(at) if backwards => (at + stops.len() - 1) % stops.len(),
+            Some(at) => (at + 1) % stops.len(),
+            None if backwards => stops.len() - 1,
+            None => 0,
+        };
+        dialog.handle(stops[next], cx).focus(window, cx);
+        cx.notify();
+    }
+
+    /// The dialog's keys, from the keystroke interceptor, because the summary binds Tab and Enter as actions. Answers
+    /// whether the key was the dialog's. Esc is `escape_typing`'s.
+    pub(super) fn publish_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(dialog) = &self.publish else { return false };
+        let m = keystroke.modifiers;
+        match keystroke.key.as_str() {
+            "tab" if !m.platform && !m.control && !m.alt => self.move_publish_focus(m.shift, window, cx),
+            "space" if !m.modified() => {
+                let Some(Stop::Row(at)) = dialog.focused_stop(window, cx) else { return false };
+                let id = dialog.rows[at].id.clone();
+                self.toggle_publish(&id, cx);
+            }
+            "left" | "right" if !m.modified() && dialog.focused_stop(window, cx) == Some(Stop::Event) => {
+                let step = if keystroke.key == "left" { PublishEvent::ALL.len() - 1 } else { 1 };
+                let at = PublishEvent::ALL.iter().position(|e| *e == dialog.event).unwrap_or_default();
+                self.set_publish_event(PublishEvent::ALL[(at + step) % PublishEvent::ALL.len()], cx);
+            }
+            key => match dialog::key_answer(key, &m, true) {
+                Some(dialog::Answer::Confirm) => self.post_review(window, cx),
+                _ => return false,
+            },
+        }
+        if let Some(dialog) = self.publish.as_mut() {
+            dialog.by_keyboard.key();
+        }
+        true
+    }
+
+    fn pointer_used(&mut self) {
+        if let Some(dialog) = self.publish.as_mut() {
+            dialog.by_keyboard.pointer();
+        }
+    }
+
     pub(super) fn post_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(dialog) = self.publish.as_mut().filter(|d| d.blocker().is_none()) else { return };
         let (seq, number, event) = (dialog.seq, dialog.number, dialog.event);
@@ -273,16 +360,20 @@ impl DiffView {
         cx.notify();
     }
 
-    fn publish_row(&self, index: usize, row: &PublishRow, cx: &mut Context<Self>) -> Div {
+    /// A row's box and words. The box is a keyboard stop (Space ticks it) and the row takes the shared keyboard mark. The row
+    /// reaches 8 px past the text on each side, so the mark never moves the words.
+    fn publish_row(&self, index: usize, row: &PublishRow, window: &Window, cx: &mut Context<Self>) -> Div {
         let Some(dialog) = &self.publish else { return div() };
         let posted = dialog.posted(&row.id);
         let id = row.id.clone();
         let selector = format!("diff-publish-row-{index}");
         let marker = if posted { div().size(z(15.0)) } else { ui::filter::checkbox(dialog.ticked.contains(&row.id)) };
+        let marked = !posted && dialog.shows_focus(&dialog.row_focus[index], window);
         div()
             .flex()
             .items_start()
             .gap(z(10.0))
+            .mx(z(-ROW_REACH))
             .child(
                 div()
                     .id(("diff-publish-row", index))
@@ -292,7 +383,17 @@ impl DiffView {
                     .min_w_0()
                     .items_start()
                     .gap(z(10.0))
-                    .when(!posted && !dialog.posting, |d| d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| this.toggle_publish(&id, cx))))
+                    .px(z(ROW_REACH))
+                    .py(z(3.0))
+                    .rounded(z(tokens::radius::SM))
+                    .when(!posted, |d| d.track_focus(&dialog.row_focus[index]))
+                    .when(marked, ui::keyboard_focus)
+                    .when(!posted && !dialog.posting, |d| {
+                        d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+                            this.pointer_used();
+                            this.toggle_publish(&id, cx);
+                        }))
+                    })
                     .child(div().flex_none().mt(z(2.0)).child(marker))
                     .child(
                         div()
@@ -308,10 +409,10 @@ impl DiffView {
             .when(posted, |d| d.child(div().flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(format!("on #{}", dialog.plan.as_ref().map_or(dialog.number, |p| p.pr.number)))))
     }
 
-    fn publish_section(&self, heading: impl IntoElement, agent: bool, cx: &mut Context<Self>) -> Option<Div> {
+    fn publish_section(&self, heading: impl IntoElement, agent: bool, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         let dialog = self.publish.as_ref()?;
-        let rows: Vec<Div> = dialog.rows.iter().enumerate().filter(|(_, r)| r.agent == agent).map(|(i, r)| self.publish_row(i, r, cx)).collect();
-        (!rows.is_empty()).then(|| div().flex().flex_col().gap(z(10.0)).child(heading).children(rows))
+        let rows: Vec<Div> = dialog.rows.iter().enumerate().filter(|(_, r)| r.agent == agent).map(|(i, r)| self.publish_row(i, r, window, cx)).collect();
+        (!rows.is_empty()).then(|| div().flex().flex_col().gap(z(4.0)).child(div().mb(z(3.0)).child(heading)).children(rows))
     }
 
     fn publish_note(text: String) -> Div {
@@ -328,11 +429,11 @@ impl DiffView {
             .child(text)
     }
 
-    pub(super) fn publish_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn publish_dialog(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let dialog = self.publish.as_ref()?;
         let keys = if cfg!(target_os = "macos") { "Cmd+Enter" } else { "Ctrl+Enter" };
         let view = cx.entity().downgrade();
-        let mine = self.publish_section(ui::section_label("Your comments"), false, cx);
+        let mine = self.publish_section(ui::section_label("Your comments"), false, window, cx);
         let agents = self.publish_section(
             div()
                 .flex()
@@ -341,12 +442,16 @@ impl DiffView {
                 .child(div().text_color(c("label")).child("Agent comments"))
                 .child(div().text_color(c("dim")).child("-- off unless you pick them")),
             true,
+            window,
             cx,
         );
-        let event = PublishEvent::ALL
-            .into_iter()
-            .enumerate()
-            .map(|(i, e)| ui::segment(("diff-publish-event", i), e.label(), None, dialog.event == e).on_click(cx.listener(move |this, _, _, cx| this.set_publish_event(e, cx))));
+        let event = PublishEvent::ALL.into_iter().enumerate().map(|(i, e)| {
+            ui::segment(("diff-publish-event", i), e.label(), None, dialog.event == e).on_click(cx.listener(move |this, _, _, cx| {
+                this.pointer_used();
+                this.set_publish_event(e, cx);
+            }))
+        });
+        let event_marked = dialog.shows_focus(&dialog.event_focus, window);
         let notes = dialog.plan.as_ref().map(|plan| notes(plan, dialog.chosen_outside())).unwrap_or_default();
         let checking = dialog.planning.then(|| {
             div()
@@ -376,9 +481,16 @@ impl DiffView {
         let repo = dialog.plan.as_ref().map(|p| p.pr.repo.clone()).filter(|r| !r.is_empty());
         let status = (!notes.is_empty() || checking.is_some()).then(|| div().flex().flex_col().gap(z(8.0)).children(checking).children(notes.into_iter().map(Self::publish_note)));
         let mut shown = ui::Dialog::new("diff-publish", format!("Post review to PR #{}", dialog.number), Icon::ExternalLink)
-            .trailing(div().flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).children(repo))
+            .when_some(repo, |d, repo| d.subtitle(repo))
             .child(div().id("diff-publish-list").flex().flex_col().gap(z(16.0)).max_h(z(280.0)).overflow_y_scroll().children(mine).children(agents))
-            .child(div().flex().flex_col().gap(z(10.0)).child(ui::section_label("Review")).child(ui::segmented().children(event)))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(z(10.0))
+                    .child(ui::section_label("Review"))
+                    .child(ui::segmented().id("diff-publish-events").track_focus(&dialog.event_focus).when(event_marked, |d| d.border_color(ui::warm())).children(event)),
+            )
             .child(ui::text_area(&dialog.summary, format!("{keys} to post, Esc to cancel")));
         if let Some(status) = status {
             shown = shown.child(status);

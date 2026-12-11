@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Improvements
+
+- The Post to GitHub dialog works from the keyboard: Tab moves through the comments, the verdict and the summary, Space ticks a comment, and Left and Right pick the verdict. The repository name now sits after the dialog's title.
+
 ## [0.1.273] - 2026-12-11
 
 ### Sessions

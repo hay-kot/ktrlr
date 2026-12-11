@@ -128,7 +128,7 @@ Send fades when there is nothing to send, or when the agent waits on a prompt. I
 
 ### Post to GitHub
 
-The **Post to GitHub** dialog lists your comments ticked, and the agent's open comments unticked under their own heading. Tick the ones to post, pick the verdict (Comment, Approve, Request changes, or Pending to finish the review on GitHub), add a summary if you like, and press **Post** or <kbd>Cmd</kbd>+<kbd>Enter</kbd> (<kbd>Ctrl</kbd>+<kbd>Enter</kbd> on Linux). A comment already on the pull request shows "on #n" and has no box. The dialog warns when a comment is on lines the pull request's diff does not have (it goes into the review summary) or when commits are not pushed. A failed post keeps the dialog open and says why.
+The **Post to GitHub** dialog lists your comments ticked, and the agent's open comments unticked under their own heading. Tick the ones to post, pick the verdict (Comment, Approve, Request changes, or Pending to finish the review on GitHub), add a summary if you like, and press **Post** or <kbd>Cmd</kbd>+<kbd>Enter</kbd> (<kbd>Ctrl</kbd>+<kbd>Enter</kbd> on Linux). Tab and Shift-Tab move through the comments, the verdict and the summary, Space ticks the comment that has focus, and Left and Right change the verdict. A comment already on the pull request shows "on #n" and has no box, and Tab skips it. The dialog warns when a comment is on lines the pull request's diff does not have (it goes into the review summary) or when commits are not pushed. A failed post keeps the dialog open and says why.
 
 ## From an agent or the CLI
 
