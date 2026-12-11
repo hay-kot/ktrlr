@@ -4,7 +4,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStringExt;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
@@ -285,7 +285,8 @@ fn submit(args: &[String]) -> io::Result<i32> {
     fs::DirBuilder::new().mode(0o700).create(&dir)?;
     let mut job = Job { dir, target: format!("{domain}/{label}"), loaded: false, handed_off: false };
     let invocation = Invocation { args: args[1..].to_vec(), env: std::env::vars_os().map(|(key, value)| (key.into_vec(), value.into_vec())).collect(), cwd: std::env::current_dir()? };
-    serde_json::to_writer(File::create(job.dir.join("invocation.json"))?, &invocation)?;
+    // The environment can hold tokens: private on its own, not only through the folder.
+    serde_json::to_writer(fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(job.dir.join("invocation.json"))?, &invocation)?;
     let listener = UnixListener::bind(job.dir.join("ready"))?;
     let executable = std::env::current_exe()?;
     let executable = executable.to_str().ok_or_else(|| io::Error::other("non-UTF-8 executable path"))?;
