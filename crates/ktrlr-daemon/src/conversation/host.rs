@@ -206,9 +206,7 @@ fn read_meta(dir: &Path) -> Option<Meta> {
 }
 
 fn write_meta(dir: &Path, meta: &Meta) -> std::io::Result<()> {
-    let part = dir.join("meta.json.part");
-    std::fs::write(&part, serde_json::to_vec(meta).expect("meta is JSON"))?;
-    std::fs::rename(part, dir.join("meta.json"))
+    crate::paths::write_atomic(&dir.join("meta.json"), serde_json::to_vec(meta).expect("meta is JSON"))
 }
 
 /// Whether process `pid` still runs.
