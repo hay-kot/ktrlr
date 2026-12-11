@@ -64,7 +64,7 @@ Right-click a row of the tree or of **Recent**, or click **...**. The reader's *
 - **Send to agent...**
 - **Delete** or **Delete folder**.
 
-**Delete** is permanent: Drive has no trash. **Delete folder** works only on an empty folder.
+**Delete** is permanent: Drive has no trash. **Delete folder** works only on an empty folder. With the tree focused, <kbd>Cmd</kbd>+<kbd>Delete</kbd> (<kbd>Delete</kbd> on Linux and Windows) deletes the row under the cursor, after the same question.
 
 To move a file or folder, drag its row onto a folder, or onto the **Files** heading for the project's top. The toast's **Undo** moves it back.
 

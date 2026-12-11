@@ -1704,6 +1704,12 @@ impl DriveView {
             }
             return true;
         }
+        // Cmd+Delete as in Finder on a Mac, where the key marked delete sends backspace; the Delete key elsewhere.
+        let delete = if cfg!(target_os = "macos") { primary && !m.alt && !m.shift && keystroke.key == "backspace" } else { !m.modified() && keystroke.key == "delete" };
+        if delete {
+            self.delete_key(window, cx);
+            return true;
+        }
         if m.modified() {
             return false;
         }
@@ -1821,6 +1827,17 @@ impl DriveView {
             }
             Err(e) => self.notice("Couldn't show it in the tree", &e, true, cx),
         }
+    }
+
+    /// The delete key in the tree: deletes the row under the cursor, else the open document, through the same
+    /// `drive.delete` the menu runs, so a person is asked first.
+    fn delete_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.cursor.clone().or_else(|| self.path.clone()) else { return };
+        let Some(target) = self.entry(&path).map(Target::of) else { return };
+        if matches!(&target, Target::Folder(dir) if self.has_children(dir)) {
+            return self.notice("Couldn't delete the folder", actions::NOT_EMPTY, true, cx);
+        }
+        self.run_action(Action::Delete, &target, window, cx);
     }
 
     /// Cmd+Alt+L (Ctrl+Alt+L off macOS) anywhere in the view: the open document in the tree.
@@ -4800,6 +4817,30 @@ mod tests {
         assert!(shelf.writes.lock().unwrap().is_empty(), "the confirm is the window's");
         let events = events.borrow();
         assert!(matches!(events.last(), Some(super::DriveEvent::Run { name: "drive.delete", args }) if *args == json!({ "project": LOCAL, "path": "plans/a.md" })), "{events:?}");
+    }
+
+    #[gpui::test]
+    fn the_delete_key_in_the_tree_asks_the_window_to_delete_the_cursor_row_and_refuses_a_full_folder(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, events, cx) = shelved(cx, "plans/a.md", &["empty/", "plans/", "plans/a.md", "plans/b.md"]);
+        draw(cx);
+        let key = if cfg!(target_os = "macos") { "cmd-backspace" } else { "delete" };
+        let last_run = |events: &Events| {
+            events.borrow().iter().rev().find_map(|e| match e {
+                super::DriveEvent::Run { name: "drive.delete", args } => Some(args["path"].clone()),
+                _ => None,
+            })
+        };
+        let row = center_of(cx, "drive-row-plans/b.md");
+        cx.simulate_click(row, gpui::Modifiers::none());
+        cx.simulate_keystrokes(key);
+        assert_eq!(last_run(&events), Some(json!("plans/b.md")), "with no cursor, the open document");
+        cx.simulate_keystrokes(&format!("home {key}"));
+        assert_eq!(last_run(&events), Some(json!("empty")), "the row under the cursor");
+        events.borrow_mut().clear();
+        cx.simulate_keystrokes(&format!("down {key}"));
+        assert_eq!(last_run(&events), None, "a folder that holds anything is not sent");
+        assert!(events.borrow().iter().any(|e| matches!(e, super::DriveEvent::Notice { error: true, body, .. } if body == super::actions::NOT_EMPTY)), "and says why");
+        assert!(shelf.writes.lock().unwrap().is_empty(), "the confirm is the window's");
     }
 
     #[gpui::test]

@@ -117,7 +117,7 @@ pub fn parse(id: &str) -> Option<Action> {
 }
 
 pub const NO_ROOT: &str = "This machine's daemon is too old to give the path";
-const NOT_EMPTY: &str = "Only an empty folder can be deleted";
+pub const NOT_EMPTY: &str = "Only an empty folder can be deleted";
 
 /// The tree's own keys, as its menus show them: Cmd on a Mac, Ctrl elsewhere. The view reads them in `tree_key` and
 /// `locate_key`.
@@ -131,6 +131,10 @@ pub fn expand_all_keys() -> &'static str {
 
 pub fn show_in_tree_keys() -> &'static str {
     if cfg!(target_os = "macos") { "Cmd+Alt+L" } else { "Ctrl+Alt+L" }
+}
+
+pub fn delete_keys() -> &'static str {
+    if cfg!(target_os = "macos") { "Cmd+Delete" } else { "Delete" }
 }
 
 pub const NO_OPEN_DOCUMENT: &str = "No document is open";
@@ -225,7 +229,7 @@ pub fn entries(target: &Target, facts: &Facts, top_bar: bool) -> Vec<MenuEntry> 
         }
         Target::Folder(_) => {
             out.push(MenuEntry::Separator);
-            out.push(write(Action::Delete, "Delete folder", facts.has_children.then_some(NOT_EMPTY)));
+            out.push(with_hint(write(Action::Delete, "Delete folder", facts.has_children.then_some(NOT_EMPTY)), delete_keys()));
         }
         Target::Document(_) => {
             out.push(match facts.root {
@@ -233,10 +237,18 @@ pub fn entries(target: &Target, facts: &Facts, top_bar: bool) -> Vec<MenuEntry> 
                 None => MenuEntry::disabled("Send to agent\u{2026}", None, NO_ROOT),
             });
             out.push(MenuEntry::Separator);
-            out.push(write(Action::Delete, "Delete", None));
+            out.push(with_hint(write(Action::Delete, "Delete", None), delete_keys()));
         }
     }
     out
+}
+
+/// A key hint on an item that can run now; a faded one keeps its reason alone.
+fn with_hint(entry: MenuEntry, keys: &str) -> MenuEntry {
+    match entry {
+        item @ MenuEntry::Item { .. } => item.hint(keys.to_owned()),
+        other => other,
+    }
 }
 
 /// What the Send to agent dialog says about a row it cannot offer.
