@@ -201,6 +201,15 @@ const LAYOUTS: &[(&str, &str)] = &[
 /// Pictures shipped layouts name as their `preview`, written beside them.
 const LAYOUT_PREVIEWS: &[(&str, &str)] = &[("win98.svg", include_str!("../defaults/layouts/win98.svg"))];
 
+/// Where a toast about a terminal goes: the terminal, or its session once the terminal is gone.
+fn nav_args(addr: &str, row: &Value) -> Value {
+    let machine = row["machine"].as_str().filter(|m| !m.is_empty() && *m != crate::daemon::LOCAL_MACHINE);
+    match row["session"].as_str().filter(|s| !s.is_empty()) {
+        Some(session) => json!({ "terminal": addr, "session": crate::mirror::qualify(session, machine) }),
+        None => json!({ "terminal": addr }),
+    }
+}
+
 /// A toast from a history row alone: the daemon's title and body, for a terminal the window no longer holds and for rows no agent raised.
 fn row_notification(row: &Value, level: &str) -> Value {
     json!({ "title": row["title"], "body": row["body"], "level": level })
@@ -5814,7 +5823,7 @@ impl AppWindow {
         if delivery.desktop {
             self.send_desktop(addr, &notification);
         }
-        notification["action"] = json!({ "name": "nav.go", "args": { "terminal": addr } });
+        notification["action"] = json!({ "name": "nav.go", "args": nav_args(addr, row) });
         notification["read"] = json!({ "ids": [row["id"]] });
         if delivery.toast {
             self.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": notification }), window, cx);
@@ -5829,7 +5838,7 @@ impl AppWindow {
         let machine = row["machine"].as_str().filter(|m| !m.is_empty() && *m != crate::daemon::LOCAL_MACHINE);
         let session = row["session"].as_str().map(|s| crate::mirror::qualify(s, machine));
         match (&address, session) {
-            (Some(addr), _) if self.live.contains_key(addr) => notification["action"] = json!({ "name": "nav.go", "args": { "terminal": addr } }),
+            (Some(addr), _) if self.live.contains_key(addr) => notification["action"] = json!({ "name": "nav.go", "args": nav_args(addr, row) }),
             (_, Some(id)) if self.model.space(&id).is_some() => notification["action"] = json!({ "name": "nav.go", "args": { "session": id } }),
             (_, session) => {
                 if let Some(url) = row["target_url"].as_str() {
@@ -9082,7 +9091,7 @@ impl AppWindow {
             }
             // ---- agents
             "nav.go" => {
-                let r = nav::Target::from_args(a).and_then(|t| self.nav_go(t, person, window, cx));
+                let r = self.nav_target(a).and_then(|t| self.nav_go(t, person, window, cx));
                 self.answer(r);
                 self.sync_pane_views(window, cx);
             }
@@ -15855,6 +15864,17 @@ mod tests {
             go(this, window, cx, json!({ "terminal": "t2" }));
             assert_eq!(page(this), (bill.clone(), Some("s-2".into())), "a notification about an agent goes to its tab");
             assert_eq!(this.model.focused_pane().as_deref(), Some("p2"), "with the keyboard in its pane");
+
+            // t-al2dtvc5: a toast outlives its agent ("Couldn't do that -- no terminal \"t18x\""). With its session it goes
+            // there; the terminal while it lives.
+            this.run_as("page.select", json!({ "id": code }), false, window, cx);
+            let gone = this.run_as("nav.go", json!({ "terminal": "t9" }), false, window, cx);
+            assert_eq!(gone["error"], json!("no terminal \"t9\""), "alone, a gone terminal is still an error");
+            go(this, window, cx, json!({ "terminal": "t9", "session": "s-2" }));
+            assert_eq!(page(this), (bill.clone(), Some("s-2".into())), "a gone terminal goes to its session");
+            this.run_as("page.select", json!({ "id": code }), false, window, cx);
+            go(this, window, cx, json!({ "terminal": "t1", "session": "s-2" }));
+            assert_eq!(page(this), (code.clone(), Some("s-1".into())), "a live terminal wins over the session named with it");
 
             // The tab that holds a target wins over a narrower one that lists it too.
             this.run_as("page.select", json!({ "id": code }), false, window, cx);

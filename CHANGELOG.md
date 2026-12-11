@@ -8,6 +8,12 @@
 
 - A claude agent in Conversation View keeps running when the daemon restarts, as it does on every update. A turn in flight finishes, and the view shows all of it once the daemon is back. On macOS and Linux only; codex, pi and ACP agents still end with the daemon.
 
+### Notifications
+
+#### Fixes
+
+- Clicking a toast or bell row about an agent that has since ended (a stopped session, an ended chat) opens its session instead of failing with "Couldn't do that -- no terminal".
+
 ## [0.1.247] - 2026-12-11
 
 ### Chats

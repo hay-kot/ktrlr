@@ -36,6 +36,22 @@ impl Target {
 }
 
 impl AppWindow {
+    /// `nav.go`'s target. A terminal given with its session goes to the session once the terminal is gone: a toast or a
+    /// bell row outlives the agent it is about (an ended chat, a stopped session).
+    pub(super) fn nav_target(&self, a: &Value) -> Result<Target, String> {
+        let arg = |k: &str| a.get(k).and_then(Value::as_str).filter(|s| !s.is_empty());
+        if let (Some(terminal), Some(_)) = (arg("terminal"), arg("session")) {
+            let wanted = Target::Terminal(terminal.to_owned());
+            if self.target_space(&wanted) != (None, None) {
+                return Ok(wanted);
+            }
+            let mut rest = a.clone();
+            rest.as_object_mut().map(|o| o.remove("terminal"));
+            return Target::from_args(&rest);
+        }
+        Target::from_args(a)
+    }
+
     /// The space a target lives in, if the window has one, and the daemon session it belongs to, if any.
     fn target_space(&self, target: &Target) -> (Option<String>, Option<String>) {
         let space = match target {
