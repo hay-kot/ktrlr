@@ -101,8 +101,10 @@ pub enum ReviewStatus {
     Sent,
     /// The person dismissed it, or `review.clear` did.
     Dismissed,
+    /// A later review from the same author replaced what was still open of it. It stays readable in `ReviewState::earlier`.
+    Superseded,
 }
-text_enum!(ReviewStatus { Draft => "draft", Open => "open", Sent => "sent", Dismissed => "dismissed" });
+text_enum!(ReviewStatus { Draft => "draft", Open => "open", Sent => "sent", Dismissed => "dismissed", Superseded => "superseded" });
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -111,8 +113,10 @@ pub enum CommentStatus {
     Sent,
     Accepted,
     Dismissed,
+    /// A later review from the same author replaced it before it was sent: a send leaves it out.
+    Superseded,
 }
-text_enum!(CommentStatus { Open => "open", Sent => "sent", Accepted => "accepted", Dismissed => "dismissed" });
+text_enum!(CommentStatus { Open => "open", Sent => "sent", Accepted => "accepted", Dismissed => "dismissed", Superseded => "superseded" });
 
 /// One comment of a review.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -373,6 +377,10 @@ pub struct ReviewState {
     #[serde(default)]
     pub replies: Vec<Reply>,
     pub viewed: Vec<Viewed>,
+    /// Earlier rounds: agent reviews whose open comments a later review from the same author replaced, newest first, each
+    /// with only those comments (status `superseded`). A send leaves them out; they stay for the person to read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier: Vec<Review>,
     /// An open agent review is newer than the last time the person looked.
     pub unseen: bool,
     /// The branch's description: the newest one an agent's review of the diff wrote, whatever became of that review since, so

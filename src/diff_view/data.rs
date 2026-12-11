@@ -241,6 +241,8 @@ pub enum CommentStatus {
     Sent,
     Accepted,
     Dismissed,
+    /// A later review from the same author replaced it: a send leaves it out.
+    Superseded,
 }
 
 /// One comment of a review, as `review.state` has it (`docs/ktrl-protocol.md`).
@@ -351,6 +353,9 @@ pub struct ReviewState {
     /// The sent and the agent's answers under the open comments, oldest first.
     pub replies: Vec<Reply>,
     pub viewed: Vec<Mark>,
+    /// Earlier rounds, newest first: agent reviews whose open comments a later review from the same author replaced, each
+    /// with only those comments.
+    pub earlier: Vec<Review>,
     pub unseen: bool,
     pub description: Option<Description>,
 }

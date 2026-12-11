@@ -153,6 +153,7 @@ impl DiffView {
                             mine.iter().map(|&ix| if self.unplaced.contains(&ix) { self.draft_card(ix, true, cx).into_any_element() } else { self.overview_draft(ix, cx).into_any_element() }),
                         ))
                     })
+                    .children(self.overview_earlier(cx))
                     .when(empty, |d| {
                         d.child(
                             div()
@@ -356,6 +357,94 @@ impl DiffView {
                         this.start_walk(cx).ok();
                     }))),
             )
+    }
+
+    /// Earlier rounds, folded under one heading: the comments a later review from the same author replaced. They are history
+    /// to read back, so they take no reply, resolve nothing and are not sent.
+    fn overview_earlier(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let earlier = &self.reviews.as_ref()?.earlier;
+        if earlier.is_empty() {
+            return None;
+        }
+        let open = self.earlier_open;
+        let header = div()
+            .id("diff-overview-earlier")
+            .debug_selector(|| "diff-overview-earlier".to_owned())
+            .flex()
+            .items_center()
+            .gap(z(8.0))
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.earlier_open = !this.earlier_open;
+                cx.notify();
+            }))
+            .child(ui::icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, 14.0, c("dim")))
+            .child(page_heading("Earlier rounds"))
+            .child(count_chip(earlier.iter().map(|r| r.comments.len()).sum()))
+            .child(div().flex_1().min_w_0().truncate().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child("Replaced by a later review from the same agent, not sent"));
+        Some(div().flex().flex_col().gap(z(12.0)).child(header).when(open, |d| d.children(earlier.iter().map(|review| self.earlier_review(review)))))
+    }
+
+    fn earlier_review(&self, review: &data::Review) -> Div {
+        let order = |c: &Comment| (c.path.as_ref().and_then(|p| self.files().iter().position(|f| &f.path == p)).unwrap_or(usize::MAX), c.kind != CommentKind::File, c.start_line, c.end_line);
+        let mut comments: Vec<&Comment> = review.comments.iter().collect();
+        comments.sort_by_key(|c| order(c));
+        let who = if review.author.is_empty() { review.agent.clone() } else { review.author.clone() };
+        let when = format!("reviewed {} \u{b7} {}", ui::ago_long(&review.created_at), short_id(&review.head));
+        div()
+            .flex()
+            .flex_col()
+            .gap(z(8.0))
+            .opacity(tokens::fade::INACTIVE)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(z(8.0))
+                    .child(card::agent_mark(&review.agent))
+                    .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_size(z(tokens::text::FIELD)).child(who))
+                    .child(div().flex_1().min_w_0().truncate().text_size(z(tokens::text::BODY)).text_color(c("dim")).child(when)),
+            )
+            .children(comments.into_iter().map(|comment| self.earlier_comment(comment)))
+    }
+
+    fn earlier_comment(&self, comment: &Comment) -> Stateful<Div> {
+        let selector = format!("diff-earlier-{}", comment.id);
+        let outdated = comment.kind == CommentKind::Lines && comment.path.as_deref().is_some_and(|path| self.live_rows(path, comment).is_none());
+        div()
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector.clone())
+            .flex()
+            .flex_col()
+            .rounded(z(tokens::radius::LG))
+            .border_1()
+            .border_color(c("border"))
+            .overflow_hidden()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(z(8.0))
+                    .h(z(36.0))
+                    .px(z(12.0))
+                    .bg(c("raised"))
+                    .child(div().min_w_0().truncate().font_family(mono()).text_size(z(tokens::text::BODY)).child(comment.path.clone().unwrap_or_else(|| "the changes".to_owned())))
+                    .child(card::severity_chip(comment.severity.unwrap_or_default()))
+                    .when(outdated, |d| d.child(div().flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child("lines changed"))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .px(z(12.0))
+                    .py(z(6.0))
+                    .border_t_1()
+                    .border_color(c("border"))
+                    .text_size(z(tokens::text::BODY))
+                    .text_color(c("muted"))
+                    .children(range_words(comment).into_iter().map(|(text, token)| div().when_some(token, |d, t| d.font_family(mono()).text_color(c(t))).child(text))),
+            )
+            .child(div().px(z(12.0)).py(z(8.0)).border_t_1().border_color(c("border")).child(self.markdown(&earlier_key(comment))))
     }
 
     /// One agent review, as GitHub shows one: who reviewed and when, its verdict and summary, then each comment as a thread in

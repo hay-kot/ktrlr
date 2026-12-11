@@ -1013,7 +1013,8 @@ The main ones:
   with Mermaid diagrams), a foldable Commits section with one row per commit (a click shows its message), then
   each open review (who, when, its verdict and summary, Dismiss all) with every comment as a thread: its file,
   "Comment on lines +5 to +7", the diff rows it is about, the comment, the replies, a Reply box and Resolve.
-  Resolve dismisses the comment, so it is not sent, and folds the thread. Your own comments follow. The facts
+  Resolve dismisses the comment, so it is not sent, and folds the thread. Your own comments follow, then Earlier
+  rounds (folded: the comments a later review from the same author replaced, which a send leaves out). The facts
   column beside it (resizable from its edge; above the page's text when the pane is narrow) holds the
   comparison's counts, the reviewers and Walk. A click on a thread's file or lines opens it in the diff (the
   walk starts on it); the file list lists the files. Each comment is a card under its rows in the Branch comparison (outdated when the rows
@@ -3806,8 +3807,11 @@ unavailable (exit 5) with the reason and both paths.
   and fails as a conflict whose detail `conflicts` lists the files, relative to the checkout:
   resolve those, then sync again. A detached HEAD, a chat or a checkout without origin is invalid.
 - `ktrl review put` stores a review of a session's branch diff for the person to read and act
-  on. Every put adds a review: a later one never replaces an earlier
-  one, so put the whole review once. It reviews the calling session (an agent in its own
+  on. Every put adds a review, so put the whole review once. A put supersedes what is still
+  open of the same `author`'s earlier reviews of the session: those comments leave the next
+  send and show under Earlier rounds on the Overview (`review state` lists them in
+  `earlier`; `review list --status superseded` finds them). A comment the person has an
+  unsent reply to stays open, and other authors' reviews are untouched. It reviews the calling session (an agent in its own
   terminal) unless `--session <session>` names another, on any machine
   (`box/s-1a2b`). The session must be on a branch of its own, because the lines count
   against the default branch. Give the review as JSON with `--input <file>` or `--input -`

@@ -104,6 +104,8 @@ The **Overview** row (or <kbd>r</kbd>) opens a pull-request-style page. A diff w
 
 Click a thread's file or lines to open it in the diff. The facts column beside the page has the counts, the reviewers and **Walk**; in a narrow pane it sits above the description. <kbd>Esc</kbd> closes the Overview.
 
+When the same agent reviews the branch again, its new review replaces the open comments of its earlier one, so **Send** carries only the latest round. The replaced comments stay readable under **Earlier rounds** at the foot of the Overview, folded until you click it. A comment you already drafted a reply to stays open, and other agents' reviews are not touched.
+
 To step through the comments, press <kbd>w</kbd> or click **Walk**. <kbd>n</kbd> and <kbd>p</kbd> move, <kbd>d</kbd> dismisses, <kbd>r</kbd> replies and <kbd>Esc</kbd> stops.
 
 ## Reply to a comment

@@ -469,11 +469,15 @@ impl ReviewFixture {
 
     /// Puts a review of the remote's session through the hub: one comment on line 2 of keep.txt.
     fn put_on_box(&self, summary: &str) -> Value {
+        self.put_on_box_as("claude", summary)
+    }
+
+    fn put_on_box_as(&self, author: &str, summary: &str) -> Value {
         let mut hub = Relay::spawn(&self.machines.local.stdio_argv());
         hub.call("hello", json!({"generation": 1}));
         let reply = hub.call(
             "review.put",
-            json!({"session": Fixture::qualified(), "author": "claude", "summary": summary, "comments": [{"path": "keep.txt", "start_line": 2, "severity": "issue", "text": "why TWO?"}]}),
+            json!({"session": Fixture::qualified(), "author": author, "summary": summary, "comments": [{"path": "keep.txt", "start_line": 2, "severity": "issue", "text": "why TWO?"}]}),
         );
         assert!(reply["error"].is_null(), "{reply}");
         reply["result"].clone()
@@ -515,8 +519,13 @@ fn two_machines_review_put() {
     assert!(there["open"][0]["id"].as_str().unwrap().starts_with("local/rv-"), "the machine's own daemon names its records local");
     assert_eq!(f.here_state()["open"].as_array().unwrap().len(), 0, "the local session with the same id has no review");
 
+    f.put_on_box_as("codex", "Another reviewer.");
+    assert_eq!(f.box_state()["open"].as_array().unwrap().len(), 2, "another author's put adds a review");
     f.put_on_box("Second look.");
-    assert_eq!(f.box_state()["open"].as_array().unwrap().len(), 2, "a later put adds a review");
+    let state = f.machines.local.json(&["review", "state", &Fixture::qualified()]);
+    assert_eq!(state["open"].as_array().unwrap().len(), 2, "the same author's second round replaced its first: {state}");
+    assert_eq!(state["earlier"][0]["id"], put["id"], "the first round is kept as an earlier round: {state}");
+    assert_eq!(state["earlier"][0]["comments"][0]["status"], "superseded", "{state}");
 }
 
 #[test]
@@ -563,7 +572,7 @@ fn two_machines_review_viewed() {
 fn two_machines_review_clear() {
     let f = ReviewFixture::new();
     f.put_on_box("one");
-    f.put_on_box("two");
+    f.put_on_box_as("codex", "two");
     let cleared = f.machines.local.json(&["review", "clear", &Fixture::qualified()]);
     assert_eq!((cleared["cleared"].as_u64(), cleared["session"].as_str(), cleared["machine"].as_str()), (Some(2), Some("box/s-same0001"), Some(REMOTE)), "{cleared}");
     assert!(f.box_state()["open"].as_array().unwrap().is_empty());
@@ -585,7 +594,7 @@ fn two_machines_review_seen() {
 fn two_machines_review_dismiss() {
     let f = ReviewFixture::new();
     let put = f.put_on_box("one");
-    let other = f.put_on_box("two");
+    let other = f.put_on_box_as("codex", "two");
     let comment = put["comments"][0]["id"].as_str().unwrap().to_owned();
     let state = f.machines.local.json(&["review", "dismiss", &Fixture::qualified(), "--comment", &comment]);
     assert_eq!(state["open"].as_array().unwrap().len(), 1, "the only comment ended its review: {state}");

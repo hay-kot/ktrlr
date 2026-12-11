@@ -225,6 +225,8 @@ pub struct DiffView {
     overview_width: Rc<Cell<Pixels>>,
     /// The Overview's Commits section is folded.
     commits_folded: bool,
+    /// The Overview's Earlier rounds section is open. It starts folded: those comments are history, not work.
+    earlier_open: bool,
     /// Commits whose message body the Overview shows.
     open_commits: HashSet<String>,
     /// Resolved threads the Overview shows open.
@@ -451,6 +453,7 @@ impl DiffView {
             overview_settled: false,
             overview_width: Rc::new(Cell::new(px(f32::MAX))),
             commits_folded: false,
+            earlier_open: false,
             open_commits: HashSet::new(),
             open_resolved: HashSet::new(),
             thread_code: HashMap::new(),
@@ -968,6 +971,7 @@ impl DiffView {
         wanted.extend(self.drafts.iter().map(|draft| (draft_key(draft), draft.text.clone())));
         wanted.extend(self.described_commits().into_iter().filter(|c| !c.body.is_empty()).map(|c| (commit_key(c), c.body.clone())));
         wanted.extend(self.reviews.iter().flat_map(|r| &r.replies).map(|reply| (format!("rp:{}", reply.comment.id), reply.comment.text.clone())));
+        wanted.extend(self.reviews.iter().flat_map(|r| &r.earlier).flat_map(|r| &r.comments).map(|c| (earlier_key(c), c.text.clone())));
         self.markdown = wanted.into_iter().collect();
     }
 
@@ -3066,6 +3070,11 @@ impl Flow {
 /// A row's pointer handlers and whether a selection covers it.
 const ROW_GROUP: &str = "diff-row";
 
+/// An earlier round's comment keeps its text apart from a live card's, which shares its id.
+fn earlier_key(comment: &Comment) -> String {
+    format!("ea:{}", comment.id)
+}
+
 /// The Markdown key of a person's comment. A draft's text changes when the person edits it, so the key carries the text too and
 /// an edit draws a new view.
 fn draft_key(comment: &Comment) -> String {
@@ -4424,6 +4433,28 @@ mod tests {
         cx.simulate_click(second.center(), Modifiers::none());
         cx.run_until_parked();
         cx.read(|cx| assert!(!view.read(cx).overview, "a file row opens that file"));
+    }
+
+    #[gpui::test]
+    fn earlier_rounds_fold_under_the_overview_and_stay_out_of_the_send(cx: &mut TestAppContext) {
+        let mut state = reviewed(false);
+        state.earlier = serde_json::from_value(json!([{ "id": "rv-0", "author": "claude", "agent": "claude", "head": "0ld0000", "summary": "First look.", "created_at": "2026-12-05T01:00:00.000000000Z", "comments": [
+            { "id": "rc-old", "review": "rv-0", "kind": "lines", "path": "src/f0000.rs", "start_side": "additions", "start_line": 5, "end_side": "additions", "end_line": 5, "quote": "+fn old() {}", "text": "fixed since", "severity": "issue", "status": "superseded" },
+        ] }]))
+        .unwrap();
+        let fake = Fake { changes: changed(2), reviews: Arc::new(Mutex::new(state)), ..Fake::default() };
+        let (view, cx) = open(cx, fake);
+        cx.read(|cx| assert_eq!(view.read(cx).send_count(), 3, "only the current round's comments go out"));
+        if !cx.read(|cx| view.read(cx).overview) {
+            act(&view, cx, "diff.overview", json!({}));
+        }
+        let header = cx.debug_bounds("diff-overview-earlier").expect("earlier rounds have a header");
+        assert!(cx.debug_bounds("diff-earlier-rc-old").is_none(), "folded at first");
+        assert!(cx.debug_bounds("diff-overview-rc-5").unwrap().origin.y < header.origin.y, "below the current round");
+        cx.simulate_click(header.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("diff-earlier-rc-old").is_some(), "a click opens it");
+        assert!(cx.read(|cx| view.read(cx).cards.iter().all(|c| c.comment.id != "rc-old")), "an earlier comment draws no card in the diff");
     }
 
     #[gpui::test]

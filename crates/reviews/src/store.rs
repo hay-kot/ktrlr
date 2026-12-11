@@ -83,6 +83,8 @@ pub(crate) const COMMENT_SELECT: &str =
     "id, review_id, parent_id, kind, path, start_side, start_line, end_side, end_line, quote, version, text, severity, status, target, created_at, region, anchor, cloud";
 /// The label of the person's draft. Their replies read "My reply" in the text the agent gets.
 pub(crate) const PERSON: &str = "me";
+/// How many earlier rounds `state` reads back.
+const EARLIER_ROUNDS: usize = 20;
 
 /// The reviews of one machine.
 pub struct Store {
@@ -109,12 +111,14 @@ impl Store {
         self
     }
 
-    /// Stores an agent's review as a new `open` review. A later review of the same session adds another one; none is replaced.
+    /// Stores an agent's review as a new `open` review. It supersedes what is still open of the same author's earlier
+    /// reviews of the session (`supersede_earlier_rounds`); other authors' reviews stay as they are, and no row is deleted.
     pub fn insert_agent_review(&mut self, new: NewReview) -> Result<Review, ReviewError> {
         let id = (self.ids)(REVIEW_PREFIX);
         let created_at = (self.clock)();
         let comment_ids: Vec<String> = new.comments.iter().map(|_| (self.ids)(COMMENT_PREFIX)).collect();
         let tx = self.conn.transaction()?;
+        supersede_earlier_rounds(&tx, &new.session, &new.author, created_at)?;
         let target = serde_json::to_string(&new.target).expect("a target serializes");
         tx.execute(
             &format!("INSERT INTO reviews ({REVIEW_COLUMNS}, description) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'diff', NULL, NULL, ?)"),
@@ -222,7 +226,18 @@ impl Store {
         }
         let mut stmt = self.conn.prepare("SELECT path, version FROM review_viewed WHERE machine = ? AND session_id = ? ORDER BY path")?;
         let viewed = stmt.query_map(params![LOCAL_MACHINE, session], |row| Ok(Viewed { path: row.get(0)?, version: row.get(1)? }))?.collect::<Result<_, _>>()?;
-        Ok(ReviewState { machine: LOCAL_MACHINE.to_owned(), session: session.to_owned(), draft, open, replies, viewed, unseen: self.unseen(session)?, description: self.description(session)? })
+        let earlier = self.earlier_rounds(session)?;
+        Ok(ReviewState {
+            machine: LOCAL_MACHINE.to_owned(),
+            session: session.to_owned(),
+            draft,
+            open,
+            replies,
+            viewed,
+            earlier,
+            unseen: self.unseen(session)?,
+            description: self.description(session)?,
+        })
     }
 
     fn description(&self, session: &str) -> Result<Option<Description>, ReviewError> {
@@ -236,6 +251,22 @@ impl Store {
                 |row| Ok(Description { review: row.get(0)?, author: row.get(1)?, agent: row.get(2)?, head: row.get(3)?, created_at: Timestamp(row.get(4)?), text: row.get(5)? }),
             )
             .optional()?)
+    }
+
+    /// The agent reviews of the session with superseded comments, or superseded whole, newest first, each holding only
+    /// its superseded comments. The newest `EARLIER_ROUNDS` are enough to read back; `list` has the rest.
+    fn earlier_rounds(&self, session: &str) -> Result<Vec<Review>, ReviewError> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {REVIEW_SELECT} FROM reviews r WHERE machine = ?1 AND session_id = ?2 AND subject = 'diff' AND author_kind = 'agent'
+               AND (status = 'superseded' OR EXISTS (SELECT 1 FROM review_comments c WHERE c.review_id = r.id AND c.status = 'superseded' AND c.parent_id IS NULL))
+             ORDER BY created_at DESC, id DESC LIMIT {EARLIER_ROUNDS}"
+        ))?;
+        let reviews = stmt.query_map(params![LOCAL_MACHINE, session], row_to_review)?.collect::<Result<Vec<_>, _>>()?;
+        let mut reviews = self.with_comments(reviews)?;
+        for review in &mut reviews {
+            review.comments.retain(|c| c.parent.is_none() && c.status == CommentStatus::Superseded);
+        }
+        Ok(reviews)
     }
 
     /// The answers under the open comments of `open`, oldest first. The person's unsent replies are left out: they are in the draft.
@@ -351,6 +382,9 @@ impl Store {
         }
         if root.status == CommentStatus::Dismissed {
             return Err(ReviewError::Conflict(format!("comment {parent} is dismissed: it takes no reply")));
+        }
+        if root.status == CommentStatus::Superseded {
+            return Err(ReviewError::Conflict(format!("comment {parent} was replaced by a later review from the same author: it takes no reply")));
         }
         let seq: i64 = tx.query_row("SELECT COALESCE(MAX(seq), -1) + 1 FROM review_comments WHERE review_id = ?", params![root.review], |row| row.get(0))?;
         let (start_side, end_side) = (root.start_side.map(side_text), root.end_side.map(side_text));
@@ -588,6 +622,32 @@ pub(crate) fn drop_empty_drafts(tx: &rusqlite::Transaction<'_>) -> Result<(), Re
     Ok(())
 }
 
+/// A new round from `author` replaces what is still open of its earlier rounds in the session, so a send carries only the
+/// latest findings: the open comments and the agent's open replies under them become `superseded`, and a review left with
+/// nothing open ends. A comment the person has an unsent reply to stays open, since the reply would otherwise answer nothing.
+/// Rounds are told apart by the author label alone: a re-review usually runs in a fresh session, so `author_session` differs.
+fn supersede_earlier_rounds(tx: &rusqlite::Transaction<'_>, session: &str, author: &str, now: Timestamp) -> Result<(), ReviewError> {
+    let earlier: Vec<String> = {
+        let mut stmt = tx.prepare("SELECT id FROM reviews WHERE machine = ? AND session_id = ? AND subject = 'diff' AND author_kind = 'agent' AND author = ? AND status = 'open'")?;
+        stmt.query_map(params![LOCAL_MACHINE, session, author], |row| row.get(0))?.collect::<Result<_, _>>()?
+    };
+    for review in &earlier {
+        tx.execute(
+            "UPDATE review_comments SET status = 'superseded' WHERE review_id = ?1 AND status = 'open' AND parent_id IS NULL
+               AND id NOT IN (SELECT parent_id FROM review_comments WHERE parent_id IS NOT NULL AND status = 'open' AND review_id IN (SELECT id FROM reviews WHERE status = 'draft'))",
+            params![review],
+        )?;
+        tx.execute(
+            "UPDATE review_comments SET status = 'superseded' WHERE review_id = ?1 AND status = 'open'
+               AND parent_id IN (SELECT id FROM review_comments WHERE review_id = ?1 AND status = 'superseded')",
+            params![review],
+        )?;
+        end_review_without_open_comments(tx, review, now)?;
+        tx.execute("UPDATE reviews SET status = 'superseded' WHERE id = ? AND status = 'open' AND NOT EXISTS (SELECT 1 FROM review_comments WHERE review_id = reviews.id)", params![review])?;
+    }
+    Ok(())
+}
+
 /// Ends an open review and its open comments as dismissed.
 fn dismiss_open(tx: &rusqlite::Transaction<'_>, review: &str) -> Result<(), ReviewError> {
     drop_replies(tx, "parent_id IN (SELECT id FROM review_comments WHERE review_id = ? AND status = 'open')", review)?;
@@ -596,17 +656,21 @@ fn dismiss_open(tx: &rusqlite::Transaction<'_>, review: &str) -> Result<(), Revi
     Ok(())
 }
 
-/// A review with comments ends when none is open: `sent` when a comment went to the agent or was accepted, else `dismissed`.
+/// A review with comments ends when none is open: `sent` when a comment went to the agent or was accepted, else
+/// `superseded` when a later round replaced one, else `dismissed`.
 fn end_review_without_open_comments(tx: &rusqlite::Transaction<'_>, review: &str, now: Timestamp) -> Result<(), ReviewError> {
-    let (total, open, handled): (u32, u32, u32) =
-        tx.query_row("SELECT COUNT(*), COALESCE(SUM(status = 'open'), 0), COALESCE(SUM(status IN ('sent', 'accepted')), 0) FROM review_comments WHERE review_id = ?", params![review], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-        })?;
+    let (total, open, handled, superseded): (u32, u32, u32, u32) = tx.query_row(
+        "SELECT COUNT(*), COALESCE(SUM(status = 'open'), 0), COALESCE(SUM(status IN ('sent', 'accepted')), 0), COALESCE(SUM(status = 'superseded'), 0) FROM review_comments WHERE review_id = ?",
+        params![review],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    )?;
     if total == 0 || open > 0 {
         return Ok(());
     }
     if handled > 0 {
         tx.execute("UPDATE reviews SET status = 'sent', sent_at = ? WHERE id = ? AND status = 'open'", params![now.0, review])?;
+    } else if superseded > 0 {
+        tx.execute("UPDATE reviews SET status = 'superseded' WHERE id = ? AND status = 'open'", params![review])?;
     } else {
         tx.execute("UPDATE reviews SET status = 'dismissed' WHERE id = ? AND status = 'open'", params![review])?;
     }
@@ -785,16 +849,77 @@ mod tests {
     }
 
     #[test]
-    fn a_put_adds_a_review_and_never_replaces_one() {
+    fn a_put_adds_a_review_beside_another_authors() {
         let (mut store, now) = store();
         let first = store.insert_agent_review(review("s-1", "claude", vec![comment("a.rs", 1)])).unwrap();
         now.store(2_000, Ordering::SeqCst);
-        let second = store.insert_agent_review(review("s-1", "claude", vec![comment("a.rs", 2), comment("b.rs", 3)])).unwrap();
+        let second = store.insert_agent_review(review("s-1", "codex", vec![comment("a.rs", 2), comment("b.rs", 3)])).unwrap();
         assert_eq!((first.id.as_str(), second.id.as_str()), ("rv-00000001", "rv-00000003"));
         assert_eq!(second.comments.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["rc-00000004", "rc-00000005"]);
         let state = store.state("s-1").unwrap();
         assert_eq!(state.open.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["rv-00000001", "rv-00000003"], "oldest first");
         assert_eq!(store.summary("s-1").unwrap().open, 3);
+    }
+
+    fn ids(comments: &[Comment]) -> Vec<&str> {
+        comments.iter().map(|c| c.id.as_str()).collect()
+    }
+
+    #[test]
+    fn two_rounds_with_fixes_between_send_only_the_current_round_and_keep_the_first_readable() {
+        let (mut store, now) = store();
+        let first = store.insert_agent_review(review("s-1", "claude", vec![comment("a.rs", 1), comment("a.rs", 5), comment("b.rs", 3)])).unwrap();
+        store.dismiss_comment("s-1", &first.comments[2].id).unwrap();
+        now.store(2_000, Ordering::SeqCst);
+        let second = store.insert_agent_review(review("s-1", "claude", vec![comment("a.rs", 6)])).unwrap();
+
+        let state = store.state("s-1").unwrap();
+        assert_eq!(state.open.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), [second.id.as_str()], "the first round left the open list");
+        assert_eq!(state.earlier.len(), 1);
+        assert_eq!((state.earlier[0].id.as_str(), state.earlier[0].status), (first.id.as_str(), ReviewStatus::Superseded));
+        assert_eq!(ids(&state.earlier[0].comments), [first.comments[0].id.as_str(), first.comments[1].id.as_str()], "only what the round replaced, not the dismissed one");
+        assert_eq!(store.summary("s-1").unwrap().open, 1);
+
+        let out = crate::outgoing::outgoing(&state, "");
+        assert_eq!(out.agent, [second.comments[0].id.clone()], "a send takes only the current round");
+        store.mark_sent("s-1", &out.draft, &out.agent).unwrap();
+        let kept = store.get(&first.id).unwrap();
+        assert_eq!(kept.comments.iter().map(|c| c.status).collect::<Vec<_>>(), [CommentStatus::Superseded, CommentStatus::Superseded, CommentStatus::Dismissed], "no row deleted");
+        assert_eq!(store.get(&second.id).unwrap().status, ReviewStatus::Sent);
+        let history = store.list(&ListFilter { session: Some("s-1".into()), status: vec![ReviewStatus::Superseded], ..ListFilter::default() }).unwrap();
+        assert_eq!(history.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), [first.id.as_str()]);
+    }
+
+    #[test]
+    fn a_new_round_leaves_other_authors_and_comments_with_an_unsent_reply_open() {
+        let (mut store, now) = store();
+        let first = store.insert_agent_review(review("s-1", "claude", vec![comment("a.rs", 1), comment("a.rs", 5)])).unwrap();
+        let other = store.insert_agent_review(review("s-1", "codex", vec![comment("b.rs", 2)])).unwrap();
+        let answered = first.comments[1].id.clone();
+        store.add_draft_comment(reply("s-1", &answered, "on purpose")).unwrap();
+        now.store(2_000, Ordering::SeqCst);
+        let second = store.insert_agent_review(review("s-1", "claude", vec![comment("a.rs", 6)])).unwrap();
+
+        let state = store.state("s-1").unwrap();
+        let open: Vec<&str> = state.open.iter().flat_map(|r| &r.comments).filter(|c| c.status == CommentStatus::Open).map(|c| c.id.as_str()).collect();
+        assert_eq!(open, [answered.as_str(), other.comments[0].id.as_str(), second.comments[0].id.as_str()]);
+        assert_eq!(store.get(&first.id).unwrap().status, ReviewStatus::Open, "the answered comment keeps its review open");
+        assert_eq!(ids(&state.earlier[0].comments), [first.comments[0].id.as_str()]);
+        let out = crate::outgoing::outgoing(&state, "");
+        assert_eq!(out.draft.len(), 1, "the reply still goes out");
+    }
+
+    #[test]
+    fn a_replaced_comment_takes_no_agent_reply_and_a_summary_only_round_is_replaced_too() {
+        let (mut store, now) = store();
+        let first = store.insert_agent_review(review("s-1", "claude", vec![comment("a.rs", 1)])).unwrap();
+        let only_summary = store.insert_agent_review(review("s-2", "claude", Vec::new())).unwrap();
+        now.store(2_000, Ordering::SeqCst);
+        store.insert_agent_review(review("s-1", "claude", vec![comment("a.rs", 2)])).unwrap();
+        store.insert_agent_review(review("s-2", "claude", Vec::new())).unwrap();
+        assert!(matches!(store.add_agent_reply("s-1", &first.comments[0].id, "fixed"), Err(ReviewError::Conflict(_))));
+        assert_eq!(store.get(&only_summary.id).unwrap().status, ReviewStatus::Superseded);
+        assert_eq!(store.state("s-2").unwrap().earlier[0].id, only_summary.id);
     }
 
     #[test]
@@ -883,12 +1008,12 @@ mod tests {
     fn clear_dismisses_by_author_and_keeps_the_rows() {
         let (mut store, _) = store();
         store.insert_agent_review(review("s-1", "claude", vec![comment("a.rs", 1)])).unwrap();
-        store.insert_agent_review(review("s-1", "claude", vec![comment("a.rs", 2)])).unwrap();
+        store.insert_agent_review(review("s-1", "pi", vec![comment("a.rs", 2)])).unwrap();
         store.insert_agent_review(review("s-1", "codex", vec![comment("a.rs", 3)])).unwrap();
         store.insert_agent_review(review("s-2", "claude", vec![comment("a.rs", 4)])).unwrap();
-        assert_eq!(store.clear("s-1", Some("claude")).unwrap(), 2);
-        assert_eq!(store.state("s-1").unwrap().open.len(), 1);
-        assert_eq!(store.clear("s-1", None).unwrap(), 1);
+        assert_eq!(store.clear("s-1", Some("claude")).unwrap(), 1);
+        assert_eq!(store.state("s-1").unwrap().open.len(), 2);
+        assert_eq!(store.clear("s-1", None).unwrap(), 2);
         assert_eq!(store.clear("s-1", None).unwrap(), 0);
         assert_eq!(store.state("s-2").unwrap().open.len(), 1, "another session is untouched");
         let all = store.list(&ListFilter { session: Some("s-1".into()), ..ListFilter::default() }).unwrap();

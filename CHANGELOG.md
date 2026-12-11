@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Improvements
+
+- A new review from the same agent replaces the open comments of its earlier review, so Send carries only the latest round. The replaced comments stay readable under Earlier rounds on the diff pane's Overview, and `ktrl review list --status superseded` lists them. A comment you drafted a reply to stays open.
+
 ## [0.1.265] - 2026-12-11
 
 ### Chats

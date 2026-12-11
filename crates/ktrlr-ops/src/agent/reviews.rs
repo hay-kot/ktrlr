@@ -175,7 +175,8 @@ impl Op for ReviewPut {
         toolset: TOOLSET,
         summary: "Put a review of a session's branch diff",
         guidance: "Stores a review of the session's branch against the default branch (or its base) on the session's machine, for the person to read and act on. \
-                   Every put adds a review: a later put never replaces an earlier one, so put the whole review once. \
+                   Every put adds a review, so put the whole review once. A put supersedes what is still open of the same author's earlier reviews of the session: \
+                   those comments leave the next send and stay readable as earlier rounds. Comments the person drafted a reply to stay open. Other authors' reviews are untouched. \
                    Each comment names a file in the branch diff (see diff.changes) and, unless kind is file, the lines: start_line and optionally end_line, \
                    numbered as the branch's file has them, or as the base had them with start_side deletions. The lines must be rows of the diff: changed lines or their context. \
                    kind is lines (default) or file. A remark on the change as a whole goes in summary: kind review is the person's own, through review.comment, and a put refuses it. \
@@ -202,6 +203,8 @@ pub enum StatusFilter {
     /// Its comments went to the agent.
     Sent,
     Dismissed,
+    /// A later review from the same author replaced it.
+    Superseded,
 }
 
 impl StatusFilter {
@@ -211,6 +214,7 @@ impl StatusFilter {
             StatusFilter::Open => ReviewStatus::Open,
             StatusFilter::Sent => ReviewStatus::Sent,
             StatusFilter::Dismissed => ReviewStatus::Dismissed,
+            StatusFilter::Superseded => ReviewStatus::Superseded,
         }
     }
 }

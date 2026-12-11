@@ -1061,8 +1061,10 @@ fn review_state(machine: &str, state: &mut Value) {
     if let Some(draft) = state.get_mut("draft").filter(|d| d.is_object()) {
         review_view(machine, draft);
     }
-    for review in state.get_mut("open").and_then(Value::as_array_mut).into_iter().flatten() {
-        review_view(machine, review);
+    for key in ["open", "earlier"] {
+        for review in state.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten() {
+            review_view(machine, review);
+        }
     }
     for reply in state.get_mut("replies").and_then(Value::as_array_mut).into_iter().flatten() {
         qualify_field(machine, reply, "id");
