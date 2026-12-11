@@ -83,7 +83,7 @@ features:
   - { id: workflows, area: Workflows, title: Workflows (sources, scripts, deliver, notify), page: guides/workflows.md, status: page, media: shot, since: 0.1.99 }
   - { id: workflow-change, area: Workflows, title: Change a workflow's nodes from the CLI, page: guides/workflows.md#from-an-agent-or-the-cli, status: page, media: none, since: 0.1.264 }
   - { id: workflow-palette, area: Workflows, title: Add nodes from the palette and wire them, page: guides/workflows.md#add-nodes-and-wires, status: page, media: none, since: 0.1.264 }
-  - { id: workflow-nodes, area: Workflows, title: Cron, chat and session nodes, page: guides/workflows.md#start-work-from-a-workflow, status: page, media: none, since: 0.1.156 }
+  - { id: workflow-nodes, area: Workflows, title: Cron, chat, session and task nodes, page: guides/workflows.md#start-work-from-a-workflow, status: page, media: none, since: 0.1.156 }
   - { id: notifications, area: Notifications, title: Notifications, toasts, quiet hours and sounds, page: guides/notifications.md, status: verified, media: shot, since: 0.1.59 }
 
   # Machines

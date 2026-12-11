@@ -50,18 +50,23 @@ pub(crate) struct StartRun<'a> {
     pub(crate) title: String,
     pub(crate) step: String,
     pub(crate) session: Option<&'a str>,
+    pub(crate) task: Option<&'a str>,
 }
 
 /// Records a start as a finished run and returns its id.
 pub(crate) fn record_run(inner: &Arc<Inner>, run: StartRun, outcome: Result<(), String>) -> Result<String, RpcError> {
-    let links = Links { session_id: run.session.map(str::to_owned), ..Links::default() };
+    let links = Links { session_id: run.session.map(str::to_owned), task_id: run.task.map(str::to_owned), ..Links::default() };
     let handle = run_service::start(inner, RunSpec { kind: RUN_KIND.to_owned(), title: run.title, links })?;
     let id = handle.run().id.clone();
     let step = handle.step(&run.step);
     match (&outcome, run.session) {
         (Ok(()), Some(session)) => step.log(&format!("started session {session}")),
         (Err(error), _) => step.log(error),
-        (Ok(()), None) => {}
+        (Ok(()), None) => {
+            if let Some(task) = run.task {
+                step.log(&format!("filed task {task}"));
+            }
+        }
     }
     step.finish(if outcome.is_ok() { StepStatus::Succeeded } else { StepStatus::Failed });
     handle.finish(outcome);

@@ -722,8 +722,12 @@ pub struct WorkflowRunOut {
     /// The workflow, as `<machine>/<id>`.
     pub workflow: String,
     pub node: String,
-    /// The chat or session the run started, as the machine names it.
-    pub session: String,
+    /// The chat or session the run started, as the machine names it. None for a task node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// The task a task node filed. None for a chat or session node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
     /// The `unattended.start` run that records the start.
     pub run_id: String,
 }

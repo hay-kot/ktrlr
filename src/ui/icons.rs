@@ -73,6 +73,7 @@ pub enum Icon {
     /// A crosshair: pick one element of a page.
     Crosshair,
     Bell,
+    ListPlus,
 }
 
 const HEAD: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">"##;
@@ -96,6 +97,7 @@ fn body(icon: Icon) -> &'static str {
         Icon::Terminal => r#"<path d="M3 4.5 6.5 8 3 11.5"/><path d="M8 12h5"/>"#,
         Icon::Wrap => r#"<path d="M2.5 4h11M2.5 8h9a2 2 0 0 1 0 4H9"/><path d="M10.5 10.5 9 12l1.5 1.5"/><path d="M2.5 12h3.5"/>"#,
         Icon::Bell => r#"<path d="M4 11.2V7a4 4 0 0 1 8 0v4.2l1.2 1.3H2.8Z"/><path d="M6.8 14.3h2.4"/>"#,
+        Icon::ListPlus => r#"<path d="M2.5 4h9M2.5 8h6M2.5 12h5"/><path d="M12 9v5M9.5 11.5h5"/>"#,
         Icon::Crosshair => r#"<circle cx="8" cy="8" r="4.8"/><path d="M8 1.8v3M8 11.2v3M1.8 8h3M11.2 8h3"/>"#,
         Icon::Copy => r#"<rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V3.8A1.3 1.3 0 0 0 9.2 2.5H3.8a1.3 1.3 0 0 0-1.3 1.3v5.4a1.3 1.3 0 0 0 1.3 1.3h1.7"/>"#,
         Icon::Close => r#"<path d="M4 4l8 8M12 4l-8 8"/>"#,
@@ -150,7 +152,7 @@ fn body(icon: Icon) -> &'static str {
     }
 }
 
-const ALL: [Icon; 60] = [
+const ALL: [Icon; 61] = [
     Icon::List,
     Icon::Board,
     Icon::Layers,
@@ -211,6 +213,7 @@ const ALL: [Icon; 60] = [
     Icon::Wrap,
     Icon::Crosshair,
     Icon::Bell,
+    Icon::ListPlus,
 ];
 
 /// `svg().data` keeps a `&'static [u8]`: each source is built and leaked once.

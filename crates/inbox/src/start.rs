@@ -1,9 +1,11 @@
-//! The nodes that start an agent: `chat` starts an unattended chat in an agent workspace, and `session` starts a code session.
+//! The nodes that start work: `chat` starts an unattended chat in an agent workspace, `session` starts a code session, and `task`
+//! files a task for agents to pick up.
 //!
 //! Each takes the messages that reach it and starts once per message `id`, ever. Its first poll only records the ids it sees, so
 //! wiring a node to a source that already holds items starts nothing. A node keeps at most `max_live` of its sessions active or
 //! creating; a message over the cap stays unrecorded, so a later poll starts it, except a cron due time, which the daemon skips. A
-//! cron due time that came while the workflow was off starts nothing either. A start does not wait for the session to end, and
+//! cron due time that came while the workflow was off starts nothing either. A task is not live work, so a task node has no
+//! `max_live`. A start does not wait for the session to end, and
 //! the node has no output port: the run and the session record are what it leaves.
 //!
 //! This crate reads the node and keeps the record of what it started; the daemon starts the sessions.
@@ -17,6 +19,7 @@ pub const MAX_LIVE: usize = 20;
 pub enum Start {
     Chat(Chat),
     Session(SessionStart),
+    Task(TaskStart),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -46,18 +49,37 @@ pub struct SessionStart {
     pub max_live: usize,
 }
 
+/// A task filed for each message. Every text but `parent` and `tags` is a template over the message.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TaskStart {
+    pub title: String,
+    pub desc: Option<String>,
+    /// `owner/repo`. An empty result files the task with no repo.
+    pub repo: Option<String>,
+    /// The id of the epic or task to file it under, as written. None: the task is a root item, an epic, since a task needs a parent.
+    pub parent: Option<String>,
+    pub tags: Vec<String>,
+    /// The id of a session to assign the task to. An empty result assigns none.
+    pub assignee: Option<String>,
+    /// The machine to file it on. None: the parent's, else the workflow's.
+    pub machine: Option<String>,
+}
+
 impl Start {
     pub fn type_name(&self) -> &'static str {
         match self {
             Start::Chat(_) => "chat",
             Start::Session(_) => "session",
+            Start::Task(_) => "task",
         }
     }
 
-    pub fn max_live(&self) -> usize {
+    /// The most sessions the node keeps live at once. None for a task node: a task is not live work.
+    pub fn max_live(&self) -> Option<usize> {
         match self {
-            Start::Chat(chat) => chat.max_live,
-            Start::Session(session) => session.max_live,
+            Start::Chat(chat) => Some(chat.max_live),
+            Start::Session(session) => Some(session.max_live),
+            Start::Task(_) => None,
         }
     }
 
@@ -65,6 +87,7 @@ impl Start {
         match self {
             Start::Chat(chat) => chat.machine.as_deref(),
             Start::Session(session) => session.machine.as_deref(),
+            Start::Task(task) => task.machine.as_deref(),
         }
     }
 }

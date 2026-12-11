@@ -1,11 +1,11 @@
 ---
 title: Workflows
-description: Poll GitHub searches and commands, route what they find with scripts, and deliver it to inboxes, notifications, chats or sessions.
+description: Poll GitHub searches and commands, route what they find with scripts, and deliver it to inboxes, notifications, chats, sessions or tasks.
 ---
 
 # Workflows
 
-A workflow is a YAML file of nodes and wires. Sources poll a GitHub search, a command or a schedule. Other nodes deliver items to [inboxes](inbox.md), raise notifications or start chats and sessions.
+A workflow is a YAML file of nodes and wires. Sources poll a GitHub search, a command or a schedule. Other nodes deliver items to [inboxes](inbox.md), raise notifications, start chats and sessions or file tasks.
 
 ![The Failing builds workflow tab: an exec source named builds wired to a deliver node and to a script that feeds a notify node. The Workflows section lists Failing builds under This computer.](../assets/shots/shot-workflows-graph.webp)
 
@@ -71,6 +71,7 @@ An unknown key or node type is an error. A shared plugin names its inboxes as `$
 | `notify` | Raises a notification for each new message. | `title`, `body`, `level` (`info`, `needs`, `error` or `success`), `cooldown` (default 5m) |
 | `chat` | Starts an unattended chat per new message. | `workspace`, `prompt`, `machine`, `max_live` (default 1) |
 | `session` | Starts a code session per new message. | `remote`, `prompt`, `agent`, `task`, `tags`, `machine`, `max_live` (default 3) |
+| `task` | Files a task per new message. | `title`, `desc`, `repo`, `parent`, `tags`, `assignee`, `machine` |
 
 `api/schemas/workflow.schema.json` describes every key. The built-in ktrlr plugin keeps a copy for your editor (see [Write a plugin](write-a-plugin.md#use-the-json-schemas)).
 
@@ -109,7 +110,7 @@ A `notify` node raises a notification for each new item, and for an item whose s
 
 ## Start work from a workflow
 
-A `cron` source with a `chat` or `session` node runs work on a schedule. A `github` or `exec` source with one starts work for each new item.
+A `cron` source with a `chat`, `session` or `task` node runs work on a schedule. A `github` or `exec` source with one starts work for each new item.
 
 ```yaml
 nodes:
@@ -128,7 +129,8 @@ wires:
 - A `cron` node reads its expression in the daemon's time zone and takes `@daily`-style aliases. With `missed: run` (the default), a due time the daemon slept through still runs, and `skip` drops it. A due time that came while the workflow was off starts nothing.
 - A `chat` node starts an unattended chat on its machine, named after the message's `title`. `workspace` is the workspace key, the last part of its id, such as `personal:homelab`. The agent ends the chat when done.
 - A `session` node clones `remote`, a template such as `"git@github.com:{{repo}}.git"`, and starts a code session. `task` assigns a task to it.
-- Each node starts once per message `id`, ever. At most `max_live` of its chats or sessions are live at once. A cron due time over the cap is skipped.
+- A `task` node files a task for agents to pick up. `title`, `desc`, `repo` and `assignee` (a session id) are templates over the message. `parent` is the id of the epic to file it under; without one the task is filed as an epic. `tags` are plain tags.
+- Each node starts once per message `id`, ever. At most `max_live` of its chats or sessions are live at once; a task node has no cap. A cron due time over the cap is skipped.
 
 Every start is a run of kind `unattended.start`. `ktrl run list --kind unattended.start` lists them. For schedules in a workspace, see [Chats and workspaces](chats.md#run-a-prompt-on-a-schedule).
 
@@ -138,7 +140,7 @@ To test a node that a cron feeds, pick **Run now** in the row's menu, or run:
 ktrl workflow run <workflow> triage
 ```
 
-It starts one chat or session at once, even when the workflow is off or the node is at `max_live`.
+It starts one chat or session, or files one task, at once, even when the workflow is off or the node is at `max_live`.
 
 ## Read a workflow in its tab
 
@@ -186,7 +188,7 @@ Every command but `list` takes `--machine`. For the input of each op, see the [p
 | `ktrl workflow node_types` | The node types a machine runs, with the fields a new node starts with. |
 | `ktrl workflow preview <workflow>` | Run without a save. `--input` replaces a source's messages. |
 | `ktrl workflow refresh --workflow <workflow>` | Poll now. `--inbox` polls the workflows of an inbox. |
-| `ktrl workflow run <workflow> <node>` | Run a chat or session node that a cron feeds. |
+| `ktrl workflow run <workflow> <node>` | Run a chat, session or task node that a cron feeds. |
 | `ktrl workflow rename <workflow> <title>` | Change `name:`. |
 | `ktrl workflow delete <workflow>` | Delete the file. The items stay. |
 

@@ -7,7 +7,7 @@ use serde_json::{Map, Value, json};
 
 use crate::actions::RawFile;
 use crate::context::Context;
-use crate::workflow::{RawChat, RawCron, RawDeliver, RawExec, RawGithub, RawNotify, RawScript, RawSession, RawWorkflow};
+use crate::workflow::{RawChat, RawCron, RawDeliver, RawExec, RawGithub, RawNotify, RawScript, RawSession, RawTask, RawWorkflow};
 
 const BASE: &str = "https://raw.githubusercontent.com/hay-kot/ktrlr/main/api/schemas";
 
@@ -83,7 +83,7 @@ pub fn workflow_schema() -> Value {
     describe(&mut schema, "workflow.schema.json", "ktrlr workflow", "A workflow file in a plugin's workflows/ folder: nodes and the wires between them.");
     let nodes = json!({
         "type": "array",
-        "description": "The nodes. A source (github, exec, cron) brings items in, a script filters or routes them, and deliver, notify, chat and session act on them.",
+        "description": "The nodes. A source (github, exec, cron) brings items in, a script filters or routes them, and deliver, notify, chat, session and task act on them.",
         "items": {"oneOf": [
             node_branch::<RawGithub>("github"),
             node_branch::<RawExec>("exec"),
@@ -93,6 +93,7 @@ pub fn workflow_schema() -> Value {
             node_branch::<RawNotify>("notify"),
             node_branch::<RawChat>("chat"),
             node_branch::<RawSession>("session"),
+            node_branch::<RawTask>("task"),
         ]},
     });
     let properties = schema.get_mut("properties").and_then(Value::as_object_mut).expect("a workflow has properties");
@@ -151,7 +152,7 @@ mod tests {
         let schema = workflow_schema();
         let branches = schema["properties"]["nodes"]["items"]["oneOf"].as_array().unwrap();
         let names: Vec<&str> = branches.iter().map(|branch| branch["properties"]["type"]["const"].as_str().unwrap()).collect();
-        assert_eq!(names, ["github", "exec", "cron", "script", "deliver", "notify", "chat", "session"]);
+        assert_eq!(names, ["github", "exec", "cron", "script", "deliver", "notify", "chat", "session", "task"]);
         let exec = &branches[1];
         assert_eq!(exec["required"], json!(["id", "type", "command", "timeout"]));
         assert_eq!(exec["additionalProperties"], false);

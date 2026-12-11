@@ -47,7 +47,7 @@
       ]
     },
     "nodes": {
-      "description": "The nodes. A source (github, exec, cron) brings items in, a script filters or routes them, and deliver, notify, chat and session act on them.",
+      "description": "The nodes. A source (github, exec, cron) brings items in, a script filters or routes them, and deliver, notify, chat, session and task act on them.",
       "items": {
         "oneOf": [
           {
@@ -542,6 +542,91 @@
               "remote"
             ],
             "title": "session",
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Files a task for each new message that reaches it, for agents to pick up. It has no output.",
+            "properties": {
+              "assignee": {
+                "description": "The id of a session to assign the task to, a template over the message. An empty result assigns none.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "desc": {
+                "description": "The task's description, a template over the message. Named `desc` because a node's own `description` is its notes for people.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "description": {
+                "description": "Markdown about the node, for people. The daemon never reads it as anything but text.",
+                "type": "string"
+              },
+              "id": {
+                "description": "Unique in the workflow. Letters, digits, '-', '_' and '.', at most 64 characters. A wire names a node by it.",
+                "pattern": "^[A-Za-z0-9._-]{1,64}$",
+                "type": "string"
+              },
+              "machine": {
+                "description": "The machine to file it on. Default the parent's, else the workflow's. A name as `machine.list` shows it, with no `/`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "parent": {
+                "description": "The id of the epic or task to file it under, such as `t-1a2b` or `box/t-1a2b`. Not a template. Without one the task is filed as an epic.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "pos": {
+                "description": "Where the node sits in the workflow editor, as [x, y].",
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              "repo": {
+                "description": "The repository as owner/repo, a template over the message such as `{{repo}}`. An empty result files the task with no repo.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "tags": {
+                "description": "Tags for the task. Not templates. Each is at most 40 characters with no comma.",
+                "items": {
+                  "maxLength": 40,
+                  "pattern": "^[^,]*$",
+                  "type": "string"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "title": {
+                "description": "The task's title, a template over the message such as `Fix {{title}}`. Not blank.",
+                "type": "string"
+              },
+              "type": {
+                "const": "task"
+              }
+            },
+            "required": [
+              "id",
+              "type",
+              "title"
+            ],
+            "title": "task",
             "type": "object"
           }
         ]

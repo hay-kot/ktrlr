@@ -1076,7 +1076,7 @@ fn run_now(inner: &Arc<Inner>, input: &WorkflowRunIn) -> Result<WorkflowRunOut, 
     let workflow = inner.state().inbox.workflows.get(id).cloned().ok_or_else(|| no_workflow(inner, id))?;
     let node = workflow.node(&input.node).ok_or_else(|| RpcError::new(ErrorKind::NotFound, format!("workflow {id} has no node {:?}", input.node)).hint("workflow.get shows its nodes"))?;
     let NodeKind::Start(start) = &node.kind else {
-        return Err(RpcError::new(ErrorKind::Invalid, format!("node {:?} is not a chat or session node, and only those run now", input.node)));
+        return Err(RpcError::new(ErrorKind::Invalid, format!("node {:?} is not a chat, session or task node, and only those run now", input.node)));
     };
     let feeds = cron_feeds(&workflow, &node.id);
     if feeds.is_empty() {
@@ -1102,8 +1102,12 @@ fn run_now(inner: &Arc<Inner>, input: &WorkflowRunIn) -> Result<WorkflowRunOut, 
         messages: vec![(item, message)],
         skip_at_cap: false,
     };
-    let (session, run_id) = crate::workflow_starts::run_now(inner, &pending)?;
-    Ok(WorkflowRunOut { machine: LOCAL.to_owned(), workflow: workflow.id.clone(), node: node.id.clone(), session, run_id })
+    let (made, run_id) = crate::workflow_starts::run_now(inner, &pending)?;
+    let (session, task) = match made {
+        crate::workflow_starts::Made::Session(session) => (Some(session), None),
+        crate::workflow_starts::Made::Task(task) => (None, Some(task)),
+    };
+    Ok(WorkflowRunOut { machine: LOCAL.to_owned(), workflow: workflow.id.clone(), node: node.id.clone(), session, task, run_id })
 }
 
 fn workflow_create(inner: &Arc<Inner>, input: &WorkflowCreateIn) -> Result<WorkflowCreateOut, RpcError> {

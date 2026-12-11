@@ -971,7 +971,7 @@ pub(crate) fn inbox_reply(machine: &str, method: &str, reply: &mut Value) {
         "workflow.preview" => qualify_field(machine, reply, "workflow"),
         "workflow.refresh" => qualify_node_ids(machine, reply, "sources"),
         "workflow.run" => {
-            for key in ["workflow", "session", "run_id"] {
+            for key in ["workflow", "session", "task", "run_id"] {
                 qualify_field(machine, reply, key);
             }
         }

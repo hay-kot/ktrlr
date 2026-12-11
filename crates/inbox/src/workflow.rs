@@ -100,7 +100,7 @@ use serde_yaml::{Mapping, Value};
 
 pub use crate::cron::{CronSource, Missed};
 use crate::start;
-pub use crate::start::{Chat, SessionStart, Start};
+pub use crate::start::{Chat, SessionStart, Start, TaskStart};
 
 pub const DEFAULT_LIMIT: usize = 50;
 pub const MAX_LIMIT: usize = 100;
@@ -504,6 +504,27 @@ pub(crate) struct RawSession {
     pub(crate) max_live: Option<usize>,
 }
 
+/// Files a task for each new message that reaches it, for agents to pick up. It has no output.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RawTask {
+    /// The task's title, a template over the message such as `Fix {{title}}`. Not blank.
+    pub(crate) title: String,
+    /// The task's description, a template over the message. Named `desc` because a node's own `description` is its notes for people.
+    pub(crate) desc: Option<String>,
+    /// The repository as owner/repo, a template over the message such as `{{repo}}`. An empty result files the task with no repo.
+    pub(crate) repo: Option<String>,
+    /// The id of the epic or task to file it under, such as `t-1a2b` or `box/t-1a2b`. Not a template. Without one the task is filed as an epic.
+    pub(crate) parent: Option<String>,
+    /// Tags for the task. Not templates. Each is at most 40 characters with no comma.
+    #[schemars(extend("items" = {"type": "string", "maxLength": 40, "pattern": "^[^,]*$"}))]
+    pub(crate) tags: Option<Vec<String>>,
+    /// The id of a session to assign the task to, a template over the message. An empty result assigns none.
+    pub(crate) assignee: Option<String>,
+    /// The machine to file it on. Default the parent's, else the workflow's. A name as `machine.list` shows it, with no `/`.
+    pub(crate) machine: Option<String>,
+}
+
 /// Raises a notification for each new message that reaches it. It has no output.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -606,8 +627,9 @@ fn parse_node(value: Value) -> Result<Node, String> {
         "notify" => NodeKind::Notify(notify(rest).map_err(|e| format!("node {id:?}: {e}"))?),
         "chat" => NodeKind::Start(Start::Chat(chat(rest).map_err(|e| format!("node {id:?}: {e}"))?)),
         "session" => NodeKind::Start(Start::Session(session(rest).map_err(|e| format!("node {id:?}: {e}"))?)),
+        "task" => NodeKind::Start(Start::Task(task(rest).map_err(|e| format!("node {id:?}: {e}"))?)),
         other => {
-            return Err(format!("node {id:?}: {other:?} is not a node type this version reads (github, exec, cron, script, deliver, notify, chat, session)"));
+            return Err(format!("node {id:?}: {other:?} is not a node type this version reads (github, exec, cron, script, deliver, notify, chat, session, task)"));
         }
     };
     Ok(Node { id, description, pos, kind })
@@ -826,6 +848,30 @@ fn session(rest: Value) -> Result<SessionStart, String> {
     })
 }
 
+fn task(rest: Value) -> Result<TaskStart, String> {
+    let raw: RawTask = serde_yaml::from_value(rest).map_err(|e| e.to_string())?;
+    let text = |value: Option<String>| value.map(|value| value.trim().to_owned()).filter(|value| !value.is_empty());
+    let title = raw.title.trim().to_owned();
+    if title.is_empty() {
+        return Err("title is empty".into());
+    }
+    let (desc, repo, assignee) = (text(raw.desc), text(raw.repo), text(raw.assignee));
+    for (field, template) in [("title", Some(&title)), ("desc", desc.as_ref()), ("repo", repo.as_ref()), ("assignee", assignee.as_ref())] {
+        if let Some(template) = template {
+            checked(field, template)?;
+        }
+    }
+    let parent = text(raw.parent);
+    if let Some(parent) = parent.as_deref().filter(|parent| parent.contains("{{") || parent.contains(char::is_whitespace)) {
+        return Err(format!("parent {parent:?} is a task id, such as t-1a2b, not a template"));
+    }
+    let tags: Vec<String> = raw.tags.unwrap_or_default().into_iter().map(|tag| tag.trim().to_owned()).filter(|tag| !tag.is_empty()).collect();
+    if let Some(tag) = tags.iter().find(|tag| tag.contains(',') || tag.contains("{{") || tag.chars().count() > 40) {
+        return Err(format!("tag {tag:?} is at most 40 characters, has no comma and is not a template"));
+    }
+    Ok(TaskStart { title, desc, repo, parent, tags, assignee, machine: start::machine(raw.machine)? })
+}
+
 /// `90s`, `1m`, `2h` or `1d`.
 pub fn parse_interval(text: &str) -> Result<Duration, String> {
     let text = text.trim();
@@ -847,6 +893,40 @@ mod tests {
     use super::*;
 
     const GOOD: &str = "name: Work\nnodes:\n  - id: my-prs\n    type: github\n    query: \"is:open is:pr author:@me\"\n    interval: 2m\n    limit: 30\n    pos: [80, 120]\n  - id: mine\n    type: deliver\n    inbox: in-3k9x0abq\nwires:\n  - { from: my-prs, to: mine }\n";
+
+    #[test]
+    fn a_task_node_reads_its_templates_and_refuses_a_templated_parent_or_tag() {
+        let text = |node: &str| format!("name: T\nnodes:\n  - {{ id: src, type: cron, schedule: \"0 9 * * *\" }}\n{node}wires:\n  - {{ from: src, to: file }}\n");
+        let full = "  - id: file\n    type: task\n    title: \"Fix {{title}}\"\n    desc: \"{{url}}\"\n    repo: \"{{repo}}\"\n    parent: box/t-1a2b\n    tags: [ci, ' ']\n    assignee: \"{{session}}\"\n    machine: box\n";
+        let workflow = parse("t", &text(full)).unwrap();
+        let NodeKind::Start(start) = &workflow.nodes[1].kind else { panic!("a start node") };
+        assert_eq!((start.type_name(), start.max_live(), start.machine()), ("task", None, Some("box")));
+        let Start::Task(task) = start else { panic!("a task node") };
+        assert_eq!(
+            task,
+            &TaskStart {
+                title: "Fix {{title}}".into(),
+                desc: Some("{{url}}".into()),
+                repo: Some("{{repo}}".into()),
+                parent: Some("box/t-1a2b".into()),
+                tags: vec!["ci".into()],
+                assignee: Some("{{session}}".into()),
+                machine: Some("box".into()),
+            }
+        );
+        let bare = parse("t", &text("  - { id: file, type: task, title: \"{{title}}\" }\n")).unwrap();
+        let NodeKind::Start(Start::Task(task)) = &bare.nodes[1].kind else { panic!("a task node") };
+        assert_eq!(task.parent, None);
+        for (node, word) in [
+            ("  - { id: file, type: task, title: ' ' }\n", "title is empty"),
+            ("  - { id: file, type: task, title: x, parent: \"{{epic}}\" }\n", "parent"),
+            ("  - { id: file, type: task, title: x, tags: [\"{{repo}}\"] }\n", "tag"),
+            ("  - { id: file, type: task, title: x, assigne: s }\n", "assigne"),
+        ] {
+            let error = parse("t", &text(node)).unwrap_err();
+            assert!(error.contains(word), "{node}: {error}");
+        }
+    }
 
     #[test]
     fn a_workflow_reads_its_nodes_wires_and_defaults() {
@@ -954,7 +1034,7 @@ mod tests {
     #[test]
     fn start_nodes_read_their_defaults_take_no_wire_out_and_refuse_bad_fields() {
         let workflow = parse("w", "nodes:\n  - {id: src, type: cron, schedule: \"@daily\"}\n  - {id: c, type: chat, workspace: home, prompt: go}\n  - {id: s, type: session, remote: \"git@github.com:{{repo}}.git\", tags: [\" a \", \"\"], task: \" \"}\nwires: [{from: src, to: c}, {from: src, to: s}]\n").unwrap();
-        let starts: Vec<(&str, &str, usize)> = workflow.starts_of("src").into_iter().map(|(node, start)| (node.id.as_str(), start.type_name(), start.max_live())).collect();
+        let starts: Vec<(&str, &str, usize)> = workflow.starts_of("src").into_iter().map(|(node, start)| (node.id.as_str(), start.type_name(), start.max_live().unwrap_or_default())).collect();
         assert_eq!(starts, [("c", "chat", 1), ("s", "session", 3)]);
         let NodeKind::Start(Start::Session(session)) = &workflow.nodes[2].kind else { panic!("a session node") };
         assert_eq!((session.tags.as_slice(), session.task.as_deref(), session.machine.as_deref()), (&["a".to_owned()][..], None, None));

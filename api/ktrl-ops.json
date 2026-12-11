@@ -58719,8 +58719,18 @@
             "type": "string"
           },
           "session": {
-            "description": "The chat or session the run started, as the machine names it.",
-            "type": "string"
+            "description": "The chat or session the run started, as the machine names it. None for a task node.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "task": {
+            "description": "The task a task node filed. None for a chat or session node.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "workflow": {
             "description": "The workflow, as `<machine>/<id>`.",
@@ -58731,7 +58741,6 @@
           "machine",
           "workflow",
           "node",
-          "session",
           "run_id"
         ],
         "title": "WorkflowRunOut",

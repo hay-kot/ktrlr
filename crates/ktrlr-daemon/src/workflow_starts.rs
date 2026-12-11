@@ -1,16 +1,17 @@
-//! Starts the sessions of a workflow's start nodes (`chat`, `session`) for the messages a poll offered them.
+//! Starts the work of a workflow's start nodes for the messages a poll offered them: a chat (`chat`), a code session (`session`) or
+//! a task (`task`).
 //!
 //! A poll decides under the state lock which messages are new to a node (`inbox::settle`); this module starts them after the lock
 //! is released, on a thread per node and poll, because a start can take seconds and may call another machine. One node's starts
 //! take turns, so the count of its live sessions is right when the next poll's thread reads it.
 //!
 //! Each start claims the message id in `inbox.db` before it calls `session.create`: a start is at most once, as a schedule's fire
-//! is, and a failed one is not retried. It records an `unattended.start` run, linked to the session when one started.
+//! is, and a failed one is not retried. It records an `unattended.start` run, linked to the session or task it made.
 
 use std::sync::{Arc, LazyLock, Mutex};
 
 use ::inbox::template;
-use ::inbox::workflow::{Chat, SessionStart, Start};
+use ::inbox::workflow::{Chat, SessionStart, Start, TaskStart};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
 use serde_json::{Map, Value, json};
@@ -82,10 +83,13 @@ fn node_turn(inner: &Arc<Inner>, address: &str) -> Arc<Mutex<()>> {
 /// claimed without a start when `skip_at_cap`. The error is the last start's that failed, or why the live count could not be read.
 fn start_within_cap(inner: &Arc<Inner>, job: &Pending, address: &str) -> Result<(), String> {
     let machine = job.start.machine().unwrap_or(LOCAL).to_owned();
-    let mut live = live_sessions(inner, &machine, address)?;
+    let mut live = match job.start.max_live() {
+        Some(_) => live_sessions(inner, &machine, address)?,
+        None => 0,
+    };
     let mut last_error = None;
     for (id, message) in &job.messages {
-        let at_cap = live >= job.start.max_live();
+        let at_cap = job.start.max_live().is_some_and(|max| live >= max);
         if at_cap && !job.skip_at_cap {
             break;
         }
@@ -119,9 +123,9 @@ fn live_sessions(inner: &Arc<Inner>, machine: &str, address: &str) -> Result<usi
     Ok(sessions.iter().filter(|session| matches!(session["state"].as_str(), Some("active" | "creating"))).filter(|session| session["props"][NODE_PROP].as_str() == Some(address)).count())
 }
 
-/// Run now: starts the job's one message whatever the node's live count, and answers the session and its run. The message id is
+/// Run now: starts the job's one message whatever the node's live count, and answers what it made and its run. The message id is
 /// claimed first, so a second run in the same minute, or one after the cron started that minute, is a conflict.
-pub(crate) fn run_now(inner: &Arc<Inner>, job: &Pending) -> Result<(String, String), RpcError> {
+pub(crate) fn run_now(inner: &Arc<Inner>, job: &Pending) -> Result<(Made, String), RpcError> {
     let address = job.address();
     let turn = node_turn(inner, &address);
     let _turn = crate::lock(&turn);
@@ -134,18 +138,33 @@ pub(crate) fn run_now(inner: &Arc<Inner>, job: &Pending) -> Result<(String, Stri
     }
     let machine = job.start.machine().unwrap_or(LOCAL).to_owned();
     let started = start_one(inner, job, &machine, id, message);
-    match (started.outcome, started.session, started.run_id) {
-        (Ok(()), Some(session), Some(run_id)) => Ok((session, run_id)),
-        (Ok(()), Some(session), None) => Err(RpcError::new(ErrorKind::Internal, format!("started session {session}, but cannot record its run"))),
-        (Ok(()), None, _) => Err(RpcError::new(ErrorKind::Internal, "the start answered no session")),
+    match (started.outcome, started.made, started.run_id) {
+        (Ok(()), Some(made), Some(run_id)) => Ok((made, run_id)),
+        (Ok(()), Some(made), None) => Err(RpcError::new(ErrorKind::Internal, format!("made {}, but cannot record its run", made.id()))),
+        (Ok(()), None, _) => Err(RpcError::new(ErrorKind::Internal, "the start answered no session or task")),
         (Err(error), _, _) => Err(RpcError::new(ErrorKind::Invalid, error)),
     }
 }
 
-/// What one start did: its outcome, the session when one started, and the run that records it when that could be written.
+/// What a start made, by its id.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Made {
+    Session(String),
+    Task(String),
+}
+
+impl Made {
+    pub(crate) fn id(&self) -> &str {
+        match self {
+            Made::Session(id) | Made::Task(id) => id,
+        }
+    }
+}
+
+/// What one start did: its outcome, what it made, and the run that records it when that could be written.
 struct Started {
     outcome: Result<(), String>,
-    session: Option<String>,
+    made: Option<Made>,
     run_id: Option<String>,
 }
 
@@ -156,37 +175,82 @@ fn start_one(inner: &Arc<Inner>, job: &Pending, machine: &str, id: &str, message
     props.insert(ITEM_PROP.to_owned(), json!(id));
     let plugin = crate::plugins::owner_of(crate::plugins::Piece::Workflow(&job.workflow_id));
     let created = match &job.start {
-        Start::Chat(chat) => start_chat(inner, plugin.as_deref(), job, chat, machine, title, message, props),
-        Start::Session(session) => start_session(inner, plugin.as_deref(), job, session, machine, title, message, props),
+        Start::Chat(chat) => start_chat(inner, plugin.as_deref(), job, chat, machine, title, message, props).map(Made::Session),
+        Start::Session(session) => start_session(inner, plugin.as_deref(), job, session, machine, title, message, props).map(Made::Session),
+        Start::Task(task) => create_task(inner, task, message, props).map(Made::Task),
     };
-    let session = created.as_ref().ok().cloned();
+    let made = created.as_ref().ok().cloned();
     let mut outcome = created.map(|_| ());
-    if let (Start::Session(start), Some(session)) = (&job.start, &session)
+    if let Start::Task(start) = &job.start
+        && let Some(Made::Task(task)) = &made
+        && let Some(assignee) = &start.assignee
+    {
+        outcome = match template::render(assignee, message) {
+            Ok(session) if session.trim().is_empty() => Ok(()),
+            Ok(session) => assign_task(inner, task, session.trim()).map_err(|error| format!("filed task {task}, but {error}")),
+            Err(error) => Err(format!("filed task {task}, but the assignee template failed: {error}")),
+        };
+    }
+    if let (Start::Session(start), Some(Made::Session(session))) = (&job.start, &made)
         && let Some(task) = &start.task
     {
         outcome = match template::render(task, message) {
             Ok(task) if task.trim().is_empty() => Ok(()),
-            Ok(task) => assign_task(inner, task.trim(), session),
+            Ok(task) => assign_task(inner, task.trim(), session).map_err(|error| format!("started session {session}, but {error}")),
             Err(error) => Err(format!("started session {session}, but the task template failed: {error}")),
         };
     }
-    let run_id = record_run(inner, job, id, title, session.as_deref(), outcome.clone());
-    Started { outcome, session, run_id }
+    let run_id = record_run(inner, job, id, title, made.as_ref(), outcome.clone());
+    Started { outcome, made, run_id }
 }
 
-/// A run per start, linked to the session when one started. A run that cannot be recorded is logged: the session started anyway.
-fn record_run(inner: &Arc<Inner>, job: &Pending, id: &str, title: &str, session: Option<&str>, outcome: Result<(), String>) -> Option<String> {
+/// A run per start, linked to the session or task it made. A run that cannot be recorded is logged: the work started anyway.
+fn record_run(inner: &Arc<Inner>, job: &Pending, id: &str, title: &str, made: Option<&Made>, outcome: Result<(), String>) -> Option<String> {
     let kind = job.start.type_name();
-    let run = StartRun { title: format!("{kind} in workflow {}: {title}", job.workflow_name), step: format!("Start {kind} for {id}"), session };
+    let (session, task) = match made {
+        Some(Made::Session(session)) => (Some(session.as_str()), None),
+        Some(Made::Task(task)) => (None, Some(task.as_str())),
+        None => (None, None),
+    };
+    let run = StartRun { title: format!("{kind} in workflow {}: {title}", job.workflow_name), step: format!("Start {kind} for {id}"), session, task };
     unattended::record_run(inner, run, outcome).map_err(|error| tracing::warn!(node = %job.address(), error = %error.message, "cannot record a workflow start run")).ok()
 }
 
-/// Assigns the task a session node names to the session it started. The session runs either way; a failure fails the run and shows on
-/// the node.
+/// Assigns a task to a session: the task a session node names to the session it started, or the task a task node filed to its
+/// assignee. The work stays either way; a failure fails the run and shows on the node.
 fn assign_task(inner: &Arc<Inner>, task: &str, session: &str) -> Result<(), String> {
-    crate::call(inner, None, "task.update", json!({ "id": task, "assign_session": session }))
-        .map(|_| ())
-        .map_err(|e| format!("started session {session}, but cannot assign task {task}: {}", e.message))
+    crate::call(inner, None, "task.update", json!({ "id": task, "assign_session": session })).map(|_| ()).map_err(|e| format!("cannot assign task {task} to session {session}: {}", e.message))
+}
+
+/// Files a task node's task for one message. Without a parent the task is a root item, an epic: `task.create` refuses a task with
+/// none. Answers the task's id.
+fn create_task(inner: &Arc<Inner>, start: &TaskStart, message: &Value, props: Map<String, Value>) -> Result<String, String> {
+    let render = |field: &str, text: &str| template::render(text, message).map(|text| text.trim().to_owned()).map_err(|error| format!("{field} template: {error}"));
+    let title = render("title", &start.title)?;
+    if title.is_empty() {
+        return Err("the title template made an empty title".into());
+    }
+    let mut params = Map::new();
+    params.insert("title".into(), json!(title));
+    match &start.parent {
+        Some(parent) => params.insert("parent_id".into(), json!(parent)),
+        None => params.insert("type".into(), json!("epic")),
+    };
+    if let Some(desc) = &start.desc {
+        params.insert("desc".into(), json!(render("desc", desc)?));
+    }
+    if let Some(repo) = &start.repo {
+        params.insert("repo".into(), json!(render("repo", repo)?));
+    }
+    if !start.tags.is_empty() {
+        params.insert("tags".into(), json!(start.tags));
+    }
+    if let Some(machine) = &start.machine {
+        params.insert("machine".into(), json!(machine));
+    }
+    params.insert("props".into(), Value::Object(props));
+    let created = crate::call(inner, None, "task.create", Value::Object(params)).map_err(|e| e.message)?;
+    created["id"].as_str().map(str::to_owned).ok_or_else(|| "task.create answered without a task id".to_owned())
 }
 
 fn start_session(inner: &Arc<Inner>, plugin: Option<&str>, job: &Pending, start: &SessionStart, machine: &str, title: &str, message: &Value, props: Map<String, Value>) -> Result<String, String> {

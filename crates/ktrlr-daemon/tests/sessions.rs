@@ -6775,7 +6775,7 @@ fn workflow_change_adds_wires_and_undoes_nodes_and_writes_nothing_on_a_bad_chang
 
     let types = conn.call("workflow.node_types", json!({})).unwrap();
     let names: Vec<&str> = types["types"].as_array().unwrap().iter().map(|t| t["type"].as_str().unwrap()).collect();
-    assert_eq!(names, ["github", "exec", "cron", "script", "deliver", "notify", "chat", "session"], "{types}");
+    assert_eq!(names, ["github", "exec", "cron", "script", "deliver", "notify", "chat", "session", "task"], "{types}");
     assert_eq!(types["types"][4]["fields"]["inbox"], app.as_str(), "a new deliver node names the first inbox: {types}");
 
     let changed = conn
@@ -7887,6 +7887,50 @@ fn a_workflow_session_node_starts_a_session_from_the_message_and_assigns_its_tas
     assert_eq!((runs["runs"][0]["status"].as_str(), runs["runs"][0]["links"]["session_id"].as_str()), (Some("succeeded"), session["id"].as_str()), "{runs}");
     let shown = conn.call("task.show", json!({"id": task})).unwrap();
     assert_eq!(shown["task"]["session_id"].as_str(), session["id"].as_str(), "{shown}");
+}
+
+/// t-lrrlitng: a task node files one task per new item from its templates, under its parent or as an epic without one, and links
+/// it to the run.
+#[test]
+fn a_workflow_task_node_files_one_task_per_new_item_from_its_templates() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let epic = conn.call("task.create", json!({"title": "CI failures", "type": "epic"})).unwrap()["id"].as_str().unwrap().to_owned();
+    let ci = new_inbox(&mut conn, "Builds");
+    set_listing(&h, r#"[{"id": "b0", "title": "Build 0"}]"#);
+    let nodes = format!(
+        "  - id: file\n    type: task\n    title: \"Fix {{{{title}}}}\"\n    desc: \"See {{{{url}}}}\"\n    repo: \"{{{{repo}}}}\"\n    parent: {epic}\n    tags: [ci]\n  - {{ id: root, type: task, title: \"{{{{title}}}}\" }}\nwires:\n  - {{ from: builds, to: file }}\n  - {{ from: builds, to: root }}\n"
+    );
+    write_workflow(&h, "ci", &exec_workflow(&h, EXEC_LISTING, "5s", &ci).replace("wires:\n", &nodes));
+    wait_until("the first poll to land", || item_titles(&mut conn, &ci).len() == 1);
+    let filed = |conn: &mut Conn, node: &str| -> Vec<Value> {
+        let listed = conn.call("task.list", json!({"status": "all"})).unwrap();
+        listed["tasks"].as_array().unwrap().iter().filter(|t| t["props"]["ktrlr.workflow"] == format!("personal:ci/{node}")).cloned().collect()
+    };
+    assert!(filed(&mut conn, "file").is_empty() && filed(&mut conn, "root").is_empty(), "the first poll only records");
+
+    set_listing(&h, r#"[{"id": "b0", "title": "Build 0"}, {"id": "b1", "title": "Build 1", "repo": "acme/app", "url": "https://ci.example/b/1"}]"#);
+    refresh_exec(&h, &mut conn, &ci);
+    wait_until("both tasks", || filed(&mut conn, "file").len() == 1 && filed(&mut conn, "root").len() == 1);
+    let task = filed(&mut conn, "file").remove(0);
+    let shown = conn.call("task.show", json!({"id": task["id"]})).unwrap()["task"].clone();
+    assert_eq!(
+        (shown["title"].as_str(), shown["desc"].as_str(), shown["repo"].as_str(), shown["parent_id"].as_str(), shown["tags"].clone(), shown["props"]["ktrlr.workflow_item"].as_str()),
+        (Some("Fix Build 1"), Some("See https://ci.example/b/1"), Some("acme/app"), Some(epic.as_str()), json!(["ci"]), Some("b1")),
+        "{shown}"
+    );
+    let root = filed(&mut conn, "root").remove(0);
+    assert_eq!((root["type"].as_str(), root["title"].as_str()), (Some("epic"), Some("Build 1")), "no parent files an epic: {root}");
+    wait_until("the start runs", || conn.call("run.list", json!({"kind": "unattended.start"})).unwrap()["runs"].as_array().is_some_and(|runs| runs.len() == 2));
+    let runs = conn.call("run.list", json!({"kind": "unattended.start"})).unwrap();
+    let linked: Vec<_> = runs["runs"].as_array().unwrap().iter().map(|run| (run["status"].as_str().unwrap().to_owned(), run["links"]["task_id"].as_str().unwrap_or_default().to_owned())).collect();
+    assert!(linked.contains(&("succeeded".to_owned(), bare(task["id"].as_str().unwrap()).to_owned())), "{runs}");
+
+    let polled = |conn: &mut Conn| sources(conn).as_array().unwrap().iter().find(|row| row["kind"] == "exec").unwrap()["last_poll_at"].clone();
+    let before = polled(&mut conn);
+    refresh_exec(&h, &mut conn, &ci);
+    wait_until("the poll to settle", || polled(&mut conn) != before);
+    assert_eq!((filed(&mut conn, "file").len(), filed(&mut conn, "root").len()), (1, 1), "an item files its task once");
 }
 
 #[test]

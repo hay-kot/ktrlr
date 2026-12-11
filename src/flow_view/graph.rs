@@ -67,6 +67,7 @@ impl Card {
             "code" => Icon::Code,
             "inbox" => Icon::Inbox,
             "bell" => Icon::Bell,
+            "list-plus" => Icon::ListPlus,
             "chat" => Icon::Chat,
             "play" => Icon::Play,
             _ => Icon::Layers,

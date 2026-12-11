@@ -8,6 +8,12 @@
 
 - A new review from the same agent replaces the open comments of its earlier review, so Send carries only the latest round. The replaced comments stay readable under Earlier rounds on the diff pane's Overview, and `ktrl review list --status superseded` lists them. A comment you drafted a reply to stays open.
 
+### Workflows
+
+#### Features
+
+- A `task` workflow node files a task for each new item, for agents to pick up: its title, description, repo and assignee session are templates over the item, and it can go under an epic with tags. It shows in the node palette as **Create task**.
+
 ## [0.1.265] - 2026-12-11
 
 ### Chats

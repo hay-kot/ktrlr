@@ -4351,7 +4351,7 @@ nodes after it see one new message per due time. A due time more than two
 minutes old at the poll that sees it was missed: `skip` leaves it out. The
 answer is complete, so a deliver node's inbox holds the newest due time and
 the one before it is archived. A due time that came while the workflow was
-switched off (its job or its plugin) starts no `chat` or `session` node when
+switched off (its job or its plugin) starts no `chat`, `session` or `task` node when
 it is switched on again, whatever `missed` says, as a paused schedule's does.
 
 An unknown key or node type is an error. The daemon reads edits live. A
@@ -4417,7 +4417,7 @@ wires:
 - An item a script drops is handled like one the search stopped returning: it
   is looked up, and leaves the inbox unless it was archived.
 - A wire must name nodes of the workflow, `out` must exist on its node, a source
-  node takes no wire in, a `deliver`, `notify`, `chat` or `session` node has none out, and wires
+  node takes no wire in, a `deliver`, `notify`, `chat`, `session` or `task` node has none out, and wires
   cannot make a cycle. A script that does not compile is a workflow error, so the last good
   version keeps running. Each machine runs its own workflows and scripts.
 
@@ -4547,6 +4547,31 @@ start, and the same two props on the session.
   that renders empty assigns nothing. If the assignment fails, the session still
   runs, and the run fails and shows the error on the node.
 
+A `task` node files a task for each new message, for agents to pick up. It
+starts the same way as the others: once per message `id`, nothing at its first
+poll, an `unattended.start` run per task linked to it (`links.task_id`), and
+the `ktrlr.workflow` and `ktrlr.workflow_item` props on the task. It has no
+`max_live`: a task is not live work.
+
+```yaml
+  - id: file
+    type: task
+    title: "Fix {{title}}"    # required template: the task's title
+    desc: "See {{url}}"       # optional template: its description
+    repo: "{{repo}}"          # optional template: owner/repo, empty files none
+    parent: t-1a2b            # optional task id, not a template: the epic to file under
+    tags: [ci]                # optional, not templates
+    assignee: "{{session}}"   # optional template: a session id to assign it to
+    machine: box              # optional: default the parent's machine, else this one
+```
+
+- Without `parent` the task is a root item, an epic, since a task needs a
+  parent. A `parent` on another machine files the task there.
+- `desc` is the task's description: a node's own `description` stays its
+  notes for people.
+- An `assignee` that renders empty assigns nothing. If the assignment fails,
+  the task stays, and the run fails and shows the error on the node.
+
 An item is unread in an inbox when it changed after the inbox's seen mark.
 Each source's poll replaces what it put in the inboxes it delivers to, and an
 inbox it no longer delivers to keeps what it holds. Deleting a workflow, or
@@ -4657,12 +4682,12 @@ part picks that machine; a bare id (`in-3k9x0abq`) is this machine's, unless
 - `ktrl workflow refresh [--workflow <machine>/<id> | --inbox <machine>/<id>]`
   polls the sources of that workflow, or of the workflows that deliver to that
   inbox, now, whatever their interval.
-- `ktrl workflow run [<machine>/]<workflow> <node>` is Run now for a `chat` or
-  `session` node that a `cron` source feeds: the cron makes its message for the
+- `ktrl workflow run [<machine>/]<workflow> <node>` is Run now for a `chat`,
+  `session` or `task` node that a `cron` source feeds: the cron makes its message for the
   current minute, the scripts route it as a poll would (their `kv` writes are
-  not kept), and the node starts one chat or session on the workflow's machine,
+  not kept), and the node starts one chat or session, or files one task,
   even when the workflow is switched off or the node is at `max_live`. It
-  answers the `session` and its `unattended.start` `run_id`. A second run of the
+  answers the `session` (or the `task`) and its `unattended.start` `run_id`. A second run of the
   node in the same minute, or one in a minute the cron already started, is
   `conflict`. A node no cron feeds, or whose message a script drops, is
   `invalid`. It does not move the cron's next due time.

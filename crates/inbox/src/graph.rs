@@ -20,6 +20,7 @@ fn field_order(kind: &str) -> &'static [&'static str] {
         "notify" => &["title", "body", "level", "cooldown"],
         "chat" => &["workspace", "machine", "prompt", "max_live"],
         "session" => &["remote", "machine", "agent", "prompt", "task", "tags", "max_live"],
+        "task" => &["title", "desc", "repo", "parent", "tags", "assignee", "machine"],
         _ => &[],
     }
 }
@@ -69,6 +70,13 @@ fn card(kind: &NodeKind) -> (&'static str, &'static str, String) {
             };
             on_machine(&what, session.machine.as_deref())
         }
+        NodeKind::Start(Start::Task(task)) => {
+            let what = match &task.parent {
+                Some(parent) => format!("{} \u{b7} under {parent}", task.title),
+                None => task.title.clone(),
+            };
+            on_machine(&what, task.machine.as_deref())
+        }
     };
     let info = node_type(type_name(kind)).expect("every node kind is in NODE_TYPES");
     (info.icon, info.label, summary)
@@ -82,6 +90,7 @@ fn type_name(kind: &NodeKind) -> &'static str {
         NodeKind::Notify(_) => "notify",
         NodeKind::Start(Start::Chat(_)) => "chat",
         NodeKind::Start(Start::Session(_)) => "session",
+        NodeKind::Start(Start::Task(_)) => "task",
     }
 }
 
@@ -110,6 +119,7 @@ pub const NODE_TYPES: &[NodeType] = &[
     NodeType { name: "notify", label: "Notification", icon: "bell", group: "Deliver", about: "Raises a notification for each new item.", inputs: 1 },
     NodeType { name: "chat", label: "Chat", icon: "chat", group: "Start work", about: "Starts an unattended chat in a workspace.", inputs: 1 },
     NodeType { name: "session", label: "Session", icon: "play", group: "Start work", about: "Clones a repo and starts a code session.", inputs: 1 },
+    NodeType { name: "task", label: "Create task", icon: "list-plus", group: "Start work", about: "Files a task for each new item, for agents to pick up.", inputs: 1 },
 ];
 
 pub fn node_type(name: &str) -> Option<&'static NodeType> {
@@ -128,6 +138,7 @@ pub fn default_fields(name: &str, inbox: &str) -> Map<String, Value> {
         "notify" => json!({"title": crate::workflow::DEFAULT_NOTIFY_TITLE}),
         "chat" => json!({"workspace": "personal", "prompt": "{{ title }}"}),
         "session" => json!({"remote": "git@github.com:{{ repo }}.git", "prompt": "{{ title }}"}),
+        "task" => json!({"title": "{{ title }}", "repo": "{{ repo }}"}),
         _ => json!({}),
     };
     fields.as_object().cloned().unwrap_or_default()

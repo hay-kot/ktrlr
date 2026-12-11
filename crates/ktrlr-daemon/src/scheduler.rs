@@ -290,7 +290,7 @@ fn launch(inner: &Arc<Inner>, source: &ScheduleSource, schedule: &Schedule, stam
 }
 
 fn record_run(inner: &Arc<Inner>, title: String, session: Option<&str>, outcome: Result<(), String>) -> Result<String, RpcError> {
-    unattended::record_run(inner, StartRun { title, step: "Start chat".to_owned(), session }, outcome)
+    unattended::record_run(inner, StartRun { title, step: "Start chat".to_owned(), session, task: None }, outcome)
 }
 
 fn publish_changed(inner: &Arc<Inner>, key: &str, schedule: &str) {
