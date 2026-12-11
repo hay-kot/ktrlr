@@ -614,6 +614,45 @@ fn send_passes_the_cores_own_if_through_and_has_no_guards_of_its_own() {
     }
 }
 
+/// The resume model's tab tooltip (t-c1l39iu1, slice e): an agent terminal names the conversation it holds, with the
+/// person's first message and when its transcript last changed, read again when its turn moves.
+#[test]
+fn an_agent_terminal_names_its_conversation_with_its_first_message_and_last_use() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    watch_from_the_start(&mut conn);
+    let folder = h.folder("about");
+    let claude = executable(&h.dir.path().join("bin/claude"), STUB_CLAUDE);
+    let id = create_id(&mut conn, json!({"name": "about", "path": folder, "agent": claude.to_string_lossy()}));
+    let held = held_conversation(&mut conn, &id);
+    let about = |conn: &mut Conn| {
+        let shown = conn.call("session.show", json!({"session": id})).unwrap();
+        shown["terminals"].as_array().unwrap().iter().find(|t| t["role"] == "agent").unwrap()["about"].clone()
+    };
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    agent_status(&h, 1, "working");
+    let deadline = Instant::now() + TIMEOUT;
+    while about(&mut conn).is_null() {
+        assert!(Instant::now() < deadline, "no conversation named");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(about(&mut conn), json!({"id": held}), "nothing written yet: the id alone");
+
+    let long = format!("Fix   the login\npage {}", "x".repeat(200));
+    let transcript = claude_conversation(&held, &folder).replace("write the codeword KIWI-3 to notes.txt", &long.replace('\n', "\\n"));
+    std::fs::write(claude_project(&h, &folder).join(format!("{held}.jsonl")), transcript).unwrap();
+    agent_status(&h, 2, "idle");
+    let deadline = Instant::now() + TIMEOUT;
+    while about(&mut conn).get("first_prompt").is_none() {
+        assert!(Instant::now() < deadline, "the first message did not come with the turn: {}", about(&mut conn));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let named = about(&mut conn);
+    let first = named["first_prompt"].as_str().unwrap();
+    assert!(first.starts_with("Fix the login page xxx") && first.ends_with('…') && first.chars().count() == 121, "one line, cut short: {first}");
+    assert!(named["last_used_ms"].as_u64().is_some_and(|ms| ms > 0), "{named}");
+}
+
 #[test]
 fn an_agents_context_use_comes_from_its_status_line_when_its_turn_moves() {
     let h = Harness::start();

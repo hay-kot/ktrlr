@@ -106,6 +106,22 @@ pub struct SessionTerminal {
     /// offers one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation_off: Option<String>,
+    /// The conversation an agent terminal holds, for its tab's tooltip; None on a shell and on an agent with no id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<ConversationAbout>,
+}
+
+/// What a tab says about an agent's conversation.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ConversationAbout {
+    /// The agent's own id of the conversation.
+    pub id: String,
+    /// The person's first message, on one line and cut short; None until the agent wrote one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_prompt: Option<String>,
+    /// When the agent's transcript last changed, in Unix milliseconds; None before it wrote one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_used_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -179,6 +195,7 @@ mod tests {
             slot: None,
             conversation: false,
             conversation_off: None,
+            about: None,
         }
     }
 

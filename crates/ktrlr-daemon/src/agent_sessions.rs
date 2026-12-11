@@ -58,6 +58,8 @@ pub struct LiveSessions {
     pub(crate) context: BTreeMap<String, sessions::context::ContextUse>,
     /// Each agent terminal's input box by address, as its screen last showed it.
     pub(crate) input: BTreeMap<String, sessions::input::InputBox>,
+    /// Each agent terminal's conversation by address, as the screen reads last found it.
+    pub(crate) about: BTreeMap<String, sessions::view::ConversationAbout>,
     /// Each session's checkout status by session id, as the git status thread last read it.
     pub(crate) git: BTreeMap<String, git::GitStatus>,
     /// Each session's last status read by session id, so the next one can skip the git runs nothing changed for.
@@ -102,6 +104,7 @@ fn session_terminal(t: &Terminal) -> SessionTerminal {
         slot: label(AGENT_SLOT_LABEL).cloned(),
         conversation: false,
         conversation_off: None,
+        about: None,
     }
 }
 
@@ -111,7 +114,8 @@ pub(crate) fn view(state: &State, session: &Session) -> SessionView {
             let row = session_terminal(t);
             let conversation_off = (row.role == Role::Agent).then(|| crate::conversation::no_view(&crate::conversation::terminal_program(&row.name))).flatten();
             let conversation = row.role == Role::Agent && conversation_off.is_none();
-            SessionTerminal { context: state.live.context.get(&t.address).cloned(), input: state.live.input.get(&t.address).cloned(), conversation, conversation_off, ..row }
+            let about = state.live.about.get(&t.address).cloned();
+            SessionTerminal { context: state.live.context.get(&t.address).cloned(), input: state.live.input.get(&t.address).cloned(), conversation, conversation_off, about, ..row }
         };
         state.live.terminals.get(&session.id).map(|ts| ts.iter().filter(|t| t.state.is_empty() || t.state == "live").map(with_context).collect()).unwrap_or_default()
     } else {
@@ -501,6 +505,8 @@ fn watch(inner: &Arc<Inner>) {
 struct ScreenReads {
     /// The status word and turn each agent had when its screen was last read.
     read_at: BTreeMap<String, (String, u64)>,
+    /// The first message of each conversation id found so far: it never changes, so its transcript is read once.
+    prompts: BTreeMap<String, String>,
 }
 
 impl ScreenReads {
@@ -517,6 +523,8 @@ impl ScreenReads {
         if due.is_empty() && gone.is_empty() {
             return;
         }
+        let abouts: Vec<(String, Option<sessions::view::ConversationAbout>)> =
+            due.iter().filter_map(|address| agents.iter().find(|t| &t.address == address)).map(|t| (t.address.clone(), crate::conversation::about(inner, t, &mut self.prompts))).collect();
         let read: Vec<(String, Option<sessions::context::ContextUse>, Option<sessions::input::InputBox>)> = due
             .into_iter()
             .filter_map(|address| match inner.terminals.screen(&address) {
@@ -532,6 +540,13 @@ impl ScreenReads {
             self.read_at.remove(address);
             state.live.context.remove(address);
             state.live.input.remove(address);
+            state.live.about.remove(address);
+        }
+        for (address, about) in abouts {
+            match about {
+                Some(found) => state.live.about.insert(address, found),
+                None => state.live.about.remove(&address),
+            };
         }
         for (address, context, input) in read {
             match context {

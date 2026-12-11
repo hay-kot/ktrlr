@@ -74,6 +74,8 @@ ktrl session update <id> --name login-burst --add-tag security --remove-tag draf
 
 **Stop** ends the session's terminals and keeps its checkout and name. **Start** runs its agent and shells again in the same checkout, with no prompt. The agent continues the conversation it had, in its terminal or in the Conversation View. **Start agent** after the agent exits continues it too. A second agent beside a running one starts a new conversation, and Start brings it back too, on its own conversation. A second agent you closed or that exited before the stop stays closed.
 
+Hover an agent's tab to see which conversation it has: its first message and when it was last used.
+
 Claude and pi continue from their first start: ktrlr gives each session's agent a conversation id. Codex and agents such as OpenCode pick their own id, so ktrlr can continue them once they have reported it.
 
 A session whose last tab you close stops, and shows **Start agent**, **New terminal**, **Tasks** and **Recycle**.

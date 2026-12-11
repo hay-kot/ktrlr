@@ -329,6 +329,13 @@ pub struct ConversationView {
     /// The id the agent keeps the conversation under, once known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_session_id: Option<String>,
+    /// The person's first message, on one line and cut short, for the tab's tooltip; absent until there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_prompt: Option<String>,
+    /// When an entry last started or settled (ms since the Unix epoch), for the tab's tooltip; absent while only
+    /// entries read back from the agent's own history are known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_used_ms: Option<u64>,
     /// The entries, oldest first. A `conversation.changed` event that only moves the status leaves the field out; one
     /// that has it replaces every item the client holds.
     #[serde(default)]

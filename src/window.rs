@@ -5168,6 +5168,7 @@ impl AppWindow {
                             "title": program_name, "name": p.title, "display": display, "program": agent.program, "status": agent.status,
                             "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id), "pinned": false,
                             "conversation": "conversation",
+                            "conversation_tip": conversation_pane_tip(p.content()),
                             "switch_agent": matches!(p.content(), Some(Content::View { props, .. }) if props["terminal"].is_null()) && Self::kind_refusal(&pr.id, "session.switch").is_none(),
                         }));
                         continue;
@@ -5197,6 +5198,7 @@ impl AppWindow {
                         "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id),
                         "pinned": pins.is_pinned(crate::daemon::PinKind::Terminal, addr),
                         "conversation": agent_slot(&pr.id, addr).is_some_and(|slot| conversation_refusal(&pr.id, slot.as_deref()).is_none()).then_some("terminal"),
+                        "conversation_tip": agent_terminal_tip(&pr.id, addr),
                     }));
                     let Some(status) = m.status(addr) else { continue };
                     agents.push(json!({
@@ -13124,6 +13126,39 @@ fn extra_conversations<'a>(panes: impl IntoIterator<Item = &'a Node>) -> Vec<(St
 
 /// The agent terminal at `address` in `session`: Some(None) for the session's main agent, Some(Some(name)) for an
 /// agent opened beside it (slot `extra`), and None when `address` is no agent terminal of the session.
+/// The tab tooltip of an agent terminal: the conversation it holds, as the daemon names it (`about` on its row).
+fn agent_terminal_tip(session: &str, address: &str) -> Option<String> {
+    crate::daemon::with_sessions(|d| {
+        let row = d.items.get(session)?["terminals"].as_array()?.iter().find(|t| t["role"] == "agent" && t["address"] == address)?;
+        conversation_tip(&row["about"]["id"], &row["about"]["first_prompt"], &row["about"]["last_used_ms"])
+    })
+}
+
+/// The tab tooltip of a conversation pane, from the conversation the view read.
+fn conversation_pane_tip(content: Option<&Content>) -> Option<String> {
+    let Some(Content::View { props, .. }) = content else { return None };
+    let session = props["session"].as_str()?;
+    crate::daemon::with_conversation(session, props["terminal"].as_str(), |c| {
+        let view = &c?.view;
+        conversation_tip(&view["agent_session_id"], &view["first_prompt"], &view["last_used_ms"])
+    })
+}
+
+/// "<first message>" and when it was last used, or "New conversation" before the first message. None when the agent
+/// holds no conversation ktrlr knows.
+fn conversation_tip(id: &Value, first_prompt: &Value, last_used_ms: &Value) -> Option<String> {
+    let first = first_prompt.as_str().filter(|p| !p.is_empty());
+    if id.as_str().is_none() && first.is_none() {
+        return None;
+    }
+    let title = first.map_or_else(|| "New conversation".to_owned(), |p| format!("\u{201c}{p}\u{201d}"));
+    Some(match last_used_ms.as_i64().map(crate::ui::time::ago_ms) {
+        Some(ago) if ago == "now" => format!("{title}\nLast used just now"),
+        Some(ago) => format!("{title}\nLast used {ago} ago"),
+        None => title,
+    })
+}
+
 fn agent_slot(session: &str, address: &str) -> Option<Option<String>> {
     crate::daemon::with_sessions(|d| {
         let terminals = d.items.get(session)?["terminals"].as_array()?;
@@ -24531,6 +24566,31 @@ export default class Probe extends View { render() { return div().child("probe")
         view.update(cx, |this, _| this.set_pane_content("pa", super::Content::View { view: "conversation".into(), props: json!({ "session": "s-1", "terminal": "claude-2" }) }));
         assert!(run(&view, cx, json!({ "pane": "pa" }))["error"].as_str().is_some_and(|e| e.contains("beside")));
         view.update(cx, |this, cx| this.publish_model(cx));
+    }
+
+    #[test]
+    fn an_agent_tab_names_its_conversation_by_its_first_message_and_last_use() {
+        use serde_json::json;
+        let ms = |ago_s: i64| json!(super::unix_now_ms() - ago_s * 1000);
+        assert_eq!(super::conversation_tip(&json!("c-1"), &json!("fix the login page"), &ms(600)).as_deref(), Some("\u{201c}fix the login page\u{201d}\nLast used 10m ago"));
+        assert_eq!(super::conversation_tip(&json!("c-1"), &json!("hi"), &ms(0)).as_deref(), Some("\u{201c}hi\u{201d}\nLast used just now"));
+        assert_eq!(super::conversation_tip(&json!("c-1"), &json!(null), &json!(null)).as_deref(), Some("New conversation"));
+        assert_eq!(super::conversation_tip(&json!(null), &json!(null), &json!(null)), None, "no conversation ktrlr knows");
+        in_own_process("agent_terminal_tip");
+    }
+
+    #[test]
+    fn agent_terminal_tip() {
+        use serde_json::json;
+        if !running_alone("agent_terminal_tip") {
+            return;
+        }
+        crate::daemon::set_sessions_for_test(vec![json!({
+            "id": "s-tip", "name": "app", "kind": "code", "state": "active", "path": "/ws",
+            "terminals": [{"name": "claude", "role": "agent", "address": "t9", "about": {"id": "c-9", "first_prompt": "add tests"}}, {"name": "sh", "role": "shell", "address": "t8"}],
+        })]);
+        assert_eq!(super::agent_terminal_tip("s-tip", "t9").as_deref(), Some("\u{201c}add tests\u{201d}"));
+        assert_eq!(super::agent_terminal_tip("s-tip", "t8"), None, "a shell names none");
     }
 
     #[test]

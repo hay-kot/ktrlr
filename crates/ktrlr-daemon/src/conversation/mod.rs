@@ -836,6 +836,8 @@ fn view_of(state: &State, key: &ConvKey, session: &Session, agent: &str, with_it
         status: conversation.map(|c| c.status).unwrap_or_default(),
         agent: agent.to_owned(),
         agent_session_id: session.agent_session_id.clone(),
+        first_prompt: conversation.and_then(|c| first_prompt(&c.transcript.items)),
+        last_used_ms: conversation.and_then(|c| c.transcript.items.iter().filter_map(|i| i.ended_at.or(i.started_at)).max()),
         items: if with_items { conversation.map(|c| c.transcript.items.clone()).unwrap_or_default() } else { Vec::new() },
         error: conversation.and_then(|c| c.error.clone()),
         turn_started_at: conversation.and_then(|c| c.turn_started_at),
@@ -1058,6 +1060,44 @@ pub(crate) fn resume(inner: &Arc<Inner>, session: &Session) {
         Ok(view) => inner.state().hub.publish(Topic::Sessions, "conversation.changed", serde_json::to_value(view).expect("a view is JSON")),
         Err(e) => tracing::warn!(session = %session.id, "cannot resume the conversation: {}", e.message),
     }
+}
+
+/// The conversation agent terminal `terminal` holds, for its tab's tooltip (resume model rule 6, t-c1l39iu1): its first
+/// message and when its transcript last changed. `prompts` keeps each first message found, so a transcript is read once.
+/// None for a terminal that names no conversation (a shell, a codex that has not said its thread).
+pub(crate) fn about(inner: &Arc<Inner>, terminal: &Terminal, prompts: &mut BTreeMap<String, String>) -> Option<sessions::view::ConversationAbout> {
+    let id = terminal.labels.get(AGENT_SESSION_LABEL)?.clone();
+    let record = resolve(&inner.state(), terminal.labels.get(sessions::view::SESSION_LABEL)?).ok()?;
+    let name = terminal.labels.get(TERMINAL_LABEL)?;
+    let key = if terminal.labels.get(AGENT_SLOT_LABEL).is_some_and(|s| s == EXTRA_AGENT_SLOT) { ConvKey::extra(&record.id, name) } else { ConvKey::main(&record.id) };
+    let seen = as_slot(&record, &key);
+    let command = slot_command(agent_command(inner, &record).ok()?, Some(terminal), seen.props.get(COMMAND_PROP).and_then(Value::as_str));
+    let agent = Agent::of(&command)?;
+    let file = agent.adapter().store(inner).and_then(|store| store.file(&record.path, &id));
+    let last_used_ms = file.as_ref().and_then(|f| std::fs::metadata(f).ok()?.modified().ok()).and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64);
+    if file.is_some() && !prompts.contains_key(&id) {
+        let source = Slot { session: Session { agent_session_id: Some(id.clone()), ..seen }, key, command };
+        match agent.adapter().read_file_history(inner, &source) {
+            Ok(history) => {
+                if let Some(first) = first_prompt(&history.items) {
+                    prompts.insert(id.clone(), first);
+                }
+            }
+            Err(e) => tracing::debug!(session = %record.id, terminal = %name, "cannot read the conversation for its tab: {e}"),
+        }
+    }
+    Some(sessions::view::ConversationAbout { first_prompt: prompts.get(&id).cloned(), id, last_used_ms })
+}
+
+const FIRST_PROMPT_CHARS: usize = 120;
+
+/// The person's first message, on one line and cut to `FIRST_PROMPT_CHARS`.
+fn first_prompt(items: &[Item]) -> Option<String> {
+    let text = items.iter().find(|i| i.kind == ItemKind::User && !i.text.trim().is_empty())?.text.split_whitespace().collect::<Vec<_>>().join(" ");
+    Some(match text.char_indices().nth(FIRST_PROMPT_CHARS) {
+        Some((cut, _)) => format!("{}…", text[..cut].trim_end()),
+        None => text,
+    })
 }
 
 /// Brings back the session's extra agents after a start (Hayden, t-c1l39iu1 Q4): one in the conversation view resumes

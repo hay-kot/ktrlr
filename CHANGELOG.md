@@ -4,6 +4,10 @@
 
 ### Sessions
 
+#### Improvements
+
+- An agent's tab tooltip names its conversation: the first message and when it was last used, or "New conversation".
+
 #### Fixes
 
 - The palette, toasts and the bell now show a session or agent in the page tab that lists it. Before, they changed only the shown tab, so a Chats tab could show a code session and a tag's tab was never picked.

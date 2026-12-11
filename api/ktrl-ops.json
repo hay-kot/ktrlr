@@ -3541,6 +3541,13 @@
               "null"
             ]
           },
+          "first_prompt": {
+            "description": "The person's first message, on one line and cut short, for the tab's tooltip; absent until there is one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "items": {
             "default": [],
             "description": "The entries, oldest first. A `conversation.changed` event that only moves the status leaves the field out; one\nthat has it replaces every item the client holds.",
@@ -3548,6 +3555,15 @@
               "$ref": "#/$defs/Item"
             },
             "type": "array"
+          },
+          "last_used_ms": {
+            "description": "When an entry last started or settled (ms since the Unix epoch), for the tab's tooltip; absent while only\nentries read back from the agent's own history are known.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "machine": {
             "type": "string"
@@ -4239,6 +4255,13 @@
               "null"
             ]
           },
+          "first_prompt": {
+            "description": "The person's first message, on one line and cut short, for the tab's tooltip; absent until there is one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "items": {
             "default": [],
             "description": "The entries, oldest first. A `conversation.changed` event that only moves the status leaves the field out; one\nthat has it replaces every item the client holds.",
@@ -4246,6 +4269,15 @@
               "$ref": "#/$defs/Item"
             },
             "type": "array"
+          },
+          "last_used_ms": {
+            "description": "When an entry last started or settled (ms since the Unix epoch), for the tab's tooltip; absent while only\nentries read back from the agent's own history are known.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "machine": {
             "type": "string"
@@ -5023,6 +5055,13 @@
               "null"
             ]
           },
+          "first_prompt": {
+            "description": "The person's first message, on one line and cut short, for the tab's tooltip; absent until there is one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "items": {
             "default": [],
             "description": "The entries, oldest first. A `conversation.changed` event that only moves the status leaves the field out; one\nthat has it replaces every item the client holds.",
@@ -5030,6 +5069,15 @@
               "$ref": "#/$defs/Item"
             },
             "type": "array"
+          },
+          "last_used_ms": {
+            "description": "When an entry last started or settled (ms since the Unix epoch), for the tab's tooltip; absent while only\nentries read back from the agent's own history are known.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "machine": {
             "type": "string"
@@ -5662,6 +5710,13 @@
               "null"
             ]
           },
+          "first_prompt": {
+            "description": "The person's first message, on one line and cut short, for the tab's tooltip; absent until there is one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "items": {
             "default": [],
             "description": "The entries, oldest first. A `conversation.changed` event that only moves the status leaves the field out; one\nthat has it replaces every item the client holds.",
@@ -5669,6 +5724,15 @@
               "$ref": "#/$defs/Item"
             },
             "type": "array"
+          },
+          "last_used_ms": {
+            "description": "When an entry last started or settled (ms since the Unix epoch), for the tab's tooltip; absent while only\nentries read back from the agent's own history are known.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "machine": {
             "type": "string"
@@ -6310,6 +6374,13 @@
               "null"
             ]
           },
+          "first_prompt": {
+            "description": "The person's first message, on one line and cut short, for the tab's tooltip; absent until there is one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "items": {
             "default": [],
             "description": "The entries, oldest first. A `conversation.changed` event that only moves the status leaves the field out; one\nthat has it replaces every item the client holds.",
@@ -6317,6 +6388,15 @@
               "$ref": "#/$defs/Item"
             },
             "type": "array"
+          },
+          "last_used_ms": {
+            "description": "When an entry last started or settled (ms since the Unix epoch), for the tab's tooltip; absent while only\nentries read back from the agent's own history are known.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "machine": {
             "type": "string"
@@ -6948,6 +7028,13 @@
               "null"
             ]
           },
+          "first_prompt": {
+            "description": "The person's first message, on one line and cut short, for the tab's tooltip; absent until there is one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "items": {
             "default": [],
             "description": "The entries, oldest first. A `conversation.changed` event that only moves the status leaves the field out; one\nthat has it replaces every item the client holds.",
@@ -6955,6 +7042,15 @@
               "$ref": "#/$defs/Item"
             },
             "type": "array"
+          },
+          "last_used_ms": {
+            "description": "When an entry last started or settled (ms since the Unix epoch), for the tab's tooltip; absent while only\nentries read back from the agent's own history are known.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "machine": {
             "type": "string"
@@ -7594,6 +7690,13 @@
               "null"
             ]
           },
+          "first_prompt": {
+            "description": "The person's first message, on one line and cut short, for the tab's tooltip; absent until there is one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "items": {
             "default": [],
             "description": "The entries, oldest first. A `conversation.changed` event that only moves the status leaves the field out; one\nthat has it replaces every item the client holds.",
@@ -7601,6 +7704,15 @@
               "$ref": "#/$defs/Item"
             },
             "type": "array"
+          },
+          "last_used_ms": {
+            "description": "When an entry last started or settled (ms since the Unix epoch), for the tab's tooltip; absent while only\nentries read back from the agent's own history are known.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "machine": {
             "type": "string"
@@ -8233,6 +8345,13 @@
               "null"
             ]
           },
+          "first_prompt": {
+            "description": "The person's first message, on one line and cut short, for the tab's tooltip; absent until there is one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "items": {
             "default": [],
             "description": "The entries, oldest first. A `conversation.changed` event that only moves the status leaves the field out; one\nthat has it replaces every item the client holds.",
@@ -8240,6 +8359,15 @@
               "$ref": "#/$defs/Item"
             },
             "type": "array"
+          },
+          "last_used_ms": {
+            "description": "When an entry last started or settled (ms since the Unix epoch), for the tab's tooltip; absent while only\nentries read back from the agent's own history are known.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "machine": {
             "type": "string"
@@ -8867,6 +8995,13 @@
               "null"
             ]
           },
+          "first_prompt": {
+            "description": "The person's first message, on one line and cut short, for the tab's tooltip; absent until there is one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "items": {
             "default": [],
             "description": "The entries, oldest first. A `conversation.changed` event that only moves the status leaves the field out; one\nthat has it replaces every item the client holds.",
@@ -8874,6 +9009,15 @@
               "$ref": "#/$defs/Item"
             },
             "type": "array"
+          },
+          "last_used_ms": {
+            "description": "When an entry last started or settled (ms since the Unix epoch), for the tab's tooltip; absent while only\nentries read back from the agent's own history are known.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "machine": {
             "type": "string"
@@ -9527,6 +9671,13 @@
               "null"
             ]
           },
+          "first_prompt": {
+            "description": "The person's first message, on one line and cut short, for the tab's tooltip; absent until there is one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "items": {
             "default": [],
             "description": "The entries, oldest first. A `conversation.changed` event that only moves the status leaves the field out; one\nthat has it replaces every item the client holds.",
@@ -9534,6 +9685,15 @@
               "$ref": "#/$defs/Item"
             },
             "type": "array"
+          },
+          "last_used_ms": {
+            "description": "When an entry last started or settled (ms since the Unix epoch), for the tab's tooltip; absent while only\nentries read back from the agent's own history are known.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "machine": {
             "type": "string"
@@ -44809,6 +44969,35 @@
             ],
             "type": "object"
           },
+          "ConversationAbout": {
+            "description": "What a tab says about an agent's conversation.",
+            "properties": {
+              "first_prompt": {
+                "description": "The person's first message, on one line and cut short; None until the agent wrote one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The agent's own id of the conversation.",
+                "type": "string"
+              },
+              "last_used_ms": {
+                "description": "When the agent's transcript last changed, in Unix milliseconds; None before it wrote one.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
           "GitStatus": {
             "description": "A checkout's uncommitted work and its place against its upstream.",
             "properties": {
@@ -45154,6 +45343,17 @@
           },
           "SessionTerminal": {
             "properties": {
+              "about": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ConversationAbout"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The conversation an agent terminal holds, for its tab's tooltip; None on a shell and on an agent with no id."
+              },
               "address": {
                 "description": "The core terminal's address, for the terminal ops.",
                 "type": "string"
@@ -45658,6 +45858,35 @@
             ],
             "type": "object"
           },
+          "ConversationAbout": {
+            "description": "What a tab says about an agent's conversation.",
+            "properties": {
+              "first_prompt": {
+                "description": "The person's first message, on one line and cut short; None until the agent wrote one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The agent's own id of the conversation.",
+                "type": "string"
+              },
+              "last_used_ms": {
+                "description": "When the agent's transcript last changed, in Unix milliseconds; None before it wrote one.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
           "GitStatus": {
             "description": "A checkout's uncommitted work and its place against its upstream.",
             "properties": {
@@ -46020,6 +46249,17 @@
           },
           "SessionTerminal": {
             "properties": {
+              "about": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ConversationAbout"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The conversation an agent terminal holds, for its tab's tooltip; None on a shell and on an agent with no id."
+              },
               "address": {
                 "description": "The core terminal's address, for the terminal ops.",
                 "type": "string"
@@ -46489,6 +46729,35 @@
             ],
             "type": "object"
           },
+          "ConversationAbout": {
+            "description": "What a tab says about an agent's conversation.",
+            "properties": {
+              "first_prompt": {
+                "description": "The person's first message, on one line and cut short; None until the agent wrote one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The agent's own id of the conversation.",
+                "type": "string"
+              },
+              "last_used_ms": {
+                "description": "When the agent's transcript last changed, in Unix milliseconds; None before it wrote one.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
           "GitStatus": {
             "description": "A checkout's uncommitted work and its place against its upstream.",
             "properties": {
@@ -46780,6 +47049,17 @@
           },
           "SessionTerminal": {
             "properties": {
+              "about": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ConversationAbout"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The conversation an agent terminal holds, for its tab's tooltip; None on a shell and on an agent with no id."
+              },
               "address": {
                 "description": "The core terminal's address, for the terminal ops.",
                 "type": "string"
@@ -47373,6 +47653,35 @@
             ],
             "type": "object"
           },
+          "ConversationAbout": {
+            "description": "What a tab says about an agent's conversation.",
+            "properties": {
+              "first_prompt": {
+                "description": "The person's first message, on one line and cut short; None until the agent wrote one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The agent's own id of the conversation.",
+                "type": "string"
+              },
+              "last_used_ms": {
+                "description": "When the agent's transcript last changed, in Unix milliseconds; None before it wrote one.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
           "GitStatus": {
             "description": "A checkout's uncommitted work and its place against its upstream.",
             "properties": {
@@ -47651,6 +47960,17 @@
           },
           "SessionTerminal": {
             "properties": {
+              "about": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ConversationAbout"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The conversation an agent terminal holds, for its tab's tooltip; None on a shell and on an agent with no id."
+              },
               "address": {
                 "description": "The core terminal's address, for the terminal ops.",
                 "type": "string"
@@ -48181,6 +48501,35 @@
             ],
             "type": "object"
           },
+          "ConversationAbout": {
+            "description": "What a tab says about an agent's conversation.",
+            "properties": {
+              "first_prompt": {
+                "description": "The person's first message, on one line and cut short; None until the agent wrote one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The agent's own id of the conversation.",
+                "type": "string"
+              },
+              "last_used_ms": {
+                "description": "When the agent's transcript last changed, in Unix milliseconds; None before it wrote one.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
           "GitStatus": {
             "description": "A checkout's uncommitted work and its place against its upstream.",
             "properties": {
@@ -48459,6 +48808,17 @@
           },
           "SessionTerminal": {
             "properties": {
+              "about": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ConversationAbout"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The conversation an agent terminal holds, for its tab's tooltip; None on a shell and on an agent with no id."
+              },
               "address": {
                 "description": "The core terminal's address, for the terminal ops.",
                 "type": "string"
@@ -48818,6 +49178,35 @@
             ],
             "type": "object"
           },
+          "ConversationAbout": {
+            "description": "What a tab says about an agent's conversation.",
+            "properties": {
+              "first_prompt": {
+                "description": "The person's first message, on one line and cut short; None until the agent wrote one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The agent's own id of the conversation.",
+                "type": "string"
+              },
+              "last_used_ms": {
+                "description": "When the agent's transcript last changed, in Unix milliseconds; None before it wrote one.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
           "GitStatus": {
             "description": "A checkout's uncommitted work and its place against its upstream.",
             "properties": {
@@ -49096,6 +49485,17 @@
           },
           "SessionTerminal": {
             "properties": {
+              "about": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ConversationAbout"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The conversation an agent terminal holds, for its tab's tooltip; None on a shell and on an agent with no id."
+              },
               "address": {
                 "description": "The core terminal's address, for the terminal ops.",
                 "type": "string"
@@ -49455,6 +49855,35 @@
             ],
             "type": "object"
           },
+          "ConversationAbout": {
+            "description": "What a tab says about an agent's conversation.",
+            "properties": {
+              "first_prompt": {
+                "description": "The person's first message, on one line and cut short; None until the agent wrote one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The agent's own id of the conversation.",
+                "type": "string"
+              },
+              "last_used_ms": {
+                "description": "When the agent's transcript last changed, in Unix milliseconds; None before it wrote one.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
           "GitStatus": {
             "description": "A checkout's uncommitted work and its place against its upstream.",
             "properties": {
@@ -49733,6 +50162,17 @@
           },
           "SessionTerminal": {
             "properties": {
+              "about": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ConversationAbout"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The conversation an agent terminal holds, for its tab's tooltip; None on a shell and on an agent with no id."
+              },
               "address": {
                 "description": "The core terminal's address, for the terminal ops.",
                 "type": "string"
@@ -50129,6 +50569,35 @@
             ],
             "type": "object"
           },
+          "ConversationAbout": {
+            "description": "What a tab says about an agent's conversation.",
+            "properties": {
+              "first_prompt": {
+                "description": "The person's first message, on one line and cut short; None until the agent wrote one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The agent's own id of the conversation.",
+                "type": "string"
+              },
+              "last_used_ms": {
+                "description": "When the agent's transcript last changed, in Unix milliseconds; None before it wrote one.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
           "GitStatus": {
             "description": "A checkout's uncommitted work and its place against its upstream.",
             "properties": {
@@ -50407,6 +50876,17 @@
           },
           "SessionTerminal": {
             "properties": {
+              "about": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ConversationAbout"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The conversation an agent terminal holds, for its tab's tooltip; None on a shell and on an agent with no id."
+              },
               "address": {
                 "description": "The core terminal's address, for the terminal ops.",
                 "type": "string"
@@ -50855,6 +51335,35 @@
             ],
             "type": "object"
           },
+          "ConversationAbout": {
+            "description": "What a tab says about an agent's conversation.",
+            "properties": {
+              "first_prompt": {
+                "description": "The person's first message, on one line and cut short; None until the agent wrote one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The agent's own id of the conversation.",
+                "type": "string"
+              },
+              "last_used_ms": {
+                "description": "When the agent's transcript last changed, in Unix milliseconds; None before it wrote one.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
           "GitStatus": {
             "description": "A checkout's uncommitted work and its place against its upstream.",
             "properties": {
@@ -51133,6 +51642,17 @@
           },
           "SessionTerminal": {
             "properties": {
+              "about": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ConversationAbout"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The conversation an agent terminal holds, for its tab's tooltip; None on a shell and on an agent with no id."
+              },
               "address": {
                 "description": "The core terminal's address, for the terminal ops.",
                 "type": "string"
@@ -51510,6 +52030,35 @@
             ],
             "type": "object"
           },
+          "ConversationAbout": {
+            "description": "What a tab says about an agent's conversation.",
+            "properties": {
+              "first_prompt": {
+                "description": "The person's first message, on one line and cut short; None until the agent wrote one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The agent's own id of the conversation.",
+                "type": "string"
+              },
+              "last_used_ms": {
+                "description": "When the agent's transcript last changed, in Unix milliseconds; None before it wrote one.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
           "GitStatus": {
             "description": "A checkout's uncommitted work and its place against its upstream.",
             "properties": {
@@ -51788,6 +52337,17 @@
           },
           "SessionTerminal": {
             "properties": {
+              "about": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ConversationAbout"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The conversation an agent terminal holds, for its tab's tooltip; None on a shell and on an agent with no id."
+              },
               "address": {
                 "description": "The core terminal's address, for the terminal ops.",
                 "type": "string"

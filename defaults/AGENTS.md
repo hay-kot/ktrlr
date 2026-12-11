@@ -1990,6 +1990,12 @@ command line, which the app sends): its conversation view runs that agent,
 keeps its command in the session, and its terminal comes back with it. Without
 `agent`, the terminal's name names the program.
 
+An agent's tab tooltip names its conversation: the first message and when it
+was last used (the session row's `terminals[].about {id, first_prompt?,
+last_used_ms?}`, and `first_prompt` and `last_used_ms` on `conversation.show`),
+or "New conversation" before the first message. A pane's `conversation_tip`
+gives mods the same text.
+
 A session's main agent keeps one conversation id (`agent_session_id`) from its
 first start: claude and pi start on an id ktrlr gives them, codex and ACP agents
 on the one they report. `session.start` and `session.open agent` continue it

@@ -53,6 +53,7 @@ export default class SessionTabs extends View {
         .text_color(ink).when(shown, el => el.bg(t.tab_selected))
         .when(!shown, el => el.hover(s => s.bg(t.tab_hover).text_color(t.foreground)))
         .on_hover(hover(c.id))
+        .when(Boolean(lead?.conversation_tip), el => el.tooltip(lead.conversation_tip))
         .on_mouse_down("left", (e, cx) => {
           cx.stop_propagation();
           if (editing) return;
