@@ -351,7 +351,7 @@ those files or the generated guide. The app rewrites them on start.
   the curve. A lone pane still rounds when its frame is hidden.
   An enclosing container cover takes precedence.
 - Ktrlr (`main`) offers Pane gaps, Sidebar button, Session marks and Helpers
-  in Settings > Look.
+  in Settings > Look. Code offers only Session status bar.
   Pane gaps can be off or 4, 8 or 12 pixels. The sidebar button can fold
   the sidebar to a narrow rail or hide it. Session marks use colors or letters.
   Helpers start shown or folded in the agents list, and Ktrlr remembers your

@@ -42,7 +42,7 @@ Each page tab keeps its own order, sizes, folds and shown sections.
 
 ## Mark sessions with colours
 
-Right-click a session or chat and pick **Color** for one of 14 colours. To clear it, pick **No color**, the first swatch. Under **Settings > Look > Code options**, **Session marks** shows a colour square (**Color**) or a square with the first letter (**Letter**).
+Right-click a session or chat and pick **Color** for one of 14 colours. To clear it, pick **No color**, the first swatch. On the `main` layout, **Settings > Look > main options > Session marks** shows a colour square (**Color**) or a square with the first letter (**Letter**).
 
 ## Read a session's row
 
@@ -161,7 +161,7 @@ See [runs](../docs/ktrl-protocol.md#runs) and the [op index](../docs/ktrl-protoc
 | --- | --- |
 | `settings.json` `views` | Saved views for Code and Tasks tabs. |
 | `settings.json` `session_age_days` | Days before a session shows an age badge. Default `7`, `0` for none. |
-| **Settings > Look > Code options > Session marks** | Colour squares or letter marks for sessions. |
+| **Settings > Look > main options > Session marks** | Colour squares or letter marks for sessions, on the `main` layout. |
 | `features.json` `runs` | The Runs page and section. On by default. |
 
 ## Related

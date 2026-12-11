@@ -326,38 +326,6 @@
       "label": "Session status bar",
       "description": "A bar under a session's panes with its branch, changed lines, pull request and checks.",
       "default": true
-    },
-    "space_marks": {
-      "kind": "choice",
-      "label": "Session marks",
-      "description": "How sessions are marked in the sidebar.",
-      "default": "color",
-      "choices": [
-        {
-          "value": "color",
-          "label": "Color"
-        },
-        {
-          "value": "letter",
-          "label": "Letter"
-        }
-      ]
-    },
-    "helpers": {
-      "kind": "choice",
-      "label": "Helpers",
-      "description": "How an agent's helpers start in the agents list. Your own folds are kept.",
-      "default": "show",
-      "choices": [
-        {
-          "value": "show",
-          "label": "Show"
-        },
-        {
-          "value": "folded",
-          "label": "Folded"
-        }
-      ]
     }
   }
 }

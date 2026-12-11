@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Settings
+
+#### Fixes
+
+- Settings > Look no longer offers **Session marks** and **Helpers** on the Code page, where they changed nothing: Code has no sessions list that draws marks, and its Agents section never shows helpers. The `main` layout keeps both. A value saved for them under Code is ignored.
+
 ## [0.1.260] - 2026-12-11
 
 ### Sessions

@@ -245,8 +245,8 @@ actions of `actions.yml`. It reads
 `spaces()[i].git`, `.pr` and `.tags`. A chat or a plain space gets no bar, and
 the Code layout's `status_bar` option (Settings > Look) turns it off.
 
-Under Settings > Look, Pane gaps sets the space between split panes
-(off, 4, 8 or 12), and Sidebar button chooses whether the button folds
+On the `main` layout, Settings > Look's Pane gaps sets the space
+between split panes (off, 4, 8 or 12), and Sidebar button chooses whether the button folds
 the sidebar to a rail or hides it. Session marks shows each session as a
 color dot or as a colored square with its first letter or leading emoji,
 also on the rail. Helpers sets whether an agent's helpers start shown or

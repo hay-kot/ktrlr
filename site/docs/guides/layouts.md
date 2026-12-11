@@ -35,7 +35,7 @@ Open **Settings > Look**:
 | **Size and fonts** | Zoom, terminal font, interface font and terminal spacing. |
 | **Markdown text size** | Text size per Markdown view. |
 
-The group at the top holds the shown page's options. On Code: **Session status bar**, **Session marks** and **Helpers**.
+The group at the top holds the shown page's options. On Code: **Session status bar**. The `main` layout offers **Pane gaps**, **Sidebar button**, **Session marks** and **Helpers**.
 
 Terminals and Ktrlr 98 keep their own look.
 
