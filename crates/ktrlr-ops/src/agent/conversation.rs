@@ -46,6 +46,28 @@ pub struct ModelChoice {
     /// The effort levels this model takes, lowest first; empty when it has no such choice.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub efforts: Vec<String>,
+    /// The name of the model this choice runs, when `label` does not say it: claude's `default` ("Default
+    /// (recommended)") runs Opus 5.5. Absent from an older daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs: Option<String>,
+}
+
+/// How much of its context window the conversation fills, as the agent last reported it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ContextUse {
+    /// Tokens in the context: the prompt of the agent's last model call.
+    pub used: u64,
+    /// The model's context window in tokens.
+    pub window: u64,
+    /// `used` as a percent of `window`, 0 to 100.
+    pub percent: u8,
+}
+
+impl ContextUse {
+    /// None when the window is unknown or zero.
+    pub fn of(used: u64, window: u64) -> Option<ContextUse> {
+        (window > 0).then(|| ContextUse { used, window, percent: (used.saturating_mul(100) / window).min(100) as u8 })
+    }
 }
 
 /// A slash command or skill the agent offers, as its own CLI listed it.
@@ -371,6 +393,10 @@ pub struct ConversationView {
     /// agent that cannot list them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<ModelChoice>,
+    /// How full the context window is, as the running agent reported it (claude's usage, codex's token usage, pi's
+    /// session stats); absent until it has reported both the tokens and the window, and from an older daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<ContextUse>,
     /// The agent's slash commands and skills, as its running process listed them (claude `initialize`, codex
     /// `skills/list`, pi `get_commands`); empty until it has.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

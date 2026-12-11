@@ -368,7 +368,7 @@ impl Fold {
             self.options.model = model["id"].as_str().map(str::to_owned);
             self.options.current_model = model["currentValue"].as_str().map(str::to_owned);
             self.news.model = self.options.current_model.clone();
-            self.news.models = Some(choices(model).into_iter().map(|(value, label)| ModelChoice { value, label, resolved: None, efforts: efforts.clone() }).collect());
+            self.news.models = Some(choices(model).into_iter().map(|(value, label)| ModelChoice { value, label, resolved: None, efforts: efforts.clone(), runs: None }).collect());
         }
     }
 

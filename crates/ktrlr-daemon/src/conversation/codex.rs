@@ -156,7 +156,7 @@ fn models_of(result: &Value) -> Vec<ModelChoice> {
         .filter_map(|m| {
             let value = m["model"].as_str()?.to_owned();
             let efforts = m["supportedReasoningEfforts"].as_array().into_iter().flatten().filter_map(|e| e["reasoningEffort"].as_str().map(str::to_owned)).collect();
-            Some(ModelChoice { label: m["displayName"].as_str().unwrap_or(&value).to_owned(), resolved: None, value, efforts })
+            Some(ModelChoice { label: m["displayName"].as_str().unwrap_or(&value).to_owned(), resolved: None, value, efforts, runs: None })
         })
         .collect()
 }
@@ -445,6 +445,13 @@ impl Fold {
                 (vec![id.to_owned()], Signal::None)
             }
             "turn/plan/updated" => (plan(items, params).into_iter().collect(), Signal::None),
+            // `last` is the newest model call, whose tokens are what the context holds now; `total` sums every call.
+            "thread/tokenUsage/updated" => {
+                let usage = &params["tokenUsage"];
+                self.news.context_used = usage["last"]["totalTokens"].as_u64();
+                self.news.context_window = usage["modelContextWindow"].as_u64();
+                (Vec::new(), Signal::None)
+            }
             "turn/started" => {
                 self.turn = params["turn"]["id"].as_str().map(str::to_owned);
                 (Vec::new(), Signal::None)
@@ -1248,6 +1255,17 @@ mod tests {
         assert_eq!(signal, Signal::TurnDone { error: Some("quota".into()) });
         let (_, _, out) = run(&mut fold, &mut items, json!({"method": "account/chatgptAuthTokens/refresh", "id": 7, "params": {}}));
         assert_eq!((out[0]["id"].as_u64(), out[0]["error"]["code"].as_i64()), (Some(7), Some(-32601)), "an unknown request is refused, not left hanging");
+    }
+
+    #[test]
+    fn token_usage_names_the_context_of_the_last_call_and_the_window() {
+        let mut fold = Fold::new(None, "/w", "codex");
+        let mut items = Transcript::default();
+        let breakdown = |total: u64| json!({"totalTokens": total, "inputTokens": total, "cachedInputTokens": 0, "outputTokens": 0, "reasoningOutputTokens": 0});
+        let usage = json!({"threadId": "th", "turnId": "tu", "tokenUsage": {"total": breakdown(90000), "last": breakdown(41000), "modelContextWindow": 258400}});
+        run(&mut fold, &mut items, json!({"method": "thread/tokenUsage/updated", "params": usage}));
+        let news = fold.take_news();
+        assert_eq!((news.context_used, news.context_window), (Some(41000), Some(258400)));
     }
 
     #[test]

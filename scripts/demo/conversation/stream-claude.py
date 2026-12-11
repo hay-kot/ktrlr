@@ -83,6 +83,21 @@ ANSWER = (
 ).split(" ")
 
 
+# The context each answer reports, growing turn by turn as claude's does: the prompt tokens of the main thread's last
+# call on its assistant records, and the model's window in the result's `modelUsage`.
+context_tokens = [31400]
+WINDOW = 200000
+
+
+def usage():
+    context_tokens[0] += 6800
+    return {"input_tokens": 4, "cache_creation_input_tokens": 2200, "cache_read_input_tokens": context_tokens[0] - 2204, "output_tokens": 120}
+
+
+def result(session_id, text):
+    out({"type": "result", "subtype": "success", "is_error": False, "result": text, "session_id": session_id, "modelUsage": {"claude-opus-demo": {"contextWindow": WINDOW}}})
+
+
 def turn(session_id):
     message = f"msg_{uuid.uuid4().hex[:12]}"
     event({"type": "message_start", "message": {"id": message}})
@@ -107,8 +122,8 @@ def turn(session_id):
     event({"type": "message_start", "message": {"id": answer}})
     wait(0.5)
     stream_block(0, "text", [w + " " for w in ANSWER], 0.07, "text", "text_delta")
-    out({"type": "assistant", "session_id": session_id, "message": {"id": answer, "content": [{"type": "text", "text": " ".join(ANSWER)}]}})
-    out({"type": "result", "subtype": "success", "is_error": False, "result": " ".join(ANSWER), "session_id": session_id})
+    out({"type": "assistant", "session_id": session_id, "message": {"id": answer, "model": "claude-opus-demo", "usage": usage(), "content": [{"type": "text", "text": " ".join(ANSWER)}]}})
+    result(session_id, " ".join(ANSWER))
 
 
 SKILL_BODY = """Base directory for this skill: /home/demo/code/api/.claude/skills/release-notes
@@ -139,8 +154,8 @@ def answer_with(session_id, words):
     event({"type": "message_start", "message": {"id": answer}})
     wait(0.5)
     stream_block(0, "text", [w + " " for w in words], 0.07, "text", "text_delta")
-    out({"type": "assistant", "session_id": session_id, "message": {"id": answer, "content": [{"type": "text", "text": " ".join(words)}]}})
-    out({"type": "result", "subtype": "success", "is_error": False, "result": " ".join(words), "session_id": session_id})
+    out({"type": "assistant", "session_id": session_id, "message": {"id": answer, "model": "claude-opus-demo", "usage": usage(), "content": [{"type": "text", "text": " ".join(words)}]}})
+    result(session_id, " ".join(words))
 
 
 def skill_turn(session_id):
@@ -327,6 +342,7 @@ def approved(session_id, tool, response):
 
 
 MODELS = [
+    {"value": "default", "resolvedModel": "claude-opus-demo", "displayName": "Default (recommended)", "description": "Opus 5 \u00b7 Best for everyday, complex tasks", "supportsEffort": True, "supportedEffortLevels": ["low", "medium", "high", "xhigh"]},
     {"value": "opus", "resolvedModel": "claude-opus-demo", "displayName": "Opus 5", "supportsEffort": True, "supportedEffortLevels": ["low", "medium", "high", "xhigh"]},
     {"value": "sonnet", "resolvedModel": "claude-sonnet-demo", "displayName": "Sonnet 5", "supportsEffort": True, "supportedEffortLevels": ["low", "medium", "high"]},
     {"value": "haiku", "resolvedModel": "claude-haiku-demo", "displayName": "Haiku 4", "supportsEffort": False},
@@ -379,7 +395,7 @@ def main():
     args = sys.argv[1:]
     session_id = next((args[i + 1] for i, a in enumerate(args[:-1]) if a in ("--session-id", "--resume")), str(uuid.uuid4()))
     mode = next((args[i + 1] for i, a in enumerate(args[:-1]) if a == "--permission-mode"), "default")
-    model = next((args[i + 1] for i, a in enumerate(args[:-1]) if a == "--model"), "opus")
+    model = next((args[i + 1] for i, a in enumerate(args[:-1]) if a == "--model"), "default")
     out({"type": "system", "subtype": "init", "session_id": session_id, "permissionMode": mode, "model": next((m["resolvedModel"] for m in MODELS if model in (m["value"], m["resolvedModel"])), model)})
     keep_transcript(session_id)
     asking = None

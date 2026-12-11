@@ -41,10 +41,11 @@ use store::{HistoryMeta, TranscriptStore};
 
 use core_client::types::{Labels, Terminal};
 use ktrlr_ops::agent::conversation::{
-    AgentView, CONVERSATIONS_PROP, CommandChoice, ConversationAdopt, ConversationAdoptIn, ConversationAdoptOut, ConversationAnswer, ConversationAnswerIn, ConversationAttach, ConversationAttachIn,
-    ConversationAttached, ConversationClose, ConversationCloseIn, ConversationFiles, ConversationFilesIn, ConversationFilesOut, ConversationImage, ConversationImageIn, ConversationImageShow,
-    ConversationInterrupt, ConversationMode, ConversationModeIn, ConversationModel, ConversationModelIn, ConversationNew, ConversationNewIn, ConversationSend, ConversationSendIn, ConversationShell,
-    ConversationShow, ConversationStatus, ConversationSwitch, ConversationView, ConversationViewIn, EFFORT_PROP, Item, ItemKind, MODE_PROP, MODEL_PROP, ModeInfo, ModelChoice, ToolStatus, VIEW_PROP,
+    AgentView, CONVERSATIONS_PROP, CommandChoice, ContextUse, ConversationAdopt, ConversationAdoptIn, ConversationAdoptOut, ConversationAnswer, ConversationAnswerIn, ConversationAttach,
+    ConversationAttachIn, ConversationAttached, ConversationClose, ConversationCloseIn, ConversationFiles, ConversationFilesIn, ConversationFilesOut, ConversationImage, ConversationImageIn,
+    ConversationImageShow, ConversationInterrupt, ConversationMode, ConversationModeIn, ConversationModel, ConversationModelIn, ConversationNew, ConversationNewIn, ConversationSend,
+    ConversationSendIn, ConversationShell, ConversationShow, ConversationStatus, ConversationSwitch, ConversationView, ConversationViewIn, EFFORT_PROP, Item, ItemKind, MODE_PROP, MODEL_PROP,
+    ModeInfo, ModelChoice, ToolStatus, VIEW_PROP,
 };
 use ktrlr_ops::core::terminals::{SendText, SentOut};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
@@ -139,6 +140,11 @@ pub(crate) struct ModelNews {
     pub(crate) mode: Option<String>,
     /// A mode or model change the agent refused, with what it said.
     pub(crate) refused: Option<(Refused, String)>,
+    /// The tokens in the context as of the agent's last model call, and its model's context window.
+    pub(crate) context_used: Option<u64>,
+    pub(crate) context_window: Option<u64>,
+    /// The agent emptied its context (`/clear`), so the tokens it last reported no longer hold.
+    pub(crate) context_cleared: bool,
 }
 
 /// What an agent refused to change while it runs.
@@ -454,6 +460,10 @@ struct Conversation {
     /// The model and effort the running agent reported, for a session that never chose any.
     seen_model: Option<String>,
     seen_effort: Option<String>,
+    /// What the agent last reported of its context use. They stay across a restart of its process: the conversation
+    /// it resumes holds the same context.
+    context_used: Option<u64>,
+    context_window: Option<u64>,
     /// The person's `!command` that runs now (`conversation.shell`).
     shell: Option<shell::Running>,
     /// A daemon that took over a hosted agent replays what it said while no daemon read it: the records fold as they
@@ -858,6 +868,7 @@ fn view_of(state: &State, key: &ConvKey, session: &Session, agent: &str, with_it
         model: settings.model.map(str::to_owned).or_else(|| conversation.and_then(|c| c.seen_model.clone())),
         effort: settings.effort.map(str::to_owned).or_else(|| conversation.and_then(|c| c.seen_effort.clone())),
         models: conversation.map(|c| c.models.clone()).unwrap_or_default(),
+        context: conversation.and_then(|c| ContextUse::of(c.context_used?, c.context_window?)),
         commands: conversation.map(|c| with_terminal_commands(c.commands.clone(), c.agent)).unwrap_or_default(),
     }
 }
@@ -1766,6 +1777,16 @@ fn keep_news(conversation: &mut Conversation, news: ModelNews) -> bool {
         moved = true;
     }
     for (seen, new) in [(&mut conversation.seen_model, news.model), (&mut conversation.seen_effort, news.effort)] {
+        if new.is_some() && *seen != new {
+            *seen = new;
+            moved = true;
+        }
+    }
+    if news.context_cleared && conversation.context_used.is_some() {
+        conversation.context_used = None;
+        moved = true;
+    }
+    for (seen, new) in [(&mut conversation.context_used, news.context_used), (&mut conversation.context_window, news.context_window)] {
         if new.is_some() && *seen != new {
             *seen = new;
             moved = true;

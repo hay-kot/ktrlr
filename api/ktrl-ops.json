@@ -3113,6 +3113,36 @@
             ],
             "type": "object"
           },
+          "ContextUse": {
+            "description": "How much of its context window the conversation fills, as the agent last reported it.",
+            "properties": {
+              "percent": {
+                "description": "`used` as a percent of `window`, 0 to 100.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "used": {
+                "description": "Tokens in the context: the prompt of the agent's last model call.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "window": {
+                "description": "The model's context window in tokens.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "used",
+              "window",
+              "percent"
+            ],
+            "type": "object"
+          },
           "ConversationStatus": {
             "description": "What the conversation runtime is doing.",
             "oneOf": [
@@ -3414,6 +3444,13 @@
                   "null"
                 ]
               },
+              "runs": {
+                "description": "The name of the model this choice runs, when `label` does not say it: claude's `default` (\"Default\n(recommended)\") runs Opus 5.5. Absent from an older daemon.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "value": {
                 "description": "What `conversation.model` takes and the CLI's `--model` names: claude's alias (`opus`), codex's model id, pi's `provider/id`.",
                 "type": "string"
@@ -3578,6 +3615,17 @@
               "$ref": "#/$defs/CommandChoice"
             },
             "type": "array"
+          },
+          "context": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ContextUse"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How full the context window is, as the running agent reported it (claude's usage, codex's token usage, pi's\nsession stats); absent until it has reported both the tokens and the window, and from an older daemon."
           },
           "effort": {
             "description": "The agent's effort level (thinking level), as its CLI names it; absent until chosen or reported.",
@@ -3827,6 +3875,36 @@
             ],
             "type": "object"
           },
+          "ContextUse": {
+            "description": "How much of its context window the conversation fills, as the agent last reported it.",
+            "properties": {
+              "percent": {
+                "description": "`used` as a percent of `window`, 0 to 100.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "used": {
+                "description": "Tokens in the context: the prompt of the agent's last model call.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "window": {
+                "description": "The model's context window in tokens.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "used",
+              "window",
+              "percent"
+            ],
+            "type": "object"
+          },
           "ConversationStatus": {
             "description": "What the conversation runtime is doing.",
             "oneOf": [
@@ -4128,6 +4206,13 @@
                   "null"
                 ]
               },
+              "runs": {
+                "description": "The name of the model this choice runs, when `label` does not say it: claude's `default` (\"Default\n(recommended)\") runs Opus 5.5. Absent from an older daemon.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "value": {
                 "description": "What `conversation.model` takes and the CLI's `--model` names: claude's alias (`opus`), codex's model id, pi's `provider/id`.",
                 "type": "string"
@@ -4292,6 +4377,17 @@
               "$ref": "#/$defs/CommandChoice"
             },
             "type": "array"
+          },
+          "context": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ContextUse"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How full the context window is, as the running agent reported it (claude's usage, codex's token usage, pi's\nsession stats); absent until it has reported both the tokens and the window, and from an older daemon."
           },
           "effort": {
             "description": "The agent's effort level (thinking level), as its CLI names it; absent until chosen or reported.",
@@ -4627,6 +4723,36 @@
             ],
             "type": "object"
           },
+          "ContextUse": {
+            "description": "How much of its context window the conversation fills, as the agent last reported it.",
+            "properties": {
+              "percent": {
+                "description": "`used` as a percent of `window`, 0 to 100.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "used": {
+                "description": "Tokens in the context: the prompt of the agent's last model call.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "window": {
+                "description": "The model's context window in tokens.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "used",
+              "window",
+              "percent"
+            ],
+            "type": "object"
+          },
           "ConversationStatus": {
             "description": "What the conversation runtime is doing.",
             "oneOf": [
@@ -4928,6 +5054,13 @@
                   "null"
                 ]
               },
+              "runs": {
+                "description": "The name of the model this choice runs, when `label` does not say it: claude's `default` (\"Default\n(recommended)\") runs Opus 5.5. Absent from an older daemon.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "value": {
                 "description": "What `conversation.model` takes and the CLI's `--model` names: claude's alias (`opus`), codex's model id, pi's `provider/id`.",
                 "type": "string"
@@ -5092,6 +5225,17 @@
               "$ref": "#/$defs/CommandChoice"
             },
             "type": "array"
+          },
+          "context": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ContextUse"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How full the context window is, as the running agent reported it (claude's usage, codex's token usage, pi's\nsession stats); absent until it has reported both the tokens and the window, and from an older daemon."
           },
           "effort": {
             "description": "The agent's effort level (thinking level), as its CLI names it; absent until chosen or reported.",
@@ -5282,6 +5426,36 @@
             ],
             "type": "object"
           },
+          "ContextUse": {
+            "description": "How much of its context window the conversation fills, as the agent last reported it.",
+            "properties": {
+              "percent": {
+                "description": "`used` as a percent of `window`, 0 to 100.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "used": {
+                "description": "Tokens in the context: the prompt of the agent's last model call.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "window": {
+                "description": "The model's context window in tokens.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "used",
+              "window",
+              "percent"
+            ],
+            "type": "object"
+          },
           "ConversationStatus": {
             "description": "What the conversation runtime is doing.",
             "oneOf": [
@@ -5583,6 +5757,13 @@
                   "null"
                 ]
               },
+              "runs": {
+                "description": "The name of the model this choice runs, when `label` does not say it: claude's `default` (\"Default\n(recommended)\") runs Opus 5.5. Absent from an older daemon.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "value": {
                 "description": "What `conversation.model` takes and the CLI's `--model` names: claude's alias (`opus`), codex's model id, pi's `provider/id`.",
                 "type": "string"
@@ -5747,6 +5928,17 @@
               "$ref": "#/$defs/CommandChoice"
             },
             "type": "array"
+          },
+          "context": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ContextUse"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How full the context window is, as the running agent reported it (claude's usage, codex's token usage, pi's\nsession stats); absent until it has reported both the tokens and the window, and from an older daemon."
           },
           "effort": {
             "description": "The agent's effort level (thinking level), as its CLI names it; absent until chosen or reported.",
@@ -5946,6 +6138,36 @@
             ],
             "type": "object"
           },
+          "ContextUse": {
+            "description": "How much of its context window the conversation fills, as the agent last reported it.",
+            "properties": {
+              "percent": {
+                "description": "`used` as a percent of `window`, 0 to 100.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "used": {
+                "description": "Tokens in the context: the prompt of the agent's last model call.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "window": {
+                "description": "The model's context window in tokens.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "used",
+              "window",
+              "percent"
+            ],
+            "type": "object"
+          },
           "ConversationStatus": {
             "description": "What the conversation runtime is doing.",
             "oneOf": [
@@ -6247,6 +6469,13 @@
                   "null"
                 ]
               },
+              "runs": {
+                "description": "The name of the model this choice runs, when `label` does not say it: claude's `default` (\"Default\n(recommended)\") runs Opus 5.5. Absent from an older daemon.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "value": {
                 "description": "What `conversation.model` takes and the CLI's `--model` names: claude's alias (`opus`), codex's model id, pi's `provider/id`.",
                 "type": "string"
@@ -6411,6 +6640,17 @@
               "$ref": "#/$defs/CommandChoice"
             },
             "type": "array"
+          },
+          "context": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ContextUse"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How full the context window is, as the running agent reported it (claude's usage, codex's token usage, pi's\nsession stats); absent until it has reported both the tokens and the window, and from an older daemon."
           },
           "effort": {
             "description": "The agent's effort level (thinking level), as its CLI names it; absent until chosen or reported.",
@@ -6600,6 +6840,36 @@
             ],
             "type": "object"
           },
+          "ContextUse": {
+            "description": "How much of its context window the conversation fills, as the agent last reported it.",
+            "properties": {
+              "percent": {
+                "description": "`used` as a percent of `window`, 0 to 100.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "used": {
+                "description": "Tokens in the context: the prompt of the agent's last model call.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "window": {
+                "description": "The model's context window in tokens.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "used",
+              "window",
+              "percent"
+            ],
+            "type": "object"
+          },
           "ConversationStatus": {
             "description": "What the conversation runtime is doing.",
             "oneOf": [
@@ -6901,6 +7171,13 @@
                   "null"
                 ]
               },
+              "runs": {
+                "description": "The name of the model this choice runs, when `label` does not say it: claude's `default` (\"Default\n(recommended)\") runs Opus 5.5. Absent from an older daemon.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "value": {
                 "description": "What `conversation.model` takes and the CLI's `--model` names: claude's alias (`opus`), codex's model id, pi's `provider/id`.",
                 "type": "string"
@@ -7065,6 +7342,17 @@
               "$ref": "#/$defs/CommandChoice"
             },
             "type": "array"
+          },
+          "context": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ContextUse"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How full the context window is, as the running agent reported it (claude's usage, codex's token usage, pi's\nsession stats); absent until it has reported both the tokens and the window, and from an older daemon."
           },
           "effort": {
             "description": "The agent's effort level (thinking level), as its CLI names it; absent until chosen or reported.",
@@ -7262,6 +7550,36 @@
             ],
             "type": "object"
           },
+          "ContextUse": {
+            "description": "How much of its context window the conversation fills, as the agent last reported it.",
+            "properties": {
+              "percent": {
+                "description": "`used` as a percent of `window`, 0 to 100.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "used": {
+                "description": "Tokens in the context: the prompt of the agent's last model call.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "window": {
+                "description": "The model's context window in tokens.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "used",
+              "window",
+              "percent"
+            ],
+            "type": "object"
+          },
           "ConversationStatus": {
             "description": "What the conversation runtime is doing.",
             "oneOf": [
@@ -7563,6 +7881,13 @@
                   "null"
                 ]
               },
+              "runs": {
+                "description": "The name of the model this choice runs, when `label` does not say it: claude's `default` (\"Default\n(recommended)\") runs Opus 5.5. Absent from an older daemon.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "value": {
                 "description": "What `conversation.model` takes and the CLI's `--model` names: claude's alias (`opus`), codex's model id, pi's `provider/id`.",
                 "type": "string"
@@ -7727,6 +8052,17 @@
               "$ref": "#/$defs/CommandChoice"
             },
             "type": "array"
+          },
+          "context": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ContextUse"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How full the context window is, as the running agent reported it (claude's usage, codex's token usage, pi's\nsession stats); absent until it has reported both the tokens and the window, and from an older daemon."
           },
           "effort": {
             "description": "The agent's effort level (thinking level), as its CLI names it; absent until chosen or reported.",
@@ -7917,6 +8253,36 @@
             ],
             "type": "object"
           },
+          "ContextUse": {
+            "description": "How much of its context window the conversation fills, as the agent last reported it.",
+            "properties": {
+              "percent": {
+                "description": "`used` as a percent of `window`, 0 to 100.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "used": {
+                "description": "Tokens in the context: the prompt of the agent's last model call.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "window": {
+                "description": "The model's context window in tokens.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "used",
+              "window",
+              "percent"
+            ],
+            "type": "object"
+          },
           "ConversationStatus": {
             "description": "What the conversation runtime is doing.",
             "oneOf": [
@@ -8218,6 +8584,13 @@
                   "null"
                 ]
               },
+              "runs": {
+                "description": "The name of the model this choice runs, when `label` does not say it: claude's `default` (\"Default\n(recommended)\") runs Opus 5.5. Absent from an older daemon.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "value": {
                 "description": "What `conversation.model` takes and the CLI's `--model` names: claude's alias (`opus`), codex's model id, pi's `provider/id`.",
                 "type": "string"
@@ -8382,6 +8755,17 @@
               "$ref": "#/$defs/CommandChoice"
             },
             "type": "array"
+          },
+          "context": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ContextUse"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How full the context window is, as the running agent reported it (claude's usage, codex's token usage, pi's\nsession stats); absent until it has reported both the tokens and the window, and from an older daemon."
           },
           "effort": {
             "description": "The agent's effort level (thinking level), as its CLI names it; absent until chosen or reported.",
@@ -8567,6 +8951,36 @@
             ],
             "type": "object"
           },
+          "ContextUse": {
+            "description": "How much of its context window the conversation fills, as the agent last reported it.",
+            "properties": {
+              "percent": {
+                "description": "`used` as a percent of `window`, 0 to 100.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "used": {
+                "description": "Tokens in the context: the prompt of the agent's last model call.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "window": {
+                "description": "The model's context window in tokens.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "used",
+              "window",
+              "percent"
+            ],
+            "type": "object"
+          },
           "ConversationStatus": {
             "description": "What the conversation runtime is doing.",
             "oneOf": [
@@ -8868,6 +9282,13 @@
                   "null"
                 ]
               },
+              "runs": {
+                "description": "The name of the model this choice runs, when `label` does not say it: claude's `default` (\"Default\n(recommended)\") runs Opus 5.5. Absent from an older daemon.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "value": {
                 "description": "What `conversation.model` takes and the CLI's `--model` names: claude's alias (`opus`), codex's model id, pi's `provider/id`.",
                 "type": "string"
@@ -9032,6 +9453,17 @@
               "$ref": "#/$defs/CommandChoice"
             },
             "type": "array"
+          },
+          "context": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ContextUse"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How full the context window is, as the running agent reported it (claude's usage, codex's token usage, pi's\nsession stats); absent until it has reported both the tokens and the window, and from an older daemon."
           },
           "effort": {
             "description": "The agent's effort level (thinking level), as its CLI names it; absent until chosen or reported.",
@@ -9243,6 +9675,36 @@
             ],
             "type": "object"
           },
+          "ContextUse": {
+            "description": "How much of its context window the conversation fills, as the agent last reported it.",
+            "properties": {
+              "percent": {
+                "description": "`used` as a percent of `window`, 0 to 100.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "used": {
+                "description": "Tokens in the context: the prompt of the agent's last model call.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "window": {
+                "description": "The model's context window in tokens.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "used",
+              "window",
+              "percent"
+            ],
+            "type": "object"
+          },
           "ConversationStatus": {
             "description": "What the conversation runtime is doing.",
             "oneOf": [
@@ -9544,6 +10006,13 @@
                   "null"
                 ]
               },
+              "runs": {
+                "description": "The name of the model this choice runs, when `label` does not say it: claude's `default` (\"Default\n(recommended)\") runs Opus 5.5. Absent from an older daemon.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "value": {
                 "description": "What `conversation.model` takes and the CLI's `--model` names: claude's alias (`opus`), codex's model id, pi's `provider/id`.",
                 "type": "string"
@@ -9708,6 +10177,17 @@
               "$ref": "#/$defs/CommandChoice"
             },
             "type": "array"
+          },
+          "context": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ContextUse"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How full the context window is, as the running agent reported it (claude's usage, codex's token usage, pi's\nsession stats); absent until it has reported both the tokens and the window, and from an older daemon."
           },
           "effort": {
             "description": "The agent's effort level (thinking level), as its CLI names it; absent until chosen or reported.",

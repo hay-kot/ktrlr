@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use crate::conversation_attachments::{self as attach, Chips};
 use crate::conversation_completions as completions;
+mod context_meter;
 mod session_info;
 mod todos;
 use crate::daemon;
@@ -90,8 +91,8 @@ const SEND: f32 = 28.0;
 
 /// The composer's bottom row: its controls (+, model, mode) at the left, the send button at the right. The controls
 /// are shorter than the send button and sit on its bottom edge (Hayden, t-tnp26qrl).
-fn control_row(controls: impl IntoIterator<Item = AnyElement>, send: AnyElement) -> gpui::Div {
-    div().flex().items_end().gap(z(space::HAIR)).children(controls).child(div().flex_1()).child(send)
+fn control_row(controls: impl IntoIterator<Item = AnyElement>, meter: Option<AnyElement>, send: AnyElement) -> gpui::Div {
+    div().flex().items_end().gap(z(space::HAIR)).children(controls).child(div().flex_1()).children(meter).child(send)
 }
 
 /// The one inset of a run (Hayden on t-x3z7psac: one inset for the whole run): its cards, their bodies and a
@@ -2282,6 +2283,7 @@ impl ConversationView {
             .child(div().min_w_0().px(z(4.0)).text_size(z(tokens::text::FIELD)).child(Textarea::new(&self.composer)))
             .child(control_row(
                 std::iter::once(self.attach_button(can_write, cx)).chain((!agent.is_empty()).then(|| self.model_chip(view, can_write, cx))).chain(self.mode_chip(view, can_write, cx)),
+                context_meter::meter(view),
                 self.send_button(can_write, cx).into_any_element(),
             ))
     }
@@ -2903,11 +2905,21 @@ fn effort_label(level: &str) -> String {
     chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
 }
 
+/// A listed model's name: its label, or for an alias whose label does not name its model ("Default (recommended)"),
+/// the label's first words with the model the agent says it runs: "Default (Opus 5.5)".
+fn choice_label(choice: &Value) -> Option<String> {
+    let label = choice["label"].as_str()?;
+    Some(match choice["runs"].as_str() {
+        Some(runs) => format!("{} ({runs})", label.split_once(" (").map_or(label, |(head, _)| head)),
+        None => label.to_owned(),
+    })
+}
+
 /// The chip's words: "Opus 4.8 \u{b7} High". The model's name is the listed one, or the agent's own word for it when it
 /// is not listed; the effort is left out when none is known.
 fn model_label(view: &Value) -> SharedString {
-    let name = match (current_choice(view).and_then(|c| c["label"].as_str()), view["model"].as_str()) {
-        (Some(label), _) => label.to_owned(),
+    let name = match (current_choice(view).and_then(choice_label), view["model"].as_str()) {
+        (Some(label), _) => label,
         (None, Some(model)) => model.to_owned(),
         (None, None) => "Model".to_owned(),
     };
@@ -2939,7 +2951,7 @@ fn model_entries(view: &Value) -> Vec<ui::MenuEntry> {
     let current = current_choice(view);
     let mut entries: Vec<ui::MenuEntry> = model_choices(view)
         .iter()
-        .filter_map(|m| Some(ui::MenuEntry::item(format!("model:{}", m["value"].as_str()?), m["label"].as_str()?.to_owned(), None, current.is_some_and(|c| c["value"] == m["value"]))))
+        .filter_map(|m| Some(ui::MenuEntry::item(format!("model:{}", m["value"].as_str()?), choice_label(m)?, None, current.is_some_and(|c| c["value"] == m["value"]))))
         .collect();
     let efforts: Vec<&str> = current.and_then(|c| c["efforts"].as_array()).into_iter().flatten().filter_map(Value::as_str).collect();
     if !efforts.is_empty() {
@@ -3143,6 +3155,25 @@ mod tests {
         assert!(super::model_tip(&json!({"status": "stopped", "error": "claude: not found"}), true).contains("claude: not found"), "a failed start says why");
         assert!(super::model_tip(&json!({"status": "idle"}), true).contains("didn't list"));
         assert!(super::model_tip(&claude_models(), false).contains("switch to the conversation view"));
+    }
+
+    #[test]
+    fn an_alias_that_does_not_name_its_model_shows_the_model_the_agent_says_it_runs() {
+        let view = json!({"model": "claude-opus-5-5", "models": [
+            {"value": "default", "label": "Default (recommended)", "resolved": "claude-opus-5-5", "runs": "Opus 5.5"},
+            {"value": "opus", "label": "Opus 5.5", "resolved": "claude-opus-5-5"}
+        ]});
+        assert_eq!(model_label(&view), "Default (Opus 5.5)", "the running id finds the first listed choice, the default");
+        let labels: Vec<String> = model_entries(&view)
+            .iter()
+            .filter_map(|e| match e {
+                crate::ui::MenuEntry::Item { label, .. } => Some(label.to_string()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(labels, ["Default (Opus 5.5)", "Opus 5.5"]);
+        let unnamed = json!({"model": "default", "models": [{"value": "default", "label": "Default (recommended)"}]});
+        assert_eq!(model_label(&unnamed), "Default (recommended)", "an agent that does not say keeps its label");
     }
 
     #[test]
@@ -3530,7 +3561,7 @@ mod tests {
             use gpui::{InteractiveElement as _, IntoElement as _, ParentElement as _, Styled as _, div, px};
             let control = |name: &'static str| div().debug_selector(move || name.into()).w(px(40.0)).h(px(20.0)).into_any_element();
             let send = div().debug_selector(|| "send".into()).size(px(super::SEND)).into_any_element();
-            div().w(px(480.0)).child(super::control_row([control("attach"), control("model")], send))
+            div().w(px(480.0)).child(super::control_row([control("attach"), control("model")], Some(control("context")), send))
         }
     }
 
@@ -3541,7 +3572,7 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let send = cx.debug_bounds("send").expect("send drawn");
-        for name in ["attach", "model"] {
+        for name in ["attach", "model", "context"] {
             let control = cx.debug_bounds(name).expect("control drawn");
             assert_eq!(control.bottom(), send.bottom(), "{name} shares the send button's bottom edge");
             assert!(control.top() > send.top(), "{name} is shorter than the send button");

@@ -132,7 +132,11 @@ fn models_of(response: &Value) -> Vec<ModelChoice> {
         .filter_map(|m| {
             let value = m["value"].as_str()?.to_owned();
             let efforts = if m["supportsEffort"] == true { m["supportedEffortLevels"].as_array().into_iter().flatten().filter_map(|e| e.as_str().map(str::to_owned)).collect() } else { Vec::new() };
-            Some(ModelChoice { label: m["displayName"].as_str().unwrap_or(&value).to_owned(), resolved: m["resolvedModel"].as_str().map(str::to_owned), value, efforts })
+            // claude names the model an alias runs only in its description: "Opus 5.5 · Best for everyday, complex tasks"
+            // for `default` ("Default (recommended)").
+            let label = m["displayName"].as_str().unwrap_or(&value).to_owned();
+            let runs = m["description"].as_str().and_then(|d| d.split_once(" \u{b7} ")).map(|(name, _)| name.trim().to_owned()).filter(|name| !name.is_empty() && !label.contains(name.as_str()));
+            Some(ModelChoice { label, resolved: m["resolvedModel"].as_str().map(str::to_owned), value, efforts, runs })
         })
         .collect()
 }
@@ -442,6 +446,8 @@ pub(crate) struct Fold {
     commands: std::collections::HashMap<String, String>,
     /// Subagent calls claude runs in the background, by tool use id, until their `task_notification`.
     background: std::collections::HashSet<String>,
+    /// The model of the main thread's last model call, whose entry in a `result`'s `modelUsage` has its context window.
+    main_model: Option<String>,
 }
 
 impl Fold {
@@ -527,6 +533,38 @@ impl Fold {
         Some(id.to_owned())
     }
 
+    /// The context a main-thread model call sent: its prompt, cached or not. A subagent's calls fill its own context,
+    /// and claude's `<synthetic>` records made no call.
+    fn count_context(&mut self, record: &Value) {
+        let message = &record["message"];
+        let Some(model) = message["model"].as_str().filter(|m| !m.starts_with('<')) else { return };
+        if !record["parent_tool_use_id"].is_null() || record["isSidechain"] == true {
+            return;
+        }
+        let usage = &message["usage"];
+        let used: u64 = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"].iter().filter_map(|k| usage[*k].as_u64()).sum();
+        if used > 0 {
+            self.news.context_used = Some(used);
+            self.main_model = Some(model.to_owned());
+        }
+    }
+
+    /// The context window of the main thread's model, from a `result`'s `modelUsage` (keyed by model id, with each
+    /// subagent's model beside it).
+    fn context_window(&self, usage: &Value) -> Option<u64> {
+        let usage = usage.as_object()?;
+        let window = |entry: &Value| entry["contextWindow"].as_u64().filter(|w| *w > 0);
+        if let Some(model) = &self.main_model
+            && let Some(entry) = usage.iter().find(|(id, _)| *id == model || model.starts_with(id.as_str())).map(|(_, e)| e)
+        {
+            return window(entry);
+        }
+        match usage.values().collect::<Vec<_>>().as_slice() {
+            [only] => window(only),
+            _ => None,
+        }
+    }
+
     fn count_tokens(&self, items: &mut Transcript, id: &str, tokens: Option<u64>) -> Option<String> {
         let tokens = tokens?;
         let tool = items.get_mut(id)?.tool.as_mut()?;
@@ -589,17 +627,22 @@ impl Fold {
             "conversation_reset" => {
                 let id = record["uuid"].as_str().or(record["new_conversation_id"].as_str()).unwrap_or("cleared").to_owned();
                 let changed = cleared(items, &id);
+                self.news.context_cleared = true;
                 match record["new_conversation_id"].as_str() {
                     Some(next) => (changed, Signal::SessionId(next.to_owned())),
                     None => (changed, Signal::None),
                 }
             }
             "stream_event" => (self.stream(items, &record["event"]), Signal::None),
-            "assistant" => (self.assistant(items, record), Signal::None),
+            "assistant" => {
+                self.count_context(record);
+                (self.assistant(items, record), Signal::None)
+            }
             "user" => (self.skill(items, record).unwrap_or_else(|| user(items, record)), Signal::None),
             "attachment" => (queued(items, record), Signal::None),
             "result" => {
                 self.turn_open = false;
+                self.news.context_window = self.context_window(&record["modelUsage"]);
                 let error = (record["is_error"] == true || record["subtype"] != "success").then(|| record["result"].as_str().or(record["subtype"].as_str()).unwrap_or("the turn failed").to_owned());
                 (Vec::new(), Signal::TurnDone { error })
             }
@@ -1782,16 +1825,45 @@ mod tests {
         let mut fold = Fold::default();
         let mut items = Transcript::default();
         let reply = json!({"type": "control_response", "response": {"subtype": "success", "request_id": "init-1", "response": {"models": [
-            {"value": "default", "resolvedModel": "claude-opus-4-8", "displayName": "Opus 4.8", "supportsEffort": true, "supportedEffortLevels": ["low", "high"]},
-            {"value": "haiku", "resolvedModel": "claude-haiku-4", "displayName": "Haiku 4", "supportsEffort": false},
+            {"value": "default", "resolvedModel": "claude-opus-4-8", "displayName": "Default (recommended)", "description": "Opus 4.8 \u{b7} Best for everyday, complex tasks", "supportsEffort": true, "supportedEffortLevels": ["low", "high"]},
+            {"value": "opus", "resolvedModel": "claude-opus-4-8", "displayName": "Opus 4.8", "description": "For complex work"},
+            {"value": "haiku", "resolvedModel": "claude-haiku-4", "displayName": "Haiku 4", "description": "Haiku 4 \u{b7} Fastest", "supportsEffort": false},
             {"value": "old", "displayName": "Old", "overflow": true}
         ]}}});
         fold.apply(&mut items, &reply);
         fold.apply(&mut items, &json!({"type": "system", "subtype": "init", "session_id": "s", "model": "claude-opus-4-8"}));
         let models = fold.news.models.take().unwrap();
-        assert_eq!(models.iter().map(|m| (m.value.as_str(), m.label.as_str(), m.efforts.len())).collect::<Vec<_>>(), [("default", "Opus 4.8", 2), ("haiku", "Haiku 4", 0)]);
+        assert_eq!(
+            models.iter().map(|m| (m.value.as_str(), m.label.as_str(), m.efforts.len())).collect::<Vec<_>>(),
+            [("default", "Default (recommended)", 2), ("opus", "Opus 4.8", 0), ("haiku", "Haiku 4", 0)]
+        );
         assert_eq!(models[0].resolved.as_deref(), Some("claude-opus-4-8"));
+        let runs: Vec<Option<&str>> = models.iter().map(|m| m.runs.as_deref()).collect();
+        assert_eq!(runs, [Some("Opus 4.8"), None, None], "only a label that does not name its model gets the name the description leads with");
         assert_eq!(fold.news.model.as_deref(), Some("claude-opus-4-8"));
+    }
+
+    #[test]
+    fn the_main_threads_last_call_fills_the_context_and_the_result_names_its_window() {
+        let mut fold = Fold::default();
+        let mut items = Transcript::default();
+        let usage = |input: u64, created: u64, read: u64| json!({"input_tokens": input, "cache_creation_input_tokens": created, "cache_read_input_tokens": read, "output_tokens": 9});
+        fold.apply(&mut items, &json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": "m1", "model": "claude-opus-5-5", "content": [], "usage": usage(2, 1000, 29000)}}));
+        fold.apply(&mut items, &json!({"type": "assistant", "parent_tool_use_id": "task-1", "message": {"id": "m2", "model": "claude-haiku-5-5", "content": [], "usage": usage(5, 0, 90000)}}));
+        fold.apply(&mut items, &json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": "m3", "model": "<synthetic>", "content": [], "usage": usage(0, 0, 0)}}));
+        assert_eq!(fold.news.context_used, Some(30002), "a subagent's call and a synthetic record leave it alone");
+        fold.apply(
+            &mut items,
+            &json!({"type": "result", "subtype": "success", "modelUsage": {
+                "claude-haiku-5-5": {"contextWindow": 200000},
+                "claude-opus-5-5[1m]": {"contextWindow": 1000000}
+            }}),
+        );
+        assert_eq!(fold.news.context_window, None, "no entry names the main model and there are two");
+        fold.apply(&mut items, &json!({"type": "result", "subtype": "success", "modelUsage": {"claude-haiku-5-5": {"contextWindow": 200000}, "claude-opus-5-5": {"contextWindow": 1000000}}}));
+        assert_eq!(fold.news.context_window, Some(1000000));
+        fold.apply(&mut items, &json!({"type": "conversation_reset", "uuid": "c"}));
+        assert!(fold.news.context_cleared);
     }
 
     #[test]

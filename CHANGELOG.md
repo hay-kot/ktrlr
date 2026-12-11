@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Features
+
+- Conversation View shows how much of the agent's context window the conversation uses, as a small ring and a percent beside the send button. Hover it for the tokens. It works for claude, codex and pi, and shows once the agent reports its usage.
+
+#### Improvements
+
+- In Conversation View, claude's default model names the model it runs: **Default (Opus 5.5)** instead of **Default (recommended)**, on the model chip and in its menu.
+
 ## [0.1.249] - 2026-12-11
 
 ### Tasks

@@ -100,7 +100,7 @@ fn models_of(data: &Value) -> Vec<ModelChoice> {
         .flatten()
         .filter_map(|m| {
             let value = model_value(m)?;
-            Some(ModelChoice { label: m["name"].as_str().unwrap_or_else(|| m["id"].as_str().unwrap_or_default()).to_owned(), resolved: None, efforts: levels_of(m), value })
+            Some(ModelChoice { label: m["name"].as_str().unwrap_or_else(|| m["id"].as_str().unwrap_or_default()).to_owned(), resolved: None, efforts: levels_of(m), value, runs: None })
         })
         .collect()
 }
@@ -401,9 +401,9 @@ impl Fold {
 }
 
 impl FoldApi for Fold {
-    /// The records that ask pi for its model and its models.
+    /// The records that ask pi for its model, its models, its commands and how full its context is.
     fn start(&mut self) -> Vec<Value> {
-        vec![json!({ "id": "state-1", "type": "get_state" }), json!({ "id": "models-1", "type": "get_available_models" }), json!({ "id": "commands-1", "type": "get_commands" })]
+        vec![json!({ "id": "state-1", "type": "get_state" }), json!({ "id": "models-1", "type": "get_available_models" }), json!({ "id": "commands-1", "type": "get_commands" }), session_stats()]
     }
 
     /// The records that switch pi's model and thinking level, which it does at once. `model` is `provider/id`.
@@ -415,6 +415,9 @@ impl FoldApi for Fold {
         }
         if let Some(level) = effort {
             out.push(json!({ "id": format!("level-{}", self.requests), "type": "set_thinking_level", "level": level }));
+        }
+        if model.is_some() {
+            out.push(session_stats());
         }
         out
     }
@@ -447,9 +450,23 @@ impl FoldApi for Fold {
                 self.error = Some(record["finalError"].as_str().unwrap_or("pi gave up retrying").to_owned());
                 (Vec::new(), Signal::None)
             }
+            "compaction_end" => {
+                replies.push(session_stats());
+                (Vec::new(), Signal::None)
+            }
+            "response" if record["success"] == true && record["command"] == "get_session_stats" => {
+                let usage = &record["data"]["contextUsage"];
+                self.news.context_window = usage["contextWindow"].as_u64();
+                match usage["tokens"].as_u64() {
+                    Some(tokens) => self.news.context_used = Some(tokens),
+                    None => self.news.context_cleared = true,
+                }
+                (Vec::new(), Signal::None)
+            }
             "agent_settled" => {
                 self.running = false;
                 self.streaming = None;
+                replies.push(session_stats());
                 let error = self.error.take().filter(|_| record["aborted"] != true);
                 (Vec::new(), Signal::TurnDone { error })
             }
@@ -520,6 +537,12 @@ impl FoldApi for Fold {
     fn held_for(&self, _request: &str, _tool_input: Value) -> Value {
         Value::Null
     }
+}
+
+/// Asks pi how full the context is. pi counts it itself (`contextUsage`, the number its footer shows), so it is asked
+/// at start, after each run, after a compaction and after a model switch instead of summing usage here.
+fn session_stats() -> Value {
+    json!({ "id": "stats", "type": "get_session_stats" })
 }
 
 /// The pi session format the writer follows is version 3, as pi 1.7.0 writes it.
@@ -940,7 +963,7 @@ mod tests {
         assert_eq!((items.items[1].id.as_str(), items.items[1].text.as_str(), items.items[1].streaming), ("m2423:0", "Created `a.txt`.", false));
         assert_eq!(signals.last(), Some(&Signal::TurnDone { error: None }));
         assert!(signals[..signals.len() - 1].iter().all(|s| *s == Signal::None), "only the settle ends the turn: {signals:?}");
-        assert!(replies.is_empty(), "a status line needs no answer");
+        assert_eq!(replies, [session_stats()], "a status line needs no answer; the settle asks how full the context is");
     }
 
     #[test]
@@ -984,6 +1007,21 @@ mod tests {
         let (_, _, replies) =
             run(&[json!({"type":"extension_ui_request","id":"d1","method":"confirm","title":"Allow?"}), json!({"type":"extension_ui_request","id":"n1","method":"notify","message":"hi"})]);
         assert_eq!(replies, [json!({"type":"extension_ui_response","id":"d1","cancelled":true})]);
+    }
+
+    #[test]
+    fn pi_is_asked_how_full_its_context_is_after_each_run_and_its_answer_is_the_news() {
+        let mut fold = Fold::default();
+        let mut items = Transcript::default();
+        assert!(fold.start().iter().any(|r| r["type"] == "get_session_stats"));
+        let (_, _, replies) = fold.apply(&mut items, &json!({"type": "agent_settled"}));
+        assert_eq!(replies.iter().map(|r| r["type"].clone()).collect::<Vec<_>>(), [json!("get_session_stats")]);
+        let stats = |tokens: Value| json!({"type": "response", "command": "get_session_stats", "success": true, "data": {"contextUsage": {"tokens": tokens, "contextWindow": 200000, "percent": 30}}});
+        fold.apply(&mut items, &stats(json!(60000)));
+        let news = fold.take_news();
+        assert_eq!((news.context_used, news.context_window, news.context_cleared), (Some(60000), Some(200000), false));
+        fold.apply(&mut items, &stats(Value::Null));
+        assert!(fold.take_news().context_cleared, "pi has no count right after a compaction");
     }
 
     #[test]
