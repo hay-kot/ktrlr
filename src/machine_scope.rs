@@ -18,6 +18,23 @@ impl Scope {
     }
 }
 
+/// Whether the window lists one machine: lists then drop their machine labels, since every row is on it.
+pub fn one_machine() -> bool {
+    get().0.is_some()
+}
+
+/// The connection strip's line for the scoped machine while the daemon's link to it is down. None for every machine,
+/// for this computer, and while it answers.
+pub fn unreachable_line() -> Option<String> {
+    let machine = get().0.filter(|m| m != crate::daemon::LOCAL_MACHINE)?;
+    crate::daemon::with_machines(|m| {
+        m.items
+            .get(&machine)
+            .filter(|r| r["link"] != "connected")
+            .map(|r| crate::ui::connection_strip::line(crate::new_session::machine_label(&machine), r["error"].as_str().or(r["link"].as_str()).unwrap_or("offline")))
+    })
+}
+
 fn stored() -> Value {
     crate::mods::shared(KEY).unwrap_or(Value::Null)
 }

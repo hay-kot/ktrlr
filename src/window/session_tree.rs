@@ -430,6 +430,7 @@ impl AppWindow {
                     .pb(z(section_size::rows_end(!rows.is_empty())))
                     .child(self.measured(format!("{block}#rows"), body, cx)),
             )
+            .when(!narrow, |d| d.children(ui::connection_strip::strip(if chats { "chats-tree-strip" } else { "sessions-tree-strip" }, crate::machine_scope::unreachable_line().into_iter().collect())))
             .into_any_element()
     }
 
@@ -627,6 +628,9 @@ impl AppWindow {
         // Tasks of a machine that does not answer come from the hub's copy: the strip says so, under the list.
         let strip = crate::daemon::with_machines(|m| {
             let mut seen: Vec<&str> = entries.iter().map(|e| e.machine.as_str()).filter(|n| *n != crate::daemon::LOCAL_MACHINE).collect();
+            // The scoped machine's strip shows even with no rows: an empty list is why it is needed most.
+            let scoped = crate::machine_scope::get().0;
+            seen.extend(scoped.as_deref().filter(|n| *n != crate::daemon::LOCAL_MACHINE));
             seen.sort_unstable();
             seen.dedup();
             seen.into_iter()

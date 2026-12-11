@@ -17348,6 +17348,36 @@ mod tests {
     }
 
     #[test]
+    fn an_unreachable_scoped_machine_shows_the_strip_under_the_sessions_tree() {
+        in_own_process("scoped_machine_strip");
+    }
+
+    /// t-ot2x2ch6: scoped to a machine the daemon cannot reach, the Sessions tree says so in the strip under it, even
+    /// with no rows, and the strip goes when the machine answers or every machine is listed.
+    #[gpui::test]
+    fn scoped_machine_strip(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("scoped_machine_strip") {
+            return;
+        }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        crate::daemon::set_machines_for_test(vec![json!({ "name": "box", "link": "offline", "error": "ssh: timed out" })]);
+        crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "api", "state": "active", "path": "/r/app", "repo": "a/app", "machine": "local", "terminals": []})]);
+        let strip = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.debug_bounds("sessions-tree-strip").is_some()
+        };
+        assert!(!strip(cx), "All machines: no strip");
+        view.update_in(cx, |this, window, cx| this.run_as("machine.scope", json!({ "machine": "box" }), false, window, cx));
+        assert!(strip(cx), "box does not answer");
+        assert!(view.update(cx, |this, _| this.tree_sessions().is_empty()), "this computer's session is out of scope");
+        crate::daemon::set_machines_for_test(vec![json!({ "name": "box", "link": "connected" })]);
+        assert!(!strip(cx), "box answers");
+    }
+
+    #[test]
     fn new_chat_entry_points_start_chats() {
         in_own_process("new_chat_entry_points");
     }

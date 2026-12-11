@@ -154,7 +154,8 @@ export class TerminalRows {
         .child(div().min_w(0).truncate().text_color(p.focused ? t.focus : p.status === "idle" ? t.muted : t.foreground)
           .child(editing ? this.rename.field(t) : label(p)))
         .child(div().flex_1().min_w(0).truncate().text_right().text_size(TEXT.caption).text_color(t.dim).child(p.detail ?? ""))
-        .when(Boolean(p.machine), el => el.child(div().text_size(TEXT.caption).text_color(t.dim).child(p.machine)))
+        // Under a one-machine scope every row is on that machine: the picker names it.
+        .when(Boolean(p.machine) && scopeOf().length === 0, el => el.child(div().text_size(TEXT.caption).text_color(t.dim).child(p.machine)))
         .when(Boolean(p.status), el => el.child(mark(t, p.status, true)))
         .child(this.close(t, p, p.focused || this.hovered === p.pane));
     });

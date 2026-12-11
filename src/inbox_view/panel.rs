@@ -36,7 +36,8 @@ impl MachineEntry {
 
     /// The connection strip's lines, one per machine that gives no live rows.
     pub fn strip_lines(machines: &[MachineEntry]) -> Vec<String> {
-        machines.iter().filter_map(|m| m.problem().map(|why| ui::connection_strip::line(&machine_label(&m.name), &why))).collect()
+        let scope = crate::machine_scope::get();
+        machines.iter().filter(|m| scope.shows(Some(&m.name))).filter_map(|m| m.problem().map(|why| ui::connection_strip::line(&machine_label(&m.name), &why))).collect()
     }
 
     /// Why the machine gave no live rows, for the connection strip. None while it answers.
@@ -210,7 +211,7 @@ pub fn rows(listing: &Listing, filter: &Filter) -> Vec<PanelRow> {
         }
     }
     let mut out = Vec::new();
-    for name in names {
+    for name in names.into_iter().filter(|n| filter.in_scope(n)) {
         let unreachable = listing.machines.iter().find(|m| m.name == name).and_then(MachineEntry::problem).is_some();
         let mut mine: Vec<&InboxEntry> = listing.inboxes.iter().filter(|i| i.machine == name && i.passes(filter)).collect();
         if filtering && mine.is_empty() && !(unreachable && problems_show(name)) {
@@ -220,7 +221,9 @@ pub fn rows(listing: &Listing, filter: &Filter) -> Vec<PanelRow> {
             continue;
         }
         mine.sort_by_key(|i| i.position);
-        out.push(PanelRow::Machine { name: name.to_owned(), unreachable });
+        if !filter.one_machine() {
+            out.push(PanelRow::Machine { name: name.to_owned(), unreachable });
+        }
         let mut folders: Vec<&FolderEntry> = listing.folders.iter().filter(|f| f.machine == name).collect();
         folders.sort_by_key(|f| f.position);
         // A filter that hides none of this machine's inboxes (the Inbox view's own `kind:inbox`) leaves folds and empty folders as they are.
@@ -1194,6 +1197,21 @@ mod tests {
         assert_eq!(l.total_unread(&Filter::parse("team")), 120);
         assert_eq!(l.total_unread(&Filter::default()), 127);
         assert_eq!(Listing::default().total_unread(&Filter::default()), 0);
+    }
+
+    /// t-ot2x2ch6: under a one-machine scope only that machine's inboxes list, with no machine label, and the strip
+    /// names only that machine.
+    #[test]
+    fn a_one_machine_scope_lists_that_machine_alone_without_its_label() {
+        let scoped = Filter::default().within(crate::machine_scope::Scope(Some("local".into())));
+        let shown = rows(&listing(), &scoped);
+        assert!(shown.iter().all(|r| !matches!(r, PanelRow::Machine { .. })), "no machine label");
+        assert!(shown.iter().all(|r| !matches!(r, PanelRow::Inbox { id, .. } if !id.starts_with("local/"))), "only this computer's inboxes");
+        assert!(!shown.is_empty());
+        crate::machine_scope::set(Some("local"));
+        assert!(listing().strip_lines().is_empty(), "another machine's problem is not this scope's");
+        crate::machine_scope::set(None);
+        assert!(!listing().strip_lines().is_empty());
     }
 
     #[test]

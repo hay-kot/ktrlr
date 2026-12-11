@@ -152,7 +152,7 @@ pub fn rows(listing: &Listing, filter: &Filter) -> Vec<PanelRow> {
         }
     }
     let mut out = Vec::new();
-    for name in names {
+    for name in names.into_iter().filter(|n| filter.in_scope(n)) {
         let unreachable = listing.machines.iter().find(|m| m.name == name).and_then(MachineEntry::problem).is_some();
         let mut mine: Vec<&WorkflowEntry> = listing.workflows.iter().filter(|w| w.machine == name && w.passes(filter)).collect();
         let keeps_problem = unreachable && (!filtering || (filter.shows(Kind::Workflow) && filter.shows_machine(Some(name))));
@@ -160,7 +160,9 @@ pub fn rows(listing: &Listing, filter: &Filter) -> Vec<PanelRow> {
             continue;
         }
         mine.sort_by_cached_key(|w| (w.title.to_lowercase(), w.id.clone()));
-        out.push(PanelRow::Machine { name: name.to_owned(), unreachable });
+        if !filter.one_machine() {
+            out.push(PanelRow::Machine { name: name.to_owned(), unreachable });
+        }
         out.extend(mine.into_iter().cloned().map(PanelRow::Workflow));
     }
     out

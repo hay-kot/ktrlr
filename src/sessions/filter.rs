@@ -117,6 +117,16 @@ impl Filter {
         self
     }
 
+    /// Whether `machine` is in the window's scope, whatever the text says.
+    pub fn in_scope(&self, machine: &str) -> bool {
+        self.scope.shows(Some(machine))
+    }
+
+    /// Whether the window lists one machine, so a list needs no machine labels.
+    pub fn one_machine(&self) -> bool {
+        self.scope.0.is_some()
+    }
+
     /// Whether the text is empty: the scope is not part of the text.
     pub fn is_empty(&self) -> bool {
         self.rules.is_empty() && self.words.is_empty()

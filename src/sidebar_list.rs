@@ -27,8 +27,11 @@ pub enum Line {
 }
 
 /// Each machine as a label, this computer first, then its entries in the order given.
-/// A machine with no entries has no label.
+/// A machine with no entries has no label, and under a one-machine scope none has.
 pub fn lines(entries: Vec<Entry>) -> Vec<Line> {
+    if crate::machine_scope::one_machine() {
+        return entries.into_iter().map(Line::Entry).collect();
+    }
     let mut machines: Vec<String> = Vec::new();
     for e in &entries {
         if !machines.contains(&e.machine) {

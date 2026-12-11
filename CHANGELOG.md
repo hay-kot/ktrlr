@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Machines
+
+#### Improvements
+
+- With one machine picked, the sidebar drops its machine labels, since every row is on that machine, and Inbox and Workflows list only that machine. When the picked machine does not answer, a strip under Sessions and Chats says "Couldn't connect to <machine>", with the error on hover, even when the list is empty.
+
 ## [0.1.242] - 2026-12-11
 
 ### Sessions

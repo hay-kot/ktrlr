@@ -432,6 +432,8 @@ impl TreeState {
                 }
                 rows
             }
+            // One machine in scope: a machine group would hold everything, so group by repository.
+            Order::Machine if crate::machine_scope::one_machine() => self.repo_rows(sessions),
             Order::Machine => {
                 let mut machines: BTreeMap<Option<String>, Vec<&Session>> = BTreeMap::new();
                 for s in sessions {
@@ -480,7 +482,7 @@ impl TreeState {
             groups.retain(|_, g| !g.chats.is_empty());
             !groups.is_empty()
         });
-        let by_machine = machines.len() > 1 || machines.keys().any(Option::is_some);
+        let by_machine = !crate::machine_scope::one_machine() && (machines.len() > 1 || machines.keys().any(Option::is_some));
         let all_offline = |chats: &[&Session]| chats.iter().map(|s| s.offline.clone()).collect::<Option<Vec<_>>>().and_then(|o| o.into_iter().next());
         let mut rows = Vec::new();
         for (machine, groups) in machines {
@@ -569,8 +571,9 @@ impl TreeState {
             let repo = s.repo.as_ref().map(|r| (r.name.to_lowercase() + "\0" + &r.key, r.name.clone()));
             machines.entry(s.machine.clone()).or_default().entry(repo).or_default().push(s);
         }
-        // A machine heading shows as soon as any session is on another machine, so one box's rows are never mistaken for this computer's.
-        let by_machine = machines.len() > 1 || machines.keys().any(Option::is_some);
+        // A machine heading shows as soon as any session is on another machine, so one box's rows are never mistaken for this
+        // computer's. Under a one-machine scope the picker already says which machine every row is on.
+        let by_machine = !crate::machine_scope::one_machine() && (machines.len() > 1 || machines.keys().any(Option::is_some));
         let mut rows = Vec::new();
         for (machine, repos) in machines {
             let mut depth = 0;
@@ -705,7 +708,7 @@ impl TreeState {
                     }
                 }
             }
-            rows[first].machine = (pin.machine != crate::daemon::LOCAL_MACHINE).then(|| pin.machine.clone());
+            rows[first].machine = (pin.machine != crate::daemon::LOCAL_MACHINE && !crate::machine_scope::one_machine()).then(|| pin.machine.clone());
         }
         rows
     }
@@ -1120,6 +1123,20 @@ mod tests {
         let rows = TreeState::default().rows(&[session("s-1", Some("box"), Some("app"), vec![])]);
         assert_eq!(rows[0].label, "box");
         assert_eq!(rows[0].count, 1);
+    }
+
+    /// t-ot2x2ch6: under a one-machine scope the picker names the machine, so the tree drops its machine level, and
+    /// Group by machine groups by repository instead.
+    #[test]
+    fn a_one_machine_scope_drops_the_machine_level() {
+        crate::machine_scope::set(Some("box"));
+        let sessions = [session("s-1", Some("box"), Some("app"), vec![])];
+        let rows = TreeState::default().rows(&sessions);
+        assert_eq!(rows[0].label, "app", "no box heading");
+        assert_eq!(rows[0].depth, 0);
+        assert_eq!(TreeState::new(Order::Machine).rows(&sessions)[0].label, "app");
+        crate::machine_scope::set(None);
+        assert_eq!(TreeState::default().rows(&sessions)[0].label, "box");
     }
 
     #[test]
