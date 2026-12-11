@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.258] - 2026-12-11
+
 ### Cloud
 
 #### Improvements
