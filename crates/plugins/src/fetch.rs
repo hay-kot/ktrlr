@@ -63,6 +63,10 @@ pub fn parse_spec(text: &str) -> Result<Spec, String> {
         if git_ref.is_empty() {
             return Err(format!("{text:?} has an empty ref after the '#'"));
         }
+        // git reads an argument that starts with '-' as an option (`--upload-pack=...` runs a program).
+        if git_ref.starts_with('-') {
+            return Err(format!("{text:?} has a ref that starts with '-'"));
+        }
         if version.is_some() {
             return Err(format!("{text:?} asks for both a version and a ref: use one of :<version> or #<ref>"));
         }
@@ -74,6 +78,9 @@ pub fn parse_spec(text: &str) -> Result<Spec, String> {
     };
     if source.is_empty() {
         return Err(format!("{text:?} has no source after the '@'"));
+    }
+    if source.starts_with('-') {
+        return Err(format!("{text:?} has a source that starts with '-'"));
     }
     Ok(Spec { plugin: plugin.to_owned(), source: source.to_owned(), want })
 }
@@ -583,7 +590,9 @@ mod tests {
         let scp = spec("graveyard@git@github.com:o/r.git:1.0.0");
         assert_eq!((scp.source.as_str(), scp.want), ("git@github.com:o/r.git", Want::Version("1.0.0".into())));
         assert_eq!(spec("graveyard@https://host:8080/x").want, Want::Default);
-        for bad in ["graveyard", "Bad_Name@x", "@x", "graveyard@", "graveyard@x#", "graveyard@x:1.0.0#main", "graveyard@#main"] {
+        for bad in
+            ["graveyard", "Bad_Name@x", "@x", "graveyard@", "graveyard@x#", "graveyard@x:1.0.0#main", "graveyard@#main", "graveyard@x#--upload-pack=touch /tmp/pwned", "graveyard@-oProxyCommand=x@h:p"]
+        {
             assert!(parse_spec(bad).is_err(), "{bad}");
         }
     }
