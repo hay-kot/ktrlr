@@ -59,6 +59,7 @@ Right-click a row of the tree or of **Recent**, or click **...**. The reader's *
 - **Reveal in Finder** (**Show in folder** on Linux and Windows), for a project on this computer.
 - **Copy path**: the absolute path, with `<machine>:` in front for another machine.
 - **Copy relative path**: the path inside the project, like `plans/a.md`.
+- **Open in terminal**, for a folder or the **Files** heading: a new space whose terminal starts in that folder, on the project's machine.
 - **Copy as Markdown** and **Save as Markdown...**, for a Markdown document.
 - **Copy share link**, for a Markdown or HTML document (see [Ktrlr Cloud](cloud.md)).
 - **Send to agent...**

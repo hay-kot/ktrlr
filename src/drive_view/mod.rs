@@ -871,6 +871,11 @@ impl DriveView {
                 Ok(_) => self.notice("Copied the path", "", false, cx),
                 Err(e) => self.notice("Could not copy the path", &e, true, cx),
             },
+            Action::OpenInTerminal => {
+                let facts = self.facts(&project, false);
+                let Some(root) = facts.root.as_deref() else { return self.notice("Couldn't open a terminal", actions::NO_ROOT, true, cx) };
+                cx.emit(DriveEvent::Run { name: "space.new", args: json!({ "folder": actions::join(root, &path), "machine": facts.machine }) });
+            }
             Action::CopyRelativePath => {
                 self.copy_relative_path(&path, cx);
                 self.notice("Copied the relative path", "", false, cx);
@@ -4817,6 +4822,19 @@ mod tests {
         assert!(shelf.writes.lock().unwrap().is_empty(), "the confirm is the window's");
         let events = events.borrow();
         assert!(matches!(events.last(), Some(super::DriveEvent::Run { name: "drive.delete", args }) if *args == json!({ "project": LOCAL, "path": "plans/a.md" })), "{events:?}");
+    }
+
+    #[gpui::test]
+    fn open_in_terminal_asks_the_window_for_a_space_in_the_folder_on_the_projects_machine(cx: &mut gpui::TestAppContext) {
+        use super::actions::{Action, Target};
+        let (_, view, events, cx) = shelved(cx, "plans/a.md", &["plans/", "plans/a.md"]);
+        view.update_in(cx, |v, window, cx| v.run_action(Action::OpenInTerminal, &Target::Folder("plans".into()), window, cx));
+        let asked = events.borrow().iter().rev().find_map(|e| match e {
+            super::DriveEvent::Run { name: "space.new", args } => Some(args.clone()),
+            super::DriveEvent::Notice { body, .. } => Some(json!({ "notice": body })),
+            _ => None,
+        });
+        assert_eq!(asked, Some(json!({ "folder": super::actions::join(ROOT, "plans"), "machine": "local" })));
     }
 
     #[gpui::test]

@@ -12,10 +12,15 @@
 
 #### Features
 
+- Open in terminal in a Drive folder's menu, or the Files heading's, starts a space in that folder on the project's machine.
 - Cmd+Delete in the Drive tree (Delete off macOS) deletes the row under the cursor, after the same confirm as the menu's Delete.
 - Copy relative path in a Drive row's menu copies the path inside the project, like `plans/a.md`. Agents use `drive.copy_path {"relative": true}`.
 - Opening a Drive document from Recent, search, a link or `ktrl drive show` opens the folders above it in the Files tree and scrolls to its row.
 - The Files tree folds all at once: Collapse all, Expand all and Collapse to open document in the Files heading's menu, and Cmd+Left and Cmd+Right in the tree (Ctrl off macOS). Show in tree in More actions, or Cmd+Alt+L, opens the folders above the open document and puts the tree's cursor on it. Agents use `drive.collapse_all`, `drive.expand_all` and `drive.locate`.
+
+#### Fixes
+
+- Edit tags in a Drive pane's menus opens the tags dialog again. It failed with an unknown pane argument.
 
 ## [0.1.246] - 2026-12-11
 

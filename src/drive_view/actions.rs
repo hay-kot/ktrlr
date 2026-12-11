@@ -68,6 +68,7 @@ pub enum Action {
     CollapseToOpen,
     ShowInTree,
     CopyRelativePath,
+    OpenInTerminal,
 }
 
 impl Action {
@@ -89,11 +90,12 @@ impl Action {
             Action::CollapseToOpen => "collapse-to-open",
             Action::ShowInTree => "show-in-tree",
             Action::CopyRelativePath => "copy-relative-path",
+            Action::OpenInTerminal => "open-in-terminal",
         }
     }
 }
 
-const ALL: [Action; 16] = [
+const ALL: [Action; 17] = [
     Action::NewFolder,
     Action::Rename,
     Action::Move,
@@ -110,6 +112,7 @@ const ALL: [Action; 16] = [
     Action::CollapseToOpen,
     Action::ShowInTree,
     Action::CopyRelativePath,
+    Action::OpenInTerminal,
 ];
 
 pub fn parse(id: &str) -> Option<Action> {
@@ -207,6 +210,13 @@ pub fn entries(target: &Target, facts: &Facts, top_bar: bool) -> Vec<MenuEntry> 
     });
     if *target != Target::Root {
         out.push(MenuEntry::item(Action::CopyRelativePath.id(), "Copy relative path", None, false));
+    }
+    // A terminal starts on the project's machine, in the folder there, so it needs the root and a machine that answers.
+    if !matches!(target, Target::Document(_)) {
+        out.push(match facts.root {
+            Some(_) => write(Action::OpenInTerminal, "Open in terminal", None),
+            None => MenuEntry::disabled("Open in terminal", None, NO_ROOT),
+        });
     }
     if top_bar && facts.markdown && matches!(target, Target::Document(_)) {
         out.push(MenuEntry::item(Action::CopyMarkdown.id(), "Copy as Markdown", None, false));
@@ -446,7 +456,7 @@ mod tests {
     #[test]
     fn the_root_offers_a_new_folder_tags_reveal_copy_path_and_the_folds_and_nothing_to_rename_or_delete() {
         let folds = ["Collapse all", "Expand all", "Collapse to open document"];
-        let mut want = vec!["New folder here\u{2026}".to_owned(), "Edit tags\u{2026}".into(), "-".into(), reveal(), "Copy path".into(), "-".into()];
+        let mut want = vec!["New folder here\u{2026}".to_owned(), "Edit tags\u{2026}".into(), "-".into(), reveal(), "Copy path".into(), "Open in terminal".into(), "-".into()];
         want.extend(folds.map(String::from));
         assert_eq!(labels(&entries(&Target::Root, &facts(), false)), want);
         let closed = labels(&entries(&Target::Root, &Facts { open_document: false, ..facts() }, false));
@@ -464,7 +474,7 @@ mod tests {
     #[test]
     fn a_folder_offers_everything_and_a_document_no_new_folder() {
         let folder = labels(&entries(&Target::Folder("plans".into()), &facts(), false));
-        assert_eq!(folder, ["New folder here\u{2026}", "Rename", "Move to\u{2026}", "Edit tags\u{2026}", "-", &reveal(), "Copy path", "Copy relative path", "-", "Delete folder"]);
+        assert_eq!(folder, ["New folder here\u{2026}", "Rename", "Move to\u{2026}", "Edit tags\u{2026}", "-", &reveal(), "Copy path", "Copy relative path", "Open in terminal", "-", "Delete folder"]);
         let document = labels(&entries(&Target::Document("plans/a.md".into()), &facts(), false));
         assert_eq!(document, ["Rename", "Move to\u{2026}", "Edit tags\u{2026}", "-", &reveal(), "Copy path", "Copy relative path", "Send to agent\u{2026}", "-", "Delete"]);
     }
@@ -547,6 +557,7 @@ mod tests {
                 &format!("{} (faded: On box)", reveal()),
                 "Copy path",
                 "Copy relative path",
+                "Open in terminal (faded: box is offline)",
                 "-",
                 "Delete folder (faded: box is offline)",
             ]

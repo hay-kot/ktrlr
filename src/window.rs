@@ -2566,9 +2566,7 @@ impl AppWindow {
 
     /// A Drive view's menu asks for a command, which runs for the person in that view.
     fn drive_view_runs(&mut self, pane: &str, name: &str, args: &Value, window: &mut Window, cx: &mut Context<Self>) {
-        let mut args = args.clone();
-        args["pane"] = json!(pane);
-        self.run(name, args, window, cx);
+        self.run(name, drive_run_args(name, args, pane), window, cx);
     }
 
     fn drive_view_notice(&mut self, title: &str, body: &str, error: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -12837,6 +12835,16 @@ fn run_following_folder(mut folder: String, follow: bool, on: Option<&str>, mut 
 /// Where `space.new` starts: the machine it names ("" or local: this computer), else
 /// the one the sidebar picker scopes the Code tab to, else for a person the shown
 /// space's. None is this computer.
+/// A command a Drive view asks the window to run names the view's pane, when the command takes one: `drive.edit` and
+/// `space.new` refuse an argument they do not know.
+fn drive_run_args(name: &str, args: &Value, pane: &str) -> Value {
+    let mut args = args.clone();
+    if crate::commands::find(name).is_some_and(|c| c.args.iter().any(|a| a.name == "pane")) {
+        args["pane"] = json!(pane);
+    }
+    args
+}
+
 fn new_space_machine(args: &Value, person: bool, scoped: Option<String>, model: &Model) -> Option<String> {
     match args.get("machine").and_then(Value::as_str) {
         Some(m) => Some(m.to_owned()),
@@ -16891,6 +16899,17 @@ mod tests {
         let drive = view.read_with(cx, |this, _| this.drive_views[&pane].0.clone());
         drive.update(cx, |_, cx| cx.emit(DriveEvent::Run { name: "drive.delete", args: json!({ "project": project, "path": "plans/x.md" }) }));
         view.read_with(cx, |this, _| assert!(this.question.is_some(), "the menu's Delete reaches the window's confirm, for that pane"));
+    }
+
+    #[test]
+    fn a_drive_views_run_names_its_pane_only_for_a_command_that_takes_one() {
+        use serde_json::json;
+        assert_eq!(super::drive_run_args("drive.delete", &json!({ "path": "a.md" }), "p1"), json!({ "path": "a.md", "pane": "p1" }));
+        for (name, args) in [("drive.edit", json!({ "id": "local/drive/a/app/a.md" })), ("space.new", json!({ "folder": "/srv/drive/a/app/plans" }))] {
+            let sent = super::drive_run_args(name, &args, "p1");
+            assert_eq!(sent, args, "{name} takes no pane");
+            assert!(crate::commands::validate_args(crate::commands::find(name).unwrap(), &sent).is_ok());
+        }
     }
 
     #[test]
