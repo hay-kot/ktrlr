@@ -3,8 +3,8 @@
 // them all. A toast is one line (its mark, title and the start of its body) and
 // opens to its full text, detail and buttons while the keyboard is in it. The
 // pointer never opens or moves one: on it, the line's tooltip shows the whole
-// text. The app stacks toasts into a deck: the front toast and the edges of
-// the ones behind it; the bell lists every notification. Click
+// text. The app lists toasts one above another, newest on top, and fades
+// them in and out; the bell lists every notification. Click
 // to run its action (e.g. go to the agent) and dismiss it. The x only dismisses:
 // it never runs the action, and for a history row (`read`, the notification.read
 // input) it marks the row read. A `needs` toast (an agent that needs you) with an

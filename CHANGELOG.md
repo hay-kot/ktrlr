@@ -10,6 +10,10 @@
 
 ### Notifications
 
+#### Improvements
+
+- Toasts show as a flat list in the bottom-right corner, newest on top, instead of a deck of cards tucked behind each other, so up to three are readable at once. A toast fades in and out, and the ones above a closed toast slide down into its place instead of jumping. While the pointer is on the list nothing moves under it.
+
 #### Fixes
 
 - Clicking a toast or bell row about an agent that has since ended (a stopped session, an ended chat) opens its session instead of failing with "Couldn't do that -- no terminal".

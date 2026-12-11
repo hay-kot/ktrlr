@@ -441,11 +441,12 @@ Properties any node can have:
   the body) and opens to the whole text while the keyboard is in it; the
   pointer never opens or moves one, and the line's tooltip shows the whole
   text. A `needs` toast with an `action` shows it as a terminal icon button,
-  and "Go to agent" when open. The app stacks toasts into a deck in the
-  bottom-right corner: the newest in front, the edges of the others behind
-  it, and the bell lists every notification. The pointer on the deck stops
-  every toast's clock, and a toast closed under the pointer leaves its room
-  empty until the pointer leaves, so the next one shows above it. A mod that hands them to the system instead
+  and "Go to agent" when open. The app lists toasts in the bottom-right
+  corner, one above another with the newest on top, and the bell lists every
+  notification. A toast fades in and out, and the ones above a closed toast
+  slide down into its place. The pointer on the list stops every toast's
+  clock, and a toast closed under the pointer leaves its room empty until the
+  pointer leaves, so nothing moves under it. A mod that hands them to the system instead
   (`exec("notify-send", ...)`) closes itself at once
   with `closeOverlay(props().overlay)`.
 - Colors are theme names (`border`, `accent`, `surface`, ...) or `#rrggbb[aa]`.
@@ -1679,7 +1680,7 @@ What's about the user, never a look:
   and one set to `always` alerts whatever `events`, `kinds` and `mute_tags` say
   (`do_not_disturb`, `quiet_hours` and `desktop` still apply).
   `toasts`: `{"limit": 3, "seconds": 8, "stale_seconds": 60}` (the defaults). At most
-  `limit` toasts wait in the deck; a new one pushes the oldest off, and it stays unread
+  `limit` toasts show at once; a new one pushes the oldest off, and it stays unread
   in the bell's list. A toast leaves after `seconds` (twice that for one
   that needs you, a warning or an error; a `sticky` one stays), and a pointer on it stops
   its clock. A row older than `stale_seconds` when it reaches the app (after a reconnect,

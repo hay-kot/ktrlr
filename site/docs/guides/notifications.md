@@ -23,11 +23,11 @@ The popup lists the newest 200 rows. When an agent asks a question with options,
 
 A toast is the one-line pop-up in the window's bottom-right corner. Its mark says what kind it is: an amber alert when something needs you, a red x for a failure, a green check for a success, and a grey dot for anything else. Click it to go to what it is about, or click the x to dismiss it.
 
-- Toasts stack into a deck: the newest in front, the edges of the others behind it. Pointing at a toast moves nothing: its tooltip shows the whole text, and Tab opens it in place. The bell lists every notification, including the ones behind the front toast.
-- Close a toast with its **x** and the next one shows above where it was until the pointer leaves the deck, so the next **x** does not slide under the pointer.
+- Toasts list one above another with the newest on top, none covering another. Pointing at a toast moves nothing: its tooltip shows the whole text, and Tab opens it in place. The bell lists every notification, including ones no longer shown as toasts.
+- A toast fades out when it goes, and the toasts above it slide down into its place. Close one with its **x** while the pointer is on the list and its place stays empty until the pointer leaves, so the next **x** does not slide under the pointer.
 - A toast that needs you has a terminal button that goes to the agent.
-- At most 3 wait in the deck at once. A newer one pushes the oldest off; it stays unread in the bell's list.
-- A toast leaves after 8 seconds, or 16 if it needs you or something failed. While the pointer or keyboard is on the deck, every toast's clock stops.
+- At most 3 show at once. A newer one pushes the oldest off; it stays unread in the bell's list.
+- A toast leaves after 8 seconds, or 16 if it needs you or something failed. While the pointer or keyboard is on the list, every toast's clock stops.
 - A notification older than 60 seconds when it reaches the app goes to the history with no toast, sound or desktop notification.
 
 Change the numbers under **Toasts** in **Settings > Notifications**: **At most**, **Stays for**, **Skip older than**.
