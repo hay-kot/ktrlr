@@ -115,6 +115,8 @@ pub type Reply = Box<dyn FnOnce(Result<Value, String>)>;
 impl EventEmitter<DriveEvent> for DriveView {}
 
 pub struct DriveView {
+    /// The window's machine scope the picker was last filled for: a change refills it and leaves a project out of scope.
+    scope_seen: crate::machine_scope::Scope,
     /// Set for a linked file outside Drive (`machine`, absolute `path`): the view reads only that file, with no tree and no Drive actions.
     file: Option<(String, String)>,
     /// The `file.changed` count of the linked file at its last read: a read again when it moves.
@@ -342,6 +344,7 @@ impl DriveView {
             _file_lease: None,
             backend,
             projects: Load::Loading,
+            scope_seen: crate::machine_scope::get(),
             // `open` below sets it: set here, `open` would see no change and never load the tree.
             project: None,
             entries: Load::Loading,
@@ -448,7 +451,7 @@ impl DriveView {
                 // With no project asked for, the first one opens, so the page never starts empty.
                 if this.project.is_none()
                     && let Load::Ready(p) = &this.projects
-                    && let Some(first) = data::grouped(&p.projects).first().map(|p| p.id.clone())
+                    && let Some(first) = in_scope(&p.projects).first().map(|p| p.id.clone())
                 {
                     this.open(Some(first), None, window, cx);
                 }
@@ -463,8 +466,9 @@ impl DriveView {
 
     fn fill_picker(&mut self, cx: &mut Context<Self>) {
         let Load::Ready(projects) = &self.projects else { return };
-        let many = projects.projects.iter().any(|p| p.machine != crate::daemon::LOCAL_MACHINE);
-        let items: Vec<SelectItem> = data::grouped(&projects.projects)
+        let shown = in_scope(&projects.projects);
+        let many = !crate::machine_scope::one_machine() && shown.iter().any(|p| p.machine != crate::daemon::LOCAL_MACHINE);
+        let items: Vec<SelectItem> = shown
             .into_iter()
             .map(|p| {
                 let count = format!("{} {}", p.documents, if p.documents == 1 { "document" } else { "documents" });
@@ -477,6 +481,32 @@ impl DriveView {
             s.set_items(items, cx);
             s.set_selected(selected, cx);
         });
+    }
+
+    /// A new machine scope refills the picker, and a project on another machine gives way to the first in scope.
+    /// A linked file outside Drive keeps showing: someone opened that file.
+    fn follow_scope(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let scope = crate::machine_scope::get();
+        if scope == self.scope_seen || self.file.is_some() {
+            return;
+        }
+        self.scope_seen = scope.clone();
+        self.fill_picker(cx);
+        let Load::Ready(projects) = &self.projects else { return };
+        let shown = self.project.as_ref().and_then(|id| projects.projects.iter().find(|p| &p.id == id));
+        if shown.is_some_and(|p| !scope.shows(Some(&p.machine))) {
+            let first = in_scope(&projects.projects).first().map(|p| p.id.clone());
+            match first {
+                Some(first) => self.open(Some(first), None, window, cx),
+                None => {
+                    self.project = None;
+                    self.path = None;
+                    self.document = None;
+                    self.markdown = None;
+                    self.fill_picker(cx);
+                }
+            }
+        }
     }
 
     /// Opens the project picker's list, as a click on it does.
@@ -2210,11 +2240,17 @@ fn no_project(projects: &Load<Projects>) -> String {
     }
 }
 
+/// The projects the picker lists: those on the window's machine scope, in the picker's order.
+fn in_scope(projects: &[data::Project]) -> Vec<&data::Project> {
+    let scope = crate::machine_scope::get();
+    data::grouped(projects).into_iter().filter(|p| scope.shows(Some(&p.machine))).collect()
+}
+
 /// What the tree's error strip says on hover, one line a machine. The project list is a snapshot: a machine whose link
 /// came back since then has none.
 fn banners(projects: &Load<Projects>, connected: impl Fn(&str) -> bool) -> Vec<String> {
     match projects {
-        Load::Ready(p) => p.unreachable.iter().filter(|(m, _)| !connected(m)).map(|(m, e)| ui::connection_strip::line(m, e)).collect(),
+        Load::Ready(p) => p.unreachable.iter().filter(|(m, _)| !connected(m) && crate::machine_scope::get().shows(Some(m))).map(|(m, e)| ui::connection_strip::line(m, e)).collect(),
         Load::Failed(e) => vec![e.to_string()],
         Load::Loading => Vec::new(),
     }
@@ -2245,7 +2281,8 @@ fn retry_button(id: &'static str, cx: &mut Context<DriveView>) -> AnyElement {
 }
 
 impl Render for DriveView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.follow_scope(window, cx);
         let side = self
             .tree
             .panel("drive-tree-edge", |v: &mut Self| &mut v.tree, cx)
@@ -3140,6 +3177,29 @@ mod tests {
         assert!(banners(&projects, |m| m == "lab-agent-01").is_empty(), "connected again: no stale banner");
         assert!(unreachable_came_back(&projects, |m| m == "lab-agent-01"), "and the project list is read again");
         assert!(!unreachable_came_back(&projects, |_| false));
+    }
+
+    /// t-ot2x2ch6: the picker lists the scoped machine's projects alone, and the strip names only that machine.
+    #[test]
+    fn the_picker_and_strip_follow_the_machine_scope() {
+        use super::{Load, banners, in_scope};
+        let project = |machine: &str| crate::drive_view::data::Project {
+            id: format!("{machine}/drive/app"),
+            machine: machine.into(),
+            kind: crate::drive_view::data::ProjectKind::Repo,
+            name: "app".into(),
+            documents: 1,
+            root: None,
+        };
+        let list = vec![project("local"), project("box")];
+        let ids = |list: &[crate::drive_view::data::Project]| in_scope(list).iter().map(|p| p.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&list), ["local/drive/app", "box/drive/app"]);
+        let projects = Load::Ready(Projects { projects: vec![], unreachable: vec![("lab".into(), "down".into())] });
+        crate::machine_scope::set(Some("box"));
+        assert_eq!(ids(&list), ["box/drive/app"]);
+        assert!(banners(&projects, |_| false).is_empty(), "lab is not this scope's");
+        crate::machine_scope::set(None);
+        assert_eq!(banners(&projects, |_| false).len(), 1);
     }
 
     fn entry(path: &str, kind: Kind) -> Entry {

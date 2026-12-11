@@ -48,6 +48,8 @@ pub struct Query {
     pub repo: Vec<String>,
     /// `machine:local,box`: any of them, ignoring case. `local` is this computer.
     pub machine: Vec<String>,
+    /// The window's machine scope when the text was read: `machine:` narrows inside it.
+    pub scope: crate::machine_scope::Scope,
 }
 
 enum Qualifier {
@@ -98,7 +100,7 @@ fn read(token: &str) -> Option<Qualifier> {
 }
 
 pub fn parse(text: &str) -> Query {
-    let mut query = Query::default();
+    let mut query = Query { scope: crate::machine_scope::get(), ..Query::default() };
     let mut words = Vec::new();
     for token in text.split_whitespace() {
         match read(token) {
@@ -173,6 +175,9 @@ impl Query {
             return false;
         }
         if !self.machine.is_empty() && !self.machine.iter().any(|m| machine_of(item).eq_ignore_ascii_case(m)) {
+            return false;
+        }
+        if !self.scope.shows(Some(machine_of(item))) {
             return false;
         }
         let words = self.search.to_lowercase();
@@ -469,6 +474,13 @@ mod tests {
         assert!(!parse("machine:local").matches(&on(Some("box"))));
         assert_eq!(parse("-machine:box").search, "-machine:box", "a negated machine stays a word");
         assert_eq!(parse("machine:").search, "machine:");
+
+        // t-ot2x2ch6: the window's machine scope applies before the query's own machine: terms.
+        crate::machine_scope::set(Some("box"));
+        assert!(parse("").matches(&on(Some("box"))) && !parse("").matches(&on(None)), "only box's tasks");
+        assert!(!parse("machine:local").matches(&on(None)), "a term outside the scope lists nothing");
+        crate::machine_scope::set(None);
+        assert!(parse("").matches(&on(None)));
 
         assert_eq!(toggle("parser", Field::Machine, "box"), "machine:box parser");
         assert_eq!(toggle("machine:box parser", Field::Machine, "local"), "machine:box,local parser");

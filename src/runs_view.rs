@@ -75,9 +75,12 @@ fn session_name(id: &str) -> String {
     daemon::with_sessions(|d| d.items.get(id).and_then(|s| s["name"].as_str().filter(|n| !n.is_empty()).map(str::to_owned))).unwrap_or_else(|| id.to_owned())
 }
 
+/// The window's machine scope comes first: a run on another machine is not listed.
 fn visible<'a>(runs: &[&'a Value], status: Option<&str>, kind: Option<&str>, session: Option<&str>) -> Vec<&'a Value> {
+    let scope = crate::machine_scope::get();
     runs.iter()
         .copied()
+        .filter(|r| scope.shows(Some(daemon::machine_of(r))))
         .filter(|r| status.is_none_or(|s| text(r, "status") == s))
         .filter(|r| kind.is_none_or(|k| text(r, "kind") == k))
         .filter(|r| session.is_none_or(|s| r["links"]["session_id"].as_str() == Some(s)))
@@ -553,6 +556,13 @@ mod tests {
         assert_eq!(ids(Some("failed"), None, None), ["a", "b"]);
         assert_eq!(ids(Some("failed"), Some("command"), None), ["a"]);
         assert_eq!(ids(None, None, Some("s-1")), ["a", "c"]);
+        let mut boxed = run("d", "command", "failed", "s-1");
+        boxed["machine"] = json!("box");
+        let refs: Vec<&Value> = all.iter().chain([&boxed]).collect();
+        crate::machine_scope::set(Some("box"));
+        assert_eq!(visible(&refs, None, None, None).len(), 1, "t-ot2x2ch6: only the scoped machine's run");
+        crate::machine_scope::set(None);
+        assert_eq!(visible(&refs, None, None, None).len(), 4);
     }
 
     #[test]
