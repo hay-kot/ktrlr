@@ -47,7 +47,8 @@ pub fn owner_repo(remote: &str) -> String {
 pub fn repo_name(remote: &str) -> String {
     let trimmed = remote.trim().trim_end_matches('/');
     let trimmed = trimmed.strip_suffix(".git").unwrap_or(trimmed);
-    trimmed.rsplit(['/', ':']).next().unwrap_or(trimmed).to_owned()
+    // A backslash too: the name becomes a folder under repos/, and on Windows a backslash would make it a path.
+    trimmed.rsplit(['/', ':', '\\']).next().unwrap_or(trimmed).to_owned()
 }
 
 fn repository_path(path: &str) -> String {
@@ -117,5 +118,7 @@ mod tests {
         assert_eq!(owner_repo("/srv/git/app.git"), "");
         assert_eq!(repo_name("git@github.com:hay-kot/ktrlr.git"), "ktrlr");
         assert_eq!(repo_name("/srv/git/app.git"), "app");
+        assert_eq!(repo_name(r"https://host/o/a\..\..\x"), "x");
+        assert_eq!(repo_name(r"C:\code\app"), "app");
     }
 }
