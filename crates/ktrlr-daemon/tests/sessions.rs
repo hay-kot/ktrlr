@@ -5881,7 +5881,11 @@ fn write_workflow(h: &Harness, id: &str, text: &str) {
     switch_jobs(&h.paths.config_home, &[(&format!("workflow:personal:{id}"), true)]);
     let folder = personal(&h.paths.config_home).join("workflows");
     std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join(format!("{id}.yaml")), text).unwrap();
+    // Written aside and renamed in, as workflow.put does: a watcher that reads a half-written file sends a
+    // config.invalid that a test can take for the one it waits on (t-9p9n6jj7).
+    let aside = folder.join(format!(".{id}.yaml.test.tmp"));
+    std::fs::write(&aside, text).unwrap();
+    std::fs::rename(&aside, folder.join(format!("{id}.yaml"))).unwrap();
 }
 
 fn workflow_file(h: &Harness, stem: &str) -> PathBuf {
