@@ -117,6 +117,11 @@ impl SideWidth {
         (self.width, self.drawn.get())
     }
 
+    /// The width the last frame drew, in design px (0 before the first frame).
+    pub fn drawn_width(&self) -> f32 {
+        f32::from(self.drawn.get()) / settings::zoom()
+    }
+
     fn save(&self) {
         crate::mods::set_shared(self.spec.key.to_owned(), json!({ "width": self.width.map(f32::round), "hidden": self.hidden }));
     }

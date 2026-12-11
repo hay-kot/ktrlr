@@ -372,6 +372,16 @@ pub const COMMANDS: &[Command] = &[
         "In a workflow tab (default: the focused one, else the only one), show or hide the descriptions panel so the graph takes the whole width. Every workflow tab shares the choice, and it is kept across restarts. Replies {shown}. The tab's panel button and B do the same.",
     ),
     cmd(
+        "workflow.palette",
+        &[opt("pane")],
+        "In a workflow tab (default: the focused one, else the only one), show or hide the node palette on the left: the node types of the workflow's machine, grouped, with a filter. Drag a type onto the graph, or double-click it, to add a node (`workflow.change` of the daemon). Every workflow tab shares the choice. Replies {shown}. The tab's palette button does the same.",
+    ),
+    cmd(
+        "workflow.undo",
+        &[opt("pane")],
+        "In a workflow tab (default: the focused one, else the only one), undo the last change the tab made to the workflow (a node added from the palette), by sending its opposite to the daemon. Replies {undone}: false when the tab has nothing to undo or a change is still on its way. Cmd-Z (Ctrl-Z off macOS) in the tab does the same.",
+    ),
+    cmd(
         "workflow.preview",
         &[opt("pane")],
         "In a workflow tab (default: the focused one, else the only one), run Preview: `workflow.preview` of the daemon on the saved workflow, which saves nothing. Each node card then shows its run (done with its counts, failed with its error, or skipped when nothing reached it). Replies {started}: false while a preview already runs or the workflow has no graph. The tab's Preview button does the same.",

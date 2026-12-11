@@ -59,6 +59,7 @@ const SHIPPED_KEYS: &[&str] = &[
     include_str!("keys/shipped/v0.1.130-keys.json"),
     include_str!("keys/shipped/v0.1.241-keys.json"),
     include_str!("keys/shipped/v0.1.248-keys.json"),
+    include_str!("keys/shipped/v0.1.263-keys.json"),
 ];
 #[cfg(any(target_os = "macos", test))]
 const SHIPPED_MACOS_KEYS: &[&str] = &[
@@ -84,6 +85,7 @@ const SHIPPED_MACOS_KEYS: &[&str] = &[
     include_str!("keys/shipped/v0.1.207-keys.macos.json"),
     include_str!("keys/shipped/v0.1.241-keys.macos.json"),
     include_str!("keys/shipped/v0.1.248-keys.macos.json"),
+    include_str!("keys/shipped/v0.1.263-keys.macos.json"),
 ];
 
 #[derive(serde::Deserialize)]
@@ -407,7 +409,7 @@ mod tests {
             text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
         }
         let pinned =
-            [("defaults/keys.json", include_str!("../defaults/keys.json"), 0x6a78_d75f_c707_0580), ("defaults/keys.macos.json", include_str!("../defaults/keys.macos.json"), 0x69d9_7b5e_d411_39e0)];
+            [("defaults/keys.json", include_str!("../defaults/keys.json"), 0xac90_539a_1158_f33f), ("defaults/keys.macos.json", include_str!("../defaults/keys.macos.json"), 0x6169_7a27_9fc1_ddfe)];
         for (name, text, fingerprint) in pinned {
             assert_eq!(
                 fnv1a(text),

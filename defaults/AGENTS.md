@@ -4809,8 +4809,12 @@ error in the workflow's tab, not as a toast (only `daemon.json` errors toast).
   and output ports on its right. A node with no saved place goes in a column
   by its longest path from a source. The canvas pans by dragging it and zooms
   with Cmd (Ctrl off macOS) and the scroll wheel or the +/- buttons; Fit shows
-  the whole graph. The view is read-only: people and agents change a workflow
-  by editing its file. Its one header row has the name, the machine, Open in
+  the whole graph. The palette on the left (`workflow.palette`, or the
+  header's palette button) lists the node types of the workflow's machine,
+  grouped, with a filter: drag one onto the graph, or double-click it, and the
+  daemon adds that node to the file (`ktrl workflow change`), and Cmd-Z
+  (Ctrl-Z off macOS, `workflow.undo`) takes the tab's last change back.
+  Everything else changes by editing the file. Its one header row has the name, the machine, Open in
   editor (`file.edit {workflow}`, also in a workflow row's menu) and Preview,
   with no pane header above it. It reads again when the workflow changes
   (`workflow.get`), so each save in the editor shows. A file the daemon refused

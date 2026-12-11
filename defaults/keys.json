@@ -105,7 +105,8 @@
     "/": "diff.search"
   },
   "view:workflow": {
-    "b": "workflow.panel"
+    "b": "workflow.panel",
+    "ctrl-z": "workflow.undo"
   },
   "view:inbox": {
     "j": "inbox.next",

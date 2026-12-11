@@ -144,6 +144,12 @@ It starts one chat or session at once, even when the workflow is off or the node
 
 Click a workflow in the section to open its graph. Drag to pan. Zoom with <kbd>Cmd</kbd> (<kbd>Ctrl</kbd> on Linux) and the scroll wheel. Click a node to see its settings and any problem. <kbd>Esc</kbd> goes back to the workflow. <kbd>B</kbd> hides the panel.
 
+## Add nodes from the palette
+
+The **Nodes** palette sits on the left of the graph. It lists the node types the workflow's machine runs, in groups, with a filter at the top. Drag a type onto the graph to add a node where you drop it, or double-click it to add one in the middle of the view. Press <kbd>Enter</kbd> in the filter to add the first match. The new node gets its type's default settings and the next free id, such as `notify-1`. <kbd>Cmd</kbd>+<kbd>Z</kbd> (<kbd>Ctrl</kbd>+<kbd>Z</kbd> on Linux) takes the last added node back. The palette button in the header hides the palette, and its right edge resizes it.
+
+The daemon writes the node into the workflow file and saves the file again from its parsed form, so comments in the YAML do not survive. Multi-line scripts stay as `|` blocks.
+
 Click **Preview** to run the saved workflow without a save. Each node then shows how its run went: a check and its counts when it ran, a red cross and the error when it failed, a slashed circle when nothing reached it. The selected node's panel shows its logs, errors and sent messages. From a terminal, `--text` runs unsaved text:
 
 ```sh

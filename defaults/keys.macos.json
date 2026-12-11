@@ -108,7 +108,8 @@
     "cmd-f": "diff.search"
   },
   "view:workflow": {
-    "b": "workflow.panel"
+    "b": "workflow.panel",
+    "cmd-z": "workflow.undo"
   },
   "view:inbox": {
     "j": "inbox.next",

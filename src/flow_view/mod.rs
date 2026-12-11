@@ -1,12 +1,14 @@
-//! The workflow view: one workflow as a graph of nodes and wires, read-only. It opens as a tab
+//! The workflow view: one workflow as a graph of nodes and wires. It opens as a tab
 //! (`{ "view": "workflow", "props": { "workflow": "<machine>/<id>" } }`) from `workflow.open` or a click
 //! on a row of the Workflows panel. The daemon owns the workflow: the view reads `workflow.get` and
 //! reads again when an `inbox.*` event moves `daemon::inbox_changes`, so an edit to the file in the
-//! person's editor shows here. People and agents change a workflow by editing its file; the view only
-//! pans, zooms, selects a node to read its description and settings, and runs `workflow.preview`.
+//! person's editor shows here. The view pans, zooms, selects a node to read its description and
+//! settings and runs `workflow.preview`. Its one write is a node added from the palette (`palette`),
+//! sent as `workflow.change` and undone with its opposite; anything else changes by editing the file.
 
 pub mod geometry;
 pub mod graph;
+pub mod palette;
 pub mod panel;
 pub mod preview;
 
@@ -16,6 +18,7 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
+use gpui_base::input::{InputEvent, InputState};
 use serde_json::{Value, json};
 
 use crate::daemon;
@@ -34,6 +37,7 @@ pub const SECTION: &str = "workflows";
 pub const PANEL_VIEW: &str = "workflows-panel";
 
 const SIDE: Spec = Spec { key: "flow.drawer", side: Side::Right, default: Size::Px(360.0), min: 280.0, max_share: 0.6 };
+const PALETTE: Spec = Spec { key: "flow.palette", side: Side::Left, default: Size::Px(232.0), min: 200.0, max_share: 0.4 };
 const SAMPLE_HEIGHT: f32 = 160.0;
 
 const GRID_SPACING: f32 = 24.0;
@@ -120,6 +124,13 @@ pub struct FlowView {
     preview: Option<Preview>,
     previewing: bool,
     preview_error: Option<String>,
+    palette: palette::Palette,
+    palette_width: SideWidth,
+    /// How to undo each change this tab sent, newest last.
+    undo: Vec<Vec<Value>>,
+    /// The changes on their way to the daemon; nothing else is sent until they are answered.
+    sending: Option<Vec<Value>>,
+    change_error: Option<String>,
     /// The name last told to the tab.
     titled: Option<String>,
     _watch: Task<()>,
@@ -176,11 +187,161 @@ impl FlowView {
             preview: None,
             previewing: false,
             preview_error: None,
+            palette: palette::Palette::new(),
+            palette_width: SideWidth::load(PALETTE),
+            undo: Vec::new(),
+            sending: None,
+            change_error: None,
             titled: None,
             _watch: watch,
         };
         view.load(cx);
+        view.load_types(cx);
         view
+    }
+
+    /// Reads the node types of the workflow's machine for the palette.
+    fn load_types(&self, cx: &mut Context<Self>) {
+        if cfg!(test) {
+            return;
+        }
+        let machine = self.workflow.split_once('/').map_or("local", |(machine, _)| machine).to_owned();
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { daemon::call("workflow.node_types", json!({ "machine": machine })) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.palette.types = match result {
+                    Ok(reply) => palette::Types::Ready(palette::NodeType::list_from_reply(&reply)),
+                    Err(e) => palette::Types::Failed(e.message),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Sends `changes` (`workflow.change`). `undoable`: a change the person made, whose opposite Undo sends later.
+    fn change(&mut self, changes: Vec<Value>, undoable: bool, cx: &mut Context<Self>) -> bool {
+        if self.sending.is_some() || self.graph().is_none() && !changes.iter().any(|c| c["op"] == "add_node") {
+            return false;
+        }
+        self.sending = Some(changes.clone());
+        self.change_error = None;
+        cx.notify();
+        if cfg!(test) {
+            return true;
+        }
+        let workflow = self.workflow.clone();
+        cx.spawn(async move |this, cx| {
+            let body = json!({ "workflow": workflow, "changes": changes });
+            let result = cx.background_executor().spawn(async move { daemon::call("workflow.change", body) }).await;
+            let _ = this.update(cx, |this, cx| this.changed(result.map_err(|e| e.message), undoable, cx));
+        })
+        .detach();
+        true
+    }
+
+    /// The daemon's answer to the changes in flight: keep their undo, select the node a drop made and read the file again.
+    fn changed(&mut self, result: Result<Value, String>, undoable: bool, cx: &mut Context<Self>) {
+        let Some(changes) = self.sending.take() else { return };
+        match result {
+            Ok(reply) => {
+                let added: Vec<String> = reply["added"].as_array().into_iter().flatten().filter_map(|id| id.as_str().map(str::to_owned)).collect();
+                if undoable {
+                    self.undo.push(palette::inverse(&changes, &added));
+                }
+                if let Some(id) = added.last() {
+                    self.selected = Some(id.clone());
+                }
+                self.load(cx);
+            }
+            Err(e) => self.change_error = Some(e),
+        }
+        cx.notify();
+    }
+
+    /// Sends the opposite of the last change this tab made. False when there is none, or a change is on its way.
+    pub fn undo(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.sending.is_some() {
+            return false;
+        }
+        let Some(changes) = self.undo.pop() else { return false };
+        self.change(changes, false, cx)
+    }
+
+    /// Adds a node of `kind` with its top-left corner at the world point `at`, on the grid.
+    fn add_node(&mut self, kind: &str, at: Point, cx: &mut Context<Self>) -> bool {
+        let snap = |v: f32| ((v / GRID_SPACING).round() * GRID_SPACING) as f64;
+        self.change(vec![json!({ "op": "add_node", "type": kind, "pos": [snap(at.0), snap(at.1)] })], true, cx)
+    }
+
+    /// A palette row let go over the canvas: the node's header lands under the pointer.
+    fn drop_type(&mut self, kind: &str, position: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        let world = self.viewport.to_world(self.canvas_point(position));
+        self.add_node(kind, (world.0 - geometry::HEADER_PORT, world.1 - geometry::HEADER_PORT), cx);
+    }
+
+    /// A double-click on a palette row, or Enter in its filter: the node goes in the middle of the view.
+    fn add_in_middle(&mut self, kind: &str, cx: &mut Context<Self>) {
+        let world = self.viewport.to_world(self.center());
+        self.add_node(kind, (world.0 - NODE_WIDTH / 2.0, world.1 - geometry::node_height(1) / 2.0), cx);
+    }
+
+    /// Shows or hides the node palette. Every workflow tab shares the choice.
+    pub fn toggle_palette(&mut self, cx: &mut Context<Self>) {
+        self.palette_width.toggle();
+        cx.notify();
+    }
+
+    pub fn palette_shown(&self) -> bool {
+        !self.palette_width.hidden()
+    }
+
+    /// The palette's filter is made on the first draw: an input needs the window.
+    fn ensure_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.filter.is_some() {
+            return;
+        }
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter node types"));
+        cx.subscribe(&filter, |this, _, event: &InputEvent, cx| match event {
+            InputEvent::Change => cx.notify(),
+            InputEvent::PressEnter { .. } => {
+                if let Some(kind) = this.palette.first(cx).map(|t| t.kind.clone()) {
+                    this.add_in_middle(&kind, cx);
+                }
+            }
+            _ => {}
+        })
+        .detach();
+        self.palette.filter = Some(filter);
+    }
+
+    fn palette_panel(&self, cx: &mut Context<Self>) -> Div {
+        let width = self.palette_width.drawn_width().max(PALETTE.min);
+        let body = palette::body(
+            &self.palette,
+            width,
+            |this: &mut Self, kind, cx| this.add_in_middle(kind, cx),
+            |this: &mut Self, group, cx| {
+                if !this.palette.folded.remove(group) {
+                    this.palette.folded.insert(group.to_owned());
+                }
+                cx.notify();
+            },
+            cx,
+        );
+        let header = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(z(8.0))
+            .h(z(ui::shell::BAR))
+            .pl(z(14.0))
+            .pr(z(8.0))
+            .border_b_1()
+            .border_color(c("border"))
+            .child(div().flex_1().text_size(z(tokens::text::FIELD)).font_weight(FontWeight::SEMIBOLD).child("Nodes"))
+            .child(div().flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(self.palette.ready().len().to_string()));
+        self.palette_width.panel("flow-palette-edge", |v: &mut Self| &mut v.palette_width, cx).flex().flex_col().bg(c("chrome")).child(header).child(body)
     }
 
     fn load(&self, cx: &mut Context<Self>) {
@@ -446,6 +607,12 @@ impl FlowView {
             .px(z(14.0))
             .border_b_1()
             .border_color(c("border"))
+            .child(
+                ui::icon_button("flow-palette", Icon::Layers, self.palette_shown())
+                    .debug_selector(|| "flow-palette".into())
+                    .tooltip(|_, cx| cx.new(|_| ui::Tip("Node palette".into())).into())
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_palette(cx))),
+            )
             .child(div().min_w_0().truncate().text_size(z(tokens::text::FIELD)).font_weight(FontWeight::SEMIBOLD).child(title))
             .child(div().flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(machine))
             .child(div().flex_1())
@@ -850,16 +1017,19 @@ impl FlowView {
 }
 
 impl Render for FlowView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.ensure_filter(window, cx);
         let error = self.workflow().and_then(|w| w.error.clone()).map(|e| match self.workflow().is_some_and(|w| w.graph.is_some()) {
             true => format!("The newest text of this workflow's file was refused, so the last good one runs: {e}"),
             false => format!("This workflow's file does not parse: {e}"),
         });
         let read_error = self.read_error.clone().map(|e| format!("Inbox is not reachable: {e}"));
         let preview_error = self.preview_error.clone().map(|e| format!("Could not preview the workflow: {e}"));
+        let change_error = self.change_error.clone().map(|e| format!("Could not change the workflow: {e}"));
         let graph = self.graph().cloned();
         let cursor = if self.panning.is_some() { CursorStyle::ClosedHand } else { CursorStyle::OpenHand };
         let side = self.side(cx);
+        let palette = self.palette_panel(cx);
         let canvas = div()
             .id("flow-canvas")
             .debug_selector(|| "flow-canvas".into())
@@ -869,6 +1039,11 @@ impl Render for FlowView {
             .h_full()
             .overflow_hidden()
             .cursor(cursor)
+            // Clear at rest, so a drop's outline moves nothing.
+            .border_1()
+            .border_color(transparent_black())
+            .drag_over::<palette::PaletteDrag>(|style, _, _, _| style.border_color(c(settings::DRAG)))
+            .on_drop(cx.listener(|this, drag: &palette::PaletteDrag, window, cx| this.drop_type(&drag.kind, window.mouse_position(), cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, window, cx| this.press(event.position, window, cx)))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                 if this.panning.is_none() {
@@ -923,9 +1098,11 @@ impl Render for FlowView {
             .child(self.top_bar(cx))
             .children(error.map(Self::band))
             .children(preview_error.map(Self::band))
+            .children(change_error.map(Self::band))
             .children(read_error.map(Self::band))
-            .child(div().flex().flex_1().min_h_0().child(canvas).when(!self.side_width.hidden(), |d| d.child(side)))
+            .child(div().flex().flex_1().min_h_0().when(self.palette_shown(), |d| d.child(palette)).child(canvas).when(!self.side_width.hidden(), |d| d.child(side)))
             .when(self.side_width.resizing(), |d| d.child(SideWidth::drag_listener(|v: &mut Self| &mut v.side_width, cx)))
+            .when(self.palette_width.resizing(), |d| d.child(SideWidth::drag_listener(|v: &mut Self| &mut v.palette_width, cx)))
     }
 }
 
@@ -1061,6 +1238,70 @@ mod tests {
             let moved = v.viewport;
             v.measured((600.0, 400.0), cx);
             assert_eq!(v.viewport, moved, "a zoom keeps the view where the person put it");
+        });
+    }
+
+    fn node_types() -> serde_json::Value {
+        serde_json::json!({ "machine": "box", "types": [
+            { "type": "github", "label": "GitHub search", "icon": "pull-request", "group": "Sources", "about": "Polls.", "inputs": 0, "fields": {} },
+            { "type": "notify", "label": "Notification", "icon": "bell", "group": "Deliver", "about": "Rings.", "inputs": 1, "fields": {} }
+        ] })
+    }
+
+    /// t-bu2552hy: a palette row dragged onto the canvas sends add_node at the pointer, on the grid.
+    #[gpui::test]
+    fn dragging_a_palette_row_onto_the_graph_adds_that_node_where_it_lands(cx: &mut gpui::TestAppContext) {
+        use gpui::{MouseButton, px};
+        use serde_json::json;
+        cx.update(ktrlr_shell::init);
+        let (view, visual) = cx.add_window_view(|_, cx| super::FlowView::from_props(&json!({ "workflow": "box/wf-1" }), cx));
+        view.update(visual, |v, cx| {
+            v.seed(&workflow(None), cx);
+            v.palette.types = super::palette::Types::Ready(super::palette::NodeType::list_from_reply(&node_types()));
+            if !v.palette_shown() {
+                v.toggle_palette(cx);
+            }
+        });
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        visual.run_until_parked();
+        let row = visual.debug_bounds("flow-palette-notify").expect("the palette lists the notify type");
+        let canvas = visual.debug_bounds("flow-canvas").expect("the canvas draws");
+        let drop_at = canvas.center();
+        visual.simulate_mouse_down(row.center(), MouseButton::Left, Default::default());
+        visual.simulate_mouse_move(row.center() + gpui::point(px(12.0), px(0.0)), MouseButton::Left, Default::default());
+        visual.simulate_mouse_move(drop_at, MouseButton::Left, Default::default());
+        visual.simulate_mouse_up(drop_at, MouseButton::Left, Default::default());
+        view.update(visual, |v, _| {
+            let sent = v.sending.clone().expect("the drop sends a change");
+            assert_eq!((sent.len(), sent[0]["op"].as_str(), sent[0]["type"].as_str()), (1, Some("add_node"), Some("notify")), "{sent:?}");
+            let pos: Vec<f64> = sent[0]["pos"].as_array().unwrap().iter().map(|p| p.as_f64().unwrap()).collect();
+            assert!(pos.iter().all(|p| p % 24.0 == 0.0), "on the grid: {pos:?}");
+            let world = v.viewport.to_world(v.canvas_point(drop_at));
+            assert!((pos[0] as f32 - (world.0 - super::geometry::HEADER_PORT)).abs() <= 12.0, "the node lands under the pointer: {pos:?} vs {world:?}");
+        });
+    }
+
+    /// The daemon's answer keeps the undo; Undo sends remove_node for the node it made, and then has nothing left.
+    #[gpui::test]
+    fn undo_removes_the_node_a_drop_added(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        cx.update(ktrlr_shell::init);
+        let (view, visual) = cx.add_window_view(|_, cx| super::FlowView::from_props(&json!({ "workflow": "box/wf-1" }), cx));
+        view.update(visual, |v, cx| {
+            v.seed(&workflow(None), cx);
+            assert!(v.add_node("notify", (100.0, 50.0), cx));
+            assert!(!v.add_node("github", (0.0, 0.0), cx), "one change at a time");
+            assert_eq!(v.sending.as_ref().unwrap()[0]["pos"], json!([96.0, 48.0]));
+            v.changed(Ok(json!({ "id": "wf-1", "machine": "box", "added": ["notify-1"] })), true, cx);
+            assert_eq!(v.selected_node(), Some("notify-1"), "the new node is selected");
+            assert!(v.undo(cx));
+            assert_eq!(v.sending.clone().unwrap(), [json!({ "op": "remove_node", "id": "notify-1" })]);
+            v.changed(Ok(json!({ "id": "wf-1", "machine": "box", "added": [] })), false, cx);
+            assert!(!v.undo(cx), "an undo is not itself undone");
+
+            assert!(v.add_node("notify", (0.0, 0.0), cx));
+            v.changed(Err("node \"x\" exists".into()), true, cx);
+            assert!(v.change_error.is_some() && !v.undo(cx), "a refused change leaves nothing to undo");
         });
     }
 
