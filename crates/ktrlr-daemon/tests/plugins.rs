@@ -597,6 +597,7 @@ fn a_late_index_with_a_default_takes_the_loose_pieces_and_gives_its_own_pieces_i
     assert!(keys.contains(&"core:ktrlr") && keys.contains(&"core:notes"), "{keys:?}");
 
     write_index(&collection, &format!("schema: 1\nname: mine\ndefault: core\nplugins:\n{}", entry("core", "core")));
+    // timing: the migration must not run again within this window
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(migration(&mut conn), out, "a done migration never runs again");
 }

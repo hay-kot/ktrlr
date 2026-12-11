@@ -423,11 +423,7 @@ fn cloud_threads_come_home_and_an_agent_replies_under_its_session_name() {
     let mut config: Value = serde_json::from_str(&std::fs::read_to_string(h.daemon_json()).unwrap()).unwrap();
     config["cloud"]["inbox"] = json!(inbox);
     std::fs::write(h.daemon_json(), config.to_string()).unwrap();
-    let deadline = Instant::now() + TIMEOUT;
-    while conn.call("cloud.status", json!({})).unwrap()["inbox"] != json!(inbox) {
-        assert!(Instant::now() < deadline, "cloud.inbox never applied");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    test_support::wait_for("cloud.inbox to apply", || conn.call("cloud.status", json!({})).unwrap()["inbox"] == json!(inbox));
 
     // GET /api/v1/documents/{id}/threads
     let mut events = h.conn();

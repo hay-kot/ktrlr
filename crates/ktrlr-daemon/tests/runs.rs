@@ -12,7 +12,7 @@ use runs::{Links, Run, RunStore, Status, Step, StepStatus, Timestamp};
 use serde_json::{Value, json};
 
 mod common;
-use common::{Conn, TIMEOUT};
+use common::Conn;
 
 struct Harness {
     _dir: tempfile::TempDir,
@@ -56,15 +56,9 @@ impl Conn {
     }
 
     fn wait_for_end(&mut self, id: &str) -> Value {
-        let deadline = Instant::now() + TIMEOUT;
-        while Instant::now() < deadline {
-            let shown = self.call("run.show", json!({"run": id})).unwrap();
-            if !matches!(shown["run"]["status"].as_str().unwrap(), "queued" | "running") {
-                return shown;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        panic!("run {id} did not end");
+        test_support::wait_for_some(&format!("run {id} to end"), || {
+            Some(self.call("run.show", json!({"run": id})).unwrap()).filter(|shown| !matches!(shown["run"]["status"].as_str().unwrap(), "queued" | "running"))
+        })
     }
 
     fn texts(&mut self, id: &str) -> Vec<(String, String)> {
@@ -184,14 +178,7 @@ fn cancel_ends_a_run_quickly_and_kills_the_whole_process_group() {
     let run = conn.exec(&["sh", "-c", "sleep 30 & echo $!; wait"]);
     let id = run["id"].as_str().unwrap().to_owned();
 
-    let deadline = Instant::now() + TIMEOUT;
-    let child_pid = loop {
-        if let Some((_, text)) = conn.texts(&id).first() {
-            break text.parse::<i32>().unwrap();
-        }
-        assert!(Instant::now() < deadline, "the command printed no pid");
-        std::thread::sleep(Duration::from_millis(20));
-    };
+    let child_pid = test_support::wait_for_some("the command to print its pid", || conn.texts(&id).first().map(|(_, text)| text.parse::<i32>().unwrap()));
     assert!(alive(child_pid));
 
     let mut sub = h.conn();
@@ -209,11 +196,7 @@ fn cancel_ends_a_run_quickly_and_kills_the_whole_process_group() {
     let texts = conn.texts(&id);
     assert!(texts.iter().any(|(stream, text)| stream == "system" && text.contains("cancelled")), "{texts:?}");
 
-    let gone = Instant::now() + TIMEOUT;
-    while alive(child_pid) {
-        assert!(Instant::now() < gone, "the background process is still there");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    test_support::wait_for("the background process to end", || !alive(child_pid));
     sub.event_matching(|kind, data| kind == "run.updated" && data["run"]["status"] == "cancelled");
 
     assert_eq!(kind(&conn.call("run.cancel", json!({"run": id})).unwrap_err()), "conflict");
@@ -226,14 +209,7 @@ fn stopping_the_daemon_cancels_its_runs_and_ends_their_processes() {
     let mut conn = h.conn();
     let run = conn.exec(&["sh", "-c", "sleep 30 & echo $!; wait"]);
     let id = run["id"].as_str().unwrap().to_owned();
-    let deadline = Instant::now() + TIMEOUT;
-    let child_pid = loop {
-        if let Some((_, text)) = conn.texts(&id).first() {
-            break text.parse::<i32>().unwrap();
-        }
-        assert!(Instant::now() < deadline, "the command printed no pid");
-        std::thread::sleep(Duration::from_millis(20));
-    };
+    let child_pid = test_support::wait_for_some("the command to print its pid", || conn.texts(&id).first().map(|(_, text)| text.parse::<i32>().unwrap()));
 
     h.daemon.stop();
     assert!(!alive(child_pid), "stop ends the run's processes before it returns");
