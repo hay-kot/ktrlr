@@ -19,13 +19,27 @@ Nothing touches your real home, daemon or core session. The scratch app gets its
 
 Conversation view captures use `scripts/capture` and the demo home (`scripts/demo-home`) instead. `conversation/make-transcript.py` writes a made-up claude transcript to load, and the demo home's `claude` runs `conversation/stream-claude.py` when the view starts it in stream-json mode: every message gets the same made-up turn, streamed with claude's delays (a thought, a Bash call written in pieces, its result, a Markdown answer). `DEMO_STREAM_SPEED` scales the delays.
 
+## Real input
+
+`drive.swift` plays a steps file against the window with real macOS input (CGEvent): eased cursor moves, clicks, drags that select text, keys and typed text. A screen recording then shows the real cursor, hover states and live selections. It writes one JSON line per step with its time, which a zoom pass can read later. It needs the Accessibility permission on the app that hosts the terminal; agent sessions in ktrlr have it when Herdr Core.app has it.
+
+```sh
+pid=$(cat /var/tmp/ktrlr-demo/pid)
+screencapture -v -x -k -C -V 27 -R<x>,<y>,<w>,<h> out.mov &      # the window's rect, from CGWindowList
+swift scripts/demo/drive.swift scripts/demo/steps/drive-real.json "$pid" events.jsonl
+```
+
+Step points are in window points from the top-left corner (`ktrlr shot` pixels times the window width over the shot width). `steps/drive-real.json` is the Drive comment scene on a 1280x820 window at `DEMO_ZOOM` 1.1, with a plan document open: three drags, each followed by `c`, a typed comment and Cmd-Enter. The first comment opens the comments rail and the document reflows, so the second and third targets are measured on the reflowed page. `screencapture` does not replace an existing file, so give each take a new name.
+
+The script owns the real mouse while it runs. It brings the target app forward itself (no click) and stops at once when the cursor is not where it left it, another app is in front, another window covers a target, or the run passes `max_seconds`. Run it only when nobody uses the machine.
+
 `scripts/notes-clips/` is the older Linux-only tool for release-note clips. It drives the pointer through a Weston sandbox.
 
 ## Publish
 
 The files do not go in git. They live on the `demo-media` prerelease: the site workflow downloads the homepage clips (`home-*.mp4` and their `home-*.webp` posters) when it builds, and the README shows `code-page.gif` from there.
 
-The homepage slider has four clips, rendered with `render <clip> <dir> home-<name> steps/<name>.json`. The steps file gives each scripted step its time and target in recording pixels, and `pointer.py` draws a cursor that glides there, a ring on a click and a key caption on a keyboard step, because an agent session on macOS cannot move the real pointer. Re-measure the targets from the clip's frames after a new recording. In Agents and Tasks the agents do the work, so the cursor only points at what changes.
+The homepage slider has four clips, rendered with `render <clip> <dir> home-<name> steps/<name>.json`. The steps file gives each scripted step its time and target in recording pixels, and `pointer.py` draws a cursor that glides there, a ring on a click and a key caption on a keyboard step, because `ktrlr record` captures the app's own frame, which has no pointer. Re-measure the targets from the clip's frames after a new recording. In Agents and Tasks the agents do the work, so the cursor only points at what changes.
 
 - `home-agents`: `run up`, then `run clip`.
 - `home-drive`: the same world after `run clip`, with the Drive feature on, a plan and a mockup image in the `acme/web` Drive project, then `ktrlr record` while `drive.comment`, `ktrl drive comment --region`, `drive.send_comments` (to an idle agent: core does not type into one that waits on a question) and a rewrite of the plan run.

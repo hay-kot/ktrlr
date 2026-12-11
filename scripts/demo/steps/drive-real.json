@@ -1,0 +1,16 @@
+{"max_seconds": 45, "steps": [
+  {"do":"move","at":[799,666],"seconds":0.6,"pause":0.6},
+  {"do":"drag","from":[494,355],"to":[681,355],"pause":0.3},
+  {"do":"key","keys":["c"],"label":"Comment","pause":0.4},
+  {"do":"type","text":"Use the shared Card from the design system.","pause":0.3},
+  {"do":"key","keys":["Cmd","Enter"],"label":"Save","pause":0.8},
+  {"do":"drag","from":[428,416],"to":[770,416],"pause":0.3},
+  {"do":"key","keys":["c"],"label":"Comment","pause":0.4},
+  {"do":"type","text":"Default to yearly.","pause":0.3},
+  {"do":"key","keys":["Cmd","Enter"],"label":"Save","pause":0.8},
+  {"do":"drag","from":[349,570],"to":[776,570],"pause":0.3},
+  {"do":"key","keys":["c"],"label":"Comment","pause":0.4},
+  {"do":"type","text":"Yes, Contact us for Business.","pause":0.3},
+  {"do":"key","keys":["Cmd","Enter"],"label":"Save","pause":1},
+  {"do":"move","at":[1195,66],"seconds":0.8,"pause":1.2}
+]}

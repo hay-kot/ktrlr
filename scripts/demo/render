@@ -7,8 +7,8 @@
 #   scripts/demo/render <clip.mp4> <out-dir> <name> [steps.json]
 #
 # With a steps file, pointer.py draws a cursor that glides to each scripted
-# step, with a ring on a click and a key caption for a keyboard step: macOS
-# agent sessions cannot move the real pointer, so the recording has none.
+# step, with a ring on a click and a key caption for a keyboard step:
+# `ktrlr record` reads back the app's own frame, so the recording has none.
 #
 # `ktrlr record` captures the app's own frame, without the macOS window
 # controls, so render draws the three traffic lights into the space the app
