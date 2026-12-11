@@ -11,6 +11,7 @@ use ::workspaces::skills::RenderedSkill;
 use serde_json::json;
 
 use crate::config::AgentWiring;
+use crate::conversation::{Agent, insert_after_program};
 use crate::rules::shell_word;
 
 /// The skills a session agent gets: the ktrl command line per toolset, the fences its replies can draw, and the MCP
@@ -107,7 +108,7 @@ fn remove_file(path: &Path) -> io::Result<()> {
 /// it. The flag goes right after the program word, before any prompt, and it is not `agent_wiring`'s to turn off,
 /// because nothing else tells ktrlr the new id. A plugin that cannot be written leaves the line as it is.
 pub(crate) fn with_session_hooks(line: &str, dir: &Path, ktrl: &Path) -> String {
-    if crate::agent_sessions::agent_name(line) != "claude" {
+    if Agent::of(line) != Some(Agent::Claude) {
         return line.to_owned();
     }
     let plugin = dir.join("claude-session");
@@ -115,9 +116,7 @@ pub(crate) fn with_session_hooks(line: &str, dir: &Path, ktrl: &Path) -> String 
         tracing::warn!(error = %e, "cannot write the claude session plugin; a /clear in the terminal goes unseen");
         return line.to_owned();
     }
-    let Some(word) = ::workspaces::command::program_word(line) else { return line.to_owned() };
-    let end = word.as_ptr() as usize - line.as_ptr() as usize + word.len();
-    format!("{} --plugin-dir {}{}", &line[..end], shell_word(&plugin.to_string_lossy()), &line[end..])
+    insert_after_program(line, &format!("--plugin-dir {}", shell_word(&plugin.to_string_lossy())))
 }
 
 fn session_plugin(plugin: &Path, ktrl: &Path) -> io::Result<()> {
@@ -182,6 +181,8 @@ mod tests {
         assert_eq!(hooks["hooks"]["SessionStart"][0], json!({"matcher": "clear", "hooks": [{"type": "command", "command": "'/opt/k trl' hook claude-session-start"}]}));
         assert!(plugin.join(".claude-plugin/plugin.json").is_file());
         assert_eq!(with_session_hooks("codex --no-daemon", dir.path(), Path::new("/k")), "codex --no-daemon", "only claude has the hook");
+        // t-135x278v: the hook went by the program's exact name, while the terminal flags beside it ignore case.
+        assert_eq!(with_session_hooks("/Applications/Claude", dir.path(), Path::new("/k")), format!("/Applications/Claude --plugin-dir {}", shell_word(&plugin.to_string_lossy())));
     }
 
     #[test]

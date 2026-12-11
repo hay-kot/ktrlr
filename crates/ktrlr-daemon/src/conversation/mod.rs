@@ -170,7 +170,7 @@ impl Agent {
     }
 
     /// The adapter for a session's agent command, if it has one.
-    fn of(command: &str) -> Option<Agent> {
+    pub(crate) fn of(command: &str) -> Option<Agent> {
         Self::named(&program(command))
     }
 
@@ -1423,9 +1423,18 @@ pub(crate) fn terminal_launch(inner: &Inner, line: &str) -> String {
 pub(crate) fn with_terminal_flags(line: &str) -> String {
     let Some(agent) = Agent::of(line) else { return line.to_owned() };
     let missing: Vec<&str> = agent.adapter().terminal_flags().iter().copied().filter(|flag| !line.split_whitespace().any(|w| w == *flag)).collect();
-    let Some(word) = ::workspaces::command::program_word(line).filter(|_| !missing.is_empty()) else { return line.to_owned() };
+    if missing.is_empty() {
+        return line.to_owned();
+    }
+    insert_after_program(line, &missing.join(" "))
+}
+
+/// `line` with `text` right after its program word, before any subcommand or prompt. A line with no program word stays
+/// as it is.
+pub(crate) fn insert_after_program(line: &str, text: &str) -> String {
+    let Some(word) = ::workspaces::command::program_word(line) else { return line.to_owned() };
     let end = word.as_ptr() as usize - line.as_ptr() as usize + word.len();
-    format!("{} {}{}", &line[..end], missing.join(" "), &line[end..])
+    format!("{} {text}{}", &line[..end], &line[end..])
 }
 
 /// The line that runs `command` in its terminal on conversation `id` again. None when `command` runs no agent ktrlr

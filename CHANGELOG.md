@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Fixes
+
+- A claude terminal whose program name has capitals, such as `/Applications/Claude`, now gets the session hook, so a `/clear` in it moves the session to the new conversation as it does for `claude`.
+
 ## [0.1.255] - 2026-12-11
 
 ### Cloud
