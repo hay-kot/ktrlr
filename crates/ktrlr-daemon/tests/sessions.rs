@@ -99,14 +99,7 @@ impl Fake {
 
     /// Waits for a terminal with this name, as a held setup terminal appears while its create waits.
     fn terminal_named(&self, name: &str) -> Terminal {
-        let deadline = Instant::now() + TIMEOUT;
-        loop {
-            if let Some(t) = self.terminals().into_iter().find(|t| t.labels.get("ktrlr.terminal").is_some_and(|n| n == name)) {
-                return t;
-            }
-            assert!(Instant::now() < deadline, "no terminal {name}");
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        test_support::wait_for_some(&format!("terminal {name}"), || self.terminals().into_iter().find(|t| t.labels.get("ktrlr.terminal").is_some_and(|n| n == name)))
     }
 
     /// Ends a held terminal's program with `code`.
@@ -422,28 +415,18 @@ fn create_id(conn: &mut Conn, params: Value) -> String {
 }
 
 fn wait_for_state(conn: &mut Conn, session: &str, state: &str) -> Value {
-    let deadline = Instant::now() + TIMEOUT;
-    loop {
+    test_support::wait_for_some(&format!("session {session} reaches state {state}"), || {
         let view = conn.call("session.show", json!({"session": session})).unwrap();
-        if view["state"] == state {
-            return view;
-        }
-        assert!(Instant::now() < deadline, "session {session} stays {}", view["state"]);
-        std::thread::sleep(Duration::from_millis(20));
-    }
+        (view["state"] == state).then_some(view)
+    })
 }
 
 /// The run once it has ended, with its steps.
 fn wait_for_run(conn: &mut Conn, run: &str) -> Value {
-    let deadline = Instant::now() + TIMEOUT;
-    loop {
+    test_support::wait_for_some(&format!("run {run} ends"), || {
         let detail = conn.call("run.show", json!({"run": run})).unwrap();
-        if !matches!(detail["run"]["status"].as_str(), Some("queued" | "running")) {
-            return detail;
-        }
-        assert!(Instant::now() < deadline, "run {run} does not end");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+        (!matches!(detail["run"]["status"].as_str(), Some("queued" | "running"))).then_some(detail)
+    })
 }
 
 fn step_titles(detail: &Value) -> Vec<&str> {
@@ -586,11 +569,7 @@ fn session_wait_answers_when_an_agent_reaches_a_status_or_the_timeout_passes() {
 }
 
 fn wait_for_status(conn: &mut Conn, session: &str, status: &str) {
-    let deadline = Instant::now() + TIMEOUT;
-    while conn.call("session.show", json!({"session": session})).unwrap()["status"] != status {
-        assert!(Instant::now() < deadline, "session {session} never reports {status}: {}", conn.call("session.show", json!({"session": session})).unwrap());
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait_until(&format!("session {session} reports {status}"), || conn.call("session.show", json!({"session": session})).unwrap()["status"] == status);
 }
 
 #[test]
@@ -657,29 +636,17 @@ fn an_agents_context_use_comes_from_its_status_line_when_its_turn_moves() {
     h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
     agent_status(&h, 1, "working");
     let context = |conn: &mut Conn| conn.call("session.show", json!({"session": id})).unwrap()["terminals"][0]["context"].clone();
-    let deadline = Instant::now() + TIMEOUT;
-    while context(&mut conn).is_null() {
-        assert!(Instant::now() < deadline, "no context use");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait_until("context use", || !context(&mut conn).is_null());
     assert_eq!(context(&mut conn), json!({"used": 117000, "window": 1000000, "percent": 12, "source": "status-bar"}));
 
     screen("› \n  40% context left\n");
     agent_status(&h, 2, "idle");
-    let deadline = Instant::now() + TIMEOUT;
-    while context(&mut conn)["source"] != "context-left" {
-        assert!(Instant::now() < deadline, "the context use did not move with the turn: {}", context(&mut conn));
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait_until("the context use moves with the turn", || context(&mut conn)["source"] == "context-left");
     assert_eq!(context(&mut conn), json!({"used": null, "window": null, "percent": 60, "source": "context-left"}));
 
     screen("plain shell\n");
     agent_status(&h, 3, "working");
-    let deadline = Instant::now() + TIMEOUT;
-    while !context(&mut conn).is_null() {
-        assert!(Instant::now() < deadline, "a screen with no status line has no context use");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait_until("a screen with no status line has no context use", || context(&mut conn).is_null());
     let shell = conn.call("session.show", json!({"session": id})).unwrap()["terminals"][1].clone();
     assert_eq!((shell["role"].as_str(), shell["context"].clone()), (Some("shell"), Value::Null), "shells are not read");
 }
@@ -698,11 +665,7 @@ fn an_agents_input_box_is_on_its_view_and_on_a_fresh_read() {
     h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
     agent_status(&h, 1, "idle");
     let input = |conn: &mut Conn| conn.call("session.show", json!({"session": id})).unwrap()["terminals"][0]["input"].clone();
-    let deadline = Instant::now() + TIMEOUT;
-    while input(&mut conn).is_null() {
-        assert!(Instant::now() < deadline, "no input box on the view");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait_until("input box on the view", || !input(&mut conn).is_null());
     assert_eq!(input(&mut conn), json!({"text": "", "certain": true, "source": "claude-box"}));
 
     screen("❯ half a thought");
@@ -1075,7 +1038,7 @@ fn a_session_whose_terminals_never_started_stays_active() {
     conn.call("session.list", json!({})).unwrap();
     h.changes.send(vec![Change::Snapshot(Vec::new())]).unwrap();
     h.changes.send(vec![Change::Snapshot(Vec::new())]).unwrap();
-    // The watcher answers calls in order with its own thread; a read after two empty snapshots is enough.
+    // timing: the watcher answers in order; a read after two empty snapshots must still see the session active
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(conn.call("session.show", json!({"session": "Idle"})).unwrap()["state"], "active");
 }
@@ -2264,16 +2227,11 @@ fn a_local_pin_whose_terminal_is_gone_is_dropped_at_start() {
     h.fake.kill("t2").unwrap();
     h.restart();
     let mut conn = h.conn();
-    let deadline = Instant::now() + TIMEOUT;
-    loop {
+    wait_until("t2's pin goes and no other", || {
         let mut pins = pins_of(&mut conn, json!({}));
         pins.sort();
-        if pins == [("box".to_owned(), "t9".to_owned()), local("s-1"), local("t1")] {
-            break;
-        }
-        assert!(Instant::now() < deadline, "t2's pin stays, or another went: {pins:?}");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+        pins == [("box".to_owned(), "t9".to_owned()), local("s-1"), local("t1")]
+    });
 }
 
 fn finished(address: &str, seq: u64) -> Change {
@@ -2295,6 +2253,7 @@ fn a_terminal_pin_ends_with_its_terminal() {
 
     h.changes.send(vec![Change::Snapshot(vec![live("t1"), live("t2"), live("t3")])]).unwrap();
     h.changes.send(vec![finished("t1", 1)]).unwrap();
+    // timing: the pins must stay after a terminal exits; no event marks the absence of a change
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(pins_of(&mut conn, json!({})).len(), 6, "a terminal that exits keeps its address and its pin until core removes it");
     h.changes.send(vec![Change::Event(Event { seq: 2, terminal: "t1".into(), kind: EventKind::Removed })]).unwrap();
@@ -2311,6 +2270,7 @@ fn a_terminal_pin_ends_with_its_terminal() {
     assert_eq!(left, [local("t5"), ("box".to_owned(), "t1".to_owned()), local("t1")], "t5 was never seen live, box/t1 is another machine's, and the session pin is not a terminal");
 
     h.changes.send(vec![Change::Snapshot(Vec::new())]).unwrap();
+    // timing: an unchanged snapshot must drop no pin; no event marks the absence of a change
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(pins_of(&mut conn, json!({})).len(), 3, "a snapshot that changes nothing drops nothing");
 }
@@ -2353,6 +2313,7 @@ fn a_terminal_that_exits_and_restarts_keeps_its_pin() {
     h.changes.send(vec![finished("t1", 1)]).unwrap();
     h.changes.send(vec![Change::Event(Event { seq: 2, terminal: "t1".into(), kind: EventKind::Restarted(live("t1")) })]).unwrap();
     h.changes.send(vec![Change::Snapshot(vec![live("t1")])]).unwrap();
+    // timing: the pin must survive the restart and snapshots; no event marks the absence of a change
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(pins_of(&mut conn, json!({})), [local("t1")]);
 }
@@ -2436,11 +2397,7 @@ fn pin_label(address: &str, value: &str) -> Terminal {
 }
 
 fn wait_for_pins(conn: &mut Conn, expected: &[(String, String)]) {
-    let deadline = Instant::now() + TIMEOUT;
-    while pins_of(conn, json!({})) != expected {
-        assert!(Instant::now() < deadline, "the pins never became {expected:?}");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait_until(&format!("the pins become {expected:?}"), || pins_of(conn, json!({})) == expected);
 }
 
 #[test]
@@ -2449,17 +2406,14 @@ fn core_labels_move_into_pins_once_and_the_label_is_cleared() {
     let mut h = Harness::start_with(|_, _| {}, terminals);
     let mut conn = h.conn();
     wait_for_pins(&mut conn, &[local("t1"), local("t3")]);
-    let deadline = Instant::now() + TIMEOUT;
-    while h.fake.terminals().iter().any(|t| t.labels.get("ktrlr.pinned").is_some_and(|v| !v.is_empty())) {
-        assert!(Instant::now() < deadline, "the label stays on core");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait_until("the label leaves core", || !h.fake.terminals().iter().any(|t| t.labels.get("ktrlr.pinned").is_some_and(|v| !v.is_empty())));
     let first = conn.call("pin.list", json!({})).unwrap();
 
     // A person unpins t3 and the daemon restarts: the label is gone, so nothing comes back.
     conn.call("pin.remove", json!({"kind": "terminal", "target": "t3"})).unwrap();
     h.restart();
     let mut conn = h.conn();
+    // timing: nothing may come back after the restart; no event marks the absence of a change
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(pins_of(&mut conn, json!({})), [local("t1")]);
     assert_eq!(conn.call("pin.list", json!({})).unwrap()["pins"][0], first["pins"][0], "the pin keeps its time");
@@ -2492,15 +2446,12 @@ fn label_of(h: &Harness, address: &str, key: &str) -> Option<String> {
 }
 
 fn wait_for_label(h: &Harness, address: &str, key: &str, expected: Option<&str>) {
-    let deadline = Instant::now() + TIMEOUT;
-    while label_of(h, address, key).as_deref() != expected {
-        assert!(Instant::now() < deadline, "{address} {key} never became {expected:?}, it is {:?}", label_of(h, address, key));
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait_until(&format!("{address} {key} becomes {expected:?}"), || label_of(h, address, key).as_deref() == expected);
 }
 
 /// Gives the daemon time to act on what it was sent, for a check that nothing happens.
 fn let_daemon_act() {
+    // timing: nothing happens to wait for; callers check that the daemon did nothing
     std::thread::sleep(Duration::from_millis(400));
 }
 
@@ -2673,11 +2624,7 @@ fn workspace_ops_read_a_plugin_and_refuse_a_bare_or_unlinked_id() {
     workspace_folder(&personal(&h.paths.config_home).join("workspaces"), "alpha", "Alpha");
     std::fs::create_dir_all(personal(&h.paths.config_home).join("workspaces/broken")).unwrap();
     std::fs::write(personal(&h.paths.config_home).join("workspaces/broken/agent-workspace.yaml"), "version: 6\nfoo: bar\n").unwrap();
-    let deadline = Instant::now() + TIMEOUT;
-    while workspace_ids(&mut conn).len() < 2 {
-        assert!(Instant::now() < deadline, "the watcher never saw the folders");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait_until("the watcher sees the folders", || workspace_ids(&mut conn).len() >= 2);
 
     let listed = conn.call("workspace.list", json!({})).unwrap();
     assert_eq!(listed["machines"][0]["name"], "local");
@@ -2740,11 +2687,7 @@ fn a_fresh_home_gets_the_ktrlr_workspace_from_the_built_in_plugin_and_deleting_i
     let written: Value = serde_json::from_str(&std::fs::read_to_string(&state).unwrap()).unwrap();
     assert_eq!(written["built_in"]["removed"], json!(["workspace:ktrlr"]), "{written}");
     std::fs::write(&state, r#"{"built_in": {"removed": []}}"#).unwrap();
-    let deadline = Instant::now() + TIMEOUT;
-    while !workspace_ids(&mut conn).contains(&"local/workspace/ktrlr:ktrlr".to_owned()) {
-        assert!(Instant::now() < deadline, "taking the entry out brings the workspace back without a restart");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait_until("taking the entry out brings the workspace back without a restart", || workspace_ids(&mut conn).contains(&"local/workspace/ktrlr:ktrlr".to_owned()));
 }
 
 #[test]
@@ -2862,11 +2805,7 @@ fn a_chat_create_that_cannot_work_saves_nothing() {
     std::fs::create_dir_all(personal(&h.paths.config_home).join("workspaces/broken")).unwrap();
     std::fs::write(personal(&h.paths.config_home).join("workspaces/broken/agent-workspace.yaml"), "version: 6\nfoo: bar\n").unwrap();
     let mut conn = h.conn();
-    let deadline = Instant::now() + TIMEOUT;
-    while workspace_ids(&mut conn).len() < 2 {
-        assert!(Instant::now() < deadline, "the watcher never saw the folders");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait_until("the watcher sees the folders", || workspace_ids(&mut conn).len() >= 2);
     let folder = h.folder("code");
 
     let missing = conn.call("session.create", json!({"name": "a", "workspace": "local/workspace/personal:nope"})).unwrap_err();
@@ -3108,11 +3047,7 @@ fn workspace_update_changes_the_manifest_and_refuses_external_broken_and_invalid
     assert_eq!(kind(&conn.call("workspace.update", json!({"workspace": "local/workspace/personal:nope", "name": "x"})).unwrap_err()), "not_found");
 
     std::fs::write(&manifest, "version: 6\nname: Plan\ncommand: claude\nfuture_key: 1\n").unwrap();
-    let deadline = Instant::now() + TIMEOUT;
-    while conn.call("workspace.show", json!({"workspace": "local/workspace/personal:plan"})).unwrap()["problems"] == json!([]) {
-        assert!(Instant::now() < deadline, "the watcher never saw the edit");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait_until("the watcher sees the edit", || conn.call("workspace.show", json!({"workspace": "local/workspace/personal:plan"})).unwrap()["problems"] != json!([]));
     let broken = conn.call("workspace.update", json!({"workspace": "local/workspace/personal:plan", "name": "x"})).unwrap_err();
     assert_eq!(kind(&broken), "invalid");
     assert!(std::fs::read_to_string(&manifest).unwrap().contains("future_key"), "a broken manifest is left alone");
@@ -3130,11 +3065,7 @@ fn workspace_update_changes_the_manifest_and_refuses_external_broken_and_invalid
 fn workspace_delete_needs_confirmed_then_deletes_its_chats_and_trashes_the_folder() {
     let h = chat_harness();
     let mut conn = h.conn();
-    let deadline = Instant::now() + TIMEOUT;
-    while workspace_ids(&mut conn).is_empty() {
-        assert!(Instant::now() < deadline, "the watcher never saw the folder");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait_until("the watcher sees the folder", || !workspace_ids(&mut conn).is_empty());
     conn.call("session.create", json!({"name": "one", "workspace": "local/workspace/personal:home"})).unwrap();
     conn.call("session.create", json!({"name": "two", "workspace": "local/workspace/personal:home"})).unwrap();
 
@@ -3335,6 +3266,7 @@ fn session_end_waits_for_its_delay() {
     let token = token_of(&h, &id);
     let reply = conn_as(&h, Some(&id), Some(&token)).call("session.end", json!({"delay_s": 2})).unwrap();
     assert_eq!(reply["delay_s"], 2);
+    // timing: the session must still be active before the delay ends
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(conn.call("session.show", json!({"session": &id})).unwrap()["state"], "active");
     wait_for_state(&mut conn, &id, "stopped");
@@ -3361,6 +3293,7 @@ fn session_end_refuses_a_caller_without_a_valid_token() {
     let other_machine = conn_as(&h, Some(&format!("m-0000000000000000/{id}")), Some(&token)).call("session.end", json!({"delay_s": 0})).unwrap_err();
     assert_eq!(kind(&other_machine), "invalid", "a token of another machine never acts here");
 
+    // timing: no refused call may end the session; no event marks the absence of a change
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(conn.call("session.show", json!({"session": &id})).unwrap()["state"], "active", "no refused call ended it");
 }
@@ -3624,6 +3557,7 @@ fn the_agent_starts_only_after_the_setup_terminal_ends() {
     let line = setup.argv.last().unwrap();
     assert!(line.find("mise trust").unwrap() < line.find("bun install").unwrap(), "the commands run in order: {line}");
     assert_eq!(setup.labels["ktrlr.space"], bare(created["id"].as_str().unwrap()), "it opens in the session's space");
+    // timing: the agent and shells must not open while setup runs
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(h.fake.terminals().len(), 1, "the agent and the shells wait for setup");
     assert_eq!(conn.call("session.show", json!({"session": "s"})).unwrap()["state"], "creating");
@@ -3802,11 +3736,7 @@ fn a_schedule_the_scheduler_first_sees_does_not_fire_for_times_before_it() {
     *h.clock.lock().unwrap() = at("2026-12-05T14:30:00");
     switch_jobs(&h.paths.config_home, &[("schedule:personal:home#hourly", true)]);
     write_home(&personal(&h.paths.config_home).join("workspaces"), "schedules:\n  - id: hourly\n    cron: \"0 * * * *\"\n    prompt: tick\n");
-    let deadline = Instant::now() + TIMEOUT;
-    while !conn.call("schedule.list", json!({})).unwrap()["schedules"].as_array().unwrap().iter().any(|row| row["on"] == true) {
-        assert!(Instant::now() < deadline, "the watchers never saw the schedule and its switch");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait_until("the watchers see the schedule and its switch", || conn.call("schedule.list", json!({})).unwrap()["schedules"].as_array().unwrap().iter().any(|row| row["on"] == true));
     assert_eq!(tick(&h, "2026-12-05T14:30:30"), 0, "14:00 passed before the schedule existed");
     assert_eq!(tick(&h, "2026-12-05T15:00:05"), 1);
 }
@@ -3907,11 +3837,7 @@ fn plugins_json_job_edits_apply_live() {
     let mut conn = h.conn();
     settle(&h);
     switch_jobs(&h.paths.config_home, &[("schedule:personal:home#daily", false)]);
-    let deadline = Instant::now() + TIMEOUT;
-    while schedule_row(&mut conn, "daily")["on"] != false {
-        assert!(Instant::now() < deadline, "the hand edit never applied");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait_until("the hand edit applies", || schedule_row(&mut conn, "daily")["on"] == false);
     assert_eq!(tick(&h, "2026-12-05T09:00:10"), 0);
 }
 
@@ -3929,11 +3855,7 @@ fn shared_plugin_harness(first: &Harness) -> Harness {
 }
 
 fn wait_for_schedules(conn: &mut Conn, count: usize, what: &str) {
-    let deadline = Instant::now() + TIMEOUT;
-    while conn.call("schedule.list", json!({})).unwrap()["schedules"].as_array().unwrap().len() < count {
-        assert!(Instant::now() < deadline, "{what}");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait_until(what, || conn.call("schedule.list", json!({})).unwrap()["schedules"].as_array().unwrap().len() >= count);
 }
 
 fn job_row(conn: &mut Conn, job: &str) -> Value {
@@ -3971,11 +3893,7 @@ fn on_a_shared_plugin_folder_a_schedule_and_a_workflow_run_only_where_they_are_s
     let made = on_first.call("workflow.create", json!({"title": "Sweep", "plugin": "personal"})).unwrap();
     let job = format!("workflow:{}", made["id"].as_str().unwrap().trim_start_matches("local/"));
     assert_eq!(job_row(&mut on_first, &job)["on"], true, "made by an op of this machine");
-    let deadline = Instant::now() + TIMEOUT;
-    while on_second.call("plugin_job.list", json!({})).unwrap()["jobs"].as_array().unwrap().iter().all(|row| row["job"] != job.as_str()) {
-        assert!(Instant::now() < deadline, "the second daemon never read the shared workflow");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait_until("the second daemon reads the shared workflow", || on_second.call("plugin_job.list", json!({})).unwrap()["jobs"].as_array().unwrap().iter().any(|row| row["job"] == job.as_str()));
     let there = job_row(&mut on_second, &job);
     assert_eq!((there["on"].as_bool(), there["new"].as_bool(), there["kind"].as_str(), there["title"].as_str()), (Some(false), Some(true), Some("workflow"), Some("Sweep")), "{there}");
     let listed = on_second.call("workflow.list", json!({})).unwrap();
@@ -4133,11 +4051,7 @@ fn a_workspace_with_a_broken_manifest_has_no_schedules_to_fire() {
     let mut conn = h.conn();
     settle(&h);
     std::fs::write(personal(&h.paths.config_home).join("workspaces/home/agent-workspace.yaml"), "version: 6\nfoo: bar\n").unwrap();
-    let deadline = Instant::now() + TIMEOUT;
-    while !conn.call("schedule.list", json!({})).unwrap()["schedules"].as_array().unwrap().is_empty() {
-        assert!(Instant::now() < deadline, "the watcher never saw the broken manifest");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait_until("the watcher sees the broken manifest", || conn.call("schedule.list", json!({})).unwrap()["schedules"].as_array().unwrap().is_empty());
     assert_eq!(tick(&h, "2026-12-05T09:00:10"), 0);
 }
 
@@ -4153,38 +4067,21 @@ fn drive_doc(root: &Path, rel: &str, text: &str) {
 }
 
 fn wait_for_drive_projects(conn: &mut Conn, want: &[&str]) {
-    let deadline = Instant::now() + TIMEOUT;
-    loop {
-        let got = drive_project_ids(conn);
-        if got == want {
-            return;
-        }
-        assert!(Instant::now() < deadline, "drive.projects gave {got:?}, wanted {want:?}");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait_until(&format!("drive.projects lists {want:?}"), || drive_project_ids(conn) == want);
 }
 
 /// Waits until `drive.projects` lists `id`: the daemon applied the root a test wrote.
 fn wait_for_drive_project(conn: &mut Conn, id: &str) {
-    let deadline = Instant::now() + TIMEOUT;
-    while !drive_project_ids(conn).iter().any(|got| got == id) {
-        assert!(Instant::now() < deadline, "the daemon never listed {id}");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait_until(&format!("the daemon lists {id}"), || drive_project_ids(conn).iter().any(|got| got == id));
 }
 
 /// Waits until `daemon.paths` says the Drive watch of `root` is live: from then on a change under it is seen.
 fn wait_for_drive_watch(conn: &mut Conn, root: &Path) {
-    let deadline = Instant::now() + TIMEOUT;
-    loop {
+    wait_until(&format!("the Drive watch of {} goes live", root.display()), || {
         let paths = conn.call("daemon.paths", json!({})).unwrap();
         let drive = paths["groups"].as_array().unwrap().iter().flat_map(|g| g["rows"].as_array().unwrap()).find(|row| row["label"] == "Drive").cloned().unwrap();
-        if drive["path"] == root.to_str().unwrap() && drive["watch"] == "live" {
-            return;
-        }
-        assert!(Instant::now() < deadline, "the Drive watch of {} never went live: {drive}", root.display());
-        std::thread::sleep(Duration::from_millis(50));
-    }
+        drive["path"] == root.to_str().unwrap() && drive["watch"] == "live"
+    });
 }
 
 /// A subscription made once the Drive watch of the default root is live. The daemon makes `shared` and sends the whole-Drive
@@ -4248,11 +4145,7 @@ fn shared_and_each_agent_workspace_are_drive_projects_without_a_folder_made_by_h
     let root = h.dir.path().join("vault");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(h.paths.config_home.join("daemon.json"), json!({"drive": {"root": root.to_str().unwrap()}}).to_string()).unwrap();
-    let deadline = Instant::now() + TIMEOUT;
-    while !(root.join("shared").is_dir() && root.join("workspaces/personal--plan").is_dir()) {
-        assert!(Instant::now() < deadline, "a new root never got the projects");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait_until("a new root gets the projects", || root.join("shared").is_dir() && root.join("workspaces/personal--plan").is_dir());
 }
 
 #[test]
@@ -4411,15 +4304,7 @@ fn drive_hit_paths(conn: &mut Conn, params: Value) -> Vec<String> {
 }
 
 fn wait_for_hits(conn: &mut Conn, query: &str, want: &[&str]) {
-    let deadline = Instant::now() + TIMEOUT;
-    loop {
-        let got = drive_hit_paths(conn, json!({"query": query}));
-        if got == want {
-            return;
-        }
-        assert!(Instant::now() < deadline, "search {query:?} gave {got:?}, wanted {want:?}");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait_until(&format!("search {query:?} gives {want:?}"), || drive_hit_paths(conn, json!({"query": query})) == want);
 }
 
 #[test]
@@ -5062,11 +4947,7 @@ fn terminals_started_in_a_sessions_space_by_external_tools_belong_to_it() {
     h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
 
     let expected = vec![("svx.web".to_owned(), web.clone()), ("tail".to_owned(), bare.clone())];
-    let deadline = Instant::now() + TIMEOUT;
-    while live_names(&mut conn, &id) != ["svx.web", "tail"] {
-        assert!(Instant::now() < deadline, "the space-only terminals never showed in the live list: {:?}", live_names(&mut conn, &id));
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait_until("the space-only terminals show in the live list", || live_names(&mut conn, &id) == ["svx.web", "tail"]);
     assert_eq!(shown_terminals(&mut conn, "s"), expected);
     assert_eq!(live_names(&mut conn, &other), ["mine"], "an explicit session label wins over the space");
     let others = shown_terminals(&mut conn, "o");
@@ -5163,6 +5044,7 @@ fn a_session_view_carries_its_branchs_pull_request_and_the_forges_key_reloads_li
     let mut sub = h.conn();
     sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
 
+    // timing: a host with no forges entry gets no lookup; nothing happens to wait for
     std::thread::sleep(Duration::from_millis(800));
     let shown = conn.call("session.show", json!({"session": "s"})).unwrap();
     assert_eq!(shown["pr"], Value::Null, "a host with no forges entry gets no lookup");
@@ -7123,6 +7005,7 @@ fn a_plugins_workflow_loads_as_plugin_stem_runs_once_switched_on_and_stays_its_o
     wait_until("the plugin's workflow to load", || job_row_maybe(&mut conn, "workflow:lab:sweep").is_some());
     let row = job_row(&mut conn, "workflow:lab:sweep");
     assert_eq!((row["plugin"].as_str(), row["on"].as_bool(), row["new"].as_bool()), (Some("lab"), Some(false), Some(true)), "a workflow that arrived in a folder starts off: {row}");
+    // timing: an off workflow must run nothing
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(exec_runs(&h), 0, "an off workflow runs nothing");
 
@@ -7337,6 +7220,7 @@ fn moving_a_workflow_into_a_plugin_keys_its_inboxes_and_keeps_its_items_and_a_co
     set_listing(&h, r#"[{"id": "r1", "title": "Soup"}, {"id": "r2", "title": "Bread"}, {"id": "r3", "title": "Stew"}]"#);
     refresh_exec(&h, &mut conn, &recipes);
     wait_until("the moved workflow to deliver", || item_titles(&mut conn, &recipes).len() == 3);
+    // timing: no item may arrive twice after the third
     std::thread::sleep(Duration::from_millis(300));
     let mut titles = item_titles(&mut conn, &recipes);
     titles.sort();
@@ -7653,6 +7537,7 @@ fn disabling_a_plugin_stops_its_workflows_and_schedules_and_enabling_it_resumes_
 
     let before = runs_of(&h, "counted");
     conn.call("workflow.refresh", json!({"inbox": inbox})).unwrap();
+    // timing: a disabled plugin must poll nothing
     std::thread::sleep(Duration::from_millis(600));
     assert_eq!(runs_of(&h, "counted"), before, "a disabled plugin's workflow polls nothing, even on a refresh");
     assert_eq!(tick(&h, "2026-12-05T09:00:10"), 0, "a disabled plugin's schedule does not fire");
@@ -7718,6 +7603,7 @@ fn a_workflow_chat_node_baselines_then_starts_one_framed_chat_per_new_id_within_
         .replace("wires:\n", "  - id: triage\n    type: chat\n    workspace: personal:home\n    prompt: \"Look at {{title}}: {{url}}\"\nwires:\n  - { from: builds, to: triage }\n");
     write_workflow(&h, "ci", &text);
     wait_until("the first poll to land", || item_titles(&mut conn, &ci).len() == 1);
+    // timing: the first poll must start no chat
     std::thread::sleep(Duration::from_millis(300));
     assert!(workflow_chats(&mut conn).is_empty(), "the first poll only records");
 
@@ -7737,6 +7623,7 @@ fn a_workflow_chat_node_baselines_then_starts_one_framed_chat_per_new_id_within_
     assert_eq!((runs["runs"].as_array().unwrap().len(), runs["runs"][0]["status"].as_str(), runs["runs"][0]["links"]["session_id"].as_str()), (1, Some("succeeded"), chat["id"].as_str()), "{runs}");
 
     refresh_exec(&h, &mut conn, &ci);
+    // timing: max_live must hold the next chat back
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(workflow_chats(&mut conn).len(), 1, "max_live 1 holds build 3 while the chat of build 2 is active");
 
@@ -7766,6 +7653,7 @@ fn a_workflow_chat_node_reports_a_start_that_fails_and_does_not_retry_it() {
     let runs = conn.call("run.list", json!({"kind": "unattended.start"})).unwrap();
     assert_eq!((runs["runs"].as_array().unwrap().len(), runs["runs"][0]["status"].as_str()), (1, Some("failed")), "{runs}");
     refresh_exec(&h, &mut conn, &ci);
+    // timing: a failed start must not retry
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(conn.call("run.list", json!({"kind": "unattended.start"})).unwrap()["runs"].as_array().unwrap().len(), 1, "a failed start is not retried");
 }
@@ -7813,6 +7701,7 @@ fn a_cron_chat_node_does_not_start_a_due_time_that_came_while_its_workflow_was_o
     conn.call("plugin_job.set", json!({"job": "workflow:personal:mornings", "on": true})).unwrap();
     wait_until("the poll after the switch on", || morning_polled_at(&mut conn) > before);
     poll_mornings_at(&h, &mut conn, "2026-12-09T12:00:30");
+    // timing: no run may start for the time the workflow was off
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(morning_chats(&mut conn), ["2026-12-08T09:00:00Z"], "09:00 on the 9th came while the workflow was off");
 
@@ -7831,11 +7720,13 @@ fn a_cron_chat_node_at_max_live_skips_the_due_time_instead_of_starting_it_late()
     wait_until("the first chat", || morning_chats(&mut conn).len() == 1);
 
     poll_mornings_at(&h, &mut conn, "2026-12-09T09:00:10");
+    // timing: max_live must hold the next chat back
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(morning_chats(&mut conn).len(), 1, "max_live 1 while the first chat is active");
     let chat = scheduled_chats(&mut conn).into_iter().find(|chat| chat["props"]["ktrlr.workflow"] == "personal:mornings/triage").unwrap();
     conn.call("session.stop", json!({"session": chat["id"]})).unwrap();
     poll_mornings_at(&h, &mut conn, "2026-12-09T09:30:00");
+    // timing: the due time at the cap must not start a chat
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(morning_chats(&mut conn), ["2026-12-08T09:00:00Z"], "the due time at the cap is skipped, not started late");
 
@@ -8053,6 +7944,7 @@ fn an_exec_command_that_outlives_its_timeout_is_a_source_error_and_its_children_
     write_workflow(&h, "ci", &exec_workflow(&h, "(sleep 2; touch \"$LIST_DIR/late\"); echo []", "1s", &ci));
     wait_until("the timeout to show", || source_error(&mut conn).as_str().is_some_and(|error| error.contains("did not finish") && error.contains("1000 ms")));
     assert!(item_titles(&mut conn, &ci).is_empty());
+    // timing: the killed command's child must not write the file after the timeout
     std::thread::sleep(Duration::from_secs(3));
     assert!(!late.exists(), "the command's child outlived the timeout");
 }
@@ -8854,15 +8746,10 @@ done
 "#;
 
 fn conversation_until(conn: &mut Conn, session: &str, mut pick: impl FnMut(&Value) -> bool) -> Value {
-    let deadline = Instant::now() + TIMEOUT;
-    loop {
+    test_support::wait_for_some("the conversation matches", || {
         let view = conn.call("conversation.show", json!({"session": session})).unwrap();
-        if pick(&view) {
-            return view;
-        }
-        assert!(Instant::now() < deadline, "the conversation stays {view}");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+        pick(&view).then_some(view)
+    })
 }
 
 /// t-nyvg39kn: a client replaces what it holds with a `conversation.changed` event's items. The status changes of a turn
@@ -9214,11 +9101,7 @@ fn a_terminal_only_command_is_listed_and_sent_to_the_agent_terminal_once_it_is_r
     let agent = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent").expect("the agent terminal is back");
     assert!(h.fake.core.lock().unwrap().sent.is_empty(), "nothing is sent before the agent reports ready");
     h.fake.core.lock().unwrap().terminals.get_mut(&agent.address).unwrap().status = Some(Status { state: "idle".into(), ..Status::default() });
-    let deadline = Instant::now() + TIMEOUT;
-    while !h.fake.core.lock().unwrap().sent.contains(&(agent.address.clone(), "/login".to_owned())) {
-        assert!(Instant::now() < deadline, "the command never reached the agent terminal");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait_until("the command reaches the agent terminal", || h.fake.core.lock().unwrap().sent.contains(&(agent.address.clone(), "/login".to_owned())));
 }
 
 #[test]
@@ -9247,15 +9130,10 @@ fn switching_the_main_agent_leaves_an_agent_opened_beside_it_running() {
     h.changes
         .send(vec![Change::Event(Event { seq: 1, terminal: extra.address.clone(), kind: EventKind::Status { status: Some(status), records: BTreeMap::new(), reported: true, status_ms: None } })])
         .unwrap();
-    let deadline = Instant::now() + TIMEOUT;
-    loop {
+    wait_until("claude-2 shows working", || {
         let shown = conn.call("session.show", json!({"session": id})).unwrap();
-        if shown["terminals"].as_array().unwrap().iter().any(|t| t["name"] == "claude-2" && t["status"] == "working") {
-            break;
-        }
-        assert!(Instant::now() < deadline, "claude-2 never shows working: {shown}");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+        shown["terminals"].as_array().unwrap().iter().any(|t| t["name"] == "claude-2" && t["status"] == "working")
+    });
 
     let switched = conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
     assert_eq!(switched["view"], "conversation", "{switched}");
@@ -9494,15 +9372,10 @@ fn an_extra_agent_terminal_has_its_own_conversation_that_survives_a_daemon_resta
     assert_eq!(kind(&conn.call("conversation.show", json!({"session": id, "terminal": "nope"})).unwrap_err()), "not_found");
 
     let extra_until = |conn: &mut Conn, pick: &dyn Fn(&Value) -> bool| {
-        let deadline = Instant::now() + TIMEOUT;
-        loop {
+        test_support::wait_for_some("the conversation matches", || {
             let view = conn.call("conversation.show", json!({"session": id, "terminal": "claude-2"})).unwrap();
-            if pick(&view) {
-                return view;
-            }
-            assert!(Instant::now() < deadline, "the conversation stays {view}");
-            std::thread::sleep(Duration::from_millis(20));
-        }
+            pick(&view).then_some(view)
+        })
     };
     conn.call("conversation.send", json!({"session": id, "terminal": "claude-2", "text": "make a file"})).unwrap();
     let item = sub.event_matching(|kind, data| kind == "conversation.item" && data["item"]["kind"] == "user");
@@ -10122,15 +9995,10 @@ fn pi_session_file(h: &Harness, id: &str) -> Option<PathBuf> {
 
 /// The text of `file` once a stub agent has written it: the stub records its arguments when it starts.
 fn args_until(file: &Path, mut pick: impl FnMut(&str) -> bool) -> String {
-    let deadline = Instant::now() + TIMEOUT;
-    loop {
+    test_support::wait_for_some(&format!("{} matches", file.display()), || {
         let text = std::fs::read_to_string(file).unwrap_or_default();
-        if pick(&text) {
-            return text;
-        }
-        assert!(Instant::now() < deadline, "{} stays {text:?}", file.display());
-        std::thread::sleep(Duration::from_millis(20));
-    }
+        pick(&text).then_some(text)
+    })
 }
 
 #[test]
@@ -10436,11 +10304,7 @@ fn session_switch_hands_a_claude_conversation_to_an_acp_agent_as_the_old_agents_
     assert_eq!(std::fs::read(&claude_file).unwrap(), before, "the old transcript is untouched");
 
     let pid: String = args_until(&claude.with_extension("pids"), |p| !p.trim().is_empty()).lines().next().unwrap().to_owned();
-    let deadline = Instant::now() + TIMEOUT;
-    while runs(&pid) {
-        assert!(Instant::now() < deadline, "the old agent still runs");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait_until("the old agent stops", || !runs(&pid));
 }
 
 #[test]
@@ -10537,15 +10401,10 @@ fn session_switch_hands_a_terminal_view_session_off_by_typing_the_summary_once_t
     assert!(agents[0].argv.iter().any(|a| a.contains("gemini")) && agents[0].argv.iter().all(|a| !a.contains("--resume")), "the new agent starts fresh: {:?}", agents[0].argv);
     assert!(h.fake.core.lock().unwrap().sent.is_empty(), "nothing is typed before the agent reports ready");
     h.fake.core.lock().unwrap().terminals.get_mut(&agents[0].address).unwrap().status = Some(Status { state: "idle".into(), ..Status::default() });
-    let deadline = Instant::now() + TIMEOUT;
-    let typed = loop {
+    let typed = test_support::wait_for_some("the handoff reaches the new agent's terminal", || {
         let sent = h.fake.core.lock().unwrap().sent.clone();
-        if let Some((_, text)) = sent.into_iter().find(|(address, _)| *address == agents[0].address) {
-            break text;
-        }
-        assert!(Instant::now() < deadline, "the handoff never reached the new agent's terminal");
-        std::thread::sleep(Duration::from_millis(20));
-    };
+        sent.into_iter().find(|(address, _)| *address == agents[0].address).map(|(_, text)| text)
+    });
     assert!(typed.contains("SUMMARY-FOR-THE-TERMINAL") && typed.contains("continues a conversation the person had with claude"), "{typed}");
 }
 
@@ -10939,6 +10798,7 @@ fn piece_rename_moves_a_workflows_items_marks_tags_and_start_history_and_refuses
     assert_eq!(stopped["props"]["ktrlr.workflow"], "personal:builds/triage", "{stopped}");
 
     refresh_exec(&h, &mut conn, &ci);
+    // timing: the poll under the new id must find no new items
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(item_titles(&mut conn, &ci).len(), 2, "the poll under the new id finds its items, not new ones");
     assert_eq!(inbox_counts(&mut conn), (0, 2), "the read marks stay");
@@ -12067,15 +11927,10 @@ fn an_acp_agent_offers_its_own_modes_models_and_commands_and_gets_ktrls_mcp_serv
     conn.call("conversation.model", json!({"session": id, "model": "smart"})).unwrap();
     let chosen = conversation_until(&mut conn, &id, |v| v["mode"] == "yolo" && v["model"] == "smart");
     assert_eq!(chosen["error"], Value::Null, "{chosen}");
-    let deadline = Instant::now() + TIMEOUT;
-    loop {
+    wait_until("the agent gets the mode and model", || {
         let lines = std::fs::read_to_string(bin.join("gemini.lines")).unwrap();
-        if lines.contains(r#""modeId":"yolo""#) && lines.contains(r#""configId":"model""#) && lines.contains(r#""value":"smart""#) {
-            break;
-        }
-        assert!(Instant::now() < deadline, "the agent never got the mode and model: {lines}");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+        lines.contains(r#""modeId":"yolo""#) && lines.contains(r#""configId":"model""#) && lines.contains(r#""value":"smart""#)
+    });
 }
 
 #[test]
