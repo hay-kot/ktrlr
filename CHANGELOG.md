@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Drive
+
+#### Features
+
+- The Files tree folds all at once: Collapse all, Expand all and Collapse to open document in the Files heading's menu, and Cmd+Left and Cmd+Right in the tree (Ctrl off macOS). Show in tree in More actions, or Cmd+Alt+L, opens the folders above the open document and puts the tree's cursor on it. Agents use `drive.collapse_all`, `drive.expand_all` and `drive.locate`.
+
 ## [0.1.246] - 2026-12-11
 
 ### Machines

@@ -2603,6 +2603,23 @@ impl AppWindow {
         if name == "drive.reveal" { view.read(cx).reveal(&project, &path) } else { view.update(cx, |view, cx| view.copy_path(&project, &path, cx)) }
     }
 
+    /// `drive.collapse_all`, `drive.expand_all` and `drive.locate`: the folds of a Drive view's Files tree.
+    fn drive_tree_command(&mut self, name: &str, args: &Value, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        let (view, _, path) = self.drive_target(args, cx)?;
+        let alone = args.get("alone").and_then(Value::as_bool) == Some(true);
+        view.update(cx, |view, cx| match name {
+            "drive.collapse_all" => {
+                view.collapse_all(cx);
+                Ok(json!({ "folded": view.folded_count() }))
+            }
+            "drive.expand_all" => {
+                view.expand_all(cx);
+                Ok(json!({ "folded": view.folded_count() }))
+            }
+            _ => view.locate(path, alone, window, cx).map(|path| json!({ "path": path })),
+        })
+    }
+
     /// The Drive commands that answer after a call: `done` gets the reply once, now or when the daemon has answered.
     /// A person's call with the name missing opens the dialog and answers `{ asked }`; `drive.delete` asks first.
     fn drive_command(&mut self, name: &str, args: &Value, person: bool, toast: bool, done: DriveReply, window: &mut Window, cx: &mut Context<Self>) {
@@ -8348,6 +8365,10 @@ impl AppWindow {
             }
             "drive.reveal" | "drive.copy_path" => {
                 let r = self.drive_path_command(name, a, cx);
+                self.answer(r);
+            }
+            "drive.collapse_all" | "drive.expand_all" | "drive.locate" => {
+                let r = self.drive_tree_command(name, a, window, cx);
                 self.answer(r);
             }
             "runs.open" => {
@@ -16775,6 +16796,9 @@ mod tests {
         assert_eq!(run(cx, "drive.reveal", json!({ "pane": pane, "project": "box/drive/shared", "path": "a.md" })), json!({ "error": "On box" }), "the file is not on this computer");
         assert_eq!(run(cx, "drive.copy_path", json!({ "pane": pane, "path": "a.md" }))["error"], "This machine's daemon is too old to give the path", "no project list, no path to give");
         assert_eq!(run(cx, "drive.reveal", json!({ "pane": "nope" })), json!({ "error": "no Drive pane \"nope\"" }));
+        assert_eq!(run(cx, "drive.expand_all", json!({ "pane": pane })), json!({ "folded": 0 }));
+        assert_eq!(run(cx, "drive.collapse_all", json!({ "pane": "nope" })), json!({ "error": "no Drive pane \"nope\"" }));
+        assert_eq!(run(cx, "drive.locate", json!({ "pane": pane, "path": "nope.md" }))["error"], "the tree is still loading", "no daemon, no tree");
 
         command(cx, "drive.mkdir", json!({ "pane": pane }), false);
         assert_eq!(last(), Err("drive.mkdir needs path: the folder to make, like plans/new".to_owned()), "an agent cannot be asked for a name");

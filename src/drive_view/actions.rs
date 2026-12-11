@@ -46,6 +46,8 @@ pub struct Facts {
     pub markdown: bool,
     /// The target is a document Ktrlr Cloud reads: Markdown or HTML.
     pub shareable: bool,
+    /// The view has a document open, which Collapse to open document keeps in sight.
+    pub open_document: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +63,10 @@ pub enum Action {
     Send,
     EditTags,
     Delete,
+    CollapseAll,
+    ExpandAll,
+    CollapseToOpen,
+    ShowInTree,
 }
 
 impl Action {
@@ -77,11 +83,15 @@ impl Action {
             Action::Send => "send",
             Action::EditTags => "edit-tags",
             Action::Delete => "delete",
+            Action::CollapseAll => "collapse-all",
+            Action::ExpandAll => "expand-all",
+            Action::CollapseToOpen => "collapse-to-open",
+            Action::ShowInTree => "show-in-tree",
         }
     }
 }
 
-const ALL: [Action; 11] = [
+const ALL: [Action; 15] = [
     Action::NewFolder,
     Action::Rename,
     Action::Move,
@@ -93,6 +103,10 @@ const ALL: [Action; 11] = [
     Action::Send,
     Action::EditTags,
     Action::Delete,
+    Action::CollapseAll,
+    Action::ExpandAll,
+    Action::CollapseToOpen,
+    Action::ShowInTree,
 ];
 
 pub fn parse(id: &str) -> Option<Action> {
@@ -101,6 +115,22 @@ pub fn parse(id: &str) -> Option<Action> {
 
 pub const NO_ROOT: &str = "This machine's daemon is too old to give the path";
 const NOT_EMPTY: &str = "Only an empty folder can be deleted";
+
+/// The tree's own keys, as its menus show them: Cmd on a Mac, Ctrl elsewhere. The view reads them in `tree_key` and
+/// `locate_key`.
+pub fn collapse_all_keys() -> &'static str {
+    if cfg!(target_os = "macos") { "Cmd+Left" } else { "Ctrl+Left" }
+}
+
+pub fn expand_all_keys() -> &'static str {
+    if cfg!(target_os = "macos") { "Cmd+Right" } else { "Ctrl+Right" }
+}
+
+pub fn show_in_tree_keys() -> &'static str {
+    if cfg!(target_os = "macos") { "Cmd+Alt+L" } else { "Ctrl+Alt+L" }
+}
+
+pub const NO_OPEN_DOCUMENT: &str = "No document is open";
 
 /// "Show in Finder" on a Mac, the folder elsewhere: no other system selects a file.
 pub fn reveal_label() -> &'static str {
@@ -156,6 +186,9 @@ pub fn entries(target: &Target, facts: &Facts, top_bar: bool) -> Vec<MenuEntry> 
     }
     out.push(write(Action::EditTags, "Edit tags\u{2026}", None));
     out.push(MenuEntry::Separator);
+    if top_bar && matches!(target, Target::Document(_)) {
+        out.push(MenuEntry::item(Action::ShowInTree.id(), "Show in tree", None, false).hint(show_in_tree_keys()));
+    }
     let reveal_blocked = if !facts.local { Some(format!("On {}", facts.machine)) } else { facts.root.is_none().then(|| NO_ROOT.to_owned()) };
     out.push(match reveal_blocked {
         Some(why) => MenuEntry::disabled(reveal_label(), None, why),
@@ -174,7 +207,16 @@ pub fn entries(target: &Target, facts: &Facts, top_bar: bool) -> Vec<MenuEntry> 
         out.push(write(Action::CopyShareLink, "Copy share link", None));
     }
     match target {
-        Target::Root => {}
+        Target::Root => {
+            out.push(MenuEntry::Separator);
+            out.push(MenuEntry::item(Action::CollapseAll.id(), "Collapse all", None, false).hint(collapse_all_keys()));
+            out.push(MenuEntry::item(Action::ExpandAll.id(), "Expand all", None, false).hint(expand_all_keys()));
+            out.push(if facts.open_document {
+                MenuEntry::item(Action::CollapseToOpen.id(), "Collapse to open document", None, false)
+            } else {
+                MenuEntry::disabled("Collapse to open document", None, NO_OPEN_DOCUMENT)
+            });
+        }
         Target::Folder(_) => {
             out.push(MenuEntry::Separator);
             out.push(write(Action::Delete, "Delete folder", facts.has_children.then_some(NOT_EMPTY)));
@@ -364,7 +406,7 @@ mod tests {
     use super::*;
 
     fn facts() -> Facts {
-        Facts { machine: "local".into(), local: true, root: Some("/srv/drive/hay-kot/ktrlr".into()), offline: None, has_children: false, markdown: false, shareable: false }
+        Facts { machine: "local".into(), local: true, root: Some("/srv/drive/hay-kot/ktrlr".into()), offline: None, has_children: false, markdown: false, shareable: false, open_document: true }
     }
 
     fn labels(entries: &[MenuEntry]) -> Vec<String> {
@@ -384,8 +426,21 @@ mod tests {
     }
 
     #[test]
-    fn the_root_offers_a_new_folder_tags_reveal_and_copy_path_and_nothing_to_rename_or_delete() {
-        assert_eq!(labels(&entries(&Target::Root, &facts(), false)), ["New folder here\u{2026}", "Edit tags\u{2026}", "-", &reveal(), "Copy path"]);
+    fn the_root_offers_a_new_folder_tags_reveal_copy_path_and_the_folds_and_nothing_to_rename_or_delete() {
+        let folds = ["Collapse all", "Expand all", "Collapse to open document"];
+        let mut want = vec!["New folder here\u{2026}".to_owned(), "Edit tags\u{2026}".into(), "-".into(), reveal(), "Copy path".into(), "-".into()];
+        want.extend(folds.map(String::from));
+        assert_eq!(labels(&entries(&Target::Root, &facts(), false)), want);
+        let closed = labels(&entries(&Target::Root, &Facts { open_document: false, ..facts() }, false));
+        assert_eq!(closed.last().map(String::as_str), Some("Collapse to open document (faded: No document is open)"), "with nothing open it stays, faded");
+    }
+
+    #[test]
+    fn only_the_top_bar_offers_show_in_tree_for_its_document() {
+        let shows = |target: Target, top_bar: bool| labels(&entries(&target, &facts(), top_bar)).contains(&"Show in tree".to_owned());
+        assert!(shows(Target::Document("plans/a.md".into()), true));
+        assert!(!shows(Target::Document("plans/a.md".into()), false), "a row is in the tree already");
+        assert!(!shows(Target::Root, true) && !shows(Target::Folder("plans".into()), false));
     }
 
     #[test]
@@ -402,7 +457,7 @@ mod tests {
         let document = Target::Document("plans/a.md".into());
         assert_eq!(
             labels(&entries(&document, &md, true)),
-            ["Rename", "Move to\u{2026}", "Edit tags\u{2026}", "-", &reveal(), "Copy path", "Copy as Markdown", "Save as Markdown\u{2026}", "Send to agent\u{2026}", "-", "Delete"]
+            ["Rename", "Move to\u{2026}", "Edit tags\u{2026}", "-", "Show in tree", &reveal(), "Copy path", "Copy as Markdown", "Save as Markdown\u{2026}", "Send to agent\u{2026}", "-", "Delete"]
         );
         assert!(!labels(&entries(&document, &md, false)).iter().any(|l| l.contains("as Markdown")), "the tree menu has neither");
         assert!(!labels(&entries(&document, &facts(), true)).iter().any(|l| l.contains("as Markdown")), "an HTML or other file has neither");
@@ -592,7 +647,7 @@ mod tests {
         let doc = Target::Document("a.md".into());
         let shareable = Facts { markdown: true, shareable: true, ..facts() };
         let top = labels(&entries(&doc, &shareable, true));
-        assert_eq!(&top[5..9], ["Copy path", "Copy as Markdown", "Save as Markdown\u{2026}", "Copy share link"], "{top:?}");
+        assert_eq!(&top[6..10], ["Copy path", "Copy as Markdown", "Save as Markdown\u{2026}", "Copy share link"], "{top:?}");
         assert!(labels(&entries(&doc, &shareable, false)).contains(&"Copy share link".to_owned()), "the row menu has it too");
         assert!(!labels(&entries(&doc, &facts(), false)).iter().any(|l| l.starts_with("Copy share link")), "an image or other file has nothing to share");
         assert!(!labels(&entries(&Target::Folder("plans".into()), &shareable, false)).iter().any(|l| l.starts_with("Copy share link")));

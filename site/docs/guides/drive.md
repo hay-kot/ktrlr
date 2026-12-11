@@ -45,6 +45,12 @@ ktrl drive search "token bucket" --project local/drive/acme/api
 
 To open Drive in a pane, click **+** in a session's tab row and pick **Drive**.
 
+## Fold the tree
+
+The **Files** heading's menu (right-click it, or click **...**) has **Collapse all**, **Expand all** and **Collapse to open document**. With the tree focused, <kbd>Cmd</kbd>+<kbd>Left</kbd> collapses all and <kbd>Cmd</kbd>+<kbd>Right</kbd> expands all (<kbd>Ctrl</kbd> on Linux and Windows).
+
+To find the open document in the tree, pick **Show in tree** in the reader's **More actions** menu, or press <kbd>Cmd</kbd>+<kbd>Alt</kbd>+<kbd>L</kbd> (<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>L</kbd> on Linux and Windows). The folders above it open, and the tree takes the keyboard on its row.
+
 ## Organize files
 
 Right-click a row of the tree or of **Recent**, or click **...**. The reader's **More actions** menu has the same items. The items:

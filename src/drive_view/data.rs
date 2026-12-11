@@ -970,6 +970,19 @@ pub fn tree_rows<'a>(entries: &'a [Entry], folded: &HashSet<String>) -> Vec<&'a 
     sorted.into_iter().filter(|e| !ancestors(&e.path).any(|dir| folded.contains(dir))).collect()
 }
 
+/// Every folder of the project: what Collapse all folds.
+pub fn folders(entries: &[Entry]) -> HashSet<String> {
+    entries.iter().filter(|e| e.kind == Kind::Dir).map(|e| e.path.clone()).collect()
+}
+
+/// The folds that show `path`: the folders above it open. With `alone`, every other folder folds too, so the tree
+/// shows the top level and the way down to `path`.
+pub fn folds_showing(entries: &[Entry], folded: &HashSet<String>, path: &str, alone: bool) -> HashSet<String> {
+    let above: HashSet<&str> = ancestors(path).collect();
+    let start = if alone { folders(entries) } else { folded.clone() };
+    start.into_iter().filter(|dir| !above.contains(dir.as_str())).collect()
+}
+
 /// A tree row as the keyboard cursor sees it: a folder folds, its depth is its indent.
 pub struct NavRow {
     depth: usize,
@@ -1082,6 +1095,23 @@ mod tests {
         assert_eq!(paths(&[]), ["plans", "plans/old", "plans/old/a.md", "plans/b.md", "research", "research/x.md", "README.md"]);
         assert_eq!(paths(&["plans"]), ["plans", "research", "research/x.md", "README.md"]);
         assert_eq!(paths(&["plans/old"]), ["plans", "plans/old", "plans/b.md", "research", "research/x.md", "README.md"]);
+    }
+
+    #[test]
+    fn collapse_all_folds_every_folder_and_showing_a_path_opens_only_the_folders_above_it() {
+        let entries = vec![entry("plans", Kind::Dir), entry("plans/old", Kind::Dir), entry("plans/old/a.md", Kind::Markdown), entry("research", Kind::Dir), entry("README.md", Kind::Markdown)];
+        let sorted = |set: HashSet<String>| {
+            let mut v: Vec<String> = set.into_iter().collect();
+            v.sort();
+            v
+        };
+        assert_eq!(sorted(folders(&entries)), ["plans", "plans/old", "research"]);
+        let all = folders(&entries);
+        assert_eq!(sorted(folds_showing(&entries, &all, "plans/old/a.md", false)), ["research"], "the folders above it open");
+        assert_eq!(sorted(folds_showing(&entries, &all, "plans/old", false)), ["plans/old", "research"], "a folder shows, and stays folded itself");
+        assert_eq!(sorted(folds_showing(&entries, &HashSet::new(), "plans/old/a.md", false)), Vec::<String>::new(), "an open tree stays open");
+        assert_eq!(sorted(folds_showing(&entries, &HashSet::new(), "plans/old/a.md", true)), ["research"], "alone folds the rest");
+        assert_eq!(sorted(folds_showing(&entries, &HashSet::new(), "README.md", true)), ["plans", "plans/old", "research"]);
     }
 
     #[test]

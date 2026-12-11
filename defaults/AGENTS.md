@@ -1336,6 +1336,10 @@ The main ones:
   answers `{path}`, and fails with `On <machine>` for a project of another
   machine; `drive.copy_path {path?}` copies the absolute path (with
   `<machine>:` in front when it is not this computer) and answers `{text}`.
+  `drive.collapse_all` folds every folder of the Files tree and `drive.expand_all`
+  opens them (both answer `{folded}`); `drive.locate {path?, alone?}` opens the
+  folders above the item (default: the open document), puts the tree's cursor on
+  it and answers `{path}`, and `alone: true` folds every other folder.
   `drive.send {path?, session?}` types `Read <absolute path>` into that session's
   agent (a session or chat id, `box/s-1a2b` on another machine; never forced) and
   answers `{project, path, session}`. The path exists only on the document's own

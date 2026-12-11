@@ -466,7 +466,7 @@ with no dialog, and each answers the daemon's reply, or `{ "error": ... }` with 
 `ktrlr do drive.rename '{"path":"plans/a.md","name":"b"}'` (the extension stays: `b.md`),
 `ktrlr do drive.move '{"path":"plans/a.md","to":"notes/a.md"}'` (`to` is the new path, name included),
 `ktrlr do drive.delete '{"path":"plans/b.md"}'` (permanent; a folder must be empty), then
-`drive.reveal` and `drive.copy_path`, and `ktrlr do drive.send '{"path":"plans/a.md","session":"box/s-1a2b"}'`
+`drive.reveal` and `drive.copy_path`, `drive.collapse_all`, `drive.expand_all` and `drive.locate '{"path":"plans/a.md"}'` (opens the folders above it in the tree), and `ktrlr do drive.send '{"path":"plans/a.md","session":"box/s-1a2b"}'`
 (types `Read <absolute path>` into that session's agent; a session on another machine than the document's fails). `project` and `pane` default to the first Drive view on
 screen. With `KTRLR_CONTROL_AS_PERSON=1` and `"person": true`, a call without `name`, `to`, `path` or `session`
 opens the dialog and a delete asks first; `shot` shows them. Without the variable a `"person": true` call

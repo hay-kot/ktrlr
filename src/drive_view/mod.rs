@@ -747,6 +747,7 @@ impl DriveView {
             has_children,
             markdown: false,
             shareable: false,
+            open_document: self.path.is_some(),
             machine,
         }
     }
@@ -868,6 +869,10 @@ impl DriveView {
                 let id = if path.is_empty() { project } else { format!("{project}/{path}") };
                 cx.emit(DriveEvent::Run { name: "drive.edit", args: json!({ "id": id }) });
             }
+            Action::CollapseAll => self.collapse_all(cx),
+            Action::ExpandAll => self.expand_all(cx),
+            Action::CollapseToOpen => self.show_in_tree(None, true, window, cx),
+            Action::ShowInTree => self.show_in_tree(Some(path), false, window, cx),
         }
     }
 
@@ -1666,7 +1671,20 @@ impl DriveView {
     /// a folder, opens a file or toggles a folder. Returns whether the key was taken.
     fn tree_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let owns_keys = self.tree_focus.contains_focused(window, cx) && self.menu.is_none() && self.dialog.is_none() && !self.searching() && !self.files_folded;
-        if !owns_keys || keystroke.modifiers.modified() {
+        if !owns_keys {
+            return false;
+        }
+        let m = &keystroke.modifiers;
+        let primary = if cfg!(target_os = "macos") { m.platform && !m.control } else { m.control && !m.platform };
+        if primary && !m.alt && !m.shift && matches!(keystroke.key.as_str(), "left" | "right") {
+            if keystroke.key == "left" {
+                self.collapse_all(cx)
+            } else {
+                self.expand_all(cx)
+            }
+            return true;
+        }
+        if m.modified() {
             return false;
         }
         let (Some(key), Load::Ready(entries)) = (nav_key(&keystroke.key), &self.entries) else { return false };
@@ -1711,6 +1729,78 @@ impl DriveView {
         let memories = 1 + usize::from(self.shows_name_hint());
         let before = memories + 1 + usize::from(!self.recent_folded) + 1 + 1;
         before + at
+    }
+
+    /// Folds every folder. A keyboard cursor inside one moves up to its top-level folder, so it stays on a row.
+    pub fn collapse_all(&mut self, cx: &mut Context<Self>) {
+        let Load::Ready(entries) = &self.entries else { return };
+        self.folded = data::folders(entries);
+        if let Some(cursor) = &mut self.cursor
+            && let Some((top, _)) = cursor.split_once('/')
+        {
+            *cursor = top.to_owned();
+        }
+        cx.notify();
+    }
+
+    /// Opens every folder, and the Files section when it is folded.
+    pub fn expand_all(&mut self, cx: &mut Context<Self>) {
+        self.folded.clear();
+        self.files_folded = false;
+        cx.notify();
+    }
+
+    /// The folders `drive.collapse_all` and `drive.expand_all` leave folded, which they answer.
+    pub fn folded_count(&self) -> usize {
+        self.folded.len()
+    }
+
+    /// Brings `path` (default: the open document) into the tree: the folders above it open, the tree, the Files section
+    /// and a search step aside, and the tree's cursor goes to its row, scrolled into view. `alone` folds every other
+    /// folder first. Fails when the tree has not loaded or does not list the path.
+    pub fn locate(&mut self, path: Option<String>, alone: bool, window: &mut Window, cx: &mut Context<Self>) -> Result<String, String> {
+        let path = path.filter(|p| !p.is_empty()).or_else(|| self.path.clone()).ok_or(actions::NO_OPEN_DOCUMENT)?;
+        let Load::Ready(entries) = &self.entries else { return Err("the tree is still loading".to_owned()) };
+        if !entries.iter().any(|e| e.path == path) {
+            return Err(format!("no {path} in this project"));
+        }
+        let folded = data::folds_showing(entries, &self.folded, &path, alone);
+        let at = data::tree_rows(entries, &folded).iter().position(|e| e.path == path);
+        self.folded = folded;
+        self.files_folded = false;
+        self.fold_tree(Some(false), cx);
+        if self.searching() {
+            self.clear_search(window, cx);
+        }
+        if let Some(at) = at {
+            self.scroll.scroll_to_item(self.tree_row_child(at));
+        }
+        self.cursor = Some(path.clone());
+        cx.notify();
+        Ok(path)
+    }
+
+    /// Show in tree and Collapse to open document, from a menu or a key: the tree takes the keyboard, so the arrows go on
+    /// from the row, and the row wears the keyboard mark.
+    fn show_in_tree(&mut self, path: Option<String>, alone: bool, window: &mut Window, cx: &mut Context<Self>) {
+        match self.locate(path, alone, window, cx) {
+            Ok(_) => {
+                self.by_keyboard.key();
+                window.focus(&self.tree_focus, cx);
+            }
+            Err(e) => self.notice("Couldn't show it in the tree", &e, true, cx),
+        }
+    }
+
+    /// Cmd+Alt+L (Ctrl+Alt+L off macOS) anywhere in the view: the open document in the tree.
+    fn locate_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let m = &keystroke.modifiers;
+        let primary = if cfg!(target_os = "macos") { m.platform && !m.control } else { m.control && !m.platform };
+        if !(primary && m.alt && !m.shift && keystroke.key == "l") || self.path.is_none() || self.dialog.is_some() || self.file.is_some() {
+            return false;
+        }
+        self.show_in_tree(None, false, window, cx);
+        true
     }
 
     fn toggle(&mut self, dir: &str, cx: &mut Context<Self>) {
@@ -2316,6 +2406,7 @@ impl Render for DriveView {
                 if this.picture_key(&event.keystroke, window, cx)
                     || this.menu_key(&event.keystroke, window, cx)
                     || this.tree_key(&event.keystroke, window, cx)
+                    || (this.menu.is_none() && this.locate_key(&event.keystroke, window, cx))
                     || (this.menu.is_none() && this.memories_key(&event.keystroke, window, cx))
                 {
                     cx.stop_propagation();
@@ -4111,6 +4202,47 @@ mod tests {
         let folder = center_of(cx, "drive-row-plans");
         cx.simulate_click(folder, gpui::Modifiers::none());
         view.update(cx, |v, _| assert!(!v.by_keyboard.shows(), "a click clears the keyboard mark"));
+    }
+
+    #[gpui::test]
+    fn collapse_all_expand_all_and_show_in_tree_fold_the_files_tree(cx: &mut gpui::TestAppContext) {
+        let tree = ["plans/", "plans/old/", "plans/old/a.md", "plans/b.md", "notes/", "notes/c.md"];
+        let (_, view, _, cx) = shelved(cx, "plans/old/a.md", &tree);
+        draw(cx);
+        let rows = |cx: &mut gpui::VisualTestContext| view.read_with(cx, |v, _| v.shown().2);
+        let all: Vec<String> = ["notes", "notes/c.md", "plans", "plans/old", "plans/old/a.md", "plans/b.md"].map(String::from).into();
+
+        view.update(cx, |v, cx| v.collapse_all(cx));
+        assert_eq!(rows(cx), ["notes", "plans"], "collapse all folds every folder");
+        view.update(cx, |v, cx| v.expand_all(cx));
+        assert_eq!(rows(cx), all, "expand all opens them again");
+
+        view.update(cx, |v, cx| v.collapse_all(cx));
+        let shown = view.update_in(cx, |v, window, cx| v.locate(None, false, window, cx));
+        assert_eq!(shown, Ok("plans/old/a.md".to_owned()), "the open document by default");
+        assert_eq!(rows(cx), ["notes", "plans", "plans/old", "plans/old/a.md", "plans/b.md"], "only the folders above it open");
+        view.read_with(cx, |v, _| assert_eq!(v.cursor.as_deref(), Some("plans/old/a.md")));
+
+        view.update(cx, |v, cx| v.expand_all(cx));
+        view.update_in(cx, |v, window, cx| v.locate(Some("plans/b.md".into()), true, window, cx)).unwrap();
+        assert_eq!(rows(cx), ["notes", "plans", "plans/old", "plans/b.md"], "alone folds every other folder");
+        let missing = view.update_in(cx, |v, window, cx| v.locate(Some("gone.md".into()), false, window, cx));
+        assert_eq!(missing, Err("no gone.md in this project".to_owned()));
+
+        // The keys: Cmd+Left and Cmd+Right in the tree (Ctrl off macOS), Cmd+Alt+L anywhere in the view.
+        let primary = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
+        view.update(cx, |v, cx| v.expand_all(cx));
+        draw(cx);
+        let row = center_of(cx, "drive-row-notes/c.md");
+        cx.simulate_click(row, gpui::Modifiers::none());
+        cx.simulate_keystrokes(&format!("{primary}-left"));
+        assert_eq!(rows(cx), ["notes", "plans"]);
+        view.read_with(cx, |v, _| assert_eq!(v.cursor.as_deref(), Some("plans"), "the cursor on plans/b.md climbs to the folder that folded over it"));
+        cx.simulate_keystrokes(&format!("{primary}-right"));
+        assert_eq!(rows(cx), all);
+        cx.simulate_keystrokes(&format!("{primary}-left {primary}-alt-l"));
+        assert_eq!(rows(cx), ["notes", "notes/c.md", "plans"], "the key shows the document the click opened");
+        view.read_with(cx, |v, _| assert!(v.by_keyboard.shows() && v.cursor.as_deref() == Some("notes/c.md"), "with the keyboard mark on it"));
     }
 
     #[gpui::test]

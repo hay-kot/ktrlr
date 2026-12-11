@@ -321,6 +321,21 @@ pub const COMMANDS: &[Command] = &[
         "Copy the absolute path of a Drive item to the clipboard. path defaults to the open document, else the project folder. Answers { text }: the path on the project's own machine, with the machine in front (box:/srv/drive/a.md) when that is not this computer.",
     ),
     cmd(
+        "drive.collapse_all",
+        &[opt("pane")],
+        "Fold every folder of a Drive view's Files tree, as Collapse all in the Files heading's menu and Cmd+Left (Ctrl+Left off macOS) in the tree do. pane is a pane id or page (default: the first Drive view on screen). Answers { folded } with the number of folded folders.",
+    ),
+    cmd(
+        "drive.expand_all",
+        &[opt("pane")],
+        "Open every folder of a Drive view's Files tree, and the Files section when it is folded, as Expand all in the Files heading's menu and Cmd+Right (Ctrl+Right off macOS) in the tree do. Answers { folded: 0 }.",
+    ),
+    cmd(
+        "drive.locate",
+        &[opt("pane"), opt("path"), opt("alone")],
+        "Show a Drive item in its view's Files tree: the folders above it open, a folded tree or Files section opens, a search clears, and the tree's cursor goes to its row, scrolled into view. path defaults to the open document. alone: true folds every other folder first (Collapse to open document in the Files heading's menu). Show in tree in the reader's More actions and Cmd+Alt+L (Ctrl+Alt+L off macOS) do it for the open document and give the tree the keyboard. Answers { path }; fails with \"no <path> in this project\" when the tree does not list it, or \"No document is open\".",
+    ),
+    cmd(
         "drive.send",
         &[opt("pane"), opt("project"), opt("path"), opt("session")],
         "Send an agent a line that points at a Drive document: \"Read <absolute path>\", typed into the session's agent with enter pressed, never forced. path defaults to the open document; session is a session or chat id from the sessions list (box/s-1a2b on another machine). Answers { project, path, session }. The path exists only on the document's own machine, so a session on another machine fails with \"The document is on <machine>\"; an agent that waits on a prompt is refused with the daemon's words. A person's call with no session opens the Send to agent dialog and answers { asked: \"session\" }; an agent's call without session fails.",
