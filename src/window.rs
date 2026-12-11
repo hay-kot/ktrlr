@@ -5638,14 +5638,14 @@ impl AppWindow {
     // ---- core facts --------------------------------------------------------
 
     /// Opens a link no mod took. A loopback web link from another machine's terminal names that
-    /// machine's port: it is forwarded here first (`port.forward`), then opened on the forward.
-    fn open_native(target: crate::links::Target, machine: Option<String>, cx: &mut App) {
+    /// machine's port: it is forwarded here first (`port.forward`), for `session`, then opened on the forward.
+    fn open_native(target: crate::links::Target, machine: Option<String>, session: Option<String>, cx: &mut App) {
         let remote = match &target {
             crate::links::Target::Url(url) => crate::links::remote_loopback(url, machine.as_deref()),
             crate::links::Target::File(_) => None,
         };
         match remote {
-            Some((loopback, machine)) => crate::links::open_forwarded(loopback, machine, cx),
+            Some((loopback, machine)) => crate::links::open_forwarded(loopback, machine, session, cx),
             None => crate::links::open(&target),
         }
     }
@@ -5665,6 +5665,7 @@ impl AppWindow {
         let handlers: Vec<_> = click.handlers.iter().map(|(id, link)| (id.clone(), (self.folders.get(id).map(|f| f.dir.clone()), link.clone()))).collect();
         let native = click.native.clone();
         let machine = crate::address::machine(address).map(str::to_owned);
+        let session = self.live.get(address).and_then(session_of_terminal).map(|s| crate::mirror::qualify(s, machine.as_deref()));
         let id = mods::new_overlay_id();
         let task_id = id.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
@@ -5688,7 +5689,7 @@ impl AppWindow {
                 match result {
                     Ok(false) => {
                         if let Some(target) = native {
-                            Self::open_native(target, machine, cx);
+                            Self::open_native(target, machine, session, cx);
                         }
                     }
                     Ok(true) => {}

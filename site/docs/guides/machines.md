@@ -153,16 +153,18 @@ ktrl port forward box 3000
 
 The answer has the `url` to open. It uses the same port here when it is free, else any free port (`--local-port` picks one). The forward runs `ssh -N -L`, so the machine needs an ssh target that logs in without a prompt. Every forward ends when this computer's daemon stops.
 
+A forward opened for a session closes when that session stops, recycles or is deleted. Add `--session box/s-1` to name the session. When an agent runs `ktrl port forward` in its session, the forward is for that session. If two sessions use the same forward, it closes when the last one ends. A forward you open by hand, with no session, stays until you close it.
+
 ```sh
 ktrl port list
 ktrl port close box 3000
 ```
 
-In a terminal on another machine, <kbd>Cmd</kbd>-click a `localhost`, `127.0.0.1`, `0.0.0.0` or `[::1]` link (<kbd>Ctrl</kbd>-click on Linux and Windows). ktrlr forwards the port first. Then it opens the link here. A click on such a link in a conversation on that machine, a Drive document of a project on it or a diff does the same.
+In a terminal on another machine, <kbd>Cmd</kbd>-click a `localhost`, `127.0.0.1`, `0.0.0.0` or `[::1]` link (<kbd>Ctrl</kbd>-click on Linux and Windows). ktrlr forwards the port first, for the terminal's session, so the forward closes with that session. Then it opens the link here. A click on such a link in a conversation on that machine, a Drive document of a project on it or a diff does the same.
 
 The machine menu at the right of the page bar lists your live forwards under **Forwarded ports**. Pick one to stop it.
 
-A dev server that prints no link shows up in the same menu. When the menu opens, it asks each connected machine which ports its sessions listen on, and lists them under **Listening** with the session's name. Pick one to forward it and open it in your browser. Ports below 1024 and processes outside a session stay out of the menu. To see every port a machine listens on, run:
+A dev server that prints no link shows up in the same menu. When the menu opens, it asks each connected machine which ports its sessions listen on, and lists them under **Listening** with the session's name. Pick one to forward it and open it in your browser. That forward closes with its session. Ports below 1024 and processes outside a session stay out of the menu. To see every port a machine listens on, run:
 
 ```sh
 ktrl port listening --machine box

@@ -508,17 +508,22 @@ pub fn remote_loopback(url: &str, machine: Option<&str>) -> Option<(Loopback, St
 /// machine names that machine's port: it is forwarded here first and opened on the forward. Anything else opens as it is.
 pub fn open_url_from(url: &str, machine: Option<&str>, cx: &mut gpui::App) {
     match remote_loopback(url, machine) {
-        Some((loopback, machine)) => open_forwarded(loopback, machine, cx),
+        Some((loopback, machine)) => open_forwarded(loopback, machine, None, cx),
         None => cx.open_url(url),
     }
 }
 
 /// Forwards the loopback link's port of `machine` here (`port.forward`, which reuses a live forward) and opens the
-/// link on the forward. A failure says why in a toast.
-pub fn open_forwarded(loopback: Loopback, machine: String, cx: &mut gpui::App) {
+/// link on the forward. A `session` (the one whose terminal showed the link) closes the forward when it ends; without one
+/// the forward stays until closed. A failure says why in a toast.
+pub fn open_forwarded(loopback: Loopback, machine: String, session: Option<String>, cx: &mut gpui::App) {
     let port = loopback.port;
     let on = machine.clone();
-    let reply = cx.background_executor().spawn(async move { crate::daemon::call("port.forward", json!({ "machine": on, "port": port })) });
+    let mut params = json!({ "machine": on, "port": port });
+    if let Some(session) = session {
+        params["session"] = session.into();
+    }
+    let reply = cx.background_executor().spawn(async move { crate::daemon::call("port.forward", params) });
     cx.spawn(async move |_| {
         let failed = match reply.await.map(|r| r["local_port"].as_u64().and_then(|p| u16::try_from(p).ok())) {
             Ok(Some(local)) => return open(&Target::Url(loopback.here(local))),

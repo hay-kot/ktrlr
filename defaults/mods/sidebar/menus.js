@@ -85,7 +85,8 @@ export class SidebarMenu {
       tip: `Forward port ${p.port} of ${p.machine} here and open it (${p.program} in ${p.session_name ?? p.session})`,
       action: async () => {
         closeOverlay(props().overlay);
-        const reply = await daemonCall("port.forward", { machine: p.machine, port: p.port });
+        // For the session whose server it is: the forward closes when that session stops, recycles or is deleted.
+        const reply = await daemonCall("port.forward", { machine: p.machine, port: p.port, session: p.session });
         if (reply.ok) run("url.open", { url: reply.result.url });
         else notify({ title: `Couldn't open port ${p.port} of ${p.machine}`, body: reply.error.message, level: "error" });
       },

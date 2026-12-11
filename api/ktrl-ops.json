@@ -34176,7 +34176,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Runs `ssh -N -L` from this computer to the machine's ssh target, so `url` here reaches `localhost:<port>` there, for a dev server you want in a browser. A live forward of the same machine and port answers as it is. Only machines reached over ssh can forward (not `--via` ones). The forward ends with `port.close` or when this daemon stops.",
+      "guidance": "Runs `ssh -N -L` from this computer to the machine's ssh target, so `url` here reaches `localhost:<port>` there, for a dev server you want in a browser. A live forward of the same machine and port answers as it is. Only machines reached over ssh can forward (not `--via` ones). A forward for a session (`session`, or the calling session) closes when that session stops, recycles or is deleted; one several sessions asked for closes with the last of them, and one anyone opened by hand (no session) stays. Every forward ends with `port.close` or when this daemon stops.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -34200,6 +34200,13 @@
             "maximum": 65535,
             "minimum": 0,
             "type": "integer"
+          },
+          "session": {
+            "description": "The session the forward is for (`machine/id`, a bare id is this computer's): it closes when that session stops,\nrecycles or is deleted. Default: the calling session, when the caller is one; else none, and it stays open.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -34238,6 +34245,13 @@
             "minimum": 0,
             "type": "integer"
           },
+          "sessions": {
+            "description": "The sessions it was opened for (`machine/id`): it closes when the last of them stops, recycles or is deleted.\nEmpty: opened by hand, it lasts until `port.close` or the daemon stops.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "started_at": {
             "$ref": "#/$defs/Timestamp"
           },
@@ -34261,7 +34275,7 @@
     },
     {
       "effect": "read",
-      "guidance": "Only live forwards: one whose ssh ended is gone from the list.",
+      "guidance": "Only live forwards: one whose ssh ended is gone from the list. `sessions` names the sessions a forward closes with; a forward without it was opened by hand.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -34299,6 +34313,13 @@
                 "maximum": 65535,
                 "minimum": 0,
                 "type": "integer"
+              },
+              "sessions": {
+                "description": "The sessions it was opened for (`machine/id`): it closes when the last of them stops, recycles or is deleted.\nEmpty: opened by hand, it lasts until `port.close` or the daemon stops.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               },
               "started_at": {
                 "$ref": "#/$defs/Timestamp"

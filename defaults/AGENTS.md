@@ -4977,14 +4977,21 @@ its own. Its run shows which: `Add to herdr-core`, `Check the core session`,
   shows live forwards and `ktrl port close box 3000` ends one; all end when
   this daemon stops. Only machines reached over ssh forward, not `--via`
   ones, and ssh must log in without asking.
+- A forward opened for a session closes when that session stops, recycles or
+  is deleted: `--session box/s-1` names it, and a call from an agent's
+  session defaults to that session. Several sessions can share one forward;
+  it closes with the last of them. `port list` shows them as `sessions`. A
+  forward opened by hand (no session) stays until `port close`, even when a
+  session also asked for it.
 - Ctrl-click (Cmd-click on macOS) on a `localhost`, `127.0.0.1`, `0.0.0.0` or
   `[::1]` web link in a terminal on the machine forwards that port first
-  (`port.forward`) and opens the link on the forward here, path kept. A link
+  (`port.forward`, for the terminal's session) and opens the link on the forward here, path kept. A link
   handler mod that takes the link runs instead; a failed forward shows a toast
   with ssh's reason. A click on such a link in the machine's conversation, a
   Drive document of a project on it, or a diff's Markdown does the same.
 - The page bar's machine menu lists live forwards under "Forwarded ports"
   (`box:3000`, with its port here); picking one stops it (`port.close`).
+  A port picked under "Listening" is forwarded for its session.
 - `ktrl port listening --machine box` lists the TCP ports box's user listens
   on (1024 and up, on a loopback address or every address, not the daemon's
   own), each with its `pid`, `program` and, when the process works in a

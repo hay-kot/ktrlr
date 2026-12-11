@@ -1,6 +1,8 @@
 //! Ports of another machine forwarded to this computer. The hub's daemon runs
 //! `ssh -N -L` to the machine's ssh target, from the desktop: machines never
-//! reach each other. A forward lives as long as the hub's daemon.
+//! reach each other. A forward opened for a session closes when that session
+//! stops, recycles or is deleted; one opened by hand lives as long as the hub's
+//! daemon.
 
 use crate::invalid;
 use clap::Args;
@@ -42,6 +44,10 @@ pub struct PortForwardView {
     /// `http://127.0.0.1:<local_port>`.
     pub url: String,
     pub started_at: Timestamp,
+    /// The sessions it was opened for (`machine/id`): it closes when the last of them stops, recycles or is deleted.
+    /// Empty: opened by hand, it lasts until `port.close` or the daemon stops.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sessions: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
@@ -56,6 +62,11 @@ pub struct PortForwardIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub local_port: Option<u16>,
+    /// The session the forward is for (`machine/id`, a bare id is this computer's): it closes when that session stops,
+    /// recycles or is deleted. Default: the calling session, when the caller is one; else none, and it stays open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub session: Option<String>,
 }
 
 impl Validate for PortForwardIn {
@@ -76,7 +87,10 @@ impl Op for PortForward {
         toolset: TOOLSET,
         summary: "Forward a port of another machine to this computer",
         guidance: "Runs `ssh -N -L` from this computer to the machine's ssh target, so `url` here reaches `localhost:<port>` there, for a dev server you want in a browser. \
-                   A live forward of the same machine and port answers as it is. Only machines reached over ssh can forward (not `--via` ones). The forward ends with `port.close` or when this daemon stops.",
+                   A live forward of the same machine and port answers as it is. Only machines reached over ssh can forward (not `--via` ones). \
+                   A forward for a session (`session`, or the calling session) closes when that session stops, recycles or is deleted; \
+                   one several sessions asked for closes with the last of them, and one anyone opened by hand (no session) stays. \
+                   Every forward ends with `port.close` or when this daemon stops.",
     };
     type In = PortForwardIn;
     type Out = PortForwardView;
@@ -107,7 +121,7 @@ impl Op for PortList {
         layer: Layer::Core,
         toolset: TOOLSET,
         summary: "List the ports forwarded from other machines to this computer",
-        guidance: "Only live forwards: one whose ssh ended is gone from the list.",
+        guidance: "Only live forwards: one whose ssh ended is gone from the list. `sessions` names the sessions a forward closes with; a forward without it was opened by hand.",
     };
     type In = PortListIn;
     type Out = PortListOut;

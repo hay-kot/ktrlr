@@ -2,6 +2,12 @@
 //! is an `ssh -N -L` this daemon runs to the machine's ssh target, from the
 //! desktop: machines never reach each other (#165). Forwards are this
 //! daemon's processes, so they end with it and are never stored.
+//!
+//! A forward opened for a session (the caller's, or the one `session` names)
+//! closes when the last session it was opened for stops, recycles or is
+//! deleted, on any machine: [`watch_sessions`] reads the hub's own session
+//! events, which carry every linked machine's. One opened by hand, with no
+//! session, lasts until `port.close` or the daemon stops.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -11,11 +17,13 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use serde_json::json;
+
 use ktrlr_kernel::Timestamp;
 use ktrlr_ops::core::ports::{PortClose, PortCloseOut, PortForward, PortForwardIn, PortForwardView, PortList, PortListOut};
-use ktrlr_proto::{ErrorKind, RpcError};
+use ktrlr_proto::{ErrorKind, Event, RpcError, Topic};
 
-use crate::{Inner, Router, lock};
+use crate::{Caller, Inner, Router, lock};
 
 /// How long ssh gets to log in and start listening.
 const READY_WITHIN: Duration = Duration::from_secs(15);
@@ -33,11 +41,32 @@ struct Live {
     child: Child,
     local_port: u16,
     started_at: Timestamp,
+    /// The sessions (`machine/id`) it was opened for. Empty: opened by hand, so no session's end closes it.
+    owners: BTreeSet<String>,
 }
 
 impl Live {
     fn view(&self, machine: &str, port: u16) -> PortForwardView {
-        PortForwardView { machine: machine.to_owned(), port, local_port: self.local_port, url: format!("http://127.0.0.1:{}", self.local_port), started_at: self.started_at }
+        PortForwardView {
+            machine: machine.to_owned(),
+            port,
+            local_port: self.local_port,
+            url: format!("http://127.0.0.1:{}", self.local_port),
+            started_at: self.started_at,
+            sessions: self.owners.iter().cloned().collect(),
+        }
+    }
+
+    /// Records one more caller of the forward. A call by hand makes it a forward by hand for good: a person who opened
+    /// it expects it to stay, whichever session also asked for it.
+    fn claim(&mut self, owner: Option<&str>) {
+        match owner {
+            Some(owner) if !self.owners.is_empty() => {
+                self.owners.insert(owner.to_owned());
+            }
+            Some(_) => {}
+            None => self.owners.clear(),
+        }
     }
 }
 
@@ -51,6 +80,28 @@ impl Forwards {
             }
             running
         });
+    }
+
+    /// Closes the forwards whose last owner is `owner`, and forgets `owner` on those other sessions still hold.
+    fn session_ended(&self, owner: &str) -> usize {
+        let mut ended = Vec::new();
+        {
+            let mut live = lock(&self.live);
+            let keys: Vec<_> = live.iter_mut().filter_map(|(key, l)| (l.owners.remove(owner) && l.owners.is_empty()).then(|| key.clone())).collect();
+            for key in keys {
+                ended.extend(live.remove(&key));
+            }
+        }
+        for l in &mut ended {
+            tracing::info!(session = owner, local_port = l.local_port, "a forward closed with its session");
+            self.end(&mut l.child);
+        }
+        ended.len()
+    }
+
+    /// Every session some forward was opened for.
+    fn owners(&self) -> BTreeSet<String> {
+        lock(&self.live).values().flat_map(|l| l.owners.iter().cloned()).collect()
     }
 
     pub(crate) fn close_all(&self) {
@@ -95,18 +146,36 @@ fn any_free_port() -> Result<u16, RpcError> {
     listener.local_addr().map(|a| a.port()).map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string()))
 }
 
-fn forward(inner: &Arc<Inner>, input: PortForwardIn) -> Result<PortForwardView, RpcError> {
+/// `machine/id` for a session reference: a bare id is this computer's.
+fn owner_key(session: &str) -> String {
+    crate::machines::qualify::qualify(sessions::LOCAL_MACHINE, session)
+}
+
+/// The session a forward is for: the one `session` names, else the caller when it is one of this computer's sessions.
+fn owner_of(inner: &Inner, caller: Option<&Caller>, session: Option<&str>) -> Option<String> {
+    if let Some(session) = session.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(owner_key(session));
+    }
+    let caller = caller.filter(|c| c.foreign_machine.is_none())?;
+    inner.state().sessions.get(&caller.id).ok().map(|s| owner_key(&s.id))
+}
+
+fn forward(inner: &Arc<Inner>, caller: Option<&Caller>, input: PortForwardIn) -> Result<PortForwardView, RpcError> {
     let key = (input.machine.clone(), input.port);
+    let owner = owner_of(inner, caller, input.session.as_deref());
     {
         let mut live = lock(&inner.forwards.live);
         inner.forwards.reap(&mut live);
-        if let Some(existing) = live.get(&key) {
+        if let Some(existing) = live.get_mut(&key) {
             return match input.local_port {
                 Some(wanted) if wanted != existing.local_port => {
                     Err(RpcError::new(ErrorKind::Conflict, format!("{}:{} is already forwarded to 127.0.0.1:{}", input.machine, input.port, existing.local_port))
                         .hint(format!("ktrl port close {} {} first", input.machine, input.port)))
                 }
-                _ => Ok(existing.view(&input.machine, input.port)),
+                _ => {
+                    existing.claim(owner.as_deref());
+                    Ok(existing.view(&input.machine, input.port))
+                }
             };
         }
     }
@@ -134,12 +203,13 @@ fn forward(inner: &Arc<Inner>, input: PortForwardIn) -> Result<PortForwardView, 
         forwards.end(&mut child);
         return Err(RpcError::new(ErrorKind::Unavailable, "the daemon is stopping"));
     }
-    if let Some(existing) = live.get(&key) {
+    if let Some(existing) = live.get_mut(&key) {
         // Another call forwarded the same port while this one waited for ssh: keep that one.
         forwards.end(&mut child);
+        existing.claim(owner.as_deref());
         return Ok(existing.view(&input.machine, input.port));
     }
-    let entry = Live { child, local_port, started_at: Timestamp::now() };
+    let entry = Live { child, local_port, started_at: Timestamp::now(), owners: owner.into_iter().collect() };
     let view = entry.view(&input.machine, input.port);
     live.insert(key, entry);
     Ok(view)
@@ -206,8 +276,65 @@ fn close(inner: &Inner, machine: &str, port: u16) -> PortCloseOut {
     PortCloseOut { machine: machine.to_owned(), port, closed }
 }
 
+/// How many session events the watcher may fall behind by before it checks every owner instead.
+const WATCH_QUEUE: usize = 1024;
+
+/// Closes forwards as the sessions they were opened for end, until the daemon stops and its event hub ends the
+/// subscription. The hub relays every linked machine's session events, so a session on another machine counts the same.
+pub(crate) fn watch_sessions(inner: &Arc<Inner>) {
+    let subscription = inner.state().hub.subscribe(vec![Topic::Sessions], WATCH_QUEUE);
+    let reach = Arc::downgrade(inner);
+    let spawned = std::thread::Builder::new().name("forward-sessions".into()).spawn(move || {
+        while let Ok(line) = subscription.rx.recv() {
+            let Some(inner) = reach.upgrade() else { return }; // A full queue dropped events this thread never saw, and a machine's snapshot (on a new link, or as `missed`)
+            // stands for events its link lost.
+            if subscription.behind.swap(false, Ordering::SeqCst) || line["method"] != "event" {
+                recheck_owners(&inner);
+            } else if let Some(owner) = serde_json::from_value::<Event>(line["params"].clone()).ok().and_then(|event| ended_session(&event)) {
+                inner.forwards.session_ended(&owner);
+            }
+        }
+    });
+    if let Err(e) = spawned {
+        tracing::error!(error = %e, "cannot watch sessions for their forwards: a forward stays open after its session ends");
+    }
+}
+
+/// The session (`machine/id`) a session event says ended: deleted, or now in a state that runs nothing.
+fn ended_session(event: &Event) -> Option<String> {
+    let kind = event.kind.as_str();
+    let data = &event.data;
+    let ended = kind == "session.deleted" || (kind.starts_with("session.") && data["state"].as_str().is_some_and(|s| !runs(s)));
+    if !ended {
+        return None;
+    }
+    let id = data["id"].as_str().filter(|id| !id.is_empty())?;
+    // A relayed event's id already names its machine (`box/s-1`); this daemon's own are bare.
+    Some(if id.contains('/') { id.to_owned() } else { format!("{}/{id}", event.machine) })
+}
+
+/// Whether a session in `state` holds or will hold terminals: a creating session's forward waits for it to start.
+fn runs(state: &str) -> bool {
+    matches!(state, "active" | "creating")
+}
+
+/// Asks after every session a forward was opened for, and closes the forwards of those that ended. A machine that
+/// does not answer keeps its forwards: only an answer that the session ended closes one.
+fn recheck_owners(inner: &Arc<Inner>) {
+    for owner in inner.forwards.owners() {
+        let reference = owner.strip_prefix("local/").unwrap_or(&owner);
+        let ended = match crate::call(inner, None, "session.show", json!({ "session": reference })) {
+            Ok(view) => view["state"].as_str().is_some_and(|s| !runs(s)),
+            Err(e) => e.data.kind == ErrorKind::NotFound,
+        };
+        if ended {
+            inner.forwards.session_ended(&owner);
+        }
+    }
+}
+
 pub(crate) fn port_handlers(router: &mut Router) {
-    router.bind_free::<PortForward>(|inner, _, input| forward(inner, input));
+    router.bind_free::<PortForward>(|inner, caller, input| forward(inner, caller, input));
     router.bind_free::<PortList>(|inner, _, input| Ok(PortListOut { forwards: list(inner, input.machine.as_deref()) }));
     router.bind_free::<PortClose>(|inner, _, input| Ok(close(inner, &input.machine, input.port)));
 }

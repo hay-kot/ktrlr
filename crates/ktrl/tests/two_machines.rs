@@ -3673,6 +3673,67 @@ fn two_machines_port_close() {
     assert_eq!(m.local.json(&["port", "close", REMOTE, &port.to_string()])["closed"], false);
 }
 
+fn port_list(m: &Machines) -> Vec<Value> {
+    m.local.json(&["port", "list"])["forwards"].as_array().unwrap().clone()
+}
+
+fn listed(m: &Machines, port: u16) -> Option<Value> {
+    port_list(m).into_iter().find(|f| f["port"] == port)
+}
+
+#[test]
+fn a_forward_closes_when_its_session_recycles_and_one_by_hand_stays() {
+    let f = Fixture::new(State::Active, State::Stopped);
+    let m = &f.machines;
+    let (by_hand, owned) = (echo_server(), echo_server());
+    let kept = forwarded(m, by_hand)["local_port"].as_u64().unwrap();
+    let opened = m.local.json(&["port", "forward", REMOTE, &owned.to_string(), "--session", &Fixture::qualified()]);
+    assert_eq!(opened["sessions"], json!([Fixture::qualified()]), "{opened}");
+    assert!(listed(m, owned).is_some_and(|f| f["sessions"] == json!([Fixture::qualified()])), "port.list names the session: {:?}", port_list(m));
+    let local_port = opened["local_port"].as_u64().unwrap();
+    assert!(echoes(local_port));
+
+    m.local.json(&["session", "recycle", &Fixture::qualified()]);
+    wait_for("the recycled session's forward to close", || listed(m, owned).is_none());
+    assert!(!echoes(local_port), "nothing listens here once its session recycled");
+    assert!(listed(m, by_hand).is_some_and(|f| f.get("sessions").is_none()), "{:?}", port_list(m));
+    assert!(echoes(kept), "a forward opened by hand stays");
+}
+
+#[test]
+fn a_forward_two_sessions_asked_for_closes_when_the_last_is_deleted() {
+    let f = Fixture::new(State::Active, State::Stopped);
+    let m = &f.machines;
+    let port = echo_server();
+    let here = format!("local/{SAME_ID}");
+    let local_port = m.local.json(&["port", "forward", REMOTE, &port.to_string(), "--session", &Fixture::qualified()])["local_port"].as_u64().unwrap();
+    let shared = m.local.json(&["port", "forward", REMOTE, &port.to_string(), "--session", SAME_ID]);
+    assert_eq!(shared["local_port"].as_u64(), Some(local_port), "{shared}");
+    assert_eq!(shared["sessions"], json!([Fixture::qualified(), here]), "a bare id is this computer's session: {shared}");
+
+    m.local.json(&["session", "recycle", &Fixture::qualified()]);
+    wait_for("the recycled session to leave the forward", || listed(m, port).is_some_and(|f| f["sessions"] == json!([here])));
+    assert!(echoes(local_port), "the other session still holds it");
+
+    m.local.json(&["session", "delete", &here, "--force"]);
+    wait_for("the deleted session's forward to close", || listed(m, port).is_none());
+    assert!(!echoes(local_port), "nothing listens here once its last session is gone");
+}
+
+#[test]
+fn a_forward_by_hand_outlasts_a_session_that_also_asked_for_it() {
+    let f = Fixture::new(State::Active, State::Stopped);
+    let m = &f.machines;
+    let port = echo_server();
+    m.local.json(&["port", "forward", REMOTE, &port.to_string(), "--session", &Fixture::qualified()]);
+    let local_port = forwarded(m, port)["local_port"].as_u64().unwrap();
+    assert!(listed(m, port).is_some_and(|f| f.get("sessions").is_none()), "a call by hand makes it a forward by hand: {:?}", port_list(m));
+    m.local.json(&["session", "recycle", &Fixture::qualified()]);
+    // Something to wait on that follows the recycle's event through the hub: the remote session's new state there.
+    wait_for("the hub to see the recycle", || f.machines.local.json(&["session", "show", &Fixture::qualified()])["state"] == "recycled");
+    assert!(echoes(local_port), "{:?}", port_list(m));
+}
+
 #[test]
 fn two_machines_port_listening() {
     let m = Machines::new();

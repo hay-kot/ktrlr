@@ -61,7 +61,7 @@ test("ports a remote session listens on are offered under Listening, and a pick 
   expect(rows.map(i => [i.label, i.hint, i.heading])).toEqual([["box:5173", "web app", "Listening"]]);
   expect(calls).not.toContainEqual(["port.listening", { machine: "asleep" }]);
   await rows[0].action!();
-  expect(calls).toContainEqual(["port.forward", { machine: "box", port: 5173 }]);
+  expect(calls).toContainEqual(["port.forward", { machine: "box", port: 5173, session: "box/s-1" }]);
   expect(opened).toContainEqual(["url.open", { url: "http://127.0.0.1:5173" }]);
 });
 
