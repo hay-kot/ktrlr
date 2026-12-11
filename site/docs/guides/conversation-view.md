@@ -71,6 +71,7 @@ Type in the **Reply** box. <kbd>Enter</kbd> sends, <kbd>Shift</kbd>+<kbd>Enter</
 
 - Type `@` to insert the path of a file or folder of the session.
 - Type `/` as the first word to list the agent's commands and skills. Codex skills run as `$name`. A command tagged **Terminal**, such as `/login`, switches the pane to the terminal and runs there.
+- <kbd>Up</kbd> brings back the last message you sent in this conversation, and each press goes one further back. <kbd>Down</kbd> goes forward again, and past the newest you get back what you were typing. The arrows recall only from the first or last line of the box, so they still move the cursor in a message of several lines, and an open list keeps them. Edit a recalled message and send it to send the edited text as a new message.
 - In that list, <kbd>Enter</kbd> sends the highlighted command at once, as in the agent's terminal: `/cle` and <kbd>Enter</kbd> runs `/clear`. <kbd>Tab</kbd> completes it and leaves the cursor after a space, so you can type its arguments. <kbd>Esc</kbd> closes the list.
 - To attach files or images, click **+**, drop them on the conversation, or paste with <kbd>Cmd</kbd>+<kbd>V</kbd>. To remove one, click its x. A folder goes over as a whole, and a large file goes in parts. A session on another machine gets them on that machine. ktrlr refuses files over 1 GiB.
 - The model chip, such as **Opus 5**, picks the model and then the effort level. Claude's default model shows the model it runs, such as **Default (Opus 5.5)**.

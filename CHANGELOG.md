@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Chats
+
+#### Features
+
+- In the Conversation View, Up in the Reply box brings back the messages you sent in that conversation, newest first, and Down goes forward again until you are back at what you were typing. The arrows recall only from the first or last line, so they still move the cursor in a longer message, and an open command or file list keeps them.
+
 ## [0.1.268] - 2026-12-11
 
 ### Chats

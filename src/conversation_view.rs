@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use crate::conversation_attachments::{self as attach, Chips};
 use crate::conversation_completions as completions;
 mod context_meter;
+mod history;
 mod session_info;
 mod todos;
 use crate::daemon;
@@ -129,6 +130,8 @@ pub struct ConversationView {
     /// The agent terminal whose conversation this is (pane props `terminal`); None for the session's main agent.
     terminal: Option<String>,
     composer: Entity<TextareaState>,
+    /// Where Up and Down are in the messages the person sent.
+    history: history::History,
     pending_send: bool,
     /// Whether the composer was empty when the pane last drew its send button.
     composer_empty: bool,
@@ -731,6 +734,10 @@ impl ConversationView {
                     cx.stop_propagation();
                     return;
                 }
+                if this.update(cx, |this, cx| this.history_key(&event.keystroke, window, cx)) {
+                    cx.stop_propagation();
+                    return;
+                }
                 if is_shift_tab(&event.keystroke) {
                     let (session, terminal) = this.read(cx).key();
                     if let Some(next) = daemon::with_conversation(&session, terminal.as_deref(), |c| c.and_then(|c| next_mode(&c.view)).map(str::to_owned)) {
@@ -779,6 +786,7 @@ impl ConversationView {
             session,
             terminal,
             composer,
+            history: history::History::default(),
             pending_send: false,
             composer_empty: true,
             shell_mode: false,
@@ -1072,6 +1080,7 @@ impl ConversationView {
         if message.is_empty() && self.files.is_empty() {
             return;
         }
+        self.history.reset();
         if let Some(command) = shell_command(&message) {
             if !self.files.is_empty() {
                 self.error = Some("A ! command runs without files. Remove them, or take out the ! to send them to the agent.".to_owned());
@@ -2226,6 +2235,43 @@ impl ConversationView {
             }
         }
         cx.notify();
+    }
+
+    /// Up from the composer's first line recalls the previous sent message, Down from its last line the next one and,
+    /// past the newest, the draft. An open menu, completion list or question card keeps the arrows. Whether it took
+    /// the key.
+    fn history_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(dir) = history::Dir::of(&keystroke.key).filter(|_| !keystroke.modifiers.modified()) else { return false };
+        if self.chip_menu.is_some() || self.completion.as_ref().is_some_and(|c| !c.rows.is_empty()) {
+            return false;
+        }
+        let (text, allowed) = {
+            let composer = self.composer.read(cx);
+            let text = composer.value().to_string();
+            let allowed = history::caret_allows(&text, composer.cursor(), composer.selected_range().is_empty(), dir);
+            (text, allowed)
+        };
+        if !allowed {
+            return false;
+        }
+        let sent = daemon::with_conversation(&self.session, self.terminal.as_deref(), |c| c.map(|c| history::sent_messages(&c.items))).unwrap_or_default();
+        let next = match self.history.step(&sent, &text, dir) {
+            history::Step::Show(next) => next,
+            history::Step::Stay => return true,
+            history::Step::Pass => return false,
+        };
+        // A recalled `/command` would open the command list, which then takes the next Up; it stays shut until the
+        // person edits the text.
+        self.completion = None;
+        self.completion_closed = Some(next.clone());
+        let end = next.len();
+        self.composer.update(cx, |s, cx| {
+            s.set_value(next, window, cx);
+            s.set_selected_range(end..end, cx);
+        });
+        self.composer_changed(cx);
+        cx.notify();
+        true
     }
 
     /// Up and Down move (wrapping), Tab accepts, Esc closes until the text changes. Enter on a command accepts it and
@@ -3933,6 +3979,10 @@ mod tests {
     }
 
     fn command_view<'a>(cx: &'a mut gpui::TestAppContext, session: &str) -> (gpui::Entity<super::ConversationView>, &'a mut gpui::VisualTestContext) {
+        command_view_with(cx, session, json!([]))
+    }
+
+    fn command_view_with<'a>(cx: &'a mut gpui::TestAppContext, session: &str, items: serde_json::Value) -> (gpui::Entity<super::ConversationView>, &'a mut gpui::VisualTestContext) {
         use crate::daemon;
         use gpui::AppContext as _;
         cx.update(gpui_base::init);
@@ -3940,7 +3990,7 @@ mod tests {
             {"name": "clear", "insert": "/clear", "description": "Start a new conversation", "kind": "command"},
             {"name": "compact", "insert": "/compact", "hint": "[instructions]", "description": "Summarize the conversation", "kind": "command"},
         ]);
-        daemon::set_conversation(session, None, json!({"view": "conversation", "agent": "claude", "status": "idle", "items": [], "commands": commands}));
+        daemon::set_conversation(session, None, json!({"view": "conversation", "agent": "claude", "status": "idle", "items": items, "commands": commands}));
         let (pane, cx) = cx.add_window_view(|window, cx| {
             let view = cx.new(|cx| super::ConversationView::from_props(&json!({"session": session}), window, cx));
             Pane(view)
@@ -4024,6 +4074,80 @@ mod tests {
         assert!(completion_key(&view, cx, "escape"));
         assert!(!menu_open(&view, cx));
         assert_eq!(composer_text(&view, cx), "/cl", "Esc keeps what was typed");
+    }
+
+    fn history_key(view: &gpui::Entity<super::ConversationView>, cx: &mut gpui::VisualTestContext, key: &'static str) -> bool {
+        let keystroke = gpui::Keystroke::parse(key).unwrap();
+        let taken = view.update_in(cx, |view, window, cx| view.history_key(&keystroke, window, cx));
+        redraw(cx);
+        taken
+    }
+
+    fn sent(texts: &[&str]) -> serde_json::Value {
+        texts.iter().enumerate().map(|(n, text)| json!({"id": format!("u{n}"), "kind": "user", "text": text})).collect()
+    }
+
+    /// t-aovpu2ah: Up walks back through what the person sent, Down walks forward, and past the newest the draft
+    /// comes back as it was.
+    #[gpui::test]
+    fn up_and_down_walk_the_sent_messages_and_return_to_the_draft(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = command_view_with(cx, "s-history-walk", sent(&["first", "second"]));
+        type_text(&view, cx, "a draft");
+        assert!(history_key(&view, cx, "up"));
+        assert_eq!(composer_text(&view, cx), "second");
+        assert_eq!(view.read_with(cx, |view, cx| view.composer.read(cx).cursor()), "second".len(), "the caret lands at the end");
+        assert!(history_key(&view, cx, "up"));
+        assert_eq!(composer_text(&view, cx), "first");
+        assert!(history_key(&view, cx, "up"), "the oldest keeps the key");
+        assert_eq!(composer_text(&view, cx), "first");
+        assert!(history_key(&view, cx, "down"));
+        assert_eq!(composer_text(&view, cx), "second");
+        assert!(history_key(&view, cx, "down"));
+        assert_eq!(composer_text(&view, cx), "a draft");
+        assert!(!history_key(&view, cx, "down"), "Down on the draft is the caret's");
+        assert!(!history_key(&view, cx, "shift-up"), "a modified arrow is the composer's");
+    }
+
+    /// t-aovpu2ah: in a message of several lines Up recalls only from the first line and Down only from the last.
+    #[gpui::test]
+    fn the_arrows_recall_only_from_the_first_or_last_line(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = command_view_with(cx, "s-history-lines", sent(&["earlier"]));
+        type_text(&view, cx, "one\ntwo");
+        assert!(!history_key(&view, cx, "up"), "Up on the last line moves the caret");
+        assert_eq!(composer_text(&view, cx), "one\ntwo");
+        view.update_in(cx, |view, _, cx| view.composer.update(cx, |s, cx| s.set_selected_range(1..1, cx)));
+        assert!(!history_key(&view, cx, "down"), "Down on the first line moves the caret");
+        assert!(history_key(&view, cx, "up"));
+        assert_eq!(composer_text(&view, cx), "earlier");
+        assert!(history_key(&view, cx, "down"));
+        assert_eq!(composer_text(&view, cx), "one\ntwo", "the draft of two lines comes back whole");
+    }
+
+    /// t-aovpu2ah: while the command list is open the arrows are its own, and a recalled command does not open it.
+    #[gpui::test]
+    fn an_open_menu_keeps_the_arrows_and_a_recalled_command_opens_none(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = command_view_with(cx, "s-history-menu", sent(&["/clear", "hello"]));
+        type_text(&view, cx, "/cl");
+        assert!(menu_open(&view, cx));
+        assert!(!history_key(&view, cx, "up"), "the open menu takes the arrow");
+        assert_eq!(composer_text(&view, cx), "/cl");
+        type_text(&view, cx, "");
+        assert!(history_key(&view, cx, "up") && history_key(&view, cx, "up"));
+        assert_eq!(composer_text(&view, cx), "/clear");
+        assert!(!menu_open(&view, cx), "the recalled command opens no list");
+        assert!(history_key(&view, cx, "down"), "so Down still walks the history");
+        assert_eq!(composer_text(&view, cx), "hello");
+    }
+
+    /// t-aovpu2ah: sending a recalled message, edited or not, starts the next Up from the newest again.
+    #[gpui::test]
+    fn sending_ends_the_walk(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = command_view_with(cx, "s-history-send", sent(&["first", "second"]));
+        assert!(history_key(&view, cx, "up") && history_key(&view, cx, "up"));
+        assert!(view.read_with(cx, |view, _| view.history.browsing()));
+        view.update_in(cx, |view, window, cx| view.send(window, cx));
+        assert!(!view.read_with(cx, |view, _| view.history.browsing()));
+        assert_eq!(composer_text(&view, cx), "");
     }
 
     fn question(text: &str, multi: bool) -> serde_json::Value {
