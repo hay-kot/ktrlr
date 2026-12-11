@@ -5085,6 +5085,15 @@ impl Conversations {
 
     /// Like `new`, with `program` (a stub script named after the agent) as the agent of both sessions.
     fn with_agent(program: &str, stub: &str) -> Conversations {
+        Conversations::seeded(program, stub, None)
+    }
+
+    /// Like `new`, with the remote session's claude started on conversation `remote_conversation`.
+    fn with_remote_conversation(remote_conversation: &str) -> Conversations {
+        Conversations::seeded("claude", STUB_CLAUDE, Some(remote_conversation))
+    }
+
+    fn seeded(program: &str, stub: &str, remote_conversation: Option<&str>) -> Conversations {
         let machines = Machines::new();
         let folder = common::folder("ktrl-folder-");
         let path = common::canonical(&folder.path()).to_string_lossy().into_owned();
@@ -5092,7 +5101,8 @@ impl Conversations {
             std::fs::create_dir_all(scratch.path("agent")).unwrap();
             scratch.write_executable(&format!("agent/{program}"), stub);
             scratch.write_file("allow-run", "");
-            scratch.seed_agent_session(SAME_ID, SAME_NAME, &path, &scratch.path(&format!("agent/{program}")).to_string_lossy(), State::Active);
+            let conversation = if std::ptr::eq(scratch, &machines.remote) { remote_conversation } else { None };
+            scratch.seed_agent_session(SAME_ID, SAME_NAME, &path, &scratch.path(&format!("agent/{program}")).to_string_lossy(), State::Active, conversation);
         }
         machines.link(json!({}));
         Conversations { f: Fixture { machines, folder } }
@@ -5175,9 +5185,9 @@ fn two_machines_conversation_switch() {
 #[cfg(unix)]
 #[test]
 fn two_machines_session_switch() {
-    let c = Conversations::new();
+    let c = Conversations::with_remote_conversation("c-1");
     let remote = &c.f.machines.remote;
-    // The remote's claude kept a conversation in its folder; the local session's folder holds none.
+    // The remote's claude kept conversation c-1 in its folder; the local session's folder holds none.
     let project = remote.path("claude/projects").join(c.f.path().replace(|ch: char| !ch.is_ascii_alphanumeric() && ch != '-', "-"));
     std::fs::create_dir_all(&project).unwrap();
     let records = [

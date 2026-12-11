@@ -246,20 +246,22 @@ impl Scratch {
 
     /// Like `seed_session`, for a session cloned from `remote`, so it has a repo.
     pub fn seed_session_of(&self, id: &str, name: &str, path: &str, remote: &str, state: sessions::State) {
-        self.seed_session_running(id, name, path, remote, None, state);
+        self.seed_session_running(id, name, path, remote, None, state, None);
     }
 
     /// Like `seed_session`, for a session whose agent command is `agent`.
-    pub fn seed_agent_session(&self, id: &str, name: &str, path: &str, agent: &str, state: sessions::State) {
-        self.seed_session_running(id, name, path, "", Some(agent.into()), state);
+    /// `conversation` is the id the main agent started on, as session.open records it.
+    pub fn seed_agent_session(&self, id: &str, name: &str, path: &str, agent: &str, state: sessions::State, conversation: Option<&str>) {
+        self.seed_session_running(id, name, path, "", Some(agent.into()), state, conversation);
     }
 
-    fn seed_session_running(&self, id: &str, name: &str, path: &str, remote: &str, agent: Option<String>, state: sessions::State) {
+    fn seed_session_running(&self, id: &str, name: &str, path: &str, remote: &str, agent: Option<String>, state: sessions::State, conversation: Option<&str>) {
         std::fs::create_dir_all(self.path("data")).unwrap();
         let mut store = sessions::SessionStore::open(&self.path("data/sessions.db")).unwrap();
         let mut session = sessions::new_session(id.into(), name.into(), path.into(), remote.into(), false, Default::default(), sessions::Timestamp::now());
         session.state = state;
         session.launch = sessions::Launch { agent, terminals: Vec::new(), commands: Default::default(), branch: None };
+        session.agent_session_id = conversation.map(str::to_owned);
         store.save(&session).unwrap();
     }
 
