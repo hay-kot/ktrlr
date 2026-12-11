@@ -356,6 +356,14 @@ In a diff pane, show the old and new sides side by side, or in one column again.
 |---|---|
 | `pane` | no |
 
+## `diff.wrap`
+
+Wrap long lines in the diff, or keep each on one line and scroll sideways. Every diff pane in every window follows the choice.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+
 ## `diff.viewed`
 
 In a diff pane, mark the file at the top viewed (it folds, and the next file not viewed comes up) or clear its mark. The mark is the session's (review.viewed) and stops counting once the file's diff changes.
@@ -702,13 +710,40 @@ Show a Drive item in the system's file manager (selected in Finder on macOS, its
 
 ## `drive.copy_path`
 
-Copy the absolute path of a Drive item to the clipboard. path defaults to the open document, else the project folder. Answers { text }: the path on the project's own machine, with the machine in front (box:/srv/drive/a.md) when that is not this computer.
+Copy the absolute path of a Drive item to the clipboard. path defaults to the open document, else the project folder. Answers { text }: the path on the project's own machine, with the machine in front (box:/srv/drive/a.md) when that is not this computer. relative: true copies the path inside the project instead (plans/a.md, as Copy relative path in a row's menu does), which every machine shares.
 
 | Argument | Required |
 |---|---|
 | `pane` | no |
 | `project` | no |
 | `path` | no |
+| `relative` | no |
+
+## `drive.collapse_all`
+
+Fold every folder of a Drive view's Files tree, as Collapse all in the Files heading's menu and Cmd+Left (Ctrl+Left off macOS) in the tree do. pane is a pane id or page (default: the first Drive view on screen). Answers { folded } with the number of folded folders.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+
+## `drive.expand_all`
+
+Open every folder of a Drive view's Files tree, and the Files section when it is folded, as Expand all in the Files heading's menu and Cmd+Right (Ctrl+Right off macOS) in the tree do. Answers { folded: 0 }.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+
+## `drive.locate`
+
+Show a Drive item in its view's Files tree: the folders above it open, a folded tree or Files section opens, a search clears, and the tree's cursor goes to its row, scrolled into view. path defaults to the open document. alone: true folds every other folder first (Collapse to open document in the Files heading's menu). Show in tree in the reader's More actions and Cmd+Alt+L (Ctrl+Alt+L off macOS) do it for the open document and give the tree the keyboard. Answers { path }; fails with "no <path> in this project" when the tree does not list it, or "No document is open".
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `path` | no |
+| `alone` | no |
 
 ## `drive.send`
 
@@ -1499,6 +1534,17 @@ Show an agent (sub-agents too).
 |---|---|
 | `terminal` | yes |
 
+## `nav.go`
+
+Go to a session or chat (session: an id, `box/s-1a2b` on another machine), an agent or terminal (terminal: its address), a session's tab or a pane: exactly one of them, except that a terminal may come with its session, which it goes to once the terminal is gone. It picks the page tab first: the one that shows it or showed it last, if its filter still lists it; else the open tab whose filter lists it and is the narrowest (ties: the shown tab, then the one shown last); else a new Code tab with no filter. Then it shows the space, tab and pane, with the keyboard on it. A session with no open tab shows as its sidebar row would open it. The palette, notifications, the bell and session chips go here; space.select, tab.select and pane.focus stay in the shown page tab.
+
+| Argument | Required |
+|---|---|
+| `session` | no |
+| `terminal` | no |
+| `tab` | no |
+| `pane` | no |
+
 ## `sessions.sort`
 
 Order the Sessions section: by priority, repo (default), machine or tag. Without by, open its sort menu.
@@ -1509,7 +1555,7 @@ Order the Sessions section: by priority, repo (default), machine or tag. Without
 
 ## `nav.back`
 
-Go back to what this page showed before: the task selected or the session shown (mouse back button too). Each page tab keeps its own history.
+Go back to what the window showed before: the page tab, the session shown and the task selected (mouse back button too).
 
 No arguments.
 

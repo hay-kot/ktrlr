@@ -163,6 +163,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("diff.fold", &[opt("pane")], "In a diff pane, fold or unfold the file at the top to its header."),
     cmd("diff.rail", &[opt("pane")], "In a diff pane, hide or show the file list."),
     cmd("diff.split", &[opt("pane")], "In a diff pane, show the old and new sides side by side, or in one column again. The pane keeps it with the tab."),
+    cmd("diff.wrap", &[opt("pane")], "Wrap long lines in the diff, or keep each on one line and scroll sideways. Every diff pane in every window follows the choice."),
     cmd(
         "diff.viewed",
         &[opt("pane")],

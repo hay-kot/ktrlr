@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Features
+
+- The diff can stop wrapping long lines (Alt+Z, or the wrap button in the toolbar) and scroll sideways instead. The choice holds for every diff.
+
 ### Tasks
 
 #### Features

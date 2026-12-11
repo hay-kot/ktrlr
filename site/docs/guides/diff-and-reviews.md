@@ -24,6 +24,8 @@ The pane does not stage or commit. To commit, use the branch picker (see [Git an
 
 Click a file in the list to scroll to it. Click a file's header to fold it. A short gap between hunks has **Show N unchanged lines**. A longer one has **Expand down** and **Expand up**, which open 20 lines next to the hunk above or below, and **Show all N**. After the last hunk, **Show 20 more lines** opens the next 20. Drag the list's edge to resize it.
 
+Long lines wrap by default. The wrap button in the toolbar (or the key below) keeps each line on one row instead, and a sideways scroll over the stream, or the wheel with <kbd>Shift</kbd>, moves all the code together while the line numbers stay. The choice holds for every diff pane.
+
 Keys, while the pane has the keyboard:
 
 | Key | What it does |
@@ -35,6 +37,7 @@ Keys, while the pane has the keyboard:
 | <kbd>o</kbd> | Fold the file |
 | <kbd>b</kbd> | Hide or show the file list |
 | <kbd>s</kbd> | One column or side by side |
+| <kbd>Alt</kbd>+<kbd>Z</kbd> (<kbd>Option</kbd>+<kbd>Z</kbd> on a Mac) | Wrap long lines, or keep each on one line |
 | <kbd>/</kbd> | Search (also <kbd>Cmd</kbd>+<kbd>F</kbd> on macOS) |
 | <kbd>v</kbd> / <kbd>Shift</kbd>+<kbd>v</kbd> | Mark the file viewed / hide viewed files |
 | <kbd>r</kbd> | Open the Overview |

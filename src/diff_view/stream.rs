@@ -13,7 +13,7 @@ pub const WINDOW: usize = 200;
 /// A file with more rows is drawn without syntax colors: highlighting it would hold the
 /// background executor for seconds and the diff reads fine plain.
 const HIGHLIGHT_ROWS: usize = 20_000;
-const TAB: &str = "    ";
+pub const TAB: &str = "    ";
 /// Lines one click shows after a file's last hunk, where the end of the file is unknown.
 pub const MORE_LINES: u32 = 20;
 

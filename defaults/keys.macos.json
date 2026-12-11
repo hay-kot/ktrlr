@@ -93,6 +93,7 @@
     "o": "diff.fold",
     "b": "diff.rail",
     "s": "diff.split",
+    "alt-z": "diff.wrap",
     "v": "diff.viewed",
     "shift-v": "diff.hide_viewed",
     "r": "diff.overview",

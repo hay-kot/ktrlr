@@ -172,6 +172,12 @@ pub struct DiffView {
     isolate: Option<String>,
     /// The old and new sides side by side.
     split: bool,
+    /// What the shared `diff.wrap` said when this pane last drew; a change remeasures the rows.
+    wrap_drawn: bool,
+    /// How far the code is scrolled sideways while lines do not wrap, in drawn pixels.
+    hscroll: Pixels,
+    /// The widest line of the stream, in characters, as the stream shows it.
+    longest_line: usize,
     /// The session's viewed marks, as the daemon last answered or the person just set them.
     viewed: ViewedMarks,
     /// Marks the stream folded already, so a file the person opens again stays open.
@@ -417,6 +423,9 @@ impl DiffView {
             folded: HashSet::new(),
             isolate: None,
             split: false,
+            wrap_drawn: wrap_lines(),
+            hscroll: px(0.0),
+            longest_line: 0,
             viewed: ViewedMarks::new(),
             folded_for: HashSet::new(),
             hide_viewed: false,
@@ -838,6 +847,7 @@ impl DiffView {
             }
         });
         self.items = items;
+        self.longest_line = self.widest_row();
         self.list.reset(self.items.len());
         if let Some(place) = place {
             self.list.scroll_to(place);
@@ -1026,6 +1036,68 @@ impl DiffView {
         self.split = !self.split;
         self.rebuild(cx);
         cx.emit(DiffEvent::Keep("split", json!(self.split)));
+    }
+
+    fn toggle_wrap(&mut self, cx: &mut Context<Self>) {
+        let wrap = !wrap_lines();
+        crate::mods::set_shared(WRAP_KEY.to_owned(), json!(wrap));
+        self.sync_wrap();
+        cx.notify();
+    }
+
+    /// Follows the shared choice: rows change height when lines start or stop wrapping, so the list measures them again.
+    fn sync_wrap(&mut self) {
+        let wrap = wrap_lines();
+        if wrap != self.wrap_drawn {
+            self.wrap_drawn = wrap;
+            self.hscroll = px(0.0);
+            self.list.remeasure();
+        }
+    }
+
+    /// The widest row the stream shows, in characters.
+    fn widest_row(&self) -> usize {
+        let width = |row: &data::Row| row.text.chars().map(|ch| if ch == '\t' { stream::TAB.len() } else { 1 }).sum::<usize>();
+        let hunk_rows = |file: usize, hunk: usize| self.files().get(file).and_then(|f| self.loaded.get(&f.path)).and_then(|d| d.hunks.get(hunk)).map(|h| h.rows.as_slice()).unwrap_or_default();
+        self.items
+            .iter()
+            .map(|item| match item {
+                Item::Row(f, h, r) => hunk_rows(*f, *h).get(*r).map_or(0, width),
+                Item::Pair(f, h, old, new) => {
+                    let rows = hunk_rows(*f, *h);
+                    [old, new].into_iter().flatten().filter_map(|r| rows.get(*r)).map(width).max().unwrap_or(0)
+                }
+                Item::Opened(f, gap, i) => self.files().get(*f).and_then(|file| self.expanded.get(&(file.path.clone(), *gap))).and_then(|o| o.rows.get(*i)).map_or(0, width),
+                _ => 0,
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// How far the code can scroll sideways: the widest line past the width of the text column. Characters are counted, not
+    /// measured, so a line of wide glyphs may stop a little short.
+    fn max_hscroll(&self, window: &Window) -> Pixels {
+        let size = z(tokens::text::BODY);
+        let text_system = window.text_system();
+        let advance = text_system.advance(text_system.resolve_font(&font(mono())), size, 'M').map_or(size * 0.6, |a| a.width);
+        let viewport = self.list.viewport_bounds().size.width;
+        let column = if self.split { viewport / 2.0 - z(SPLIT_GUTTER) - z(1.0) } else { viewport - z(UNIFIED_GUTTER) };
+        (advance * self.longest_line as f32 + z(ROW_END) - column).max(px(0.0))
+    }
+
+    /// Horizontal wheel or trackpad motion over the stream (or the wheel with Shift) moves every row's code together.
+    fn scroll_sideways(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let delta = event.delta.pixel_delta(px(20.0));
+        let shifted = event.modifiers.shift && delta.x == px(0.0);
+        let dx = if shifted { delta.y } else { delta.x };
+        if dx == px(0.0) {
+            return;
+        }
+        if shifted {
+            cx.stop_propagation();
+        }
+        self.hscroll = (self.hscroll - dx).clamp(px(0.0), self.max_hscroll(window));
+        cx.notify();
     }
 
     /// The search marks on one side of an item: (range, is the match shown).
@@ -1871,6 +1943,7 @@ impl DiffView {
                 cx.notify();
             }
             "diff.split" => self.toggle_split(cx),
+            "diff.wrap" => self.toggle_wrap(cx),
             "diff.viewed" => {
                 let file = self.key_file().ok_or("the diff has no files")?;
                 self.toggle_viewed(file, cx)?;
@@ -1901,7 +1974,7 @@ impl DiffView {
             other => return Err(format!("no diff command {other:?}")),
         }
         Ok(
-            json!({ "target": self.target, "isolate": self.isolate, "split": self.split, "file": self.key_file().and_then(|f| self.path_of(f)), "matches": self.matches.len(), "match": self.current.map(|i| i + 1), "viewed": self.viewed_paths().len(), "hide_viewed": self.hide_viewed, "walk": self.walk.map(|at| at + 1), "comments": self.cards.len(), "composer": self.composer.as_ref().map(|c| c.purpose.name()), "draft": self.drafts.len(), "sending": self.sending, "overview": self.overview, "send_menu": self.send_menu, "note_box": self.note.is_some(), "sent": self.last_sent }),
+            json!({ "target": self.target, "isolate": self.isolate, "split": self.split, "wrap": self.wrap_drawn, "file": self.key_file().and_then(|f| self.path_of(f)), "matches": self.matches.len(), "match": self.current.map(|i| i + 1), "viewed": self.viewed_paths().len(), "hide_viewed": self.hide_viewed, "walk": self.walk.map(|at| at + 1), "comments": self.cards.len(), "composer": self.composer.as_ref().map(|c| c.purpose.name()), "draft": self.drafts.len(), "sending": self.sending, "overview": self.overview, "send_menu": self.send_menu, "note_box": self.note.is_some(), "sent": self.last_sent }),
         )
     }
 
@@ -2210,11 +2283,13 @@ impl DiffView {
     }
 
     fn render_item(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let flow = Flow { wrap: self.wrap_drawn, offset: self.hscroll };
         let Some(item) = self.items.get(ix).cloned() else { return div().into_any_element() };
         let Some(file) = self.files().get(item.file()).cloned() else { return div().into_any_element() };
         // A list item is as wide as its content unless told otherwise, and row tints must reach the edge.
         div()
             .w_full()
+            .when(!flow.wrap, |d| d.on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| this.scroll_sideways(event, window, cx))))
             .child(match item {
                 Item::Header(f) => self.file_header("diff-file", f, &file, cx).into_any_element(),
                 Item::Gap(_) => div().h(z(12.0)).into_any_element(),
@@ -2241,19 +2316,19 @@ impl DiffView {
                     let Some(opened) = self.expanded.get(&(file.path.clone(), gap)) else { return div().into_any_element() };
                     let Some(row) = opened.rows.get(i) else { return div().into_any_element() };
                     let spans = marked(opened.spans.get(i).cloned().unwrap_or_default(), &self.marks_of(ix, 0));
-                    if self.split { split_row(Some((row, spans.clone())), Some((row, spans)), [None, None]) } else { diff_row(row, spans, None) }.into_any_element()
+                    if self.split { split_row(Some((row, spans.clone())), Some((row, spans)), [None, None], flow) } else { diff_row(row, spans, None, flow) }.into_any_element()
                 }
                 Item::Row(_, h, r) => {
                     let Some(row) = self.loaded.get(&file.path).and_then(|d| d.hunks.get(h)).and_then(|h| h.rows.get(r)) else { return div().into_any_element() };
                     let rows = &self.loaded[&file.path].hunks[h].rows;
-                    diff_row(row, marked(self.row_spans(&file.path, h, r), &self.marks_of(ix, 0)), Some(self.row_hook(&file.path, rows, r, cx))).into_any_element()
+                    diff_row(row, marked(self.row_spans(&file.path, h, r), &self.marks_of(ix, 0)), Some(self.row_hook(&file.path, rows, r, cx)), flow).into_any_element()
                 }
                 Item::Pair(_, h, old, new) => {
                     let rows = self.loaded.get(&file.path).and_then(|d| d.hunks.get(h)).map(|h| &h.rows);
                     // A row on both sides was searched once, as side 0.
                     let side = |r: Option<usize>, s: u8| r.and_then(|r| Some((rows?.get(r)?, marked(self.row_spans(&file.path, h, r), &self.marks_of(ix, if old == new { 0 } else { s })))));
                     let mut hook = |r: Option<usize>| r.and_then(|r| Some(self.row_hook(&file.path, rows.filter(|rows| r < rows.len())?, r, cx)));
-                    split_row(side(old, 0), side(new, 1), [hook(old), hook(new)]).into_any_element()
+                    split_row(side(old, 0), side(new, 1), [hook(old), hook(new)], flow).into_any_element()
                 }
             })
             .into_any_element()
@@ -2540,6 +2615,7 @@ impl DiffView {
         let (added, removed) = files.iter().fold((0u32, 0u32), |(a, d), f| (a + f.additions, d + f.deletions));
         let fallback = self.changes.as_ref().and_then(|c| c.fallback.clone());
         let split = self.split;
+        let wrap = self.wrap_drawn;
         div()
             .flex()
             .flex_none()
@@ -2581,6 +2657,12 @@ impl DiffView {
                         .child(div().text_color(c(FileChange::Deleted.count_token(removed))).child(format!("-{removed}"))),
                 )
             })
+            .child(
+                ui::icon_button("diff-wrap", Icon::Wrap, wrap)
+                    .debug_selector(|| "diff-wrap".to_owned())
+                    .tooltip(move |_, cx| cx.new(|_| ui::Tip(format!("Wrap lines ({})", crate::keys::shortcut_label(WRAP_SHORTCUT)).into())).into())
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_wrap(cx))),
+            )
             .child(
                 ui::icon_button("diff-split", Icon::Columns, self.split)
                     .debug_selector(|| "diff-split".to_owned())
@@ -2938,6 +3020,44 @@ fn row_coord(row: &Row) -> (Side, u32) {
     if row.kind == RowKind::Deletion { (Side::Deletions, row.old_line) } else { (Side::Additions, row.new_line) }
 }
 
+/// The shared setting (shared.json) behind the Diff's line-wrap toggle: every diff pane in every window follows it.
+const WRAP_KEY: &str = "diff.wrap";
+/// The key shipped for `diff.wrap` (`w` is the walk), shown in the button's tooltip.
+const WRAP_SHORTCUT: &str = "alt-z";
+
+/// The widths of a row's gutter, in unzoomed pixels: unified has two line numbers and a marker, a split half one of each.
+const UNIFIED_GUTTER: f32 = 44.0 + 44.0 + 16.0;
+const SPLIT_GUTTER: f32 = 44.0 + 16.0;
+/// The room after a row's text.
+const ROW_END: f32 = 12.0;
+
+/// Long lines wrap by default, as the diff always did.
+fn wrap_lines() -> bool {
+    crate::mods::shared(WRAP_KEY).and_then(|v| v.as_bool()).unwrap_or(true)
+}
+
+/// How a row lays out its code: wrapped on as many lines as it needs, or on one line shifted left by the stream's sideways scroll.
+#[derive(Clone, Copy)]
+struct Flow {
+    wrap: bool,
+    offset: Pixels,
+}
+
+impl Flow {
+    /// Lines wrap, as in a page that has no sideways scroll to follow.
+    fn wrapped() -> Self {
+        Flow { wrap: true, offset: px(0.0) }
+    }
+
+    /// The code column of a row. Without wrapping the column clips its line, and `key` names the line for tests.
+    fn code(self, key: String, text: StyledText) -> Div {
+        if self.wrap {
+            return div().flex_1().min_w_0().pr(z(ROW_END)).whitespace_normal().child(text);
+        }
+        div().flex_1().min_w_0().overflow_hidden().child(div().pr(z(ROW_END)).whitespace_nowrap().relative().left(-self.offset).debug_selector(move || key.clone()).child(text))
+    }
+}
+
 /// A row's pointer handlers and whether a selection covers it.
 const ROW_GROUP: &str = "diff-row";
 
@@ -2985,11 +3105,17 @@ impl RowHook {
 
 /// One side of a split row: its line number, marker and text, or an empty side where the other
 /// side has a line with nothing across from it.
-fn split_side(side: Option<(&data::Row, Vec<(std::ops::Range<usize>, HighlightStyle)>)>, new_side: bool, hook: Option<RowHook>) -> Div {
+fn split_side(side: Option<(&data::Row, Vec<(std::ops::Range<usize>, HighlightStyle)>)>, new_side: bool, hook: Option<RowHook>, flow: Flow) -> Div {
     let half = div().flex().w_1_2().min_w_0().when(new_side, |d| d.border_l_1().border_color(c("border")));
     let Some((row, spans)) = side else { return half.bg(c("raised")) };
     let (bg, marker) = row_tint(row.kind);
-    let gutter = div().flex().flex_none().child(line_number(if new_side { row.new_line } else { row.old_line })).child(div().flex_none().w(z(16.0)).text_color(c("dim")).child(marker));
+    let number = if new_side { row.new_line } else { row.old_line };
+    let gutter = div()
+        .flex()
+        .flex_none()
+        .debug_selector(move || format!("diff-gutter-{}-{number}", u8::from(new_side)))
+        .child(line_number(number))
+        .child(div().flex_none().w(z(16.0)).text_color(c("dim")).child(marker));
     let half = half
         .when_some(bg, |d, bg| d.bg(bg))
         .when(hook.is_some(), |d| d.child(RowHook::hover_tint()))
@@ -2997,7 +3123,7 @@ fn split_side(side: Option<(&data::Row, Vec<(std::ops::Range<usize>, HighlightSt
             Some(hook) => hook.gutter(gutter).into_any_element(),
             None => gutter.into_any_element(),
         })
-        .child(div().flex_1().min_w_0().pr(z(12.0)).whitespace_normal().child(StyledText::new(stream::shown_text(&row.text)).with_highlights(spans)));
+        .child(flow.code(format!("diff-line-{}-{number}", u8::from(new_side)), StyledText::new(stream::shown_text(&row.text)).with_highlights(spans)));
     match hook {
         Some(hook) => hook.row(half),
         None => half,
@@ -3006,28 +3132,45 @@ fn split_side(side: Option<(&data::Row, Vec<(std::ops::Range<usize>, HighlightSt
 
 type SideRow<'a> = Option<(&'a data::Row, Vec<(std::ops::Range<usize>, HighlightStyle)>)>;
 
-fn split_row(old: SideRow, new: SideRow, hooks: [Option<RowHook>; 2]) -> Div {
+fn split_row(old: SideRow, new: SideRow, hooks: [Option<RowHook>; 2], flow: Flow) -> Div {
     let [old_hook, new_hook] = hooks;
-    div().flex().min_h(z(20.0)).font_family(mono()).text_size(z(tokens::text::BODY)).line_height(z(20.0)).child(split_side(old, false, old_hook)).child(split_side(new, true, new_hook))
+    let name = format!("diff-pair-{}-{}", old.as_ref().map_or(0, |(r, _)| r.old_line), new.as_ref().map_or(0, |(r, _)| r.new_line));
+    div()
+        .flex()
+        .min_h(z(20.0))
+        .font_family(mono())
+        .text_size(z(tokens::text::BODY))
+        .line_height(z(20.0))
+        .debug_selector(move || name.clone())
+        .child(split_side(old, false, old_hook, flow))
+        .child(split_side(new, true, new_hook, flow))
 }
 
-fn diff_row(row: &data::Row, spans: Vec<(std::ops::Range<usize>, HighlightStyle)>, hook: Option<RowHook>) -> Div {
+fn diff_row(row: &data::Row, spans: Vec<(std::ops::Range<usize>, HighlightStyle)>, hook: Option<RowHook>, flow: Flow) -> Div {
     let (bg, marker) = row_tint(row.kind);
     let text = stream::shown_text(&row.text);
-    let gutter = div().flex().flex_none().child(line_number(row.old_line)).child(line_number(row.new_line)).child(div().flex_none().w(z(16.0)).text_color(c("dim")).child(marker));
+    let (old_line, new_line) = (row.old_line, row.new_line);
+    let gutter = div()
+        .flex()
+        .flex_none()
+        .debug_selector(move || format!("diff-gutter-{old_line}-{new_line}"))
+        .child(line_number(old_line))
+        .child(line_number(new_line))
+        .child(div().flex_none().w(z(16.0)).text_color(c("dim")).child(marker));
     let line = div()
         .flex()
         .min_h(z(20.0))
         .font_family(mono())
         .text_size(z(tokens::text::BODY))
         .line_height(z(20.0))
+        .debug_selector(move || format!("diff-row-{old_line}-{new_line}"))
         .when_some(bg, |d, bg| d.bg(bg))
         .when(hook.is_some(), |d| d.child(RowHook::hover_tint()))
         .child(match &hook {
             Some(hook) => hook.gutter(gutter).into_any_element(),
             None => gutter.into_any_element(),
         })
-        .child(div().flex_1().min_w_0().pr(z(12.0)).whitespace_normal().child(StyledText::new(text).with_highlights(spans)));
+        .child(flow.code(format!("diff-line-{old_line}-{new_line}"), StyledText::new(text).with_highlights(spans)));
     match hook {
         Some(hook) => hook.row(line),
         None => line,
@@ -3043,6 +3186,10 @@ impl Focusable for DiffView {
 impl Render for DiffView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.settle_nudge(cx);
+        self.sync_wrap();
+        if !self.wrap_drawn {
+            self.hscroll = self.hscroll.min(self.max_hscroll(window));
+        }
         self.recolor_on_theme_change(cx);
         for input in self.composer.iter().map(|c| &c.input).chain(self.note.iter().map(|n| &n.input)) {
             input.update(cx, |state, _| state.set_editor_style(ui::input_style()));
@@ -3120,7 +3267,10 @@ mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
     use std::sync::{Arc, Mutex};
 
-    use gpui::{AppContext as _, Context, Entity, Focusable as _, IntoElement, Modifiers, MouseButton, ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window, div};
+    use gpui::{
+        AppContext as _, Context, Entity, Focusable as _, IntoElement, Modifiers, MouseButton, ParentElement as _, Pixels, Point, Render, ScrollDelta, ScrollEvent, ScrollSource, Styled as _,
+        TestAppContext, TouchPhase, VisualTestContext, Window, div, point, px,
+    };
     use serde_json::json;
 
     use super::data::{
@@ -3165,6 +3315,8 @@ mod tests {
         /// The session's agent waits on a prompt.
         blocked: bool,
         others: Vec<SendTarget>,
+        /// Every row of `diff.files` is a line far wider than the window.
+        long_lines: bool,
     }
 
     impl Fake {
@@ -3193,7 +3345,10 @@ mod tests {
         }
         fn files(&self, _: &str, _: &Target, paths: &[String]) -> Result<Vec<FileDiff>, String> {
             self.asked.lock().unwrap().push(paths.to_vec());
-            let hunk = |header: &str, line| Hunk { header: header.into(), rows: vec![Row { kind: RowKind::Addition, old_line: 0, new_line: line, text: "fn a() {}".into() }] };
+            let hunk = |header: &str, line| Hunk {
+                header: header.into(),
+                rows: vec![Row { kind: RowKind::Addition, old_line: 0, new_line: line, text: if self.long_lines { "word ".repeat(300) } else { "fn a() {}".into() } }],
+            };
             Ok(paths
                 .iter()
                 .map(|p| FileDiff {
@@ -3395,6 +3550,92 @@ mod tests {
         let answer = view.update_in(cx, |v, window, cx| v.act(name, &args, window, cx)).unwrap();
         cx.run_until_parked();
         answer
+    }
+
+    fn long_lines(cx: &mut TestAppContext) -> (Entity<DiffView>, &mut VisualTestContext) {
+        open(cx, Fake { changes: changed(1), long_lines: true, ..Fake::default() })
+    }
+
+    fn row_height(cx: &mut VisualTestContext, selector: &'static str) -> Pixels {
+        cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is drawn")).size.height
+    }
+
+    fn scroll_over(cx: &mut VisualTestContext, selector: &'static str, delta: Point<Pixels>) {
+        let position = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is drawn")).center();
+        cx.simulate_event(ScrollEvent { position, delta: ScrollDelta::Pixels(delta), modifiers: Modifiers::none(), touch_phase: TouchPhase::Moved, source: ScrollSource::default() });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn diff_wrap_flips_the_shared_choice_and_a_new_pane_reads_it(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, Fake { changes: changed(1), ..Fake::default() });
+        assert_eq!(act(&view, cx, "diff.wrap", json!({}))["wrap"], false);
+        assert_eq!(crate::mods::shared(super::WRAP_KEY), Some(json!(false)));
+        let (second, cx) = open(cx, Fake { changes: changed(1), ..Fake::default() });
+        assert!(cx.read(|cx| !second.read(cx).wrap_drawn), "a pane opened later starts with lines kept whole");
+        assert_eq!(act(&second, cx, "diff.wrap", json!({}))["wrap"], true);
+        assert_eq!(crate::mods::shared(super::WRAP_KEY), Some(json!(true)));
+    }
+
+    #[gpui::test]
+    fn another_panes_choice_reaches_this_one_at_its_next_draw(cx: &mut TestAppContext) {
+        let (view, cx) = long_lines(cx);
+        let wrapped = row_height(cx, "diff-row-0-5");
+        crate::mods::set_shared(super::WRAP_KEY.into(), json!(false));
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert!(row_height(cx, "diff-row-0-5") < wrapped);
+        crate::mods::set_shared(super::WRAP_KEY.into(), json!(true));
+    }
+
+    #[gpui::test]
+    fn a_long_line_is_one_row_tall_without_wrapping_and_taller_with_it(cx: &mut TestAppContext) {
+        let (view, cx) = long_lines(cx);
+        let line = crate::settings::z(20.0);
+        assert!(row_height(cx, "diff-row-0-5") > line, "wrapped, the row grows");
+        act(&view, cx, "diff.wrap", json!({}));
+        assert_eq!(row_height(cx, "diff-row-0-5"), line);
+        act(&view, cx, "diff.wrap", json!({}));
+        assert!(row_height(cx, "diff-row-0-5") > line, "wrapping again grows the row back");
+    }
+
+    #[gpui::test]
+    fn a_split_row_is_one_row_tall_without_wrapping_and_taller_with_it(cx: &mut TestAppContext) {
+        let (view, cx) = long_lines(cx);
+        act(&view, cx, "diff.split", json!({}));
+        let line = crate::settings::z(20.0);
+        assert!(row_height(cx, "diff-pair-0-5") > line, "wrapped, the pair grows");
+        act(&view, cx, "diff.wrap", json!({}));
+        assert_eq!(row_height(cx, "diff-pair-0-5"), line);
+        act(&view, cx, "diff.wrap", json!({}));
+        assert!(row_height(cx, "diff-pair-0-5") > line);
+    }
+
+    #[gpui::test]
+    fn sideways_scroll_moves_the_code_but_not_the_gutter_and_stops_at_both_ends(cx: &mut TestAppContext) {
+        let (view, cx) = long_lines(cx);
+        act(&view, cx, "diff.wrap", json!({}));
+        let (text, gutter) = (cx.debug_bounds("diff-line-0-5").unwrap().origin.x, cx.debug_bounds("diff-gutter-0-5").unwrap());
+        scroll_over(cx, "diff-row-0-5", point(px(40.0), px(0.0)));
+        assert_eq!(cx.debug_bounds("diff-line-0-5").unwrap().origin.x, text, "nothing to the left of the start");
+        scroll_over(cx, "diff-row-0-5", point(px(-60.0), px(0.0)));
+        assert_eq!(cx.debug_bounds("diff-line-0-5").unwrap().origin.x, text - px(60.0));
+        assert_eq!(cx.debug_bounds("diff-gutter-0-5").unwrap(), gutter, "the line numbers stay");
+        scroll_over(cx, "diff-row-0-5", point(px(-1_000_000.0), px(0.0)));
+        let (end, max) = view.update_in(cx, |v, window, _| (v.hscroll, v.max_hscroll(window)));
+        assert!(end > px(60.0) && end == max, "the end of the longest line stops it: {end:?} of {max:?}");
+        scroll_over(cx, "diff-row-0-5", point(px(1_000_000.0), px(0.0)));
+        assert_eq!(cx.debug_bounds("diff-line-0-5").unwrap().origin.x, text, "back at the start it stops");
+    }
+
+    #[gpui::test]
+    fn split_halves_clip_their_code_and_share_one_sideways_offset(cx: &mut TestAppContext) {
+        let (view, cx) = long_lines(cx);
+        act(&view, cx, "diff.split", json!({}));
+        act(&view, cx, "diff.wrap", json!({}));
+        let new_side = cx.debug_bounds("diff-line-1-5").unwrap().origin.x;
+        scroll_over(cx, "diff-pair-0-5", point(px(-30.0), px(0.0)));
+        assert_eq!(cx.debug_bounds("diff-line-1-5").unwrap().origin.x, new_side - px(30.0));
     }
 
     #[gpui::test]
