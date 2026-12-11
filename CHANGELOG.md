@@ -10,6 +10,10 @@
 
 ### Drive
 
+#### Features
+
+- A document's menu has **Open in editor**. Zed and VS Code open a document on another machine through their ssh remote mode, and the terminal editor opens it in a new space there (`ktrlr do file.edit {file, machine}`).
+
 #### Improvements
 
 - An item of a project on another machine offers **Open in terminal** where **Reveal in Finder** sat faded: a terminal on that machine, in the item's folder.

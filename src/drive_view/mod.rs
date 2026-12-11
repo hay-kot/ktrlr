@@ -880,6 +880,11 @@ impl DriveView {
                 };
                 cx.emit(DriveEvent::Run { name: "space.new", args: json!({ "folder": actions::join(root, folder), "machine": facts.machine }) });
             }
+            Action::OpenInEditor => {
+                let facts = self.facts(&project, false);
+                let Some(root) = facts.root.as_deref() else { return self.notice("Couldn't open the file", actions::NO_ROOT, true, cx) };
+                cx.emit(DriveEvent::Run { name: "file.edit", args: json!({ "file": actions::join(root, &path), "machine": facts.machine }) });
+            }
             Action::CopyRelativePath => {
                 self.copy_relative_path(&path, cx);
                 self.notice("Copied the relative path", "", false, cx);
@@ -4851,6 +4856,13 @@ mod tests {
             _ => None,
         });
         assert_eq!(asked, Some(json!({ "folder": super::actions::join(ROOT, "plans"), "machine": "local" })), "a document opens its folder");
+
+        view.update_in(cx, |v, window, cx| v.run_action(Action::OpenInEditor, &Target::Document("plans/a.md".into()), window, cx));
+        let asked = events.borrow().iter().rev().find_map(|e| match e {
+            super::DriveEvent::Run { name: "file.edit", args } => Some(args.clone()),
+            _ => None,
+        });
+        assert_eq!(asked, Some(json!({ "file": super::actions::join(ROOT, "plans/a.md"), "machine": "local" })), "Open in editor names the file on its machine");
     }
 
     #[gpui::test]

@@ -3363,13 +3363,18 @@ impl AppWindow {
     /// `file.edit`: a file of a session's checkout, or a workflow's file, at a line, in the person's editor (settings.json
     /// `editor`). The daemon of the machine that holds it finds the file, so a remote session's or workflow's file opens there.
     fn file_edit(&mut self, args: &Value, toast: bool, done: DriveReply, window: &mut Window, cx: &mut Context<Self>) {
-        let target = match (Self::owned(args, "session"), Self::owned(args, "path"), Self::owned(args, "workflow")) {
-            (Some(session), path, None) => EditTarget::Session { session, path },
-            (None, None, Some(workflow)) => match crate::flow_view::normalize_workflow(&workflow) {
+        let target = match (Self::owned(args, "session"), Self::owned(args, "path"), Self::owned(args, "workflow"), Self::owned(args, "file")) {
+            (Some(session), path, None, None) => EditTarget::Session { session, path },
+            (None, None, Some(workflow), None) => match crate::flow_view::normalize_workflow(&workflow) {
                 Ok(workflow) => EditTarget::Workflow(workflow),
                 Err(e) => return done(Err(e)),
             },
-            _ => return done(Err("file.edit needs session and path, or workflow".into())),
+            // The path is the machine's, so it is checked by its form, never against this computer's disk.
+            (None, None, None, Some(file)) if file.starts_with('/') || std::path::Path::new(&file).is_absolute() => {
+                EditTarget::File { machine: Self::owned(args, "machine").unwrap_or_else(|| crate::daemon::LOCAL_MACHINE.to_owned()), file }
+            }
+            (None, None, None, Some(file)) => return done(Err(format!("file.edit file is an absolute path on its machine, not {file}"))),
+            _ => return done(Err("file.edit needs session and path, workflow, or file".into())),
         };
         let line = match args.get("line") {
             None | Some(Value::Null) => None,
@@ -3400,6 +3405,7 @@ impl AppWindow {
             return Ok(json!({ "url": url }));
         }
         let beside = match &found.owner {
+            EditTarget::File { .. } => return Ok(self.edit_in_new_space(&found, line, window, cx)),
             EditTarget::Session { session, .. } => self.editor_beside(session).ok_or_else(|| format!("open session {session} first: the editor opens in a pane of its tab")),
             // The editor opens beside the workflow's tab, so the graph follows each save. From a row menu, the tab opens first.
             EditTarget::Workflow(workflow) => match self.workflow_pane(workflow) {
@@ -3417,10 +3423,24 @@ impl AppWindow {
         let opened = match &found.owner {
             EditTarget::Session { .. } => self.split_program(target, Axis::Row, program, Some(found.folder), window)?,
             // A workflow's space belongs to no machine: the editor runs where the file is.
-            EditTarget::Workflow(_) => self.split_program_on(target, Axis::Row, program, Some(found.folder), found.machine, window)?,
+            EditTarget::Workflow(_) | EditTarget::File { .. } => self.split_program_on(target, Axis::Row, program, Some(found.folder), found.machine, window)?,
         };
         self.sync_pane_views(window, cx);
         Ok(opened)
+    }
+
+    /// The terminal editor for a file that belongs to no session (a Drive document): a space of its own in the file's
+    /// folder on its machine, as Drive's Open in terminal makes, with the editor as its program.
+    fn edit_in_new_space(&mut self, found: &Located, line: Option<u32>, window: &mut Window, cx: &mut Context<Self>) -> Value {
+        let line_of_shell = crate::editor::shell_line(&crate::editor::terminal_argv(self.person.editor_line, line, &found.path));
+        let args = json!({
+            "name": found.path,
+            "folder": found.folder,
+            "machine": found.machine.as_deref().unwrap_or(crate::daemon::LOCAL_MACHINE),
+            "argv": crate::remote_shell::run_line(&line_of_shell),
+        });
+        self.run("space.new", args.clone(), window, cx);
+        args
     }
 
     /// The pane that shows a workflow (`<machine>/<id>`), which its file's editor splits.
@@ -12829,7 +12849,8 @@ fn reconnect_wait(distro: Option<&str>, failures: u32) -> (Duration, Option<Stri
 /// A failed implicit folder gets one retry in the machine's home, without local probes.
 /// What a new terminal runs, with the name and role a session gives it.
 /// Where `diff.locate` found a file for `file.edit`.
-/// What `file.edit` opens: a file of a session's checkout, or a workflow's file (`<machine>/<id>`).
+/// What `file.edit` opens: a file of a session's checkout, a workflow's file (`<machine>/<id>`), or any file of a machine.
+#[derive(Clone)]
 enum EditTarget {
     /// A file of the session's checkout, relative to it; None is the checkout folder itself.
     Session {
@@ -12837,6 +12858,11 @@ enum EditTarget {
         path: Option<String>,
     },
     Workflow(String),
+    /// Any file by its absolute path on a machine (`local`: this computer), such as a Drive document.
+    File {
+        machine: String,
+        file: String,
+    },
 }
 
 struct Located {
@@ -12864,6 +12890,10 @@ fn locate_for_editor(calls: &dyn crate::sessions::calls::SessionCalls, target: &
             let folder = found["path"].as_str().filter(|p| !p.is_empty()).ok_or_else(|| format!("session {session} has no folder to open"))?.to_owned();
             let machine = found["machine"].as_str().unwrap_or_default().to_owned();
             (EditTarget::Session { session: session.clone(), path: None }, machine, ".".to_owned(), folder.clone(), folder)
+        }
+        EditTarget::File { machine, file } => {
+            let (folder, name) = file.rsplit_once(['/', '\\']).unwrap_or(("", file));
+            (target.clone(), machine.clone(), name.to_owned(), if folder.is_empty() { "/".to_owned() } else { folder.to_owned() }, file.clone())
         }
         EditTarget::Workflow(workflow) => {
             let found = calls.lifecycle("workflow.get", json!({ "workflow": workflow })).map_err(|e| e.message)?;
@@ -15585,6 +15615,15 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(fake.calls.lock().unwrap().iter().filter(|(m, _)| m == "session.show").last().map(|(_, p)| p.clone()), Some(json!({ "session": "box/s-2" })));
         assert_eq!(cx.opened_url().as_deref(), Some("vscode://vscode-remote/ssh-remote+me@box/w/app"));
+
+        // Any file by its path on a machine, as Drive's Open in editor names a document.
+        view.update_in(cx, |this, window, cx| this.run("file.edit", json!({ "file": "/home/me/drive/shared/plans/a.md", "machine": "box", "line": 2 }), window, cx));
+        cx.run_until_parked();
+        assert_eq!(cx.opened_url().as_deref(), Some("vscode://vscode-remote/ssh-remote+me@box/home/me/drive/shared/plans/a.md:2"));
+        let reply: std::rc::Rc<std::cell::RefCell<Option<Result<serde_json::Value, String>>>> = Default::default();
+        let slot = reply.clone();
+        view.update_in(cx, |this, window, cx| this.file_edit(&json!({ "file": "plans/a.md" }), false, Box::new(move |r| *slot.borrow_mut() = Some(r)), window, cx));
+        assert!(reply.borrow().as_ref().is_some_and(|r| r.as_ref().is_err_and(|e| e.contains("absolute path"))), "{:?}", reply.borrow());
     }
 
     #[test]

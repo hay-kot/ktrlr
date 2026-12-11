@@ -1049,6 +1049,10 @@ The main ones:
   machine) the same way: the terminal editor runs on the workflow's machine in a pane beside the workflow's tab (opened
   first when it is not open), and `zed` or `code` open it in their ssh remote mode for another machine. The workflow's
   daemon says where the file is (`path` of `ktrl workflow get`).
+  `file.edit {file, machine?, line?}` opens any file by its absolute path on a
+  machine (default `local`): `zed` or `code` through their ssh remote mode for
+  another machine, the terminal editor in a new space in the file's folder
+  there. A Drive document's menu has it as Open in editor.
   `runs.open {id?, session?}` shows the Runs page (the runs feature, on by
   default; the `runs` page kind, one tab): every run the daemon has, newest first,
   each row with a status icon, title, kind, machine, duration and age. The Status

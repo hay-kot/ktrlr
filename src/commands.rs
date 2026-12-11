@@ -145,8 +145,8 @@ pub const COMMANDS: &[Command] = &[
     ),
     cmd(
         "file.edit",
-        &[opt("session"), opt("path"), opt("workflow"), opt("line"), opt("pane")],
-        "Open a file of a session's checkout (session and path, relative to it, as diff.changes names it; without path, the checkout folder itself), or a workflow's YAML file (workflow, `<machine>/<id>`, beside its tab), at line in the person's editor (settings.json editor). The terminal editor (default) runs $VISUAL or $EDITOR as `editor +line ./path` (helix: `./path:line`; settings.json editor_line) in a pane split beside the session's diff pane (or pane), in the checkout on the session's machine, so a remote session's file opens there. zed or code open it through their URL, with their ssh remote mode for another machine (zed takes no line there). A deleted file is refused.",
+        &[opt("session"), opt("path"), opt("workflow"), opt("file"), opt("machine"), opt("line"), opt("pane")],
+        "Open a file of a session's checkout (session and path, relative to it, as diff.changes names it; without path, the checkout folder itself), a workflow's YAML file (workflow, `<machine>/<id>`, beside its tab), or any file by its absolute path on a machine (file, with machine, default local; Drive's Open in editor uses it, and the terminal editor opens it in a new space in the file's folder there), at line in the person's editor (settings.json editor). The terminal editor (default) runs $VISUAL or $EDITOR as `editor +line ./path` (helix: `./path:line`; settings.json editor_line) in a pane split beside the session's diff pane (or pane), in the checkout on the session's machine, so a remote session's file opens there. zed or code open it through their URL, with their ssh remote mode for another machine (zed takes no line there). A deleted file is refused.",
     ),
     cmd(
         "diff.target",

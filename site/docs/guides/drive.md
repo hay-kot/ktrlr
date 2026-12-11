@@ -56,6 +56,7 @@ To find the open document in the tree, pick **Show in tree** in the reader's **M
 Right-click a row of the tree or of **Recent**, or click **...**. The reader's **More actions** menu has the same items. The items:
 
 - **New folder here...**, **Rename** (<kbd>F2</kbd>), **Move to...**, **Edit tags...**
+- **Open in editor**, for a document: your editor, on any machine (see [Open files from links and terminals](#file-links)).
 - **Reveal in Finder** (**Show in folder** on Linux and Windows), for a project on this computer. For a project on another machine, **Open in terminal** takes its place: a terminal on that machine, in the item's folder (a document's own folder).
 - **Copy path**: the absolute path, with `<machine>:` in front for another machine.
 - **Copy relative path**: the path inside the project, like `plans/a.md`.
@@ -109,7 +110,7 @@ Use `local` for the computer that opens the link, or a machine's name, such as `
 - On macOS and Linux, a link clicked in a browser or another app opens ktrlr.
 - From a script, run `ktrlr do link.open '{"url": "ktrlr://file/local/tmp/notes.md"}'`.
 
-The tab opens in the active session, so a session must be open. Drive has no Open in editor action. Use **Copy path** or **Reveal in Finder**.
+The tab opens in the active session, so a session must be open. To edit a document instead, pick **Open in editor** in its menu. It opens in your editor (**Settings** `editor`). Zed and VS Code open a document on another machine through their ssh remote mode, and the terminal editor opens it in a new space on that machine.
 
 ## Send a document to an agent
 

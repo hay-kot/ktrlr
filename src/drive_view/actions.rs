@@ -69,6 +69,7 @@ pub enum Action {
     ShowInTree,
     CopyRelativePath,
     OpenInTerminal,
+    OpenInEditor,
 }
 
 impl Action {
@@ -91,11 +92,12 @@ impl Action {
             Action::ShowInTree => "show-in-tree",
             Action::CopyRelativePath => "copy-relative-path",
             Action::OpenInTerminal => "open-in-terminal",
+            Action::OpenInEditor => "open-in-editor",
         }
     }
 }
 
-const ALL: [Action; 17] = [
+const ALL: [Action; 18] = [
     Action::NewFolder,
     Action::Rename,
     Action::Move,
@@ -113,6 +115,7 @@ const ALL: [Action; 17] = [
     Action::ShowInTree,
     Action::CopyRelativePath,
     Action::OpenInTerminal,
+    Action::OpenInEditor,
 ];
 
 pub fn parse(id: &str) -> Option<Action> {
@@ -198,6 +201,13 @@ pub fn entries(target: &Target, facts: &Facts, top_bar: bool) -> Vec<MenuEntry> 
     out.push(MenuEntry::Separator);
     if top_bar && matches!(target, Target::Document(_)) {
         out.push(MenuEntry::item(Action::ShowInTree.id(), "Show in tree", None, false).hint(show_in_tree_keys()));
+    }
+    // The person's editor (settings.json editor) opens a document on any machine: a GUI editor through its ssh remote mode.
+    if matches!(target, Target::Document(_)) {
+        out.push(match facts.root {
+            Some(_) => MenuEntry::item(Action::OpenInEditor.id(), "Open in editor", None, false),
+            None => MenuEntry::disabled("Open in editor", None, NO_ROOT),
+        });
     }
     // The file manager here cannot show another machine's files, so a remote item offers a terminal in its folder there.
     let open_in_terminal = || match facts.root {
@@ -478,7 +488,7 @@ mod tests {
         let folder = labels(&entries(&Target::Folder("plans".into()), &facts(), false));
         assert_eq!(folder, ["New folder here\u{2026}", "Rename", "Move to\u{2026}", "Edit tags\u{2026}", "-", &reveal(), "Copy path", "Copy relative path", "Open in terminal", "-", "Delete folder"]);
         let document = labels(&entries(&Target::Document("plans/a.md".into()), &facts(), false));
-        assert_eq!(document, ["Rename", "Move to\u{2026}", "Edit tags\u{2026}", "-", &reveal(), "Copy path", "Copy relative path", "Send to agent\u{2026}", "-", "Delete"]);
+        assert_eq!(document, ["Rename", "Move to\u{2026}", "Edit tags\u{2026}", "-", "Open in editor", &reveal(), "Copy path", "Copy relative path", "Send to agent\u{2026}", "-", "Delete"]);
     }
 
     #[test]
@@ -493,6 +503,7 @@ mod tests {
                 "Edit tags\u{2026}",
                 "-",
                 "Show in tree",
+                "Open in editor",
                 &reveal(),
                 "Copy path",
                 "Copy relative path",
@@ -540,7 +551,7 @@ mod tests {
     fn another_machines_item_offers_a_terminal_there_in_place_of_reveal() {
         let remote = Facts { machine: "box".into(), local: false, ..facts() };
         let document = labels(&entries(&Target::Document("plans/a.md".into()), &remote, false));
-        assert_eq!(document, ["Rename", "Move to…", "Edit tags…", "-", "Open in terminal", "Copy path", "Copy relative path", "Send to agent…", "-", "Delete"]);
+        assert_eq!(document, ["Rename", "Move to…", "Edit tags…", "-", "Open in editor", "Open in terminal", "Copy path", "Copy relative path", "Send to agent…", "-", "Delete"]);
         let folder = labels(&entries(&Target::Folder("plans".into()), &remote, false));
         assert_eq!(folder.iter().filter(|l| *l == "Open in terminal").count(), 1, "once, where Reveal sits: {folder:?}");
         assert!(!folder.contains(&reveal()) && !document.contains(&reveal()));
@@ -694,7 +705,7 @@ mod tests {
         let doc = Target::Document("a.md".into());
         let shareable = Facts { markdown: true, shareable: true, ..facts() };
         let top = labels(&entries(&doc, &shareable, true));
-        assert_eq!(&top[6..11], ["Copy path", "Copy relative path", "Copy as Markdown", "Save as Markdown\u{2026}", "Copy share link"], "{top:?}");
+        assert_eq!(&top[7..12], ["Copy path", "Copy relative path", "Copy as Markdown", "Save as Markdown\u{2026}", "Copy share link"], "{top:?}");
         assert!(labels(&entries(&doc, &shareable, false)).contains(&"Copy share link".to_owned()), "the row menu has it too");
         assert!(!labels(&entries(&doc, &facts(), false)).iter().any(|l| l.starts_with("Copy share link")), "an image or other file has nothing to share");
         assert!(!labels(&entries(&Target::Folder("plans".into()), &shareable, false)).iter().any(|l| l.starts_with("Copy share link")));
