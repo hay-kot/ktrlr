@@ -379,8 +379,14 @@ pub(super) fn run(weak: Weak<Inner>, name: String, wake: Arc<Wake>, progress: Ar
                 fallback = Some(ktrl);
                 Some(Duration::ZERO)
             }
-            Err(failed) => {
+            Err(mut failed) => {
                 fallback = None;
+                if failed.state == LinkState::NeedsLogin
+                    && let Some(argv) = &settings.argv
+                    && let Some(why) = super::ssh_agent::unreachable_agent(argv, &name)
+                {
+                    failed.error = format!("{why}. {}", failed.error);
+                }
                 set_failure(&weak, &name, &failed);
                 progress.finished.fetch_add(1, Ordering::SeqCst);
                 let pause = match failed.state {

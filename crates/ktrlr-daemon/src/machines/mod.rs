@@ -24,6 +24,7 @@ mod relay;
 mod remote;
 mod route;
 mod session_wait;
+mod ssh_agent;
 mod surfaces;
 mod tasks;
 mod workspace_route;

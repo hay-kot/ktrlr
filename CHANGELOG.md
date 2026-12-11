@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Machines
+
+#### Fixes
+
+- When ssh refuses a machine's key because the ssh agent it uses does not answer, such as a locked or restarting 1Password, the machine's link error now says so and names the agent's socket, instead of only "no such identity" and "Permission denied".
+
 ## [0.1.259] - 2026-12-11
 
 ### Settings
