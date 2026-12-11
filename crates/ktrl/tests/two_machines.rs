@@ -3678,6 +3678,12 @@ fn two_machines_port_listening() {
     let m = Machines::new();
     m.link(json!({}));
     let port = echo_server();
+    if cfg!(windows) {
+        // port.listening has no Windows reader yet: the remote's refusal still has to come back through the hub.
+        let refused = m.local.run(&["port", "listening", "--machine", REMOTE]);
+        assert!(!refused.status.success() && String::from_utf8_lossy(&refused.stderr).contains("Linux and macOS only"), "{refused:?}");
+        return;
+    }
     // Both daemons run on this computer as this user, so the remote's probe finds this test's own listener.
     let listening = m.local.json(&["port", "listening", "--machine", REMOTE]);
     assert_eq!(listening["machine"], REMOTE, "{listening}");
