@@ -112,11 +112,7 @@ pub(super) fn stop(running: &Running) {
 
 /// The login shell runs the command in the session's folder, as the person's own terminal there would, with no input.
 fn start(command: &str, folder: &str) -> std::io::Result<std::process::Child> {
-    let argv = if cfg!(windows) {
-        vec![crate::agent_sessions::login_shell(), "-NoProfile".into(), "-Command".into(), command.to_owned()]
-    } else {
-        crate::session_setup::argv(&crate::agent_sessions::login_shell(), command)
-    };
+    let argv = if cfg!(windows) { crate::powershell::command_argv(&crate::agent_sessions::login_shell(), command) } else { crate::session_setup::argv(&crate::agent_sessions::login_shell(), command) };
     let mut process = Command::new(&argv[0]);
     process.args(&argv[1..]).current_dir(folder).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     spawn::tree::own_tree(&mut process);
@@ -242,6 +238,14 @@ pub(crate) fn history_row(id: &str, command: &str, stdout: &str, stderr: &str) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_command_keeps_its_quotes() {
+        let folder = tempfile::tempdir().unwrap();
+        let out = start(r##"Write-Output "a 'b' ""c""""##, &folder.path().display().to_string()).unwrap().wait_with_output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), r#"a 'b' "c""#, "{}", String::from_utf8_lossy(&out.stderr));
+    }
 
     fn run(command: &str, stdout: &str, stderr: &str, code: Option<i32>) -> Run {
         Run { command: command.into(), stdout: stdout.into(), stderr: stderr.into(), code, stopped: false }

@@ -12,6 +12,7 @@
 
 #### Fixes
 
+- On Windows, a `!` shell command in a chat keeps its quotes, and it runs with your PowerShell profile like the rest of the session.
 - A file sent to a chat on another machine is no longer refused when the two machines run different systems, such as a Windows computer sending `C:\shots\a.png` to a chat on a Mac, or the reverse.
 
 ### Drive
