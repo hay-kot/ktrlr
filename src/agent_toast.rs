@@ -54,7 +54,7 @@ pub fn session_and_task(record: Option<&Value>, machine: Option<&str>) -> (Optio
 }
 
 fn find(record: Option<&Value>, machine: Option<&str>, sessions: &BTreeMap<String, Value>, tasks: &BTreeMap<String, Value>) -> (Option<Value>, Option<String>) {
-    let Some(id) = record.and_then(|r| r.pointer("/labels/ktrlr.session")).and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+    let Some(id) = record.and_then(crate::window::session_of_terminal) else {
         return (None, None);
     };
     let Some(session) = sessions.get(&crate::mirror::qualify(id, machine)).cloned() else { return (None, None) };

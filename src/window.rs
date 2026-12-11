@@ -13211,8 +13211,9 @@ fn startable_workspaces() -> Value {
     Value::Array(rows)
 }
 
-/// The session a terminal's labels tie it to, as the daemon reads them: `ktrlr.session`, else its `ktrlr.space`.
-fn session_of_terminal(record: &Value) -> Option<&str> {
+/// The session a terminal's `ktrlr.session` label ties it to. Callers that fall back to `ktrlr.space` do so
+/// themselves.
+pub(crate) fn session_of_terminal(record: &Value) -> Option<&str> {
     record.pointer("/labels/ktrlr.session").and_then(Value::as_str).filter(|s| !s.is_empty())
 }
 
