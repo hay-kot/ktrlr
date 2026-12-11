@@ -4,8 +4,13 @@
 //
 //   swift scripts/demo/drive.swift <steps.json> <pid> <events.jsonl>
 //
-// Step points are in the window's points from its top-left corner. The script
-// writes one JSON line per step with its time from the start, for a zoom pass.
+// Step points are in the window's points from its top-left corner, or the name
+// of a point in the file's "targets", so a new layout means one table to fix.
+// Steps: move, click, right-click, drag, key, type, wait, and run (a shell
+// command, for what the scene's agents do; "background": true does not wait).
+// Any step may carry "pause" (seconds after it), and "frame" or "zoom" for
+// scripts/demo/zoom. The script writes one JSON line per step with its time
+// from the start; the first line has the wall-clock epoch and window size.
 // It owns the real mouse while it runs, so it stops at once when a person takes
 // it back: the cursor is not where it last put it, another app is in front, or
 // another window covers the target. It brings the target app to the front
@@ -16,14 +21,15 @@ import CoreGraphics
 struct Fail: Error { let why: String }
 
 let args = CommandLine.arguments
-guard args.count == 4, let pid = Int32(args[2]) else {
-    FileHandle.standardError.write("usage: drive.swift <steps.json> <pid> <events.jsonl>\n".data(using: .utf8)!)
+let checkOnly = args.count == 3 && args[1] == "--check"
+guard checkOnly || (args.count == 4 && Int32(args[2]) != nil) else {
+    FileHandle.standardError.write("usage: drive.swift <steps.json> <pid> <events.jsonl>\n       drive.swift --check <steps.json>\n".data(using: .utf8)!)
     exit(2)
 }
-let doc = try! JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: args[1]))) as! [String: Any]
+let doc = try! JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: args[checkOnly ? 2 : 1]))) as! [String: Any]
 let steps = doc["steps"] as! [[String: Any]]
-FileManager.default.createFile(atPath: args[3], contents: nil)
-let log = FileHandle(forWritingAtPath: args[3])!
+let targets = doc["targets"] as? [String: [Double]] ?? [:]
+let pid = checkOnly ? 0 : Int32(args[2])!
 let start = Date()
 // Everything must end well inside a minute: a stuck run holds the person's mouse.
 let deadline = start.addingTimeInterval(Double(doc["max_seconds"] as? Double ?? 55))
@@ -66,6 +72,30 @@ func post(_ type: CGEventType, _ p: CGPoint, button: CGMouseButton = .left, clic
     cursor = p
 }
 
+/// Every problem a steps file has that would stop it halfway, found before the mouse moves.
+func problems() -> [String] {
+    var found: [String] = []
+    let point = { (v: Any?, what: String, i: Int) in
+        if let name = v as? String { if targets[name] == nil { found.append("step \(i + 1): no target named \(name)") } }
+        else if (v as? [Double])?.count != 2 { found.append("step \(i + 1): \(what) must be [x, y] or a target name") }
+    }
+    for (i, s) in steps.enumerated() {
+        switch s["do"] as? String ?? "" {
+        case "move", "click", "right-click": point(s["at"], "at", i)
+        case "drag": point(s["from"], "from", i); point(s["to"], "to", i)
+        case "key":
+            guard let keys = s["keys"] as? [String], let last = keys.last else { found.append("step \(i + 1): key needs keys"); continue }
+            if keyCodes[last.lowercased()] == nil { found.append("step \(i + 1): no key code for \(last)") }
+            for m in keys.dropLast() where !["cmd", "shift", "alt", "option", "ctrl"].contains(m.lowercased()) { found.append("step \(i + 1): unknown modifier \(m)") }
+        case "type": if s["text"] as? String == nil { found.append("step \(i + 1): type needs text") }
+        case "run": if s["cmd"] as? String == nil { found.append("step \(i + 1): run needs cmd") }
+        case "wait": if s["seconds"] as? Double == nil { found.append("step \(i + 1): wait needs seconds") }
+        default: found.append("step \(i + 1): unknown step \(s["do"] ?? "nothing")")
+        }
+    }
+    return found
+}
+
 func ease(_ t: Double) -> Double { t < 0.5 ? 4 * t * t * t : 1 - pow(-2 * t + 2, 3) / 2 }
 
 /// Glides along a slight arc, as a hand does, at 120 events a second.
@@ -87,7 +117,14 @@ func glide(to end: CGPoint, seconds: Double? = nil, dragging: Bool = false) thro
     }
 }
 
-let keyCodes: [String: CGKeyCode] = ["enter": 36, "return": 36, "escape": 53, "tab": 48, "space": 49, "c": 8, "backspace": 51]
+// US ANSI key codes: shortcuts name keys, typed text goes through "type".
+let keyCodes: [String: CGKeyCode] = [
+    "enter": 36, "return": 36, "escape": 53, "tab": 48, "space": 49, "backspace": 51, "delete": 117,
+    "left": 123, "right": 124, "down": 125, "up": 126,
+    "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12, "w": 13, "e": 14,
+    "r": 15, "y": 16, "t": 17, "o": 31, "u": 32, "i": 34, "p": 35, "l": 37, "j": 38, "k": 40, "n": 45, "m": 46,
+    "1": 18, "2": 19, "3": 20, "4": 21, "5": 23, "6": 22, "7": 26, "8": 28, "9": 25, "0": 29,
+]
 func key(_ name: String, _ mods: [String]) throws {
     try check()
     guard let code = keyCodes[name.lowercased()] else { throw Fail(why: "no key code for \(name)") }
@@ -123,15 +160,28 @@ func type(_ text: String, perChar: Double) throws {
     }
 }
 
-func record(_ step: [String: Any], _ at: CGPoint? = nil, _ to: CGPoint? = nil, _ win: CGRect) {
+func record(_ step: [String: Any], _ at: CGPoint? = nil, _ to: CGPoint? = nil, _ win: CGRect, dur: Double? = nil) {
     var line: [String: Any] = ["t": (Date().timeIntervalSince(start) * 1000).rounded() / 1000, "do": step["do"]!]
     if let a = at { line["at"] = [a.x - win.minX, a.y - win.minY] }
     if let b = to { line["to"] = [b.x - win.minX, b.y - win.minY] }
-    if let k = step["keys"] { line["keys"] = k }
-    if let s = step["label"] { line["label"] = s }
+    if let d = dur { line["dur"] = (d * 1000).rounded() / 1000 }
+    for key in ["keys", "label", "frame", "zoom", "epoch", "window"] { if let v = step[key] { line[key] = v } }
     log.write(try! JSONSerialization.data(withJSONObject: line))
     log.write("\n".data(using: .utf8)!)
 }
+
+// Top-level code runs in file order: this needs keyCodes, defined above.
+let found = problems()
+if !found.isEmpty {
+    FileHandle.standardError.write(("drive: the steps file has problems:\n" + found.map { "  \($0)" }.joined(separator: "\n") + "\n").data(using: .utf8)!)
+    exit(2)
+}
+if checkOnly {
+    print("ok: \(steps.count) steps")
+    exit(0)
+}
+FileManager.default.createFile(atPath: args[3], contents: nil)
+let log = FileHandle(forWritingAtPath: args[3])!
 
 do {
     // Bring the target app forward, never by clicking: a click could land on another app's window.
@@ -139,12 +189,20 @@ do {
     for _ in 0..<40 where NSWorkspace.shared.frontmostApplication?.processIdentifier != pid { usleep(50_000) }
     usleep(300_000)
     let win = try windowBounds()
-    let window = { (p: Any?) -> CGPoint in
-        let a = p as! [Double]
+    let window = { (p: Any?) throws -> CGPoint in
+        let a: [Double]
+        if let name = p as? String {
+            guard let t = targets[name] else { throw Fail(why: "no target named \(name)") }
+            a = t
+        } else if let v = p as? [Double] {
+            a = v
+        } else {
+            throw Fail(why: "a step point must be [x, y] or a target name")
+        }
         return CGPoint(x: win.minX + a[0], y: win.minY + a[1])
     }
     try check()
-    record(["do": "start"], cursor, nil, win)
+    record(["do": "start", "epoch": start.timeIntervalSince1970, "window": [win.width, win.height]], cursor, nil, win)
     for step in steps {
         let kind = step["do"] as! String
         switch kind {
@@ -152,26 +210,30 @@ do {
             usleep(useconds_t(1_000_000 * (step["seconds"] as! Double)))
             try check()
         case "move":
-            let p = window(step["at"])
+            let p = try window(step["at"])
             try check(p)
             try glide(to: p, seconds: step["seconds"] as? Double)
             record(step, p, nil, win)
-        case "click":
-            let p = window(step["at"])
+        case "click", "right-click":
+            let p = try window(step["at"])
             try check(p)
             try glide(to: p, seconds: step["seconds"] as? Double)
             usleep(120_000)
             record(step, p, nil, win)
-            post(.leftMouseDown, p); usleep(70_000); post(.leftMouseUp, p)
+            let right = kind == "right-click"
+            post(right ? .rightMouseDown : .leftMouseDown, p, button: right ? .right : .left)
+            usleep(70_000)
+            post(right ? .rightMouseUp : .leftMouseUp, p, button: right ? .right : .left)
         case "drag":
-            let a = window(step["from"]), b = window(step["to"])
+            let a = try window(step["from"]), b = try window(step["to"])
             try check(a); try check(b)
             try glide(to: a)
             usleep(150_000)
-            record(step, a, b, win)
+            let secs = step["seconds"] as? Double ?? 0.9
+            record(step, a, b, win, dur: secs + 0.2)
             post(.leftMouseDown, a); held = true
             usleep(80_000)
-            try glide(to: b, seconds: step["seconds"] as? Double ?? 0.9, dragging: true)
+            try glide(to: b, seconds: secs, dragging: true)
             usleep(100_000)
             post(.leftMouseUp, b); held = false
         case "key":
@@ -179,8 +241,21 @@ do {
             let keys = step["keys"] as! [String]
             try key(keys.last!, Array(keys.dropLast()))
         case "type":
+            let text = step["text"] as! String
+            let perChar = step["per_char"] as? Double ?? 0.055
+            record(step, nil, nil, win, dur: Double(text.count) * perChar)
+            try type(text, perChar: perChar)
+        case "run":
             record(step, nil, nil, win)
-            try type(step["text"] as! String, perChar: step["per_char"] as? Double ?? 0.055)
+            let task = Process()
+            task.executableURL = URL(fileURLWithPath: "/bin/sh")
+            task.arguments = ["-c", step["cmd"] as! String]
+            try task.run()
+            if !(step["background"] as? Bool ?? false) {
+                task.waitUntilExit()
+                if task.terminationStatus != 0 { throw Fail(why: "run step failed (\(task.terminationStatus)): \(step["cmd"]!)") }
+            }
+            try check()
         default:
             throw Fail(why: "unknown step \(kind)")
         }

@@ -21,17 +21,22 @@ Conversation view captures use `scripts/capture` and the demo home (`scripts/dem
 
 ## Real input
 
-`drive.swift` plays a steps file against the window with real macOS input (CGEvent): eased cursor moves, clicks, drags that select text, keys and typed text. A screen recording then shows the real cursor, hover states and live selections. It writes one JSON line per step with its time, which a zoom pass can read later. It needs the Accessibility permission on the app that hosts the terminal; agent sessions in ktrlr have it when Herdr Core.app has it.
+`drive.swift` plays a steps file against the window with real macOS input (CGEvent): eased cursor moves, clicks, right-clicks, drags that select text or move cards, keys and typed text. A recording then shows the real cursor, hover states and live selections. It needs the Accessibility permission on the app that hosts the terminal; agent sessions in ktrlr have it when Herdr Core.app has it.
 
 ```sh
 pid=$(cat /var/tmp/ktrlr-demo/pid)
-screencapture -v -x -k -C -V 27 -R<x>,<y>,<w>,<h> out.mov &      # the window's rect, from CGWindowList
+swift scripts/demo/record.swift "$pid" out.mov 60 /tmp/stop &     # this window only, 60 fps, real cursor
 swift scripts/demo/drive.swift scripts/demo/steps/drive-real.json "$pid" events.jsonl
+touch /tmp/stop
+scripts/demo/zoom out.mov events.jsonl zoomed.mov                   # ease in on each action
+RENDER_LIGHTS=0 scripts/demo/render zoomed.mov <dir> <name>         # the window already has its lights
 ```
 
-Step points are in window points from the top-left corner (`ktrlr shot` pixels times the window width over the shot width). `steps/drive-real.json` is the Drive comment scene on a 1280x820 window at `DEMO_ZOOM` 1.1, with a plan document open: three drags, each followed by `c`, a typed comment and Cmd-Enter. The first comment opens the comments rail and the document reflows, so the second and third targets are measured on the reflowed page. `screencapture` does not replace an existing file, so give each take a new name.
+A steps file names its points in `targets` (window points from the top-left corner: `ktrlr shot` pixels times the window width over the shot width), so a new layout means one table to fix. Steps: `move`, `click`, `right-click`, `drag`, `key`, `type`, `wait` and `run`, a shell command for what the scene's agents do (`"background": true` does not wait for it). Any step takes `pause`, and `frame` or `"zoom": false` for the zoom pass. `swift scripts/demo/drive.swift --check <steps.json>` finds unknown targets, keys and steps before anything moves.
 
 The script owns the real mouse while it runs. It brings the target app forward itself (no click) and stops at once when the cursor is not where it left it, another app is in front, another window covers a target, or the run passes `max_seconds`. Run it only when nobody uses the machine.
+
+`record.swift` captures the app's window through ScreenCaptureKit, so a notification or another window that passes over it stays out of the clip, and writes `<clip>.json` with the clock time of its first frame. The event log's first line has the driver's start time, which is how `zoom` lines the two up. `zoom` groups actions that are close together into one shot, eases in, holds, pans to the next and eases out after a pause; Core Image moves the picture by sub-pixel steps, so a slow pan does not jitter.
 
 `scripts/notes-clips/` is the older Linux-only tool for release-note clips. It drives the pointer through a Weston sandbox.
 

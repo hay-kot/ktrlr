@@ -12,7 +12,8 @@
 #
 # `ktrlr record` captures the app's own frame, without the macOS window
 # controls, so render draws the three traffic lights into the space the app
-# leaves for them. Sizes assume a 2x recording (2560 wide).
+# leaves for them. Sizes assume a 2x recording (2560 wide). A clip from
+# record.swift shows the real window, lights and all: set RENDER_LIGHTS=0.
 set -euo pipefail
 in=$1 dir=$2 name=$3 steps=${4:-}
 mkdir -p "$dir"
@@ -22,10 +23,15 @@ poster=$(mktemp -t ktrlr-poster).png
 trap 'rm -rf "$lights" "$work" "$poster"' EXIT
 w=$(ffprobe -v error -select_streams v:0 -show_entries stream=width -of csv=p=0 "$in")
 h=$(ffprobe -v error -select_streams v:0 -show_entries stream=height -of csv=p=0 "$in")
-magick -size "${w}x${h}" xc:none -strokewidth 1.5 \
-  -fill '#ff5f57' -stroke '#e0443e' -draw 'circle 40,44 52,44' \
-  -fill '#febc2e' -stroke '#dea123' -draw 'circle 80,44 92,44' \
-  -fill '#28c840' -stroke '#1aab29' -draw 'circle 120,44 132,44' "$lights"
+if [[ ${RENDER_LIGHTS:-1} == 0 ]]; then
+  # PNG32: an all-clear image otherwise saves without alpha, and ffmpeg reads it as black.
+  magick -size "${w}x${h}" xc:none "PNG32:$lights"
+else
+  magick -size "${w}x${h}" xc:none -strokewidth 1.5 \
+    -fill '#ff5f57' -stroke '#e0443e' -draw 'circle 40,44 52,44' \
+    -fill '#febc2e' -stroke '#dea123' -draw 'circle 80,44 92,44' \
+    -fill '#28c840' -stroke '#1aab29' -draw 'circle 120,44 132,44' "$lights"
+fi
 
 # Every output starts from [frame]: the clip with the lights, and the pointer
 # when there are steps.
