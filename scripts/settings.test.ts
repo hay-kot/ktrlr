@@ -1111,7 +1111,7 @@ const texts = (tree: Rendered) => [...renderedItems(tree)].filter((item): item i
 const pluginsView = () => {
   const view = new Settings();
   Object.assign(view, {
-    section: "plugins", pluginData: null, pluginsSeen: null, pluginToken: 0, pluginPending: {}, pluginMachine: {}, navPlugins: null, picking: null, jobPending: {}, installBusy: {}, installConfirm: null,
+    section: "plugins", pluginData: null, pluginsSeen: null, pluginToken: 0, pluginPending: {}, pluginMachine: {}, navPlugins: null, picking: null, jobPending: {}, installBusy: {}, trustOpen: {}, installConfirm: null,
     inputEdit: null, inputBusy: {}, inboxChoices: {}, versionChoices: {}, handle: { focus: () => {} }, inputField: fakeField(), pieces: {},
     browseMachine: null, browseSource: null, catalogs: {}, browseField: fakeField(), browseRef: fakeField(), catalogConfirm: null,
     collectionAdd: null, collectionField: fakeField(),
@@ -1173,12 +1173,18 @@ test("a problem on one of two machines is one Needs-you row with that machine's 
   }
 });
 
-test("a source that waits for trust says what each install adds, and Trust goes to its machine", async () => {
+test("a source that waits for trust leads with the daemon's summary, folds the commands, and Trust goes to its machine", async () => {
   daemonCalls.length = 0;
   resetDisk(null);
   const machines = [{ name: "local", state: "connected" }, { name: "box", state: "connected" }];
   pluginLists([], [], machines);
-  const adds = { workspaces: [{ name: "graveyard", command: "claude" }], workflows: [{ name: "sweep", nodes: ["chat", "cron"] }], schedules: [], mcps: [], mods: [], skills: [], bin: ["bin/reap"], requires: ["feed@hay-kot"] };
+  const raw = "claude --dangerously-skip-permissions {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}";
+  const summary = {
+    lines: ["1 workspace: graveyard.", "1 workflow: sweep.", "1 command: reap."],
+    risks: ["graveyard runs claude with --dangerously-skip-permissions.", "Workflow sweep starts on its own, on a schedule."],
+    commands: [{ workspace: "graveyard", command: "claude --dangerously-skip-permissions -- <prompt>" }],
+  };
+  const adds = { workspaces: [{ name: "graveyard", command: raw }], workflows: [{ name: "sweep", nodes: ["chat", "cron"] }], schedules: [], mcps: [], mods: [], skills: [], bin: ["bin/reap"], requires: ["feed@hay-kot"], summary };
   daemonAnswers["plugin_source.list"] = { ok: true, result: { sources: [
     { machine: "box", source: "https://github.com/hay-kot/plugins", key: "github.com/hay-kot/plugins", name: "hay-kot", trusted: false, pending: ["graveyard"], waiting: [{ plugin: "graveyard", spec: "graveyard@https://github.com/hay-kot/plugins", adds }], installed: [], removed: [] },
     { machine: "local", source: "/srv/mine", key: "/srv/mine", name: "mine", trusted: true, pending: [], waiting: [], installed: ["x"], removed: [] },
@@ -1191,8 +1197,14 @@ test("a source that waits for trust says what each install adds, and Trust goes 
     const tree = view.pluginsSection({}, plainCx);
     const text = texts(tree);
     const needs = texts(control(tree, "st-pblock-needs")!);
-    expect(needs).toContain("graveyard: Adds workspace graveyard (runs claude); workflow sweep (chat, cron); command on PATH bin/reap.");
-    expect(needs).toContain("graveyard needs plugin feed@hay-kot.");
+    expect(needs).toEqual(expect.arrayContaining([...summary.lines, ...summary.risks, "graveyard needs plugin feed@hay-kot.", "Details"]));
+    expect(needs, "the source shows as its key").toContain("github.com/hay-kot/plugins");
+    expect(needs).not.toContain("https://github.com/hay-kot/plugins");
+    expect(needs.join(" "), "no template syntax and no command until Details opens").not.toMatch(/\{\{|<prompt>/);
+    control(tree, "st-src-details-box/github.com/hay-kot/plugins")!.click!(null, plainCx);
+    const opened = texts(control(view.pluginsSection({}, plainCx), "st-pblock-needs")!);
+    expect(opened).toEqual(expect.arrayContaining(["Hide details", "graveyard runs", "claude --dangerously-skip-permissions -- <prompt>"]));
+    expect(opened.join(" ")).not.toContain("{{");
     expect(needs, "a trusted source waits for nothing").not.toContain("mine");
     const sources = texts(control(tree, "st-pblock-sources")!);
     expect(sources).toContain("mine");
@@ -1243,7 +1255,7 @@ test("Browse sources reads a source on the picked machine, installs from it, and
     expect(control(tree, "st-cat-install-box/https://github.com/hay-kot/plugins/elsewhere"), "one that can't install has no Install").toBeUndefined();
 
     daemonAnswers["plugin.install"] = { ok: true, result: { machine: "box", plugin: "feed", row: null, needs_trust: { source: known.source, source_key: known.key, collection: "hay-kot", adds: {} } } };
-    daemonAnswers["plugin_source.list"] = { ok: true, result: { sources: [{ ...known, pending: ["feed"], waiting: [{ plugin: "feed", spec: `feed@${known.source}`, adds: { bin: ["bin/feed"] } }] }], machines } };
+    daemonAnswers["plugin_source.list"] = { ok: true, result: { sources: [{ ...known, pending: ["feed"], waiting: [{ plugin: "feed", spec: `feed@${known.source}`, adds: { bin: ["bin/feed"], summary: { lines: ["1 command: feed."], risks: ["Puts feed on PATH for its chats and workflows, which can run it."], commands: [] } } }] }], machines } };
     daemonAnswers["plugin_source.trust"] = { ok: false, error: { message: "the source did not answer" } };
     control(tree, "st-cat-install-box/https://github.com/hay-kot/plugins/feed")!.click!(null, plainCx);
     await drain();
@@ -1257,7 +1269,7 @@ test("Browse sources reads a source on the picked machine, installs from it, and
     expect(disk.toasts.at(-1)?.title).toBe("Couldn't trust the source");
     daemonCalls.length = 0;
     tree = pageOf(view.pagePieces({}, plainCx));
-    expect(texts(control(tree, "st-browse-waiting")!)).toContain("feed: Adds command on PATH bin/feed.");
+    expect(texts(control(tree, "st-browse-waiting")!)).toEqual(expect.arrayContaining(["1 command: feed.", "Puts feed on PATH for its chats and workflows, which can run it."]));
     expect(texts(tree)).toContain("Waiting for trust");
 
     daemonAnswers["plugin_source.trust"] = { ok: true, result: { source: {}, installed: ["feed"], failed: [] } };
@@ -1280,7 +1292,8 @@ test("A pasted git URL with a ref reads that ref, shows what the plugin adds, an
   const url = "git@github.com:demo/lab-tools.git";
   daemonAnswers["plugin.catalog"] = { ok: true, result: { machine: "local", source: url, name: "lab-tools", kind: "plugin", ref: "next", commit: "fedcba9876543210", trusted: true, plugins: [
     { name: "lab-tools", spec: `lab-tools@${url}#next`, description: "The plugin in github.com/demo/lab-tools", version: null, installed: null,
-      adds: { workspaces: [{ name: "lab", command: "claude" }], workflows: [{ name: "sweep", nodes: ["chat", "cron"] }], schedules: [], mcps: [], mods: [], skills: [], bin: ["bin/lab"], requires: [] } },
+      adds: { workspaces: [{ name: "lab", command: "claude" }], workflows: [{ name: "sweep", nodes: ["chat", "cron"] }], schedules: [], mcps: [], mods: [], skills: [], bin: ["bin/lab"], requires: [],
+        summary: { lines: ["1 workspace: lab.", "1 workflow: sweep.", "1 command: lab."], risks: ["Workflow sweep starts on its own, on a schedule."], commands: [{ workspace: "lab", command: "claude" }] } } },
   ] } };
   daemonAnswers["plugin.install"] = { ok: true, result: { machine: "local", plugin: "lab-tools", row: {} } };
   record = true;
@@ -1298,7 +1311,7 @@ test("A pasted git URL with a ref reads that ref, shows what the plugin adds, an
     const key = `local/${url}/lab-tools`;
     expect(texts(tree)).toContain(`${url}#next @ fedcba987654`);
     expect(texts(tree)).toContain("One plugin");
-    expect(texts(control(tree, `st-cat-adds-${key}`)!)).toEqual(["Adds workspace lab (runs claude); workflow sweep (chat, cron); command on PATH bin/lab."]);
+    expect(texts(tree), "Browse shows the same summary as the trust card").toEqual(expect.arrayContaining(["1 workspace: lab.", "1 command: lab.", "Workflow sweep starts on its own, on a schedule.", "Details"]));
     control(tree, `st-cat-install-${key}`)!.click!(null, plainCx);
     await drain();
     expect(daemonCalls).toContainEqual(["plugin.install", { machine: "local", spec: `lab-tools@${url}#next` }]);

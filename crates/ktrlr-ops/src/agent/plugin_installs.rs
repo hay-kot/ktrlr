@@ -55,6 +55,27 @@ pub struct PluginAdds {
     /// the machine is a `requires_plugin` problem on its row.
     #[serde(default)]
     pub requires: Vec<String>,
+    /// The same, in words for the person, written by the daemon: show this, not the raw lists.
+    #[serde(default)]
+    pub summary: TrustSummary,
+}
+
+/// What a plugin adds, as the person reads it before they trust its source: every screen and command that asks for trust shows this.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TrustSummary {
+    /// One line per kind, counted and named: `2 workspaces: foreman, setup.`
+    pub lines: Vec<String>,
+    /// What matters for trust, one plain line each: an agent that runs without asking, a job that starts on its own, a workflow that
+    /// runs commands, a command put on PATH.
+    pub risks: Vec<String>,
+    /// Each workspace's launch command, its template filled with placeholders such as `<prompt>`.
+    pub commands: Vec<LaunchCommand>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct LaunchCommand {
+    pub workspace: String,
+    pub command: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]

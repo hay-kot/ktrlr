@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Plugins
+
+#### Fixes
+
+- A plugin source that waits for trust in Settings > All plugins now says what each plugin adds in short counted lines ("2 workspaces: foreman, setup."), and gives one warning line for each thing that matters for trust: an agent that runs without asking, a job that starts on its own, a workflow that runs commands, a command put on PATH. Each workspace's launch command, with placeholders in place of its template, waits under **Details**. The source shows as host/owner/repo. `plugin.install` and `plugin_source.list` return the same words as `adds.summary`. Before, the card printed every raw launch template in one paragraph.
+
 ## [0.1.271] - 2026-12-11
 
 ### Plugins

@@ -60,6 +60,7 @@ mod plugin_migrate;
 mod plugin_mods;
 mod plugin_move;
 mod plugin_pieces;
+mod plugin_trust;
 mod plugin_updates;
 mod plugins;
 mod powershell;

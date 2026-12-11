@@ -208,7 +208,7 @@ fn source_rows(inner: &Inner) -> Result<Vec<SourceRow>, RpcError> {
         if !p.collection.is_empty() {
             rows[at].name.get_or_insert_with(|| p.collection.clone());
         }
-        let adds = serde_json::from_str(&p.adds).unwrap_or_default();
+        let adds = crate::plugin_trust::summarized(serde_json::from_str(&p.adds).unwrap_or_default());
         rows[at].waiting.push(WaitingInstall { plugin: p.id.clone(), spec: p.spec.clone(), adds });
     }
     for (key, id) in tombstones {
@@ -316,7 +316,7 @@ fn catalog(inner: &Arc<Inner>, input: &CatalogIn) -> Result<CatalogOut, RpcError
                     CatalogRow {
                         name: entry.name.clone(),
                         spec: spec_of(&entry.name),
-                        adds: folder.as_deref().map(adds_of),
+                        adds: folder.as_deref().map(adds_of).map(crate::plugin_trust::summarized),
                         title: entry.title.clone(),
                         description: entry.description.clone(),
                         version: entry.version.clone(),
@@ -468,7 +468,7 @@ fn install(inner: &Arc<Inner>, input: &InstallIn) -> Result<InstallOut, RpcError
     };
     with_db(inner, |db| db.put_pending(&pending)).map_err(db_error)?;
     tracing::info!(plugin = %id, source = %resolved.key, "plugin install waits for the person to trust its source");
-    let request = TrustRequest { source: resolved.source, source_key: resolved.key, collection: fetched.collection, adds };
+    let request = TrustRequest { source: resolved.source, source_key: resolved.key, collection: fetched.collection, adds: crate::plugin_trust::summarized(adds) };
     Ok(InstallOut { machine: LOCAL.to_owned(), plugin: id, row: None, needs_trust: Some(request) })
 }
 

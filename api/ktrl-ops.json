@@ -28380,6 +28380,21 @@
             ],
             "type": "object"
           },
+          "LaunchCommand": {
+            "properties": {
+              "command": {
+                "type": "string"
+              },
+              "workspace": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "workspace",
+              "command"
+            ],
+            "type": "object"
+          },
           "PluginAdds": {
             "description": "What a plugin adds to a machine, for the person to read before they trust its source.",
             "properties": {
@@ -28424,6 +28439,15 @@
                 },
                 "type": "array"
               },
+              "summary": {
+                "$ref": "#/$defs/TrustSummary",
+                "default": {
+                  "commands": [],
+                  "lines": [],
+                  "risks": []
+                },
+                "description": "The same, in words for the person, written by the daemon: show this, not the raw lists."
+              },
               "workflows": {
                 "items": {
                   "$ref": "#/$defs/AddedWorkflow"
@@ -28445,6 +28469,38 @@
               "mods",
               "skills",
               "bin"
+            ],
+            "type": "object"
+          },
+          "TrustSummary": {
+            "description": "What a plugin adds, as the person reads it before they trust its source: every screen and command that asks for trust shows this.",
+            "properties": {
+              "commands": {
+                "description": "Each workspace's launch command, its template filled with placeholders such as `<prompt>`.",
+                "items": {
+                  "$ref": "#/$defs/LaunchCommand"
+                },
+                "type": "array"
+              },
+              "lines": {
+                "description": "One line per kind, counted and named: `2 workspaces: foreman, setup.`",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "risks": {
+                "description": "What matters for trust, one plain line each: an agent that runs without asking, a job that starts on its own, a workflow that\nruns commands, a command put on PATH.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "lines",
+              "risks",
+              "commands"
             ],
             "type": "object"
           }
@@ -29446,6 +29502,21 @@
             ],
             "type": "object"
           },
+          "LaunchCommand": {
+            "properties": {
+              "command": {
+                "type": "string"
+              },
+              "workspace": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "workspace",
+              "command"
+            ],
+            "type": "object"
+          },
           "PluginAdds": {
             "description": "What a plugin adds to a machine, for the person to read before they trust its source.",
             "properties": {
@@ -29489,6 +29560,15 @@
                   "type": "string"
                 },
                 "type": "array"
+              },
+              "summary": {
+                "$ref": "#/$defs/TrustSummary",
+                "default": {
+                  "commands": [],
+                  "lines": [],
+                  "risks": []
+                },
+                "description": "The same, in words for the person, written by the daemon: show this, not the raw lists."
               },
               "workflows": {
                 "items": {
@@ -29705,6 +29785,38 @@
               "source_key",
               "collection",
               "adds"
+            ],
+            "type": "object"
+          },
+          "TrustSummary": {
+            "description": "What a plugin adds, as the person reads it before they trust its source: every screen and command that asks for trust shows this.",
+            "properties": {
+              "commands": {
+                "description": "Each workspace's launch command, its template filled with placeholders such as `<prompt>`.",
+                "items": {
+                  "$ref": "#/$defs/LaunchCommand"
+                },
+                "type": "array"
+              },
+              "lines": {
+                "description": "One line per kind, counted and named: `2 workspaces: foreman, setup.`",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "risks": {
+                "description": "What matters for trust, one plain line each: an agent that runs without asking, a job that starts on its own, a workflow that\nruns commands, a command put on PATH.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "lines",
+              "risks",
+              "commands"
             ],
             "type": "object"
           }
@@ -33338,6 +33450,21 @@
             ],
             "type": "object"
           },
+          "LaunchCommand": {
+            "properties": {
+              "command": {
+                "type": "string"
+              },
+              "workspace": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "workspace",
+              "command"
+            ],
+            "type": "object"
+          },
           "LinkState": {
             "description": "The state of the daemon's link to a machine.",
             "oneOf": [
@@ -33466,6 +33593,15 @@
                 },
                 "type": "array"
               },
+              "summary": {
+                "$ref": "#/$defs/TrustSummary",
+                "default": {
+                  "commands": [],
+                  "lines": [],
+                  "risks": []
+                },
+                "description": "The same, in words for the person, written by the daemon: show this, not the raw lists."
+              },
               "workflows": {
                 "items": {
                   "$ref": "#/$defs/AddedWorkflow"
@@ -33559,6 +33695,38 @@
           "Timestamp": {
             "format": "date-time",
             "type": "string"
+          },
+          "TrustSummary": {
+            "description": "What a plugin adds, as the person reads it before they trust its source: every screen and command that asks for trust shows this.",
+            "properties": {
+              "commands": {
+                "description": "Each workspace's launch command, its template filled with placeholders such as `<prompt>`.",
+                "items": {
+                  "$ref": "#/$defs/LaunchCommand"
+                },
+                "type": "array"
+              },
+              "lines": {
+                "description": "One line per kind, counted and named: `2 workspaces: foreman, setup.`",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "risks": {
+                "description": "What matters for trust, one plain line each: an agent that runs without asking, a job that starts on its own, a workflow that\nruns commands, a command put on PATH.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "lines",
+              "risks",
+              "commands"
+            ],
+            "type": "object"
           },
           "WaitingInstall": {
             "description": "An install that waits for the person to trust its source.",
@@ -33763,6 +33931,21 @@
             ],
             "type": "object"
           },
+          "LaunchCommand": {
+            "properties": {
+              "command": {
+                "type": "string"
+              },
+              "workspace": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "workspace",
+              "command"
+            ],
+            "type": "object"
+          },
           "PluginAdds": {
             "description": "What a plugin adds to a machine, for the person to read before they trust its source.",
             "properties": {
@@ -33806,6 +33989,15 @@
                   "type": "string"
                 },
                 "type": "array"
+              },
+              "summary": {
+                "$ref": "#/$defs/TrustSummary",
+                "default": {
+                  "commands": [],
+                  "lines": [],
+                  "risks": []
+                },
+                "description": "The same, in words for the person, written by the daemon: show this, not the raw lists."
               },
               "workflows": {
                 "items": {
@@ -34064,6 +34256,38 @@
             ],
             "type": "object"
           },
+          "TrustSummary": {
+            "description": "What a plugin adds, as the person reads it before they trust its source: every screen and command that asks for trust shows this.",
+            "properties": {
+              "commands": {
+                "description": "Each workspace's launch command, its template filled with placeholders such as `<prompt>`.",
+                "items": {
+                  "$ref": "#/$defs/LaunchCommand"
+                },
+                "type": "array"
+              },
+              "lines": {
+                "description": "One line per kind, counted and named: `2 workspaces: foreman, setup.`",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "risks": {
+                "description": "What matters for trust, one plain line each: an agent that runs without asking, a job that starts on its own, a workflow that\nruns commands, a command put on PATH.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "lines",
+              "risks",
+              "commands"
+            ],
+            "type": "object"
+          },
           "WaitingInstall": {
             "description": "An install that waits for the person to trust its source.",
             "properties": {
@@ -34179,6 +34403,21 @@
             ],
             "type": "object"
           },
+          "LaunchCommand": {
+            "properties": {
+              "command": {
+                "type": "string"
+              },
+              "workspace": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "workspace",
+              "command"
+            ],
+            "type": "object"
+          },
           "PluginAdds": {
             "description": "What a plugin adds to a machine, for the person to read before they trust its source.",
             "properties": {
@@ -34223,6 +34462,15 @@
                 },
                 "type": "array"
               },
+              "summary": {
+                "$ref": "#/$defs/TrustSummary",
+                "default": {
+                  "commands": [],
+                  "lines": [],
+                  "risks": []
+                },
+                "description": "The same, in words for the person, written by the daemon: show this, not the raw lists."
+              },
               "workflows": {
                 "items": {
                   "$ref": "#/$defs/AddedWorkflow"
@@ -34244,6 +34492,38 @@
               "mods",
               "skills",
               "bin"
+            ],
+            "type": "object"
+          },
+          "TrustSummary": {
+            "description": "What a plugin adds, as the person reads it before they trust its source: every screen and command that asks for trust shows this.",
+            "properties": {
+              "commands": {
+                "description": "Each workspace's launch command, its template filled with placeholders such as `<prompt>`.",
+                "items": {
+                  "$ref": "#/$defs/LaunchCommand"
+                },
+                "type": "array"
+              },
+              "lines": {
+                "description": "One line per kind, counted and named: `2 workspaces: foreman, setup.`",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "risks": {
+                "description": "What matters for trust, one plain line each: an agent that runs without asking, a job that starts on its own, a workflow that\nruns commands, a command put on PATH.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "lines",
+              "risks",
+              "commands"
             ],
             "type": "object"
           },

@@ -56,7 +56,7 @@ Each row of `ktrl plugin list` has `origin`, `enabled`, `state` (`ok`, `disabled
 3. Optional: type a branch, tag or commit in the field beside it.
 4. Click **Read**. Each plugin shows what it adds: workspaces and their agent, workflows, schedules, MCP servers, mods, skills and commands.
 5. Click **Install** beside the plugin.
-6. For a source the machine does not trust, read the question on the row, then click **Trust and install**.
+6. For a source the machine does not trust, read the question on the row, then click **Trust and install**. The card counts what the plugin adds and warns about what matters for trust: an agent that runs without asking, a job that starts on its own, a workflow that runs commands, a command put on PATH. **Details** shows each workspace's launch command.
 
 The install switches the plugin and its jobs on for that machine. Nothing from the source runs before you trust it. To install on another machine, pick it in the machine picker. Private repositories use your own git and ssh login on that machine.
 

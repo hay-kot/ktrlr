@@ -311,6 +311,7 @@ export default class Settings extends View {
     this.navPlugins = null; // the plugin ids with a nav entry, fixed at the first good read after Settings opens
     this.jobPending = {}; // "machine/job" -> the state a job switch is going to
     this.installBusy = {}; // "machine/plugin" or "machine/source key" -> the action running on it
+    this.trustOpen = {}; // "machine/source key" -> its trust card shows the launch commands
     this.installConfirm = null; // { key, action } of the installed plugin whose row asks before it acts
     this.inputEdit = null; // { machine, plugin, key, type } of the input whose value is being typed
     this.inputBusy = {}; // "machine/plugin/key" or "machine/plugin/binding" -> true while its write runs
@@ -1732,18 +1733,35 @@ export default class Settings extends View {
     return items.length === 1 ? `${one} ${items[0]}` : `${many} ${items.join(", ")}`;
   }
 
-  // What a waiting install adds, in the order the trust prompt of `ktrl plugin install` lists it.
-  addsText(adds) {
-    const parts = [];
-    const add = (one, many, items) => { if (items?.length) parts.push(this.listOf(one, many, items)); };
-    add("workspace", "workspaces", (adds.workspaces ?? []).map((w) => `${w.name} (runs ${w.command})`));
-    add("workflow", "workflows", (adds.workflows ?? []).map((w) => (w.nodes?.length ? `${w.name} (${w.nodes.join(", ")})` : w.name)));
-    add("schedule", "schedules", adds.schedules);
-    add("MCP server", "MCP servers", adds.mcps);
-    add("mod", "mods", adds.mods);
-    add("skill", "skills", adds.skills);
-    add("command on PATH", "commands on PATH", adds.bin);
-    return parts.length ? `Adds ${parts.join("; ")}.` : "Adds nothing that runs.";
+  // What a waiting install adds, as the daemon words it for trust: counted lines, then what matters for trust with a warning icon.
+  trustLines(t, key, adds) {
+    const summary = adds.summary ?? {};
+    const lines = summary.lines?.length ? summary.lines : ["Adds nothing that runs."];
+    const text = (id, s, color) => div().id(id).text_size(TEXT.body).line_height("17px").text_color(color).child(s);
+    return [
+      ...lines.map((s, i) => text(`${key}-line-${i}`, s, t.muted)),
+      ...(summary.risks ?? []).map((s, i) => h_flex().id(`${key}-risk-${i}`).gap(6).items_start()
+        .child(svg("icons/ui/alert.svg").flex_none().size(12).mt(2).text_color(t[LEVEL.warning.token]))
+        .child(text(`${key}-risk-text-${i}`, s, t.foreground))),
+    ];
+  }
+
+  // Each workspace's launch command, folded under Details so the card leads with the summary.
+  trustDetails(t, key, waiting) {
+    const open = Boolean(this.trustOpen[key]);
+    const commands = waiting.flatMap((w) => (w.adds?.summary?.commands ?? []).map((c) => ({ ...c, plugin: w.plugin })));
+    if (!commands.length) return null;
+    const toggle = h_flex().id(`st-src-details-${key}`).mt(4).gap(6).items_center().cursor_pointer()
+      .text_size(TEXT.body).text_color(t.dim).hover((s) => s.text_color(t.foreground))
+      .child(svg(open ? "icons/ui/chevron-down.svg" : "icons/ui/chevron-right.svg").flex_none().size(12).text_color(t.dim))
+      .child(open ? "Hide details" : "Details")
+      .on_click((_e, cx) => { this.trustOpen[key] = !open; cx.notify(); });
+    const block = v_flex().gap(6).child(toggle);
+    if (!open) return block;
+    return block.children(commands.map((c, i) => v_flex().id(`st-src-cmd-${key}-${i}`).gap(4)
+      .child(div().text_size(TEXT.detail).text_color(t.muted).child(`${waiting.length > 1 ? `${c.plugin}: ` : ""}${c.workspace} runs`))
+      .child(div().px(12).py(8).rounded(RADIUS.control).border_1().border_color(t.border).bg(t.code)
+        .text_color(t.code_foreground).font_family(mono()).text_size(TEXT.detail).line_height("17px").child(c.command))));
   }
 
   waitingSources(data) {
@@ -1774,18 +1792,28 @@ export default class Settings extends View {
     const busy = this.installBusy[key];
     const waiting = s.waiting?.length ? s.waiting : (s.pending ?? []).map((plugin) => ({ plugin, adds: {} }));
     const title = this.needTitle(t, t[LEVEL.needs.token], s.name || s.source, `st-src-m-${key}`, s.machine);
-    const about = v_flex().gap(2)
-      .child(div().text_size(TEXT.body).line_height("17px").text_color(t.dim).font_family(mono()).child(s.source))
-      .children(waiting.flatMap((w, i) => [
-        div().id(`st-src-adds-${key}-${i}`).text_size(TEXT.body).line_height("17px").text_color(t.muted).child(`${w.plugin}: ${this.addsText(w.adds ?? {})}`),
-        ...(w.adds?.requires?.length ? [div().id(`st-src-needs-${key}-${i}`).text_size(TEXT.body).line_height("17px").text_color(t.muted).child(`${w.plugin} needs ${this.listOf("plugin", "plugins", w.adds.requires)}.`)] : []),
-      ]));
+    const several = waiting.length > 1;
+    const details = this.trustDetails(t, key, waiting);
     const off = down || Boolean(busy);
     const control = h_flex().flex_none().gap(8).items_center()
       .when(down, (el) => el.tooltip("This machine isn't reachable now"))
       .child(this.button(t, `st-src-dismiss-${key}`, "Dismiss", (_e, cx) => this.sourceAction(s, "untrust", cx), off))
       .child(this.button(t, `st-src-trust-${key}`, busy === "trust" ? "Installing..." : "Trust and install", (_e, cx) => this.sourceAction(s, "trust", cx), off, true));
-    return div().id(`st-src-row-${key}`).w_full().when(down, (el) => el.opacity(FADE.inactive)).child(this.row(t, title, about, control));
+    // One column: the title and its buttons share the top line, and what the plugin adds runs the card's full width under them, so
+    // the summary never wraps in a narrow column beside the buttons (Hayden, t-g8hj4swm) and opening Details only grows the card down.
+    const head = h_flex().w_full().gap(SETTING.gap).items_center()
+      .child(v_flex().flex_grow(1).min_w(0).gap(2)
+        .child(div().text_size(TEXT.field).text_color(t.foreground).child(title))
+        .child(div().id(`st-src-from-${key}`).text_size(TEXT.body).line_height("17px").text_color(t.dim).font_family(mono()).tooltip(s.source).child(s.key)))
+      .child(control);
+    const adds = waiting.map((w, i) => v_flex().gap(4).when(several && i > 0, (el) => el.mt(6))
+      .when(several, (el) => el.child(div().text_size(TEXT.detail).font_weight(600).text_color(t.muted).child(w.plugin)))
+      .children(this.trustLines(t, `st-src-adds-${key}-${i}`, w.adds ?? {}))
+      .when(Boolean(w.adds?.requires?.length), (el) => el.child(div().id(`st-src-needs-${key}-${i}`).text_size(TEXT.body).line_height("17px").text_color(t.muted).child(`${w.plugin} needs ${this.listOf("plugin", "plugins", w.adds.requires)}.`))));
+    return v_flex().id(`st-src-row-${key}`).w_full().px(SETTING.padX).py(SETTING.padY).gap(10)
+      .when(down, (el) => el.opacity(FADE.inactive))
+      .child(head)
+      .child(v_flex().w_full().gap(4).children(adds).when(Boolean(details), (el) => el.child(details)));
   }
 
   // Where a plugin is on and off, in words: "On this computer and box. Off on work-mac."
@@ -2255,8 +2283,9 @@ export default class Settings extends View {
     const asking = this.catalogConfirm === key;
     const about = v_flex().gap(2)
       .when(Boolean(entry.description), (el) => el.child(div().text_size(TEXT.body).line_height("17px").text_color(t.muted).child(entry.description)))
-      .when(Boolean(entry.adds), (el) => el.child(div().id(`st-cat-adds-${key}`).text_size(TEXT.body).line_height("17px").text_color(t.muted).child(this.addsText(entry.adds))))
+      .when(Boolean(entry.adds), (el) => el.children(this.trustLines(t, `st-cat-adds-${key}`, entry.adds)))
       .when(Boolean(entry.adds?.requires?.length), (el) => el.child(div().id(`st-cat-needs-${key}`).text_size(TEXT.body).line_height("17px").text_color(t.muted).child(`Needs ${this.listOf("plugin", "plugins", entry.adds.requires)}.`)))
+      .when(Boolean(entry.adds?.summary?.commands?.length), (el) => el.child(this.trustDetails(t, `cat-${key}`, [{ plugin: entry.name, adds: entry.adds }])))
       .when(Boolean(entry.problem), (el) => el.child(div().id(`st-cat-p-${key}`).text_size(TEXT.body).line_height("17px").text_color(t.danger).child(entry.problem)))
       .when(asking, (el) => el.child(div().id(`st-cat-ask-${key}`).text_size(TEXT.body).line_height("17px").text_color(t.foreground)
         .child(`Installing trusts ${catalog.source} on ${this.machineInText(machine)}, so its plugins install there without asking again. ${entry.title || entry.name} switches on at once, and its workflows, schedules and commands can run code.`)));
