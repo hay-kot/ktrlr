@@ -631,23 +631,14 @@ fn an_agent_terminal_names_its_conversation_with_its_first_message_and_last_use(
     };
     h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
     agent_status(&h, 1, "working");
-    let deadline = Instant::now() + TIMEOUT;
-    while about(&mut conn).is_null() {
-        assert!(Instant::now() < deadline, "no conversation named");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert_eq!(about(&mut conn), json!({"id": held}), "nothing written yet: the id alone");
+    let named = test_support::wait_for_some("a conversation named", || Some(about(&mut conn)).filter(|about| !about.is_null()));
+    assert_eq!(named, json!({"id": held}), "nothing written yet: the id alone");
 
     let long = format!("Fix   the login\npage {}", "x".repeat(200));
     let transcript = claude_conversation(&held, &folder).replace("write the codeword KIWI-3 to notes.txt", &long.replace('\n', "\\n"));
     std::fs::write(claude_project(&h, &folder).join(format!("{held}.jsonl")), transcript).unwrap();
     agent_status(&h, 2, "idle");
-    let deadline = Instant::now() + TIMEOUT;
-    while about(&mut conn).get("first_prompt").is_none() {
-        assert!(Instant::now() < deadline, "the first message did not come with the turn: {}", about(&mut conn));
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let named = about(&mut conn);
+    let named = test_support::wait_for_some("the first message with the turn", || Some(about(&mut conn)).filter(|about| about.get("first_prompt").is_some()));
     let first = named["first_prompt"].as_str().unwrap();
     assert!(first.starts_with("Fix the login page xxx") && first.ends_with('…') && first.chars().count() == 121, "one line, cut short: {first}");
     assert!(named["last_used_ms"].as_u64().is_some_and(|ms| ms > 0), "{named}");
@@ -7280,15 +7271,18 @@ fn a_plugin_chat_node_names_its_workspace_by_key_fills_plugin_refs_in_its_prompt
     wait_until("the workflow to load", || job_row_maybe(&mut conn, "workflow:lab:triage").is_some());
     conn.call("plugin_job.set", json!({"job": "workflow:lab:triage", "on": true})).unwrap();
     let builds = bound["bindings"].as_array().unwrap().iter().find(|row| row["binding"] == "inbox.builds").unwrap()["target"].as_str().unwrap().to_owned();
+    // The inbox settles the chat node's baseline before it applies the items, under one lock, so the item showing
+    // means the baseline is in.
     wait_until("the first poll to land", || item_titles(&mut conn, &builds).len() == 1);
-    std::thread::sleep(Duration::from_millis(300));
     set_listing(&h, r#"[{"id": "b1", "title": "Build 1"}, {"id": "b2", "title": "Build 2"}]"#);
     refresh_exec(&h, &mut conn, &builds);
 
     wait_until("a chat in the plugin's workspace", || scheduled_chats(&mut conn).iter().any(|chat| chat["props"]["ktrlr.workflow"] == "lab:triage/triage"));
     let started = scheduled_chats(&mut conn).into_iter().find(|chat| chat["props"]["ktrlr.workflow"] == "lab:triage/triage").unwrap();
     assert_eq!(started["workspace"], "local/workspace/lab:ops", "{started}");
-    let agent = chat_terminals(&h).into_iter().last().unwrap();
+    // The session row is saved before its agent terminal starts.
+    let session = bare(started["id"].as_str().unwrap()).to_owned();
+    let agent = test_support::wait_for_some("the chat's agent terminal", || chat_terminals(&h).into_iter().find(|t| t.labels["ktrlr.session"] == session));
     let line = agent.argv.last().unwrap();
     assert!(line.contains(&format!("Check me/infra ({{{{ session.repo.owner }}}} {{% if true %}}x{{% endif %}}), post to {log}: Build 2")), "an input's value stays text: {line}");
     let env = h.fake.core.lock().unwrap().env[&agent.address].clone();
@@ -9525,7 +9519,7 @@ fn an_extra_agent_terminal_has_its_own_conversation_that_survives_a_daemon_resta
 
     // Back to its terminal: the extra starts again under its own name and id.
     conn.call("conversation.switch", json!({"session": id, "view": "terminal", "terminal": "claude-2"})).unwrap();
-    let again = agent(&h, "claude-2").expect("the extra's terminal came back");
+    let again = test_support::wait_for_some("the extra's terminal to come back", || agent(&h, "claude-2"));
     assert_eq!((again.labels["ktrlr.agent_slot"].as_str(), again.labels["ktrlr.agent_session"].as_str()), ("extra", launched.as_str()));
 
     assert_eq!(kind(&conn.call("conversation.close", json!({"session": id, "terminal": "claude"})).unwrap_err()), "invalid", "the main agent ends with the session");
