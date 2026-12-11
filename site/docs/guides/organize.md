@@ -75,7 +75,7 @@ A term takes a comma list (`tag:a,b` keeps either). A `-` in front excludes (`-s
 
 ## Pick a machine
 
-**All machines** at the right of the page bar picks one machine or all, for the whole window: every tab lists inside that choice, and a tab's own `machine:` term narrows further. New sessions and terminals go to the picked machine. An offline machine stays in the list, with its sessions faded.
+The machine picker at the far right of the page bar picks one machine or all, for the whole window: every tab lists inside that choice, and a tab's own `machine:` term narrows further. New sessions and terminals go to the picked machine. An offline machine stays in the list, with its sessions faded.
 
 ## Saved views
 

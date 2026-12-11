@@ -2494,8 +2494,9 @@ when the feature is on again; only closing a tab removes it.
   its right-click menu offers Filter… and Duplicate. `panes()[].listed` says
   whether the Terminals section lists a terminal under the shown tab's filter
   (`spaces()[].listed` whether it can list the space's terminals at all).
-  The machine picker in the page bar, on every page, sets the window's
-  machine scope: All machines (the default) or one machine, with
+  The machine picker at the far right of the page bar, on every page, sets
+  the window's machine scope: All machines (the default, an icon alone) or
+  one machine (the icon in the accent with the machine's name), with
   `machine.scope {"machine"?: "box"}` (no machine: every machine).
   `machine.menu` opens the picker (Cmd+Shift+M, Ctrl+Shift+M off macOS) and
   `machine.toggle` switches between All machines and the machine picked last

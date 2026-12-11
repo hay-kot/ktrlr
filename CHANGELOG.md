@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Machines
+
+#### Improvements
+
+- The machine picker sits at the far right of the page bar. With All machines it is an icon alone; with one machine picked it shows the machine's name on an accent tint, so a scoped window stands out.
+
 ### Drive
 
 #### Features

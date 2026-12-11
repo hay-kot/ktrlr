@@ -55,13 +55,14 @@ async function pageBar(tabs: Record<string, unknown>[], store: Record<string, un
   const read = async (file: string) => (await readFile(new URL(`../defaults/mods/page-bar/${file}`, import.meta.url), "utf8")).replace(/^import .*;\n/gm, "");
   const text = (await read("main.js")).replace("export default class PageBar", "return class PageBar");
   const element = () => new Element();
-  const { Rename, findNode } = await loadUi({ div: element, InputState: FakeInput, Input: { new: element } });
+  const { Rename, findNode, formatShortcut } = await loadUi({ div: element, InputState: FakeInput, Input: { new: element } });
   const values: Record<string, unknown> = {
-    View: class {}, div: element, svg: element, h_flex: element, Rename, findNode,
+    View: class {}, div: element, svg: element, h_flex: element, Rename, findNode, formatShortcut,
     Reorder: class { plan() { return null; } tab(el: Element) { return el; } held() { return false; } down() {} move() {} up() {} },
     pages: () => tabs, layout: () => page.layout ?? { id: "root", children: [] }, pageSidebar: () => page.sidebar ?? null, shared: (k: string) => store[k] ?? null, setShared: (k: string, v: unknown) => { store[k] = v; },
     nextCommand, run: (...args: unknown[]) => ran.push(args), openOverlay: (spec: unknown) => opened.push(spec), theme: () => ({}), shell: () => shellStub(), window: () => win, settings: () => ({ zoom: 1 }),
     notifications: () => ({ unread: 0, changed: 0 }), BarButton: { new: element },
+    keys: () => [{ section: "global", keys: "cmd-shift-m", action: "machine.menu" }], tint: (c: unknown, level: string) => `${c}/${level}`, daemonMachines: () => [],
   };
   const PageBar = new Function(...Object.keys(values), text)(...Object.values(values));
   const bar = new PageBar();
@@ -156,4 +157,24 @@ test("the sidebar button folds a layout's sidebar node, or the page's own sideba
   expect(none.render().findById("page-sidebar")!.calls.opacity[0]).toBe(0.4);
   click(none);
   expect(none.ran).toEqual([]);
+});
+
+// t-v8yvywwi: the picker sits at the bar's far right. All machines is an icon alone; one machine shows its name on the accent's tint.
+test("the machine picker is the last control: an icon for All machines, the name on a tint for one machine", async () => {
+  const texts = (el: Element): string[] => el.nodes.flatMap(n => typeof n === "string" ? [n] : n?.nodes ? texts(n) : []);
+  const order = (row: Element) => row.nodes.map(n => (n?.nodes?.[0] as Element | undefined)?.calls?.id?.[0] ?? n?.calls?.id?.[0]);
+
+  const all = (await pageBar(tabs, {}, { platform: "macos" })).render();
+  const allIds = order(all);
+  expect(allIds.at(-1)).toBe("page-machine");
+  expect(allIds.indexOf("page-bell")).toBeLessThan(allIds.indexOf("page-machine"));
+  const icon = all.findById("page-machine")!;
+  expect(texts(icon)).toEqual([]);
+  expect(icon.calls.tooltip[0]).toContain("All machines");
+  expect(icon.calls.tooltip[0]).toContain("M");
+  expect(icon.calls.bg).toBeUndefined();
+
+  const one = (await pageBar(tabs, { "machine.scope": { machine: "box" } }, { platform: "macos" })).render().findById("page-machine")!;
+  expect(texts(one)).toEqual(["box"]);
+  expect(String(one.calls.bg[0])).toContain("wash");
 });

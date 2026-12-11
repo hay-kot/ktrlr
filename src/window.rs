@@ -10071,13 +10071,13 @@ impl AppWindow {
     }
 
     /// Where the page bar's machine picker sits, for a menu opened by key to hang from it as a click's would. A mod's
-    /// elements have no bounds the window can read, so this is the bar's right end, where the picker sits beside the
-    /// bell; None on a page with no page bar.
+    /// elements have no bounds the window can read, so this is the bar's right end, where the picker sits; None on a page
+    /// with no page bar.
     fn machine_chip_bounds(&self) -> Option<Bounds<Pixels>> {
         let bounds = self.bounds.borrow();
         let bar = self.shown_chrome().visible_blocks().into_iter().find(|n| matches!(n.content(), Some(Content::Mod { name, .. }) if name == "page-bar")).and_then(|n| bounds.get(&n.id).copied())?;
         let width = px(240.0);
-        Some(Bounds::new(point((bar.right() - width - px(48.0)).max(bar.left()), bar.top()), size(width, bar.size.height)))
+        Some(Bounds::new(point((bar.right() - width - px(8.0)).max(bar.left()), bar.top()), size(width, bar.size.height)))
     }
 
     /// Whether `bounds` (what was just clicked) lies in a toast.

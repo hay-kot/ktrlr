@@ -109,7 +109,7 @@ A recycle keeps at most `max_idle_clones` recycled clones of each repo (default 
 
 ## Work on another machine
 
-A session id names its machine: `box/s-1a2b3c4d` lives on `box`. The sidebar lists every machine's sessions. **All machines** at the bottom narrows it to one. From a terminal, pass `--machine`:
+A session id names its machine: `box/s-1a2b3c4d` lives on `box`. The sidebar lists every machine's sessions. The machine picker at the far right of the page bar narrows it to one. From a terminal, pass `--machine`:
 
 ```sh
 ktrl session create cache-go --machine box --remote git@github.com:acme/infra.git

@@ -773,7 +773,8 @@ fn the_sections_menu_opens_with_no_row_highlighted_and_an_icon_per_section(cx: &
 }
 
 /// t-ot2x2ch6: the page bar shows the window's machine scope (shared `machine.scope`) on every page, and its menu
-/// checks one choice and gives a machine that does not answer its link state.
+/// checks one choice and gives a machine that does not answer its link state. t-v8yvywwi: the picker sits at the
+/// bar's far right; All machines is an icon alone and one machine shows its name.
 #[gpui::test]
 fn the_machine_picker_shows_the_windows_machine_scope(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
@@ -786,7 +787,14 @@ fn the_machine_picker_shows_the_windows_machine_scope(cx: &mut TestAppContext) {
         values.insert("sharedSeed".into(), json!({ "machine.scope": scope }));
         values.insert("daemonMachines".into(), linked.clone());
         let bar = describe_with_values(cx, &staged, "mods/page-bar", values, None).unwrap();
-        assert!(bar.contains("page-machine") && bar.contains(&format!("text \"{label}\"")), "{label}: {bar}");
+        let picker = bar.find("page-machine").map(|at| &bar[at..]).unwrap_or_else(|| panic!("no picker: {bar}"));
+        assert!(picker.contains(&format!(":tooltip[Str(\"{label}")), "{label}: {bar}");
+        if scope["machine"].is_string() {
+            assert!(picker.contains(&format!("text \"{label}\"")), "one machine shows its name: {bar}");
+        } else {
+            assert!(!bar.contains(&format!("text \"{label}\"")), "All machines is an icon alone: {bar}");
+        }
+        assert!(bar.find("page-bell").is_some_and(|bell| bell < bar.find("page-machine").unwrap()), "the picker sits right of the bell: {bar}");
 
         let mut values = fixture(true, json!({"menu":"machines"}), updates("current", "current"));
         values.insert("sharedSeed".into(), json!({ "machine.scope": scope }));
