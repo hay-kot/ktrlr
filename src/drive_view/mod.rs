@@ -558,10 +558,15 @@ impl DriveView {
                 if this.project.as_deref() != Some(&asked) {
                     return;
                 }
+                let first = !matches!(this.entries, Load::Ready(_));
                 this.entries = match result {
                     Ok(entries) => Load::Ready(entries),
                     Err(e) => Load::Failed(e.into()),
                 };
+                // A pane restored with a document, or one opened before the list came, shows it once the tree is there.
+                if first {
+                    this.reveal_open_document();
+                }
                 cx.notify();
             },
         );
@@ -583,7 +588,12 @@ impl DriveView {
         if self.path.as_deref() != Some(&path) || matches!(self.document, Some(Load::Failed(_))) {
             self.document = Some(Load::Loading);
         }
+        let opens = self.path.as_deref() != Some(&path);
         self.path = Some(path.clone());
+        // Only a newly opened document unfolds the tree: a read again after a change leaves the person's folds alone.
+        if opens {
+            self.reveal_open_document();
+        }
         self.document_seen = crate::daemon::drive_document_changes(&project, &path);
         let (asked_project, asked_path) = (project.clone(), path.clone());
         self.load(
@@ -1778,6 +1788,17 @@ impl DriveView {
         self.cursor = Some(path.clone());
         cx.notify();
         Ok(path)
+    }
+
+    /// The open document's folders open and its row scrolls into view, as Zed's auto-reveal does when a file opens.
+    fn reveal_open_document(&mut self) {
+        let (Some(path), Load::Ready(entries)) = (self.path.as_deref(), &self.entries) else { return };
+        let folded = data::folds_showing(entries, &self.folded, path, false);
+        let at = data::tree_rows(entries, &folded).iter().position(|e| e.path == path);
+        self.folded = folded;
+        if let Some(at) = at {
+            self.scroll.scroll_to_item(self.tree_row_child(at));
+        }
     }
 
     /// Show in tree and Collapse to open document, from a menu or a key: the tree takes the keyboard, so the arrows go on
@@ -4243,6 +4264,23 @@ mod tests {
         cx.simulate_keystrokes(&format!("{primary}-left {primary}-alt-l"));
         assert_eq!(rows(cx), ["notes", "notes/c.md", "plans"], "the key shows the document the click opened");
         view.read_with(cx, |v, _| assert!(v.by_keyboard.shows() && v.cursor.as_deref() == Some("notes/c.md"), "with the keyboard mark on it"));
+    }
+
+    #[gpui::test]
+    fn opening_a_document_opens_the_folders_above_it_and_a_read_again_keeps_the_folds(cx: &mut gpui::TestAppContext) {
+        let (_, view, _, cx) = shelved(cx, "plans/old/a.md", &["plans/", "plans/old/", "plans/old/a.md", "notes/", "notes/c.md"]);
+        let rows = |cx: &mut gpui::VisualTestContext| view.read_with(cx, |v, _| v.shown().2);
+        assert!(rows(cx).contains(&"plans/old/a.md".to_owned()), "a restored pane shows its document");
+
+        view.update(cx, |v, cx| v.collapse_all(cx));
+        view.update_in(cx, |v, window, cx| v.open_path("notes/c.md".into(), window, cx));
+        cx.run_until_parked();
+        assert_eq!(rows(cx), ["notes", "notes/c.md", "plans"], "a document opened from Recent, search or a link shows in the tree");
+
+        view.update(cx, |v, cx| v.collapse_all(cx));
+        view.update_in(cx, |v, window, cx| v.read("notes/c.md".into(), window, cx));
+        cx.run_until_parked();
+        assert_eq!(rows(cx), ["notes", "plans"], "reading the same document again leaves the folds alone");
     }
 
     #[gpui::test]
