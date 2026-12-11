@@ -2444,8 +2444,8 @@ fn new_conversation(inner: &Arc<Inner>, input: ConversationNewIn) -> Result<Conv
     Ok(view_of(&state, &slot.key, &as_slot(&record, &slot.key), agent.as_str(), false))
 }
 
-/// `conversation.adopt`: the calling agent terminal moved to conversation `id` (claude's /clear, reported by the
-/// SessionStart hook `agent_wiring::with_session_hooks` installs), so its place holds that id from now on (resume model,
+/// `conversation.adopt`: the calling agent terminal runs conversation `id` (claude's start, /clear or /resume, reported by
+/// the SessionStart hook `agent_wiring::with_session_hooks` installs), so its place holds that id from now on (resume model,
 /// t-c1l39iu1 slice f). The terminal is named by core's id, which `HC_TERMINAL_ID` gives without the machine.
 ///
 /// The caller need not prove itself with `KTRLR_TOKEN`: a terminal opened on a running session (an extra agent, one
@@ -2465,6 +2465,10 @@ fn adopt(inner: &Arc<Inner>, caller: Option<&Caller>, input: ConversationAdoptIn
     let name = terminal.labels.get(TERMINAL_LABEL).cloned().unwrap_or_default();
     let key = if terminal.labels.get(AGENT_SLOT_LABEL).is_some_and(|s| s == EXTRA_AGENT_SLOT) { ConvKey::extra(&session.id, &name) } else { ConvKey::main(&session.id) };
     let id = input.id.trim().to_owned();
+    // Every claude start reports its conversation, so most calls name the one the place already holds.
+    if as_slot(&session, &key).agent_session_id.as_deref() == Some(id.as_str()) && terminal.labels.get(AGENT_SESSION_LABEL) == Some(&id) {
+        return Ok(ConversationAdoptOut { session: session.id, terminal: name, agent_session_id: id });
+    }
     let held = id.clone();
     update_slot(inner, &key, move |_, slot_id| *slot_id = Some(held))?;
     if let Err(e) = inner.terminals.label(&terminal.address, &Labels::from([(AGENT_SESSION_LABEL.to_owned(), id.clone())])) {

@@ -8,6 +8,10 @@
 
 - The x on a session's agent row in the sidebar stops the session, in a terminal or the Conversation View. Before, it closed only the view, and the agent kept running with its row in place. While the agent is working or waiting on you, the row asks "Stop the agent?" first. A stopped code session in the Conversation View opens its conversation read-only, as a stopped chat does.
 
+#### Fixes
+
+- A Claude terminal now follows `/resume` to another conversation as it follows `/clear`, so Start continues the conversation the terminal moved to. Before, only `/clear` was seen, and a session could keep an old conversation's id.
+
 ### Chats
 
 #### Fixes

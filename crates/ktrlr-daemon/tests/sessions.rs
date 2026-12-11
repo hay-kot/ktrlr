@@ -9260,7 +9260,7 @@ fn a_clear_in_an_agent_terminal_moves_its_place_to_the_new_conversation() {
     let plugin = h.paths.data_home.join("wiring/claude-session");
     assert!(main.argv.join(" ").contains(&format!("--plugin-dir {}", plugin.display())), "{:?}", main.argv);
     let hooks = std::fs::read_to_string(plugin.join("hooks/hooks.json")).unwrap();
-    assert!(hooks.contains(r#""matcher":"clear""#) && hooks.contains("hook claude-session-start"), "{hooks}");
+    assert!(!hooks.contains("matcher") && hooks.contains("hook claude-session-start"), "every start reports its conversation: {hooks}");
     let token = token_of(&h, &id);
     conn.call("session.open", json!({"session": id, "terminal": "agent"})).unwrap();
     let extra = agent(&h, "claude-2");

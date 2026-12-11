@@ -34,7 +34,7 @@ fn root() -> Command {
                 .about("Run as an agent's hook: ktrlr installs these in its session agents")
                 .hide(true)
                 .subcommand_required(true)
-                .subcommand(Command::new("claude-session-start").about("claude's SessionStart hook: after /clear, tell ktrlr the new conversation's id")),
+                .subcommand(Command::new("claude-session-start").about("claude's SessionStart hook: tell ktrlr the id of the conversation claude now runs")),
         )
         .subcommand(
             Command::new("ops")
@@ -294,13 +294,10 @@ pub(crate) fn with_asking_terminal(method: &str, input: &mut Value, terminal: Op
     }
 }
 
-/// The `conversation.adopt` input for claude's SessionStart hook payload (`session_id`, `source`): only a `/clear` moves
-/// the terminal to another conversation. None for any other start and outside a core terminal.
+/// The `conversation.adopt` input for claude's SessionStart hook payload (`session_id`): every start names the
+/// conversation the terminal now runs, as `/clear` and `/resume` move it to another one. None outside a core terminal.
 fn claude_session_start(payload: &str, terminal: Option<String>) -> Option<Value> {
     let payload: Value = serde_json::from_str(payload).ok()?;
-    if payload["source"] != "clear" {
-        return None;
-    }
     let id = payload["session_id"].as_str().filter(|id| !id.trim().is_empty())?;
     Some(json!({"id": id, "terminal": terminal.filter(|t| !t.is_empty())?}))
 }
@@ -460,11 +457,10 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn a_claude_clear_names_the_new_conversation_and_any_other_start_does_not() {
+    fn every_claude_start_names_the_conversation_it_runs() {
         let payload = |source: &str| json!({"session_id": "c-new", "transcript_path": "/x/c-new.jsonl", "cwd": "/w", "hook_event_name": "SessionStart", "source": source}).to_string();
-        assert_eq!(super::claude_session_start(&payload("clear"), Some("t7".into())), Some(json!({"id": "c-new", "terminal": "t7"})));
-        for source in ["startup", "resume", "compact"] {
-            assert_eq!(super::claude_session_start(&payload(source), Some("t7".into())), None, "{source}");
+        for source in ["startup", "resume", "clear", "compact"] {
+            assert_eq!(super::claude_session_start(&payload(source), Some("t7".into())), Some(json!({"id": "c-new", "terminal": "t7"})), "{source}");
         }
         assert_eq!(super::claude_session_start(&payload("clear"), None), None, "outside a core terminal");
         assert_eq!(super::claude_session_start("not json", Some("t7".into())), None);
