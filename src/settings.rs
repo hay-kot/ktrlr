@@ -175,7 +175,23 @@ fn preset(name: &str) -> Option<&'static Palette> {
 }
 
 /// The shipped theme files (defaults/themes), written to `themes/` when missing.
-const THEMES: &[(&str, &str)] = &[("atom-one-dark", include_str!("../defaults/themes/atom-one-dark.json")), ("win98", include_str!("../defaults/themes/win98.json"))];
+const THEMES: &[(&str, &str)] = &[
+    ("atom-one-dark", include_str!("../defaults/themes/atom-one-dark.json")),
+    ("win98", include_str!("../defaults/themes/win98.json")),
+    ("gruvbox-dark", include_str!("../defaults/themes/gruvbox-dark.json")),
+    ("gruvbox-light", include_str!("../defaults/themes/gruvbox-light.json")),
+    ("catppuccin-mocha", include_str!("../defaults/themes/catppuccin-mocha.json")),
+    ("catppuccin-latte", include_str!("../defaults/themes/catppuccin-latte.json")),
+    ("tokyo-night", include_str!("../defaults/themes/tokyo-night.json")),
+    ("tokyo-night-day", include_str!("../defaults/themes/tokyo-night-day.json")),
+    ("dracula", include_str!("../defaults/themes/dracula.json")),
+    ("nord", include_str!("../defaults/themes/nord.json")),
+    ("rose-pine", include_str!("../defaults/themes/rose-pine.json")),
+    ("rose-pine-dawn", include_str!("../defaults/themes/rose-pine-dawn.json")),
+    ("kanagawa", include_str!("../defaults/themes/kanagawa.json")),
+    ("solarized-dark", include_str!("../defaults/themes/solarized-dark.json")),
+    ("solarized-light", include_str!("../defaults/themes/solarized-light.json")),
+];
 
 /// `themes/<name>.json`: a palette, plus `colors` overrides like settings.json's.
 #[derive(Deserialize)]
@@ -194,8 +210,22 @@ fn theme_path(name: &str) -> std::path::PathBuf {
     crate::mods::app_dir().join("themes").join(format!("{name}.json"))
 }
 
-// Only these exact shipped versions may be replaced; personal themes stay intact.
+// Only these exact shipped versions may be replaced; personal themes stay intact. A name can have several.
 const PREVIOUS_THEMES: &[(&str, &str)] = &[
+    (
+        "atom-one-dark",
+        r##"{
+  "background": "#21252b",
+  "foreground": "#abb2bf",
+  "selection": "#323844",
+  "cursor": "#abb2bf",
+  "ansi": [
+    "#454c59", "#e06c75", "#98c379", "#e5c07b", "#61afef", "#c678dd", "#56b6c2", "#abb2bf",
+    "#767676", "#e06c75", "#98c379", "#e5c07b", "#61afef", "#c678dd", "#56b6c2", "#abb2bf"
+  ]
+}
+"##,
+    ),
     (
         "atom-one-dark",
         r##"{
@@ -253,8 +283,8 @@ pub fn install_themes() {
 }
 
 fn install_theme(path: &std::path::Path, name: &str, text: &str) {
-    let previous = PREVIOUS_THEMES.iter().find(|(n, _)| *n == name).map(|(_, s)| *s);
-    if !path.exists() || std::fs::read_to_string(path).ok().as_deref().is_some_and(|s| Some(s) == previous) {
+    let shipped_before = |text: &str| PREVIOUS_THEMES.iter().any(|(n, s)| *n == name && *s == text);
+    if !path.exists() || std::fs::read_to_string(path).ok().as_deref().is_some_and(shipped_before) {
         let _ = crate::persist::write_atomic(path, text.as_bytes());
     }
 }
@@ -1289,9 +1319,11 @@ fn every_theme_colours_each_syntax_scope() {
     }
 }
 
-/// t-236kfx4d: code stays readable in the shipped pair: every syntax scope's colour stands off the page it is drawn on.
+/// t-236kfx4d, t-0yufe6ml: every shipped theme stays readable. Text and muted text read on the page, selected text on
+/// the selection, and every syntax scope on each fill code is drawn on (the page, a code block, a diff's empty half).
+/// win98 is left out: it is the win98 layout's own retro look, with no code colours of its own.
 #[test]
-fn every_syntax_scope_reads_on_hive_and_hive_light() {
+fn every_shipped_theme_reads_on_its_own_surfaces() {
     use crate::markdown::highlight::SYNTAX_TOKENS;
     let rgb = |v: &str| u32::from_str_radix(v.trim_start_matches('#').get(..6).unwrap(), 16).unwrap();
     let lum = |c: u32| {
@@ -1305,16 +1337,27 @@ fn every_syntax_scope_reads_on_hive_and_hive_light() {
         let (a, b) = (lum(a), lum(b));
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
     };
-    for name in ["hive", "hive-light"] {
-        let (p, o) = palette(name).unwrap();
+    let shipped = THEMES.iter().filter(|(name, _)| *name != "win98").map(|(name, text)| (name.to_string(), parse_theme_file(name, text).unwrap()));
+    let presets = ["hive", "hive-light"].map(|name| (name.to_string(), palette(name).unwrap()));
+    for (name, (p, o)) in presets.into_iter().chain(shipped) {
         let t = resolve(&p, &o);
-        for page in ["background", "raised"] {
+        let mut pairs = vec![
+            ("foreground", "surface", 4.5),
+            ("terminal_foreground", "background", 4.5),
+            ("code_foreground", "code", 4.5),
+            ("muted", "surface", 3.0),
+            ("foreground", "selection", 3.0),
+            ("terminal_foreground", "selection", 3.0),
+        ];
+        for page in ["surface", "code", "raised"] {
             for (scope, token) in SYNTAX_TOKENS {
-                let ratio = contrast(rgb(&t[*token]), rgb(&t[page]));
                 // Comments are meant to recede, so they get the lower bar of large or incidental text.
-                let least = if *scope == "comment" { 2.5 } else { 3.0 };
-                assert!(ratio >= least, "{name}: {scope} ({token} {}) on {page} {} reads at {ratio:.2}:1, under {least}:1", t[*token], t[page]);
+                pairs.push((token, page, if *scope == "comment" { 2.5 } else { 3.0 }));
             }
+        }
+        for (ink, page, least) in pairs {
+            let ratio = contrast(rgb(&t[ink]), rgb(&t[page]));
+            assert!(ratio >= least, "{name}: {ink} {} on {page} {} reads at {ratio:.2}:1, under {least}:1", t[ink], t[page]);
         }
     }
 }

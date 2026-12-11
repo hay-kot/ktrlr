@@ -590,8 +590,12 @@ applies today), so the root sets the layout's look:
   `syntax_escape`, `syntax_comment`, `syntax_function`, `syntax_type`,
   `syntax_constant`, `syntax_number`, `syntax_operator`, `syntax_punctuation`,
   `syntax_tag`, `syntax_attribute` and `syntax_variable`. Ktrlr ships
-  `atom-one-dark`. The original unedited Atom One Dark and Win98 theme files
-  are upgraded to readable terminal colors; edited theme files are kept.
+  `atom-one-dark`, `gruvbox-dark`, `gruvbox-light`, `catppuccin-mocha`,
+  `catppuccin-latte`, `tokyo-night`, `tokyo-night-day`, `dracula`,
+  `nord`, `rose-pine`, `rose-pine-dawn`, `kanagawa`, `solarized-dark` and
+  `solarized-light`, written to `themes/` when missing. A shipped file you
+  never edited is upgraded to the new shipped version; edited theme files are
+  kept, so copy one under a new name to make your own.
   A theme named like a layout (`themes/win98.json`) is
   that layout's own: Settings offers it only there.
 - `terminal_line_height`: row height multiplier (default 1, clamped to 0.8..2).

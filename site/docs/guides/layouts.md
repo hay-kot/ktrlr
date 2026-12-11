@@ -31,7 +31,7 @@ Open **Settings > Look**:
 | Option | What it sets |
 | --- | --- |
 | **Appearance** | **System**, **Light** or **Dark**. |
-| **Dark**, **Light** | The theme for each. Dark: Hive, Graphite, Ink, Moss, Atom One Dark. Light: Hive Light, Paper. |
+| **Dark**, **Light** | The theme for each. See [Themes](themes.md). |
 | **Size and fonts** | Zoom, terminal font, interface font and terminal spacing. |
 | **Markdown text size** | Text size per Markdown view. |
 
@@ -39,7 +39,7 @@ The group at the top holds the shown page's options. On Code: **Session status b
 
 Terminals and Ktrlr 98 keep their own look.
 
-To add a theme, put a file in `themes/` in your config home. It has `background`, `foreground`, `selection`, an `ansi` list of 16 colours and optional `colors`, all `#rrggbb`. To change one colour of any theme, set `colors` in `settings.json`, such as `{"accent": "#ff8800"}`.
+To add a theme or change one colour, see [Themes](themes.md).
 
 ## Make your own layout
 
@@ -79,6 +79,7 @@ The `ktrlr-layouts` and `ktrlr-mods` skills teach agents the format. See the [Ap
 
 ## Related
 
+- [Themes](themes.md)
 - [Settings](settings.md)
 - [Keys and the palette](keys.md)
 - [Plugins](plugins.md)

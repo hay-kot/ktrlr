@@ -1,0 +1,115 @@
+---
+title: Themes
+description: Pick a dark and a light theme, use a shipped Neovim theme such as Gruvbox or Catppuccin, change one colour, or write a theme file of your own.
+---
+
+# Themes
+
+A theme sets the colours of the terminals, the panels and the code in Drive, diffs and conversations.
+
+## Pick a theme
+
+ktrlr keeps one theme for dark mode and one for light mode.
+
+1. Open **Settings > Look**.
+2. Under **Dark**, click a theme.
+3. Under **Light**, click a theme.
+4. Optional: set **Appearance** to **Light** or **Dark** to keep one mode always. **System** follows the system.
+
+In the command palette, **Theme: <name>** sets the theme for the current mode.
+
+## Shipped themes
+
+| Dark | Light |
+| --- | --- |
+| Hive, Graphite, Ink, Moss | Hive Light, Paper |
+| Atom One Dark | |
+| Gruvbox Dark | Gruvbox Light |
+| Catppuccin Mocha | Catppuccin Latte |
+| Tokyo Night | Tokyo Night Day |
+| Dracula | |
+| Nord | |
+| Rose Pine | Rose Pine Dawn |
+| Kanagawa | |
+| Solarized Dark | Solarized Light |
+
+The files from Atom One Dark down are in `themes/` in your config home. Their code colours follow each theme's Neovim version. ktrlr changes a colour only where it falls under a contrast floor: 4.5:1 for text, 3:1 for code colours, 2.5:1 for comments.
+
+## Change one colour
+
+To change a colour in every theme, set `colors` in `settings.json`:
+
+```json
+{ "colors": { "accent": "#ff8800", "syntax_comment": "#8a8f98" } }
+```
+
+The names are the theme tokens in the [App and mod guide](../docs/guide.md). A layout can set its own `colors` too.
+
+## Write a theme
+
+A theme is a JSON file, `themes/<name>.json` in your config home. `<name>` is the name Settings shows, with each word capitalized. Settings puts it under **Dark** or **Light** from its `background`.
+
+```json
+{
+  "background": "#282828",
+  "foreground": "#ebdbb2",
+  "selection": "#504945",
+  "cursor": "#ebdbb2",
+  "ansi": [
+    "#504945", "#cc241d", "#98971a", "#d79921", "#458588", "#b16286", "#689d6a", "#a89984",
+    "#928374", "#fb4934", "#b8bb26", "#fabd2f", "#83a598", "#d3869b", "#8ec07c", "#ebdbb2"
+  ],
+  "colors": {
+    "accent": "#fabd2f",
+    "chrome": "#1d2021",
+    "syntax_keyword": "#fb4934",
+    "syntax_string": "#b8bb26"
+  }
+}
+```
+
+| Key | What it sets |
+| --- | --- |
+| `background`, `foreground` | The terminal's page and text. |
+| `selection`, `cursor` | Selected text and the cursor. `cursor` is optional. |
+| `ansi` | The 16 terminal colours: black, red, green, yellow, blue, magenta, cyan, white, then the bright ones. |
+| `colors` | Optional. Any theme token, as `#rrggbb` or `#rrggbbaa`. |
+
+ktrlr derives the panel colours from the palette. `colors` sets the ones you want to choose yourself. These tokens change the most:
+
+| Token | Where it shows |
+| --- | --- |
+| `foreground`, `muted`, `dim` | Panel text, quieter text, the quietest text. |
+| `surface`, `chrome`, `canvas` | Pages, the sidebars and bars, behind cards. |
+| `raised`, `popover`, `border`, `input` | Raised fills, menus and dialogs, dividers, fields. |
+| `accent`, `accent_foreground` | Buttons, focus, selected rows, and the text on them. |
+| `code`, `code_foreground` | Code blocks in Markdown. |
+| `working`, `blocked`, `done` | Agent status colours. |
+| `syntax_keyword`, `syntax_storage`, `syntax_string`, `syntax_escape`, `syntax_comment`, `syntax_function`, `syntax_type`, `syntax_constant`, `syntax_number`, `syntax_operator`, `syntax_punctuation`, `syntax_tag`, `syntax_attribute`, `syntax_variable` | Code in Drive, diffs and conversations. |
+
+To start from a shipped theme, copy its file to a new name and edit the copy. ktrlr replaces a shipped file that you did not edit when a new version ships, and keeps a file that you edited.
+
+The window applies a saved theme file at once. A file that does not parse does not show in Settings. If the theme in use breaks, `layout.error` in your config home says why.
+
+## From an agent or the CLI
+
+```sh
+ktrlr do app.theme '{"name": "gruvbox-dark"}'
+```
+
+`app.theme` sets the theme for the mode that matches the theme: a dark theme for dark mode, a light theme for light mode.
+
+## Settings and files
+
+| Setting or file | What it does |
+| --- | --- |
+| `themes/<name>.json` | A theme. |
+| `settings.json` `theme` | A theme name, or `{"light": "<name>", "dark": "<name>"}`. |
+| `settings.json` `appearance` | `light` or `dark` always. Absent, the system's. |
+| `settings.json` `colors` | Colour overrides for every theme. |
+
+## Related
+
+- [Layouts](layouts.md)
+- [Settings](settings.md)
+- [App and mod guide](../docs/guide.md)

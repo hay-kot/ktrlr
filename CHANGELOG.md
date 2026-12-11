@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Settings
+
+#### Features
+
+- Ktrlr ships 13 more themes from Neovim and the terminal: Gruvbox (dark and light), Catppuccin (Mocha and Latte), Tokyo Night (night and day), Dracula, Nord, Rose Pine (main and dawn), Kanagawa and Solarized (dark and light). Pick them in **Settings > Look**. Code in Drive, diffs and conversations takes each theme's Neovim colours.
+
+#### Improvements
+
+- Atom One Dark's comments are a step brighter, so they read on a code block.
+
 ## [0.1.251] - 2026-12-11
 
 ### Sessions

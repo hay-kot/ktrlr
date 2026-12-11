@@ -94,6 +94,7 @@ features:
   - { id: settings, area: Settings, title: Settings pages, page: guides/settings.md, status: page, media: shot, since: 0.1.139 }
   - { id: keys, area: Settings, title: Keys and the command palette, page: guides/keys.md, status: page, media: shot, since: 0.1.0 }
   - { id: layouts, area: Settings, title: Layouts and themes, page: guides/layouts.md, status: page, media: none, since: 0.1.0 }
+  - { id: themes, area: Settings, title: Shipped themes and the theme file format, page: guides/themes.md, status: page, media: none, since: 0.1.251 }
   - { id: mods, area: Plugins, title: Mods, page: docs/mods.md, status: page, media: none, since: 0.1.0 }
 
   # For agents

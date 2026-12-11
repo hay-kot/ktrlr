@@ -1,0 +1,43 @@
+{
+  "background": "#1e1e2e",
+  "foreground": "#cdd6f4",
+  "selection": "#45475a",
+  "cursor": "#f5e0dc",
+  "ansi": [
+    "#45475a", "#f38ba8", "#a6e3a1", "#f9e2af", "#89b4fa", "#f5c2e7", "#94e2d5", "#bac2de",
+    "#585b70", "#f38ba8", "#a6e3a1", "#f9e2af", "#89b4fa", "#f5c2e7", "#94e2d5", "#a6adc8"
+  ],
+  "colors": {
+    "foreground": "#cdd6f4",
+    "muted": "#a6adc8",
+    "dim": "#7f849c",
+    "chrome": "#181825",
+    "canvas": "#181825",
+    "popover": "#181825",
+    "raised": "#313244",
+    "input": "#313244",
+    "border": "#313244",
+    "accent": "#cba6f7",
+    "accent_foreground": "#1e1e2e",
+    "info": "#89b4fa",
+    "danger": "#f38ba8",
+    "warning": "#fab387",
+    "working": "#a6e3a1",
+    "blocked": "#f9e2af",
+    "done": "#89b4fa",
+    "syntax_keyword": "#cba6f7",
+    "syntax_storage": "#cba6f7",
+    "syntax_string": "#a6e3a1",
+    "syntax_escape": "#f5c2e7",
+    "syntax_comment": "#9399b2",
+    "syntax_function": "#89b4fa",
+    "syntax_type": "#f9e2af",
+    "syntax_constant": "#fab387",
+    "syntax_number": "#fab387",
+    "syntax_operator": "#89dceb",
+    "syntax_punctuation": "#9399b2",
+    "syntax_tag": "#cba6f7",
+    "syntax_attribute": "#94e2d5",
+    "syntax_variable": "#cdd6f4"
+  }
+}
