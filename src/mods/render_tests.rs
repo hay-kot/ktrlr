@@ -1779,6 +1779,11 @@ fn theme_tiles_show_the_full_name_on_hover(cx: &mut TestAppContext) {
     let tree = describe_with_values(cx, &staged, "frame/settings", values, None).unwrap();
     let tile = tree.lines().find(|l| l.contains(&format!("st-t-{long}"))).unwrap();
     assert!(tile.contains(":tooltip[Str(\"Catppuccin Macchiato\")]"), "the tooltip should show the full title-cased theme name: {tile}");
+    // t-3qf4x307: the label wraps to a second line instead of cutting the name.
+    let lines: Vec<&str> = tree.lines().collect();
+    let text = lines.iter().position(|l| l.contains("text \"Catppuccin Macchiato\"")).unwrap_or_else(|| panic!("no label text: {tree}"));
+    let label = lines[text - 1];
+    assert!(label.contains("whitespace_normal") && !label.contains("truncate"), "the tile's name should wrap, not be cut: {label}");
 }
 
 #[gpui::test]

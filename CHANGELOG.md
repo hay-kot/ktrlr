@@ -18,6 +18,10 @@
 
 - Atom One Dark's comments are a step brighter, so they read on a code block.
 
+#### Fixes
+
+- In **Settings > Look**, a long theme name (Catppuccin Mocha, Rose Pine Dawn, Tokyo Night Day) wraps to a second line instead of being cut off.
+
 ## [0.1.251] - 2026-12-11
 
 ### Sessions

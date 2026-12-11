@@ -8,6 +8,8 @@ import { SideWidth, versionHeader, releaseItems, devReleases } from "ktrlr-ui";
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
 const RADIUS = shell().radius;
+// Two caption lines at GPUI's default line height (1.618).
+const THEME_LABEL_HEIGHT = Math.ceil(TEXT.caption * 1.618 * 2);
 const SETTING = shell().setting;
 const FADE = shell().fade;
 const ICON = shell().icon;
@@ -705,7 +707,8 @@ export default class Settings extends View {
                 .child(h_flex().gap(4).child(dot(c.accent)).child(dot(c.ansi1)).child(dot(c.ansi2)).child(dot(c.ansi3)).child(dot(c.ansi5))),
             )
             .child(
-              div().w_full().truncate().text_center().text_size(TEXT.caption).text_color(on ? t.foreground : t.muted).child(label),
+              // Two lines kept for every name, so a long one (Catppuccin Mocha) wraps instead of being cut and the tiles stay one height.
+              div().w_full().min_h(THEME_LABEL_HEIGHT).whitespace_normal().text_center().text_size(TEXT.caption).text_color(on ? t.foreground : t.muted).child(label),
             );
         }),
       );

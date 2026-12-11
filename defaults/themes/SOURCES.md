@@ -4,15 +4,17 @@ Each theme takes its colours from the project's published palette. The terminal 
 
 | File | Source | Licence |
 | --- | --- | --- |
-| `atom-one-dark.json` | Atom One Dark (atom/one-dark-syntax); comment colour from One Dark Pro | MIT |
-| `gruvbox-dark.json`, `gruvbox-light.json` | morhetz/gruvbox, ellisonleao/gruvbox.nvim | MIT |
-| `catppuccin-mocha.json`, `catppuccin-latte.json` | catppuccin/catppuccin, catppuccin/nvim | MIT |
-| `tokyo-night.json`, `tokyo-night-day.json` | folke/tokyonight.nvim (from enkia/tokyo-night-vscode-theme, MIT) | Apache-2.0 |
+| `atom-one-dark.json` | atom/one-dark-syntax; comment colour from Binaryify/OneDark-Pro | MIT, MIT |
+| `gruvbox-dark.json`, `gruvbox-light.json` | Palette from morhetz/gruvbox, Neovim mapping from ellisonleao/gruvbox.nvim | morhetz/gruvbox has no LICENSE file, its README says MIT/X11; gruvbox.nvim is MIT |
+| `catppuccin-mocha.json`, `catppuccin-latte.json` | catppuccin/nvim | MIT |
+| `tokyo-night.json`, `tokyo-night-day.json` | folke/tokyonight.nvim, from enkia/tokyo-night-vscode-theme | Apache-2.0, MIT |
 | `dracula.json` | dracula/dracula-theme | MIT |
-| `nord.json` | nordtheme/nord, nordtheme/vim | MIT |
+| `nord.json` | nordtheme/nord | MIT |
 | `rose-pine.json`, `rose-pine-dawn.json` | rose-pine/neovim | MIT |
 | `kanagawa.json` | rebelot/kanagawa.nvim (wave) | MIT |
 | `solarized-dark.json`, `solarized-light.json` | altercation/solarized | MIT |
+
+Each licence above was read from the upstream repository's LICENSE file. Their texts are in `licenses/themes-*.txt` and in `THIRD-PARTY-NOTICES` (`licenses/inventory.json`).
 
 ## Changes from the originals
 

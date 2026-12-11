@@ -247,6 +247,83 @@
       "files": [
         "licenses/cloud-web.txt"
       ]
+    },
+    {
+      "name": "Gruvbox theme colours (defaults/themes/gruvbox-*.json)",
+      "source": "Palette from morhetz/gruvbox, whose README gives MIT/X11 and which has no LICENSE file; Neovim mapping from https://github.com/ellisonleao/gruvbox.nvim/blob/48262cda6a8a/LICENSE",
+      "files": [
+        "licenses/themes-gruvbox.txt"
+      ]
+    },
+    {
+      "name": "Catppuccin theme colours (defaults/themes/catppuccin-*.json)",
+      "source": "https://github.com/catppuccin/nvim/blob/edefef779ab0/LICENSE.md",
+      "files": [
+        "licenses/themes-catppuccin.txt"
+      ]
+    },
+    {
+      "name": "Tokyo Night theme colours (defaults/themes/tokyo-night*.json)",
+      "source": "https://github.com/folke/tokyonight.nvim/blob/d8e9ca64c0b8/LICENSE",
+      "files": [
+        "licenses/themes-tokyonight-nvim.txt"
+      ]
+    },
+    {
+      "name": "Tokyo Night VS Code theme (origin of the Tokyo Night palette)",
+      "source": "https://github.com/enkia/tokyo-night-vscode-theme/blob/7c0f11eaef32/LICENSE.txt",
+      "files": [
+        "licenses/themes-tokyonight-vscode.txt"
+      ]
+    },
+    {
+      "name": "Dracula theme colours (defaults/themes/dracula.json)",
+      "source": "https://github.com/dracula/dracula-theme/blob/f7dd2bb6a8a3/LICENSE",
+      "files": [
+        "licenses/themes-dracula.txt"
+      ]
+    },
+    {
+      "name": "Nord theme colours (defaults/themes/nord.json)",
+      "source": "https://github.com/nordtheme/nord/blob/1cef71605416/license",
+      "files": [
+        "licenses/themes-nord.txt"
+      ]
+    },
+    {
+      "name": "Rose Pine theme colours (defaults/themes/rose-pine*.json)",
+      "source": "https://github.com/rose-pine/neovim/blob/ff483051a47e/LICENSE",
+      "files": [
+        "licenses/themes-rose-pine.txt"
+      ]
+    },
+    {
+      "name": "Kanagawa theme colours (defaults/themes/kanagawa.json)",
+      "source": "https://github.com/rebelot/kanagawa.nvim/blob/bb85e4bfc8d8/LICENSE",
+      "files": [
+        "licenses/themes-kanagawa.txt"
+      ]
+    },
+    {
+      "name": "Solarized theme colours (defaults/themes/solarized-*.json)",
+      "source": "https://github.com/altercation/solarized/blob/62f656a02f93/LICENSE",
+      "files": [
+        "licenses/themes-solarized.txt"
+      ]
+    },
+    {
+      "name": "Atom One Dark theme colours (defaults/themes/atom-one-dark.json)",
+      "source": "https://github.com/atom/one-dark-syntax/blob/9c96f4454362/LICENSE.md",
+      "files": [
+        "licenses/themes-atom-one-dark.txt"
+      ]
+    },
+    {
+      "name": "One Dark Pro (atom-one-dark comment colour)",
+      "source": "https://github.com/Binaryify/OneDark-Pro/blob/c2f18e25bd97/LICENSE.txt",
+      "files": [
+        "licenses/themes-one-dark-pro.txt"
+      ]
     }
   ]
 }
