@@ -71,6 +71,27 @@ An agent starts helpers with `hc run`. A helper has no pane. The sidebar lists i
 
 To peek at any live terminal, <kbd>Cmd</kbd>-click its address in terminal text (<kbd>Ctrl</kbd>-click on Linux). A bare address such as `t7` is a terminal on the same machine. Write `box/t7` for another machine.
 
+## Go to a session or agent { #go-to }
+
+Clicking a toast, a bell row, a **Go to** row in the command palette, a session chip in Tasks or Inbox, or a row under **Agents** in the sidebar takes you to that session, chat or agent in the page tab that lists it.
+
+ktrlr picks the page tab first:
+
+1. The tab that shows it now or showed it last, if that tab's filter still lists it.
+2. Else the open tab whose filter lists it with the narrowest filter. A tie goes to the tab on screen, then the one you saw last.
+3. Else a new Code tab with no filter.
+
+Then it shows the session's tab and pane, with the keyboard in it. A session with no open tab opens as a click on its sidebar row would. A notification about an agent that has since ended takes you to its session.
+
+From a script or an agent, run `nav.go` with exactly one target:
+
+```sh
+ktrlr do nav.go '{"session": "box/s-1a2b"}'
+ktrlr do nav.go '{"terminal": "box/t7"}'
+```
+
+To stay in the page tab on screen, use `space.select`, `tab.select` or `pane.focus` instead.
+
 ## Select, copy and search
 
 - Drag to select. ktrlr copies the selection when you release the mouse. To stop that, set `copy_on_select` to `false` in `settings.json`. In a program that takes the mouse, hold <kbd>Shift</kbd> while you drag.

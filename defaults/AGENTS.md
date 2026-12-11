@@ -3810,7 +3810,9 @@ unavailable (exit 5) with the reason and both paths.
   A comment names a `path` from `ktrl diff changes` and, unless `"kind": "file"`,
   `start_line` (and `end_line`), numbered as the branch's file has them. For removed code
   add `"start_side": "deletions"` and use the base's numbers. The lines must be rows of the
-  diff: changed lines or their context. `severity` is `issue`, `suggestion` (default) or
+  diff: changed lines or their context. A remark on the change as a whole goes in
+  `summary`: `"kind": "review"` is the person's (`ktrl review comment --kind review`)
+  and a put refuses it. `severity` is `issue`, `suggestion` (default) or
   `note`. `author` is a free label (default: the agent's name); a caller that proved its
   session with `KTRLR_TOKEN` is named by it, and `agent` names the agent otherwise.
   Limits: 200 comments, 8000 characters in a comment's text and in the summary, 16000 in the

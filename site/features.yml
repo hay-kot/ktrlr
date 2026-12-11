@@ -27,7 +27,7 @@ features:
   # Sessions and terminals
   - { id: sessions, area: Sessions, title: Coding sessions (checkouts, worktrees, recycle), page: guides/sessions.md, status: page, media: shot, since: 0.1.32 }
   - { id: terminals, area: Sessions, title: Tabs, panes, splits, peek and reopen closed tab, page: guides/terminals.md, status: page, media: shot, since: 0.1.0 }
-  - { id: nav-go, area: Sessions, title: Go to a session, chat or agent in the page tab that lists it (nav.go), page: guides/terminals.md#go-to, status: guide-only, media: none, since: 0.1.243 }
+  - { id: nav-go, area: Sessions, title: Go to a session, chat or agent in the page tab that lists it (nav.go), page: guides/terminals.md#go-to, status: page, media: none, since: 0.1.243 }
   - { id: agents, area: Sessions, title: Agent presets, status and permission levels, page: guides/agents.md, status: page, media: shot, since: 0.1.54 }
   - { id: agent-switch, area: Sessions, title: Switch a session's agent, page: guides/agents.md#switch-a-sessions-agent, status: page, media: shot, since: 0.1.210 }
   - { id: conversation-view, area: Sessions, title: Conversation View, page: guides/conversation-view.md, status: page, media: shot, since: 0.1.124 }

@@ -133,12 +133,14 @@ EOF
 
 Add `"description"` to give the branch a description for the Overview: a few lines on what changed and why, `mermaid` diagrams of the behavior before and after, then risks. The newest description wins.
 
+A comment is on lines, or on a whole file with `"kind": "file"`. A remark on the change as a whole goes in `"summary"`. A put refuses `"kind": "review"`, which is for your own draft comments.
+
 Every put adds a review. A session on the default branch has no branch diff, and its review is refused.
 
 | Command | What it does |
 | --- | --- |
 | `ktrl review state <session>` | Show open agent reviews, your draft and viewed files. |
-| `ktrl review comment <session> --path <file> --start-line <n> --text "..."` | Add a draft comment. `--kind file` comments on a whole file. |
+| `ktrl review comment <session> --path <file> --start-line <n> --text "..."` | Add a draft comment. `--kind file` comments on a whole file, `--kind review` on the changes as a whole. |
 | `ktrl review uncomment <session> --comment <id>` | Delete a draft comment. |
 | `ktrl review reply <session> --comment <id> --text "..."` | Answer a comment in its thread. |
 | `ktrl review send <session>` | Type the draft and open comments into the agent. `--note` adds a note, `--to` sends to a chat. |

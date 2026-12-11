@@ -178,6 +178,7 @@ impl Op for ReviewPut {
                    Every put adds a review: a later put never replaces an earlier one, so put the whole review once. \
                    Each comment names a file in the branch diff (see diff.changes) and, unless kind is file, the lines: start_line and optionally end_line, \
                    numbered as the branch's file has them, or as the base had them with start_side deletions. The lines must be rows of the diff: changed lines or their context. \
+                   kind is lines (default) or file. A remark on the change as a whole goes in summary: kind review is the person's own, through review.comment, and a put refuses it. \
                    Write text for the agent that will act on it: the problem, the proof, the fix. severity is issue, suggestion (default) or note. \
                    description is the branch's description for the person, shown on the diff's Overview: what changed and why in a few lines, \
                    then ```mermaid diagrams of the behavior or structure before and after, then risks and notes. \
