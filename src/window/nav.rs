@@ -24,7 +24,10 @@ impl Target {
     pub(super) fn from_args(a: &Value) -> Result<Target, String> {
         let arg = |k: &str| a.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
         let given: Vec<Target> =
-            [arg("session").map(Target::Session), arg("terminal").map(Target::Terminal), arg("tab").map(Target::Tab), arg("pane").map(Target::Pane)].into_iter().flatten().collect();
+            [arg("session").map(|id| Target::Session(crate::daemon::own_id(&id))), arg("terminal").map(Target::Terminal), arg("tab").map(Target::Tab), arg("pane").map(Target::Pane)]
+                .into_iter()
+                .flatten()
+                .collect();
         match <[Target; 1]>::try_from(given) {
             Ok([t]) => Ok(t),
             Err(_) => Err("nav.go takes one of session, terminal, tab or pane".into()),

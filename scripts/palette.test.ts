@@ -53,6 +53,7 @@ const values = {
   spaces: () => testSpaces, panes: () => testPanes, agents: () => [], machines: () => testMachines, workspaces: () => testWorkspaces, featureEnabled: () => chatsOn, viewKinds: () => [{ kind: "tasks", title: "Tasks", icon: "tasks", svg: "mods/page-bar/tasks.svg" }],
   themes: () => shipped.map(([name, light]) => ({ name, light })), settings: () => ({ dark }),
   appHome: () => home,
+  daemonCall: async () => ({ ok: true, result: { sessions: [] } }),
   paletteEntries: () => liveRows,
   readdir: async (path: string) => {
     if (path !== `${home}/mods`) throw new Error("no such folder");
@@ -308,7 +309,32 @@ test("go to lists sessions' tabs, the ones that need you first, then new work", 
   ran.length = 0;
   view.go(view.rows()[5].e);
   view.go(view.rows()[0].e);
-  expect(ran).toEqual([["space.new", { machine: "cloud" }], ["tab.select", { id: "b1" }]]);
+  expect(ran).toEqual([["space.new", { machine: "cloud" }], ["nav.go", { tab: "b1" }]]);
+});
+
+test("go to lists the daemon's sessions and chats with no tab open here, and goes there with nav.go", () => {
+  testSpaces = [
+    { id: "s1", name: "web", title: "web", session: true, kind: "code", tabs: [tab("t1", "web")] },
+    { id: "c1", name: "plan", title: "Release planning", session: true, kind: "chat", tabs: [tab("ct1", "chat")] },
+  ];
+  testPanes = [];
+  testMachines = [];
+  const view = palette("goto");
+  view.unopened = [
+    { id: "local/s1", name: "web", kind: "code", state: "active" },
+    { id: "local/s2", name: "billing", kind: "code", state: "stopped", repo: "acme/billing" },
+    { id: "box/c2", name: "dns", kind: "chat", state: "active", machine: "box" },
+    { id: "local/s3", name: "gone", kind: "code", state: "creating" },
+  ];
+  const rows = view.rows();
+  const heads = rows.map((r: any) => r.head);
+  expect(rows.slice(0, 4).map((r: any) => [r.head, r.e.title])).toEqual([["s1", "web"], ["chats", "Release planning"], ["chats", "dns"], ["other sessions", "billing"]]);
+  expect(heads.filter((h: string, i: number) => h !== heads[i - 1]).slice(0, 3)).toEqual(["s1", "chats", "other sessions"]);
+  expect(textIn(view.heading({}, rows[3]))).toEqual(["Other sessions"]);
+  ran.length = 0;
+  view.go(rows[3].e);
+  view.go(rows[2].e);
+  expect(ran).toEqual([["nav.go", { session: "s2" }], ["nav.go", { session: "box/c2" }]]);
 });
 
 test("go to offers a new chat in every workspace, naming the machine when it is not this computer", () => {
@@ -379,7 +405,7 @@ test("every group heading is one quiet style: no tile, sentence case, chats in a
   const heads = rows.filter((r: any, i: number) => i === 0 || r.head !== rows[i - 1].head);
   expect(heads.slice(0, 3).map((r: any) => r.head)).toEqual(["s1", "chats", "Tab"]);
   const goto = palette("goto").rows().find((r: any) => r.head === "terminals");
-  expect(rows.find((r: any) => r.head === "chats").e).toMatchObject({ title: "Release planning", name: "space.select", args: { id: "c1" } });
+  expect(rows.find((r: any) => r.head === "chats").e).toMatchObject({ title: "Release planning", name: "nav.go", args: { session: "c1" } });
   expect(rows.find((r: any) => r.head === "chats").session).toBeFalsy();
   icons.length = 0;
   const words = (r: any) => textIn(view.heading({}, r));

@@ -124,8 +124,8 @@ export default class Notifications extends View {
   }
   open(entry) {
     const n = entry.latest;
-    if (n.terminal) run("agent.focus", { terminal: address(n, n.terminal) });
-    else if (n.session) run("space.select", { id: address(n, n.session) });
+    if (n.terminal) run("nav.go", { terminal: address(n, n.terminal) });
+    else if (n.session) run("nav.go", { session: address(n, n.session) });
     const ids = entry.rows.filter(m => !m.read_at).map(m => m.id);
     if (ids.length > 0) daemonCall("notification.read", { ids });
     closeOverlay(props().overlay);

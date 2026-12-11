@@ -24,6 +24,7 @@ const source = (await readFile(new URL("../defaults/mods/notifications/main.js",
   .replace(/^import .*;\n/gm, "").replace("export default class Notifications", "class Notifications");
 const theme = new Proxy({}, { get: (_, key) => `#${String(key)}` });
 const stored: Record<string, unknown> = {};
+const ran: unknown[][] = [];
 let daemonCall = async (_method: string, _params: unknown): Promise<any> => ({ ok: true, result: { notifications: [] } });
 let scrollState = { offset: 0, viewport: 300, content: 300 };
 const scrollHandle = {
@@ -38,7 +39,7 @@ const globals = {
   shell: () => shellStub(), View: class {}, div: element, svg: element, image: element, v_flex: element, h_flex: element,
   InputState: { new: () => ({ on() {}, value: () => "" }) }, Input: { new: element }, Switch: { new: element }, SwitchFace: { new: element },
   notifications: () => ({ changed: 0, unread: 0 }), terminals: () => [], daemonCall: (method: string, params: unknown) => daemonCall(method, params),
-  run() {}, theme: () => theme, closeOverlay() {}, props: () => ({}), shared: (k: string) => stored[k], setShared: (k: string, v: unknown) => { stored[k] = v; },
+  run: (...args: unknown[]) => { ran.push(args); }, theme: () => theme, closeOverlay() {}, props: () => ({}), shared: (k: string) => stored[k], setShared: (k: string, v: unknown) => { stored[k] = v; },
 };
 const Notifications = new Function(...Object.keys(globals), `${source}\nreturn Notifications;`)(...Object.values(globals));
 
@@ -138,4 +139,13 @@ test("an unread ask row offers its options in place, and a click answers a pick-
   expect(calls[0]).toEqual(["ask.answer", { id: "box/ask-1", answer: ["JSON column"] }]);
   view.rows = [{ ...askRow, read_at: "2026-12-08T12:01:00Z" }];
   expect(find(view.render({ notify() {} }), "ask-box/ask-1")).toBeUndefined();
+});
+
+test("a bell row goes to its agent or session through nav.go, which picks the page tab", () => {
+  const view = new Notifications();
+  view.init({}, { spawn() {} });
+  ran.length = 0;
+  view.open({ latest: { terminal: "t9", machine: "local" }, rows: [] });
+  view.open({ latest: { session: "s-2", machine: "box" }, rows: [] });
+  expect(ran).toEqual([["nav.go", { terminal: "t9" }], ["nav.go", { session: "box/s-2" }]]);
 });

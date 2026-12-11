@@ -34,6 +34,7 @@ function actionLabel(action) {
   switch (action?.name) {
     case "agent.focus": return "Go to agent";
     case "space.select": return "Open session";
+    case "nav.go": return action.args?.terminal ? "Go to agent" : "Open session";
     case "url.open": return "Open link";
     default: return "Open";
   }

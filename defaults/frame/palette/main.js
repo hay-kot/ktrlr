@@ -12,7 +12,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exists, readdir, readFile } from "fs/promises";
-import { appHome, commands, pages, pageKinds, layouts, keys, run, theme, themes, settings, props, closeOverlay, openOverlay, shared, setShared, modEnabled, paletteEntries, spaces, panes, agents, machines, workspaces, featureEnabled, viewKinds, window as win, shell } from "ktrlr";
+import { appHome, commands, pages, pageKinds, layouts, keys, run, theme, themes, settings, props, closeOverlay, openOverlay, shared, setShared, modEnabled, paletteEntries, spaces, panes, agents, machines, workspaces, featureEnabled, viewKinds, window as win, shell, daemonCall } from "ktrlr";
 import { formatShortcut } from "ktrlr-ui";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
@@ -254,9 +254,13 @@ const isSession = (w) => !w.plain && w.session !== false;
 const spaceTitle = (w) => (isSession(w) ? w.title ?? w.name : "Terminals");
 const URGENCY = { blocked: 3, done: 2, working: 1 };
 
-// Every tab, session by session: the ones that need you first. The id is
-// searchable (words) but never a label.
-function places() {
+// The window names this computer's sessions bare (`s-1`); the daemon says `local/s-1`.
+const ownId = (id) => (id.startsWith("local/") ? id.slice("local/".length) : id);
+
+// Every tab, session by session: the ones that need you first, then the daemon's sessions and chats with no tab open
+// here (`unopened`, from session.list). Each row goes there with nav.go, which picks the page tab that lists it. The id
+// is searchable (words) but never a label.
+function places(unopened = []) {
   const shown = panes();
   const all = agents();
   const list = spaces().map((w, i) => ({ w, i })).sort((a, b) => (URGENCY[b.w.status] ?? 0) - (URGENCY[a.w.status] ?? 0) || a.i - b.i);
@@ -272,14 +276,29 @@ function places() {
     const who = all.filter((a) => a.tab === tab.id).map((a) => a.program?.name ?? "agent");
     const chat = isChat(w);
     const title = chat ? w.title : tabLabel(tab, lead);
-    const target = chat ? { name: "space.select", args: { id: w.id } } : { name: "tab.select", args: { id: tab.id } };
+    const target = chat ? { name: "nav.go", args: { session: w.id } } : { name: "nav.go", args: { tab: tab.id } };
     return {
       ...target, id: `${target.name}:${JSON.stringify(target.args)}`,
       group: chat ? "Chats" : spaceTitle(w), title, place: { w, first: chat ? null : ws[0], key, tab, lead, who: who.filter((n) => n !== title).join(" · ") },
       words: `${w.repo ?? ""} ${w.branch ?? ""} ${who.join(" ")} ${w.id}`,
     };
   })));
-  return tellApart(found);
+  const open = new Set(spaces().map((w) => w.id));
+  const shut = unopened.filter((s) => !open.has(ownId(s.id)) && (s.state === "active" || s.state === "stopped")).map((s) => {
+    const chat = s.kind === "chat";
+    const args = { session: ownId(s.id) };
+    const svg = chat ? "mods/page-bar/chats.svg" : "mods/page-bar/code.svg";
+    return {
+      name: "nav.go", args, id: `nav.go:${JSON.stringify(args)}`, group: chat ? "Chats" : "Other sessions", title: s.name,
+      place: { w: { active: false }, first: null, key: chat ? "chats" : "other sessions", tab: { view: { svg }, status: null }, lead: null, who: "" },
+      words: `${s.repo ?? ""} ${s.branch ?? ""} ${s.machine ?? ""} ${s.id}`,
+    };
+  });
+  // A shut chat joins the open ones' group; a shut session gets a group of its own after them.
+  const lastChat = found.map((e) => e.place.key).lastIndexOf("chats");
+  const chats = shut.filter((e) => e.place.key === "chats");
+  const at = lastChat < 0 ? found.length : lastChat + 1;
+  return tellApart([...found.slice(0, at), ...chats, ...found.slice(at), ...shut.filter((e) => e.place.key !== "chats")]);
 }
 
 // Chats are one group, a row each (the chat's name), not a heading each.
@@ -400,6 +419,13 @@ export default class Palette extends View {
     this.recent = JSON.parse(localStorage.getItem("recent") ?? "[]");
     this.handle = cx.focus_handle();
     this.mods = [];
+    this.unopened = [];
+    cx.spawn(async (cx) => {
+      const reply = await daemonCall("session.list", {});
+      if (!reply.ok) return;
+      this.unopened = reply.result.sessions ?? [];
+      cx.notify();
+    });
     cx.spawn(async (cx) => {
       const mods = await paletteMods(appHome());
       if (!mods.length) return;
@@ -456,7 +482,7 @@ export default class Palette extends View {
   // The scope's entries; Keys needs the bindings to know.
   pool(bound) {
     const actions = entries(this.mods);
-    const goto = [...places(), ...newWork()];
+    const goto = [...places(this.unopened), ...newWork()];
     if (this.scope === "goto") return goto;
     if (this.scope === "actions") return actions;
     if (this.scope === "mods") return actions.filter((e) => e.fromMod);
@@ -621,7 +647,7 @@ export default class Palette extends View {
         else if (k === "pagedown") this.at = Math.min(this.at + SHOWN, rows.length - 1);
         else if (k === "pageup") this.at = Math.max(this.at - SHOWN, 0);
         else if (k === "tab") this.cycle(e.modifiers.shift ? -1 : 1);
-        else if (k === "d" && e.modifiers.control && sel?.place) {
+        else if (k === "d" && e.modifiers.control && sel?.place?.tab.id) {
           this.close();
           return run("tab.close", { id: sel.place.tab.id });
         }

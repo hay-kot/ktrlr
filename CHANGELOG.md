@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Fixes
+
+- The palette, toasts and the bell now show a session or agent in the page tab that lists it. Before, they changed only the shown tab, so a Chats tab could show a code session and a tag's tab was never picked.
+- The palette lists sessions and chats with no tab open in this window, and a bell row for one opens it instead of failing with "no such session".
+
 ## [0.1.243] - 2026-12-11
 
 ### Sessions

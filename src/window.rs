@@ -5790,7 +5790,7 @@ impl AppWindow {
         if delivery.desktop {
             self.send_desktop(addr, &notification);
         }
-        notification["action"] = json!({ "name": "agent.focus", "args": { "terminal": addr } });
+        notification["action"] = json!({ "name": "nav.go", "args": { "terminal": addr } });
         notification["read"] = json!({ "ids": [row["id"]] });
         if delivery.toast {
             self.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": notification }), window, cx);
@@ -5805,11 +5805,14 @@ impl AppWindow {
         let machine = row["machine"].as_str().filter(|m| !m.is_empty() && *m != crate::daemon::LOCAL_MACHINE);
         let session = row["session"].as_str().map(|s| crate::mirror::qualify(s, machine));
         match (&address, session) {
-            (Some(addr), _) if self.live.contains_key(addr) => notification["action"] = json!({ "name": "agent.focus", "args": { "terminal": addr } }),
-            (_, Some(id)) if self.model.space(&id).is_some() => notification["action"] = json!({ "name": "space.select", "args": { "id": id } }),
-            _ => {
+            (Some(addr), _) if self.live.contains_key(addr) => notification["action"] = json!({ "name": "nav.go", "args": { "terminal": addr } }),
+            (_, Some(id)) if self.model.space(&id).is_some() => notification["action"] = json!({ "name": "nav.go", "args": { "session": id } }),
+            (_, session) => {
                 if let Some(url) = row["target_url"].as_str() {
                     notification["action"] = json!({ "name": "url.open", "args": { "url": url } });
+                } else if let Some(id) = session.filter(|id| self.session_item(id).is_some()) {
+                    // A session with no tab open here: nav.go opens it as its sidebar row would.
+                    notification["action"] = json!({ "name": "nav.go", "args": { "session": id } });
                 }
             }
         }
@@ -15778,6 +15781,19 @@ mod tests {
             this.run_as("page.select", json!({ "id": code }), false, window, cx);
             assert_eq!(crate::pages::load(&crate::pages::kinds()).get(&chats).and_then(|t| t.space.clone()), None);
 
+            // A session with no tab open here (a bell row, a palette row) shows its empty view on the tab that lists it.
+            crate::daemon::set_sessions_for_test(vec![
+                json!({"id": "s-1", "name": "web", "kind": "code", "state": "active", "path": "/r/web", "repo": "a/web", "terminals": [{"address": "t1"}]}),
+                json!({"id": "s-2", "name": "invoices", "kind": "code", "state": "active", "path": "/r/bill", "repo": "a/bill", "tags": ["billing"], "terminals": [{"address": "t2"}]}),
+                json!({"id": "s-3", "name": "refunds", "kind": "code", "state": "active", "path": "/r/bill", "repo": "a/bill", "tags": ["billing"], "terminals": [{"address": "t3"}]}),
+                json!({"id": "c-1", "name": "dns", "kind": "chat", "workspace": "local/workspace/homelab", "state": "active", "path": "/ws", "terminals": [{"address": "t4"}]}),
+                json!({"id": "s-5", "name": "ledger", "kind": "code", "state": "stopped", "path": "/r/bill", "repo": "a/bill", "tags": ["billing"], "terminals": []}),
+            ]);
+            this.run_as("page.select", json!({ "id": chats }), false, window, cx);
+            go(this, window, cx, json!({ "session": "local/s-5" }));
+            assert_eq!(crate::pages::load(&crate::pages::kinds()).active.as_deref(), Some(bill.as_str()), "the daemon's local/ id works too");
+            assert_eq!(this.shown_empty_session().as_deref(), Some("s-5"));
+
             // No open tab lists it: a new Code tab with no filter shows it.
             this.run_as("page.close", json!({ "id": code }), false, window, cx);
             this.run_as("page.select", json!({ "id": bill }), false, window, cx);
@@ -23120,7 +23136,7 @@ export default class Probe extends View {
             (Some("ktrlr-gate finished"), Some("Fix the sidebar rows"), Some("hay-kot/ktrlr · Claude"), Some("info")),
             "{done}"
         );
-        assert_eq!(done["action"], json!({ "name": "agent.focus", "args": { "terminal": "t1" } }));
+        assert_eq!(done["action"], json!({ "name": "nav.go", "args": { "terminal": "t1" } }));
         view.update_in(cx, |this, window, cx| {
             crate::daemon::push_notification_for_test(notification_row(2, "needs_you", "t1", "local"));
             this.deliver_notifications(window, cx);
@@ -23134,7 +23150,7 @@ export default class Probe extends View {
         });
         let gone = seen(cx);
         assert_eq!((gone["title"].as_str(), gone["level"].as_str()), (Some("An agent stopped"), Some("info")), "{gone}");
-        assert_eq!(gone["action"], json!({ "name": "agent.focus", "args": { "terminal": "box/t9" } }));
+        assert_eq!(gone["action"], json!({ "name": "nav.go", "args": { "terminal": "box/t9" } }));
         assert_eq!(gone["read"], json!({ "ids": [3] }), "the toast's x reads its row without the action");
         // A row a mod or `ktrl notify` raised: its title and body, level needs kept, and a click goes to its terminal.
         view.update_in(cx, |this, window, cx| {
@@ -23148,7 +23164,7 @@ export default class Probe extends View {
         });
         let raised = seen(cx);
         assert_eq!((raised["title"].as_str(), raised["body"].as_str(), raised["level"].as_str()), (Some("Settings were not saved"), Some("disk full"), Some("needs")), "{raised}");
-        assert_eq!(raised["action"], json!({ "name": "agent.focus", "args": { "terminal": "t1" } }));
+        assert_eq!(raised["action"], json!({ "name": "nav.go", "args": { "terminal": "t1" } }));
         assert_eq!(raised["read"], json!({ "ids": [4] }));
         // A workflow's notification with a link opens it. A row that has a terminal keeps going there.
         view.update_in(cx, |this, window, cx| {
@@ -23171,7 +23187,7 @@ export default class Probe extends View {
             crate::daemon::push_notification_for_test(row);
             this.deliver_notifications(window, cx);
         });
-        assert_eq!(seen(cx)["action"], json!({ "name": "agent.focus", "args": { "terminal": "t1" } }));
+        assert_eq!(seen(cx)["action"], json!({ "name": "nav.go", "args": { "terminal": "t1" } }));
     }
 
     /// A history row as the daemon lists it.
