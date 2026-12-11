@@ -538,7 +538,7 @@ const TIMED_WAITS: &[(&str, usize, usize)] = &[
     ("crates/ktrl/tests/exit_with.rs", 3, 0),
     ("crates/ktrl/tests/start_race.rs", 1, 0),
     ("crates/ktrl/tests/stdio.rs", 1, 0),
-    ("crates/ktrl/tests/two_machines.rs", 11, 0),
+    ("crates/ktrl/tests/two_machines.rs", 4, 0),
     ("crates/ktrlr-daemon/src/config.rs", 1, 0),
     ("crates/ktrlr-daemon/src/conversation/group.rs", 1, 0),
     ("crates/ktrlr-daemon/src/events.rs", 1, 0),

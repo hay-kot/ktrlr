@@ -2559,12 +2559,8 @@ fn two_machines_drive_search() {
         let found = local.json(args);
         found["hits"].as_array().unwrap().iter().map(|h| (h["project"].as_str().unwrap().to_owned(), h["machine"].as_str().unwrap().to_owned())).collect()
     };
-    let deadline = Instant::now() + Duration::from_secs(30);
     // Each daemon builds its index in the background after it starts.
-    while hits(&["drive", "search", "wombat"]).len() < 2 || hits(&["drive", "search", "quokka"]).is_empty() {
-        assert!(Instant::now() < deadline, "the indexes were not built");
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    wait_for("the indexes to be built", || hits(&["drive", "search", "wombat"]).len() >= 2 && !hits(&["drive", "search", "quokka"]).is_empty());
 
     let there = local.json(&["drive", "search", "quokka", "--project", "box/drive/hay-kot/ktrlr"]);
     assert_eq!(there["query"], "quokka", "{there}");
@@ -2604,12 +2600,8 @@ fn glossary_machines() -> Machines {
     drive_doc(&machines.remote, "hay-kot/ktrlr/glossary.md", "```glossary\n- term: gate session\n  aliases: [gate]\n  def: The one session that runs the full build. It also releases.\n```\n");
     drive_doc(&machines.remote, "hay-kot/ktrlr/plans/drive.md", "# Plan\nThe gate session runs after a push.\n");
     machines.link(json!({}));
-    let deadline = Instant::now() + Duration::from_secs(30);
     // Each daemon builds its index in the background after it starts.
-    while machines.local.json(&["glossary", "list"])["terms"].as_array().unwrap().len() < 3 {
-        assert!(Instant::now() < deadline, "the indexes were not built");
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    wait_for("the indexes to be built", || machines.local.json(&["glossary", "list"])["terms"].as_array().unwrap().len() >= 3);
     machines
 }
 
@@ -3098,6 +3090,7 @@ fn wait_for_minute_room(room: Duration) {
     let into = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64() % 60.0;
     let left = Duration::from_secs_f64(60.0 - into);
     if left < room {
+        // timing: keeps the test clear of a minute boundary, which the schedule under test reads
         std::thread::sleep(left + Duration::from_millis(200));
     }
 }
@@ -3644,12 +3637,8 @@ fn a_stopped_daemon_leaves_no_forward_ssh() {
     let pid: libc::pid_t = pids.trim().parse().unwrap();
     let stopped = m.local.run(&["daemon", "stop"]);
     assert_eq!(stopped.status.code(), Some(0), "{}", String::from_utf8_lossy(&stopped.stderr));
-    let deadline = Instant::now() + Duration::from_secs(10);
     // SAFETY: signal 0 only checks that the process exists.
-    while unsafe { libc::kill(pid, 0) } == 0 {
-        assert!(Instant::now() < deadline, "ssh {pid} outlived its daemon");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait_for("ssh to end with its daemon", || unsafe { libc::kill(pid, 0) } != 0);
     assert!(!echoes(local_port), "nothing listens here once the daemon stopped");
 }
 
@@ -5144,15 +5133,7 @@ impl Conversations {
 
     /// The remote session's conversation, shown through the hub, once `pick` accepts it.
     fn until(&self, pick: impl Fn(&Value) -> bool) -> Value {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        loop {
-            let view = self.show();
-            if pick(&view) {
-                return view;
-            }
-            assert!(Instant::now() < deadline, "the conversation stays {view}");
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        test_support::wait_for_some("the conversation to change", || Some(self.show()).filter(|view| pick(view)))
     }
 
     /// Sends a message to the remote session and waits for its stub to ask for the Write.
@@ -5649,6 +5630,7 @@ fn disabling_personal_through_the_hub_stops_that_machines_workflows_and_not_the_
     local.json(&["workflow", "refresh", "--workflow", "box/personal:work"]);
     local.json(&["workflow", "refresh", "--workflow", "local/personal:work"]);
     wait_for("the local workflow to poll on the refresh", || local.gh_calls() > here);
+    // timing: the remote must not poll within this window
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(remote.gh_calls(), there, "the remote's workflow is stopped");
 
@@ -5693,6 +5675,7 @@ fn two_machines_plugin_job_set() {
     local.json(&["workflow", "refresh", "--workflow", "box/personal:work"]);
     local.json(&["workflow", "refresh", "--workflow", "local/personal:work"]);
     wait_for("the local workflow to poll on the refresh", || local.gh_calls() > here_calls);
+    // timing: the remote must not poll within this window
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(remote.gh_calls(), there_calls, "the remote's workflow is switched off");
 
