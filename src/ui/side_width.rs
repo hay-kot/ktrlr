@@ -78,6 +78,15 @@ impl SideWidth {
         self.hidden
     }
 
+    /// The kept width, else a px default, unzoomed: for cells that line up under a header drawn with `panel`.
+    /// None for a default that is a share of the view.
+    pub fn fixed_width(&self) -> Option<f32> {
+        match (self.width, self.spec.default) {
+            (Some(kept), _) | (None, Size::Px(kept)) => Some(kept),
+            (None, Size::Share(_)) => None,
+        }
+    }
+
     /// The edge is held: the view keeps the pointer's moves (see `drag_listener`).
     pub fn resizing(&self) -> bool {
         self.resizing.is_some()

@@ -13,6 +13,7 @@ use super::query::Query;
 use super::tree::{self, Header, Line, Row};
 use super::{MenuFor, TasksView, blocked, machine_tag, mono, offline_reason, spans_machines, status_icon, text, tip};
 use crate::settings::{color as c, z};
+use crate::ui::side_width::{Side, SideWidth, Size, Spec};
 use crate::ui::{self, Icon, Tone, sidebar_icons};
 
 const ROW: &str = "tasks-row";
@@ -47,16 +48,68 @@ impl Column {
         }
     }
 
-    /// Its width, unzoomed; None for the title.
-    fn width(self) -> Option<f32> {
+    /// Its width until someone drags it, and the narrowest it gets, unzoomed; None for the title.
+    fn default_width(self) -> Option<(f32, f32)> {
         match self {
-            Column::Id => Some(92.0),
+            Column::Id => Some((92.0, 56.0)),
             Column::Title => None,
-            Column::Status => Some(104.0),
-            Column::Tags => Some(168.0),
-            Column::Parent => Some(200.0),
-            Column::Session => Some(184.0),
-            Column::Updated => Some(60.0),
+            Column::Status => Some((104.0, 64.0)),
+            Column::Tags => Some((168.0, 72.0)),
+            Column::Parent => Some((200.0, 80.0)),
+            Column::Session => Some((184.0, 80.0)),
+            Column::Updated => Some((60.0, 48.0)),
+        }
+    }
+
+    /// Where its width is kept: apart for the Tasks page and a Tasks pane, as the detail panel's is.
+    fn key(self, pane: bool) -> Option<&'static str> {
+        Some(match (self, pane) {
+            (Column::Title, _) => return None,
+            (Column::Id, false) => "tasks.column.page.id",
+            (Column::Status, false) => "tasks.column.page.status",
+            (Column::Tags, false) => "tasks.column.page.tags",
+            (Column::Parent, false) => "tasks.column.page.parent",
+            (Column::Session, false) => "tasks.column.page.session",
+            (Column::Updated, false) => "tasks.column.page.updated",
+            (Column::Id, true) => "tasks.column.pane.id",
+            (Column::Status, true) => "tasks.column.pane.status",
+            (Column::Tags, true) => "tasks.column.pane.tags",
+            (Column::Parent, true) => "tasks.column.pane.parent",
+            (Column::Session, true) => "tasks.column.pane.session",
+            (Column::Updated, true) => "tasks.column.pane.updated",
+        })
+    }
+
+    /// Its resize edge sits between it and the title: ID, left of the title, drags from its right edge; the
+    /// columns after the title drag from their left edge. Every boundary has one edge.
+    fn spec(self, pane: bool) -> Option<Spec> {
+        let ((default, min), key) = (self.default_width()?, self.key(pane)?);
+        let side = if self == Column::Id { Side::Left } else { Side::Right };
+        Some(Spec { key, side, default: Size::Px(default), min, max_share: 0.5 })
+    }
+
+    /// Finds the column's width in the view, for the resize helper.
+    fn width_in(self) -> Option<fn(&mut TasksView) -> &mut SideWidth> {
+        Some(match self {
+            Column::Title => return None,
+            Column::Id => |v: &mut TasksView| &mut v.columns.id,
+            Column::Status => |v: &mut TasksView| &mut v.columns.status,
+            Column::Tags => |v: &mut TasksView| &mut v.columns.tags,
+            Column::Parent => |v: &mut TasksView| &mut v.columns.parent,
+            Column::Session => |v: &mut TasksView| &mut v.columns.session,
+            Column::Updated => |v: &mut TasksView| &mut v.columns.updated,
+        })
+    }
+
+    fn edge_id(self) -> &'static str {
+        match self {
+            Column::Id => "tasks-column-edge-id",
+            Column::Title => "tasks-column-edge-title",
+            Column::Status => "tasks-column-edge-status",
+            Column::Tags => "tasks-column-edge-tags",
+            Column::Parent => "tasks-column-edge-parent",
+            Column::Session => "tasks-column-edge-session",
+            Column::Updated => "tasks-column-edge-updated",
         }
     }
 
@@ -71,31 +124,82 @@ impl Column {
             Column::Updated => Some(SortBy::Updated),
         }
     }
+}
 
-    /// The narrowest list (unzoomed px) that still shows the column, so the title keeps about 280 px. The
-    /// title and the time always show; the status icon stays in the title's cell when Status goes.
-    fn shown_from(self) -> f32 {
-        match self {
-            Column::Title | Column::Updated => 0.0,
-            Column::Status => 560.0,
-            Column::Id => 680.0,
-            Column::Session => 840.0,
-            Column::Parent => 1040.0,
-            Column::Tags => 1220.0,
+/// The widths of the table's columns, each resizable from its edge (`SideWidth`) and kept in shared.json.
+pub(super) struct ColumnWidths {
+    id: SideWidth,
+    status: SideWidth,
+    tags: SideWidth,
+    parent: SideWidth,
+    session: SideWidth,
+    updated: SideWidth,
+}
+
+impl ColumnWidths {
+    /// `place` is `page` or `pane`.
+    pub(super) fn load(place: &str) -> Self {
+        let pane = place == "pane";
+        let load = |column: Column| SideWidth::load(column.spec(pane).expect("a fixed column"));
+        ColumnWidths { id: load(Column::Id), status: load(Column::Status), tags: load(Column::Tags), parent: load(Column::Parent), session: load(Column::Session), updated: load(Column::Updated) }
+    }
+
+    fn get(&self, column: Column) -> Option<&SideWidth> {
+        match column {
+            Column::Title => None,
+            Column::Id => Some(&self.id),
+            Column::Status => Some(&self.status),
+            Column::Tags => Some(&self.tags),
+            Column::Parent => Some(&self.parent),
+            Column::Session => Some(&self.session),
+            Column::Updated => Some(&self.updated),
         }
+    }
+
+    /// The column's width, unzoomed; None for the title.
+    fn width(&self, column: Column) -> Option<f32> {
+        self.get(column)?.fixed_width()
+    }
+
+    /// The column whose edge is held, whose drag the view follows.
+    pub(super) fn held(&self) -> Option<fn(&mut TasksView) -> &mut SideWidth> {
+        Column::ALL.into_iter().find(|c| self.get(*c).is_some_and(SideWidth::resizing)).and_then(Column::width_in)
     }
 }
 
-/// The columns a list `width` px wide shows, in order. Before the first paint (0) it shows them all.
-pub(super) fn shown_columns(width: f32) -> Vec<Column> {
-    Column::ALL.into_iter().filter(|column| width <= 0.0 || width >= column.shown_from()).collect()
+/// The title never gets narrower than this while a column it can drop is shown.
+const TITLE_MIN: f32 = 240.0;
+/// A row's and the header's padding on each side.
+const ROW_PAD: f32 = 14.0;
+/// The order a narrowing list drops its columns in: what adds least first. The title and the time always show,
+/// and the status icon stays in the title's cell when Status goes.
+const DROP_ORDER: [Column; 5] = [Column::Tags, Column::Parent, Column::Session, Column::Id, Column::Status];
+
+/// The columns a list `width` px wide shows, in order, with each fixed column at `widths`: the next in
+/// `DROP_ORDER` goes while the title would get under `TITLE_MIN`. Before the first paint (0) it shows them all.
+pub(super) fn shown_columns(width: f32, widths: impl Fn(Column) -> Option<f32>) -> Vec<Column> {
+    let mut shown = Column::ALL.to_vec();
+    if width <= 0.0 {
+        return shown;
+    }
+    let room = |shown: &[Column]| width - 2.0 * ROW_PAD - CELL_GAP * (shown.len() - 1) as f32 - shown.iter().filter_map(|c| widths(*c)).sum::<f32>();
+    for column in DROP_ORDER {
+        if room(&shown) >= TITLE_MIN {
+            break;
+        }
+        shown.retain(|c| *c != column);
+    }
+    shown
 }
 
-/// A cell of the header or a row: the column's width, or what is left for the title.
-fn cell(column: Column) -> Div {
+/// Inside a fixed column's left side, clear of the header's divider.
+const CELL_PAD: f32 = 6.0;
+
+/// A row's cell at its column's width, or the rest for the title. The header draws the same width with its edge.
+fn cell(width: Option<f32>) -> Div {
     let cell = div().flex().items_center().h_full().overflow_hidden();
-    match column.width() {
-        Some(width) => cell.flex_none().w(z(width)),
+    match width {
+        Some(width) => cell.flex_none().w(z(width)).max_w(relative(0.5)).pl(z(CELL_PAD)),
         None => cell.flex_1().min_w_0(),
     }
 }
@@ -117,7 +221,7 @@ impl TasksView {
             Line::Header(_) => None,
         }));
         let empty = loaded && lines.is_empty();
-        let columns = shown_columns(self.table_width.get());
+        let columns = shown_columns(self.table_width.get(), |c| self.columns.width(c));
         let list = div()
             .id("tasks-list")
             .flex_1()
@@ -193,12 +297,14 @@ impl TasksView {
     /// Measures the list's width: when another set of columns fits, it asks for one more frame, which draws them.
     fn width_probe(&self) -> impl IntoElement {
         let width = self.table_width.clone();
+        let widths: Vec<(Column, Option<f32>)> = Column::ALL.into_iter().map(|c| (c, self.columns.width(c))).collect();
+        let at = move |c: Column| widths.iter().find(|(found, _)| *found == c).and_then(|(_, w)| *w);
         canvas(
             move |bounds, window, _| {
                 let measured = f32::from(bounds.size.width) / crate::settings::zoom();
-                let was = shown_columns(width.get());
+                let was = shown_columns(width.get(), &at);
                 width.set(measured);
-                if shown_columns(measured) != was {
+                if shown_columns(measured, &at) != was {
                     // A refresh asked for while this frame paints is dropped with it.
                     window.on_next_frame(|window, _| window.refresh());
                 }
@@ -222,7 +328,7 @@ impl TasksView {
             .items_center()
             .gap(z(CELL_GAP))
             .h(z(tokens::size::SECTION_HEADER))
-            .px(z(14.0))
+            .px(z(ROW_PAD))
             .border_b_1()
             .border_color(c("border"))
             .text_size(z(tokens::text::DETAIL))
@@ -236,7 +342,13 @@ impl TasksView {
                     .when(column == Column::Updated, |d| d.ml_auto())
                     .child(column.label())
                     .children(sorted.map(|s| ui::icon(if s.descending { Icon::ArrowDown } else { Icon::ArrowUp }, 11.0, c("foreground"))));
-                let head = cell(column).id(SharedString::from(format!("tasks-head-{}", column.label().to_lowercase()))).when(sorted.is_some(), |d| d.text_color(c("foreground")));
+                // A fixed column's header is the resize helper's box: its edge resizes the column, and the rows take its width.
+                let head = match (self.columns.get(column), column.width_in()) {
+                    (Some(width), Some(get)) => width.panel(column.edge_id(), get, cx).flex().flex_none().items_center().overflow_hidden().pl(z(CELL_PAD)).max_w(relative(0.5)),
+                    _ => cell(None),
+                }
+                .id(SharedString::from(format!("tasks-head-{}", column.label().to_lowercase())))
+                .when(sorted.is_some(), |d| d.text_color(c("foreground")));
                 // The title's name starts where the titles do, past the fold and the status.
                 let head = if column == Column::Title { head.pl(z(ui::tree::FILES.indent(0) + ui::sidebar_icons::CHEVRON + 8.0)) } else { head };
                 match column.sort() {
@@ -305,7 +417,7 @@ impl TasksView {
             ))
         };
         let finished = tree::finished(&status);
-        let title = cell(Column::Title)
+        let title = cell(None)
             .gap(z(8.0))
             // Indent and chevrons only: Hayden (t-u0z3xytq) didn't want guide lines in the Tasks list.
             .pl(z(ui::tree::FILES.indent(row.depth)))
@@ -329,7 +441,7 @@ impl TasksView {
             .when(row.total > 0, |d| d.child(div().flex_none().text_size(z(tokens::text::BODY)).font_family(mono()).text_color(c("dim")).child(format!("{}/{}", row.done, row.total))))
             .when(blocked(item, row.children), |d| d.child(ui::chip("Blocked", Some(Icon::Ban), Tone::Danger)));
         // The time and the row's actions share one slot: hovering swaps them, as in Hive.
-        let updated = cell(Column::Updated)
+        let updated = cell(self.columns.width(Column::Updated))
             .relative()
             .child(
                 div()
@@ -348,14 +460,14 @@ impl TasksView {
         let mut cells: Vec<AnyElement> = Vec::new();
         for &column in columns {
             let shown = match column {
-                Column::Id => Some(cell(column).whitespace_nowrap().text_size(z(tokens::text::BODY)).font_family(mono()).text_color(c("dim")).child(id.clone()).into_any_element()),
+                Column::Id => Some(cell(self.columns.width(column)).whitespace_nowrap().text_size(z(tokens::text::BODY)).font_family(mono()).text_color(c("dim")).child(id.clone()).into_any_element()),
                 Column::Title => title.take().map(IntoElement::into_any_element),
-                Column::Status => Some(cell(column).text_size(z(tokens::text::BODY)).text_color(c("muted")).child(super::status_label(&status)).into_any_element()),
+                Column::Status => Some(cell(self.columns.width(column)).text_size(z(tokens::text::BODY)).text_color(c("muted")).child(super::status_label(&status)).into_any_element()),
                 Column::Tags => {
                     let tags = tags_shown(item, &self.display.group);
                     let all = tags.join(", ");
                     Some(
-                        cell(column)
+                        cell(self.columns.width(column))
                             .id(SharedString::from(format!("tasks-tags-{line}")))
                             .gap(z(4.0))
                             .when(!tags.is_empty(), |d| d.tooltip(tip(all)))
@@ -365,9 +477,9 @@ impl TasksView {
                 }
                 Column::Parent => {
                     let parent_id = text(item, "parent_id");
-                    Some(cell(column).children(items.get(parent_id).map(|parent| self.parent_link(&line, parent_id, parent, cx))).into_any_element())
+                    Some(cell(self.columns.width(column)).children(items.get(parent_id).map(|parent| self.parent_link(&line, parent_id, parent, cx))).into_any_element())
                 }
-                Column::Session => Some(cell(column).children(super::session_chip(item, &self.sessions, &line)).into_any_element()),
+                Column::Session => Some(cell(self.columns.width(column)).children(super::session_chip(item, &self.sessions, &line)).into_any_element()),
                 Column::Updated => updated.take().map(IntoElement::into_any_element),
             };
             cells.extend(shown);
@@ -404,28 +516,75 @@ impl TasksView {
 
 #[cfg(test)]
 mod tests {
-    use super::{Column, Group, Sort, SortBy, shown_columns, sort_tip, tags_shown};
+    use super::{Column, Group, Side, Sort, SortBy, shown_columns, sort_tip, tags_shown};
     use serde_json::json;
+
+    fn defaults(column: Column) -> Option<f32> {
+        column.default_width().map(|(width, _)| width)
+    }
 
     #[test]
     fn a_narrower_list_drops_columns_by_how_much_they_add_and_keeps_the_title_and_time() {
         use Column::*;
-        assert_eq!(shown_columns(0.0), Column::ALL, "before the first paint");
-        assert_eq!(shown_columns(1400.0), Column::ALL);
-        assert_eq!(shown_columns(1100.0), [Id, Title, Status, Parent, Session, Updated]);
-        assert_eq!(shown_columns(900.0), [Id, Title, Status, Session, Updated]);
-        assert_eq!(shown_columns(700.0), [Id, Title, Status, Updated]);
-        assert_eq!(shown_columns(600.0), [Title, Status, Updated]);
-        assert_eq!(shown_columns(400.0), [Title, Updated]);
+        assert_eq!(shown_columns(0.0, defaults), Column::ALL, "before the first paint");
+        assert_eq!(shown_columns(1400.0, defaults), Column::ALL);
+        assert_eq!(shown_columns(1000.0, defaults), [Id, Title, Status, Parent, Session, Updated]);
+        assert_eq!(shown_columns(800.0, defaults), [Id, Title, Status, Session, Updated]);
+        assert_eq!(shown_columns(600.0, defaults), [Id, Title, Status, Updated]);
+        assert_eq!(shown_columns(500.0, defaults), [Title, Status, Updated]);
+        assert_eq!(shown_columns(400.0, defaults), [Title, Updated]);
     }
 
     #[test]
-    fn every_column_leaves_the_title_room_where_it_shows() {
+    fn a_column_dragged_wider_takes_its_room_from_the_columns_that_drop_first() {
+        use Column::*;
+        let wide_session = |c: Column| if c == Session { Some(400.0) } else { defaults(c) };
+        assert_eq!(shown_columns(1300.0, defaults), Column::ALL);
+        assert_eq!(shown_columns(1300.0, wide_session), [Id, Title, Status, Parent, Session, Updated], "Tags goes for the wider Session");
+        let narrow = |c: Column| c.default_width().map(|(_, min)| min);
+        assert_eq!(shown_columns(800.0, narrow), Column::ALL, "columns dragged to their minimum all fit");
+    }
+
+    #[test]
+    fn the_title_keeps_its_room_wherever_a_column_shows() {
         for width in (400..=1600).step_by(20).map(|w| w as f32) {
-            let shown = shown_columns(width);
-            let fixed: f32 = shown.iter().filter_map(|c| c.width()).sum::<f32>() + super::CELL_GAP * (shown.len() - 1) as f32 + 28.0;
-            assert!(width - fixed >= 240.0, "at {width} px the title gets {} px", width - fixed);
+            let shown = shown_columns(width, defaults);
+            let fixed: f32 = shown.iter().filter_map(|c| defaults(*c)).sum::<f32>() + super::CELL_GAP * (shown.len() - 1) as f32 + 2.0 * super::ROW_PAD;
+            let droppable = shown.iter().any(|c| super::DROP_ORDER.contains(c));
+            assert!(!droppable || width - fixed >= super::TITLE_MIN, "at {width} px the title gets {} px", width - fixed);
         }
+    }
+
+    #[test]
+    fn a_kept_column_width_comes_back_and_changes_which_columns_fit() {
+        crate::mods::install_check_policy();
+        crate::mods::set_shared("tasks.column.pane.tags".to_owned(), serde_json::json!({ "width": 500.0, "hidden": false }));
+        crate::mods::set_shared("tasks.column.pane.status".to_owned(), serde_json::json!({ "width": 10.0, "hidden": false }));
+        let widths = super::ColumnWidths::load("pane");
+        assert_eq!(widths.width(Column::Tags), Some(500.0));
+        assert_eq!(widths.width(Column::Status), Some(64.0), "never under the column's minimum");
+        assert_eq!(widths.width(Column::Title), None);
+        assert_eq!(super::ColumnWidths::load("page").width(Column::Tags), Some(168.0), "the page keeps its own");
+        assert!(!shown_columns(1300.0, |c| widths.width(c)).contains(&Column::Tags), "a wider Tags drops first");
+    }
+
+    #[test]
+    fn every_fixed_column_resizes_from_the_edge_it_shares_with_the_title_side_and_keeps_its_width_per_place() {
+        let mut keys = std::collections::HashSet::new();
+        for column in Column::ALL {
+            for pane in [false, true] {
+                match column.spec(pane) {
+                    None => assert_eq!(column, Column::Title, "only the title takes the rest"),
+                    Some(spec) => {
+                        assert!(keys.insert(spec.key), "{} is kept apart", spec.key);
+                        let toward_title = if column == Column::Id { Side::Left } else { Side::Right };
+                        assert!(spec.side == toward_title, "{column:?}'s edge faces the title");
+                        assert!(column.width_in().is_some());
+                    }
+                }
+            }
+        }
+        assert_eq!(keys.len(), 12);
     }
 
     #[test]

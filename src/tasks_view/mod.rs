@@ -123,6 +123,8 @@ pub struct TasksView {
     detail_width: SideWidth,
     /// How wide the list last drew, unzoomed: which of its table's columns fit (`list::shown_columns`).
     table_width: std::rc::Rc<std::cell::Cell<f32>>,
+    /// The list's table columns, each resizable from its edge.
+    columns: list::ColumnWidths,
     /// Where the menu buttons are, so their menus hang from them.
     anchors: ui::Anchors,
     new_title: Entity<InputState>,
@@ -493,6 +495,7 @@ impl TasksView {
             menu: None,
             detail_width: SideWidth::load(detail_spec(place)),
             table_width: Default::default(),
+            columns: list::ColumnWidths::load(place),
             anchors: ui::Anchors::default(),
             new_title,
             composer_noun: composer_noun(None),
@@ -1292,6 +1295,7 @@ impl Render for TasksView {
             .children(menu)
             .children(display)
             .when(self.detail_width.resizing(), |d| d.child(SideWidth::drag_listener(|v: &mut Self| &mut v.detail_width, cx)))
+            .when_some(self.columns.held(), |d, get| d.child(SideWidth::drag_listener(get, cx)))
             .into_any_element()
     }
 }

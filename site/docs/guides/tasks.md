@@ -89,7 +89,7 @@ The **Open**, **Active**, **Done** and **All** segments pick which statuses show
 
 Other words match the title or the id. Click **Filter**, or press <kbd>F</kbd>, to build the query from a menu.
 
-The list is a table: **ID**, **Title**, **Status**, **Tags**, **Parent**, **Session** and **Updated**. Click a column's header to sort by it: titles and names A to Z, **Updated** newest first. Click it again to reverse the order, and a third time to go back to the work order. Tasks stay under their parents, and each level sorts on its own. A narrow list drops **Tags** first, then **Parent**, **Session**, **ID** and **Status**. The tab keeps its sort across a restart.
+The list is a table: **ID**, **Title**, **Status**, **Tags**, **Parent**, **Session** and **Updated**. Click a column's header to sort by it: titles and names A to Z, **Updated** newest first. Click it again to reverse the order, and a third time to go back to the work order. Tasks stay under their parents, and each level sorts on its own. Drag the line between two headers to resize a column, and double-click it to go back to the default width. The Tasks page and a Tasks pane each keep their own widths. A narrow list drops **Tags** first, then **Parent**, **Session**, **ID** and **Status**. The tab keeps its sort across a restart.
 
 ## Use the board
 

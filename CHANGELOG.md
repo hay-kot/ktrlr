@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Tasks
+
+#### Features
+
+- The Tasks list is a table with ID, Title, Status, Tags, Parent, Session and Updated columns. Click a header to sort by it, again to reverse, and a third time to go back to the work order. Tasks stay under their parents, and a tab keeps its sort. Drag a header's edge to resize a column; the width is kept. A narrow list drops the less useful columns first.
+
 ## [0.1.250] - 2026-12-11
 
 ### Sessions
