@@ -7,6 +7,8 @@ description: Pick a dark and a light theme, use a shipped Neovim theme such as G
 
 A theme sets the colours of the terminals, the panels and the code in Drive, diffs and conversations.
 
+![Settings > Look with Gruvbox Dark picked: the Dark row has Hive, Graphite, Ink, Moss, Atom One Dark, Catppuccin Mocha, Dracula, Gruvbox Dark, Kanagawa, Nord, Rose Pine, Solarized Dark and Tokyo Night, and the Light row has their light themes.](../assets/shots/shot-themes-settings.webp)
+
 ## Pick a theme
 
 ktrlr keeps one theme for dark mode and one for light mode.
@@ -32,6 +34,8 @@ In the command palette, **Theme: <name>** sets the theme for the current mode.
 | Rose Pine | Rose Pine Dawn |
 | Kanagawa | |
 | Solarized Dark | Solarized Light |
+
+![The same Rust code block in a Drive document in eight dark themes: Gruvbox Dark, Catppuccin Mocha, Tokyo Night, Dracula, Nord, Rose Pine, Kanagawa and Solarized Dark.](../assets/shots/shot-themes-code.webp)
 
 The files from Atom One Dark down are in `themes/` in your config home. Their code colours follow each theme's Neovim version. ktrlr changes a colour only where it falls under a contrast floor: 4.5:1 for text, 3:1 for code colours, 2.5:1 for comments.
 
