@@ -21496,7 +21496,14 @@ export default class TestSettings extends Settings {
                 std::fs::read_to_string(&path).unwrap_or_default(),
             )
         });
-        assert!(!settings_order(cx), "{steps}\n{}", settings_tree(cx));
+        let tree = settings_tree(cx);
+        let settings_view = cx.update(|_, cx| {
+            let copy = &view.read(cx).copies["overlay:settings"];
+            let script = copy.root.as_ref().unwrap().read(cx).content().clone().downcast::<ktrlr_shell::ScriptView>().unwrap();
+            let script = script.read(cx);
+            format!("settings copy {}: build error {:?}, dirty {}, snapshot changed {}", copy.id, script.build_error(), script.is_dirty(), crate::mods::snapshot_changed(copy.id))
+        });
+        assert!(!settings_order(cx), "{steps}\n{settings_view}\n{tree}");
 
         let shipped = super::layout_path("main");
         let shipped_text = source.replace(r#""default":false,"set""#, r#""default":true,"set""#);
