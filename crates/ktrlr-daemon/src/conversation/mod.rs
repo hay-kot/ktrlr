@@ -1312,6 +1312,12 @@ pub(crate) fn resume_line(inner: &Inner, session: &Session, command: &str, id: &
     has_transcript(inner, session, agent, id).then(|| agent.adapter().terminal_line(command, id))
 }
 
+/// The line that starts a new conversation of `command` under `id`, for an agent that takes its id up front (claude,
+/// pi). None for any other program.
+pub(crate) fn fresh_line(command: &str, id: &str) -> Option<String> {
+    Agent::named(&program(command))?.adapter().fresh_line(command, id)
+}
+
 /// The line an extra agent terminal starts with, and the conversation id it gives the agent: claude and pi start a new
 /// conversation under a new id, so its conversation view never resumes another agent's in the same folder. None for
 /// any other program: codex picks its own thread id.

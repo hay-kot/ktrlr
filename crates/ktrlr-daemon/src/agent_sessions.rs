@@ -715,7 +715,15 @@ pub(crate) fn spawn_terminals(inner: &Arc<Inner>, session: &Session, prompt: Opt
     // An agent in the conversation view runs as the daemon's own process (`conversation::resume`), not in a terminal.
     if let Some(agent) = session.launch.agent.as_ref().filter(|_| AgentView::of(&session.props) != AgentView::Conversation) {
         let wired = wired_agent(inner, agent, log);
-        specs.push(run_spec(inner, session, Some(&token), &agent_name(agent), Role::Agent, agent_argv(&shell, &crate::conversation::with_terminal_flags(&wired), prompt)));
+        let (line, id) = main_agent_line(inner, session, &wired, |_| false);
+        let mut spec = run_spec(inner, session, Some(&token), &agent_name(agent), Role::Agent, agent_argv(&shell, &crate::conversation::with_terminal_flags(&line), prompt));
+        if let Some(id) = &id {
+            spec.labels.insert(AGENT_SESSION_LABEL.to_owned(), id.clone());
+        }
+        if id != session.agent_session_id {
+            hold_main_conversation(inner, &session.id, id);
+        }
+        specs.push(spec);
     }
     specs.extend(session.launch.terminals.iter().map(|name| {
         let argv = session.launch.commands.get(name).map(|command| agent_argv(&shell, command, None)).unwrap_or_default();
@@ -733,6 +741,35 @@ pub(crate) fn spawn_terminals(inner: &Arc<Inner>, session: &Session, prompt: Opt
         }
     }
     failed
+}
+
+/// The line the session's main terminal agent starts with, and the conversation id its slot holds after it (rule 1 and 2
+/// of the resume model, t-c1l39iu1). It continues the slot's conversation when its transcript exists and no running
+/// agent holds it. Otherwise it starts a new one without a word: under the slot's id when the agent never wrote it,
+/// else under a new id, for an agent that takes its id up front (claude, pi). An agent that picks its own id (codex,
+/// ACP) starts as it is until it holds one, since guessing it from the folder could take another agent's.
+fn main_agent_line(inner: &Inner, session: &Session, command: &str, held_elsewhere: impl Fn(&str) -> bool) -> (String, Option<String>) {
+    let held = session.agent_session_id.as_deref().filter(|id| !held_elsewhere(id));
+    if let Some(id) = held {
+        if let Some(line) = crate::conversation::resume_line(inner, session, command, id) {
+            return (line, Some(id.to_owned()));
+        }
+        if let Some(line) = crate::conversation::fresh_line(command, id) {
+            return (line, Some(id.to_owned()));
+        }
+    }
+    match crate::conversation::launch_line(command) {
+        Some((line, id)) => (line, Some(id)),
+        None => (command.to_owned(), held.map(str::to_owned)),
+    }
+}
+
+/// Keeps `id` as the conversation of the session's main agent.
+fn hold_main_conversation(inner: &Arc<Inner>, session: &str, id: Option<String>) {
+    let Some(id) = id else { return };
+    if let Err(e) = update_record(inner, session, None, move |s| s.agent_session_id = Some(id)) {
+        tracing::warn!(session, "cannot keep the main agent's conversation id: {}", e.message);
+    }
 }
 
 /// The agent's command with this machine's `agent_wiring` added, for a process that has no run log.
@@ -785,8 +822,10 @@ fn start_terminals(inner: &Arc<Inner>, session: &Session, prompt: Option<&str>) 
     let terminals = live_terminals(inner, session);
     let view = {
         let mut state = inner.state();
+        // The start may have given the main agent a conversation id: publish the record as stored.
+        let session = state.sessions.get(&session.id).unwrap_or_else(|_| session.clone());
         state.live.terminals.insert(session.id.clone(), terminals);
-        publish(&mut state, session, "session.updated")
+        publish(&mut state, &session, "session.updated")
     };
     if !failed.is_empty() {
         return Err(RpcError::new(ErrorKind::Unavailable, format!("session {} started without some terminals: {}", session.id, failed.join("; ")))
@@ -1053,12 +1092,18 @@ fn open(inner: &Arc<Inner>, input: &SessionOpenIn) -> Result<SessionOpenOut, Rpc
                     .as_deref()
                     .filter(|id| !holds_conversation(&session, &taken, extra_agent, id))
                     .and_then(|id| Some((crate::conversation::resume_line(inner, &session, agent, id)?, id.to_owned())));
+                // Beside a running agent it is a new extra; otherwise it is the main agent, which continues its slot.
                 let line = match resumed.or_else(|| extra_agent.then(|| crate::conversation::launch_line(agent)).flatten()) {
                     Some((line, id)) => {
                         launch_id = Some(id);
                         line
                     }
-                    None => agent.to_owned(),
+                    None if extra_agent => agent.to_owned(),
+                    None => {
+                        let (line, id) = main_agent_line(inner, &session, agent, |id| holds_conversation(&session, &taken, false, id));
+                        launch_id = id;
+                        line
+                    }
                 };
                 (agent_name(agent), Role::Agent, agent_argv(&login_shell(), &crate::conversation::with_terminal_flags(&line), None))
             }
@@ -1093,6 +1138,9 @@ fn open(inner: &Arc<Inner>, input: &SessionOpenIn) -> Result<SessionOpenOut, Rpc
         spec.labels.insert(AGENT_SLOT_LABEL.to_owned(), EXTRA_AGENT_SLOT.to_owned());
     }
     if let Some(id) = launch_id.filter(|_| role == Role::Agent) {
+        if !extra_agent && input.argv.is_empty() && session.agent_session_id.as_deref() != Some(id.as_str()) {
+            hold_main_conversation(inner, &active.id, Some(id.clone()));
+        }
         spec.labels.insert(AGENT_SESSION_LABEL.to_owned(), id);
     }
     if let Some(agent) = input.agent.as_deref().map(str::trim).filter(|a| role == Role::Agent && !input.argv.is_empty() && !a.is_empty()) {
@@ -1113,6 +1161,7 @@ fn open(inner: &Arc<Inner>, input: &SessionOpenIn) -> Result<SessionOpenOut, Rpc
     };
     let terminals = live_terminals(inner, &active);
     let mut state = inner.state();
+    let active = state.sessions.get(&active.id).unwrap_or(active);
     state.live.terminals.insert(active.id.clone(), terminals);
     Ok(SessionOpenOut { session: publish(&mut state, &active, "session.updated"), terminal: Some(address), conversation: None })
 }

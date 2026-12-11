@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Improvements
+
+- Start and Start agent continue the agent's conversation in a coding session, in its terminal as in Conversation View. A terminal agent used to start a new conversation each time. A second agent beside a running one still starts a new conversation.
+
 ## [0.1.238] - 2026-12-10
 
 ### Chats

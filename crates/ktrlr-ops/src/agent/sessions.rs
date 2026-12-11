@@ -735,7 +735,8 @@ impl Op for SessionOpen {
         guidance: "Start one terminal in the session's checkout, with the session's labels and environment, and mark a stopped session active. \
                    terminal agent starts the session's agent command (the one it was created with, else claude) with no prompt, in the view agents.open_in sets for its program: \
                    in the conversation view it gets no terminal, and the answer names its conversation instead. \
-                   Beside a main agent that runs (in its terminal or its conversation) it is an extra agent, named claude-2 and so on; \
+                   As the main agent it continues the session's conversation (agent_session_id) when its transcript exists, and starts a new one under that id or a new id otherwise; \
+                   Beside a main agent that runs (in its terminal or its conversation) it is an extra agent, named claude-2 and so on, with a new conversation; \
                    a main agent left in the conversation view with nothing running it (a stopped session, a restarted daemon) opens again instead, with its conversation. \
                    terminal shell starts a new shell, named shell, then shell-2, shell-3 and so on: unique among the session's terminals. \
                    Any other terminal is the name of one of the session's launch terminals. \

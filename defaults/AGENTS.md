@@ -1989,6 +1989,12 @@ command line, which the app sends): its conversation view runs that agent,
 keeps its command in the session, and its terminal comes back with it. Without
 `agent`, the terminal's name names the program.
 
+A session's main agent keeps one conversation id (`agent_session_id`) from its
+first start: claude and pi start on an id ktrlr gives them, codex and ACP agents
+on the one they report. `session.start` and `session.open agent` continue it
+when its transcript exists, in the terminal or the conversation view, and start
+new under that id otherwise.
+
 Each agent terminal of a coding session has its own conversation. Every daemon
 `conversation.*` op that names a session also takes `terminal`, the agent
 terminal's name (`pi-2`, `--terminal pi-2` in ktrl); without it, it is the

@@ -400,6 +400,12 @@ impl Conn {
     }
 }
 
+/// The conversation id the session's main agent slot holds: the id a terminal claude or pi started under, so a
+/// transcript a test writes for it is the one the agent would have written.
+fn held_conversation(conn: &mut Conn, session: &str) -> String {
+    conn.call("session.show", json!({"session": session})).unwrap()["agent_session_id"].as_str().expect("the main agent holds a conversation id").to_owned()
+}
+
 /// `session.create` that answers when the create has ended, as it did before it was async.
 /// Replies qualify this machine's ids as `local/<id>`. Core labels, `KTRLR_SESSION` and stores keep the bare id.
 fn bare(id: &str) -> &str {
@@ -9069,6 +9075,57 @@ fn an_agent_opened_with_resume_continues_its_conversation_when_no_running_agent_
     }
 }
 
+/// The resume model (t-c1l39iu1, rules 1 and 2): a terminal agent's slot holds a conversation id from its first start,
+/// and Start and "Start agent" continue it. With no transcript yet the agent starts a new conversation under the same id,
+/// without a note; beside a running agent, opening one is a new extra; an agent that picks its own id starts as it is.
+#[test]
+fn a_terminal_agent_keeps_its_conversation_id_and_start_and_start_agent_continue_it() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    watch_from_the_start(&mut conn);
+    let folder = h.folder("slot");
+    let bin = h.dir.path().join("bin");
+    let claude = executable(&bin.join("claude"), STUB_CLAUDE);
+    let id = create_id(&mut conn, json!({"name": "slot", "path": folder, "agent": claude.to_string_lossy(), "prompt": "go"}));
+    let running = |t: &Terminal| !matches!(t.state.as_str(), "ended" | "finished");
+    let main = |h: &Harness| h.fake.terminals().into_iter().filter(|t| t.labels["ktrlr.role"] == "agent" && t.labels["ktrlr.terminal"] == "claude" && running(t)).last().unwrap();
+
+    let first = main(&h);
+    let held = conn.call("session.show", json!({"session": id})).unwrap()["agent_session_id"].as_str().expect("the main agent's slot holds an id").to_owned();
+    let line = first.argv.join(" ");
+    assert!(line.contains(&format!("--session-id {held}")) && line.contains("go"), "the agent starts on the slot's id with its prompt: {line}");
+    assert_eq!(first.labels.get("ktrlr.agent_session"), Some(&held));
+
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    let started = conn.call("session.start", json!({"session": id})).unwrap();
+    assert_eq!(started["agent_session_id"], held.as_str(), "{started}");
+    assert!(started["props"].get("ktrlr.note").is_none(), "a new conversation under the same id needs no note: {started}");
+    let line = main(&h).argv.join(" ");
+    assert!(line.contains(&format!("--session-id {held}")) && !line.contains("--resume"), "the agent wrote nothing yet, so it starts anew on the same id: {line}");
+
+    let project = h.paths.data_home.join("claude/projects").join(folder.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "-"));
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join(format!("{held}.jsonl")), "").unwrap();
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    conn.call("session.start", json!({"session": id})).unwrap();
+    assert!(main(&h).argv.join(" ").contains(&format!("--resume {held}")), "Start continues the conversation: {:?}", main(&h).argv);
+
+    let extra = conn.call("session.open", json!({"session": id, "terminal": "agent"})).unwrap();
+    let extra = h.fake.terminals().into_iter().find(|t| extra["terminal"].as_str().unwrap().ends_with(&t.address)).unwrap();
+    assert_eq!(extra.labels["ktrlr.terminal"], "claude-2", "beside a running agent it is an extra");
+    assert!(extra.argv.join(" ").contains("--session-id") && !extra.argv.join(" ").contains(&held), "with a new conversation: {:?}", extra.argv);
+
+    h.fake.exit(&main(&h).address, 0);
+    conn.call("session.open", json!({"session": id, "terminal": "agent"})).unwrap();
+    let reopened = main(&h);
+    assert!(reopened.argv.join(" ").contains(&format!("--resume {held}")), "Start agent continues the main slot: {:?}", reopened.argv);
+    assert_eq!(reopened.labels.get("ktrlr.agent_slot").map(String::as_str), Some("main"));
+
+    let codex = executable(&bin.join("codex"), STUB_CODEX);
+    let cx = create_id(&mut conn, json!({"name": "cx", "path": h.folder("cx"), "agent": codex.to_string_lossy()}));
+    assert_eq!(conn.call("session.show", json!({"session": cx})).unwrap()["agent_session_id"], Value::Null, "codex picks its own thread: nothing is made up");
+}
+
 #[test]
 fn an_extra_agent_terminal_has_its_own_conversation_that_survives_a_daemon_restart() {
     let mut h = Harness::start();
@@ -9084,7 +9141,7 @@ fn an_extra_agent_terminal_has_its_own_conversation_that_survives_a_daemon_resta
     let extra = agent(&h, "claude-2").unwrap();
     let launched = extra.labels["ktrlr.agent_session"].clone();
     assert!(extra.argv.join(" ").contains(&format!("--session-id {launched}")), "the extra claude starts on its own id: {:?}", extra.argv);
-    assert!(!main.argv.join(" ").contains("--session-id") && !main.labels.contains_key("ktrlr.agent_session"), "the main agent starts as before: {:?}", main.argv);
+    assert!(!main.argv.join(" ").contains(&launched), "the main agent keeps its own conversation: {:?}", main.argv);
 
     let mut sub = h.conn();
     sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
@@ -9280,7 +9337,7 @@ fn the_permission_mode_survives_switches_both_ways_and_the_conversation_changes_
     // In its terminal the person moved claude to plan mode (Shift+Tab); claude wrote that into its transcript.
     let project = h.paths.data_home.join("claude/projects").join(folder.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "-"));
     std::fs::create_dir_all(&project).unwrap();
-    let conversation = "c0ffee00-0000-4000-8000-000000000001";
+    let conversation = held_conversation(&mut conn, &id);
     let transcript = |mode: &str| {
         [json!({"type": "permission-mode", "permissionMode": "bypassPermissions"}), json!({"type": "user", "permissionMode": mode, "message": {"role": "user", "content": "hi"}})]
             .map(|r| r.to_string())
@@ -9402,7 +9459,7 @@ fn the_model_and_effort_survive_switches_both_ways_and_the_conversation_changes_
     // In its terminal the person ran /model; claude wrote the model it answered with into its transcript.
     let project = h.paths.data_home.join("claude/projects").join(folder.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "-"));
     std::fs::create_dir_all(&project).unwrap();
-    let conversation = "c0ffee00-0000-4000-8000-000000000002";
+    let conversation = held_conversation(&mut conn, &id);
     let transcript =
         [json!({"type": "user", "message": {"role": "user", "content": "hi"}}), json!({"type": "assistant", "message": {"model": "claude-opus-4-8", "content": []}})].map(|r| r.to_string()).join("\n");
     std::fs::write(project.join(format!("{conversation}.jsonl")), transcript).unwrap();
@@ -9650,19 +9707,20 @@ fn a_pi_session_takes_its_history_from_pis_session_file_runs_in_rpc_mode_and_mov
     let pi = executable(&bin.join("pi"), STUB_PI);
     let view = create(&mut conn, json!({"name": "pi-conv", "path": folder, "agent": pi.to_string_lossy()})).unwrap();
     let id = view["id"].as_str().unwrap().to_owned();
+    let conv = held_conversation(&mut conn, &id);
 
     // pi ran in the terminal and saved its session under the folder's name: <path with / as ->, between -- and --.
     let sessions = h.paths.data_home.join("pi/sessions").join(format!("--{}--", folder.trim_start_matches('/').replace('/', "-")));
     std::fs::create_dir_all(&sessions).unwrap();
     let history = [
-        json!({"type":"session","version":3,"id":"conv1","cwd":folder}),
+        json!({"type":"session","version":3,"id":conv,"cwd":folder}),
         json!({"type":"message","id":"a","parentId":null,"message":{"role":"user","content":"earlier question","timestamp":1}}),
         json!({"type":"message","id":"b","parentId":"a","message":{"role":"assistant","content":[{"type":"text","text":"earlier answer"}],"timestamp":2}}),
     ];
-    std::fs::write(sessions.join("2026-12-07T07-00-00-000Z_conv1.jsonl"), history.iter().map(|r| format!("{r}\n")).collect::<String>()).unwrap();
+    std::fs::write(sessions.join(format!("2026-12-07T07-00-00-000Z_{conv}.jsonl")), history.iter().map(|r| format!("{r}\n")).collect::<String>()).unwrap();
 
     let switched = conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
-    assert_eq!((switched["view"].as_str(), switched["agent"].as_str(), switched["agent_session_id"].as_str()), (Some("conversation"), Some("pi"), Some("conv1")), "{switched}");
+    assert_eq!((switched["view"].as_str(), switched["agent"].as_str(), switched["agent_session_id"].as_str()), (Some("conversation"), Some("pi"), Some(conv.as_str())), "{switched}");
     let texts: Vec<&str> = switched["items"].as_array().unwrap().iter().map(|i| i["text"].as_str().unwrap()).collect();
     assert_eq!(texts, ["earlier question", "earlier answer"], "the history comes from pi's session file");
     assert!(h.fake.terminals().iter().all(|t| t.labels["ktrlr.role"] != "agent"), "the agent terminal closed");
@@ -9682,12 +9740,12 @@ fn a_pi_session_takes_its_history_from_pis_session_file_runs_in_rpc_mode_and_mov
     let tool = &done["items"][3]["tool"];
     assert_eq!((tool["name"].as_str(), tool["status"].as_str(), tool["output"].as_str()), (Some("bash"), Some("done"), Some("a.txt")));
     let args = std::fs::read_to_string(bin.join("pi.args")).unwrap();
-    assert!(args.contains("--session-id conv1 --mode rpc"), "{args}");
+    assert!(args.contains(&format!("--session-id {conv} --mode rpc")), "{args}");
 
     let back = conn.call("conversation.switch", json!({"session": id, "view": "terminal"})).unwrap();
     assert_eq!((back["view"].as_str(), back["status"].as_str()), (Some("terminal"), Some("stopped")));
     let agent = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent").expect("the agent terminal is back");
-    assert!(agent.argv.iter().any(|a| a.contains("pi --session-id conv1")), "{:?}", agent.argv);
+    assert!(agent.argv.iter().any(|a| a.contains(&format!("pi --session-id {conv}"))), "{:?}", agent.argv);
 }
 
 /// A short claude conversation, in the records claude writes, with content made up for the test: one question, a Write
@@ -9787,7 +9845,8 @@ fn session_switch_moves_a_terminal_view_session_to_pi_and_starts_pi_resumed_on_t
     let claude = executable(&bin.join("claude"), STUB_CLAUDE);
     let pi = executable(&bin.join("pi"), STUB_PI);
     let id = create_id(&mut conn, json!({"name": "swap-terminal", "path": folder, "agent": claude.to_string_lossy()}));
-    let claude_id = "11111111-2222-4333-8444-555555555555";
+    let claude_id = held_conversation(&mut conn, &id);
+    let claude_id = claude_id.as_str();
     let claude_file = claude_project(&h, &folder).join(format!("{claude_id}.jsonl"));
     std::fs::write(&claude_file, claude_conversation(claude_id, &folder)).unwrap();
     assert!(h.fake.terminals().iter().any(|t| t.labels["ktrlr.terminal"] == "claude"), "claude runs in a terminal");
@@ -9907,7 +9966,8 @@ fn session_switch_moves_a_terminal_view_session_to_codex_and_starts_codex_resume
     let claude = executable(&bin.join("claude"), STUB_CLAUDE);
     let codex = executable(&bin.join("codex"), STUB_CODEX_RESUME);
     let id = create_id(&mut conn, json!({"name": "swap-codex-terminal", "path": folder, "agent": claude.to_string_lossy()}));
-    let claude_id = "11111111-2222-4333-8444-555555555555";
+    let claude_id = held_conversation(&mut conn, &id);
+    let claude_id = claude_id.as_str();
     std::fs::write(claude_project(&h, &folder).join(format!("{claude_id}.jsonl")), claude_conversation(claude_id, &folder)).unwrap();
 
     let switched = conn.call("session.switch", json!({"session": id, "to": codex.to_string_lossy()})).unwrap();
@@ -10123,7 +10183,8 @@ fn session_switch_hands_a_terminal_view_session_off_by_typing_the_summary_once_t
     let claude = handoff_claude(&bin, "SUMMARY-FOR-THE-TERMINAL");
     let gemini = executable(&bin.join("gemini"), STUB_ACP);
     let id = create_id(&mut conn, json!({"name": "handoff-terminal", "path": folder, "agent": claude.to_string_lossy()}));
-    let claude_id = "11111111-2222-4333-8444-555555555555";
+    let claude_id = held_conversation(&mut conn, &id);
+    let claude_id = claude_id.as_str();
     std::fs::write(claude_project(&h, &folder).join(format!("{claude_id}.jsonl")), claude_conversation(claude_id, &folder)).unwrap();
 
     let switched = conn.call("session.switch", json!({"session": id, "to": gemini.to_string_lossy()})).unwrap();
