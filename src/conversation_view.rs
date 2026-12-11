@@ -102,12 +102,14 @@ const RUN_INSET: f32 = sidebar_icons::CHEVRON + space::ROW;
 /// The space above the row of `kind`, after a row of `prev` (`None` for the first). `same_run` says both are cards
 /// of one open run.
 fn gap_before(prev: Option<&str>, kind: &str, same_run: bool) -> f32 {
-    match prev {
+    let gap = match prev {
         None => space::TOP,
         Some(_) if same_run => space::TIGHT,
         Some(prev) if prev == "user" || kind == "user" => space::TURN,
         Some(_) => space::BLOCK,
-    }
+    };
+    // A reply's action row is empty room until hovered, so it stands in for most of the gap under the reply.
+    if prev == Some("assistant") { (gap - REPLY_ACTIONS - space::TIGHT).max(space::TIGHT) } else { gap }
 }
 /// Lines of a tool's output shown before "Show all", and of a diff or a new file shown in a card.
 const CLIPPED_LINES: usize = 10;
@@ -119,6 +121,8 @@ const CARD_CAP: f32 = 400.0;
 const CAP_BAR_ROOM: f32 = 12.0;
 /// The hover group of an assistant reply, whose copy buttons show only while it is hovered.
 const REPLY_GROUP: &str = "conversation-reply";
+/// The height of the row of copy actions under each assistant reply.
+const REPLY_ACTIONS: f32 = 24.0;
 
 pub struct ConversationView {
     session: String,
@@ -142,6 +146,8 @@ pub struct ConversationView {
     unknown_warned: Option<String>,
     /// The scroll of each capped card, by its key: a card keeps its place while the feed draws it again.
     scrolls: std::cell::RefCell<std::collections::HashMap<String, ScrollHandle>>,
+    /// The focus of each reply's two copy actions (Markdown, plain text), by item id, so Tab reaches them.
+    reply_focus: std::cell::RefCell<std::collections::HashMap<String, [FocusHandle; 2]>>,
     /// The card of each open agent question, by request. It holds the person's picks until the agent takes them.
     questions: std::collections::HashMap<String, Entity<QuestionCard>>,
     /// The note field of each open plan card, by request: what Keep planning tells the agent.
@@ -782,6 +788,7 @@ impl ConversationView {
             open: HashSet::new(),
             unknown_warned: None,
             scrolls: Default::default(),
+            reply_focus: Default::default(),
             questions: std::collections::HashMap::new(),
             plan_notes: std::collections::HashMap::new(),
             list,
@@ -1314,31 +1321,59 @@ impl ConversationView {
         crate::address::machine(&self.session).map(str::to_owned)
     }
 
-    /// The agent's reply, with copy buttons in its corner that show on hover: the Markdown as written, and plain text.
+    /// The agent's reply, with its copy actions on a row of their own under it: the Markdown as written, and plain
+    /// text. The row keeps its room at rest and only fades in, on hover or when Tab reaches one of its buttons, so it
+    /// never covers the reply's words and showing it moves nothing.
     fn render_reply(&self, id: &str, markdown: String, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let plain = markdown_to_plain(&markdown);
         let body = crate::markdown::Body::new(format!("conversation-answer-{id}"), markdown.clone())
             .from_machine(self.machine())
             .long_form(crate::markdown::reader::settings_for(crate::markdown::reader::Surface::Conversation));
+        let [copy_focus, plain_focus] = self.reply_focus.borrow_mut().entry(id.to_owned()).or_insert_with(|| [cx.focus_handle().tab_stop(true), cx.focus_handle().tab_stop(true)]).clone();
+        let focused = copy_focus.is_focused(window) || plain_focus.is_focused(window);
+        let copy = ui::copy_button::copy_button(format!("reply-{id}"), markdown.into(), window, cx)
+            .track_focus(&copy_focus)
+            .focus_visible(|s| s.bg(c("hover")))
+            .role(gpui::Role::Button)
+            .aria_label("Copy reply as Markdown");
         let plain_button = div()
             .id(SharedString::from(format!("conversation-copy-plain-{id}")))
+            .debug_selector({
+                let selector = format!("conversation-copy-plain-{id}");
+                move || selector.clone()
+            })
+            .track_focus(&plain_focus)
+            .role(gpui::Role::Button)
+            .aria_label("Copy reply as plain text")
             .flex()
             .flex_none()
             .items_center()
-            .h(z(24.0))
+            .h(z(REPLY_ACTIONS))
             .px(z(6.0))
             .rounded(z(tokens::radius::MD))
             .cursor_pointer()
             .text_size(z(tokens::text::DETAIL))
             .text_color(c("muted"))
             .hover(|s| s.bg(c("hover")))
+            .focus_visible(|s| s.bg(c("hover")))
             .tooltip(ui::tip("Copy as plain text"))
             .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(plain.clone())))
             .child("Plain text");
-        let buttons = ui::hover_only(div().absolute().top_0().right_0().flex().items_center().gap(z(space::HAIR)).rounded(z(tokens::radius::MD)).bg(c("surface")), REPLY_GROUP)
-            .child(ui::copy_button::copy_button(format!("reply-{id}"), markdown.into(), window, cx))
-            .child(plain_button);
-        div().relative().w_full().group(REPLY_GROUP).child(body).child(buttons).into_any_element()
+        let row = div()
+            .id(SharedString::from(format!("conversation-reply-actions-{id}")))
+            .flex()
+            .items_center()
+            .gap(z(space::HAIR))
+            .h(z(REPLY_ACTIONS))
+            .mt(z(space::TIGHT))
+            // The copy icon sits centred in its square: pull the square out so the icon lines up with the text's edge.
+            .ml(z(-5.0));
+        let row = if focused { row } else { ui::hover_only(row, REPLY_GROUP) }.child(copy).child(plain_button);
+        let answer = div().debug_selector({
+            let selector = format!("conversation-answer-{id}");
+            move || selector.clone()
+        });
+        div().w_full().flex().flex_col().group(REPLY_GROUP).child(answer.child(body)).child(row).into_any_element()
     }
 
     /// How wide the bubble's text needs to be, or `None` for as wide as the lane allows (an open paste).
@@ -3337,9 +3372,10 @@ mod tests {
 
     #[test]
     fn a_persons_message_has_the_same_space_above_and_below() {
-        assert_eq!(gap_before(Some("assistant"), "user", false), gap_before(Some("user"), "assistant", false));
+        let reply_actions = super::REPLY_ACTIONS + super::space::TIGHT;
+        assert_eq!(gap_before(Some("assistant"), "user", false) + reply_actions, gap_before(Some("user"), "assistant", false), "the reply's action row is part of the room under it");
         assert_eq!(gap_before(Some("user"), "tool", false), super::space::TURN, "a run right after the message keeps the turn gap");
-        assert_eq!(gap_before(Some("assistant"), "tool", false), super::space::BLOCK);
+        assert_eq!(gap_before(Some("assistant"), "tool", false), super::space::TIGHT, "the action row already gives more than a block's room");
         assert_eq!(gap_before(Some("tool"), "tool", true), super::space::TIGHT);
         assert_eq!(gap_before(None, "user", false), super::space::TOP);
     }
@@ -3788,6 +3824,45 @@ mod tests {
         let items = cx.debug_bounds("conversation-items").expect("the transcript drawn");
         let composer = cx.debug_bounds("conversation-composer-area").expect("the composer drawn");
         assert_eq!(items.bottom(), composer.top(), "between turns the transcript still runs to the composer's edge");
+    }
+
+    #[gpui::test]
+    fn a_replys_copy_actions_sit_under_its_text_and_never_cover_it(cx: &mut gpui::TestAppContext) {
+        use crate::daemon;
+        use gpui::AppContext as _;
+        cx.update(gpui_base::init);
+        let session = "s-reply-actions-test";
+        let long = "The banner reads **Retry-After** now, and the form maps a 429 to its own message. ".repeat(6);
+        daemon::set_conversation(
+            session,
+            None,
+            json!({"view": "conversation", "agent": "claude", "status": "idle",
+                   "items": [{"id": "u1", "kind": "user", "text": "Is the 429 handled?"}, {"id": "a1", "kind": "assistant", "text": long}, {"id": "u2", "kind": "user", "text": "Thanks"}]}),
+        );
+        let (pane, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| super::ConversationView::from_props(&json!({"session": session}), window, cx));
+            Pane(view)
+        });
+        redraw(cx);
+        let answer = cx.debug_bounds("conversation-answer-a1").expect("the reply drawn");
+        let copy = cx.debug_bounds("copy-reply-a1").expect("Copy keeps its place while hidden");
+        let plain = cx.debug_bounds("conversation-copy-plain-a1").expect("Plain text keeps its place while hidden");
+        for (name, action) in [("Copy", copy), ("Plain text", plain)] {
+            assert!(!answer.intersects(&action), "{name} {action:?} covers the reply's text {answer:?}");
+            assert!(action.top() >= answer.bottom(), "{name} sits under the reply: {action:?} vs {answer:?}");
+        }
+
+        cx.simulate_mouse_move(answer.center(), None, gpui::Modifiers::none());
+        redraw(cx);
+        assert_eq!(cx.debug_bounds("conversation-answer-a1"), Some(answer), "hovering the reply never moves its text");
+        assert_eq!(cx.debug_bounds("copy-reply-a1"), Some(copy), "hovering shows the actions where they already were");
+
+        let view = pane.read_with(cx, |p, _| p.0.clone());
+        let [_, plain_focus] = view.read_with(cx, |v, _| v.reply_focus.borrow()["a1"].clone());
+        cx.update(|window, cx| window.focus(&plain_focus, cx));
+        redraw(cx);
+        crate::ui::switch::tests::press(cx, "enter");
+        assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some(super::markdown_to_plain(&long).as_str()), "Enter on the focused Plain text copies the reply as plain text");
     }
 
     fn open_card(view: &gpui::Entity<super::ConversationView>, cx: &mut gpui::VisualTestContext, id: &str, all: &str) {

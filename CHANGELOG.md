@@ -8,6 +8,12 @@
 
 - Conversation View agents start again when the ktrl daemon starts after a computer restart, with no click on them. Before, they started only when you opened them.
 
+### Chats
+
+#### Fixes
+
+- In the conversation view, an agent reply's **Copy** and **Plain text** buttons sit on their own row under the reply and no longer cover its first line. The row shows when you hover the reply or Tab to one of its buttons, and nothing moves when it shows.
+
 ## [0.1.261] - 2026-12-11
 
 ### Sessions
