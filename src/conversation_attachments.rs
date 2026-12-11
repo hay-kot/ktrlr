@@ -9,9 +9,13 @@ use std::path::{Path, PathBuf};
 use base64::Engine as _;
 use serde_json::{Value, json};
 
-/// `conversation.attach`'s limit for one file (the daemon's `MAX_FILE_BYTES`), checked here so a big file is refused
-/// before it is read and sent.
-pub const MAX_FILE: u64 = 8 * 1024 * 1024;
+/// `conversation.attach`'s limit for one file it puts together from parts (the daemon's `MAX_TOTAL_BYTES`), checked
+/// here so a big file is refused before it is read and sent.
+pub const MAX_FILE: u64 = 1024 * 1024 * 1024;
+
+/// The bytes of one `conversation.attach` call: under the daemon's 8 MiB a call, and small enough that each call over
+/// a slow link to another machine stays short.
+const PART: usize = 4 * 1024 * 1024;
 
 /// What the composer's chips hold for one file. Its bytes stay on this computer until the message is sent.
 #[derive(Clone, Debug, PartialEq)]
@@ -88,14 +92,11 @@ pub fn is_image(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp"))
 }
 
-/// Why `path` cannot be attached, or nothing: only a file up to `MAX_FILE`.
+/// Why `path` cannot be attached, or nothing: a folder, or a file up to `MAX_FILE`.
 pub fn check(path: &Path) -> Result<(), String> {
     let name = path.file_name().map_or_else(|| path.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned());
     let meta = std::fs::metadata(path).map_err(|e| format!("{name}: {e}"))?;
-    if !meta.is_file() {
-        return Err(format!("{name} is a folder; attach files"));
-    }
-    if meta.len() > MAX_FILE {
+    if meta.is_file() && meta.len() > MAX_FILE {
         return Err(format!("{name} is {} MB; attachments take files up to {} MB", meta.len().div_ceil(1024 * 1024), MAX_FILE / 1024 / 1024));
     }
     Ok(())
@@ -123,14 +124,64 @@ pub fn stash_pasted_image(ext: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
     Ok(path)
 }
 
-/// Sends the file at `path` to the session's machine and answers its path there. Runs off the main thread.
+/// Sends the file or folder at `path` to the session's machine and answers its path there. A folder goes as a tar that
+/// the machine unpacks. Runs off the main thread.
 pub fn upload(session: &str, path: &Path) -> Result<String, String> {
     check(path)?;
-    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let name = path.file_name().map_or_else(|| "file".to_owned(), |n| n.to_string_lossy().into_owned());
-    let stored = crate::daemon::call("conversation.attach", json!({ "session": session, "name": name, "data": base64::engine::general_purpose::STANDARD.encode(bytes) }))
-        .map_err(|e| format!("{name}: {}", e.message))?;
-    stored["path"].as_str().map(str::to_owned).ok_or_else(|| format!("{name}: the daemon gave no path"))
+    if !path.is_dir() {
+        return send_parts(session, &name, path, false);
+    }
+    let pack = crate::terminal::drag_paths::pack_folder(path).map_err(|e| format!("{name}: {e}"))?;
+    let sent = send_parts(session, &name, &pack, true);
+    crate::terminal::drag_paths::discard_pack(&pack);
+    sent
+}
+
+/// Sends a file in `PART`-sized calls, each after the first added to the file the first made.
+fn send_parts(session: &str, name: &str, path: &Path, unpack: bool) -> Result<String, String> {
+    let failed = |e: std::io::Error| format!("{name}: {e}");
+    let mut file = std::fs::File::open(path).map_err(failed)?;
+    let mut buffer = vec![0u8; PART];
+    let mut first: Option<String> = None;
+    loop {
+        let read = fill(&mut file, &mut buffer).map_err(failed)?;
+        let last = read < PART;
+        let params = part_params(session, name, &buffer[..read], first.as_deref(), last && unpack);
+        let stored = crate::daemon::call("conversation.attach", params).map_err(|e| format!("{name}: {}", e.message))?;
+        let there = stored["path"].as_str().map(str::to_owned).ok_or_else(|| format!("{name}: the daemon gave no path"))?;
+        if first.as_ref().is_some_and(|first| *first != there) {
+            return Err(format!("{name}: the session's machine runs a ktrl too old to take a file in parts; update it"));
+        }
+        if last {
+            return Ok(there);
+        }
+        first = Some(there);
+    }
+}
+
+/// The params of one `conversation.attach` part: `append` for each after the first, `unpack` on a folder's last.
+fn part_params(session: &str, name: &str, bytes: &[u8], append: Option<&str>, unpack: bool) -> Value {
+    let mut params = json!({ "session": session, "name": name, "data": base64::engine::general_purpose::STANDARD.encode(bytes) });
+    if let Some(path) = append {
+        params["append"] = json!(path);
+    }
+    if unpack {
+        params["unpack"] = json!(true);
+    }
+    params
+}
+
+/// Reads until `buffer` is full or the file ends, and answers how much it read.
+fn fill(file: &mut impl std::io::Read, buffer: &mut [u8]) -> std::io::Result<usize> {
+    let mut read = 0;
+    while read < buffer.len() {
+        match file.read(&mut buffer[read..])? {
+            0 => break,
+            n => read += n,
+        }
+    }
+    Ok(read)
 }
 
 /// An image file's pixels for a chip's thumbnail. Runs off the main thread.
@@ -185,11 +236,35 @@ mod tests {
         let file = dir.join("a.txt");
         std::fs::write(&file, b"x").unwrap();
         assert_eq!(check(&file), Ok(()));
-        assert!(check(&dir).unwrap_err().contains("folder"));
+        assert_eq!(check(&dir), Ok(()), "a folder goes as a tar");
         assert!(check(&dir.join("gone.txt")).is_err());
         std::fs::File::create(dir.join("big.bin")).unwrap().set_len(MAX_FILE + 1).unwrap();
-        assert!(check(&dir.join("big.bin")).unwrap_err().contains("up to 8 MB"));
+        assert!(check(&dir.join("big.bin")).unwrap_err().contains("up to 1024 MB"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_part_after_the_first_appends_and_only_a_folders_last_unpacks() {
+        assert_eq!(part_params("box/s-1", "a", b"x", None, false), json!({ "session": "box/s-1", "name": "a", "data": "eA==" }));
+        assert_eq!(part_params("box/s-1", "proj", b"", Some("/d/000/proj"), true), json!({ "session": "box/s-1", "name": "proj", "data": "", "append": "/d/000/proj", "unpack": true }));
+    }
+
+    #[test]
+    fn fill_reads_a_whole_part_from_a_reader_that_gives_little_at_a_time() {
+        struct Trickle(Vec<u8>);
+        impl std::io::Read for Trickle {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let n = self.0.len().min(buf.len()).min(3);
+                buf[..n].copy_from_slice(&self.0[..n]);
+                self.0.drain(..n);
+                Ok(n)
+            }
+        }
+        let mut source = Trickle(b"abcdefghij".to_vec());
+        let mut buffer = [0u8; 8];
+        assert_eq!(fill(&mut source, &mut buffer).unwrap(), 8);
+        assert_eq!(fill(&mut source, &mut buffer).unwrap(), 2);
+        assert_eq!(fill(&mut source, &mut buffer).unwrap(), 0);
     }
 
     #[test]

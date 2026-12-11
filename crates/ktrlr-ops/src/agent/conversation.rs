@@ -749,6 +749,15 @@ pub struct ConversationAttachIn {
     /// The file's bytes, base64 (standard alphabet, padded).
     #[arg(long)]
     pub data: String,
+    /// The path an earlier call for this session answered: `data` goes on the end of that file. A file over 8 MiB goes
+    /// in parts this way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub append: Option<String>,
+    /// The file is a tar: unpack it into a folder of the file's name and answer the folder. Give it with the last part.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[arg(long)]
+    pub unpack: bool,
 }
 
 impl Validate for ConversationAttachIn {
@@ -764,11 +773,12 @@ impl Validate for ConversationAttachIn {
 pub struct ConversationAttached {
     pub session: String,
     pub machine: String,
-    /// The file's absolute path on the session's machine, to give `conversation.send` as an attachment.
+    /// The file's (with `unpack`, the folder's) absolute path on the session's machine, to give `conversation.send` as
+    /// an attachment.
     pub path: String,
     /// The file name it was stored under.
     pub name: String,
-    /// Bytes written.
+    /// The file's size so far (with `unpack`, the tar's).
     pub size: u64,
 }
 
@@ -783,7 +793,9 @@ impl Op for ConversationAttach {
         summary: "Put a file on a session's machine to attach to a message (experimental)",
         guidance: "Write the bytes in data (base64) as a new file in the session's attachments folder on the machine that runs the session, and answer its absolute path there. \
                    Give that path to conversation.send as an attachment. The call runs on the session's machine, so a file reaches the agent on any machine. \
-                   The file keeps the last segment of name with unsafe characters replaced; an earlier file of that name stays. A file over 8 MiB is too large.",
+                   The file keeps the last segment of name with unsafe characters replaced; an earlier file of that name stays. \
+                   One call takes up to 8 MiB: send a larger file (up to 1 GiB) in parts, each after the first with append set to the path the first answered. \
+                   A folder goes as a tar of its contents with unpack on the last part: the answer is then the folder, which conversation.send takes too.",
     };
     type In = ConversationAttachIn;
     type Out = ConversationAttached;

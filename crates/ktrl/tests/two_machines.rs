@@ -5438,6 +5438,9 @@ fn two_machines_conversation_attach() {
     assert_eq!(std::fs::read(&path).unwrap(), b"png", "the file is on the box");
     assert!(path.starts_with(&*c.f.machines.remote.path("").to_string_lossy()), "under the box's own data home: {path}");
     assert!(!c.f.machines.local.path("data/attachments").exists(), "nothing was written on the local machine");
+    let more = c.ktrl("attach", &[&Fixture::qualified(), "shot.png", "--data", "IQ==", "--append", &path]);
+    assert_eq!((more["path"].as_str(), more["size"].as_u64()), (Some(path.as_str()), Some(4)), "the part went on the box's file: {more}");
+    assert_eq!(std::fs::read(&path).unwrap(), b"png!");
 
     c.ktrl("send", &[&Fixture::qualified(), "look", "--attach", &path]);
     wait_for("the remote claude to read the path", || c.remote_stdin().contains(&path));

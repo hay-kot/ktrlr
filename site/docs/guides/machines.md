@@ -162,7 +162,7 @@ In a terminal on another machine, <kbd>Cmd</kbd>-click a `localhost`, `127.0.0.1
 
 The machine menu at the right of the page bar lists your live forwards under **Forwarded ports**. Pick one to stop it.
 
-Files you drop or paste onto a terminal on another machine are copied there, and the terminal gets their paths. A folder goes over as a tar.
+Files you drop or paste onto a terminal on another machine are copied there, and the terminal gets their paths. A folder goes over as a tar. Files and folders you drop on a conversation on another machine go to that machine too, and the agent gets their paths there.
 
 ## Troubleshoot a machine
 

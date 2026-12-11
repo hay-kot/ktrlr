@@ -1568,7 +1568,8 @@ fn send(inner: &Arc<Inner>, input: ConversationSendIn) -> Result<ConversationVie
 /// It needs the session to exist but not to be in the conversation view, so a file can be put there first.
 fn attach(inner: &Arc<Inner>, input: ConversationAttachIn) -> Result<ConversationAttached, RpcError> {
     let session = resolve(&inner.state(), &input.session)?;
-    attachments::store(&attachments_folder(inner), &session.id, &session.machine, &input.name, &input.data)
+    let part = attachments::Part { name: &input.name, data: &input.data, append: input.append.as_deref(), unpack: input.unpack };
+    attachments::store(&attachments_folder(inner), &session.id, &session.machine, part)
 }
 
 /// The session's own folder is the one its agent runs in, so `@path` means the same file to the agent.

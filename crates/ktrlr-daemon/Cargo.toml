@@ -11,6 +11,8 @@ ktrlr-kernel = { path = "../kernel" }
 ktrlr-cloud-proto = { path = "../cloud-proto" }
 anyhow = "1"
 base64 = "0.22"
+# Unpacks a folder a conversation attachment brought as a tar.
+tar = { version = "0.4.46", default-features = false }
 dunce = "1.0.5"
 ktrlr-config-watch = { path = "../config-watch" }
 getrandom = "0.3"

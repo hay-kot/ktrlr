@@ -15,6 +15,12 @@
 - A `localhost` link in a conversation, a Drive document or a diff from another machine opens that machine's port, forwarded here first, as a terminal link already did.
 - The machine menu in the page bar lists your forwarded ports under **Forwarded ports**. Pick one to stop forwarding it.
 
+### Chats
+
+#### Improvements
+
+- The conversation composer takes folders and files up to 1 GiB, not only files up to 8 MiB. A folder goes to the session's machine as a whole and a large file in parts, so a chat on another machine gets them there (`ktrl conversation attach --append`, `--unpack`).
+
 ## [0.1.252] - 2026-12-11
 
 ### Chats

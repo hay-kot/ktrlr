@@ -34,7 +34,7 @@ pub(super) fn validate_upload(paths: &[PathBuf]) -> Result<(), &'static str> {
 /// the name and makes it free there, also against a directory (`proj` -> `proj-2`), so the folder
 /// [`UNPACK`] makes under that name never merges into an earlier drop. Drop the result with
 /// [`discard_pack`].
-pub(super) fn pack_folder(folder: &Path) -> Result<PathBuf, String> {
+pub(crate) fn pack_folder(folder: &Path) -> Result<PathBuf, String> {
     static PACKS: AtomicU64 = AtomicU64::new(0);
     let name = folder.file_name().ok_or("the folder has no name")?;
     let dir = std::env::temp_dir().join("ktrlr-drops").join(format!("{}-{}", std::process::id(), PACKS.fetch_add(1, Ordering::Relaxed)));
@@ -55,7 +55,7 @@ pub(super) fn pack_folder(folder: &Path) -> Result<PathBuf, String> {
     })
 }
 
-pub(super) fn discard_pack(pack: &Path) {
+pub(crate) fn discard_pack(pack: &Path) {
     if let Some(dir) = pack.parent() {
         let _ = std::fs::remove_dir_all(dir);
     }

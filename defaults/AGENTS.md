@@ -2087,8 +2087,8 @@ doesn't show.
   (absolute paths) to the message being written in a conversation pane
   (default: the focused one, else the only one), as a drop does. Each shows as
   a small badge above the text, its name cut in the middle, with an x on
-  hover; a file over 8 MiB, a folder or a missing file is refused with the
-  reason. Answers `{attached, refused}`.
+  hover; a folder goes as a tar its machine unpacks, and a file over 1 GiB or
+  a missing file is refused with the reason. Answers `{attached, refused}`.
 - Each agent terminal's pane switches on its own, in sessions and chats: a
   second agent opened beside the main one (`claude-2`) gets its own conversation pane (props `terminal`),
   its own row in the session tree and its own status. Closing that pane or its
@@ -2134,7 +2134,9 @@ doesn't show.
   image, which is first saved to a file in the app's own `attachments` folder).
   Each file is a chip above the text: images show a thumbnail, other files a
   file icon and the name, and the x removes it. Backspace in an empty composer
-  removes the last chip. A file over 8 MiB or a folder is refused with a note.
+  removes the last chip. A folder is sent as a tar that the session's machine
+  unpacks, and a file over 4 MiB goes in parts; a file over 1 GiB is refused
+  with a note.
   Typing `@` in the composer lists the session folder's files and folders
   (fuzzy, changed files first) and accepting one inserts `@path`; `/` as the
   first word lists the agent's own commands and skills with their
@@ -3684,7 +3686,9 @@ unavailable (exit 5) with the reason and both paths.
   the view, already starts it idle). `--start` starts a stopped session first,
   as `session.start` does; without it a stopped session refuses the message. `--attach` names a file that exists on the
   session's machine (absolute path; `ktrl conversation attach <session> <name>
-  --data <base64>` puts one there and answers its path, up to 8 MiB), and the
+  --data <base64>` puts one there and answers its path, up to 8 MiB a call;
+  `--append <path>` adds a part to that file, up to 1 GiB, and `--unpack` on
+  the last part makes a tar a folder of its name), and the
   text may then be empty. A tool that asks has `status` asking and a
   `request`: `ktrl conversation answer <session> <request> --allow`, or without
   `--allow` (and `--message "why"`) to decline it; pi never asks. `ktrl

@@ -2,6 +2,7 @@
 //! machine, and `conversation.send` names it by path. Each agent's own CLI takes the files its own way, built here
 //! and in the adapters: the daemon, not the app, knows the CLI shapes.
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -14,6 +15,10 @@ use super::images::media_type_of;
 /// The largest file `conversation.attach` takes (8 MiB, Hayden on t-hc0fz5hb; change it here). Its
 /// base64 and the reply envelope stay under `ktrlr_proto::MAX_LINE`.
 pub(crate) const MAX_FILE_BYTES: usize = 8 * 1024 * 1024;
+
+/// The largest file `conversation.attach` puts together from parts (`append`), a folder's tar included: 1 GiB, so a
+/// dropped folder of a project fits while a stray disk image does not fill the machine.
+pub(crate) const MAX_TOTAL_BYTES: u64 = 1024 * 1024 * 1024;
 
 static STORED: AtomicU64 = AtomicU64::new(0);
 
@@ -30,8 +35,8 @@ impl Attachments {
     pub(crate) fn of(paths: &[String]) -> Result<Self, RpcError> {
         let mut attachments = Attachments::default();
         for path in paths {
-            if !Path::new(path).is_absolute() || !std::fs::metadata(path).is_ok_and(|m| m.is_file()) {
-                return Err(RpcError::new(ErrorKind::Invalid, format!("attachment {path} is not a file on the session's machine")).hint("put it there first with conversation.attach"));
+            if !Path::new(path).is_absolute() || !std::fs::metadata(path).is_ok_and(|m| m.is_file() || m.is_dir()) {
+                return Err(RpcError::new(ErrorKind::Invalid, format!("attachment {path} is not a file or folder on the session's machine")).hint("put it there first with conversation.attach"));
             }
             let list = if media_type_of(Path::new(path)).is_some_and(|t| t != "image/svg+xml") { &mut attachments.images } else { &mut attachments.files };
             if !list.contains(path) {
@@ -71,17 +76,79 @@ pub(crate) fn safe_name(name: &str) -> String {
     if cleaned.is_empty() { "file".to_owned() } else { cleaned.chars().take(120).collect() }
 }
 
-/// Writes `data` (base64) as a new file of `session` under `folder`. An earlier file is never replaced.
-pub(crate) fn store(folder: &Path, session: &str, machine: &str, name: &str, data: &str) -> Result<ConversationAttached, RpcError> {
-    let bytes = base64::engine::general_purpose::STANDARD.decode(data.trim()).map_err(|e| RpcError::new(ErrorKind::Invalid, format!("data is not base64: {e}")))?;
+/// One `conversation.attach` call: a whole file, or a part of one.
+pub(crate) struct Part<'a> {
+    pub(crate) name: &'a str,
+    /// The bytes, base64.
+    pub(crate) data: &'a str,
+    /// The path an earlier part answered, to add `data` to.
+    pub(crate) append: Option<&'a str>,
+    /// The file is a tar to unpack into a folder of its name.
+    pub(crate) unpack: bool,
+}
+
+/// Writes a part of `session`'s file under `folder`: a new file (an earlier one is never replaced), or the end of the
+/// file an earlier part made. A failed part removes the whole file, so nothing half-sent stays.
+pub(crate) fn store(folder: &Path, session: &str, machine: &str, part: Part<'_>) -> Result<ConversationAttached, RpcError> {
+    let bytes = base64::engine::general_purpose::STANDARD.decode(part.data.trim()).map_err(|e| RpcError::new(ErrorKind::Invalid, format!("data is not base64: {e}")))?;
     if bytes.len() > MAX_FILE_BYTES {
-        return Err(RpcError::new(ErrorKind::Invalid, format!("the file is {} MB; attachments take files up to {} MB", bytes.len().div_ceil(1024 * 1024), MAX_FILE_BYTES / 1024 / 1024)));
+        return Err(RpcError::new(ErrorKind::Invalid, format!("the part is {} MB; one call takes up to {} MB", bytes.len().div_ceil(1024 * 1024), MAX_FILE_BYTES / 1024 / 1024))
+            .hint("send a larger file in parts with append"));
     }
-    let name = safe_name(name);
     let dir = session_dir(folder, session);
-    std::fs::create_dir_all(&dir).map_err(|e| RpcError::new(ErrorKind::Internal, format!("{}: {e}", dir.display())))?;
-    let path = write_new(&dir, &name, &bytes)?;
-    Ok(ConversationAttached { session: session.to_owned(), machine: machine.to_owned(), path: path.to_string_lossy().into_owned(), name, size: bytes.len() as u64 })
+    let (path, size) = match part.append {
+        None => {
+            std::fs::create_dir_all(&dir).map_err(|e| RpcError::new(ErrorKind::Internal, format!("{}: {e}", dir.display())))?;
+            (write_new(&dir, &safe_name(part.name), &bytes)?, bytes.len() as u64)
+        }
+        Some(earlier) => append_to(&dir, earlier, &bytes)?,
+    };
+    let path = if part.unpack { unpack(&dir, &path)? } else { path };
+    let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    Ok(ConversationAttached { session: session.to_owned(), machine: machine.to_owned(), path: path.to_string_lossy().into_owned(), name, size })
+}
+
+/// Adds `bytes` to the end of `earlier`, which must be a file this session's earlier part made.
+fn append_to(dir: &Path, earlier: &str, bytes: &[u8]) -> Result<(PathBuf, u64), RpcError> {
+    let path = Path::new(earlier);
+    let ours = dir.canonicalize().ok().zip(path.canonicalize().ok()).is_some_and(|(dir, path)| path.starts_with(&dir) && path != dir);
+    let Some(len) = std::fs::metadata(path).ok().filter(|m| ours && m.is_file()).map(|m| m.len()) else {
+        return Err(RpcError::new(ErrorKind::Invalid, format!("append: {earlier} is no file this session attached")).hint("give the path the first part answered"));
+    };
+    let size = len + bytes.len() as u64;
+    if size > MAX_TOTAL_BYTES {
+        discard(dir, path);
+        return Err(RpcError::new(
+            ErrorKind::Invalid,
+            format!("the file is over {} MB; attachments take up to {} MB, so nothing was kept", MAX_TOTAL_BYTES / 1024 / 1024, MAX_TOTAL_BYTES / 1024 / 1024),
+        ));
+    }
+    let written = std::fs::OpenOptions::new().append(true).open(path).and_then(|mut file| file.write_all(bytes));
+    if let Err(e) = written {
+        discard(dir, path);
+        return Err(RpcError::new(ErrorKind::Internal, format!("{}: {e}", path.display())));
+    }
+    Ok((path.to_owned(), size))
+}
+
+/// Makes the tar at `path` a folder of the same name. A tar that does not unpack leaves nothing behind.
+fn unpack(dir: &Path, path: &Path) -> Result<PathBuf, RpcError> {
+    let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let packed = path.with_file_name(format!("{name}.tar"));
+    let unpacked = std::fs::rename(path, &packed).and_then(|()| std::fs::create_dir(path)).and_then(|()| tar::Archive::new(std::fs::File::open(&packed)?).unpack(path));
+    let _ = std::fs::remove_file(&packed);
+    if let Err(e) = unpacked {
+        discard(dir, path);
+        return Err(RpcError::new(ErrorKind::Invalid, format!("cannot unpack {name}: {e}")));
+    }
+    Ok(path.to_owned())
+}
+
+/// Removes a file's own folder (each stored file has one), never the session's.
+fn discard(dir: &Path, path: &Path) {
+    if let Some(own) = path.parent().filter(|own| own.starts_with(dir) && *own != dir) {
+        let _ = std::fs::remove_dir_all(own);
+    }
 }
 
 /// Deletes every file stored for `session`. A missing folder is fine: the session never attached anything.
@@ -120,6 +187,14 @@ fn write_new(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, RpcError> 
 mod tests {
     use super::*;
 
+    fn whole<'a>(name: &'a str, data: &'a str) -> Part<'a> {
+        Part { name, data, append: None, unpack: false }
+    }
+
+    fn b64(bytes: &[u8]) -> String {
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    }
+
     fn paths(names: &[&Path]) -> Vec<String> {
         names.iter().map(|p| p.to_string_lossy().into_owned()).collect()
     }
@@ -155,22 +230,71 @@ mod tests {
         assert_eq!(safe_name(".."), "file");
         let dir = tempfile::tempdir().unwrap();
         let data = base64::engine::general_purpose::STANDARD.encode(b"one");
-        let first = store(dir.path(), "box/s-1", "box", "a b.png", &data).unwrap();
-        let second = store(dir.path(), "box/s-1", "box", "a b.png", &data).unwrap();
+        let first = store(dir.path(), "box/s-1", "box", whole("a b.png", &data)).unwrap();
+        let second = store(dir.path(), "box/s-1", "box", whole("a b.png", &data)).unwrap();
         assert_ne!(first.path, second.path);
         assert!(first.path.starts_with(&*dir.path().join("box_s-1").to_string_lossy()), "{}", first.path);
         assert_eq!(std::fs::read(&first.path).unwrap(), b"one");
-        assert!(store(dir.path(), "s", "local", "a", "not base64!").is_err());
+        assert!(store(dir.path(), "s", "local", whole("a", "not base64!")).is_err());
         let big = base64::engine::general_purpose::STANDARD.encode(vec![0u8; MAX_FILE_BYTES + 1]);
-        assert!(store(dir.path(), "s", "local", "a", &big).is_err());
+        assert!(store(dir.path(), "s", "local", whole("a", &big)).is_err());
+    }
+
+    #[test]
+    fn parts_add_up_to_one_file_and_a_folder_unpacks() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = store(dir.path(), "box/s-1", "box", whole("big.bin", &b64(b"one "))).unwrap();
+        let more = Part { name: "big.bin", data: &b64(b"two"), append: Some(&first.path), unpack: false };
+        let second = store(dir.path(), "box/s-1", "box", more).unwrap();
+        assert_eq!((second.path.as_str(), second.size), (first.path.as_str(), 7));
+        assert_eq!(std::fs::read(&first.path).unwrap(), b"one two");
+
+        let source = dir.path().join("src");
+        std::fs::create_dir_all(source.join("sub")).unwrap();
+        std::fs::write(source.join("sub/a.txt"), b"a").unwrap();
+        let mut packed = tar::Builder::new(Vec::new());
+        packed.append_dir_all(".", &source).unwrap();
+        let packed = packed.into_inner().unwrap();
+        let (head, tail) = packed.split_at(packed.len() / 2);
+        let started = store(dir.path(), "box/s-1", "box", whole("proj", &b64(head))).unwrap();
+        let last = Part { name: "proj", data: &b64(tail), append: Some(&started.path), unpack: true };
+        let folder = store(dir.path(), "box/s-1", "box", last).unwrap();
+        assert_eq!((folder.path.as_str(), folder.name.as_str()), (started.path.as_str(), "proj"));
+        assert_eq!(std::fs::read(Path::new(&folder.path).join("sub/a.txt")).unwrap(), b"a");
+        assert!(!Path::new(&format!("{}.tar", folder.path)).exists(), "the tar is gone");
+        assert!(Attachments::of(&[folder.path.clone()]).is_ok(), "conversation.send takes the folder");
+    }
+
+    #[test]
+    fn a_part_cannot_reach_outside_the_session_and_a_failed_one_keeps_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = store(dir.path(), "box/s-2", "box", whole("a", &b64(b"x"))).unwrap();
+        let outside = dir.path().join("loose");
+        std::fs::write(&outside, b"x").unwrap();
+        for earlier in [other.path.as_str(), outside.to_str().unwrap(), "/etc/hosts"] {
+            let part = Part { name: "a", data: &b64(b"y"), append: Some(earlier), unpack: false };
+            assert!(store(dir.path(), "box/s-1", "box", part).is_err(), "{earlier}");
+        }
+        assert_eq!(std::fs::read(&other.path).unwrap(), b"x", "another session's file is untouched");
+
+        let full = store(dir.path(), "box/s-1", "box", whole("full", &b64(b"x"))).unwrap();
+        std::fs::OpenOptions::new().write(true).open(&full.path).unwrap().set_len(MAX_TOTAL_BYTES).unwrap();
+        let over = Part { name: "full", data: &b64(b"y"), append: Some(&full.path), unpack: false };
+        assert!(store(dir.path(), "box/s-1", "box", over).unwrap_err().message.contains("nothing was kept"));
+        assert!(!Path::new(&full.path).exists(), "the file over the limit is gone");
+
+        let junk = Part { name: "proj", data: &b64(&[b'x'; 1024]), append: None, unpack: true };
+        assert!(store(dir.path(), "box/s-1", "box", junk).is_err());
+        let left: Vec<_> = std::fs::read_dir(dir.path().join("box_s-1")).unwrap().flatten().collect();
+        assert!(left.is_empty(), "a tar that does not unpack leaves nothing: {left:?}");
     }
 
     #[test]
     fn removing_a_sessions_files_leaves_the_others() {
         let dir = tempfile::tempdir().unwrap();
         let data = base64::engine::general_purpose::STANDARD.encode(b"x");
-        let gone = store(dir.path(), "box/s-1", "box", "a.png", &data).unwrap();
-        let kept = store(dir.path(), "box/s-2", "box", "a.png", &data).unwrap();
+        let gone = store(dir.path(), "box/s-1", "box", whole("a.png", &data)).unwrap();
+        let kept = store(dir.path(), "box/s-2", "box", whole("a.png", &data)).unwrap();
         remove(dir.path(), "box/s-1");
         remove(dir.path(), "box/s-9");
         assert!(!Path::new(&gone.path).exists() && Path::new(&kept.path).exists());

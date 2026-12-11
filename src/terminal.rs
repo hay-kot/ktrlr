@@ -1,7 +1,7 @@
 //! A pane showing one core terminal: bytes in from the core, frames drawn
 //! with GPUI, keys and mouse encoded by libghostty-vt and sent back.
 
-mod drag_paths;
+pub(crate) mod drag_paths;
 
 use crate::links;
 use crate::vt::{self, CursorShape, Rgb, Select, Vt};
