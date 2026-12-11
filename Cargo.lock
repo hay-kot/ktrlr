@@ -4961,7 +4961,6 @@ name = "ktrlr-plugins"
 version = "0.1.0"
 dependencies = [
  "ktrlr-gitdiff",
- "schemars",
  "semver",
  "serde",
  "serde_json",
