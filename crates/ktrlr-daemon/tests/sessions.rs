@@ -9115,6 +9115,21 @@ fn a_terminal_agent_keeps_its_conversation_id_and_start_and_start_agent_continue
     assert_eq!(extra.labels["ktrlr.terminal"], "claude-2", "beside a running agent it is an extra");
     assert!(extra.argv.join(" ").contains("--session-id") && !extra.argv.join(" ").contains(&held), "with a new conversation: {:?}", extra.argv);
 
+    let extra_id = extra.labels["ktrlr.agent_session"].clone();
+    let extra_of = |h: &Harness, name: &str| h.fake.terminals().into_iter().filter(|t| t.labels["ktrlr.terminal"] == name && running(t)).last();
+    std::fs::write(project.join(format!("{extra_id}.jsonl")), "").unwrap();
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    conn.call("session.start", json!({"session": id})).unwrap();
+    let back = extra_of(&h, "claude-2").expect("Start brings back the extra");
+    assert!(back.argv.join(" ").contains(&format!("--resume {extra_id}")), "on its own conversation: {:?}", back.argv);
+    assert_eq!((back.labels["ktrlr.agent_slot"].as_str(), back.labels["ktrlr.agent_session"].as_str()), ("extra", extra_id.as_str()));
+    assert!(main(&h).argv.join(" ").contains(&format!("--resume {held}")), "and the main agent on its own: {:?}", main(&h).argv);
+
+    h.fake.exit(&back.address, 0);
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    conn.call("session.start", json!({"session": id})).unwrap();
+    assert!(extra_of(&h, "claude-2").is_none(), "an extra that ended before the stop stays gone");
+
     h.fake.exit(&main(&h).address, 0);
     conn.call("session.open", json!({"session": id, "terminal": "agent"})).unwrap();
     let reopened = main(&h);
@@ -9205,14 +9220,18 @@ fn an_extra_agent_terminal_has_its_own_conversation_that_survives_a_daemon_resta
     // (t-l1iw411l). Beside the main agent that now runs, the next one is an extra.
     let reopened = conn.call("session.open", json!({"session": id, "terminal": "agent"})).unwrap();
     assert_eq!((reopened.get("terminal"), reopened["conversation"]["terminal"].as_str()), (None, None), "{reopened}");
-    // A stop ends every extra: the next start brings back only the main agent, in the view it was stopped in.
+    // A stop keeps the extras: the next start brings back the main agent and each extra, in the view each was in.
     conn.call("session.open", json!({"session": id, "terminal": "agent"})).unwrap();
     let name = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent").unwrap().labels["ktrlr.terminal"].clone();
     conn.call("conversation.switch", json!({"session": id, "view": "conversation", "terminal": name})).unwrap();
-    assert!(conn.call("session.show", json!({"session": id})).unwrap()["props"]["conversations"].get(&name).is_some());
+    let held = conn.call("session.show", json!({"session": id})).unwrap()["props"]["conversations"][&name]["agent_session_id"].clone();
+    assert!(held.is_string(), "{held}");
     conn.call("session.stop", json!({"session": id})).unwrap();
     let props = conn.call("session.show", json!({"session": id})).unwrap()["props"].clone();
-    assert_eq!((props.get("conversations"), props["ktrlr.view"].as_str()), (None, Some("conversation")), "{props}");
+    assert_eq!((props["conversations"][&name]["agent_session_id"].clone(), props["ktrlr.view"].as_str()), (held.clone(), Some("conversation")), "{props}");
+    conn.call("session.start", json!({"session": id})).unwrap();
+    let back = conn.call("conversation.show", json!({"session": id, "terminal": name})).unwrap();
+    assert_eq!((back["view"].as_str(), back["agent_session_id"].clone()), (Some("conversation"), held), "{back}");
 }
 
 /// A `claude` with an `asyncRewake` Stop hook, as claude 2.1.339 streams it with `--include-hook-events`: it answers

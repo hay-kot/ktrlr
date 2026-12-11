@@ -2004,8 +2004,9 @@ other agent's conversation in the same folder; an extra codex takes the newest
 thread no other agent of the session holds. The session keeps an extra's view,
 id and settings in `props.conversations.<name>`, so it comes back after a daemon
 restart. `conversation.close {session, terminal}` ends an extra's conversation
-and closes its terminal; a session stop ends every extra, and the next start
-brings back only the main agent. `conversation.changed` and `conversation.item`
+and closes its terminal. A stop keeps the extras that run then (a terminal extra
+whose tab closed or whose agent exited is dropped), and `session.start` brings
+each back in its view on its own id. `conversation.changed` and `conversation.item`
 carry `terminal` for an extra.
 
 The conversation runs the agent's own official CLI under the person's own

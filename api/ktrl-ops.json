@@ -48122,7 +48122,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Start the agent and the shells a stopped session was created with, in the same checkout and with the same labels and environment, and mark it active. The agent starts without a prompt. A session that is not stopped fails with kind conflict, and so does one whose checkout folder is gone: delete it then.",
+      "guidance": "Start the agent and the shells a stopped session was created with, in the same checkout and with the same labels and environment, and mark it active. The agent starts without a prompt and continues its conversation (agent_session_id) when it can, in the view it was stopped in; the extra agents that ran at the stop (claude-2 and so on) come back too, each on its own conversation. A session that is not stopped fails with kind conflict, and so does one whose checkout folder is gone: delete it then.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {

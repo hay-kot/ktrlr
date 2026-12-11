@@ -969,13 +969,13 @@ fn stop(inner: &Arc<Inner>, reference: &str) -> Result<SessionView, RpcError> {
     if session.state != SessionState::Active {
         return Err(wrong_state(&session));
     }
+    let live = live_terminals(inner, &session);
     kill_terminals(inner, &session)?;
     crate::conversation::stop_session(inner, &session.id);
     crate::asks::session_ended(inner, &session.id);
-    // A start brings back the main agent in the view it was stopped in, as it brings back its terminal. Extra agents
-    // are not launch terminals, so their conversations end with the stop.
+    // A start brings back the main agent and the extras that ran at the stop, each on its own conversation.
     let mut session = session;
-    session.props.remove(CONVERSATIONS_PROP);
+    crate::conversation::keep_running_extras(&mut session.props, |name| agent_terminal(&live, name).is_some());
     Ok(mark(inner, &session, SessionState::Stopped))
 }
 
@@ -1028,7 +1028,12 @@ fn start(inner: &Arc<Inner>, reference: &str) -> Result<SessionView, RpcError> {
     let active = Session { state: SessionState::Active, ..session };
     let view = start_terminals(inner, &active, None);
     crate::conversation::resume(inner, &active);
-    view
+    crate::conversation::restart_extras(inner, &active.id);
+    let record = resolve(&inner.state(), &active.id).unwrap_or(active);
+    let terminals = live_terminals(inner, &record);
+    let mut state = inner.state();
+    state.live.terminals.insert(record.id.clone(), terminals);
+    view.map(|_| publish(&mut state, &record, "session.updated"))
 }
 
 /// `wanted`, or `wanted-2`, `wanted-3`... when a terminal of the session already has the name, or an agent in the
@@ -1138,7 +1143,9 @@ fn open(inner: &Arc<Inner>, input: &SessionOpenIn) -> Result<SessionOpenOut, Rpc
         spec.labels.insert(AGENT_SLOT_LABEL.to_owned(), EXTRA_AGENT_SLOT.to_owned());
     }
     if let Some(id) = launch_id.filter(|_| role == Role::Agent) {
-        if !extra_agent && input.argv.is_empty() && session.agent_session_id.as_deref() != Some(id.as_str()) {
+        if extra_agent {
+            crate::conversation::hold_extra_conversation(inner, &active.id, &name, &id);
+        } else if input.argv.is_empty() && session.agent_session_id.as_deref() != Some(id.as_str()) {
             hold_main_conversation(inner, &active.id, Some(id.clone()));
         }
         spec.labels.insert(AGENT_SESSION_LABEL.to_owned(), id);

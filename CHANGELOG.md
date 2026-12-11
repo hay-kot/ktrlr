@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Improvements
+
+- Start brings back the second agents that ran when the session stopped (claude-2 and so on), each on its own conversation. A stop used to end them for good.
+
 ## [0.1.239] - 2026-12-11
 
 ### Sessions

@@ -903,7 +903,9 @@ impl Op for SessionStart {
         toolset: TOOLSET,
         summary: "Start a stopped coding session again",
         guidance: "Start the agent and the shells a stopped session was created with, in the same checkout and with the same labels and environment, and mark it active. \
-                   The agent starts without a prompt. A session that is not stopped fails with kind conflict, \
+                   The agent starts without a prompt and continues its conversation (agent_session_id) when it can, in the view it was stopped in; \
+                   the extra agents that ran at the stop (claude-2 and so on) come back too, each on its own conversation. \
+                   A session that is not stopped fails with kind conflict, \
                    and so does one whose checkout folder is gone: delete it then.",
     };
     type In = SessionRef;

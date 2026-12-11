@@ -1060,6 +1060,57 @@ pub(crate) fn resume(inner: &Arc<Inner>, session: &Session) {
     }
 }
 
+/// Brings back the session's extra agents after a start (Hayden, t-c1l39iu1 Q4): one in the conversation view resumes
+/// as the main agent does, and one in its terminal starts there again on its own conversation (`to_terminal`).
+pub(crate) fn restart_extras(inner: &Arc<Inner>, session: &str) {
+    let Ok(record) = resolve(&inner.state(), session) else { return };
+    let extras: Vec<(String, bool)> = record
+        .props
+        .get(CONVERSATIONS_PROP)
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .map(|(name, entry)| (name.clone(), entry.get("view").and_then(Value::as_str) == Some(AgentView::Conversation.as_str())))
+        .collect();
+    for (name, in_view) in extras {
+        let started = if in_view {
+            show(inner, session, Some(&name)).map(|view| inner.state().hub.publish(Topic::Sessions, "conversation.changed", serde_json::to_value(view).expect("a view is JSON")))
+        } else {
+            restart_extra_terminal(inner, &record, &name).map(drop)
+        };
+        if let Err(e) = started {
+            tracing::warn!(session, terminal = %name, "cannot bring back the extra agent: {}", e.message);
+        }
+    }
+}
+
+fn restart_extra_terminal(inner: &Arc<Inner>, record: &Session, name: &str) -> Result<String, RpcError> {
+    let slot = slot(inner, record, Some(name), agent_command(inner, record)?)?;
+    let Some(agent) = Agent::of(&slot.command) else {
+        return Err(RpcError::new(ErrorKind::Invalid, format!("{} runs no agent ktrlr knows", slot.command)));
+    };
+    to_terminal(inner, slot, agent, true)
+}
+
+/// Keeps the `props.conversations` entries of the extra agents a start brings back: each one in the conversation view
+/// (it ends with `conversation.close`), and each terminal one whose terminal `runs`. A terminal extra whose tab closed
+/// or whose agent exited stays gone.
+pub(crate) fn keep_running_extras(props: &mut Map<String, Value>, runs: impl Fn(&str) -> bool) {
+    let Some(all) = props.get_mut(CONVERSATIONS_PROP).and_then(Value::as_object_mut) else { return };
+    all.retain(|name, entry| entry.get("view").and_then(Value::as_str) == Some(AgentView::Conversation.as_str()) || runs(name));
+    if all.is_empty() {
+        props.remove(CONVERSATIONS_PROP);
+    }
+}
+
+/// Keeps `id` as the conversation of extra agent `name`, so a start brings it back on it.
+pub(crate) fn hold_extra_conversation(inner: &Arc<Inner>, session: &str, name: &str, id: &str) {
+    let id = id.to_owned();
+    if let Err(e) = update_slot(inner, &ConvKey::extra(session, name), move |_, held| *held = Some(id)) {
+        tracing::warn!(session, terminal = name, "cannot keep the extra agent's conversation id: {}", e.message);
+    }
+}
+
 /// Whether a turn runs, so stopping the process would cut it off. A starting process has no turn: the view starts one
 /// idle, and a send moves it to working at once.
 fn in_turn(status: ConversationStatus) -> bool {
