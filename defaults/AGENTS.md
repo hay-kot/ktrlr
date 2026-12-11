@@ -2136,7 +2136,9 @@ doesn't show.
   file icon and the name, and the x removes it. Backspace in an empty composer
   removes the last chip. A folder is sent as a tar that the session's machine
   unpacks, and a file over 4 MiB goes in parts; a file over 1 GiB is refused
-  with a note.
+  with a note. Files dropped on a session or chat row in the sidebar bring it
+  forward and go to its focused pane as a drop there: chips in the composer,
+  or pasted paths in a terminal (copied to its machine first).
   Typing `@` in the composer lists the session folder's files and folders
   (fuzzy, changed files first) and accepting one inserts `@path`; `/` as the
   first word lists the agent's own commands and skills with their

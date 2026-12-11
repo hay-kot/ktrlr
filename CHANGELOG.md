@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Machines
+
+#### Features
+
+- Drop files on a session or chat row in the sidebar to send them to it: the session opens, and its conversation composer or terminal takes them as if you dropped them there, on its own machine.
+
 ## [0.1.253] - 2026-12-11
 
 ### Chats

@@ -4812,6 +4812,24 @@ impl AppWindow {
         })
     }
 
+    /// Files dropped on a session's row: the session comes forward and its focused pane takes them as a drop of its own,
+    /// the conversation composer as chips, a terminal as pasted paths. A pane on another machine gets the files copied
+    /// there first, as its own drop does.
+    fn drop_on_session(&mut self, session: &str, paths: Vec<std::path::PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        self.run("nav.go", json!({ "session": session }), window, cx);
+        self.sync_pane_views(window, cx);
+        let Some(pane) = self.model.focused_pane().filter(|p| self.model.space_of(p).is_some_and(|s| s.id == session)) else { return };
+        if let Some((view, _)) = self.conversation_views.get(&pane) {
+            let reply = view.clone().update(cx, |v, cx| v.attach(paths, cx));
+            let refused: Vec<&str> = reply["refused"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            if !refused.is_empty() {
+                self.error_notice("Couldn't attach every file", &refused.join("\n"), window, cx);
+            }
+        } else if let Some(term) = self.pane_term(&pane) {
+            term.view.clone().update(cx, |v, cx| v.drop_paths(paths, cx));
+        }
+    }
+
     /// Peeks, floats and swapped-in views own keyboard focus without changing the model pane.
     fn focused_terminal(&self, window: &Window, cx: &App) -> Option<&Term> {
         self.terms
@@ -25062,6 +25080,14 @@ export default class Probe extends View { render() { return div().child("probe")
         cx.run_until_parked();
         assert!(reply.get("error").is_none(), "{reply}");
         assert_eq!(fake.calls.lock().unwrap().as_slice(), [("conversation.switch".to_owned(), json!({ "session": "s-1", "view": "terminal", "force": false }))]);
+
+        // A file dropped on the session's row in the sidebar becomes a chip in its conversation composer.
+        let dropped = crate::test_tmp().join(format!("ktrlr-row-drop-{}.txt", std::process::id()));
+        std::fs::write(&dropped, b"x").unwrap();
+        view.update_in(cx, |this, window, cx| this.drop_on_session("s-1", vec![dropped.clone()], window, cx));
+        let held = view.update(cx, |this, cx| this.conversation_views.get("pa").map(|(v, _)| v.read(cx).holds_file(&dropped)));
+        assert_eq!(held, Some(true), "the composer holds the dropped file");
+        let _ = std::fs::remove_file(&dropped);
 
         // An agent the view cannot drive is refused before the daemon, naming the session, its agent and what works.
         crate::daemon::set_sessions_for_test(vec![json!({

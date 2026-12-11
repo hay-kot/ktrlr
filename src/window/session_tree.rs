@@ -998,12 +998,13 @@ impl AppWindow {
             }));
         let el = match &row.id {
             NodeId::Machine(_) | NodeId::Repo { .. } | NodeId::Workspace(_) | NodeId::Group(_) => self.group_row(el, row, spaced, cx),
-            NodeId::Session(_) => {
+            NodeId::Session(session) => {
                 let el = self.session_row(el, row, place, cx);
                 let el = match group {
                     Some(slot) => self.session_reorder(el, slot, row, cx),
                     None => el,
                 };
+                let el = self.session_file_drop(el, session.clone(), cx);
                 self.row_actions(el, row, place, cx)
             }
             NodeId::Terminal { session, pane } => {
@@ -1353,6 +1354,12 @@ impl AppWindow {
                     this.run("tab.move", json!({ "id": drag.tab, "index": at + 1 }), window, cx);
                 }
             }))
+    }
+
+    /// Files dropped from the file manager on a session or chat row go to that session: the row tints while they hover.
+    fn session_file_drop(&self, el: Stateful<Div>, session: String, cx: &mut Context<Self>) -> Stateful<Div> {
+        el.drag_over::<ExternalPaths>(|style, _, _, _| style.bg(c("hover")))
+            .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| this.drop_on_session(&session, paths.paths().to_vec(), window, cx)))
     }
 
     /// Dragging a session or chat row reorders its repo or workspace group. Rows of the same group, running or stopped as the

@@ -1172,6 +1172,11 @@ impl ConversationView {
     }
 
     /// `conversation.add_files`: the files as a drop adds them. Answers how many became badges and why the rest did not.
+    #[cfg(test)]
+    pub fn holds_file(&self, path: &std::path::Path) -> bool {
+        self.files.holds(path)
+    }
+
     pub fn attach(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) -> Value {
         let (fit, refused): (Vec<_>, Vec<_>) = paths.into_iter().map(|path| attach::check(&path).map(|()| path)).partition(Result::is_ok);
         let fit: Vec<_> = fit.into_iter().flatten().filter(|p| !self.files.holds(p)).collect();

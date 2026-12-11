@@ -956,6 +956,11 @@ impl TerminalView {
         }
     }
 
+    /// Files dropped on this terminal's row in the sidebar: the same as a drop on the pane.
+    pub fn drop_paths(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
+        self.dropped(paths, cx);
+    }
+
     /// Files dropped on the terminal: their paths typed in, quoted, as a paste
     /// (agents read a dropped image that way). A terminal on another machine
     /// gets each file copied there first (`hc put`), and its path there.
