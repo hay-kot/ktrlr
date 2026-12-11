@@ -11914,6 +11914,12 @@ fn a_pasted_git_url_shows_what_it_adds_waits_for_trust_and_updates_and_removes_a
     let asked = conn.call("plugin.install", json!({"spec": url, "ref": "next"})).unwrap();
     assert_eq!((asked["plugin"].as_str(), asked["row"].clone(), asked["needs_trust"]["collection"].as_str()), (Some("lab-tools"), Value::Null, Some("lab-tools")), "{asked}");
     assert_eq!(asked["needs_trust"]["adds"]["workflows"], offered["adds"]["workflows"], "the trust prompt says what the catalog said: {asked}");
+    assert_eq!(
+        (offered["adds"]["summary"]["lines"].clone(), offered["adds"]["summary"]["risks"].clone()),
+        (json!(["1 workspace: graveyard.", "1 workflow: sweep."]), json!(["Workflow sweep starts on its own, on a schedule."])),
+        "the catalog row carries the trust card's summary: {catalog}"
+    );
+    assert_eq!(asked["needs_trust"]["adds"]["summary"], offered["adds"]["summary"], "Browse and the trust prompt word it the same: {asked}");
     let installed_root = h.paths.data_home.join("plugins");
     assert!(!installed_root.join("lab-tools").exists(), "nothing from the repo is on disk before the person trusts it");
     assert!(conn.call("plugin.list", json!({})).unwrap()["plugins"].as_array().unwrap().iter().all(|row| row["name"] != "lab-tools"));
