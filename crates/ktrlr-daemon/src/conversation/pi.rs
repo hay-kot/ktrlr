@@ -119,6 +119,15 @@ fn agent_dir_from_env() -> Option<PathBuf> {
     std::env::var_os("PI_CODING_AGENT_DIR").filter(|d| !d.is_empty()).map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".pi/agent")))
 }
 
+/// pi's own folder for this daemon. A daemon given its sessions folder reads pi's settings beside it, never the real
+/// `~/.pi/agent`: a test daemon must not depend on the default model of the machine that runs it.
+fn agent_dir(inner: &Inner) -> Option<PathBuf> {
+    match &inner.options.pi_sessions_dir {
+        Some(sessions) => sessions.parent().map(Path::to_owned),
+        None => agent_dir_from_env(),
+    }
+}
+
 /// The model pi starts with on this machine: `defaultProvider` and `defaultModel` in its `settings.json`.
 fn configured_model(agent_dir: &Path) -> Option<(String, String)> {
     let settings: Value = serde_json::from_str(&std::fs::read_to_string(agent_dir.join("settings.json")).ok()?).ok()?;
@@ -692,7 +701,7 @@ impl AgentAdapter for Adapter {
     fn write_history(&self, inner: &Arc<Inner>, items: &[Item], cwd: &Path, source: Agent) -> Result<String, String> {
         let folder = self.store(inner).and_then(|store| store.folder(cwd)).ok_or("pi's session folder is not known on this machine")?;
         let real = dunce::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
-        write_transcript(&folder, &real.to_string_lossy(), items, agent_dir_from_env().as_deref().and_then(configured_model), source)
+        write_transcript(&folder, &real.to_string_lossy(), items, agent_dir(inner).as_deref().and_then(configured_model), source)
     }
 
     fn read_history(&self, inner: &Arc<Inner>, slot: &Slot) -> Result<Transcript, String> {

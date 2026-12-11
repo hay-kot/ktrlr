@@ -200,7 +200,7 @@ pub struct DaemonOptions {
     /// Where codex keeps its threads, for the conversation view. Unset: `$CODEX_HOME`, else `~/.codex`.
     pub codex_home: Option<PathBuf>,
     /// Where pi keeps its sessions, for the conversation view. Unset: `$PI_CODING_AGENT_SESSION_DIR`, else `sessions` in
-    /// `$PI_CODING_AGENT_DIR` or `~/.pi/agent`.
+    /// `$PI_CODING_AGENT_DIR` or `~/.pi/agent`. Set, pi's `settings.json` is read from its parent folder.
     pub pi_sessions_dir: Option<PathBuf>,
     /// How `workspace.delete` removes a folder. Production: the OS Trash. Tests record the path or move it into a temp folder, so a test never fills the real Trash.
     pub trash: TrashFn,
