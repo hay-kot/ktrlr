@@ -528,6 +528,42 @@ impl FoldApi for Fold {
     fn held_for(&self, request: &str, tool_input: Value) -> Value {
         json!({ "id": serde_json::from_str::<Value>(request).unwrap_or(Value::Null), "questions": tool_input.get("questions").is_some() })
     }
+
+    /// A request of the earlier daemon's is pending again, so codex's reply to it folds as it did there. A record with
+    /// an id and no method is that daemon's answer to codex's request of that id.
+    fn replay_sent(&mut self, record: &Value) -> Option<String> {
+        let Some(method) = record["method"].as_str() else { return record.get("id").map(Value::to_string) };
+        let id = record["id"].as_u64()?;
+        let params = &record["params"];
+        let thread = || params["threadId"].as_str().unwrap_or_default().to_owned();
+        let pending = match method {
+            "initialize" => Pending::Initialize,
+            "thread/start" => Pending::Thread { resumed: false, paged: false },
+            "thread/resume" => {
+                self.resume = params["threadId"].as_str().map(str::to_owned);
+                Pending::Thread { resumed: true, paged: params["excludeTurns"] == true }
+            }
+            "thread/turns/list" => Pending::Turns { thread: thread() },
+            "thread/read" => Pending::Hydrate { thread: thread() },
+            "model/list" => Pending::Models,
+            "skills/list" => Pending::Skills,
+            "turn/start" => Pending::Turn,
+            _ => Pending::Other,
+        };
+        self.pending.insert(id, pending);
+        if id != MODELS_REQUEST && id != SKILLS_REQUEST {
+            self.next = self.next.max(id + 1);
+        }
+        None
+    }
+}
+
+/// Where a reattached fold's request ids start: past any id an earlier fold of the same process can have used, as each
+/// fold counts from 1, or from this point of an earlier reattach. Milliseconds since the epoch, times 1000, stay below
+/// 2^53, so any JSON reader keeps them exact.
+fn reattach_ids() -> u64 {
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(0));
+    ms.saturating_mul(1000).max(1)
 }
 
 /// codex's side of `AgentAdapter`.
@@ -557,6 +593,21 @@ impl AgentAdapter for Adapter {
 
     fn history_from_process(&self) -> bool {
         true
+    }
+
+    fn runs_hosted(&self) -> bool {
+        true
+    }
+
+    /// A fold set up as `launch` sets it up, whose own requests take ids no earlier daemon of this process used: the
+    /// replay brings back the requests that daemon sent (`replay_sent`), and a message sent while it runs must not get
+    /// one of their ids.
+    fn reattach_fold(&self, inner: &Arc<Inner>, slot: &Slot, settings: &Settings) -> Result<Box<dyn FoldApi>, RpcError> {
+        let (session, command) = (&slot.session, slot.command.as_str());
+        let command = self.with_settings(&super::protocol_command(inner, session, command)?, settings, true);
+        let mut fold = Fold::new(session.agent_session_id.clone(), &session.path, &command);
+        fold.next = reattach_ids();
+        Ok(Box::new(fold))
     }
 
     fn read_history(&self, inner: &Arc<Inner>, slot: &Slot) -> Result<Transcript, String> {

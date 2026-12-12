@@ -34,9 +34,40 @@ pub(super) struct Meta {
     pub history_len: u64,
 }
 
+/// A hosted agent's input: the FIFO, with each record also kept in the notes (`Link::note_sent`).
+pub(super) struct Input {
+    fifo: std::fs::File,
+    link: Link,
+}
+
+impl Input {
+    pub(super) fn new(fifo: std::fs::File, link: Link) -> Input {
+        Input { fifo, link }
+    }
+}
+
+impl std::io::Write for Input {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.fifo.write(buf)
+    }
+
+    /// The runtime writes each record whole with one `write_all` (`write_record`), so this is where a record is
+    /// noted, before it goes: its replies can only come after.
+    fn write_all(&mut self, buf: &[u8]) -> std::io::Result<()> {
+        if let Ok(record) = serde_json::from_slice(buf) {
+            self.link.note_sent(record);
+        }
+        self.fifo.write_all(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.fifo.flush()
+    }
+}
+
 /// A hosted agent that just started.
 pub(super) struct Started {
-    pub stdin: std::fs::File,
+    pub stdin: Input,
     pub pid: u32,
     pub link: Link,
 }
@@ -48,12 +79,15 @@ pub(super) struct Link {
     applied: Arc<AtomicU64>,
 }
 
-/// An item the daemon made itself (the person's message), kept with the log offset it came at. The agent's log does
-/// not hold it, so a replay puts it back there.
+/// What the daemon did that the agent's log does not hold, kept with the log offset it came at, so a replay puts it
+/// back there: an item the daemon made itself (the person's message), or a record it sent the agent.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Noted {
     at: u64,
-    item: Item,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    item: Option<Item>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sent: Option<serde_json::Value>,
 }
 
 impl Link {
@@ -63,8 +97,18 @@ impl Link {
 
     /// Keeps `item` for a later daemon's replay. Best effort: a lost note costs that daemon one bubble, not the turn.
     pub(super) fn note(&self, item: &Item) {
+        self.keep(Noted { at: self.applied.load(Ordering::SeqCst), item: Some(item.clone()), sent: None });
+    }
+
+    /// Keeps a record sent to the agent for a later daemon's replay, at the offset the fold had applied when it was
+    /// made: a codex reply names its request only by id, so the replay needs the request to make sense of it.
+    fn note_sent(&self, record: serde_json::Value) {
+        self.keep(Noted { at: self.applied.load(Ordering::SeqCst), item: None, sent: Some(record) });
+    }
+
+    fn keep(&self, noted: Noted) {
         use std::io::Write;
-        let mut line = serde_json::to_vec(&Noted { at: self.applied.load(Ordering::SeqCst), item: item.clone() }).expect("an item is JSON");
+        let mut line = serde_json::to_vec(&noted).expect("a note is JSON");
         line.push(b'\n');
         let written = std::fs::OpenOptions::new().create(true).append(true).open(self.dir.join("noted")).and_then(|mut f| f.write_all(&line));
         if let Err(e) = written {
@@ -116,7 +160,7 @@ printf '%s\n' "$code" >"$D/exit.part" && mv "$D/exit.part" "$D/exit"
 
 /// Whether `agent`'s process runs hosted, so it outlives the daemon.
 pub(super) fn hosts(agent: Agent) -> bool {
-    cfg!(unix) && agent.adapter().reattach_fold().is_some()
+    cfg!(unix) && agent.adapter().runs_hosted()
 }
 
 fn root(inner: &Inner) -> PathBuf {
@@ -177,7 +221,8 @@ pub(super) fn start(inner: &Inner, key: &ConvKey, agent: Agent, argv: &[String],
     std::thread::Builder::new().name("conversation-host-reaper".into()).spawn(move || drop(child.wait()))?;
     let meta = Meta { session: key.session.clone(), terminal: key.terminal.clone(), agent: agent.as_str().to_owned(), pid, history_id: history.0, history_len: history.1 };
     write_meta(&dir, &meta)?;
-    Ok(Started { stdin, pid, link: Link::new(dir) })
+    let link = Link::new(dir);
+    Ok(Started { stdin: Input::new(stdin, link.clone()), pid, link })
 }
 
 #[cfg(not(unix))]
@@ -260,13 +305,15 @@ const NAP_MAX: std::time::Duration = std::time::Duration::from_millis(200);
 const ERR_TAIL: u64 = 4096;
 
 /// Follows a hosted agent's log from its start and applies each record to generation `generation` of
-/// conversation `key`. Records before `replay_to` came while no daemon read them, so they apply as a replay, with the
-/// items the daemon noted put back where they came. Ends when the agent ends, and removes the host's folder; a daemon
+/// conversation `key`. For an agent an earlier daemon started, records before `replay_to` came while no daemon read
+/// them, so they apply as a replay, with what that daemon noted put back where it came. The notes replay even when the
+/// log is empty: a codex that had not answered its handshake yet still needs the request it answers. Ends when the agent ends, and removes the host's folder; a daemon
 /// that stops leaves it for the next one.
-pub(super) fn tail(inner: &Arc<Inner>, key: &ConvKey, generation: u64, link: &Link, pid: u32, replay_to: u64) {
+pub(super) fn tail(inner: &Arc<Inner>, key: &ConvKey, generation: u64, link: &Link, pid: u32, replay_to: Option<u64>) {
     use std::io::Read;
     let dir = &link.dir;
-    let mut replaying = replay_to > 0;
+    let mut replaying = replay_to.is_some();
+    let replay_to = replay_to.unwrap_or(0);
     let mut noted = if replaying { read_noted(dir) } else { Default::default() };
     let mut log = match std::fs::File::open(dir.join("out")) {
         Ok(log) => log,
@@ -282,7 +329,12 @@ pub(super) fn tail(inner: &Arc<Inner>, key: &ConvKey, generation: u64, link: &Li
     let mut exit: Option<Option<i32>> = None;
     let catch_up = |noted: &mut std::collections::VecDeque<Noted>, upto: Option<u64>| {
         while let Some(next) = noted.front().filter(|n| upto.is_none_or(|at| n.at <= at)) {
-            super::restore_item(inner, key, generation, &next.item);
+            if let Some(item) = &next.item {
+                super::restore_item(inner, key, generation, item);
+            }
+            if let Some(record) = &next.sent {
+                super::replay_sent(inner, key, generation, record);
+            }
             noted.pop_front();
         }
     };
@@ -361,7 +413,7 @@ fn err_tail(dir: &Path) -> String {
 pub(super) struct Found {
     pub meta: Meta,
     pub link: Link,
-    pub stdin: std::fs::File,
+    pub stdin: Input,
     /// The log's length when found: what came before is a replay.
     pub replay_to: u64,
 }
@@ -391,9 +443,10 @@ pub(crate) fn reattach_all(inner: &Arc<Inner>) {
             continue;
         }
         let found = own(&dir).and_then(|()| {
-            let stdin = std::fs::OpenOptions::new().read(true).write(true).open(dir.join("in"))?;
+            let fifo = std::fs::OpenOptions::new().read(true).write(true).open(dir.join("in"))?;
             let replay_to = std::fs::metadata(dir.join("out"))?.len();
-            Ok(Found { meta: meta.clone(), link: Link::new(dir.clone()), stdin, replay_to })
+            let link = Link::new(dir.clone());
+            Ok(Found { meta: meta.clone(), stdin: Input::new(fifo, link.clone()), link, replay_to })
         });
         let taken = found.map_err(|e| e.to_string()).and_then(|found| super::reattach(inner, found));
         if let Err(e) = taken {

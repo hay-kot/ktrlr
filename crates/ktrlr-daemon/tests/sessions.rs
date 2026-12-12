@@ -9491,6 +9491,82 @@ fn a_conversation_agent_survives_a_daemon_restart_mid_turn_and_its_turn_finishes
     assert_eq!(texts(&after).len(), 9, "the taken-over agent takes new messages: {after}");
 }
 
+/// A codex app server whose turn n says "first n" and asks to run `touch n` (codex's request id 100 + n). Once
+/// allowed, it waits for the file `$0.go<n>`, then finishes the command, says "second n" and ends the turn. It answers
+/// each request of ours with that request's id, and records its arguments.
+#[cfg(unix)]
+const PAUSING_CODEX: &str = r#"#!/bin/sh
+printf '%s\n' "$*" >> "$0.args"
+n=0
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/^{"id":\([0-9][0-9]*\),.*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*) printf '{"id":%s,"result":{}}\n' "$id" ;;
+    *'"method":"thread/start"'*) printf '{"id":%s,"result":{"thread":{"id":"th-p","turns":[]}}}\n' "$id" ;;
+    *'"method":"turn/start"'*)
+      n=$((n + 1))
+      printf '{"id":%s,"result":{"turn":{"id":"tu-%s"}}}\n' "$id" "$n"
+      printf '{"method":"turn/started","params":{"turn":{"id":"tu-%s"}}}\n' "$n"
+      printf '{"method":"item/completed","params":{"item":{"type":"agentMessage","id":"a-%s","text":"first %s","completedAtMs":1}}}\n' "$n" "$n"
+      printf '{"method":"item/started","params":{"item":{"type":"commandExecution","id":"x-%s","command":"touch %s","commandActions":[],"status":"inProgress"}}}\n' "$n" "$n"
+      printf '{"method":"item/commandExecution/requestApproval","id":%s,"params":{"itemId":"x-%s","command":"touch %s"}}\n' "$((100 + n))" "$n" "$n" ;;
+    *'"decision":"accept"'*)
+      while [ ! -e "$0.go$n" ]; do sleep 0.05; done
+      printf '{"method":"item/completed","params":{"item":{"type":"commandExecution","id":"x-%s","command":"touch %s","commandActions":[],"aggregatedOutput":"","exitCode":0,"status":"completed"}}}\n' "$n" "$n"
+      printf '{"method":"item/completed","params":{"item":{"type":"agentMessage","id":"b-%s","text":"second %s","completedAtMs":2}}}\n' "$n" "$n"
+      printf '{"method":"turn/completed","params":{"turn":{"id":"tu-%s","status":"completed"}}}\n' "$n" ;;
+  esac
+done
+"#;
+
+/// t-jbmthyr6: a codex Conversation View agent outlives a daemon restart. The next daemon replays codex's log with the
+/// requests the earlier one sent, so the thread is open and the turn goes on; an approval the earlier daemon answered
+/// is not open again; and the new daemon's own requests get ids codex can answer.
+#[cfg(unix)]
+#[test]
+fn a_codex_conversation_agent_survives_a_daemon_restart_mid_turn_and_an_answered_approval_stays_answered() {
+    let mut h = Harness::start();
+    let mut conn = h.conn();
+    let codex = executable(&h.dir.path().join("bin/codex"), PAUSING_CODEX);
+    let go = |n: u32| std::fs::write(format!("{}.go{n}", codex.display()), "").unwrap();
+    let id = create_id(&mut conn, json!({"name": "cx-survive", "path": h.folder("cx-survive"), "agent": codex.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    let said = |v: &Value| texts(v).into_iter().filter(|t| t.starts_with("user: ") || t.starts_with("assistant: ")).collect::<Vec<_>>();
+    let replied = |n: u32| move |v: &Value| v["status"] == "idle" && texts(v).contains(&format!("assistant: second {n}"));
+    go(1);
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    conn.call("conversation.answer", json!({"session": id, "request": "101", "allow": true})).unwrap();
+    conversation_until(&mut conn, &id, replied(1));
+    conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    conn.call("conversation.answer", json!({"session": id, "request": "102", "allow": true})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "working");
+
+    h.restart();
+    let mut conn = h.conn();
+    let resumed = conversation_until(&mut conn, &id, |v| texts(v).contains(&"assistant: first 2".to_owned()));
+    assert_eq!(resumed["status"], "working", "the turn still runs and the answered approval is not open again: {resumed}");
+    let error = conn.call("conversation.answer", json!({"session": id, "request": "102", "allow": true})).unwrap_err();
+    assert_eq!(kind(&error), "not_found", "nothing waits on the answered request");
+    go(2);
+    let done = conversation_until(&mut conn, &id, replied(2));
+    assert_eq!(said(&done), ["user: one", "assistant: first 1", "assistant: second 1", "user: two", "assistant: first 2", "assistant: second 2"], "every message once: {done}");
+    let tools: Vec<_> = done["items"].as_array().unwrap().iter().filter(|i| i["kind"] == "tool").map(|i| i["tool"]["status"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(tools, ["done", "done"], "each command once, finished: {done}");
+    let started = std::fs::read_to_string(format!("{}.args", codex.display())).unwrap();
+    assert_eq!(started.lines().count(), 1, "one codex process across the restart: {started}");
+
+    go(3);
+    conn.call("conversation.send", json!({"session": id, "text": "three"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    conn.call("conversation.answer", json!({"session": id, "request": "103", "allow": true})).unwrap();
+    let after = conversation_until(&mut conn, &id, replied(3));
+    assert_eq!(said(&after).len(), 9, "the taken-over codex takes new turns: {after}");
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    wait_until("the codex host to end", || conversation_hosts(&h, &id).is_empty());
+}
+
 /// A claude that streams as 2.1.345 does: an `init` naming its conversation at start and on every turn, and on
 /// `/clear` a reset record whose `new_conversation_id` claude never writes a transcript for; the next turn's `init`
 /// names the real one. On "two" it streams a message the person typed in its terminal before it answers.

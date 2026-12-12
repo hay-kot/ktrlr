@@ -560,6 +560,10 @@ impl FoldApi for Fold {
     fn held_for(&self, request: &str, tool_input: Value) -> Value {
         json!({ "id": request, "method": tool_input["piDialog"] })
     }
+
+    fn replay_sent(&mut self, record: &Value) -> Option<String> {
+        record["id"].as_str().filter(|_| record["type"] == "extension_ui_response").map(str::to_owned)
+    }
 }
 
 /// The one question of a pi dialog, in codex's shape. A select offers its options only, a confirm Yes and No, an input
@@ -784,8 +788,12 @@ impl AgentAdapter for Adapter {
     /// person's messages once, from the daemon's notes. A reply the old daemon sent (a cancelled editor dialog, a stats
     /// request) is not sent again: a replay sends nothing. A fresh fold's request ids can repeat the old daemon's, which
     /// is harmless: the fold matches pi's responses by command, not by id.
-    fn reattach_fold(&self) -> Option<Box<dyn FoldApi>> {
-        Some(Box::new(Fold::default()))
+    fn reattach_fold(&self, _inner: &Arc<Inner>, _slot: &Slot, _settings: &Settings) -> Result<Box<dyn FoldApi>, RpcError> {
+        Ok(Box::new(Fold::default()))
+    }
+
+    fn runs_hosted(&self) -> bool {
+        true
     }
 
     fn read_history_prefix(&self, inner: &Arc<Inner>, slot: &Slot, len: u64) -> Result<Transcript, String> {

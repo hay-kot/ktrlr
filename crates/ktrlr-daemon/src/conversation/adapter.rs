@@ -147,10 +147,16 @@ pub(crate) trait AgentAdapter: Sync {
         None
     }
 
-    /// A fresh fold for a process that ran on while the daemon restarted, for the agents whose process runs hosted
-    /// (`host`) and so outlives the daemon. None keeps the agent the daemon's child, which ends with it.
-    fn reattach_fold(&self) -> Option<Box<dyn Fold>> {
-        None
+    /// Whether the agent's structured process runs hosted (`host`), so it outlives the daemon. Without it the agent
+    /// is the daemon's child and ends with it.
+    fn runs_hosted(&self) -> bool {
+        false
+    }
+
+    /// A fresh fold for `slot`'s hosted process that ran on while the daemon restarted. The replay of what the process
+    /// said and what the earlier daemon sent it (`Fold::replay_sent`) brings it to where that daemon's fold was.
+    fn reattach_fold(&self, _inner: &Arc<Inner>, _slot: &Slot, _settings: &Settings) -> Result<Box<dyn Fold>, RpcError> {
+        Err(RpcError::new(ktrlr_proto::ErrorKind::Invalid, format!("{} does not run hosted", self.name())))
     }
 
     /// The earlier turns as the first `len` bytes of the slot's transcript hold them: the transcript as it was when a
@@ -200,6 +206,13 @@ pub(crate) trait Fold: Send {
     /// The records that ask the running agent to switch to permission `mode`, for the agents that take it at once.
     fn set_mode(&mut self, _mode: &str) -> Vec<Value> {
         Vec::new()
+    }
+
+    /// A record an earlier daemon sent this process, replayed in its place among what the process said: the fold takes
+    /// back what the record set up, such as a request whose reply it waits for. Answers the approval request the record
+    /// answered, so the replay does not leave it open.
+    fn replay_sent(&mut self, _record: &Value) -> Option<String> {
+        None
     }
 
     /// Whether the agent's first record, whatever it is, shows it is up. codex is ready only once it names its thread.

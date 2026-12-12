@@ -1359,8 +1359,12 @@ impl AgentAdapter for Adapter {
         Ok(Transcript::default())
     }
 
-    fn reattach_fold(&self) -> Option<Box<dyn FoldApi>> {
-        Some(Box::new(Fold::default()))
+    fn runs_hosted(&self) -> bool {
+        true
+    }
+
+    fn reattach_fold(&self, _inner: &Arc<Inner>, _slot: &Slot, _settings: &Settings) -> Result<Box<dyn FoldApi>, RpcError> {
+        Ok(Box::new(Fold::default()))
     }
 
     fn read_history_prefix(&self, inner: &Arc<Inner>, slot: &Slot, len: u64) -> Result<Transcript, String> {
@@ -1490,6 +1494,10 @@ impl FoldApi for Fold {
 
     fn answer(&self, request: &str, held: &Value, allow: bool, message: Option<&str>, answers: Option<&BTreeMap<String, Vec<String>>>, mode: Option<&str>) -> Value {
         answer(request, held, allow, message, answers, mode)
+    }
+
+    fn replay_sent(&mut self, record: &Value) -> Option<String> {
+        (record["type"] == "control_response").then(|| record["response"]["request_id"].as_str().map(str::to_owned)).flatten()
     }
 
     fn interrupt(&mut self) -> Vec<Value> {

@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Chats
+
+#### Improvements
+
+- A codex agent in Conversation View keeps running when the daemon restarts too. A turn in flight finishes in the view, and a message sent after the restart goes to the same codex. ACP agents still end with the daemon.
+
+#### Fixes
+
+- After a daemon restart, a tool call you already approved in Conversation View no longer shows as waiting for approval again.
+
 ## [0.1.291] - 2026-12-12
 
 ### Sessions

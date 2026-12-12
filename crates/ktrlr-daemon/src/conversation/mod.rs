@@ -2073,7 +2073,7 @@ fn ensure_process(inner: &Arc<Inner>, slot: &Slot, agent: Agent) -> Result<Input
         let stdin: Input = Arc::new(Mutex::new(Box::new(started.stdin)));
         let (reader, reader_key, pid, link) = (Arc::clone(inner), key.clone(), started.pid, started.link);
         let process = Process { stdin: Arc::clone(&stdin), child: None, pid, generation, host: Some(link.clone()) };
-        (stdin, process, Box::new(move || host::tail(&reader, &reader_key, generation, &link, pid, 0)))
+        (stdin, process, Box::new(move || host::tail(&reader, &reader_key, generation, &link, pid, None)))
     } else {
         let mut cmd = Command::new(&argv[0]);
         cmd.args(&argv[1..]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -2112,9 +2112,13 @@ fn ensure_process(inner: &Arc<Inner>, slot: &Slot, agent: Agent) -> Result<Input
     Ok(stdin)
 }
 
-/// The conversation id the slot's transcript has now and that file's length, for a hosted agent's reattach.
+/// The conversation id the slot's transcript has now and that file's length, for a hosted agent's reattach. No length
+/// for an agent whose process answers its history (codex): the replay of its log brings that back.
 fn history_mark(inner: &Inner, slot: &Slot, agent: Agent) -> (Option<String>, u64) {
     let Some(id) = slot.session.agent_session_id.clone() else { return (None, 0) };
+    if agent.adapter().history_from_process() {
+        return (Some(id), 0);
+    }
     let len = agent.adapter().store(inner).and_then(|store| store.file(&slot.session.path, &id)).and_then(|file| std::fs::metadata(file).ok()).map_or(0, |m| m.len());
     (Some(id), len)
 }
@@ -2124,7 +2128,6 @@ fn history_mark(inner: &Inner, slot: &Slot, agent: Agent) -> (Option<String>, u6
 fn reattach(inner: &Arc<Inner>, found: host::Found) -> Result<(), String> {
     let meta = &found.meta;
     let agent = Agent::named(&meta.agent).ok_or_else(|| format!("no agent named {}", meta.agent))?;
-    let driver = agent.adapter().reattach_fold().ok_or_else(|| format!("{} does not run hosted", meta.agent))?;
     let session = resolve(&inner.state(), &meta.session).map_err(|e| e.message)?;
     // A stopped session runs no agent: one its stop missed must not bring the conversation back (t-f9lcdv8o).
     if session.state != SessionState::Active {
@@ -2135,6 +2138,7 @@ fn reattach(inner: &Arc<Inner>, found: host::Found) -> Result<(), String> {
     if slot.key.terminal != meta.terminal {
         return Err("the conversation's agent changed".to_owned());
     }
+    let driver = agent.adapter().reattach_fold(inner, &slot, &settings_of(&slot.session)).map_err(|e| e.message)?;
     let generation = GENERATION.fetch_add(1, Ordering::Relaxed);
     let stdin: Input = Arc::new(Mutex::new(Box::new(found.stdin)));
     {
@@ -2166,7 +2170,7 @@ fn reattach(inner: &Arc<Inner>, found: host::Found) -> Result<(), String> {
             if let Some(conversation) = reader.state().conversations.by_key.get_mut(&slot.key).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation)) {
                 conversation.transcript = transcript;
             }
-            host::tail(&reader, &slot.key, generation, &link, pid, replay_to);
+            host::tail(&reader, &slot.key, generation, &link, pid, Some(replay_to));
         })
         .map_err(|e| e.to_string())?;
     Ok(())
@@ -2256,6 +2260,26 @@ fn restore_item(inner: &Arc<Inner>, key: &ConvKey, generation: u64, item: &Item)
         }
         conversation.status = ConversationStatus::Working;
         conversation.error = None;
+    }
+}
+
+/// Replays a record an earlier daemon sent the agent (`host::Link::note_sent`): the fold takes back what it set up, and
+/// an approval it answered is no longer open.
+fn replay_sent(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value) {
+    let mut state = inner.state();
+    let Some(conversation) = state.conversations.by_key.get_mut(key).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation)) else { return };
+    let Some(answered) = conversation.driver.as_mut().and_then(|driver| driver.replay_sent(record)) else { return };
+    if conversation.asking.remove(&answered).is_none() {
+        return;
+    }
+    if let Some(tool) = conversation.transcript.items.iter_mut().filter_map(|i| i.tool.as_mut()).find(|t| t.request.as_deref() == Some(answered.as_str())) {
+        tool.request = None;
+        if tool.status == ToolStatus::Asking {
+            tool.status = ToolStatus::Running;
+        }
+    }
+    if conversation.asking.is_empty() && conversation.status == ConversationStatus::Blocked {
+        conversation.status = ConversationStatus::Working;
     }
 }
 
