@@ -1,0 +1,12 @@
+#!/bin/sh
+# Regenerates the Swift tables the iOS app takes from the desktop app: statuses (src/status.rs) and the hive / hive-light theme
+# tokens (src/settings.rs), into ios/Ktrlr/Generated/.
+#
+#   scripts/ios-tables             (or: just ios-tables)
+#
+# The tests swift_status_table_is_current and swift_theme_table_is_current fail while the checked-in files differ from what the
+# tables render, so a status or a colour changed in the app cannot leave the phone behind.
+set -eu
+cd "$(dirname "$0")/.."
+
+KTRLR_UPDATE_SWIFT=1 just cargo test -p ktrlr swift_

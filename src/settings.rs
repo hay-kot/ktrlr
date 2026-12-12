@@ -2369,3 +2369,24 @@ fn every_theme_hovers_a_floating_control_with_an_opaque_fill() {
         assert_ne!(t["popover_hover"], t["popover"], "{name}: popover_hover shows no hover");
     }
 }
+
+/// hive and hive-light as the iOS app reads them (`ios/Ktrlr/Generated/ThemeTokens.swift`): every resolved token, `#rrggbb` or `#rrggbbaa`.
+#[test]
+fn swift_theme_table_is_current() {
+    use crate::swift_gen::{header, quote};
+    let mut out = header("src/settings.rs", "swift_theme_table_is_current");
+    out.push_str("\nenum ThemeTokens {\n");
+    for (name, property) in [("hive", "hive"), ("hive-light", "hiveLight")] {
+        let (palette, overrides) = palette(name).unwrap();
+        out.push_str(&format!("    static let {property}: [String: String] = [\n"));
+        for (token, value) in resolve(&palette, &overrides) {
+            out.push_str(&format!("        {}: {},\n", quote(&token), quote(&value)));
+        }
+        out.push_str("    ]\n");
+        if name == "hive" {
+            out.push('\n');
+        }
+    }
+    out.push_str("}\n");
+    crate::swift_gen::assert_current("ios/Ktrlr/Generated/ThemeTokens.swift", &out);
+}

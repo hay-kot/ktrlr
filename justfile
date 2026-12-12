@@ -265,6 +265,12 @@ cloud-image tag="ktrlr-cloud:dev":
 mobile-test: git-setup
     {{cargo}} test --manifest-path crates/ktrlr-mobile/Cargo.toml
 
+# Regenerates the Swift status and theme tables in ios/Ktrlr/Generated from src/status.rs and src/settings.rs (scripts/ios-tables).
+# The tests swift_status_table_is_current and swift_theme_table_is_current fail when the checked-in files are stale.
+[unix]
+ios-tables:
+    sh scripts/ios-tables
+
 # Builds the Rust core for iOS and packages the xcframework and Swift bindings in ios/KtrlrCore (scripts/ios-core).
 [unix]
 ios-core:

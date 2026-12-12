@@ -23,7 +23,7 @@ struct TerminalPage: View {
 
     var body: some View {
         TerminalScreen(open: open)
-            .background(Color(red: 0x11 / 255, green: 0x13 / 255, blue: 0x18 / 255))
+            .background(Theme.hive.color("background"))
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             // The title and back button follow the colour scheme; the ground is dark in both.

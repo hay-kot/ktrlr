@@ -1,0 +1,426 @@
+//! The hub as the app sees it: one live link to a ktrl daemon, kept up across drops, with the state the screens show.
+//!
+//! The link comes from a [`LinkFactory`] (the ssh transport, or the poke build's TCP link). The hub reads sessions, machines and
+//! loose terminals, follows the daemon's events to keep that snapshot current, and pushes each change to a [`HubListener`]. When
+//! the link drops it reconnects with backoff and reads everything again. The last snapshot persists in a cache file so a cold
+//! start shows something, marked by the time it is as of. Nothing is queued: a call made while the hub is not connected fails
+//! with `unavailable`.
+
+use crate::model::{self, HubError, LooseTerminal, Snapshot};
+use crate::rpc::{Notice, Notices, RpcClient};
+use crate::terminal::{Terminal, TerminalListener};
+use crate::transport::{CoreStream, CoreStreams, LinkFactory};
+use core_client::{ConnectOptions, Core};
+use ktrlr_proto::Topic;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::Notify;
+use tokio::time::{Instant, sleep, sleep_until, timeout};
+
+const CACHE_VERSION: u32 = 1;
+
+#[derive(Clone, Debug, PartialEq, uniffi::Enum)]
+pub enum LinkState {
+    Connecting,
+    Connected {
+        kex: String,
+        post_quantum: bool,
+    },
+    /// The link dropped and the hub is trying again.
+    Reconnecting,
+    /// The last attempt failed; the next one follows after a pause, or at once on `wake`.
+    Offline {
+        reason: String,
+    },
+}
+
+#[uniffi::export(with_foreign)]
+pub trait HubListener: Send + Sync {
+    fn on_link(&self, link: LinkState);
+    fn on_snapshot(&self, snapshot: Snapshot);
+}
+
+#[derive(Clone, Debug)]
+pub struct HubOptions {
+    pub backoff_initial: Duration,
+    pub backoff_max: Duration,
+    /// The daemon sends a heartbeat every 15 s; a link that stays silent this long is dead.
+    pub silence_limit: Duration,
+    /// How long `wake` waits for an answer before it calls a link that looks open dead.
+    pub probe_timeout: Duration,
+    /// Opening the link, hello, the subscription and the first read.
+    pub connect_timeout: Duration,
+    /// What the Connected link state names, until the transport knows better.
+    pub kex: String,
+    pub post_quantum: bool,
+}
+
+impl Default for HubOptions {
+    fn default() -> HubOptions {
+        HubOptions {
+            backoff_initial: Duration::from_secs(1),
+            backoff_max: Duration::from_secs(30),
+            silence_limit: Duration::from_secs(45),
+            probe_timeout: Duration::from_secs(5),
+            connect_timeout: Duration::from_secs(20),
+            kex: "none".into(),
+            post_quantum: false,
+        }
+    }
+}
+
+struct CoreLink {
+    core: Arc<Core>,
+    shutdown: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl CoreLink {
+    fn close(mut self) {
+        if let Some(shutdown) = self.shutdown.take() {
+            shutdown();
+        }
+    }
+}
+
+struct State {
+    snapshot: Snapshot,
+    link: LinkState,
+    client: Option<Arc<RpcClient>>,
+}
+
+struct Inner {
+    links: Arc<dyn LinkFactory>,
+    cores: Option<Arc<dyn CoreStreams>>,
+    listener: Arc<dyn HubListener>,
+    cache: Option<PathBuf>,
+    options: HubOptions,
+    state: Mutex<State>,
+    wake: Notify,
+    core: Mutex<Option<CoreLink>>,
+    task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+#[derive(uniffi::Object)]
+pub struct Hub {
+    inner: Arc<Inner>,
+}
+
+impl Hub {
+    /// A hub over any link. `cores` opens the terminal channel when a terminal is opened; without it terminals are unsupported.
+    pub fn new_with(links: Arc<dyn LinkFactory>, cores: Option<Arc<dyn CoreStreams>>, listener: Arc<dyn HubListener>, cache: Option<PathBuf>, options: HubOptions) -> Arc<Hub> {
+        let snapshot = cache.as_deref().and_then(read_cache).unwrap_or_default();
+        let state = State { snapshot, link: LinkState::Offline { reason: "not connected yet".into() }, client: None };
+        let inner = Inner { links, cores, listener, cache, options, state: Mutex::new(state), wake: Notify::new(), core: Mutex::new(None), task: Mutex::new(None) };
+        Arc::new(Hub { inner: Arc::new(inner) })
+    }
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+impl Hub {
+    /// Starts the link: connect, read, follow events, reconnect. The listener hears every change. Does nothing when already started.
+    pub async fn start(&self) {
+        let mut task = self.inner.task.lock().unwrap();
+        if task.is_none() {
+            *task = Some(tokio::spawn(run(self.inner.clone())));
+        }
+    }
+
+    /// Ends the link and the terminal channel. `start` begins again.
+    pub async fn stop(&self) {
+        self.inner.stop(true);
+    }
+
+    /// Reads sessions, machines and loose terminals again. Fails with `unavailable` while the hub is not connected.
+    pub async fn refresh(&self) -> Result<(), HubError> {
+        let client = self.inner.client().ok_or_else(|| HubError::unavailable("the hub is not connected"))?;
+        let snapshot = read_all(&client).await?;
+        self.inner.publish(snapshot);
+        Ok(())
+    }
+
+    /// Attaches a terminal at the phone's size. Opens the core channel on first use and again after it dropped.
+    pub async fn open_terminal(&self, address: String, cols: u16, rows: u16, listener: Arc<dyn TerminalListener>) -> Result<Arc<Terminal>, HubError> {
+        if self.inner.client().is_none() {
+            return Err(HubError::unavailable("the hub is not connected"));
+        }
+        let inner = self.inner.clone();
+        let terminal = tokio::task::spawn_blocking(move || {
+            let core = inner.core_link()?;
+            Terminal::open(core, &address, cols, rows, listener).map_err(|message| HubError::Failed { kind: "unavailable".into(), message })
+        })
+        .await
+        .map_err(|e| HubError::unavailable(e.to_string()))??;
+        Ok(Arc::new(terminal))
+    }
+}
+
+#[uniffi::export]
+impl Hub {
+    /// The state as last read, or as the cache file held it before the first read. `as_of_ms` is 0 with neither.
+    pub fn snapshot(&self) -> Snapshot {
+        self.inner.state.lock().unwrap().snapshot.clone()
+    }
+
+    pub fn link(&self) -> LinkState {
+        self.inner.state.lock().unwrap().link.clone()
+    }
+
+    /// The app came to the foreground or the network changed. A hub that is waiting to retry tries now. A connected one asks
+    /// the daemon something, because a link that slept in the background may look open and be dead, and drops it when it
+    /// does not answer.
+    pub fn wake(&self) {
+        self.inner.wake.notify_one();
+    }
+}
+
+impl Drop for Hub {
+    fn drop(&mut self) {
+        self.inner.stop(false);
+    }
+}
+
+impl Inner {
+    fn client(&self) -> Option<Arc<RpcClient>> {
+        self.state.lock().unwrap().client.clone()
+    }
+
+    fn stop(&self, notify: bool) {
+        if let Some(task) = self.task.lock().unwrap().take() {
+            task.abort();
+        }
+        if let Some(core) = self.core.lock().unwrap().take() {
+            core.close();
+        }
+        self.state.lock().unwrap().client = None;
+        if notify {
+            self.set_link(LinkState::Offline { reason: "stopped".into() });
+        }
+    }
+
+    fn set_link(&self, link: LinkState) {
+        {
+            let mut state = self.state.lock().unwrap();
+            if state.link == link {
+                return;
+            }
+            state.link = link.clone();
+        }
+        self.listener.on_link(link);
+    }
+
+    /// Replaces the snapshot, stamps it with the time, saves it and tells the listener.
+    fn publish(&self, mut snapshot: Snapshot) {
+        snapshot.as_of_ms = now_ms();
+        self.state.lock().unwrap().snapshot = snapshot.clone();
+        if let Some(path) = &self.cache {
+            write_cache(path, &snapshot);
+        }
+        self.listener.on_snapshot(snapshot);
+    }
+
+    fn core_link(&self) -> Result<Arc<Core>, HubError> {
+        let mut slot = self.core.lock().unwrap();
+        if let Some(link) = slot.as_ref().filter(|link| !link.core.is_closed()) {
+            return Ok(link.core.clone());
+        }
+        if let Some(old) = slot.take() {
+            old.close();
+        }
+        let cores = self.cores.as_ref().ok_or_else(|| HubError::Failed { kind: "unsupported".into(), message: "this hub link has no terminal channel".into() })?;
+        let CoreStream { reader, writer, shutdown } = cores.open().map_err(|e| HubError::unavailable(format!("cannot reach the hub's terminals: {e}")))?;
+        match Core::connect_stream(reader, writer, ConnectOptions { hello_timeout: Some(Duration::from_secs(15)) }) {
+            Ok(core) => {
+                *slot = Some(CoreLink { core: core.clone(), shutdown: Some(shutdown) });
+                Ok(core)
+            }
+            Err(error) => {
+                shutdown();
+                Err(HubError::unavailable(format!("the hub's terminals did not answer: {error}")))
+            }
+        }
+    }
+
+    fn backoff(&self, failures: u32) -> Duration {
+        if failures == 0 {
+            return Duration::ZERO;
+        }
+        let steps = (failures - 1).min(16);
+        self.options.backoff_initial.saturating_mul(1 << steps).min(self.options.backoff_max)
+    }
+
+    /// One connection from open to drop. Always ends with the reason the link is gone, and whether it ever got to Connected.
+    async fn session(&self) -> (bool, String) {
+        let connected = std::sync::atomic::AtomicBool::new(false);
+        let reason = self.session_inner(&connected).await.unwrap_err();
+        (connected.load(std::sync::atomic::Ordering::Relaxed), reason)
+    }
+
+    async fn session_inner(&self, connected: &std::sync::atomic::AtomicBool) -> Result<std::convert::Infallible, String> {
+        // The daemon turns an events connection into notifications only, so calls and events get a connection each.
+        let setup = async {
+            let (client, call_notices) = self.open_client("calls").await?;
+            let (events, notices) = self.open_client("events").await?;
+            events.subscribe(vec![Topic::Sessions, Topic::Machines]).await.map_err(|e| format!("cannot follow the hub: {}", e.message))?;
+            let snapshot = read_all(&client).await.map_err(|e| e.to_string())?;
+            drop(call_notices);
+            Ok::<_, String>((client, events, notices, snapshot))
+        };
+        let (client, _events, mut notices, snapshot) = timeout(self.options.connect_timeout, setup).await.map_err(|_| "the hub did not answer in time".to_owned())??;
+        let client = Arc::new(client);
+        self.state.lock().unwrap().client = Some(client.clone());
+        connected.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.publish(snapshot);
+        self.set_link(LinkState::Connected { kex: self.options.kex.clone(), post_quantum: self.options.post_quantum });
+
+        let mut deadline = Instant::now() + self.options.silence_limit;
+        loop {
+            tokio::select! {
+                notice = notices.recv() => {
+                    let Some(notice) = notice else { return Err("the hub closed the events connection".into()) };
+                    deadline = Instant::now() + self.options.silence_limit;
+                    self.follow(&client, &mut notices, notice).await?;
+                }
+                _ = client.closed() => return Err("the hub closed the connection".into()),
+                _ = sleep_until(deadline) => return Err(format!("the hub went quiet for {} s", self.options.silence_limit.as_secs())),
+                _ = self.wake.notified() => {
+                    let snapshot = timeout(self.options.probe_timeout, read_all(&client)).await.map_err(|_| "the hub did not answer".to_owned())?.map_err(|e| e.to_string())?;
+                    deadline = Instant::now() + self.options.silence_limit;
+                    self.publish(snapshot);
+                }
+            }
+        }
+    }
+
+    async fn open_client(&self, what: &str) -> Result<(RpcClient, Notices), String> {
+        let link = self.links.open().await.map_err(|e| format!("cannot reach the hub: {e}"))?;
+        let (client, notices) = RpcClient::over(link);
+        client.hello().await.map_err(|e| format!("the hub did not say hello on the {what} connection: {}", e.message))?;
+        Ok((client, notices))
+    }
+
+    /// Applies a notice and every one already waiting behind it, then pushes one snapshot.
+    async fn follow(&self, client: &RpcClient, notices: &mut Notices, first: Notice) -> Result<(), String> {
+        let mut snapshot = self.state.lock().unwrap().snapshot.clone();
+        let (mut changed, mut reread) = (false, false);
+        let mut next = Some(first);
+        while let Some(notice) = next.take() {
+            match apply_notice(&mut snapshot, &notice) {
+                Applied::Unchanged => {}
+                Applied::Changed => changed = true,
+                Applied::Reread => reread = true,
+            }
+            next = notices.try_recv().ok();
+        }
+        if reread {
+            snapshot = read_all(client).await.map_err(|e| e.to_string())?;
+            changed = true;
+        }
+        if changed {
+            self.publish(snapshot);
+        }
+        Ok(())
+    }
+}
+
+/// A link that held this long was a working one: its drop is retried at once instead of after the backoff.
+const STABLE: Duration = Duration::from_secs(5);
+
+async fn run(inner: Arc<Inner>) {
+    let mut failures = 0u32;
+    let mut first = true;
+    loop {
+        inner.set_link(if first { LinkState::Connecting } else { LinkState::Reconnecting });
+        first = false;
+        let started = Instant::now();
+        let (was_connected, reason) = inner.session().await;
+        inner.state.lock().unwrap().client = None;
+        // A hub that connects and drops again at once would otherwise retry without pause.
+        failures = if was_connected && started.elapsed() >= STABLE { 0 } else { failures + 1 };
+        inner.set_link(LinkState::Offline { reason });
+        tokio::select! {
+            _ = sleep(inner.backoff(failures)) => {}
+            _ = inner.wake.notified() => {}
+        }
+    }
+}
+
+/// session.list, machine.list and terminal.list, joined into one snapshot (not yet stamped).
+async fn read_all(client: &RpcClient) -> Result<Snapshot, HubError> {
+    let (sessions, machines, terminals) = tokio::try_join!(client.call("session.list", json!({})), client.call("machine.list", json!({})), client.call("terminal.list", json!({})))?;
+    let bad = |what: &str, e: String| HubError::Failed { kind: "internal".into(), message: format!("bad {what} reply: {e}") };
+    let (sessions, statuses) = model::decode_sessions(&sessions).map_err(|e| bad("session.list", e))?;
+    let machines = model::merge_machines(&machines, &statuses).map_err(|e| bad("machine.list", e))?;
+    let loose_terminals: Vec<LooseTerminal> = model::loose_terminals(&sessions, &terminals);
+    Ok(Snapshot { as_of_ms: 0, sessions, machines, loose_terminals })
+}
+
+#[derive(Debug, PartialEq)]
+enum Applied {
+    Unchanged,
+    Changed,
+    /// The event cannot be applied to the rows alone; read everything again.
+    Reread,
+}
+
+/// One notice of the events stream applied to the snapshot, as docs/ktrl-protocol.md says: an event carries the whole item.
+fn apply_notice(snapshot: &mut Snapshot, notice: &Notice) -> Applied {
+    match notice.method.as_str() {
+        "missed" | "snapshot" => Applied::Reread,
+        "event" => apply_event(snapshot, &notice.params["type"], &notice.params["data"]),
+        _ => Applied::Unchanged,
+    }
+}
+
+fn apply_event(snapshot: &mut Snapshot, kind: &Value, data: &Value) -> Applied {
+    match kind.as_str().unwrap_or_default() {
+        "session.created" | "session.updated" => {
+            let Ok(mut session) = model::decode_session(data, false) else { return Applied::Reread };
+            session.stale = snapshot.machines.iter().any(|m| m.name == session.machine && m.stale);
+            let position = snapshot.sessions.iter().position(|s| s.id == session.id);
+            match (position, model::is_listed(&session.state)) {
+                (Some(at), true) => snapshot.sessions[at] = session,
+                (None, true) => snapshot.sessions.push(session),
+                (Some(at), false) => {
+                    snapshot.sessions.remove(at);
+                }
+                (None, false) => return Applied::Unchanged,
+            }
+            Applied::Changed
+        }
+        "session.deleted" => {
+            let before = snapshot.sessions.len();
+            snapshot.sessions.retain(|s| data["id"].as_str() != Some(s.id.as_str()));
+            if snapshot.sessions.len() == before { Applied::Unchanged } else { Applied::Changed }
+        }
+        // A link change moves a machine's rows between live and cached, which only session.list says.
+        "machine.updated" | "machine.removed" => Applied::Reread,
+        _ => Applied::Unchanged,
+    }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct CacheFile {
+    version: u32,
+    snapshot: Snapshot,
+}
+
+/// None for a missing, unreadable or foreign-version file: a cache is only ever a convenience.
+pub fn read_cache(path: &Path) -> Option<Snapshot> {
+    let file: CacheFile = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    (file.version == CACHE_VERSION).then_some(file.snapshot)
+}
+
+/// Writes through a temporary file, so a crash never leaves half a cache. A failure is ignored: the next snapshot writes again.
+pub fn write_cache(path: &Path, snapshot: &Snapshot) {
+    let Ok(bytes) = serde_json::to_vec(&CacheFile { version: CACHE_VERSION, snapshot: snapshot.clone() }) else { return };
+    let temporary = path.with_extension("tmp");
+    if std::fs::write(&temporary, bytes).is_ok() {
+        let _ = std::fs::rename(&temporary, path);
+    }
+}

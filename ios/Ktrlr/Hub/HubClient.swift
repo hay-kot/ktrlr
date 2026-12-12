@@ -1,0 +1,14 @@
+import KtrlrCore
+
+/// What the stores need of the Rust hub, so tests and previews can use a fake. The UniFFI `Hub` conforms.
+protocol HubClient: AnyObject, Sendable {
+    func snapshot() -> Snapshot
+    func link() -> LinkState
+    func start() async
+    func stop() async
+    func refresh() async throws
+    func wake()
+    func openTerminal(address: String, cols: UInt16, rows: UInt16, listener: TerminalListener) async throws -> Terminal
+}
+
+extension Hub: HubClient {}

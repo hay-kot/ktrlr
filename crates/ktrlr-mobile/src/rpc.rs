@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 const CLIENT_NAME: &str = "ktrlr-ios";
 
@@ -31,6 +31,7 @@ pub struct RpcClient {
     writer: tokio::sync::Mutex<BoxWrite>,
     pending: Arc<Pending>,
     next_id: AtomicU64,
+    ended: watch::Receiver<bool>,
 }
 
 fn unavailable(message: impl Into<String>) -> RpcError {
@@ -40,12 +41,23 @@ fn unavailable(message: impl Into<String>) -> RpcError {
 impl RpcClient {
     /// Opens the transport and starts the reader task. Notifications arrive on the returned channel.
     pub async fn connect(transport: impl Transport) -> Result<(RpcClient, Notices), RpcError> {
-        let Link { read, write } = transport.open().await.map_err(|e| unavailable(format!("cannot open the connection: {e}")))?;
+        let link = transport.open().await.map_err(|e| unavailable(format!("cannot open the connection: {e}")))?;
+        Ok(RpcClient::over(link))
+    }
+
+    /// Starts the reader task on a link that is already open.
+    pub fn over(Link { read, write }: Link) -> (RpcClient, Notices) {
         let pending: Arc<Pending> = Arc::new(Mutex::new(Some(HashMap::new())));
         let (notices_tx, notices) = mpsc::unbounded_channel();
-        tokio::spawn(read_loop(read, pending.clone(), notices_tx));
-        let client = RpcClient { writer: tokio::sync::Mutex::new(write), pending, next_id: AtomicU64::new(1) };
-        Ok((client, notices))
+        let (ended_tx, ended) = watch::channel(false);
+        tokio::spawn(read_loop(read, pending.clone(), notices_tx, ended_tx));
+        let client = RpcClient { writer: tokio::sync::Mutex::new(write), pending, next_id: AtomicU64::new(1), ended };
+        (client, notices)
+    }
+
+    /// Resolves once the stream has ended.
+    pub async fn closed(&self) {
+        let _ = self.ended.clone().wait_for(|ended| *ended).await;
     }
 
     pub async fn call(&self, method: &str, params: Value) -> Reply {
@@ -89,7 +101,7 @@ impl RpcClient {
     }
 }
 
-async fn read_loop(read: BoxRead, pending: Arc<Pending>, notices: mpsc::UnboundedSender<Notice>) {
+async fn read_loop(read: BoxRead, pending: Arc<Pending>, notices: mpsc::UnboundedSender<Notice>, ended: watch::Sender<bool>) {
     let mut reader = BufReader::new(read);
     let mut line = Vec::new();
     let reason = loop {
@@ -104,6 +116,7 @@ async fn read_loop(read: BoxRead, pending: Arc<Pending>, notices: mpsc::Unbounde
         }
     };
     fail_all(&pending, &reason);
+    let _ = ended.send(true);
 }
 
 fn route(message: Message, pending: &Pending, notices: &mpsc::UnboundedSender<Notice>) {

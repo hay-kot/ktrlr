@@ -27,8 +27,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "io-ut
 uniffi = { version = "0.33", features = ["cli", "tokio"] }
 
 [dev-dependencies]
-# The poke bridge example spawns children and waits for ctrl-c; the iOS library needs neither.
-tokio = { version = "1", features = ["process", "signal"] }
+# The poke bridge example spawns children and waits for ctrl-c; the iOS library needs neither. test-util pauses the clock in the hub tests.
+tokio = { version = "1", features = ["process", "signal", "test-util"] }
 
 [profile.mobile]
 inherits = "release"

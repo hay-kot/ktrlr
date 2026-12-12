@@ -3,9 +3,27 @@ import SwiftUI
 
 @main
 struct KtrlrApp: App {
+    @State private var store = HubStore(factory: KtrlrApp.hubFactory)
+    @Environment(\.scenePhase) private var scenePhase
+
+    /// The hub the app connects to. Until Add a device exists, only the debug poke build has one.
+    private static var hubFactory: HubStore.Factory {
+        #if DEBUG
+        if let factory = Poke.factory { return factory }
+        #endif
+        return { _ in nil }
+    }
+
     var body: some Scene {
         WindowGroup {
             RootTabs()
+                .environment(store)
+                .task { store.start() }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                store.wake()
+            }
         }
     }
 }
@@ -15,16 +33,8 @@ enum AppTab {
 }
 
 struct RootTabs: View {
-    @State private var selection = Self.firstTab
-
-    /// The poke build goes straight to the terminals.
-    private static var firstTab: AppTab {
-        #if DEBUG
-        PokeEndpoints.fromEnvironment == nil ? .needsYou : .sessions
-        #else
-        .needsYou
-        #endif
-    }
+    @Environment(HubStore.self) private var store
+    @State private var selection = AppTab.needsYou
 
     var body: some View {
         TabView(selection: $selection) {
@@ -35,26 +45,16 @@ struct RootTabs: View {
                 SessionsTab()
             }
             Tab("Machines", systemImage: "server.rack", value: AppTab.machines) {
-                EmptyScreen(title: "Machines")
+                MachinesTab()
             }
             Tab("Settings", systemImage: "gearshape", value: AppTab.settings) {
                 SettingsScreen()
             }
         }
-    }
-}
-
-struct SessionsTab: View {
-    var body: some View {
-        #if DEBUG
-        if let endpoints = PokeEndpoints.fromEnvironment {
-            PokeSessionsScreen(endpoints: endpoints)
-        } else {
-            EmptyScreen(title: "Sessions")
+        .onAppear {
+            // With a hub to look at, the app opens on its sessions.
+            if store.hasHub { selection = .sessions }
         }
-        #else
-        EmptyScreen(title: "Sessions")
-        #endif
     }
 }
 
@@ -66,6 +66,7 @@ struct EmptyScreen: View {
             Color.clear
                 .navigationTitle(title)
                 .navigationBarTitleDisplayMode(.large)
+                .linkCapsule()
         }
     }
 }
