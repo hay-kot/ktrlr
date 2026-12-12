@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Features
+
+- With `open` set to `ask` or `auto` in the ship settings, the branch popup offers Open pull request once the branch is pushed, faded with the reason until then. It opens a dialog with the title and description your agent drafted, an Ask agent to draft link, and a draft switch. With a pull request open, the row names it and opens it in the browser.
+
 ## [0.1.286] - 2026-12-12
 
 ### Chats

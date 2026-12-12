@@ -53,14 +53,15 @@ class FakeInput {
 
 type Reply = { ok: true; result: unknown } | { ok: false; error: { kind: string; message: string; hint: string; reason: null } };
 
-async function picker(list: Record<string, unknown>, switched: Reply = { ok: true, result: {} }, given: Record<string, unknown> = { session: "box/s-1" }, git: Record<string, unknown> | null = null, replies: Record<string, Reply> = {}) {
+async function picker(list: Record<string, unknown>, switched: Reply = { ok: true, result: {} }, given: Record<string, unknown> = { session: "box/s-1" }, git: Record<string, unknown> | null = null, replies: Record<string, Reply> = {}, extra: Record<string, unknown> = {}) {
   FakeInput.all = [];
   const calls: [string, unknown][] = [];
   const closed: string[] = [];
   const pending: Promise<void>[] = [];
   const toasts: unknown[] = [];
   const dialogs: unknown[] = [];
-  const cx = { notify() {}, timer: { every() {} }, spawn: (task: (cx: unknown) => Promise<void>) => { pending.push(task(cx)); } };
+  const opened: string[] = [];
+  const cx = { notify() {}, open_url: (url: string) => opened.push(url), timer: { every() {} }, spawn: (task: (cx: unknown) => Promise<void>) => { pending.push(task(cx)); } };
   const settle = async () => { while (pending.length) await pending.shift(); };
   const source = (await readFile(new URL("../defaults/mods/branch-picker/main.js", import.meta.url), "utf8"))
     .replace(/^import .*;\n/gm, "")
@@ -80,14 +81,14 @@ async function picker(list: Record<string, unknown>, switched: Reply = { ok: tru
     notify: (toast: unknown) => toasts.push(toast),
     props: () => ({ ...given, overlay: "o1" }),
     spaces: () => [{ id: "local/s-9", session: true, active: false }, { id: "local/s-2", session: true, active: true },
-      { id: "box/s-1", session: true, active: false, folder: "/work/app", machine: "box", branch: "feat/x", git }],
+      { id: "box/s-1", session: true, active: false, folder: "/work/app", machine: "box", branch: "feat/x", git, ...extra }],
     theme: () => ({}), shell: () => shellStub(), settings: () => ({}),
   };
   const Picker = new Function(...Object.keys(values), source)(...Object.values(values));
   const view = new Picker();
   view.init(null, cx);
   await settle();
-  return { view, calls, closed, toasts, dialogs, cx, settle, render: () => view.render(cx) as Element };
+  return { view, calls, closed, toasts, dialogs, opened, cx, settle, render: () => view.render(cx) as Element };
 }
 
 const click = (el: Element, cx: unknown) => (el.calls.on_click[0] as (e: unknown, cx: unknown) => void)({}, cx);
@@ -314,4 +315,50 @@ test("the Agent button is faded with a reason without a session or without chang
   await failed.settle();
   expect(failed.toasts).toEqual([{ title: "Couldn't ask the agent", body: "busy: try later", level: "needs" }]);
   expect(failed.closed).toEqual([]);
+});
+
+const SHIP = { open: "ask", draft: true, checks: "off", reviews: "off", conflicts: "off", max_fix_rounds: 3, fix_rounds: 0 };
+
+test("with ship open off or no ship settings there is no pull request row", async () => {
+  for (const ship of [null, { ...SHIP, open: "off" }]) {
+    const p = await picker({}, undefined, { session: "box/s-1" }, { ...GIT, ahead: 0 }, {}, { ship });
+    expect(p.render().ids("branch-open-pr")).toEqual([]);
+  }
+});
+
+test("a pushed branch makes Open pull request the due step, and a pick opens the dialog", async () => {
+  const p = await picker({ local: ["main"] }, undefined, { session: "box/s-1" }, { ...GIT, ahead: 0, unpushed: 0 }, {}, { ship: SHIP });
+  const row = rowOf(p, "branch-open-pr");
+  expect(faded(row)).toBe(false);
+  expect(row.text()).toContain("Draft");
+  expect(p.view.at).toBe(2);
+  FakeInput.all[0].handlers.submit({}, p.cx);
+  await p.settle();
+  expect(p.dialogs).toEqual([{ mod: "open-pr", kind: "dialog", props: { session: "box/s-1" } }]);
+  expect(p.closed).toEqual(["o1"]);
+});
+
+test("Open pull request keeps its place, faded with the reason, until the branch is ready", async () => {
+  const cases: [Record<string, unknown>, string, Record<string, unknown>][] = [
+    [{ ...GIT, dirty: 1, next: "commit" }, "Commit first", {}],
+    [{ ...GIT, ahead: 2, next: "push" }, "Push first", {}],
+    [{ ...GIT, ahead: null, ahead_base: 1 }, "Push first", {}],
+    [{ ...GIT, ahead: 0 }, "On main", { branch: "main" }],
+  ];
+  for (const [git, why, extra] of cases) {
+    const p = await picker({}, undefined, { session: "box/s-1" }, git, {}, { ship: SHIP, ...extra });
+    const row = rowOf(p, "branch-open-pr");
+    expect(faded(row)).toBe(true);
+    expect(row.text()).toContain(why);
+  }
+});
+
+test("an open pull request names itself, is never due, and a pick opens it in the browser", async () => {
+  const pr = { number: 7, url: "https://github.com/o/r/pull/7", state: "open", draft: false };
+  const p = await picker({ local: ["main"] }, undefined, { session: "box/s-1" }, { ...GIT, ahead: 0 }, {}, { ship: SHIP, pr });
+  const row = rowOf(p, "branch-view-pr");
+  expect(row.text()).toContain("Pull request #7");
+  expect(p.view.at).toBe(3);
+  click(row, p.cx);
+  expect(p.opened).toEqual([pr.url]);
 });

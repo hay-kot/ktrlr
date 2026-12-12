@@ -3901,7 +3901,9 @@ unavailable (exit 5) with the reason and both paths.
   [--body ..] [--draft true|false] [--base <branch>]` opens the GitHub pull request of the
   session's pushed branch through gh on its machine; title and body default to the draft. Other
   people see it, so open one only when the person asked. A branch with commits left to push or
-  an open pull request is a conflict; other forges are unsupported.
+  an open pull request is a conflict; other forges are unsupported. In the app, the branch popup
+  shows Open pull request when the session's `open` is `ask` or `auto`; it opens the `open-pr`
+  dialog, whose Ask agent to draft link sends the agent a request to run `ktrl pr draft`.
 - `ktrl review put` stores a review of a session's branch diff for the person to read and act
   on. Every put adds a review, so put the whole review once. A put supersedes what is still
   open of the same `author`'s earlier reviews of the session: those comments leave the next
