@@ -1,11 +1,11 @@
-//! Shipping a session's branch: the ship settings that say whether ktrlr opens its pull request and what it does when the
-//! pull request's checks fail, it gets review comments or it conflicts with its base.
+//! Shipping a session's branch: the ship settings that say what ktrlr does when its pull request's checks fail, it gets
+//! review comments or it conflicts with its base, and opening that pull request when a person asks.
 
 use clap::Args;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sessions::ship::{OpenMode, PrDraft, ShipLayer, ShipSettings, WatchLayer};
+use sessions::ship::{PrDraft, ShipLayer, ShipSettings, WatchLayer};
 
 use super::diff::need_session;
 use super::sessions::TOOLSET;
@@ -17,14 +17,6 @@ pub struct SessionShipIn {
     /// The session's id (`box/s-1a2b` for another machine's), or an active or stopped session's name or slug.
     #[arg(index = 1)]
     pub session: String,
-    /// Opening the pull request: off or ask.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[arg(long)]
-    pub open: Option<String>,
-    /// Open pull requests as drafts: true or false.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[arg(long)]
-    pub draft: Option<bool>,
     /// Failing checks: off, notify or agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
@@ -47,16 +39,6 @@ pub struct SessionShipIn {
     pub reset: bool,
 }
 
-/// Strict, unlike `OpenMode`'s Deserialize, which reads a stored `auto` as off: a caller asking for `auto` now is refused.
-fn parse_open(value: &Option<String>) -> Result<Option<OpenMode>, RpcError> {
-    match value.as_deref() {
-        None => Ok(None),
-        Some("off") => Ok(Some(OpenMode::Off)),
-        Some("ask") => Ok(Some(OpenMode::Ask)),
-        Some(other) => Err(invalid(&format!("open is off or ask, not {other:?}"))),
-    }
-}
-
 fn parse<T: serde::de::DeserializeOwned>(field: &str, value: &Option<String>, allowed: &str) -> Result<Option<T>, RpcError> {
     value.as_ref().map(|v| serde_json::from_value(Value::String(v.clone())).map_err(|_| invalid(&format!("{field} is {allowed}, not {v:?}")))).transpose()
 }
@@ -69,7 +51,7 @@ impl SessionShipIn {
             reviews: parse("reviews", &self.reviews, "off, notify or agent")?,
             conflicts: parse("conflicts", &self.conflicts, "off, notify, catch_up or agent")?,
         };
-        let layer = ShipLayer { open: parse_open(&self.open)?, draft: self.draft, watch: (watch != WatchLayer::default()).then_some(watch), max_fix_rounds: self.max_fix_rounds };
+        let layer = ShipLayer { watch: (watch != WatchLayer::default()).then_some(watch), max_fix_rounds: self.max_fix_rounds };
         layer.check().map_err(|why| invalid(&why))?;
         Ok(layer)
     }
@@ -102,10 +84,9 @@ impl Op for SessionShip {
         effect: Effect::Write,
         layer: Layer::Agent,
         toolset: TOOLSET,
-        summary: "Show or set how ktrlr opens and watches a session's pull request",
+        summary: "Show or set how ktrlr watches a session's pull request",
         guidance: "Without settings, answer what applies to the session: `ship` in daemon.json on the session's machine, then each matching rule's `ship`, then the session's own. \
                    Each setting given becomes the session's own and outlasts restarts; reset drops the session's own first. \
-                   open: off (no step) or ask (offer Open pull request once the branch is pushed). ktrlr never opens a pull request on its own. \
                    checks and reviews: off, notify (a notification) or agent (a message to the session's agent). conflicts also takes catch_up (catch the branch up; a clash goes to the agent). \
                    max_fix_rounds caps the agent messages per pull request; past it the person gets a notification. Everything is off by default.",
     };
@@ -190,7 +171,7 @@ pub struct PrOpenIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub body: Option<String>,
-    /// Open it as a draft: true or false. Default: the session's ship settings.
+    /// Open it as a draft: true or false. Default: true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub draft: Option<bool>,
@@ -234,7 +215,7 @@ impl Op for PrOpen {
         summary: "Open a GitHub pull request for a session's pushed branch",
         guidance: "Opens a pull request from the session's branch into base, through gh on the session's machine with its login. Other people see it: \
                    open one only when the person asked for it. \
-                   Title and body default to the agent's draft (pr.draft); with neither, it is invalid. draft defaults to the session's ship settings (true unless set). \
+                   Title and body default to the agent's draft (pr.draft); with neither, it is invalid. draft defaults to true. \
                    The branch must be pushed with nothing left to push, and have no open pull request (conflict). GitHub only: other forges are unsupported.",
     };
     type In = PrOpenIn;

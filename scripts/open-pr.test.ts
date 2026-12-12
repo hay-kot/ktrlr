@@ -76,7 +76,7 @@ async function dialog(ship: Record<string, unknown> | null, replies: Record<stri
 }
 
 const click = (el: Element, cx: unknown) => (el.calls.on_click[0] as (e: unknown, cx: unknown) => void)({}, cx);
-const SHIP = { open: "ask", draft: true, checks: "off", reviews: "off", conflicts: "off", max_fix_rounds: 3, fix_rounds: 0 };
+const SHIP = { checks: "off", reviews: "off", conflicts: "off", max_fix_rounds: 3, fix_rounds: 0 };
 
 test("the fields start from the agent's draft and Open sends pr.open with them", async () => {
   const d = await dialog({ ...SHIP, draft_pr: { title: "Add the widget", body: "Why." } });
@@ -114,8 +114,11 @@ test("Ask agent sends the draft request, and the draft fills the fields when it 
   expect(d.title.text).toBe("Mine");
 });
 
-test("the draft switch starts from the ship settings and goes with the call", async () => {
-  const d = await dialog({ ...SHIP, draft: false, draft_pr: { title: "T", body: "" } });
+test("the draft switch starts on, and turning it off goes with the call", async () => {
+  const d = await dialog({ ...SHIP, draft_pr: { title: "T", body: "" } });
+  const toggle = d.render().findById("open-pr-draft")!.nodes[0];
+  expect(toggle.calls.checked).toEqual([true]);
+  (toggle.calls.on_change[0] as (next: boolean, cx: unknown) => void)(false, d.cx);
   click(d.render().findById("open-pr-open")!, d.cx);
   await d.settle();
   expect(d.calls[0][1]).toMatchObject({ draft: false });

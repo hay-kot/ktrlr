@@ -397,10 +397,10 @@ fn two_machines_branch_push() {
 #[test]
 fn two_machines_session_ship() {
     let f = Fixture::new(State::Active, State::Active);
-    let there = f.machines.local.json(&["session", "ship", &Fixture::qualified(), "--open", "ask"]);
-    assert_eq!((there["machine"].as_str(), there["session"].as_str(), there["ship"]["open"].as_str()), (Some(REMOTE), Some("box/s-same0001"), Some("ask")), "{there}");
+    let there = f.machines.local.json(&["session", "ship", &Fixture::qualified(), "--checks", "notify"]);
+    assert_eq!((there["machine"].as_str(), there["session"].as_str(), there["ship"]["checks"].as_str()), (Some(REMOTE), Some("box/s-same0001"), Some("notify")), "{there}");
     let own = f.machines.remote.json(&["session", "ship", SAME_ID]);
-    assert_eq!(own["own"], json!({"open": "ask"}), "the setting lives on the session's machine: {own}");
+    assert_eq!(own["own"], json!({"watch": {"checks": "notify"}}), "the setting lives on the session's machine: {own}");
 }
 
 #[test]

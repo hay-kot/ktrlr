@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Improvements
+
+- Ship settings now cover only the pull request watch: failing checks, new reviews, conflicts and agent rounds. The `open` and `draft` settings are gone, along with the "Ready to open a pull request" notification. Open pull request is always in the branch popup, faded until the branch is pushed, and its dialog opens a draft unless you turn the switch off. `ktrl pr open` opens a draft unless `--draft false`. A `daemon.json`, rule or session that still sets `open` or `draft` loads, and the daemon logs one warning.
+
 ### Chats
 
 #### Improvements

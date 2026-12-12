@@ -11,8 +11,8 @@ const FADE = shell().fade;
 // The session's one place for git: the status bar's branch popup (props: { session }). Its header names the branch and counts
 // what is uncommitted, unpushed and behind the base (the session's `git` record, as the status bar reads it). Under it the
 // commit field with its Agent and Commit buttons, then Push and Catch up as menu rows: the one git.next calls due holds the
-// selection, so Enter runs it, and one that cannot run is faded in place with its reason. When the session's ship settings
-// offer it, Open pull request follows them and opens the open-pr dialog. Below are the session's local and
+// selection, so Enter runs it, and one that cannot run is faded in place with its reason. Open pull request follows them
+// and opens the open-pr dialog. Below are the session's local and
 // remote branches from branch.list, a search over them, and a row that creates the typed name from HEAD with the session
 // rules' prefix. A pick runs branch.switch on the session's machine. A checkout with uncommitted changes fades the existing
 // branches (the daemon refuses to leave them behind) and keeps the create row, which takes them along. Up and down move
@@ -101,12 +101,11 @@ function actionRows(git, busy) {
   return rows;
 }
 
-// The Open pull request row, when the session's ship settings offer one (`open` ask; none while off). It runs only for
-// a branch that is pushed with nothing left to commit or push and no pull request yet; otherwise it keeps its place, faded,
-// with the reason. With a pull request open it names it, and a pick opens it in the browser.
+// The Open pull request row, whatever the session's ship settings. It runs only for a branch that is pushed with nothing
+// left to commit or push and no pull request yet; otherwise it keeps its place, faded, with the reason. With a pull request
+// open it names it, and a pick opens it in the browser.
 function prRow(space, busy) {
-  const ship = space?.ship, git = space?.git, pr = space?.pr;
-  if (!ship || ship.open === "off") return null;
+  const git = space?.git, pr = space?.pr;
   const row = { kind: "action", step: "open_pr", icon: "git-merge", label: "Open pull request", hint: "", enabled: false };
   if (pr && pr.state === "open") return { ...row, step: "view_pr", label: `Pull request #${pr.number}`, hint: pr.draft ? "Draft" : "Open", enabled: true, url: pr.url };
   if (busy) return { ...row, hint: busy === "push" ? "Pushing" : "Catching up" };
@@ -114,7 +113,7 @@ function prRow(space, busy) {
   if ((git.dirty ?? 0) > 0) return { ...row, hint: "Commit first" };
   if (space.branch && space.branch === (git.base || "main")) return { ...row, hint: `On ${space.branch}` };
   if (git.ahead === null || toPush(git) > 0) return { ...row, hint: "Push first" };
-  return { ...row, hint: ship.draft ? "Draft" : "", enabled: true };
+  return { ...row, enabled: true };
 }
 
 // What Send to agent types into the session when catching up clashed: the daemon aborted, so the agent starts clean.
@@ -174,8 +173,7 @@ export default class BranchPicker extends View {
 
   space() { return spaces().find((s) => s.id === session()); }
   actions() {
-    const pr = prRow(this.space(), this.step);
-    return [...actionRows(this.git(), this.step), ...(pr ? [pr] : [])];
+    return [...actionRows(this.git(), this.step), prRow(this.space(), this.step)];
   }
   git() { return this.space()?.git ?? null; }
 

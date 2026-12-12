@@ -96,7 +96,7 @@ const click = (el: Element, cx: unknown) => (el.calls.on_click[0] as (e: unknown
 test("the popup lists the current branch first, then the others, then the remote ones, read on the session's machine", async () => {
   const p = await picker({ current: "feat/b", local: ["main", "feat/b"], remote: ["origin/fix-c"] });
   expect(p.calls[0]).toEqual(["branch.list", { session: "box/s-1" }]);
-  expect(p.render().ids("branch-")).toEqual(["branch-picker", "branch-head", "branch-current", "branch-commit", "branch-push", "branch-catch-up", "branch-branch-feat/b", "branch-branch-main", "branch-section-remote", "branch-branch-origin/fix-c"]);
+  expect(p.render().ids("branch-")).toEqual(["branch-picker", "branch-head", "branch-current", "branch-commit", "branch-push", "branch-catch-up", "branch-open-pr", "branch-branch-feat/b", "branch-branch-main", "branch-section-remote", "branch-branch-origin/fix-c"]);
 });
 
 test("typing filters the branches and offers to create the name with the rules' prefix, which Enter picks", async () => {
@@ -199,7 +199,7 @@ test("uncommitted work puts the focus in the commit field and fades Push and Cat
   expect(faded(rowOf(p, "branch-push"))).toBe(true);
   expect(rowOf(p, "branch-push").text()).toContain("Commit first");
   expect(rowOf(p, "branch-catch-up").text()).toContain("Commit first");
-  expect(p.view.at).toBe(2);
+  expect(p.view.at).toBe(3);
 });
 
 test("a clean checkout focuses the search, and an unknown git.next fades both actions", async () => {
@@ -317,12 +317,14 @@ test("the Agent button is faded with a reason without a session or without chang
   expect(failed.closed).toEqual([]);
 });
 
-const SHIP = { open: "ask", draft: true, checks: "off", reviews: "off", conflicts: "off", max_fix_rounds: 3, fix_rounds: 0 };
+const SHIP = { checks: "off", reviews: "off", conflicts: "off", max_fix_rounds: 3, fix_rounds: 0 };
 
-test("with ship open off or no ship settings there is no pull request row", async () => {
-  for (const ship of [null, { ...SHIP, open: "off" }]) {
-    const p = await picker({}, undefined, { session: "box/s-1" }, { ...GIT, ahead: 0 }, {}, { ship });
-    expect(p.render().ids("branch-open-pr")).toEqual([]);
+test("Open pull request is there whatever the ship settings, and is not a draft hint", async () => {
+  for (const ship of [null, SHIP]) {
+    const p = await picker({}, undefined, { session: "box/s-1" }, { ...GIT, ahead: 0, unpushed: 0 }, {}, { ship });
+    const row = rowOf(p, "branch-open-pr");
+    expect(faded(row)).toBe(false);
+    expect(row.text()).not.toContain("Draft");
   }
 });
 
@@ -330,7 +332,6 @@ test("a pushed branch makes Open pull request the due step, and a pick opens the
   const p = await picker({ local: ["main"] }, undefined, { session: "box/s-1" }, { ...GIT, ahead: 0, unpushed: 0 }, {}, { ship: SHIP });
   const row = rowOf(p, "branch-open-pr");
   expect(faded(row)).toBe(false);
-  expect(row.text()).toContain("Draft");
   expect(p.view.at).toBe(2);
   FakeInput.all[0].handlers.submit({}, p.cx);
   await p.settle();

@@ -4,8 +4,8 @@
 // itself.
 
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, Popup, Switch } from "gpui-base";
-import { daemonCall, theme, props, closeOverlay, spaces, SwitchFace, shell } from "ktrlr";
+import { v_flex, h_flex, Popup } from "gpui-base";
+import { daemonCall, theme, props, closeOverlay, spaces, shell } from "ktrlr";
 
 const TEXT = shell().text;
 const RADIUS = shell().radius;
@@ -17,9 +17,6 @@ const PICKER_WIDTH = 136;
 const WATCH = [["off", "Off"], ["notify", "Notify me"], ["agent", "Tell the agent"]];
 // One row per key: its session.ship field, where daemon.json keeps it (`own` mirrors that shape), its choices and its words.
 export const ROWS = [
-  { key: "open", own: ["open"], title: "Open the pull request", about: "Ask offers it in the branch popup once the branch is pushed. You open it there.",
-    choices: [["off", "Off"], ["ask", "Ask"]] },
-  { key: "draft", own: ["draft"], title: "Open as a draft", about: "Pull requests ktrlr opens start as drafts.", toggle: true },
   { key: "checks", own: ["watch", "checks"], title: "Failing checks", about: "When the checks turn failing, or fail again after a push.", choices: WATCH },
   { key: "reviews", own: ["watch", "reviews"], title: "New reviews", about: "When a review arrives. The agent never replies on GitHub.", choices: WATCH },
   { key: "conflicts", own: ["watch", "conflicts"], title: "Conflicts with the base", about: "Catch up merges the base in and hands a clash to the agent.",
@@ -97,10 +94,6 @@ export default class ShipSettings extends View {
   }
 
   control(t, row, current) {
-    if (row.toggle) {
-      return Switch.new(`ship-${row.key}`).checked(current === true).on_change((_next, cx) => this.call({ [row.key]: current !== true }, cx))
-        .flex_none().cursor_pointer().rounded_full().child(SwitchFace.new(`ship-${row.key}-face`, { on: current === true }));
-    }
     if (row.stepper) return this.stepper(t, row, current);
     return this.picker(t, row, current);
   }

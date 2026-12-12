@@ -12,7 +12,7 @@ use ktrlr_proto::{ErrorKind, RpcError};
 use serde_json::{Value, json};
 use sessions::Session;
 use sessions::pr::PullRequest;
-use sessions::ship::{PrChange, PrDraft, Reaction, ShipLayer, ShipSettings, ShipState, offers, pr_changes, reaction, ready};
+use sessions::ship::{PrChange, PrDraft, Reaction, ShipLayer, ShipSettings, ShipState, pr_changes, reaction};
 use sessions::view::Role;
 use sessions::{NewNotification, NotificationKind, NotificationLevel, NotificationTarget};
 
@@ -64,7 +64,7 @@ pub(crate) fn refresh(state: &mut State, config: &Config, session: &str, remote:
     let own = own_layer(state, session);
     let (_, resolved) = settings(config, remote, &own);
     state.live.ship_remotes.insert(session.to_owned(), remote.to_owned());
-    let entry = state.live.ship.entry(session.to_owned()).or_insert(ShipState { settings: resolved, draft_pr: None, fix_rounds: 0, offered: false });
+    let entry = state.live.ship.entry(session.to_owned()).or_insert(ShipState { settings: resolved, draft_pr: None, fix_rounds: 0 });
     entry.settings = resolved;
     resolved
 }
@@ -108,34 +108,6 @@ pub(crate) fn due(state: &mut State, session: &Session, before: Option<&PullRequ
         found.push(Due { session: session.clone(), pr: now.clone(), change, reaction, max_fix_rounds: ship.settings.max_fix_rounds });
     }
     found
-}
-
-/// The session to offer a pull request for, when its lookup found none and its branch is ready. Marks it offered under the
-/// lock; a branch that is not ready clears the mark, so the next ready stretch offers again.
-pub(crate) fn offer_due(state: &mut State, session: &Session, found_none: bool) -> Option<Session> {
-    let is_ready = found_none && state.live.git.get(&session.id).is_some_and(ready);
-    let ship = state.live.ship.get_mut(&session.id)?;
-    if !is_ready {
-        ship.offered = false;
-        return None;
-    }
-    if !offers(ship) {
-        return None;
-    }
-    ship.offered = true;
-    Some(session.clone())
-}
-
-/// Tells the person, once per ready stretch, that a pushed branch has no pull request yet.
-pub(crate) fn offer(inner: &Arc<Inner>, sessions: Vec<Session>) {
-    for session in sessions {
-        let target = NotificationTarget { session: Some(session.id.clone()), terminal: None, task: None };
-        let body = format!("{}: the branch is pushed. Open it from the branch popup, or run ktrl pr open {}.", session.name, session.name);
-        let new = NewNotification::raised(LOCAL, NotificationKind::Agent, NotificationLevel::Needs, "Ready to open a pull request".to_owned(), Some(body), Some("ship".to_owned()), target);
-        if let Err(e) = crate::notifications::append(&mut inner.state(), &new) {
-            tracing::warn!(session = %session.id, error = %e.message, "cannot store a pull request notification");
-        }
-    }
 }
 
 /// Runs the reactions off the poll's thread: catching up runs git and telling the agent types into a terminal.
@@ -310,20 +282,19 @@ pub(crate) fn pr_open(inner: &Arc<Inner>, input: &PrOpenIn) -> Result<PrOpenOut,
     }
     let remote = remote_of(&session);
     let config = lock(&inner.config).clone();
-    let (settings, saved) = {
+    let saved = {
         let mut state = inner.state();
         if let Some(open) = state.live.pr.get(&session.id).filter(|pr| pr.state == "open") {
             return Err(RpcError::new(ErrorKind::Conflict, format!("branch {branch} has pull request #{} open", open.number)).detail(json!({ "url": open.url })));
         }
-        let entry = entry(&mut state, &config, &session, &remote);
-        (entry.settings, entry.draft_pr.clone())
+        entry(&mut state, &config, &session, &remote).draft_pr.clone()
     };
     let (title, body) = match (&input.title, saved) {
         (Some(title), saved) => (title.trim().to_owned(), input.body.clone().or(saved.map(|d| d.body)).unwrap_or_default()),
         (None, Some(saved)) => (saved.title, input.body.clone().unwrap_or(saved.body)),
         (None, None) => return Err(RpcError::new(ErrorKind::Invalid, "the pull request needs a title").hint("give title, or ask the session's agent to draft one with ktrl pr draft")),
     };
-    let draft = input.draft.unwrap_or(settings.draft);
+    let draft = input.draft.unwrap_or(true);
     let repo = format!("{}/{}", branch_ref.owner, branch_ref.name);
     let request = json!({ "title": title, "body": body, "head": branch, "base": base, "draft": draft });
     let endpoint = format!("repos/{repo}/pulls");

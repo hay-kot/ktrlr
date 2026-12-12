@@ -37123,7 +37123,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Opens a pull request from the session's branch into base, through gh on the session's machine with its login. Other people see it: open one only when the person asked for it. Title and body default to the agent's draft (pr.draft); with neither, it is invalid. draft defaults to the session's ship settings (true unless set). The branch must be pushed with nothing left to push, and have no open pull request (conflict). GitHub only: other forges are unsupported.",
+      "guidance": "Opens a pull request from the session's branch into base, through gh on the session's machine with its login. Other people see it: open one only when the person asked for it. Title and body default to the agent's draft (pr.draft); with neither, it is invalid. draft defaults to true. The branch must be pushed with nothing left to push, and have no open pull request (conflict). GitHub only: other forges are unsupported.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -37142,7 +37142,7 @@
             ]
           },
           "draft": {
-            "description": "Open it as a draft: true or false. Default: the session's ship settings.",
+            "description": "Open it as a draft: true or false. Default: true.",
             "type": [
               "boolean",
               "null"
@@ -49038,21 +49038,6 @@
             ],
             "type": "object"
           },
-          "OpenMode": {
-            "description": "Opening the pull request. ktrlr never opens one on its own: a person opens it from the branch popup or an agent they asked\nruns `ktrl pr open`.",
-            "oneOf": [
-              {
-                "const": "off",
-                "description": "No pull request step; a pull request opened by hand still shows.",
-                "type": "string"
-              },
-              {
-                "const": "ask",
-                "description": "Offer \"Open pull request\" once the branch is pushed; the person reads and edits the agent's draft first.",
-                "type": "string"
-              }
-            ]
-          },
           "ResolvedAgent": {
             "properties": {
               "command": {
@@ -49103,28 +49088,12 @@
             "additionalProperties": false,
             "description": "One layer of ship settings, as daemon.json, a rule or a session override writes it.",
             "properties": {
-              "draft": {
-                "type": [
-                  "boolean",
-                  "null"
-                ]
-              },
               "max_fix_rounds": {
                 "format": "uint32",
                 "minimum": 0,
                 "type": [
                   "integer",
                   "null"
-                ]
-              },
-              "open": {
-                "anyOf": [
-                  {
-                    "$ref": "#/$defs/OpenMode"
-                  },
-                  {
-                    "type": "null"
-                  }
                 ]
               },
               "watch": {
@@ -51689,21 +51658,6 @@
               }
             ]
           },
-          "OpenMode": {
-            "description": "Opening the pull request. ktrlr never opens one on its own: a person opens it from the branch popup or an agent they asked\nruns `ktrl pr open`.",
-            "oneOf": [
-              {
-                "const": "off",
-                "description": "No pull request step; a pull request opened by hand still shows.",
-                "type": "string"
-              },
-              {
-                "const": "ask",
-                "description": "Offer \"Open pull request\" once the branch is pushed; the person reads and edits the agent's draft first.",
-                "type": "string"
-              }
-            ]
-          },
           "PrDraft": {
             "description": "The pull request title and body the session's agent drafted, kept by the daemon until the pull request opens.",
             "properties": {
@@ -52180,10 +52134,6 @@
               "conflicts": {
                 "$ref": "#/$defs/ConflictMode"
               },
-              "draft": {
-                "description": "Open pull requests as drafts.",
-                "type": "boolean"
-              },
               "draft_pr": {
                 "anyOf": [
                   {
@@ -52208,16 +52158,11 @@
                 "minimum": 0,
                 "type": "integer"
               },
-              "open": {
-                "$ref": "#/$defs/OpenMode"
-              },
               "reviews": {
                 "$ref": "#/$defs/WatchMode"
               }
             },
             "required": [
-              "open",
-              "draft",
               "checks",
               "reviews",
               "conflicts",
@@ -52814,21 +52759,6 @@
               }
             ]
           },
-          "OpenMode": {
-            "description": "Opening the pull request. ktrlr never opens one on its own: a person opens it from the branch popup or an agent they asked\nruns `ktrl pr open`.",
-            "oneOf": [
-              {
-                "const": "off",
-                "description": "No pull request step; a pull request opened by hand still shows.",
-                "type": "string"
-              },
-              {
-                "const": "ask",
-                "description": "Offer \"Open pull request\" once the branch is pushed; the person reads and edits the agent's draft first.",
-                "type": "string"
-              }
-            ]
-          },
           "PrDraft": {
             "description": "The pull request title and body the session's agent drafted, kept by the daemon until the pull request opens.",
             "properties": {
@@ -53238,10 +53168,6 @@
               "conflicts": {
                 "$ref": "#/$defs/ConflictMode"
               },
-              "draft": {
-                "description": "Open pull requests as drafts.",
-                "type": "boolean"
-              },
               "draft_pr": {
                 "anyOf": [
                   {
@@ -53266,16 +53192,11 @@
                 "minimum": 0,
                 "type": "integer"
               },
-              "open": {
-                "$ref": "#/$defs/OpenMode"
-              },
               "reviews": {
                 "$ref": "#/$defs/WatchMode"
               }
             },
             "required": [
-              "open",
-              "draft",
               "checks",
               "reviews",
               "conflicts",
@@ -53753,21 +53674,6 @@
               }
             ]
           },
-          "OpenMode": {
-            "description": "Opening the pull request. ktrlr never opens one on its own: a person opens it from the branch popup or an agent they asked\nruns `ktrl pr open`.",
-            "oneOf": [
-              {
-                "const": "off",
-                "description": "No pull request step; a pull request opened by hand still shows.",
-                "type": "string"
-              },
-              {
-                "const": "ask",
-                "description": "Offer \"Open pull request\" once the branch is pushed; the person reads and edits the agent's draft first.",
-                "type": "string"
-              }
-            ]
-          },
           "OpenedConversation": {
             "description": "An agent `session.open` started in the conversation view.",
             "properties": {
@@ -54190,10 +54096,6 @@
               "conflicts": {
                 "$ref": "#/$defs/ConflictMode"
               },
-              "draft": {
-                "description": "Open pull requests as drafts.",
-                "type": "boolean"
-              },
               "draft_pr": {
                 "anyOf": [
                   {
@@ -54218,16 +54120,11 @@
                 "minimum": 0,
                 "type": "integer"
               },
-              "open": {
-                "$ref": "#/$defs/OpenMode"
-              },
               "reviews": {
                 "$ref": "#/$defs/WatchMode"
               }
             },
             "required": [
-              "open",
-              "draft",
               "checks",
               "reviews",
               "conflicts",
@@ -54829,21 +54726,6 @@
               }
             ]
           },
-          "OpenMode": {
-            "description": "Opening the pull request. ktrlr never opens one on its own: a person opens it from the branch popup or an agent they asked\nruns `ktrl pr open`.",
-            "oneOf": [
-              {
-                "const": "off",
-                "description": "No pull request step; a pull request opened by hand still shows.",
-                "type": "string"
-              },
-              {
-                "const": "ask",
-                "description": "Offer \"Open pull request\" once the branch is pushed; the person reads and edits the agent's draft first.",
-                "type": "string"
-              }
-            ]
-          },
           "PrDraft": {
             "description": "The pull request title and body the session's agent drafted, kept by the daemon until the pull request opens.",
             "properties": {
@@ -55077,10 +54959,6 @@
               "conflicts": {
                 "$ref": "#/$defs/ConflictMode"
               },
-              "draft": {
-                "description": "Open pull requests as drafts.",
-                "type": "boolean"
-              },
               "draft_pr": {
                 "anyOf": [
                   {
@@ -55105,16 +54983,11 @@
                 "minimum": 0,
                 "type": "integer"
               },
-              "open": {
-                "$ref": "#/$defs/OpenMode"
-              },
               "reviews": {
                 "$ref": "#/$defs/WatchMode"
               }
             },
             "required": [
-              "open",
-              "draft",
               "checks",
               "reviews",
               "conflicts",
@@ -55583,7 +55456,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Without settings, answer what applies to the session: `ship` in daemon.json on the session's machine, then each matching rule's `ship`, then the session's own. Each setting given becomes the session's own and outlasts restarts; reset drops the session's own first. open: off (no step) or ask (offer Open pull request once the branch is pushed). ktrlr never opens a pull request on its own. checks and reviews: off, notify (a notification) or agent (a message to the session's agent). conflicts also takes catch_up (catch the branch up; a clash goes to the agent). max_fix_rounds caps the agent messages per pull request; past it the person gets a notification. Everything is off by default.",
+      "guidance": "Without settings, answer what applies to the session: `ship` in daemon.json on the session's machine, then each matching rule's `ship`, then the session's own. Each setting given becomes the session's own and outlasts restarts; reset drops the session's own first. checks and reviews: off, notify (a notification) or agent (a message to the session's agent). conflicts also takes catch_up (catch the branch up; a clash goes to the agent). max_fix_rounds caps the agent messages per pull request; past it the person gets a notification. Everything is off by default.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -55601,26 +55474,12 @@
               "null"
             ]
           },
-          "draft": {
-            "description": "Open pull requests as drafts: true or false.",
-            "type": [
-              "boolean",
-              "null"
-            ]
-          },
           "max_fix_rounds": {
             "description": "Messages to the agent per pull request before the daemon asks the person instead.",
             "format": "uint32",
             "minimum": 0,
             "type": [
               "integer",
-              "null"
-            ]
-          },
-          "open": {
-            "description": "Opening the pull request: off or ask.",
-            "type": [
-              "string",
               "null"
             ]
           },
@@ -55668,47 +55527,16 @@
               }
             ]
           },
-          "OpenMode": {
-            "description": "Opening the pull request. ktrlr never opens one on its own: a person opens it from the branch popup or an agent they asked\nruns `ktrl pr open`.",
-            "oneOf": [
-              {
-                "const": "off",
-                "description": "No pull request step; a pull request opened by hand still shows.",
-                "type": "string"
-              },
-              {
-                "const": "ask",
-                "description": "Offer \"Open pull request\" once the branch is pushed; the person reads and edits the agent's draft first.",
-                "type": "string"
-              }
-            ]
-          },
           "ShipLayer": {
             "additionalProperties": false,
             "description": "One layer of ship settings, as daemon.json, a rule or a session override writes it.",
             "properties": {
-              "draft": {
-                "type": [
-                  "boolean",
-                  "null"
-                ]
-              },
               "max_fix_rounds": {
                 "format": "uint32",
                 "minimum": 0,
                 "type": [
                   "integer",
                   "null"
-                ]
-              },
-              "open": {
-                "anyOf": [
-                  {
-                    "$ref": "#/$defs/OpenMode"
-                  },
-                  {
-                    "type": "null"
-                  }
                 ]
               },
               "watch": {
@@ -55733,26 +55561,17 @@
               "conflicts": {
                 "$ref": "#/$defs/ConflictMode"
               },
-              "draft": {
-                "description": "Open pull requests as drafts.",
-                "type": "boolean"
-              },
               "max_fix_rounds": {
                 "description": "Messages to the agent per pull request before the daemon stops and notifies the person instead.",
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
               },
-              "open": {
-                "$ref": "#/$defs/OpenMode"
-              },
               "reviews": {
                 "$ref": "#/$defs/WatchMode"
               }
             },
             "required": [
-              "open",
-              "draft",
               "checks",
               "reviews",
               "conflicts",
@@ -55849,7 +55668,7 @@
         "title": "SessionShipOut",
         "type": "object"
       },
-      "summary": "Show or set how ktrlr opens and watches a session's pull request",
+      "summary": "Show or set how ktrlr watches a session's pull request",
       "toolset": "sessions"
     },
     {
@@ -56155,21 +55974,6 @@
               }
             ]
           },
-          "OpenMode": {
-            "description": "Opening the pull request. ktrlr never opens one on its own: a person opens it from the branch popup or an agent they asked\nruns `ktrl pr open`.",
-            "oneOf": [
-              {
-                "const": "off",
-                "description": "No pull request step; a pull request opened by hand still shows.",
-                "type": "string"
-              },
-              {
-                "const": "ask",
-                "description": "Offer \"Open pull request\" once the branch is pushed; the person reads and edits the agent's draft first.",
-                "type": "string"
-              }
-            ]
-          },
           "PrDraft": {
             "description": "The pull request title and body the session's agent drafted, kept by the daemon until the pull request opens.",
             "properties": {
@@ -56403,10 +56207,6 @@
               "conflicts": {
                 "$ref": "#/$defs/ConflictMode"
               },
-              "draft": {
-                "description": "Open pull requests as drafts.",
-                "type": "boolean"
-              },
               "draft_pr": {
                 "anyOf": [
                   {
@@ -56431,16 +56231,11 @@
                 "minimum": 0,
                 "type": "integer"
               },
-              "open": {
-                "$ref": "#/$defs/OpenMode"
-              },
               "reviews": {
                 "$ref": "#/$defs/WatchMode"
               }
             },
             "required": [
-              "open",
-              "draft",
               "checks",
               "reviews",
               "conflicts",
@@ -56984,21 +56779,6 @@
               }
             ]
           },
-          "OpenMode": {
-            "description": "Opening the pull request. ktrlr never opens one on its own: a person opens it from the branch popup or an agent they asked\nruns `ktrl pr open`.",
-            "oneOf": [
-              {
-                "const": "off",
-                "description": "No pull request step; a pull request opened by hand still shows.",
-                "type": "string"
-              },
-              {
-                "const": "ask",
-                "description": "Offer \"Open pull request\" once the branch is pushed; the person reads and edits the agent's draft first.",
-                "type": "string"
-              }
-            ]
-          },
           "PrDraft": {
             "description": "The pull request title and body the session's agent drafted, kept by the daemon until the pull request opens.",
             "properties": {
@@ -57232,10 +57012,6 @@
               "conflicts": {
                 "$ref": "#/$defs/ConflictMode"
               },
-              "draft": {
-                "description": "Open pull requests as drafts.",
-                "type": "boolean"
-              },
               "draft_pr": {
                 "anyOf": [
                   {
@@ -57260,16 +57036,11 @@
                 "minimum": 0,
                 "type": "integer"
               },
-              "open": {
-                "$ref": "#/$defs/OpenMode"
-              },
               "reviews": {
                 "$ref": "#/$defs/WatchMode"
               }
             },
             "required": [
-              "open",
-              "draft",
               "checks",
               "reviews",
               "conflicts",
@@ -57813,21 +57584,6 @@
               }
             ]
           },
-          "OpenMode": {
-            "description": "Opening the pull request. ktrlr never opens one on its own: a person opens it from the branch popup or an agent they asked\nruns `ktrl pr open`.",
-            "oneOf": [
-              {
-                "const": "off",
-                "description": "No pull request step; a pull request opened by hand still shows.",
-                "type": "string"
-              },
-              {
-                "const": "ask",
-                "description": "Offer \"Open pull request\" once the branch is pushed; the person reads and edits the agent's draft first.",
-                "type": "string"
-              }
-            ]
-          },
           "PrDraft": {
             "description": "The pull request title and body the session's agent drafted, kept by the daemon until the pull request opens.",
             "properties": {
@@ -58061,10 +57817,6 @@
               "conflicts": {
                 "$ref": "#/$defs/ConflictMode"
               },
-              "draft": {
-                "description": "Open pull requests as drafts.",
-                "type": "boolean"
-              },
               "draft_pr": {
                 "anyOf": [
                   {
@@ -58089,16 +57841,11 @@
                 "minimum": 0,
                 "type": "integer"
               },
-              "open": {
-                "$ref": "#/$defs/OpenMode"
-              },
               "reviews": {
                 "$ref": "#/$defs/WatchMode"
               }
             },
             "required": [
-              "open",
-              "draft",
               "checks",
               "reviews",
               "conflicts",
@@ -58679,21 +58426,6 @@
               }
             ]
           },
-          "OpenMode": {
-            "description": "Opening the pull request. ktrlr never opens one on its own: a person opens it from the branch popup or an agent they asked\nruns `ktrl pr open`.",
-            "oneOf": [
-              {
-                "const": "off",
-                "description": "No pull request step; a pull request opened by hand still shows.",
-                "type": "string"
-              },
-              {
-                "const": "ask",
-                "description": "Offer \"Open pull request\" once the branch is pushed; the person reads and edits the agent's draft first.",
-                "type": "string"
-              }
-            ]
-          },
           "PrDraft": {
             "description": "The pull request title and body the session's agent drafted, kept by the daemon until the pull request opens.",
             "properties": {
@@ -58927,10 +58659,6 @@
               "conflicts": {
                 "$ref": "#/$defs/ConflictMode"
               },
-              "draft": {
-                "description": "Open pull requests as drafts.",
-                "type": "boolean"
-              },
               "draft_pr": {
                 "anyOf": [
                   {
@@ -58955,16 +58683,11 @@
                 "minimum": 0,
                 "type": "integer"
               },
-              "open": {
-                "$ref": "#/$defs/OpenMode"
-              },
               "reviews": {
                 "$ref": "#/$defs/WatchMode"
               }
             },
             "required": [
-              "open",
-              "draft",
               "checks",
               "reviews",
               "conflicts",
@@ -59597,21 +59320,6 @@
               }
             ]
           },
-          "OpenMode": {
-            "description": "Opening the pull request. ktrlr never opens one on its own: a person opens it from the branch popup or an agent they asked\nruns `ktrl pr open`.",
-            "oneOf": [
-              {
-                "const": "off",
-                "description": "No pull request step; a pull request opened by hand still shows.",
-                "type": "string"
-              },
-              {
-                "const": "ask",
-                "description": "Offer \"Open pull request\" once the branch is pushed; the person reads and edits the agent's draft first.",
-                "type": "string"
-              }
-            ]
-          },
           "PrDraft": {
             "description": "The pull request title and body the session's agent drafted, kept by the daemon until the pull request opens.",
             "properties": {
@@ -59845,10 +59553,6 @@
               "conflicts": {
                 "$ref": "#/$defs/ConflictMode"
               },
-              "draft": {
-                "description": "Open pull requests as drafts.",
-                "type": "boolean"
-              },
               "draft_pr": {
                 "anyOf": [
                   {
@@ -59873,16 +59577,11 @@
                 "minimum": 0,
                 "type": "integer"
               },
-              "open": {
-                "$ref": "#/$defs/OpenMode"
-              },
               "reviews": {
                 "$ref": "#/$defs/WatchMode"
               }
             },
             "required": [
-              "open",
-              "draft",
               "checks",
               "reviews",
               "conflicts",
@@ -60444,21 +60143,6 @@
               }
             ]
           },
-          "OpenMode": {
-            "description": "Opening the pull request. ktrlr never opens one on its own: a person opens it from the branch popup or an agent they asked\nruns `ktrl pr open`.",
-            "oneOf": [
-              {
-                "const": "off",
-                "description": "No pull request step; a pull request opened by hand still shows.",
-                "type": "string"
-              },
-              {
-                "const": "ask",
-                "description": "Offer \"Open pull request\" once the branch is pushed; the person reads and edits the agent's draft first.",
-                "type": "string"
-              }
-            ]
-          },
           "PrDraft": {
             "description": "The pull request title and body the session's agent drafted, kept by the daemon until the pull request opens.",
             "properties": {
@@ -60868,10 +60552,6 @@
               "conflicts": {
                 "$ref": "#/$defs/ConflictMode"
               },
-              "draft": {
-                "description": "Open pull requests as drafts.",
-                "type": "boolean"
-              },
               "draft_pr": {
                 "anyOf": [
                   {
@@ -60896,16 +60576,11 @@
                 "minimum": 0,
                 "type": "integer"
               },
-              "open": {
-                "$ref": "#/$defs/OpenMode"
-              },
               "reviews": {
                 "$ref": "#/$defs/WatchMode"
               }
             },
             "required": [
-              "open",
-              "draft",
               "checks",
               "reviews",
               "conflicts",

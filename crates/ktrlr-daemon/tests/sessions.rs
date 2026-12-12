@@ -5230,50 +5230,48 @@ fn ship_settings_layer_daemon_json_rules_and_the_session_and_reload_live() {
 
     let shown = conn.call("session.ship", json!({"session": "s"})).unwrap();
     assert_eq!(shown["repo"], "acme/app");
-    assert_eq!(shown["ship"], json!({"open": "off", "draft": true, "checks": "off", "reviews": "off", "conflicts": "off", "max_fix_rounds": 3}), "everything is off by default");
+    assert_eq!(shown["ship"], json!({"checks": "off", "reviews": "off", "conflicts": "off", "max_fix_rounds": 3}), "everything is off by default");
     assert_eq!(shown["own"], json!({}));
-    wait_until("the poll to resolve the session's settings", || conn.call("session.show", json!({"session": id})).unwrap()["ship"]["open"] == "off");
+    wait_until("the poll to resolve the session's settings", || conn.call("session.show", json!({"session": id})).unwrap()["ship"]["conflicts"] == "off");
 
     let mut sub = h.conn();
     sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
     set_config(
         &h,
         &mut cfg,
-        json!({"ship": {"open": "ask", "watch": {"checks": "notify"}}, "rules": [{"pattern": "acme/*", "ship": {"watch": {"checks": "agent"}}}, {"pattern": "other/*", "ship": {"open": "off"}}]}),
+        json!({"ship": {"watch": {"checks": "notify", "conflicts": "catch_up"}}, "rules": [{"pattern": "acme/*", "ship": {"watch": {"checks": "agent"}}}, {"pattern": "other/*", "ship": {"watch": {"reviews": "agent"}}}]}),
     );
-    let data = sub.event_matching(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["ship"]["open"] == "ask");
+    let data = sub.event_matching(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["ship"]["conflicts"] == "catch_up");
     assert_eq!((data["ship"]["checks"].as_str(), data["ship"]["reviews"].as_str()), (Some("agent"), Some("off")), "a matching rule's key wins over daemon.json's; another repo's rule does not apply");
     let resolved = conn.call("rules.resolve", json!({"remote": "git@github.com:acme/app.git"})).unwrap();
     assert_eq!(resolved["ship"], json!({"watch": {"checks": "agent"}}));
 
-    let set = conn.call("session.ship", json!({"session": "s", "open": "off", "reviews": "notify", "max_fix_rounds": 1})).unwrap();
+    let set = conn.call("session.ship", json!({"session": "s", "conflicts": "off", "reviews": "notify", "max_fix_rounds": 1})).unwrap();
     assert_eq!(
-        (set["ship"]["open"].as_str(), set["ship"]["reviews"].as_str(), set["ship"]["checks"].as_str(), set["ship"]["max_fix_rounds"].as_u64()),
+        (set["ship"]["conflicts"].as_str(), set["ship"]["reviews"].as_str(), set["ship"]["checks"].as_str(), set["ship"]["max_fix_rounds"].as_u64()),
         (Some("off"), Some("notify"), Some("agent"), Some(1))
     );
-    sub.event_matching(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["ship"]["open"] == "off");
+    sub.event_matching(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["ship"]["conflicts"] == "off");
     let again = conn.call("session.ship", json!({"session": "s", "checks": "off"})).unwrap();
-    assert_eq!(again["own"], json!({"open": "off", "watch": {"checks": "off", "reviews": "notify"}, "max_fix_rounds": 1}), "a second call adds to the session's own settings");
+    assert_eq!(again["own"], json!({"watch": {"checks": "off", "reviews": "notify", "conflicts": "off"}, "max_fix_rounds": 1}), "a second call adds to the session's own settings");
 
     h.restart();
     let mut conn = h.conn();
     let mut cfg = config_sub(&h);
-    assert_eq!(conn.call("session.ship", json!({"session": "s"})).unwrap()["ship"]["open"], "off", "the session's own settings outlast a restart");
+    assert_eq!(conn.call("session.ship", json!({"session": "s"})).unwrap()["ship"]["conflicts"], "off", "the session's own settings outlast a restart");
     let reset = conn.call("session.ship", json!({"session": "s", "reset": true})).unwrap();
-    assert_eq!((reset["own"].clone(), reset["ship"]["open"].as_str()), (json!({}), Some("ask")));
+    assert_eq!((reset["own"].clone(), reset["ship"]["conflicts"].as_str()), (json!({}), Some("catch_up")));
 
-    let err = conn.call("session.ship", json!({"session": "s", "open": "sometimes"})).unwrap_err();
-    assert!(err["message"].as_str().unwrap().contains("open is off or ask"), "{err}");
+    let err = conn.call("session.ship", json!({"session": "s", "conflicts": "sometimes"})).unwrap_err();
+    assert!(err["message"].as_str().unwrap().contains("conflicts is off, notify, catch_up or agent"), "{err}");
     std::fs::write(h.paths.config_home.join("daemon.json"), json!({"ship": {"max_fix_rounds": 99}}).to_string()).unwrap();
     let invalid = cfg.event_matching(|kind, _| kind == "config.invalid");
     assert!(invalid["error"].as_str().unwrap().contains("ship.max_fix_rounds"), "{invalid}");
 
-    let err = conn.call("session.ship", json!({"session": "s", "open": "auto"})).unwrap_err();
-    assert!(err["message"].as_str().unwrap().contains("open is off or ask"), "auto is gone: {err}");
-    std::fs::write(h.paths.config_home.join("daemon.json"), json!({"ship": {"open": "auto", "watch": {"checks": "notify"}}}).to_string()).unwrap();
-    wait_until("a daemon.json that still says auto to load as off", || {
+    std::fs::write(h.paths.config_home.join("daemon.json"), json!({"ship": {"open": "ask", "draft": false, "watch": {"checks": "notify"}}}).to_string()).unwrap();
+    wait_until("a daemon.json that still has open and draft to load without them", || {
         let ship = &conn.call("session.ship", json!({"session": "s"})).unwrap()["ship"];
-        ship["open"] == "off" && ship["checks"] == "notify"
+        ship["checks"] == "notify" && ship.get("open").is_none() && ship.get("draft").is_none()
     });
 }
 
@@ -5407,7 +5405,7 @@ fn pr_open_takes_the_agents_draft_and_opens_a_draft_pull_request_once() {
 }
 
 #[test]
-fn ask_offers_a_pushed_branch_with_no_pull_request_once() {
+fn a_pushed_branch_with_no_pull_request_raises_no_notification() {
     let h = Harness::start();
     let mut conn = h.conn();
     let mut cfg = config_sub(&h);
@@ -5415,11 +5413,10 @@ fn ask_offers_a_pushed_branch_with_no_pull_request_once() {
     let folder = pushed_feature_branch(&h, "w");
     set_config(&h, &mut cfg, json!({"ship": {"open": "ask"}}));
     create_id(&mut conn, json!({"name": "s", "path": folder}));
-    wait_until("the offer", || !ship_notes(&mut conn).is_empty());
     let calls = gh_open_calls(&h);
-    wait_until("two more reads", || gh_open_calls(&h) > calls + 2);
-    assert_eq!(ship_notes(&mut conn), ["Ready to open a pull request"], "one offer per ready stretch");
-    assert!(!h.paths.data_home.join("pr-request.json").exists(), "ask never opens one");
+    wait_until("three pull request reads", || gh_open_calls(&h) > calls + 2);
+    assert_eq!(ship_notes(&mut conn), Vec::<String>::new(), "a stored open ask offers nothing");
+    assert!(!h.paths.data_home.join("pr-request.json").exists(), "nothing opens a pull request on its own");
 }
 
 #[test]

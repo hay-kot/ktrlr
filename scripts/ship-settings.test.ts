@@ -33,7 +33,7 @@ class Element {
 
 type Reply = { ok: true; result: unknown } | { ok: false; error: { kind: string; message: string; hint: string } };
 
-const SHIP = { open: "off", draft: true, checks: "off", reviews: "off", conflicts: "off", max_fix_rounds: 3, fix_rounds: 0 };
+const SHIP = { checks: "off", reviews: "off", conflicts: "off", max_fix_rounds: 3, fix_rounds: 0 };
 
 async function dialog(answer: (input: Record<string, unknown>) => Reply) {
   const calls: Record<string, unknown>[] = [];
@@ -65,27 +65,32 @@ test("it reads what applies, marks the session's own keys, and a choice sets tha
   let own: Record<string, unknown> = { watch: { checks: "agent" } };
   let ship = { ...SHIP, checks: "agent" };
   const d = await dialog((input) => {
-    if (input.open) { ship = { ...ship, open: input.open as string }; own = { ...own, open: input.open }; }
+    if (input.conflicts) { ship = { ...ship, conflicts: input.conflicts as string }; own = { ...own, watch: { ...(own.watch as object), conflicts: input.conflicts } }; }
     return { ok: true, result: { machine: "box", session: "box/s-1", repo: "acme/app", ship, own } };
   });
   expect(d.calls).toEqual([{ session: "box/s-1" }]);
   const page = d.render();
   expect(page.findById("ship-row-checks-own")).toBeDefined();
-  expect(page.findById("ship-row-open-own")).toBeUndefined();
-  expect(page.findById("ship-open-ask")).toBeUndefined();
-  click(page.findById("ship-open")!, d.cx);
-  const open = d.render();
-  expect(open.findById("ship-open-auto")).toBeUndefined();
-  click(open.findById("ship-open-ask")!, d.cx);
+  expect(page.findById("ship-row-conflicts-own")).toBeUndefined();
+  expect(page.findById("ship-conflicts-catch_up")).toBeUndefined();
+  click(page.findById("ship-conflicts")!, d.cx);
+  click(d.render().findById("ship-conflicts-catch_up")!, d.cx);
   await d.settle();
-  expect(d.calls[1]).toEqual({ session: "box/s-1", open: "ask" });
-  expect(d.render().findById("ship-row-open-own")).toBeDefined();
-  expect(d.render().findById("ship-open-ask")).toBeUndefined();
-  expect(d.render().findById("ship-open")!.text()).toContain("Ask");
+  expect(d.calls[1]).toEqual({ session: "box/s-1", conflicts: "catch_up" });
+  expect(d.render().findById("ship-row-conflicts-own")).toBeDefined();
+  expect(d.render().findById("ship-conflicts-catch_up")).toBeUndefined();
+  expect(d.render().findById("ship-conflicts")!.text()).toContain("Catch up");
+});
+
+test("it shows only the pull request watch: nothing opens a pull request", async () => {
+  const d = await dialog(() => ({ ok: true, result: { machine: "box", session: "box/s-1", repo: "acme/app", ship: SHIP, own: {} } }));
+  const page = d.render();
+  for (const key of ["checks", "reviews", "conflicts", "max_fix_rounds"]) expect(page.findById(`ship-row-${key}`)).toBeDefined();
+  for (const key of ["open", "draft"]) expect(page.findById(`ship-row-${key}`)).toBeUndefined();
 });
 
 test("Use defaults resets the session's own keys and fades when it has none", async () => {
-  let own: Record<string, unknown> = { open: "ask" };
+  let own: Record<string, unknown> = { max_fix_rounds: 1 };
   const d = await dialog((input) => {
     if (input.reset) own = {};
     return { ok: true, result: { machine: "box", session: "box/s-1", repo: "acme/app", ship: SHIP, own } };

@@ -311,12 +311,12 @@ mod tests {
     fn ship_keys_take_the_last_matching_rule_that_sets_them() {
         let layer = |json: &str| Some(serde_json::from_str::<sessions::ship::ShipLayer>(json).unwrap());
         let rules = [
-            Rule { ship: layer(r#"{"open": "off", "watch": {"checks": "notify", "reviews": "notify"}}"#), ..rule("") },
-            Rule { ship: layer(r#"{"open": "ask", "watch": {"checks": "agent"}}"#), ..rule("acme/*") },
-            Rule { ship: layer(r#"{"open": "off"}"#), ..rule("other/*") },
+            Rule { ship: layer(r#"{"max_fix_rounds": 5, "watch": {"checks": "notify", "reviews": "notify"}}"#), ..rule("") },
+            Rule { ship: layer(r#"{"watch": {"checks": "agent"}}"#), ..rule("acme/*") },
+            Rule { ship: layer(r#"{"max_fix_rounds": 1}"#), ..rule("other/*") },
         ];
         let got = resolve_for(&rules, "git@github.com:acme/app.git").ship;
-        assert_eq!(got, layer(r#"{"open": "ask", "watch": {"checks": "agent", "reviews": "notify"}}"#).unwrap());
+        assert_eq!(got, layer(r#"{"max_fix_rounds": 5, "watch": {"checks": "agent", "reviews": "notify"}}"#).unwrap());
         assert!(validate(&[Rule { ship: layer(r#"{"max_fix_rounds": 50}"#), ..rule("") }], &AgentsConfig::default()).unwrap_err().contains("rules[0].ship.max_fix_rounds"));
     }
 

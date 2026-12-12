@@ -22,7 +22,7 @@ const sessionId = () => props().session;
 export default class OpenPr extends View {
   init(_props, cx) {
     const ship = this.space()?.ship;
-    this.draft = ship?.draft ?? true;
+    this.draft = true;
     this.touched = false;
     this.opening = false;
     this.asking = false;

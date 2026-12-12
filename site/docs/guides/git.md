@@ -54,12 +54,10 @@ With uncommitted changes you cannot switch to another branch. Commit or stash fi
 
 ## Ship the branch
 
-Ship settings say whether ktrlr opens a session's pull request and what it does when the pull request needs work. They work on GitHub, through `gh` on the session's machine. Everything is off until you turn it on.
+Ship settings say what ktrlr does when a session's pull request needs work. They work on GitHub, through `gh` on the session's machine. Everything is off until you turn it on.
 
 | Key | Values | What it does |
 | --- | --- | --- |
-| `open` | `off`, `ask` | `ask` adds **Open pull request** to the branch picker and notifies you once when a pushed branch has no pull request. ktrlr never opens a pull request on its own: you open it from the branch picker. |
-| `draft` | `true`, `false` | Opens pull requests as drafts. On by default. |
 | `watch.checks` | `off`, `notify`, `agent` | When the checks turn failing, or fail again after a push. |
 | `watch.reviews` | `off`, `notify`, `agent` | When a new review arrives. |
 | `watch.conflicts` | `off`, `notify`, `catch_up`, `agent` | When the pull request conflicts with its base. `catch_up` runs Catch up and hands a clash to the agent. |
@@ -75,14 +73,14 @@ Set them in three places. A later one wins, key by key:
 
 ```json
 {
-  "ship": { "open": "ask", "watch": { "checks": "notify", "reviews": "notify" } },
+  "ship": { "watch": { "checks": "notify", "reviews": "notify" } },
   "rules": [{ "pattern": "acme/*", "ship": { "watch": { "checks": "agent" } } }]
 }
 ```
 
 ```sh
 ktrl session ship login-limit
-ktrl session ship login-limit --open ask --conflicts catch_up
+ktrl session ship login-limit --reviews agent --conflicts catch_up
 ktrl session ship login-limit --reset
 ```
 
@@ -92,10 +90,10 @@ To change one session's settings in the app, right-click the session (or click i
 
 ### Open the pull request
 
-With `open` on `ask`, the branch picker shows **Open pull request** under Push and Catch up. It is faded, with the reason, until the branch is committed and pushed. Click it to open the dialog:
+ktrlr never opens a pull request on its own. The branch picker shows **Open pull request** under Push and Catch up. It is faded, with the reason, until the branch is committed and pushed. Click it to open the dialog:
 
 1. Check the title and description. They start from the agent's draft, if it wrote one. Click **Ask agent to draft** to have it write one; the fields fill when it is done.
-2. Leave **Open as a draft** on, or turn it off.
+2. Leave **Open as a draft** on, or turn it off. It starts on.
 3. Click **Open pull request**, or press <kbd>Cmd</kbd>+<kbd>Enter</kbd>.
 
 When the pull request is open, the row shows its number. Click it to open it in the browser.
@@ -107,7 +105,7 @@ ktrl pr draft login-limit --title "Limit login bursts" --body "What changed and 
 ktrl pr open login-limit
 ```
 
-`ktrl pr open` takes the draft's title and body unless you give `--title` and `--body`. It refuses a branch with commits left to push and a branch that already has an open pull request.
+`ktrl pr open` takes the draft's title and body unless you give `--title` and `--body`, and opens a draft pull request unless you give `--draft false`. It refuses a branch with commits left to push and a branch that already has an open pull request.
 
 ## See uncommitted files in the Changes panel
 

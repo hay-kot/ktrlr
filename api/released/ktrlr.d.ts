@@ -311,6 +311,11 @@ export interface SpaceInfo {
    *  `checks` null when it has none. Null when the branch has no pull request or the forge
    *  can't be read. `additions` and `deletions` are the pull request's own line counts. */
   pr: { number: number; url: string; state: "open" | "merged" | "closed"; draft: boolean; checks: "passing" | "failing" | "pending" | null; title: string; additions: number; deletions: number } | null;
+  /** The session's ship settings as its daemon resolved them (`ship` in daemon.json, its rules, `ktrl session ship`), with the
+   *  pull request title and body its agent drafted (`ktrl pr draft`) until the pull request opens. Null for a plain space, a
+   *  chat and before the daemon's first pull request read. Every setting is off by default. */
+  ship: { checks: "off" | "notify" | "agent"; reviews: "off" | "notify" | "agent";
+    conflicts: "off" | "notify" | "catch_up" | "agent"; max_fix_rounds: number; draft_pr?: { title: string; body: string }; fix_rounds: number } | null;
   /** A ktrl daemon session's tags (`session.update --tag`); empty for a plain space. */
   tags: string[];
   /** What a tab bar's + makes in a space made for one view kind (a workflow's or an inbox's):

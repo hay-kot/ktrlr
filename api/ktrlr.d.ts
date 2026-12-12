@@ -314,7 +314,7 @@ export interface SpaceInfo {
   /** The session's ship settings as its daemon resolved them (`ship` in daemon.json, its rules, `ktrl session ship`), with the
    *  pull request title and body its agent drafted (`ktrl pr draft`) until the pull request opens. Null for a plain space, a
    *  chat and before the daemon's first pull request read. Every setting is off by default. */
-  ship: { open: "off" | "ask" | "auto"; draft: boolean; checks: "off" | "notify" | "agent"; reviews: "off" | "notify" | "agent";
+  ship: { checks: "off" | "notify" | "agent"; reviews: "off" | "notify" | "agent";
     conflicts: "off" | "notify" | "catch_up" | "agent"; max_fix_rounds: number; draft_pr?: { title: string; body: string }; fix_rounds: number } | null;
   /** A ktrl daemon session's tags (`session.update --tag`); empty for a plain space. */
   tags: string[];
