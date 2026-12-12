@@ -9503,7 +9503,7 @@ const PAUSING_CODEX: &str = r#"#!/bin/sh
 printf '%s\n' "$*" >> "$0.args"
 n=0
 while IFS= read -r line; do
-  id=$(printf '%s' "$line" | sed -n 's/^{"id":\([0-9][0-9]*\),.*/\1/p')
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
   case "$line" in
     *'"method":"initialize"'*) printf '{"id":%s,"result":{}}\n' "$id" ;;
     *'"method":"thread/start"'*) printf '{"id":%s,"result":{"thread":{"id":"th-p","turns":[]}}}\n' "$id" ;;
@@ -9582,7 +9582,7 @@ update() { send "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{
 n=0
 prompt=""
 while IFS= read -r line; do
-  id=$(printf '%s' "$line" | sed -n 's/^{"id":\([0-9][0-9]*\),.*/\1/p')
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
   case "$line" in
     *'"method":"initialize"'*) send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true}}}" ;;
     *'"method":"session/new"'*) send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"acp-p\"}}" ;;
@@ -10462,8 +10462,18 @@ fn an_extra_agent_terminal_has_its_own_conversation_that_survives_a_daemon_resta
     assert!(main_view["items"].as_array().unwrap().is_empty(), "{main_view}");
     assert_ne!(main_view["agent_session_id"].as_str(), Some(launched.as_str()));
 
-    // Their agents ended while no daemon ran (their hosts' folders went), so the next daemon finds none running.
-    h.restart_after(|paths| std::fs::remove_dir_all(paths.data_home.join("conversation-hosts")).unwrap());
+    // Their agents ended while no daemon ran (their hosts' folders went), so the next daemon finds none running. The
+    // hosts end before their folders go: a host still starting creates files in a folder being removed.
+    #[cfg(unix)]
+    let hosts = conversation_hosts(&h, bare(&id));
+    h.restart_after(|paths| {
+        #[cfg(unix)]
+        for (_, pid) in &hosts {
+            std::process::Command::new("kill").args(["-9", "--", &format!("-{pid}")]).status().unwrap();
+            wait_until("the host to end", || !process_runs(*pid));
+        }
+        std::fs::remove_dir_all(paths.data_home.join("conversation-hosts")).unwrap();
+    });
     let mut conn = h.conn();
     let back = conn.call("conversation.show", json!({"session": id, "terminal": "claude-2"})).unwrap();
     assert_eq!((back["view"].as_str(), back["agent_session_id"].as_str(), back["terminal"].as_str()), (Some("conversation"), Some(launched.as_str()), Some("claude-2")), "{back}");
