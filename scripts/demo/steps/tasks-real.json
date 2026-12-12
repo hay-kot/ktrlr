@@ -1,0 +1,22 @@
+{
+  "max_seconds": 40,
+  "targets": {
+    "start": [700,640],
+    "copyCard": [540,169],
+    "doneColumn": [936,420],
+    "rateCard": [200,505],
+    "inProgressColumn": [564,460],
+    "rest": [1000,700]
+  },
+  "steps": [
+    {"do":"move","at":"start","seconds":0.4,"pause":0.6,"zoom":false},
+    {"do":"drag","from":"copyCard","to":"doneColumn","seconds":1.2,"pause":1,"frame":[380,100,760,360]},
+    {"do":"drag","from":"rateCard","to":"inProgressColumn","seconds":1.3,"pause":0.6,"frame":[0,100,760,560]},
+    {"do":"run","cmd":". \"$DEMO_ROOT/tasks.env\"; \"$KTRL\" task update \"$rate\" --assign-session \"$api\" >/dev/null","pause":1.4},
+    {"do":"run","cmd":". \"$DEMO_ROOT/tasks.env\"; \"$KTRL\" task update \"$pricing\" --status in_progress --assign-session \"$web\" >/dev/null","pause":1.2},
+    {"do":"run","cmd":". \"$DEMO_ROOT/tasks.env\"; \"$KTRL\" task update \"$cache\" --status in_progress --assign-session \"$infra\" >/dev/null","pause":1.2},
+    {"do":"run","cmd":". \"$DEMO_ROOT/tasks.env\"; \"$KTRL\" task update \"$rate\" --status done >/dev/null","pause":1.2},
+    {"do":"run","cmd":". \"$DEMO_ROOT/tasks.env\"; \"$KTRL\" task update \"$audit\" --status in_progress --assign-session \"$api\" >/dev/null","pause":0.6},
+    {"do":"move","at":"rest","seconds":0.8,"pause":2,"zoom":false}
+  ]
+}

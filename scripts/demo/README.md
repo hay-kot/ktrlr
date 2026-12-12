@@ -36,6 +36,8 @@ A steps file names its points in `targets` (window points from the top-left corn
 
 The script owns the real mouse while it runs. It brings the target app forward itself (no click) and stops at once when the cursor is not where it left it, another app is in front, another window covers a target, or the run passes `max_seconds`. Run it only when nobody uses the machine.
 
+`scripts/demo/take <scene> <out-dir>` runs the whole thing for one homepage scene (agents, tasks, drive, conversation): `run up`, the scene's world from `scenes/<scene>`, the recorder, `steps/<scene>-real.json`, `run down`, the zoom pass and `render`, which writes `home-<scene>` (zoomed) and `home-<scene>-flat`. `take <scene> --setup` only brings the world up, so a `ktrlr shot` can measure the targets; `take --down` stops it. `KTRLR_APP_BIN` picks another build.
+
 `record.swift` captures the app's window through ScreenCaptureKit, so a notification or another window that passes over it stays out of the clip, and writes `<clip>.json` with the clock time of its first frame. The event log's first line has the driver's start time, which is how `zoom` lines the two up. `zoom` groups actions that are close together into one shot, eases in, holds, pans to the next and eases out after a pause; Core Image moves the picture by sub-pixel steps, so a slow pan does not jitter.
 
 `scripts/notes-clips/` is the older Linux-only tool for release-note clips. It drives the pointer through a Weston sandbox.

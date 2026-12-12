@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Records one homepage scene with real macOS input. See README.md, "Real input".
+#
+#   scripts/demo/take <scene> <out-dir>    record, zoom and render one scene
+#   scripts/demo/take <scene> --setup      only bring the scene's world up (to measure targets)
+#   scripts/demo/take --down               stop a world left up by --setup
+#
+# scene is agents, tasks, drive or conversation: scenes/<scene> builds its world
+# on top of `run up`, and steps/<scene>-real.json is what the mouse and keys do.
+# The scratch app runs on a demo HOME from scripts/demo-home with a clean
+# environment, so nothing of this machine's user, paths or sessions shows.
+# record.swift captures the app's window only; drive.swift takes over the real
+# mouse while it runs, so run this only when nobody uses the machine.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+root=${KTRLR_DEMO_ROOT:-/var/tmp/ktrlr-demo}
+app_dir=$(dirname "${KTRLR_APP_BIN:-/Applications/Ktrlr.app/Contents/MacOS/Ktrlr}")
+demo=$("$here/../demo-home" "$root-home" >/dev/null && cd "$root-home" && pwd -P)
+
+# Only what the scene needs goes through: an agent terminal's own variables
+# would connect the scratch app to the real daemon and core.
+clean() {
+  env -i PATH="$demo/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin" HOME="$demo" USER=demo LOGNAME=demo \
+    HOSTNAME=demo-mac XDG_CONFIG_HOME="$demo/.config" KTRLR_HOST_NAME=demo-mac LANG=en_US.UTF-8 TERM=xterm-256color \
+    TMPDIR="${TMPDIR:-/tmp}" KTRLR_DEMO_ROOT="$root" KTRLR_APP_HOME="$root/home" KTRLR_DRAW_WHILE_HIDDEN=1 \
+    ${KTRLR_APP_BIN:+KTRLR_APP_BIN="$KTRLR_APP_BIN"} DEMO_STREAM_SPEED="${DEMO_STREAM_SPEED:-2.5}" \
+    DEMO_ROOT="$root" SCENES="$here/scenes" APP="$app_dir/Ktrlr" KTRL="$app_dir/ktrl" "$@"
+}
+
+if [[ ${1:-} == --down ]]; then clean "$here/run" down; exit 0; fi
+scene=${1:?usage: take <scene> <out-dir> | take <scene> --setup | take --down}
+out=${2:?usage: take <scene> <out-dir> | take <scene> --setup}
+steps=$here/steps/$scene-real.json
+[[ -x $here/scenes/$scene && -f $steps ]] || { echo "no scene $scene (scenes/$scene, steps/$scene-real.json)" >&2; exit 2; }
+# A bad steps file stops here, before anything opens on screen.
+swift "$here/drive.swift" --check "$steps" >/dev/null
+
+clean "$here/run" up
+clean "$here/scenes/$scene"
+[[ $out == --setup ]] && { echo "world up for $scene; scripts/demo/take --down when done"; exit 0; }
+
+mkdir -p "$out"
+pid=$(cat "$root/pid")
+rm -f "$root/stop"
+status=0
+swift "$here/record.swift" "$pid" "$out/$scene.mov" 120 "$root/stop" &
+rec=$!
+# Let the recorder see its first frame before anything moves.
+sleep 1.5
+clean swift "$here/drive.swift" "$steps" "$pid" "$out/$scene-events.jsonl" || status=$?
+sleep 0.5
+touch "$root/stop"
+wait "$rec" || status=$?
+clean "$here/run" down
+(( status == 0 )) || { echo "take: $scene stopped (status $status); the clip so far is $out/$scene.mov" >&2; exit "$status"; }
+
+# While a window is captured, macOS 26 shows a capture badge where its traffic
+# lights are. Paint the title bar's own colour over it and draw the lights, as
+# render does for `ktrlr record` clips, before zoom scales the picture.
+ffmpeg -v error -y -ss 0.5 -i "$out/$scene.mov" -frames:v 1 "$out/$scene-first.png"
+bar=$(magick "$out/$scene-first.png" -format '%[pixel:p{170,30}]' info:)
+magick -size "$(magick identify -format %wx%h "$out/$scene-first.png")" xc:none -fill "$bar" -draw 'rectangle 0,0 160,70' -strokewidth 1.5 \
+  -fill '#ff5f57' -stroke '#e0443e' -draw 'circle 40,32 52,32' \
+  -fill '#febc2e' -stroke '#dea123' -draw 'circle 80,32 92,32' \
+  -fill '#28c840' -stroke '#1aab29' -draw 'circle 120,32 132,32' "PNG32:$out/$scene-lights.png"
+ffmpeg -v error -y -i "$out/$scene.mov" -i "$out/$scene-lights.png" -filter_complex '[0][1]overlay' -fps_mode passthrough \
+  -c:v libx264 -crf 10 -preset fast -pix_fmt yuv420p "$out/$scene-lit.mov"
+cp "$out/$scene.mov.json" "$out/$scene-lit.mov.json"
+"$here/zoom" "$out/$scene-lit.mov" "$out/$scene-events.jsonl" "$out/$scene-zoom.mov"
+RENDER_LIGHTS=0 "$here/render" "$out/$scene-zoom.mov" "$out" "home-$scene"
+RENDER_LIGHTS=0 "$here/render" "$out/$scene-lit.mov" "$out" "home-$scene-flat"

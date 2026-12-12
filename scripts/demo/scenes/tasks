@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# The Tasks scene: the seeded epic with four more tasks, the agents finished,
+# and the board open. Task and session ids go to $DEMO_ROOT/tasks.env for the
+# steps' run commands, which stand in for the agents picking up work.
+set -euo pipefail
+. "$(dirname "$0")/lib.sh"
+"$APP" do feature.set '{"id":"tasks","enabled":true}' >/dev/null
+epic=$(task_id "Launch the new login")
+web=$(session_id web-pricing) api=$(session_id api-auth) infra=$(session_id infra-ci)
+new() { "$KTRL" task create --parent-id "$epic" "$1" --repo "$2" | jq -r .id; }
+audit=$(new "Audit log entry for each login" acme/api)
+screen=$(new "Login screen on the card layout" acme/web)
+copy=$(new "Login copy for the error states" acme/web)
+cookie=$(new "Session cookie on the new domain" acme/api)
+"$KTRL" task update "$copy" --status in_progress --assign-session "$web" >/dev/null
+"$KTRL" task update "$cookie" --status done --assign-session "$web" >/dev/null
+cat >"$DEMO_ROOT/tasks.env" <<ENV
+epic=$epic audit=$audit screen=$screen copy=$copy cookie=$cookie
+rate=$(task_id "Rate limit the login endpoint") pricing=$(task_id "Pricing page on the card layout") cache=$(task_id "Cache the Rust build in CI")
+web=$web api=$api infra=$infra
+ENV
+finish_agents 12
+"$APP" do tasks.open '{"view":"board"}' >/dev/null
+quiet

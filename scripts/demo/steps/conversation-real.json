@@ -1,0 +1,30 @@
+{
+  "max_seconds": 60,
+  "targets": {
+    "start": [900,600],
+    "terminalBody": [800,450],
+    "menuConversation": [904,627],
+    "composer": [745,680],
+    "redis": [459,400],
+    "answerButton": [1120,495],
+    "approve": [1149,563],
+    "convBody": [1000,560],
+    "menuTerminal": [1088,685]
+  },
+  "steps": [
+    {"do":"move","at":"start","seconds":0.4,"pause":0.6,"zoom":false},
+    {"do":"right-click","at":"terminalBody","pause":0.8,"frame":[740,420,420,360]},
+    {"do":"click","at":"menuConversation","pause":1.8,"frame":[740,420,420,360]},
+    {"do":"click","at":"composer","pause":0.3},
+    {"do":"type","text":"Rate limit the login route, and ask me where to keep the counts.","per_char":0.04,"pause":0.3},
+    {"do":"key","keys":["Enter"],"label":"Send","pause":4.5},
+    {"do":"click","at":"redis","pause":0.6,"frame":[380,250,820,300]},
+    {"do":"click","at":"answerButton","pause":3,"frame":[380,250,820,300]},
+    {"do":"click","at":"composer","pause":0.3},
+    {"do":"type","text":"Propose the change before you edit anything.","per_char":0.04,"pause":0.3},
+    {"do":"key","keys":["Enter"],"label":"Send","pause":4.8},
+    {"do":"click","at":"approve","pause":9.5,"frame":[380,320,820,300]},
+    {"do":"right-click","at":"convBody","pause":0.8,"frame":[900,500,380,320]},
+    {"do":"click","at":"menuTerminal","pause":3,"frame":[900,500,380,320]}
+  ]
+}

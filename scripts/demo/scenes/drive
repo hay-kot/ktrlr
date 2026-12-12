@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# The Drive scene: an acme/web Drive project with a plan and a pricing mockup,
+# an idle agent on acme/web to send comments to (core types nothing into an
+# agent that waits on a question), and the plan open. The steps' last run
+# command rewrites the plan, as the agent would.
+set -euo pipefail
+. "$(dirname "$0")/lib.sh"
+here=$(cd "$(dirname "$0")" && pwd)
+"$APP" do feature.set '{"id":"drive","enabled":true}' >/dev/null
+proj=local/drive/acme/web
+"$KTRL" drive path --project "$proj" >/dev/null
+"$KTRL" drive mkdir "$proj" plans >/dev/null
+"$KTRL" drive mkdir "$proj" mockups >/dev/null
+png=$(mktemp -t pricing).png
+"$here/drive-mockup" "$png"
+"$KTRL" drive upload "$proj" mockups/pricing.png --data "$(base64 -i "$png")" >/dev/null
+rm -f "$png"
+"$KTRL" drive upload "$proj" plans/pricing-cards.md --data "$(base64 -i "$here/drive-plan.md")" >/dev/null
+fake_session web-cards web codex codex idle web-cards
+finish_agents 12
+"$APP" do drive.open '{"project":"local/drive/acme/web","path":"plans/pricing-cards.md"}' >/dev/null
+quiet

@@ -17,9 +17,13 @@
 #
 # The go file is ../go beside the bin folder this script is linked from.
 set -euo pipefail
-# The daemon may put an agent's own flags first (codex gets some), so the
-# script's three arguments are the last three.
-set -- "${@: -3}"
+# The daemon may add an agent's own flags before or after the script's three
+# arguments (codex gets some first, claude a --session-id last), so they are
+# the three that end with the transcript file.
+args=("$@")
+for (( i = 2; i < ${#args[@]}; i++ )); do
+  [[ ${args[i]} == *.txt && -f ${args[i]} ]] && { set -- "${args[@]:i-2:3}"; break; }
+done
 app=$1 final=$2 transcript=$3
 go=$(dirname "$0")/../go
 pace=0.04

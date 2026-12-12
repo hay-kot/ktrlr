@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Draws the made-up pricing mockup the Drive scene comments on: three cards,
+# the Enterprise price still "???".
+set -euo pipefail
+out=${1:?usage: drive-mockup <out.png>}
+font=${DEMO_FONT:-/System/Library/Fonts/Helvetica.ttc}
+card() { # x title price line1 line2 button
+  printf -- "-fill white -stroke '#d6d9de' -strokewidth 2 -draw 'roundrectangle %d,110 %d,500 14,14' " "$1" "$(( $1 + 330 ))"
+  printf -- "-stroke none -fill '#111' -pointsize 30 -annotate +%d+170 '%s' " "$(( $1 + 30 ))" "$2"
+  printf -- "-pointsize 56 -annotate +%d+250 '%s' " "$(( $1 + 30 ))" "$3"
+  printf -- "-fill '#555' -pointsize 22 -annotate +%d+310 '%s' -annotate +%d+342 '%s' " "$(( $1 + 30 ))" "$4" "$(( $1 + 30 ))" "$5"
+  printf -- "-fill '#2563eb' -draw 'roundrectangle %d,420 %d,470 8,8' -fill white -pointsize 22 -annotate +%d+453 '%s' " "$(( $1 + 30 ))" "$(( $1 + 300 ))" "$(( $1 + 120 ))" "$6"
+}
+eval magick -size 1200x560 xc:'#f4f5f7' -font "$font" -fill "'#111'" -pointsize 40 -annotate +60+70 Pricing \
+  "$(card 60 Starter '\$0' '3 projects' 'Community support' 'Start free')" \
+  "$(card 435 Team '\$24' 'Unlimited projects' 'SSO' 'Start trial')" \
+  "$(card 810 Enterprise '???' 'Everything in Team' 'Audit log' 'Talk to us')" \
+  "PNG24:$out"

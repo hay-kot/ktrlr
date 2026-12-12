@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# The Agents scene: the seeded world as `run up` leaves it. The agents hold at
+# their @go line until the steps start them, and the steps click the
+# web-pricing session themselves.
+set -euo pipefail
+. "$(dirname "$0")/lib.sh"
+"$APP" do page.open '{"kind":"code"}' >/dev/null
+quiet

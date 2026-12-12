@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# The Conversation scene: a rate-limit session on acme/api whose agent is the
+# demo home's claude stub (scripts/demo/conversation), shown on its terminal.
+# The steps switch it to the Conversation View, talk to it, and switch back.
+set -euo pipefail
+. "$(dirname "$0")/lib.sh"
+"$APP" do feature.set '{"id":"conversation","enabled":true}' >/dev/null
+"$KTRL" session create --input - --wait >/dev/null <<JSON
+[{"name":"rate-limit","path":"$repos/api","agent":"claude"}]
+JSON
+finish_agents 12
+show_agent rate-limit
+quiet

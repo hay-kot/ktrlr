@@ -34,12 +34,14 @@ let start = Date()
 // Everything must end well inside a minute: a stuck run holds the person's mouse.
 let deadline = start.addingTimeInterval(Double(doc["max_seconds"] as? Double ?? 55))
 
+// The largest one: while a window is captured, macOS 26 puts a small window of
+// the same app over its controls, and it can come first in the list.
 func windowBounds() throws -> CGRect {
     let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as! [[String: Any]]
-    for w in list where (w[kCGWindowOwnerPID as String] as? Int32) == pid && (w[kCGWindowLayer as String] as? Int) == 0 {
-        if let b = w[kCGWindowBounds as String], let r = CGRect(dictionaryRepresentation: b as! CFDictionary) { return r }
-    }
-    throw Fail(why: "no on-screen window of pid \(pid)")
+    let mine = list.filter { ($0[kCGWindowOwnerPID as String] as? Int32) == pid && ($0[kCGWindowLayer as String] as? Int) == 0 }
+        .compactMap { $0[kCGWindowBounds as String].flatMap { CGRect(dictionaryRepresentation: $0 as! CFDictionary) } }
+    guard let r = mine.max(by: { $0.width * $0.height < $1.width * $1.height }) else { throw Fail(why: "no on-screen window of pid \(pid)") }
+    return r
 }
 
 /// The pid of the topmost normal window at a screen point.
@@ -54,12 +56,19 @@ func ownerAt(_ p: CGPoint) -> Int32? {
 }
 
 var cursor = CGEvent(source: nil)!.location
+// The window server can still be a few moves behind the last posted events, so
+// the real cursor may be anywhere on the path through the last few points.
+var trail = [cursor]
 var held = false
 
 func check(_ target: CGPoint? = nil) throws {
     if Date() > deadline { throw Fail(why: "ran past the time limit") }
     let now = CGEvent(source: nil)!.location
-    if hypot(now.x - cursor.x, now.y - cursor.y) > 3 { throw Fail(why: "the cursor moved to \(now), not \(cursor): someone else has the mouse") }
+    let off = zip(trail, trail.dropFirst()).map { distance(now, toSegment: $0, $1) }.min() ?? hypot(now.x - cursor.x, now.y - cursor.y)
+    if off > 3 { throw Fail(why: "the cursor moved to \(now), not \(cursor): someone else has the mouse") }
+    // NSWorkspace updates frontmostApplication from run loop notifications; a
+    // script that never runs its loop reads the app that was in front at launch.
+    RunLoop.current.run(until: Date())
     let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
     if front != pid { throw Fail(why: "app \(front ?? -1) is in front, not \(pid)") }
     if let t = target, ownerAt(t) != pid { throw Fail(why: "another window covers \(t)") }
@@ -69,7 +78,15 @@ func post(_ type: CGEventType, _ p: CGPoint, button: CGMouseButton = .left, clic
     let e = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: p, mouseButton: button)!
     e.setIntegerValueField(.mouseEventClickState, value: clicks)
     e.post(tap: .cghidEventTap)
+    trail = Array((trail + [p]).suffix(4))
     cursor = p
+}
+
+func distance(_ p: CGPoint, toSegment a: CGPoint, _ b: CGPoint) -> CGFloat {
+    let d = CGPoint(x: b.x - a.x, y: b.y - a.y)
+    let len2 = d.x * d.x + d.y * d.y
+    let t = len2 == 0 ? 0 : max(0, min(1, ((p.x - a.x) * d.x + (p.y - a.y) * d.y) / len2))
+    return hypot(p.x - (a.x + d.x * t), p.y - (a.y + d.y * t))
 }
 
 /// Every problem a steps file has that would stop it halfway, found before the mouse moves.
@@ -186,7 +203,7 @@ let log = FileHandle(forWritingAtPath: args[3])!
 do {
     // Bring the target app forward, never by clicking: a click could land on another app's window.
     NSRunningApplication(processIdentifier: pid)?.activate()
-    for _ in 0..<40 where NSWorkspace.shared.frontmostApplication?.processIdentifier != pid { usleep(50_000) }
+    for _ in 0..<40 where NSWorkspace.shared.frontmostApplication?.processIdentifier != pid { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05)) }
     usleep(300_000)
     let win = try windowBounds()
     let window = { (p: Any?) throws -> CGPoint in

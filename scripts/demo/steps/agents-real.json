@@ -1,0 +1,24 @@
+{
+  "max_seconds": 30,
+  "targets": {
+    "start": [850,550],
+    "webPricingCodex": [93,499],
+    "piRow": [90,355],
+    "claudeRow": [110,212],
+    "codexStatus": [150,499],
+    "question": [640,418],
+    "terminalInput": [700,470]
+  },
+  "steps": [
+    {"do":"move","at":"start","seconds":0.4,"pause":0.4,"zoom":false},
+    {"do":"click","at":"webPricingCodex","pause":1,"zoom":false},
+    {"do":"run","cmd":"touch \"$DEMO_ROOT/go\""},
+    {"do":"wait","seconds":3},
+    {"do":"move","at":"piRow","pause":1.2,"zoom":false},
+    {"do":"move","at":"claudeRow","pause":1.2,"zoom":false},
+    {"do":"move","at":"codexStatus","pause":1.4,"zoom":false},
+    {"do":"move","at":"question","pause":1,"zoom":false},
+    {"do":"click","at":"terminalInput","pause":0.3,"frame":[300,370,760,160]},
+    {"do":"type","text":"Contact us. Sales sets the price per deal.","frame":[300,370,760,160],"pause":2}
+  ]
+}
