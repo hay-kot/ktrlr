@@ -59,5 +59,4 @@ Ask me before you run a ktrl command that writes.
 ## Related
 
 - [Use ktrlr from an agent](ktrl.md)
-- [Putting it together](../patterns/index.md)
 - [Set up with an agent](../start/setup-with-an-agent.md)

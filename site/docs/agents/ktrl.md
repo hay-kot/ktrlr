@@ -17,8 +17,7 @@ Everything the ktrlr window does goes through the ktrl daemon. Agents and script
 
 Every command answers one JSON line. An error goes to stderr as JSON with a `kind`, a `message` and often a `hint`. `ktrl` exits with 2 (bad input), 3 (not found), 4 (conflict) or 5 (unavailable).
 
-`ktrl` is on every machine ktrlr runs on, at `~/.local/bin/ktrl`. For the design, see [How ktrlr works](../concepts/how-ktrlr-works.md).
-
+`ktrl` is on every machine ktrlr runs on, at `~/.local/bin/ktrl`.
 ## Give your agents the tools and skills
 
 ktrlr can start each session of an agent with the `ktrl` MCP server and ktrlr's skills. The welcome offers this (**ktrl tools** and **Skills**), and so does `/setup`. From a terminal:
@@ -238,7 +237,6 @@ ktrl events --topic sessions
 
 ## Related
 
-- [How ktrlr works](../concepts/how-ktrlr-works.md)
 - [The ktrl daemon protocol](../docs/ktrl-protocol.md)
 - [Commands](../docs/commands.md)
 - [Set up with an agent](../start/setup-with-an-agent.md)

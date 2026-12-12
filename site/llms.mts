@@ -11,7 +11,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const here = import.meta.dirname;
-const tabs = ["Get started", "Agents", "Putting it together", "Guides", "Concepts"];
+const tabs = ["Get started", "Agents", "Guides"];
 const begin = "# BEGIN llms.txt sections: written by site/llms.mts from the nav and page descriptions.";
 const end = "# END llms.txt sections";
 

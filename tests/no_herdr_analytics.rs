@@ -18,7 +18,6 @@ const ALLOWED_HOSTS: &[(&str, &str, &str)] = &[
     ("src/core_bin.rs", "\"https://releases.herdr.dev\"", "the pinned herdr-core download, the one allowed contact"),
     ("src/setup.rs", "releases.herdr.dev/core/install.sh", "the Linux setup's herdr-core install, the same download"),
     ("docs/security.md", "releases.herdr.dev", "says which herdr server ktrlr reaches"),
-    ("site/docs/concepts/how-ktrlr-works.md", "releases.herdr.dev", "says which herdr server ktrlr reaches"),
     ("site/overrides/home.html", "https://herdr.dev", "the site credits herdr with a link to its home page"),
     ("site/overrides/home.html", ">herdr.dev<", "the site credits herdr with a link to its home page"),
     ("scripts/test_distribution.py", "assertNotIn(\"herdr.dev\"", "the installer test checks that no herdr server is named"),

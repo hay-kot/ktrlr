@@ -1,12 +1,11 @@
 # Page types
 
-ktrlr.app uses four kinds of page, following Diátaxis (diataxis.fr). Most pages are feature pages. Keep each type's rules; do not mix a tutorial into a feature page or an explanation into reference.
+ktrlr.app uses three kinds of page, following Diátaxis (diataxis.fr). Most pages are feature pages. Keep each type's rules; do not mix a tutorial into a feature page or teaching into reference.
 
 | Type | Where | Answers | Rules |
 | --- | --- | --- | --- |
 | Feature page (how-to + reference) | `site/docs/guides/` | "How do I do X with this feature?" | Task sections titled with a verb. No teaching, no history. Reference table at the end. |
 | Tutorial | `site/docs/start/` | "Show me ktrlr working, start to finish." | One path, no options. Every step has a visible result, and the page shows it. Explanation goes elsewhere. |
-| Concept (explanation) | `site/docs/concepts/` | "Why does it work this way?" | Title reads after "About". Alternatives and trade-offs welcome. No steps. |
 | Reference | `docs/` (synced) and `site/docs/agents/` | "What exactly does this flag, op or key do?" | Describe, only describe. Consistent entries, mirror the product's structure. Short examples fine. |
 
 ## Feature page template
@@ -97,25 +96,6 @@ flowchart LR
   app[ktrlr app] -->|ops| daemon[ktrl daemon]
   daemon -->|ssh| box[ktrl daemon on box]
 ```
-````
-
-## Concept template
-
-````markdown
----
-title: How ktrlr works
-description: The app, the ktrl daemon, herdr-core and your machines, and where your data lives.
----
-
-# How ktrlr works
-
-(Two sentences: the one idea to take away.)
-
-## The app is a view
-
-## Each machine runs a daemon
-
-## Where your data lives
 ````
 
 ## Reference entry shape

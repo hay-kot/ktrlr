@@ -212,6 +212,5 @@ See the [protocol reference](../docs/ktrl-protocol.md#machines).
 
 ## Related
 
-- [How ktrlr works](../concepts/how-ktrlr-works.md#each-machine-runs-a-daemon)
 - [Plugins](plugins.md)
 - [Install](../start/install.md)

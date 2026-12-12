@@ -10,8 +10,7 @@ extra_css = ["assets/stylesheets/ktrlr.css", "assets/stylesheets/releases.css"]
 extra_javascript = ["assets/javascripts/home-link.js", "assets/javascripts/releases.js"]
 
 # Top-level sections show as tabs: Get started, Guides (one page per feature
-# area, grouped), Agents, Putting it together (how the parts combine), Concepts,
-# Reference. site/features.yml maps each
+# area, grouped), Agents, Reference. site/features.yml maps each
 # feature to its page; the docs-page skill adds new pages here. Page files
 # keep their paths under docs/, so links between pages do not change.
 nav = [
@@ -68,15 +67,6 @@ nav = [
   { "Agents" = [
     { "Point your agent here" = "agents/onboard.md" },
     { "Use ktrlr from an agent" = "agents/ktrl.md" },
-  ] },
-  { "Putting it together" = [
-    "patterns/index.md",
-    { "Orchestrator loop" = "patterns/orchestrator.md" },
-    { "Workflow agent" = "patterns/workflow-agent.md" },
-  ] },
-  { "Concepts" = [
-    { "How ktrlr works" = "concepts/how-ktrlr-works.md" },
-    { "Glossary" = "concepts/glossary.md" },
   ] },
   { "Reference" = [
     { "Commands" = "docs/commands.md" },
@@ -176,11 +166,6 @@ Reference pages, too large for llms-full.txt:
   { "agents/onboard.md" = "Copy a prompt into Claude Code, Codex or pi so the agent installs ktrlr, sets it up with you, and learns the ktrl commands." },
   { "agents/ktrl.md" = "Drive sessions, tasks, Drive and the window from an agent or a script with the ktrl CLI and its MCP server." },
 ]
-"Putting it together" = [
-  { "patterns/index.md" = "How coding sessions, chats, tasks, memories, the inbox, workflows and plugins connect, and two patterns that combine them." },
-  { "patterns/orchestrator.md" = "Run an agent in a chat that starts coding sessions, tracks them with tasks, keeps lessons in memories and asks you when it needs a decision." },
-  { "patterns/workflow-agent.md" = "Run an agent in its own workspace on schedules and workflows, next to your coding sessions, on this machine or another one." },
-]
 "Guides" = [
   { "guides/sessions.md" = "Start a coding session with its own checkout, an agent and shells, then stop, recycle or delete it." },
   { "guides/terminals.md" = "Work with tabs, panes, plain and session terminals, helper agents, closed tabs and links in terminal text." },
@@ -209,9 +194,5 @@ Reference pages, too large for llms-full.txt:
   { "guides/plugins.md" = "Install, update, configure and switch plugins on each machine, from Settings or the ktrl command line." },
   { "guides/write-a-plugin.md" = "Make a plugin, add a workspace, a workflow, skills and commands, check it, and share it from git." },
   { "guides/updates.md" = "How ktrlr updates itself, how to pick the Stable or Dev channel, where to read release notes and known issues, and how linked machines keep up." },
-]
-"Concepts" = [
-  { "concepts/how-ktrlr-works.md" = "The app, the ktrl daemon, herdr-core and your machines, what each one owns, and where your data lives." },
-  { "concepts/glossary.md" = "The words ktrlr uses for its parts, from agent to workflow, each with what it means here and where to read more." },
 ]
 # END llms.txt sections
