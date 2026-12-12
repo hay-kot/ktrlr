@@ -5265,6 +5265,50 @@ fn ship_settings_layer_daemon_json_rules_and_the_session_and_reload_live() {
     assert!(invalid["error"].as_str().unwrap().contains("ship.max_fix_rounds"), "{invalid}");
 }
 
+fn ship_notes(conn: &mut Conn) -> Vec<String> {
+    let listed = conn.call("notification.list", json!({})).unwrap();
+    listed["notifications"].as_array().unwrap().iter().filter(|n| n["source"] == "ship").map(|n| n["title"].as_str().unwrap().to_owned()).collect()
+}
+
+#[test]
+fn a_pull_requests_failing_checks_new_review_and_conflict_notify_once_each_and_never_on_first_sight() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut cfg = config_sub(&h);
+    let folder = h.folder("w");
+    git(Path::new(&folder), &["remote", "add", "origin", "git@github.com:o/r.git"]);
+    let node_file = h.paths.data_home.join("pr-node.json");
+    let put = |checks: &str, head: &str, reviews: u64, mergeable: &str| {
+        let node = json!({"number": 7, "url": "https://github.com/o/r/pull/7", "state": "OPEN", "isDraft": false, "title": "Fix it", "additions": 1, "deletions": 0,
+            "mergeable": mergeable, "headRefOid": head, "reviews": {"totalCount": reviews}, "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": checks}}}]}});
+        std::fs::write(&node_file, node.to_string()).unwrap();
+    };
+    put("FAILURE", "a1", 1, "CONFLICTING");
+    fake_gh(&h, "main", None, r#"'"$(cat "$d/pr-node.json")"'"#);
+    set_config(&h, &mut cfg, json!({"ship": {"watch": {"checks": "notify", "reviews": "notify", "conflicts": "notify"}}}));
+    let id = create_id(&mut conn, json!({"name": "s", "path": folder}));
+    wait_until("the poll to see pull request 7", || conn.call("session.show", json!({"session": id})).unwrap()["pr"]["number"] == 7);
+    let calls = pr_calls(&h);
+    wait_until("two more reads", || pr_calls(&h) > calls + 2);
+    assert_eq!(ship_notes(&mut conn), Vec::<String>::new(), "a pull request seen for the first time reports nothing");
+
+    put("SUCCESS", "a1", 1, "MERGEABLE");
+    wait_until("passing checks", || conn.call("session.show", json!({"session": id})).unwrap()["pr"]["checks"] == "passing");
+    assert_eq!(ship_notes(&mut conn), Vec::<String>::new());
+
+    put("FAILURE", "a2", 2, "CONFLICTING");
+    wait_until("three notifications", || ship_notes(&mut conn).len() >= 3);
+    let calls = pr_calls(&h);
+    wait_until("two more reads", || pr_calls(&h) > calls + 2);
+    let mut notes = ship_notes(&mut conn);
+    notes.sort();
+    assert_eq!(notes, ["#7 conflicts with its base", "Checks failed on #7", "New review on #7"], "each change notifies once");
+    let listed = conn.call("notification.list", json!({})).unwrap();
+    let first = &listed["notifications"][0];
+    assert!(id.ends_with(first["session"].as_str().unwrap()), "{first}");
+    assert_eq!(first["target_url"], "https://github.com/o/r/pull/7");
+}
+
 /// A `gh` for opening a pull request on github.com/o/r from branch `feat`: the create call saves its request to `pr-request.json`
 /// and answers pull request 12, and from then on the batched lookup finds it. Any other call fails.
 fn fake_gh_for_open(h: &Harness) {
@@ -5407,7 +5451,7 @@ fn a_gitea_forge_reads_the_pull_request_through_the_tea_login_and_reloads_live()
     let data = sub.event_matching(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["pr"]["number"] == 3);
     assert_eq!(
         data["pr"],
-        json!({"number": 3, "url": "https://code.example.com/o/r/pulls/3", "state": "open", "draft": true, "checks": "pending", "title": "WIP: thing", "additions": 4, "deletions": 1})
+        json!({"number": 3, "url": "https://code.example.com/o/r/pulls/3", "state": "open", "draft": true, "checks": "pending", "title": "WIP: thing", "additions": 4, "deletions": 1, "head": "abc"})
     );
 
     std::fs::write(h.paths.data_home.join("tea.yml"), "logins: []\n").unwrap();

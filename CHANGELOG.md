@@ -6,6 +6,7 @@
 
 #### Features
 
+- ktrlr watches a session's open pull request when its ship settings ask for it. When the checks turn failing or fail again after a push, a new review arrives or it conflicts with its base, ktrlr notifies you, tells the session's agent to fix it (up to `max_fix_rounds` times per pull request), or catches the branch up, as `watch.checks`, `watch.reviews` and `watch.conflicts` say. Everything stays off until you turn it on. Try it: `ktrl session ship <session> --checks notify`
 - With `open` set to `ask` or `auto` in the ship settings, the branch popup offers Open pull request once the branch is pushed, faded with the reason until then. It opens a dialog with the title and description your agent drafted, an Ask agent to draft link, and a draft switch. With a pull request open, the row names it and opens it in the browser.
 
 ### Chats

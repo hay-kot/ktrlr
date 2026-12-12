@@ -3900,7 +3900,12 @@ unavailable (exit 5) with the reason and both paths.
   the `ship` that applies (daemon.json's `ship` on the session's machine, then each matching
   rule's, then the session's own) and `own`, the session's own settings. Each flag becomes part
   of the session's own settings and outlasts restarts; `--reset` drops them first. Everything
-  is off until the person turns it on: never turn it on for them.
+  is off until the person turns it on: never turn it on for them. While the pull request is open,
+  the daemon reacts each time its checks turn failing (or fail again after a push), a new review
+  arrives, or it turns conflicting: `notify` raises a notification, `agent` types a request into
+  the session's agent (at most `max_fix_rounds` per pull request, then a notification), and
+  `catch_up` runs `branch sync` and hands a clash to the agent. When such a request reaches you,
+  fix and push; do not reply on GitHub.
 - `ktrl pr draft <session> --title <title> [--body <markdown>]` hands ktrlr the pull request title
   and body you wrote for the session's branch, when the person asks you to draft one: they read
   and edit it before it opens. Write the title like the repo's recent commit subjects and the

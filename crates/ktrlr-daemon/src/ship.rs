@@ -7,11 +7,14 @@ use std::sync::Arc;
 
 use ktrlr_ops::agent::ship::{PrDraftIn, PrDraftOut, PrDraftSet, PrOpen, PrOpenIn, PrOpenOut, SessionShip, SessionShipIn, SessionShipOut};
 use ktrlr_ops::core::machines::LOCAL;
+use ktrlr_ops::core::terminals::SendText;
 use ktrlr_proto::{ErrorKind, RpcError};
 use serde_json::{Value, json};
 use sessions::Session;
 use sessions::pr::PullRequest;
-use sessions::ship::{PrDraft, ShipLayer, ShipSettings, ShipState};
+use sessions::ship::{PrChange, PrDraft, Reaction, ShipLayer, ShipSettings, ShipState, pr_changes, reaction};
+use sessions::view::Role;
+use sessions::{NewNotification, NotificationKind, NotificationLevel, NotificationTarget};
 
 use crate::agent_sessions::{forge_of, publish, resolve as resolve_session};
 use crate::config::Config;
@@ -76,6 +79,136 @@ pub(crate) fn config_changed(inner: &Arc<Inner>) {
         if let Ok(session) = state.sessions.get(&id) {
             publish(&mut state, &session, "session.updated");
         }
+    }
+}
+
+/// A reaction the pull request poll found due for a session.
+pub(crate) struct Due {
+    session: Session,
+    pr: PullRequest,
+    change: PrChange,
+    reaction: Reaction,
+    max_fix_rounds: u32,
+}
+
+/// What moved on the session's pull request since the last read and what its settings do about it. Counts each message to
+/// the agent as a fix round here, under the lock, so two polls never both send the last one. A new pull request number starts
+/// the count again.
+pub(crate) fn due(state: &mut State, session: &Session, before: Option<&PullRequest>, now: &PullRequest) -> Vec<Due> {
+    let Some(ship) = state.live.ship.get_mut(&session.id) else { return Vec::new() };
+    if before.is_some_and(|b| b.number != now.number) {
+        ship.fix_rounds = 0;
+    }
+    let mut found = Vec::new();
+    for change in pr_changes(before, now) {
+        let Some(reaction) = reaction(&ship.settings, change, ship.fix_rounds) else { continue };
+        if reaction == Reaction::Agent {
+            ship.fix_rounds += 1;
+        }
+        found.push(Due { session: session.clone(), pr: now.clone(), change, reaction, max_fix_rounds: ship.settings.max_fix_rounds });
+    }
+    found
+}
+
+/// Runs the reactions off the poll's thread: catching up runs git and telling the agent types into a terminal.
+pub(crate) fn react(inner: &Arc<Inner>, due: Vec<Due>) {
+    if due.is_empty() {
+        return;
+    }
+    let inner = Arc::clone(inner);
+    let spawned = std::thread::Builder::new().name("ktrl-ship-react".into()).spawn(move || {
+        for d in due {
+            react_one(&inner, &d);
+        }
+    });
+    if let Err(e) = spawned {
+        tracing::error!(error = %e, "cannot start the pull request reactions");
+    }
+}
+
+fn react_one(inner: &Arc<Inner>, d: &Due) {
+    match d.reaction {
+        Reaction::Notify => notify(inner, d, NotificationLevel::Needs, None),
+        Reaction::OutOfRounds => {
+            let body = format!("ktrlr stopped telling the agent after {} rounds on this pull request.", d.max_fix_rounds);
+            notify(inner, d, NotificationLevel::Needs, Some(body));
+        }
+        Reaction::Agent => tell_agent(inner, d, &agent_message(d, None)),
+        Reaction::CatchUp => match crate::diff::sync_branch(inner, &d.session.id) {
+            Ok(_) => notify(inner, d, NotificationLevel::Info, Some("ktrlr caught the branch up with its base.".to_owned())),
+            Err(e) => {
+                if take_round(inner, &d.session.id) {
+                    tell_agent(inner, d, &agent_message(d, Some(&e.message)));
+                } else {
+                    notify(inner, d, NotificationLevel::Needs, Some(format!("Catching up failed: {}", e.message)));
+                }
+            }
+        },
+    }
+}
+
+/// Counts a message to the agent that the poll did not count (a clash while catching up). False past `max_fix_rounds`.
+fn take_round(inner: &Arc<Inner>, session: &str) -> bool {
+    let mut state = inner.state();
+    let Some(ship) = state.live.ship.get_mut(session) else { return false };
+    if ship.fix_rounds >= ship.settings.max_fix_rounds {
+        return false;
+    }
+    ship.fix_rounds += 1;
+    true
+}
+
+fn title(d: &Due) -> String {
+    let n = d.pr.number;
+    match d.change {
+        PrChange::ChecksFailed => format!("Checks failed on #{n}"),
+        PrChange::NewReviews => format!("New review on #{n}"),
+        PrChange::Conflicts => format!("#{n} conflicts with its base"),
+    }
+}
+
+fn notify(inner: &Arc<Inner>, d: &Due, level: NotificationLevel, detail: Option<String>) {
+    let what = format!("{}: {}", d.session.name, d.pr.title);
+    let body = detail.map_or_else(|| what.clone(), |detail| format!("{what}\n{detail}"));
+    let target = NotificationTarget { session: Some(d.session.id.clone()), terminal: None, task: None };
+    let new = NewNotification::raised(LOCAL, NotificationKind::Agent, level, title(d), Some(body), Some("ship".to_owned()), target).opening(Some(d.pr.url.clone()));
+    if let Err(e) = crate::notifications::append(&mut inner.state(), &new) {
+        tracing::warn!(session = %d.session.id, error = %e.message, "cannot store a pull request notification");
+    }
+}
+
+/// What the agent reads. It names the pull request and the gh command that shows the problem, and keeps the agent off GitHub's
+/// conversation: replies there come from the person.
+fn agent_message(d: &Due, clash: Option<&str>) -> String {
+    let (n, url) = (d.pr.number, &d.pr.url);
+    match (d.change, clash) {
+        (PrChange::ChecksFailed, _) => format!("The checks on pull request #{n} ({url}) failed. Read why with `gh pr checks {n}` and the failing run's log, fix it, run the tests, commit and push."),
+        (PrChange::NewReviews, _) => format!(
+            "Pull request #{n} ({url}) has a new review. Read it with `gh pr view {n} --comments`, change what you agree with, commit and push. Do not reply on GitHub; list anything you disagree with here."
+        ),
+        (PrChange::Conflicts, None) => format!("Pull request #{n} ({url}) conflicts with its base. Catch the branch up with the base, settle the conflicts, run the tests and push."),
+        (PrChange::Conflicts, Some(why)) => {
+            format!("Pull request #{n} ({url}) conflicts with its base, and ktrlr could not catch it up: {why}. Catch the branch up with the base, settle the conflicts, run the tests and push.")
+        }
+    }
+}
+
+/// Types the message into the session's agent; with no agent to take it, the person gets a notification instead. Never types into
+/// a shell, where the message would run as a command.
+fn tell_agent(inner: &Arc<Inner>, d: &Due, text: &str) {
+    let sent = (|| -> Result<(), RpcError> {
+        let options = SendText::default();
+        if crate::conversation::deliver(inner, &d.session.id, None, text, &options)?.is_some() {
+            return Ok(());
+        }
+        let (_, _, address, role) = crate::agent_sessions::target(inner, &d.session.id, None)?;
+        if role != Role::Agent {
+            return Err(RpcError::new(ErrorKind::NotFound, "the session has no agent running"));
+        }
+        crate::terminals::send_text(inner.terminals.as_ref(), &address, text, &options).map(|_| ())
+    })();
+    if let Err(e) = sent {
+        notify(inner, d, NotificationLevel::Needs, Some(format!("Couldn't tell the agent: {}", e.message)));
     }
 }
 
@@ -171,7 +304,7 @@ pub(crate) fn pr_open(inner: &Arc<Inner>, input: &PrOpenIn) -> Result<PrOpenOut,
     let number = opened["number"].as_u64().ok_or_else(|| RpcError::new(ErrorKind::Internal, "GitHub's answer names no pull request number"))?;
     let url = opened["html_url"].as_str().unwrap_or_default().to_owned();
     let mut state = inner.state();
-    let pr = PullRequest { number, url: url.clone(), state: "open".to_owned(), draft, checks: None, title, additions: 0, deletions: 0 };
+    let pr = PullRequest { number, url: url.clone(), state: "open".to_owned(), draft, checks: None, title, additions: 0, deletions: 0, mergeable: None, head: String::new(), reviews: 0 };
     state.live.pr.insert(session.id.clone(), pr);
     if let Some(entry) = state.live.ship.get_mut(&session.id) {
         entry.draft_pr = None;

@@ -51805,7 +51805,24 @@
               "draft": {
                 "type": "boolean"
               },
+              "head": {
+                "description": "The head commit, so a new push tells apart a check that failed again.",
+                "type": "string"
+              },
+              "mergeable": {
+                "description": "`mergeable`, `conflicting` or `unknown` while the forge works it out; None when the forge does not say.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "number": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reviews": {
+                "description": "Reviews submitted on the pull request, so new ones show.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
@@ -52918,7 +52935,24 @@
               "draft": {
                 "type": "boolean"
               },
+              "head": {
+                "description": "The head commit, so a new push tells apart a check that failed again.",
+                "type": "string"
+              },
+              "mergeable": {
+                "description": "`mergeable`, `conflicting` or `unknown` while the forge works it out; None when the forge does not say.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "number": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reviews": {
+                "description": "Reviews submitted on the pull request, so new ones show.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
@@ -53858,7 +53892,24 @@
               "draft": {
                 "type": "boolean"
               },
+              "head": {
+                "description": "The head commit, so a new push tells apart a check that failed again.",
+                "type": "string"
+              },
+              "mergeable": {
+                "description": "`mergeable`, `conflicting` or `unknown` while the forge works it out; None when the forge does not say.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "number": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reviews": {
+                "description": "Reviews submitted on the pull request, so new ones show.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
@@ -54909,7 +54960,24 @@
               "draft": {
                 "type": "boolean"
               },
+              "head": {
+                "description": "The head commit, so a new push tells apart a check that failed again.",
+                "type": "string"
+              },
+              "mergeable": {
+                "description": "`mergeable`, `conflicting` or `unknown` while the forge works it out; None when the forge does not say.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "number": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reviews": {
+                "description": "Reviews submitted on the pull request, so new ones show.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
@@ -56228,7 +56296,24 @@
               "draft": {
                 "type": "boolean"
               },
+              "head": {
+                "description": "The head commit, so a new push tells apart a check that failed again.",
+                "type": "string"
+              },
+              "mergeable": {
+                "description": "`mergeable`, `conflicting` or `unknown` while the forge works it out; None when the forge does not say.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "number": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reviews": {
+                "description": "Reviews submitted on the pull request, so new ones show.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
@@ -57045,7 +57130,24 @@
               "draft": {
                 "type": "boolean"
               },
+              "head": {
+                "description": "The head commit, so a new push tells apart a check that failed again.",
+                "type": "string"
+              },
+              "mergeable": {
+                "description": "`mergeable`, `conflicting` or `unknown` while the forge works it out; None when the forge does not say.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "number": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reviews": {
+                "description": "Reviews submitted on the pull request, so new ones show.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
@@ -57862,7 +57964,24 @@
               "draft": {
                 "type": "boolean"
               },
+              "head": {
+                "description": "The head commit, so a new push tells apart a check that failed again.",
+                "type": "string"
+              },
+              "mergeable": {
+                "description": "`mergeable`, `conflicting` or `unknown` while the forge works it out; None when the forge does not say.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "number": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reviews": {
+                "description": "Reviews submitted on the pull request, so new ones show.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
@@ -58716,7 +58835,24 @@
               "draft": {
                 "type": "boolean"
               },
+              "head": {
+                "description": "The head commit, so a new push tells apart a check that failed again.",
+                "type": "string"
+              },
+              "mergeable": {
+                "description": "`mergeable`, `conflicting` or `unknown` while the forge works it out; None when the forge does not say.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "number": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reviews": {
+                "description": "Reviews submitted on the pull request, so new ones show.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
@@ -59622,7 +59758,24 @@
               "draft": {
                 "type": "boolean"
               },
+              "head": {
+                "description": "The head commit, so a new push tells apart a check that failed again.",
+                "type": "string"
+              },
+              "mergeable": {
+                "description": "`mergeable`, `conflicting` or `unknown` while the forge works it out; None when the forge does not say.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "number": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reviews": {
+                "description": "Reviews submitted on the pull request, so new ones show.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
@@ -60457,7 +60610,24 @@
               "draft": {
                 "type": "boolean"
               },
+              "head": {
+                "description": "The head commit, so a new push tells apart a check that failed again.",
+                "type": "string"
+              },
+              "mergeable": {
+                "description": "`mergeable`, `conflicting` or `unknown` while the forge works it out; None when the forge does not say.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "number": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reviews": {
+                "description": "Reviews submitted on the pull request, so new ones show.",
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"

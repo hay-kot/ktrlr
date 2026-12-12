@@ -113,7 +113,7 @@ pub struct PullLookup {
 }
 
 /// What a pull request lookup asks about each pull request.
-pub const PULL_FIELDS: &str = "number url state isDraft title additions deletions commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }";
+pub const PULL_FIELDS: &str = "number url state isDraft title additions deletions mergeable headRefOid reviews { totalCount } commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }";
 
 /// One person or team on a pull request's reviewer list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

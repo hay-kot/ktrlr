@@ -19,6 +19,19 @@ pub struct PullRequest {
     pub additions: u64,
     #[serde(default)]
     pub deletions: u64,
+    /// `mergeable`, `conflicting` or `unknown` while the forge works it out; None when the forge does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mergeable: Option<String>,
+    /// The head commit, so a new push tells apart a check that failed again.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub head: String,
+    /// Reviews submitted on the pull request, so new ones show.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub reviews: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// Maps a GitHub GraphQL `PullRequest` node with `number url state isDraft title additions deletions` and its last commit's
@@ -46,6 +59,9 @@ pub fn from_graphql(node: &serde_json::Value) -> Option<PullRequest> {
         title: node["title"].as_str().unwrap_or_default().to_owned(),
         additions: node["additions"].as_u64().unwrap_or(0),
         deletions: node["deletions"].as_u64().unwrap_or(0),
+        mergeable: node["mergeable"].as_str().map(str::to_lowercase),
+        head: node["headRefOid"].as_str().unwrap_or_default().to_owned(),
+        reviews: node.pointer("/reviews/totalCount").and_then(serde_json::Value::as_u64).unwrap_or(0),
     })
 }
 
@@ -65,7 +81,19 @@ pub struct GiteaPull {
 
 impl GiteaPull {
     pub fn with_checks(self, checks: Option<String>) -> PullRequest {
-        PullRequest { number: self.number, url: self.url, state: self.state, draft: self.draft, checks, title: self.title, additions: self.additions, deletions: self.deletions }
+        PullRequest {
+            number: self.number,
+            url: self.url,
+            state: self.state,
+            draft: self.draft,
+            checks,
+            title: self.title,
+            additions: self.additions,
+            deletions: self.deletions,
+            mergeable: None,
+            head: self.sha,
+            reviews: 0,
+        }
     }
 }
 
@@ -157,9 +185,22 @@ mod tests {
                 checks: Some("passing".into()),
                 title: "Fix it".into(),
                 additions: 3,
-                deletions: 1
+                deletions: 1,
+                mergeable: None,
+                head: String::new(),
+                reviews: 0
             })
         );
+    }
+
+    #[test]
+    fn mergeable_head_and_review_count_map_when_github_sends_them() {
+        let mut n = node("OPEN", serde_json::Value::Null);
+        n["mergeable"] = "CONFLICTING".into();
+        n["headRefOid"] = "abc".into();
+        n["reviews"] = serde_json::json!({"totalCount": 2});
+        let pr = from_graphql(&n).unwrap();
+        assert_eq!((pr.mergeable.as_deref(), pr.head.as_str(), pr.reviews), (Some("conflicting"), "abc", 2));
     }
 
     #[test]

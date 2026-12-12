@@ -177,7 +177,7 @@ fn push_branch(inner: &Arc<Inner>, reference: &str) -> Result<BranchPushOut, Rpc
 
 /// Catches the branch up with origin's default branch. A chat, a missing checkout and a checkout without origin are refused
 /// before git runs. Conflicting files go in the error's detail as `{"conflicts": [...]}`, the remote machine's paths.
-fn sync_branch(inner: &Arc<Inner>, reference: &str) -> Result<BranchSyncOut, RpcError> {
+pub(crate) fn sync_branch(inner: &Arc<Inner>, reference: &str) -> Result<BranchSyncOut, RpcError> {
     use sessions::git::SyncError;
     let (id, folder) = checkout(inner, reference)?;
     let dir = folder.map_err(|why| RpcError::new(ErrorKind::Invalid, why))?;
