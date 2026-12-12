@@ -1,1 +1,1 @@
-{ "place": "none", "title": "Ship settings", "overlay": { "kind": "dialog", "width": 560 } }
+{ "place": "none", "title": "Ship settings", "overlay": { "kind": "dialog", "width": 0.9, "minWidth": 560, "maxWidth": 820 } }

@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Improvements
+
+- The Ship settings dialog is wider, up to 820 px like the Settings page column and never wider than the window, so each description fits on a line or two beside its control.
+
 ## [0.1.290] - 2026-12-12
 
 ### Sessions
