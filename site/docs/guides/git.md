@@ -58,7 +58,7 @@ Ship settings say whether ktrlr opens a session's pull request and what it does 
 
 | Key | Values | What it does |
 | --- | --- | --- |
-| `open` | `off`, `ask`, `auto` | `ask` adds **Open pull request** to the branch picker and notifies you once when a pushed branch has no pull request. `auto` asks the agent for a title and description and opens the pull request as soon as they arrive. |
+| `open` | `off`, `ask` | `ask` adds **Open pull request** to the branch picker and notifies you once when a pushed branch has no pull request. ktrlr never opens a pull request on its own: you open it from the branch picker. |
 | `draft` | `true`, `false` | Opens pull requests as drafts. On by default. |
 | `watch.checks` | `off`, `notify`, `agent` | When the checks turn failing, or fail again after a push. |
 | `watch.reviews` | `off`, `notify`, `agent` | When a new review arrives. |
@@ -76,13 +76,13 @@ Set them in three places. A later one wins, key by key:
 ```json
 {
   "ship": { "open": "ask", "watch": { "checks": "notify", "reviews": "notify" } },
-  "rules": [{ "pattern": "acme/*", "ship": { "open": "auto", "watch": { "checks": "agent" } } }]
+  "rules": [{ "pattern": "acme/*", "ship": { "watch": { "checks": "agent" } } }]
 }
 ```
 
 ```sh
 ktrl session ship login-limit
-ktrl session ship login-limit --open auto --conflicts catch_up
+ktrl session ship login-limit --open ask --conflicts catch_up
 ktrl session ship login-limit --reset
 ```
 
@@ -92,7 +92,7 @@ To change one session's settings in the app, right-click the session (or click i
 
 ### Open the pull request
 
-With `open` on `ask` or `auto`, the branch picker shows **Open pull request** under Push and Catch up. It is faded, with the reason, until the branch is committed and pushed. Click it to open the dialog:
+With `open` on `ask`, the branch picker shows **Open pull request** under Push and Catch up. It is faded, with the reason, until the branch is committed and pushed. Click it to open the dialog:
 
 1. Check the title and description. They start from the agent's draft, if it wrote one. Click **Ask agent to draft** to have it write one; the fields fill when it is done.
 2. Leave **Open as a draft** on, or turn it off.

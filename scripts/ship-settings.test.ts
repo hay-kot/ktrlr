@@ -71,11 +71,12 @@ test("it reads what applies, marks the session's own keys, and a choice sets tha
   const page = d.render();
   expect(page.findById("ship-row-checks-own")).toBeDefined();
   expect(page.findById("ship-row-open-own")).toBeUndefined();
-  click(page.findById("ship-open-auto")!, d.cx);
+  expect(page.findById("ship-open-auto")).toBeUndefined();
+  click(page.findById("ship-open-ask")!, d.cx);
   await d.settle();
-  expect(d.calls[1]).toEqual({ session: "box/s-1", open: "auto" });
+  expect(d.calls[1]).toEqual({ session: "box/s-1", open: "ask" });
   expect(d.render().findById("ship-row-open-own")).toBeDefined();
-  expect(d.render().findById("ship-open-auto")!.calls.on_click).toBeUndefined();
+  expect(d.render().findById("ship-open-ask")!.calls.on_click).toBeUndefined();
 });
 
 test("Use defaults resets the session's own keys and fades when it has none", async () => {

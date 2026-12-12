@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Improvements
+
+- Ship settings no longer open pull requests on their own: the `auto` choice for `open` is gone, so `open` is `off` or `ask` and you open the pull request from the branch popup. A `daemon.json`, setup rule or session that still says `auto` reads as `off`, with a warning in the daemon log. The pull request watch (`watch.checks`, `watch.reviews`, `watch.conflicts`, `max_fix_rounds`) is unchanged.
+
 ## [0.1.288] - 2026-12-12
 
 ### Chats

@@ -14,8 +14,8 @@ const FADE = shell().fade;
 const WATCH = [["off", "Off"], ["notify", "Notify me"], ["agent", "Tell the agent"]];
 // One row per key: its session.ship field, where daemon.json keeps it (`own` mirrors that shape), its choices and its words.
 export const ROWS = [
-  { key: "open", own: ["open"], title: "Open the pull request", about: "Ask offers it in the branch popup once the branch is pushed; Auto has the agent draft it and opens it.",
-    choices: [["off", "Off"], ["ask", "Ask"], ["auto", "Auto"]] },
+  { key: "open", own: ["open"], title: "Open the pull request", about: "Ask offers it in the branch popup once the branch is pushed. You open it there.",
+    choices: [["off", "Off"], ["ask", "Ask"]] },
   { key: "draft", own: ["draft"], title: "Open as a draft", about: "Pull requests ktrlr opens start as drafts.", toggle: true },
   { key: "checks", own: ["watch", "checks"], title: "Failing checks", about: "When the checks turn failing, or fail again after a push.", choices: WATCH },
   { key: "reviews", own: ["watch", "reviews"], title: "New reviews", about: "When a review arrives. The agent never replies on GitHub.", choices: WATCH },

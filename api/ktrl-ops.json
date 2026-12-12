@@ -37052,7 +37052,7 @@
     },
     {
       "effect": "write",
-      "guidance": "An agent calls this when asked to draft the pull request of its session's branch: the person reads and edits the draft before the pull request opens. Write the title like the repository's recent commit subjects and the body as what changed and why, for a reviewer. This never opens a pull request by itself, unless the session's ship settings say open: auto and its branch is pushed with none open. A new draft replaces the last one; the daemon keeps it until the pull request opens or the daemon restarts.",
+      "guidance": "An agent calls this when asked to draft the pull request of its session's branch: the person reads and edits the draft before the pull request opens. Write the title like the repository's recent commit subjects and the body as what changed and why, for a reviewer. This never opens a pull request by itself. A new draft replaces the last one; the daemon keeps it until the pull request opens or the daemon restarts.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -37096,45 +37096,6 @@
               "body"
             ],
             "type": "object"
-          },
-          "PrOpenOut": {
-            "properties": {
-              "base": {
-                "description": "The branch it merges into.",
-                "type": "string"
-              },
-              "branch": {
-                "description": "The session's branch.",
-                "type": "string"
-              },
-              "draft": {
-                "type": "boolean"
-              },
-              "machine": {
-                "type": "string"
-              },
-              "number": {
-                "format": "uint64",
-                "minimum": 0,
-                "type": "integer"
-              },
-              "session": {
-                "type": "string"
-              },
-              "url": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "machine",
-              "session",
-              "number",
-              "url",
-              "draft",
-              "base",
-              "branch"
-            ],
-            "type": "object"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -37142,26 +37103,8 @@
           "draft": {
             "$ref": "#/$defs/PrDraft"
           },
-          "held": {
-            "description": "Why `auto` did not open it now (the branch is not pushed yet, a pull request is open). The daemon opens it once the branch\nis ready.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
           "machine": {
             "type": "string"
-          },
-          "opened": {
-            "anyOf": [
-              {
-                "$ref": "#/$defs/PrOpenOut"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "The pull request the draft opened at once: the session's `open` is auto and its branch was pushed with none."
           },
           "session": {
             "type": "string"
@@ -37180,7 +37123,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Opens a pull request from the session's branch into base, through gh on the session's machine with its login. Other people see it: open one only when the person asked for it, or when the session's ship settings say open: auto. Title and body default to the agent's draft (pr.draft); with neither, it is invalid. draft defaults to the session's ship settings (true unless set). The branch must be pushed with nothing left to push, and have no open pull request (conflict). GitHub only: other forges are unsupported.",
+      "guidance": "Opens a pull request from the session's branch into base, through gh on the session's machine with its login. Other people see it: open one only when the person asked for it. Title and body default to the agent's draft (pr.draft); with neither, it is invalid. draft defaults to the session's ship settings (true unless set). The branch must be pushed with nothing left to push, and have no open pull request (conflict). GitHub only: other forges are unsupported.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -49096,7 +49039,7 @@
             "type": "object"
           },
           "OpenMode": {
-            "description": "Opening the pull request.",
+            "description": "Opening the pull request. ktrlr never opens one on its own: a person opens it from the branch popup or an agent they asked\nruns `ktrl pr open`.",
             "oneOf": [
               {
                 "const": "off",
@@ -49106,11 +49049,6 @@
               {
                 "const": "ask",
                 "description": "Offer \"Open pull request\" once the branch is pushed; the person reads and edits the agent's draft first.",
-                "type": "string"
-              },
-              {
-                "const": "auto",
-                "description": "Open it when the agent's draft arrives for a pushed branch with no pull request.",
                 "type": "string"
               }
             ]
@@ -51752,7 +51690,7 @@
             ]
           },
           "OpenMode": {
-            "description": "Opening the pull request.",
+            "description": "Opening the pull request. ktrlr never opens one on its own: a person opens it from the branch popup or an agent they asked\nruns `ktrl pr open`.",
             "oneOf": [
               {
                 "const": "off",
@@ -51762,11 +51700,6 @@
               {
                 "const": "ask",
                 "description": "Offer \"Open pull request\" once the branch is pushed; the person reads and edits the agent's draft first.",
-                "type": "string"
-              },
-              {
-                "const": "auto",
-                "description": "Open it when the agent's draft arrives for a pushed branch with no pull request.",
                 "type": "string"
               }
             ]
@@ -52882,7 +52815,7 @@
             ]
           },
           "OpenMode": {
-            "description": "Opening the pull request.",
+            "description": "Opening the pull request. ktrlr never opens one on its own: a person opens it from the branch popup or an agent they asked\nruns `ktrl pr open`.",
             "oneOf": [
               {
                 "const": "off",
@@ -52892,11 +52825,6 @@
               {
                 "const": "ask",
                 "description": "Offer \"Open pull request\" once the branch is pushed; the person reads and edits the agent's draft first.",
-                "type": "string"
-              },
-              {
-                "const": "auto",
-                "description": "Open it when the agent's draft arrives for a pushed branch with no pull request.",
                 "type": "string"
               }
             ]
@@ -53826,7 +53754,7 @@
             ]
           },
           "OpenMode": {
-            "description": "Opening the pull request.",
+            "description": "Opening the pull request. ktrlr never opens one on its own: a person opens it from the branch popup or an agent they asked\nruns `ktrl pr open`.",
             "oneOf": [
               {
                 "const": "off",
@@ -53836,11 +53764,6 @@
               {
                 "const": "ask",
                 "description": "Offer \"Open pull request\" once the branch is pushed; the person reads and edits the agent's draft first.",
-                "type": "string"
-              },
-              {
-                "const": "auto",
-                "description": "Open it when the agent's draft arrives for a pushed branch with no pull request.",
                 "type": "string"
               }
             ]
@@ -54907,7 +54830,7 @@
             ]
           },
           "OpenMode": {
-            "description": "Opening the pull request.",
+            "description": "Opening the pull request. ktrlr never opens one on its own: a person opens it from the branch popup or an agent they asked\nruns `ktrl pr open`.",
             "oneOf": [
               {
                 "const": "off",
@@ -54917,11 +54840,6 @@
               {
                 "const": "ask",
                 "description": "Offer \"Open pull request\" once the branch is pushed; the person reads and edits the agent's draft first.",
-                "type": "string"
-              },
-              {
-                "const": "auto",
-                "description": "Open it when the agent's draft arrives for a pushed branch with no pull request.",
                 "type": "string"
               }
             ]
@@ -55665,7 +55583,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Without settings, answer what applies to the session: `ship` in daemon.json on the session's machine, then each matching rule's `ship`, then the session's own. Each setting given becomes the session's own and outlasts restarts; reset drops the session's own first. open: off (no step), ask (offer Open pull request once the branch is pushed) or auto (open it when the agent's draft arrives). checks and reviews: off, notify (a notification) or agent (a message to the session's agent). conflicts also takes catch_up (catch the branch up; a clash goes to the agent). max_fix_rounds caps the agent messages per pull request; past it the person gets a notification. Everything is off by default.",
+      "guidance": "Without settings, answer what applies to the session: `ship` in daemon.json on the session's machine, then each matching rule's `ship`, then the session's own. Each setting given becomes the session's own and outlasts restarts; reset drops the session's own first. open: off (no step) or ask (offer Open pull request once the branch is pushed). ktrlr never opens a pull request on its own. checks and reviews: off, notify (a notification) or agent (a message to the session's agent). conflicts also takes catch_up (catch the branch up; a clash goes to the agent). max_fix_rounds caps the agent messages per pull request; past it the person gets a notification. Everything is off by default.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -55700,7 +55618,7 @@
             ]
           },
           "open": {
-            "description": "Opening the pull request: off, ask or auto.",
+            "description": "Opening the pull request: off or ask.",
             "type": [
               "string",
               "null"
@@ -55751,7 +55669,7 @@
             ]
           },
           "OpenMode": {
-            "description": "Opening the pull request.",
+            "description": "Opening the pull request. ktrlr never opens one on its own: a person opens it from the branch popup or an agent they asked\nruns `ktrl pr open`.",
             "oneOf": [
               {
                 "const": "off",
@@ -55761,11 +55679,6 @@
               {
                 "const": "ask",
                 "description": "Offer \"Open pull request\" once the branch is pushed; the person reads and edits the agent's draft first.",
-                "type": "string"
-              },
-              {
-                "const": "auto",
-                "description": "Open it when the agent's draft arrives for a pushed branch with no pull request.",
                 "type": "string"
               }
             ]
@@ -56243,7 +56156,7 @@
             ]
           },
           "OpenMode": {
-            "description": "Opening the pull request.",
+            "description": "Opening the pull request. ktrlr never opens one on its own: a person opens it from the branch popup or an agent they asked\nruns `ktrl pr open`.",
             "oneOf": [
               {
                 "const": "off",
@@ -56253,11 +56166,6 @@
               {
                 "const": "ask",
                 "description": "Offer \"Open pull request\" once the branch is pushed; the person reads and edits the agent's draft first.",
-                "type": "string"
-              },
-              {
-                "const": "auto",
-                "description": "Open it when the agent's draft arrives for a pushed branch with no pull request.",
                 "type": "string"
               }
             ]
@@ -57077,7 +56985,7 @@
             ]
           },
           "OpenMode": {
-            "description": "Opening the pull request.",
+            "description": "Opening the pull request. ktrlr never opens one on its own: a person opens it from the branch popup or an agent they asked\nruns `ktrl pr open`.",
             "oneOf": [
               {
                 "const": "off",
@@ -57087,11 +56995,6 @@
               {
                 "const": "ask",
                 "description": "Offer \"Open pull request\" once the branch is pushed; the person reads and edits the agent's draft first.",
-                "type": "string"
-              },
-              {
-                "const": "auto",
-                "description": "Open it when the agent's draft arrives for a pushed branch with no pull request.",
                 "type": "string"
               }
             ]
@@ -57911,7 +57814,7 @@
             ]
           },
           "OpenMode": {
-            "description": "Opening the pull request.",
+            "description": "Opening the pull request. ktrlr never opens one on its own: a person opens it from the branch popup or an agent they asked\nruns `ktrl pr open`.",
             "oneOf": [
               {
                 "const": "off",
@@ -57921,11 +57824,6 @@
               {
                 "const": "ask",
                 "description": "Offer \"Open pull request\" once the branch is pushed; the person reads and edits the agent's draft first.",
-                "type": "string"
-              },
-              {
-                "const": "auto",
-                "description": "Open it when the agent's draft arrives for a pushed branch with no pull request.",
                 "type": "string"
               }
             ]
@@ -58782,7 +58680,7 @@
             ]
           },
           "OpenMode": {
-            "description": "Opening the pull request.",
+            "description": "Opening the pull request. ktrlr never opens one on its own: a person opens it from the branch popup or an agent they asked\nruns `ktrl pr open`.",
             "oneOf": [
               {
                 "const": "off",
@@ -58792,11 +58690,6 @@
               {
                 "const": "ask",
                 "description": "Offer \"Open pull request\" once the branch is pushed; the person reads and edits the agent's draft first.",
-                "type": "string"
-              },
-              {
-                "const": "auto",
-                "description": "Open it when the agent's draft arrives for a pushed branch with no pull request.",
                 "type": "string"
               }
             ]
@@ -59705,7 +59598,7 @@
             ]
           },
           "OpenMode": {
-            "description": "Opening the pull request.",
+            "description": "Opening the pull request. ktrlr never opens one on its own: a person opens it from the branch popup or an agent they asked\nruns `ktrl pr open`.",
             "oneOf": [
               {
                 "const": "off",
@@ -59715,11 +59608,6 @@
               {
                 "const": "ask",
                 "description": "Offer \"Open pull request\" once the branch is pushed; the person reads and edits the agent's draft first.",
-                "type": "string"
-              },
-              {
-                "const": "auto",
-                "description": "Open it when the agent's draft arrives for a pushed branch with no pull request.",
                 "type": "string"
               }
             ]
@@ -60557,7 +60445,7 @@
             ]
           },
           "OpenMode": {
-            "description": "Opening the pull request.",
+            "description": "Opening the pull request. ktrlr never opens one on its own: a person opens it from the branch popup or an agent they asked\nruns `ktrl pr open`.",
             "oneOf": [
               {
                 "const": "off",
@@ -60567,11 +60455,6 @@
               {
                 "const": "ask",
                 "description": "Offer \"Open pull request\" once the branch is pushed; the person reads and edits the agent's draft first.",
-                "type": "string"
-              },
-              {
-                "const": "auto",
-                "description": "Open it when the agent's draft arrives for a pushed branch with no pull request.",
                 "type": "string"
               }
             ]

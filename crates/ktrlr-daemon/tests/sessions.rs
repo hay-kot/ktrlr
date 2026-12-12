@@ -5235,34 +5235,42 @@ fn ship_settings_layer_daemon_json_rules_and_the_session_and_reload_live() {
     set_config(
         &h,
         &mut cfg,
-        json!({"ship": {"open": "ask", "watch": {"checks": "notify"}}, "rules": [{"pattern": "acme/*", "ship": {"watch": {"checks": "agent"}}}, {"pattern": "other/*", "ship": {"open": "auto"}}]}),
+        json!({"ship": {"open": "ask", "watch": {"checks": "notify"}}, "rules": [{"pattern": "acme/*", "ship": {"watch": {"checks": "agent"}}}, {"pattern": "other/*", "ship": {"open": "off"}}]}),
     );
     let data = sub.event_matching(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["ship"]["open"] == "ask");
     assert_eq!((data["ship"]["checks"].as_str(), data["ship"]["reviews"].as_str()), (Some("agent"), Some("off")), "a matching rule's key wins over daemon.json's; another repo's rule does not apply");
     let resolved = conn.call("rules.resolve", json!({"remote": "git@github.com:acme/app.git"})).unwrap();
     assert_eq!(resolved["ship"], json!({"watch": {"checks": "agent"}}));
 
-    let set = conn.call("session.ship", json!({"session": "s", "open": "auto", "reviews": "notify", "max_fix_rounds": 1})).unwrap();
+    let set = conn.call("session.ship", json!({"session": "s", "open": "off", "reviews": "notify", "max_fix_rounds": 1})).unwrap();
     assert_eq!(
         (set["ship"]["open"].as_str(), set["ship"]["reviews"].as_str(), set["ship"]["checks"].as_str(), set["ship"]["max_fix_rounds"].as_u64()),
-        (Some("auto"), Some("notify"), Some("agent"), Some(1))
+        (Some("off"), Some("notify"), Some("agent"), Some(1))
     );
-    sub.event_matching(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["ship"]["open"] == "auto");
+    sub.event_matching(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["ship"]["open"] == "off");
     let again = conn.call("session.ship", json!({"session": "s", "checks": "off"})).unwrap();
-    assert_eq!(again["own"], json!({"open": "auto", "watch": {"checks": "off", "reviews": "notify"}, "max_fix_rounds": 1}), "a second call adds to the session's own settings");
+    assert_eq!(again["own"], json!({"open": "off", "watch": {"checks": "off", "reviews": "notify"}, "max_fix_rounds": 1}), "a second call adds to the session's own settings");
 
     h.restart();
     let mut conn = h.conn();
     let mut cfg = config_sub(&h);
-    assert_eq!(conn.call("session.ship", json!({"session": "s"})).unwrap()["ship"]["open"], "auto", "the session's own settings outlast a restart");
+    assert_eq!(conn.call("session.ship", json!({"session": "s"})).unwrap()["ship"]["open"], "off", "the session's own settings outlast a restart");
     let reset = conn.call("session.ship", json!({"session": "s", "reset": true})).unwrap();
     assert_eq!((reset["own"].clone(), reset["ship"]["open"].as_str()), (json!({}), Some("ask")));
 
     let err = conn.call("session.ship", json!({"session": "s", "open": "sometimes"})).unwrap_err();
-    assert!(err["message"].as_str().unwrap().contains("open is off, ask or auto"), "{err}");
+    assert!(err["message"].as_str().unwrap().contains("open is off or ask"), "{err}");
     std::fs::write(h.paths.config_home.join("daemon.json"), json!({"ship": {"max_fix_rounds": 99}}).to_string()).unwrap();
     let invalid = cfg.event_matching(|kind, _| kind == "config.invalid");
     assert!(invalid["error"].as_str().unwrap().contains("ship.max_fix_rounds"), "{invalid}");
+
+    let err = conn.call("session.ship", json!({"session": "s", "open": "auto"})).unwrap_err();
+    assert!(err["message"].as_str().unwrap().contains("open is off or ask"), "auto is gone: {err}");
+    std::fs::write(h.paths.config_home.join("daemon.json"), json!({"ship": {"open": "auto", "watch": {"checks": "notify"}}}).to_string()).unwrap();
+    wait_until("a daemon.json that still says auto to load as off", || {
+        let ship = &conn.call("session.ship", json!({"session": "s"})).unwrap()["ship"];
+        ship["open"] == "off" && ship["checks"] == "notify"
+    });
 }
 
 fn ship_notes(conn: &mut Conn) -> Vec<String> {
@@ -5392,30 +5400,6 @@ fn pr_open_takes_the_agents_draft_and_opens_a_draft_pull_request_once() {
     assert!(err["message"].as_str().unwrap().contains("#12 open"), "{err}");
     assert!(!h.paths.data_home.join("pr-request.json").exists());
     wait_until("the poll to keep the pull request it now finds", || conn.call("session.show", json!({"session": id})).unwrap()["pr"]["title"] == "Add the widget");
-}
-
-#[test]
-fn auto_opens_the_agents_draft_once_the_branch_is_pushed_and_ask_offers_a_ready_branch_once() {
-    let h = Harness::start();
-    let mut conn = h.conn();
-    let mut cfg = config_sub(&h);
-    fake_gh_for_open(&h);
-    let folder = pushed_feature_branch(&h, "w");
-    git(Path::new(&folder), &["commit", "-q", "--allow-empty", "-m", "not pushed"]);
-    set_config(&h, &mut cfg, json!({"ship": {"open": "auto"}}));
-    let id = create_id(&mut conn, json!({"name": "s", "path": folder}));
-    wait_until("the poll to resolve the session", || conn.call("session.show", json!({"session": id})).unwrap()["ship"]["open"] == "auto");
-
-    let drafted = conn.call("pr.draft", json!({"session": "s", "title": "Add the widget", "body": "Why."})).unwrap();
-    assert!(drafted["opened"].is_null(), "{drafted}");
-    assert!(drafted["held"].as_str().unwrap().contains("push the branch first"), "{drafted}");
-    assert!(!h.paths.data_home.join("pr-request.json").exists());
-
-    git(Path::new(&folder), &["update-ref", "refs/remotes/origin/feat", "HEAD"]);
-    wait_until("the poll to open the drafted pull request", || h.paths.data_home.join("pr-created").exists());
-    let sent: Value = serde_json::from_str(&std::fs::read_to_string(h.paths.data_home.join("pr-request.json")).unwrap()).unwrap();
-    assert_eq!((sent["title"].as_str(), sent["draft"].as_bool()), (Some("Add the widget"), Some(true)));
-    wait_until("the opened notification", || ship_notes(&mut conn).contains(&"Opened pull request #12".to_owned()));
 }
 
 #[test]

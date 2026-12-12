@@ -12,7 +12,7 @@ use ktrlr_proto::{ErrorKind, RpcError};
 use serde_json::{Value, json};
 use sessions::Session;
 use sessions::pr::PullRequest;
-use sessions::ship::{OpenMode, OpenStep, PrChange, PrDraft, Reaction, ShipLayer, ShipSettings, ShipState, open_step, pr_changes, reaction, ready};
+use sessions::ship::{PrChange, PrDraft, Reaction, ShipLayer, ShipSettings, ShipState, offers, pr_changes, reaction, ready};
 use sessions::view::Role;
 use sessions::{NewNotification, NotificationKind, NotificationLevel, NotificationTarget};
 
@@ -110,73 +110,32 @@ pub(crate) fn due(state: &mut State, session: &Session, before: Option<&PullRequ
     found
 }
 
-/// The open step due for a session whose pull request lookup found none. Marks it taken under the lock; a branch that is not
-/// ready clears the mark, so the next ready stretch acts again.
-pub(crate) fn open_due(state: &mut State, session: &Session, found_none: bool) -> Option<(Session, OpenStep)> {
+/// The session to offer a pull request for, when its lookup found none and its branch is ready. Marks it offered under the
+/// lock; a branch that is not ready clears the mark, so the next ready stretch offers again.
+pub(crate) fn offer_due(state: &mut State, session: &Session, found_none: bool) -> Option<Session> {
     let is_ready = found_none && state.live.git.get(&session.id).is_some_and(ready);
     let ship = state.live.ship.get_mut(&session.id)?;
     if !is_ready {
         ship.offered = false;
         return None;
     }
-    let step = open_step(ship)?;
+    if !offers(ship) {
+        return None;
+    }
     ship.offered = true;
-    Some((session.clone(), step))
+    Some(session.clone())
 }
 
-/// Runs the open steps off the poll's thread: opening calls GitHub and asking for a draft types into a terminal.
-pub(crate) fn react_open(inner: &Arc<Inner>, steps: Vec<(Session, OpenStep)>) {
-    if steps.is_empty() {
-        return;
-    }
-    let inner = Arc::clone(inner);
-    let spawned = std::thread::Builder::new().name("ktrl-ship-open".into()).spawn(move || {
-        for (session, step) in steps {
-            open_one(&inner, &session, step);
-        }
-    });
-    if let Err(e) = spawned {
-        tracing::error!(error = %e, "cannot start the pull request open steps");
-    }
-}
-
-fn open_one(inner: &Arc<Inner>, session: &Session, step: OpenStep) {
-    let target = || NotificationTarget { session: Some(session.id.clone()), terminal: None, task: None };
-    let raise = |level, title: String, body: String, url: Option<String>| {
-        let new = NewNotification::raised(LOCAL, NotificationKind::Agent, level, title, Some(body), Some("ship".to_owned()), target()).opening(url);
+/// Tells the person, once per ready stretch, that a pushed branch has no pull request yet.
+pub(crate) fn offer(inner: &Arc<Inner>, sessions: Vec<Session>) {
+    for session in sessions {
+        let target = NotificationTarget { session: Some(session.id.clone()), terminal: None, task: None };
+        let body = format!("{}: the branch is pushed. Open it from the branch popup, or run ktrl pr open {}.", session.name, session.name);
+        let new = NewNotification::raised(LOCAL, NotificationKind::Agent, NotificationLevel::Needs, "Ready to open a pull request".to_owned(), Some(body), Some("ship".to_owned()), target);
         if let Err(e) = crate::notifications::append(&mut inner.state(), &new) {
             tracing::warn!(session = %session.id, error = %e.message, "cannot store a pull request notification");
         }
-    };
-    match step {
-        OpenStep::Offer => raise(
-            NotificationLevel::Needs,
-            "Ready to open a pull request".to_owned(),
-            format!("{}: the branch is pushed. Open it from the branch popup, or run ktrl pr open {}.", session.name, session.name),
-            None,
-        ),
-        OpenStep::AskDraft => {
-            if let Err(e) = send_to_agent(inner, &session.id, &draft_request(&session.id)) {
-                raise(
-                    NotificationLevel::Needs,
-                    "Ready to open a pull request".to_owned(),
-                    format!("{}: the branch is pushed, but ktrlr couldn't ask the agent for a draft: {}", session.name, e.message),
-                    None,
-                );
-            }
-        }
-        OpenStep::Open => match pr_open(inner, &PrOpenIn { session: session.id.clone(), ..PrOpenIn::default() }) {
-            Ok(out) => raise(NotificationLevel::Success, format!("Opened pull request #{}", out.number), format!("{}: {}", session.name, out.url), Some(out.url)),
-            Err(e) => raise(NotificationLevel::Needs, "Couldn't open the pull request".to_owned(), format!("{}: {}", session.name, e.message), None),
-        },
     }
-}
-
-/// What the agent reads when `auto` needs a draft. The words match the open-pr dialog's Ask agent to draft.
-fn draft_request(session: &str) -> String {
-    format!(
-        "Draft the pull request for this branch and hand it to ktrlr: run `ktrl pr draft {session} --title \"<title>\" --body \"<body>\"`. Write the title like the recent commit subjects (git log) and the body for a reviewer: what changed and why. Do not open the pull request."
-    )
 }
 
 /// Runs the reactions off the poll's thread: catching up runs git and telling the agent types into a terminal.
@@ -320,23 +279,10 @@ fn pr_draft(inner: &Arc<Inner>, input: PrDraftIn) -> Result<PrDraftOut, RpcError
     let remote = remote_of(&session);
     let config = lock(&inner.config).clone();
     let draft = PrDraft { title: input.title.trim().to_owned(), body: input.body.trim().to_owned() };
-    let auto = {
-        let mut state = inner.state();
-        let ship = entry(&mut state, &config, &session, &remote);
-        ship.draft_pr = Some(draft.clone());
-        let auto = ship.settings.open == OpenMode::Auto;
-        publish(&mut state, &session, "session.updated");
-        auto
-    };
-    let (mut opened, mut held) = (None, None);
-    if auto {
-        match pr_open(inner, &PrOpenIn { session: session.id.clone(), ..PrOpenIn::default() }) {
-            Ok(out) => opened = Some(out),
-            Err(e) if e.data.hint.is_empty() => held = Some(e.message),
-            Err(e) => held = Some(format!("{}: {}", e.message, e.data.hint)),
-        }
-    }
-    Ok(PrDraftOut { machine: LOCAL.to_owned(), session: session.id, draft, opened, held })
+    let mut state = inner.state();
+    entry(&mut state, &config, &session, &remote).draft_pr = Some(draft.clone());
+    publish(&mut state, &session, "session.updated");
+    Ok(PrDraftOut { machine: LOCAL.to_owned(), session: session.id, draft })
 }
 
 fn unsupported(what: &str) -> RpcError {

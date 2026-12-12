@@ -101,7 +101,7 @@ function actionRows(git, busy) {
   return rows;
 }
 
-// The Open pull request row, when the session's ship settings offer one (`open` ask or auto; none while off). It runs only for
+// The Open pull request row, when the session's ship settings offer one (`open` ask; none while off). It runs only for
 // a branch that is pushed with nothing left to commit or push and no pull request yet; otherwise it keeps its place, faded,
 // with the reason. With a pull request open it names it, and a pick opens it in the browser.
 function prRow(space, busy) {

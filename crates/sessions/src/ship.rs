@@ -3,16 +3,19 @@
 //! `ship` in daemon.json, then each matching rule's `ship` in file order, then the session's own override. A key a layer
 //! leaves out keeps the value under it.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// Agent fix rounds per pull request when no layer sets them.
 pub const DEFAULT_MAX_FIX_ROUNDS: u32 = 3;
 /// The most fix rounds a layer may set: a higher cap is a loop, not a limit.
 pub const MAX_FIX_ROUNDS: u32 = 20;
 
-/// Opening the pull request.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// Opening the pull request. ktrlr never opens one on its own: a person opens it from the branch popup or an agent they asked
+/// runs `ktrl pr open`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum OpenMode {
     /// No pull request step; a pull request opened by hand still shows.
@@ -20,8 +23,33 @@ pub enum OpenMode {
     Off,
     /// Offer "Open pull request" once the branch is pushed; the person reads and edits the agent's draft first.
     Ask,
-    /// Open it when the agent's draft arrives for a pushed branch with no pull request.
-    Auto,
+}
+
+static WARNED_AUTO: AtomicBool = AtomicBool::new(false);
+
+impl<'de> Deserialize<'de> for OpenMode {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum Stored {
+            Off,
+            Ask,
+            Auto,
+        }
+        Ok(match Stored::deserialize(deserializer)? {
+            Stored::Off => OpenMode::Off,
+            Stored::Ask => OpenMode::Ask,
+            // `auto` (open the pull request when the agent's draft arrives) shipped in 0.1.287 and was removed after 0.1.288. A daemon.json,
+            // rule or session record that still says it must load, and must open nothing. The session records parse on every
+            // pull request poll, so the warning shows once per daemon run.
+            Stored::Auto => {
+                if !WARNED_AUTO.swap(true, Ordering::Relaxed) {
+                    tracing::warn!("ship open \"auto\" is no longer supported and reads as \"off\"; set open to off or ask");
+                }
+                OpenMode::Off
+            }
+        })
+    }
 }
 
 /// What happens when failing checks or new review comments show up.
@@ -151,21 +179,10 @@ pub struct ShipState {
     /// Messages sent to the agent about the current pull request.
     #[serde(default)]
     pub fix_rounds: u32,
-    /// The branch is ready for a pull request and the daemon already acted on it (offered, asked for a draft or opened). Clears
-    /// when the branch stops being ready, so each new ready stretch acts once.
+    /// The branch is ready for a pull request and the daemon already offered it. Clears when the branch stops being ready, so
+    /// each new ready stretch offers once.
     #[serde(skip)]
     pub offered: bool,
-}
-
-/// What the daemon does for a branch that is ready for a pull request and has none.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OpenStep {
-    /// `ask`: tell the person the branch is ready.
-    Offer,
-    /// `auto` with no draft yet: ask the agent for one; `pr.draft` then opens it.
-    AskDraft,
-    /// `auto` with the agent's draft: open it.
-    Open,
 }
 
 /// A branch is ready for a pull request when it is pushed, has nothing left to commit or push, and has commits its base lacks.
@@ -173,17 +190,9 @@ pub fn ready(git: &crate::git::GitStatus) -> bool {
     git.dirty == 0 && git.ahead == Some(0) && git.unpushed.unwrap_or(0) == 0 && git.ahead_base > 0
 }
 
-/// The step for a ready branch with no pull request, once per ready stretch (`offered`).
-pub fn open_step(ship: &ShipState) -> Option<OpenStep> {
-    if ship.offered {
-        return None;
-    }
-    match ship.settings.open {
-        OpenMode::Off => None,
-        OpenMode::Ask => Some(OpenStep::Offer),
-        OpenMode::Auto if ship.draft_pr.is_some() => Some(OpenStep::Open),
-        OpenMode::Auto => Some(OpenStep::AskDraft),
-    }
+/// Whether a ready branch with no pull request gets the `ask` offer: once per ready stretch (`offered`).
+pub fn offers(ship: &ShipState) -> bool {
+    !ship.offered && ship.settings.open == OpenMode::Ask
 }
 
 /// What moved on a session's open pull request between two reads that the ship settings can react to.
@@ -298,18 +307,11 @@ mod tests {
     }
 
     #[test]
-    fn a_ready_branch_is_offered_under_ask_and_drafted_then_opened_under_auto_once() {
-        let state = |open: OpenMode, drafted: bool, offered: bool| ShipState {
-            settings: ShipSettings { open, ..ShipSettings::default() },
-            draft_pr: drafted.then(|| PrDraft { title: "t".into(), body: String::new() }),
-            fix_rounds: 0,
-            offered,
-        };
-        assert_eq!(open_step(&state(OpenMode::Off, true, false)), None);
-        assert_eq!(open_step(&state(OpenMode::Ask, true, false)), Some(OpenStep::Offer));
-        assert_eq!(open_step(&state(OpenMode::Auto, false, false)), Some(OpenStep::AskDraft));
-        assert_eq!(open_step(&state(OpenMode::Auto, true, false)), Some(OpenStep::Open));
-        assert_eq!(open_step(&state(OpenMode::Auto, true, true)), None, "once per ready stretch");
+    fn a_ready_branch_is_offered_under_ask_once() {
+        let state = |open: OpenMode, offered: bool| ShipState { settings: ShipSettings { open, ..ShipSettings::default() }, draft_pr: None, fix_rounds: 0, offered };
+        assert!(!offers(&state(OpenMode::Off, false)));
+        assert!(offers(&state(OpenMode::Ask, false)));
+        assert!(!offers(&state(OpenMode::Ask, true)), "once per ready stretch");
         let pushed = crate::git::GitStatus { ahead: Some(0), unpushed: Some(0), ahead_base: 2, ..Default::default() };
         assert!(ready(&pushed));
         assert!(!ready(&crate::git::GitStatus { dirty: 1, ..pushed.clone() }));
@@ -331,11 +333,19 @@ mod tests {
     #[test]
     fn a_layer_replaces_only_the_keys_it_sets() {
         let machine = layer(r#"{"open": "ask", "watch": {"checks": "notify", "reviews": "notify"}}"#);
-        let rule = layer(r#"{"open": "auto", "watch": {"checks": "agent"}}"#);
+        let rule = layer(r#"{"open": "off", "watch": {"checks": "agent"}}"#);
         let s = ShipSettings::default().with(&machine).with(&rule);
-        assert_eq!((s.open, s.checks, s.reviews, s.conflicts, s.draft), (OpenMode::Auto, WatchMode::Agent, WatchMode::Notify, ConflictMode::Off, true));
-        assert_eq!(machine.merged(&rule), layer(r#"{"open": "auto", "watch": {"checks": "agent", "reviews": "notify"}}"#));
+        assert_eq!((s.open, s.checks, s.reviews, s.conflicts, s.draft), (OpenMode::Off, WatchMode::Agent, WatchMode::Notify, ConflictMode::Off, true));
+        assert_eq!(machine.merged(&rule), layer(r#"{"open": "off", "watch": {"checks": "agent", "reviews": "notify"}}"#));
         assert_eq!(ShipSettings::default().with(&machine.merged(&rule)), s, "merging layers first gives the same settings");
+    }
+
+    #[test]
+    fn a_stored_auto_reads_as_off() {
+        assert_eq!(layer(r#"{"open": "auto", "watch": {"checks": "notify"}}"#).open, Some(OpenMode::Off));
+        let settings: ShipSettings = serde_json::from_value(serde_json::json!({"open": "auto", "draft": true, "checks": "off", "reviews": "off", "conflicts": "off", "max_fix_rounds": 3})).unwrap();
+        assert_eq!(settings.open, OpenMode::Off);
+        assert_eq!(serde_json::to_value(OpenMode::Ask).unwrap(), "ask");
     }
 
     #[test]

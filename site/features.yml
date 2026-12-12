@@ -44,7 +44,7 @@ features:
   - { id: diff, area: Sessions, title: Diff pane, page: guides/diff-and-reviews.md, status: page, media: shot, since: 0.1.68 }
   - { id: reviews, area: Sessions, title: Agent reviews and diff comments, page: guides/diff-and-reviews.md#read-an-agents-review, status: page, media: shot, since: 0.1.74 }
   - { id: ship-settings, area: Sessions, title: Ship settings for opening and watching a session's pull request (ship, ktrl session ship), page: guides/git.md#ship-the-branch, status: page, media: none, since: 0.1.284 }
-  - { id: ship-open-pr, area: Sessions, title: Open a session's pull request from the branch picker or on its own (pr.open, pr.draft, ship open ask or auto), page: guides/git.md#open-the-pull-request, status: page, media: none, since: 0.1.287 }
+  - { id: ship-open-pr, area: Sessions, title: Open a session's pull request from the branch picker (pr.open, pr.draft, ship open ask), page: guides/git.md#open-the-pull-request, status: page, media: none, since: 0.1.287 }
   - { id: ship-watch, area: Sessions, title: React to failing checks, new reviews and conflicts on a session's pull request (ship watch), page: guides/git.md#ship-the-branch, status: page, media: none, since: 0.1.287 }
   - { id: ship-settings-dialog, area: Sessions, title: A session's Ship settings dialog (ship-settings mod), page: guides/git.md#ship-the-branch, status: page, media: none, since: 0.1.287 }
   - { id: review-publish, area: Sessions, title: Post diff comments to the GitHub pull request, page: guides/diff-and-reviews.md#post-to-github, status: page, media: none, since: 0.1.273 }

@@ -3895,7 +3895,7 @@ unavailable (exit 5) with the reason and both paths.
   how many commits it `took`. A clash aborts the merge or rebase, so the checkout is as it was,
   and fails as a conflict whose detail `conflicts` lists the files, relative to the checkout:
   resolve those, then sync again. A detached HEAD, a chat or a checkout without origin is invalid.
-- `ktrl session ship <session> [--open off|ask|auto] [--draft true|false] [--checks off|notify|agent]
+- `ktrl session ship <session> [--open off|ask] [--draft true|false] [--checks off|notify|agent]
   [--reviews off|notify|agent] [--conflicts off|notify|catch_up|agent] [--max-fix-rounds n] [--reset]`
   shows or sets how ktrlr opens and watches the session's pull request. With no flags it answers
   the `ship` that applies (daemon.json's `ship` on the session's machine, then each matching
@@ -3911,16 +3911,14 @@ unavailable (exit 5) with the reason and both paths.
 - `ktrl pr draft <session> --title <title> [--body <markdown>]` hands ktrlr the pull request title
   and body you wrote for the session's branch, when the person asks you to draft one: they read
   and edit it before it opens. Write the title like the repo's recent commit subjects and the
-  body for a reviewer: what changed and why. It opens nothing, unless the session's `open` is
-  `auto`: then it opens the pull request at once, or answers `held` with why not yet (commits
-  left to push) and the daemon opens it once the branch is pushed. Under `auto`, a pushed branch
-  with no draft gets a request for one typed into its agent; under `ask`, the person gets one
-  "Ready to open a pull request" notification instead. `ktrl pr open <session> [--title ..]
+  body for a reviewer: what changed and why. It opens nothing. Under `open` `ask`, the person
+  gets one "Ready to open a pull request" notification when the branch is pushed with none;
+  ktrlr never opens one on its own. `ktrl pr open <session> [--title ..]
   [--body ..] [--draft true|false] [--base <branch>]` opens the GitHub pull request of the
   session's pushed branch through gh on its machine; title and body default to the draft. Other
   people see it, so open one only when the person asked. A branch with commits left to push or
   an open pull request is a conflict; other forges are unsupported. In the app, the branch popup
-  shows Open pull request when the session's `open` is `ask` or `auto`; it opens the `open-pr`
+  shows Open pull request when the session's `open` is `ask`; it opens the `open-pr`
   dialog, whose Ask agent to draft link sends the agent a request to run `ktrl pr draft`.
 - `ktrl review put` stores a review of a session's branch diff for the person to read and act
   on. Every put adds a review, so put the whole review once. A put supersedes what is still
@@ -4346,7 +4344,7 @@ unavailable (exit 5) with the reason and both paths.
   whether ktrlr opens a session's pull request and what it does when its checks fail, it gets
   review comments or it conflicts with its base; every key is off by default, a rule's `ship`
   overrides it per repo key by key, and `ktrl session ship` per session) and `rules`
-  (a list of `{ "pattern": "grafana/*", "agent": "claude", "branch_template": "me/{slug}", "clone_strategy": "worktree", "copy_on_write": { "worktree": true }, "setup": ["mise trust"], "copy": [".env"], "terminals": [{ "name": "dev", "command": "make dev" }], "ship": { "open": "auto" } }`).
+  (a list of `{ "pattern": "grafana/*", "agent": "claude", "branch_template": "me/{slug}", "clone_strategy": "worktree", "copy_on_write": { "worktree": true }, "setup": ["mise trust"], "copy": [".env"], "terminals": [{ "name": "dev", "command": "make dev" }], "ship": { "open": "ask" } }`).
   A `pattern` is a glob on the remote's `owner/repo` (`*` stays inside one
   segment; `""` or `*/*` matches every repo). Every matching rule applies in
   file order: `agent`, `branch_template`, `clone_strategy` and each
