@@ -37142,6 +37142,13 @@
           "draft": {
             "$ref": "#/$defs/PrDraft"
           },
+          "held": {
+            "description": "Why `auto` did not open it now (the branch is not pushed yet, a pull request is open). The daemon opens it once the branch\nis ready.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "machine": {
             "type": "string"
           },

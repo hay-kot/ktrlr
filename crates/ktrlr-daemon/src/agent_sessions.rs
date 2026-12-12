@@ -426,6 +426,7 @@ fn refresh_pr_status(inner: &Arc<Inner>) {
     state.live.pr.retain(|id, _| read.iter().any(|(s, _)| &s.id == id));
     crate::ship::retain(&mut state, |id| read.iter().any(|(s, _)| s.id == id));
     let mut due = Vec::new();
+    let mut opens = Vec::new();
     for (listed, found) in read {
         // Re-read under the lock: a delete or recycle while the forge ran must not bring the session back in an event.
         let Ok(session) = state.sessions.get(&listed.id) else {
@@ -433,6 +434,7 @@ fn refresh_pr_status(inner: &Arc<Inner>) {
             continue;
         };
         let before = state.live.pr.get(&session.id).cloned();
+        let found_none = matches!(found, Some(None));
         match found {
             Some(Some(pr)) if session.path == listed.path => {
                 state.live.pr.insert(session.id.clone(), pr);
@@ -451,12 +453,14 @@ fn refresh_pr_status(inner: &Arc<Inner>) {
         if let Some(now) = state.live.pr.get(&session.id).cloned() {
             due.extend(crate::ship::due(&mut state, &session, before.as_ref(), &now));
         }
+        opens.extend(crate::ship::open_due(&mut state, &session, found_none));
         if matches!(session.state, SessionState::Active | SessionState::Stopped) {
             publish(&mut state, &session, "session.updated");
         }
     }
     drop(state);
     crate::ship::react(inner, due);
+    crate::ship::react_open(inner, opens);
 }
 
 /// A herdr-core event stream open this long before it ended was a working one, so its end starts a new run of failures.

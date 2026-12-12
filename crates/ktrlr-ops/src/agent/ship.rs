@@ -151,6 +151,10 @@ pub struct PrDraftOut {
     /// The pull request the draft opened at once: the session's `open` is auto and its branch was pushed with none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opened: Option<PrOpenOut>,
+    /// Why `auto` did not open it now (the branch is not pushed yet, a pull request is open). The daemon opens it once the branch
+    /// is ready.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<String>,
 }
 
 pub struct PrDraftSet;

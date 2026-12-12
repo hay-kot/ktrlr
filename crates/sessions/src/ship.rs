@@ -151,6 +151,39 @@ pub struct ShipState {
     /// Messages sent to the agent about the current pull request.
     #[serde(default)]
     pub fix_rounds: u32,
+    /// The branch is ready for a pull request and the daemon already acted on it (offered, asked for a draft or opened). Clears
+    /// when the branch stops being ready, so each new ready stretch acts once.
+    #[serde(skip)]
+    pub offered: bool,
+}
+
+/// What the daemon does for a branch that is ready for a pull request and has none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenStep {
+    /// `ask`: tell the person the branch is ready.
+    Offer,
+    /// `auto` with no draft yet: ask the agent for one; `pr.draft` then opens it.
+    AskDraft,
+    /// `auto` with the agent's draft: open it.
+    Open,
+}
+
+/// A branch is ready for a pull request when it is pushed, has nothing left to commit or push, and has commits its base lacks.
+pub fn ready(git: &crate::git::GitStatus) -> bool {
+    git.dirty == 0 && git.ahead == Some(0) && git.unpushed.unwrap_or(0) == 0 && git.ahead_base > 0
+}
+
+/// The step for a ready branch with no pull request, once per ready stretch (`offered`).
+pub fn open_step(ship: &ShipState) -> Option<OpenStep> {
+    if ship.offered {
+        return None;
+    }
+    match ship.settings.open {
+        OpenMode::Off => None,
+        OpenMode::Ask => Some(OpenStep::Offer),
+        OpenMode::Auto if ship.draft_pr.is_some() => Some(OpenStep::Open),
+        OpenMode::Auto => Some(OpenStep::AskDraft),
+    }
 }
 
 /// What moved on a session's open pull request between two reads that the ship settings can react to.
@@ -262,6 +295,26 @@ mod tests {
         assert_eq!(reaction(&settings, PrChange::NewReviews, 9), Some(Reaction::Notify), "a notification is never out of rounds");
         assert_eq!(reaction(&settings, PrChange::Conflicts, 0), Some(Reaction::CatchUp));
         assert_eq!(reaction(&ShipSettings::default(), PrChange::ChecksFailed, 0), None, "off by default");
+    }
+
+    #[test]
+    fn a_ready_branch_is_offered_under_ask_and_drafted_then_opened_under_auto_once() {
+        let state = |open: OpenMode, drafted: bool, offered: bool| ShipState {
+            settings: ShipSettings { open, ..ShipSettings::default() },
+            draft_pr: drafted.then(|| PrDraft { title: "t".into(), body: String::new() }),
+            fix_rounds: 0,
+            offered,
+        };
+        assert_eq!(open_step(&state(OpenMode::Off, true, false)), None);
+        assert_eq!(open_step(&state(OpenMode::Ask, true, false)), Some(OpenStep::Offer));
+        assert_eq!(open_step(&state(OpenMode::Auto, false, false)), Some(OpenStep::AskDraft));
+        assert_eq!(open_step(&state(OpenMode::Auto, true, false)), Some(OpenStep::Open));
+        assert_eq!(open_step(&state(OpenMode::Auto, true, true)), None, "once per ready stretch");
+        let pushed = crate::git::GitStatus { ahead: Some(0), unpushed: Some(0), ahead_base: 2, ..Default::default() };
+        assert!(ready(&pushed));
+        assert!(!ready(&crate::git::GitStatus { dirty: 1, ..pushed.clone() }));
+        assert!(!ready(&crate::git::GitStatus { ahead: None, ..pushed.clone() }), "no upstream");
+        assert!(!ready(&crate::git::GitStatus { ahead_base: 0, ..pushed }), "nothing the base lacks");
     }
 
     fn layer(json: &str) -> ShipLayer {

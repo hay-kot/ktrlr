@@ -5324,6 +5324,7 @@ if [ "$*" = "api --hostname github.com --method POST --input - repos/o/r/pulls" 
   exit 0
 fi
 [ "$1 $2 $3" = "api -i graphql" ] || exit 1
+echo lookup >> "$d/gh-lookups.log"
 printf 'HTTP/2.0 200 OK\r\nX-Ratelimit-Remaining: 4000\r\nX-Ratelimit-Limit: 5000\r\n\r\n{{"data":{{'
 sep=""
 for arg in "$@"; do
@@ -5337,6 +5338,10 @@ printf '}}}}\n'
 "#
     );
     executable(&h.paths.data_home.join("fake-gh"), &script);
+}
+
+fn gh_open_calls(h: &Harness) -> usize {
+    std::fs::read_to_string(h.paths.data_home.join("gh-lookups.log")).map_or(0, |log| log.lines().count())
 }
 
 /// A checkout on `feat`, one commit past `main`, whose origin (github.com/o/r) has both branches: pushed, with no network.
@@ -5387,6 +5392,46 @@ fn pr_open_takes_the_agents_draft_and_opens_a_draft_pull_request_once() {
     assert!(err["message"].as_str().unwrap().contains("#12 open"), "{err}");
     assert!(!h.paths.data_home.join("pr-request.json").exists());
     wait_until("the poll to keep the pull request it now finds", || conn.call("session.show", json!({"session": id})).unwrap()["pr"]["title"] == "Add the widget");
+}
+
+#[test]
+fn auto_opens_the_agents_draft_once_the_branch_is_pushed_and_ask_offers_a_ready_branch_once() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut cfg = config_sub(&h);
+    fake_gh_for_open(&h);
+    let folder = pushed_feature_branch(&h, "w");
+    git(Path::new(&folder), &["commit", "-q", "--allow-empty", "-m", "not pushed"]);
+    set_config(&h, &mut cfg, json!({"ship": {"open": "auto"}}));
+    let id = create_id(&mut conn, json!({"name": "s", "path": folder}));
+    wait_until("the poll to resolve the session", || conn.call("session.show", json!({"session": id})).unwrap()["ship"]["open"] == "auto");
+
+    let drafted = conn.call("pr.draft", json!({"session": "s", "title": "Add the widget", "body": "Why."})).unwrap();
+    assert!(drafted["opened"].is_null(), "{drafted}");
+    assert!(drafted["held"].as_str().unwrap().contains("push the branch first"), "{drafted}");
+    assert!(!h.paths.data_home.join("pr-request.json").exists());
+
+    git(Path::new(&folder), &["update-ref", "refs/remotes/origin/feat", "HEAD"]);
+    wait_until("the poll to open the drafted pull request", || h.paths.data_home.join("pr-created").exists());
+    let sent: Value = serde_json::from_str(&std::fs::read_to_string(h.paths.data_home.join("pr-request.json")).unwrap()).unwrap();
+    assert_eq!((sent["title"].as_str(), sent["draft"].as_bool()), (Some("Add the widget"), Some(true)));
+    wait_until("the opened notification", || ship_notes(&mut conn).contains(&"Opened pull request #12".to_owned()));
+}
+
+#[test]
+fn ask_offers_a_pushed_branch_with_no_pull_request_once() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut cfg = config_sub(&h);
+    fake_gh_for_open(&h);
+    let folder = pushed_feature_branch(&h, "w");
+    set_config(&h, &mut cfg, json!({"ship": {"open": "ask"}}));
+    create_id(&mut conn, json!({"name": "s", "path": folder}));
+    wait_until("the offer", || !ship_notes(&mut conn).is_empty());
+    let calls = gh_open_calls(&h);
+    wait_until("two more reads", || gh_open_calls(&h) > calls + 2);
+    assert_eq!(ship_notes(&mut conn), ["Ready to open a pull request"], "one offer per ready stretch");
+    assert!(!h.paths.data_home.join("pr-request.json").exists(), "ask never opens one");
 }
 
 #[test]

@@ -3910,7 +3910,10 @@ unavailable (exit 5) with the reason and both paths.
   and body you wrote for the session's branch, when the person asks you to draft one: they read
   and edit it before it opens. Write the title like the repo's recent commit subjects and the
   body for a reviewer: what changed and why. It opens nothing, unless the session's `open` is
-  `auto` and its branch is pushed with no pull request. `ktrl pr open <session> [--title ..]
+  `auto`: then it opens the pull request at once, or answers `held` with why not yet (commits
+  left to push) and the daemon opens it once the branch is pushed. Under `auto`, a pushed branch
+  with no draft gets a request for one typed into its agent; under `ask`, the person gets one
+  "Ready to open a pull request" notification instead. `ktrl pr open <session> [--title ..]
   [--body ..] [--draft true|false] [--base <branch>]` opens the GitHub pull request of the
   session's pushed branch through gh on its machine; title and body default to the draft. Other
   people see it, so open one only when the person asked. A branch with commits left to push or
