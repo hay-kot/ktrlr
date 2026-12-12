@@ -1,0 +1,722 @@
+//! What needs the person, from every source the daemon exposes, as the Needs you tab and the Sessions chip show it. Pure: the
+//! hub reads the evidence (asks, notifications, terminal screens, conversation requests) and this module turns it into items.
+//!
+//! Sources, as the design lists them:
+//! - a terminal agent that is blocked (its report, and the menu on its screen when it draws one: one tap sends the digit),
+//! - a conversation session's pending question or permission request (`conversation.show`, answered with `conversation.answer`),
+//! - a `ktrl ask` question (`ask.list`, answered with `ask.answer`),
+//! - a plugin approval, which the daemon only sees as an unread notification: shown, never answered.
+//!
+//! Every blocked session gets at least one item, so the Sessions "Needs you" chip and this list always agree.
+
+use crate::model::{LooseTerminal, Session, SessionTerminal, Snapshot, parse_rfc3339_ms};
+use crate::terminal_question::{self, TerminalQuestion};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeMap, HashMap};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+pub enum NeedsYouSource {
+    /// A terminal agent that is blocked, with the menu on its screen when it draws one.
+    TerminalQuestion,
+    /// A conversation session's question tool.
+    ConversationQuestion,
+    /// A conversation session asks leave to run a tool.
+    Permission,
+    /// A `ktrl ask` question.
+    Ask,
+    /// A plugin's approval: read-only on the phone.
+    PluginApproval,
+    /// A session that reports blocked or error with nothing readable behind it.
+    Blocked,
+}
+
+/// What one tap on an option does, one variant per op that takes the answer. Swift passes it back to `Hub::answer` untouched.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, uniffi::Enum)]
+pub enum Answer {
+    /// `ask.answer`.
+    Ask { id: String, options: Vec<String> },
+    /// `conversation.answer` with allow.
+    Permission { session: String, request: String, allow: bool },
+    /// `conversation.answer` with answers by question id.
+    Question { session: String, request: String, answers: HashMap<String, Vec<String>> },
+    /// `terminal.keys` with one digit.
+    TerminalDigit { terminal: String, digit: u8 },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct NeedsYouOption {
+    pub label: String,
+    pub detail: Option<String>,
+    /// None when the phone cannot answer it (several questions, a multi-pick, a menu the screen did not show): the row offers
+    /// to open the session instead.
+    pub answer: Option<Answer>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct NeedsYouItem {
+    /// Stable across refreshes: `terminal:box/t7`, `ask:box/ask-1a2b`, `request:box/s-1:r9`, `approval:box:12`.
+    pub id: String,
+    pub source: NeedsYouSource,
+    pub machine: String,
+    /// The session's id; None for a loose terminal, an ask from outside a session and a plugin approval.
+    pub session: Option<String>,
+    /// The session's name, the terminal's command, or what raised it.
+    pub title: String,
+    /// owner/repo, empty without one.
+    pub repo: String,
+    /// The blocked terminal's address, for "Open terminal".
+    pub terminal: Option<String>,
+    pub question: String,
+    pub options: Vec<NeedsYouOption>,
+    pub at_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct NeedsYouGroup {
+    pub machine: String,
+    pub items: Vec<NeedsYouItem>,
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct AskOption {
+    pub label: String,
+    pub description: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Ask {
+    pub id: String,
+    pub machine: String,
+    pub session: Option<String>,
+    pub terminal: Option<String>,
+    pub header: Option<String>,
+    pub question: String,
+    pub options: Vec<AskOption>,
+    pub multi: bool,
+    pub at_ms: i64,
+}
+
+/// An unread notification a plugin raised with level needs.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Approval {
+    pub id: i64,
+    pub machine: String,
+    pub title: String,
+    pub body: Option<String>,
+    pub at_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum RequestKind {
+    Permission { tool: String, summary: String },
+    Questions(Vec<RequestQuestion>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RequestQuestion {
+    /// What `conversation.answer` keys the answer by: claude's question text, codex's id.
+    pub id: String,
+    pub question: String,
+    pub options: Vec<AskOption>,
+    pub multi: bool,
+}
+
+/// A tool call of a conversation that waits for `conversation.answer`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConversationRequest {
+    pub request: String,
+    pub kind: RequestKind,
+    pub at_ms: Option<i64>,
+}
+
+/// What the hub has read, kept between snapshots.
+#[derive(Clone, Debug, Default)]
+pub struct Evidence {
+    pub asks: Vec<Ask>,
+    pub approvals: Vec<Approval>,
+    /// A blocked terminal's visible text by address, with the key it was read under.
+    pub screens: HashMap<String, Reading<Option<String>>>,
+    /// A blocked conversation session's pending requests by session id.
+    pub requests: HashMap<String, Reading<Vec<ConversationRequest>>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reading<T> {
+    /// What the reading was taken under: when it changes, read again.
+    pub key: String,
+    pub value: T,
+}
+
+fn is_needing(status: Option<&str>) -> bool {
+    matches!(status, Some("blocked" | "error"))
+}
+
+fn terminal_key(terminal: &SessionTerminal, session: &Session) -> String {
+    format!("{}|{}|{}", terminal.report_msg.as_deref().unwrap_or_default(), terminal.report_kind.as_deref().unwrap_or_default(), session.updated_ms)
+}
+
+/// The blocked terminals whose screens are out of date: address and the key to read them under. Sessions of a machine that
+/// is offline are the hub's last copy and are left alone.
+pub fn screens_to_read(snapshot: &Snapshot, evidence: &Evidence) -> Vec<(String, String)> {
+    let sessions =
+        snapshot.sessions.iter().filter(|s| !s.stale).flat_map(|s| s.terminals.iter().filter(|t| t.status.as_deref() == Some("blocked")).map(move |t| (t.address.clone(), terminal_key(t, s))));
+    let loose = snapshot.loose_terminals.iter().filter(|t| t.status.as_deref() == Some("blocked")).map(|t| (t.address.clone(), String::new()));
+    sessions.chain(loose).filter(|(address, key)| evidence.screens.get(address).is_none_or(|r| &r.key != key)).collect()
+}
+
+/// A blocked session with no blocked terminal waits on its conversation: its id and the key to read it under.
+pub fn conversations_to_read(snapshot: &Snapshot, evidence: &Evidence) -> Vec<(String, String)> {
+    snapshot
+        .sessions
+        .iter()
+        .filter(|s| !s.stale && s.status.as_deref() == Some("blocked") && !s.terminals.iter().any(|t| t.status.as_deref() == Some("blocked")))
+        .map(|s| (s.id.clone(), s.updated_ms.to_string()))
+        .filter(|(id, key)| evidence.requests.get(id).is_none_or(|r| &r.key != key))
+        .collect()
+}
+
+/// Drops the readings of terminals and sessions that no longer wait.
+pub fn prune(snapshot: &Snapshot, evidence: &mut Evidence) {
+    let session_terminals = snapshot.sessions.iter().flat_map(|s| s.terminals.iter()).filter(|t| t.status.as_deref() == Some("blocked")).map(|t| t.address.as_str());
+    let loose_terminals = snapshot.loose_terminals.iter().filter(|t| t.status.as_deref() == Some("blocked")).map(|t| t.address.as_str());
+    let blocked: Vec<&str> = session_terminals.chain(loose_terminals).collect();
+    evidence.screens.retain(|address, _| blocked.contains(&address.as_str()));
+    evidence.requests.retain(|id, _| snapshot.sessions.iter().any(|s| &s.id == id && s.status.as_deref() == Some("blocked")));
+}
+
+/// Every item that needs the person, newest first.
+pub fn derive(snapshot: &Snapshot, evidence: &Evidence) -> Vec<NeedsYouItem> {
+    let mut items = Vec::new();
+    for ask in &evidence.asks {
+        items.push(ask_item(ask, snapshot));
+    }
+    for session in snapshot.sessions.iter().filter(|s| !s.stale && is_needing(s.status.as_deref())) {
+        let before = items.len();
+        session_items(session, evidence, &mut items);
+        let asked = evidence.asks.iter().any(|a| session_matches(session, a));
+        if items.len() == before && !asked {
+            items.push(fallback_item(session));
+        }
+    }
+    for terminal in snapshot.loose_terminals.iter().filter(|t| t.status.as_deref() == Some("blocked")) {
+        items.push(loose_item(terminal, evidence));
+    }
+    for approval in &evidence.approvals {
+        items.push(approval_item(approval));
+    }
+    items.sort_by(|a, b| b.at_ms.cmp(&a.at_ms).then_with(|| a.id.cmp(&b.id)));
+    items
+}
+
+/// The items by machine, the hub's own first and the others A-Z, each machine's newest first.
+#[uniffi::export]
+pub fn group_needs_you(items: Vec<NeedsYouItem>) -> Vec<NeedsYouGroup> {
+    group_by_machine(items)
+}
+
+fn group_by_machine(items: Vec<NeedsYouItem>) -> Vec<NeedsYouGroup> {
+    let mut by_machine: BTreeMap<String, Vec<NeedsYouItem>> = BTreeMap::new();
+    for item in items {
+        by_machine.entry(item.machine.clone()).or_default().push(item);
+    }
+    let mut groups: Vec<NeedsYouGroup> = by_machine
+        .into_iter()
+        .map(|(machine, mut items)| {
+            items.sort_by(|a, b| b.at_ms.cmp(&a.at_ms).then_with(|| a.id.cmp(&b.id)));
+            NeedsYouGroup { machine, items }
+        })
+        .collect();
+    groups.sort_by_key(|g| g.machine != "local");
+    groups
+}
+
+fn session_matches(session: &Session, ask: &Ask) -> bool {
+    ask.session.as_deref().is_some_and(|id| id == session.id || format!("{}/{id}", ask.machine) == session.id || session.id.rsplit('/').next() == Some(id))
+}
+
+fn ask_item(ask: &Ask, snapshot: &Snapshot) -> NeedsYouItem {
+    let session = snapshot.sessions.iter().find(|s| session_matches(s, ask));
+    let one_pick = !ask.multi;
+    let options = ask
+        .options
+        .iter()
+        .map(|o| NeedsYouOption { label: o.label.clone(), detail: o.description.clone(), answer: one_pick.then(|| Answer::Ask { id: ask.id.clone(), options: vec![o.label.clone()] }) })
+        .collect();
+    NeedsYouItem {
+        id: format!("ask:{}", ask.id),
+        source: NeedsYouSource::Ask,
+        machine: ask.machine.clone(),
+        session: session.map(|s| s.id.clone()),
+        title: session.map(|s| s.name.clone()).or_else(|| ask.header.clone()).unwrap_or_else(|| "Question".into()),
+        repo: session.map(|s| s.repo.clone()).unwrap_or_default(),
+        terminal: ask.terminal.clone(),
+        question: ask.question.clone(),
+        options,
+        at_ms: ask.at_ms,
+    }
+}
+
+fn session_items(session: &Session, evidence: &Evidence, items: &mut Vec<NeedsYouItem>) {
+    let mut blocked = session.terminals.iter().filter(|t| t.status.as_deref() == Some("blocked")).peekable();
+    if blocked.peek().is_some() {
+        for terminal in blocked {
+            let screen = evidence.screens.get(&terminal.address).and_then(|r| r.value.as_deref());
+            items.push(terminal_item(session, terminal, screen));
+        }
+        return;
+    }
+    if let Some(reading) = evidence.requests.get(&session.id) {
+        for request in &reading.value {
+            items.push(request_item(session, request));
+        }
+    }
+}
+
+fn terminal_item(session: &Session, terminal: &SessionTerminal, screen: Option<&str>) -> NeedsYouItem {
+    let (question, options) = terminal_menu(&terminal.address, terminal.report_msg.as_deref(), screen);
+    NeedsYouItem {
+        id: format!("terminal:{}", terminal.address),
+        source: NeedsYouSource::TerminalQuestion,
+        machine: terminal.machine.clone(),
+        session: Some(session.id.clone()),
+        title: session.name.clone(),
+        repo: session.repo.clone(),
+        terminal: Some(terminal.address.clone()),
+        question,
+        options,
+        at_ms: session.updated_ms,
+    }
+}
+
+fn loose_item(terminal: &LooseTerminal, evidence: &Evidence) -> NeedsYouItem {
+    let screen = evidence.screens.get(&terminal.address).and_then(|r| r.value.as_deref());
+    let (question, options) = terminal_menu(&terminal.address, None, screen);
+    NeedsYouItem {
+        id: format!("terminal:{}", terminal.address),
+        source: NeedsYouSource::TerminalQuestion,
+        machine: terminal.machine.clone(),
+        session: None,
+        title: terminal.name.clone(),
+        repo: String::new(),
+        terminal: Some(terminal.address.clone()),
+        question,
+        options,
+        at_ms: 0,
+    }
+}
+
+/// The question and tappable options of a blocked terminal: the menu on its screen, else the words of its report with no
+/// option the phone could press blindly.
+fn terminal_menu(address: &str, report: Option<&str>, screen: Option<&str>) -> (String, Vec<NeedsYouOption>) {
+    if let Some(TerminalQuestion { question, options }) = screen.and_then(terminal_question::parse_screen) {
+        let options = options.into_iter().map(|o| NeedsYouOption { label: o.label, detail: o.detail, answer: Some(Answer::TerminalDigit { terminal: address.to_owned(), digit: o.digit }) }).collect();
+        return (question, options);
+    }
+    match report.and_then(terminal_question::parse_report) {
+        Some((question, labels)) => (question, labels.into_iter().map(|label| NeedsYouOption { label, detail: None, answer: None }).collect()),
+        None => (report.filter(|r| !r.is_empty()).map_or_else(|| "Waiting for you".to_owned(), str::to_owned), Vec::new()),
+    }
+}
+
+fn request_item(session: &Session, request: &ConversationRequest) -> NeedsYouItem {
+    let at_ms = request.at_ms.unwrap_or(session.updated_ms);
+    let (source, question, options) = match &request.kind {
+        RequestKind::Permission { tool, summary } => {
+            let question = if summary.is_empty() { format!("Allow {tool}?") } else { format!("Allow {tool}: {summary}") };
+            let option = |label: &str, allow: bool| NeedsYouOption {
+                label: label.into(),
+                detail: None,
+                answer: Some(Answer::Permission { session: session.id.clone(), request: request.request.clone(), allow }),
+            };
+            (NeedsYouSource::Permission, question, vec![option("Allow", true), option("Deny", false)])
+        }
+        RequestKind::Questions(questions) => {
+            let single = (questions.len() == 1 && !questions[0].multi).then(|| &questions[0]);
+            let first = questions.first();
+            let question = first.map_or_else(|| "Waiting for you".to_owned(), |q| q.question.clone());
+            let options = first
+                .map(|q| {
+                    q.options
+                        .iter()
+                        .map(|o| NeedsYouOption {
+                            label: o.label.clone(),
+                            detail: o.description.clone(),
+                            answer: single.map(|q| Answer::Question { session: session.id.clone(), request: request.request.clone(), answers: HashMap::from([(q.id.clone(), vec![o.label.clone()])]) }),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            (NeedsYouSource::ConversationQuestion, question, options)
+        }
+    };
+    NeedsYouItem {
+        id: format!("request:{}:{}", session.id, request.request),
+        source,
+        machine: session.machine.clone(),
+        session: Some(session.id.clone()),
+        title: session.name.clone(),
+        repo: session.repo.clone(),
+        terminal: None,
+        question,
+        options,
+        at_ms,
+    }
+}
+
+fn fallback_item(session: &Session) -> NeedsYouItem {
+    let report = session.terminals.iter().find_map(|t| t.report_msg.clone());
+    let question = report.unwrap_or_else(|| if session.status.as_deref() == Some("error") { "Something went wrong".into() } else { "Waiting for you".into() });
+    NeedsYouItem {
+        id: format!("session:{}", session.id),
+        source: NeedsYouSource::Blocked,
+        machine: session.machine.clone(),
+        session: Some(session.id.clone()),
+        title: session.name.clone(),
+        repo: session.repo.clone(),
+        terminal: session.terminals.first().map(|t| t.address.clone()),
+        question,
+        options: Vec::new(),
+        at_ms: session.updated_ms,
+    }
+}
+
+fn approval_item(approval: &Approval) -> NeedsYouItem {
+    NeedsYouItem {
+        id: format!("approval:{}:{}", approval.machine, approval.id),
+        source: NeedsYouSource::PluginApproval,
+        machine: approval.machine.clone(),
+        session: None,
+        title: approval.title.clone(),
+        repo: String::new(),
+        terminal: None,
+        question: approval.body.clone().unwrap_or_else(|| approval.title.clone()),
+        options: Vec::new(),
+        at_ms: approval.at_ms,
+    }
+}
+
+fn text(value: &Value) -> String {
+    value.as_str().unwrap_or_default().to_owned()
+}
+
+fn options_of(value: &Value) -> Vec<AskOption> {
+    value["options"].as_array().into_iter().flatten().map(|o| AskOption { label: text(&o["label"]), description: o["description"].as_str().filter(|d| !d.is_empty()).map(str::to_owned) }).collect()
+}
+
+/// The pending asks of an `ask.list` reply.
+pub fn decode_asks(reply: &Value) -> Vec<Ask> {
+    reply["asks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|a| a["status"].as_str().is_none_or(|s| s == "pending"))
+        .map(|a| Ask {
+            id: text(&a["id"]),
+            machine: a["machine"].as_str().unwrap_or("local").to_owned(),
+            session: a["session"].as_str().map(str::to_owned),
+            terminal: a["terminal"].as_str().map(str::to_owned),
+            header: a["header"].as_str().filter(|h| !h.is_empty()).map(str::to_owned),
+            question: text(&a["question"]),
+            options: options_of(a),
+            multi: a["multi"] == true,
+            at_ms: a["created_at"].as_str().and_then(parse_rfc3339_ms).unwrap_or(0),
+        })
+        .collect()
+}
+
+/// The unread rows a plugin raised that ask for action, from a `notification.list` reply.
+pub fn decode_approvals(reply: &Value) -> Vec<Approval> {
+    reply["notifications"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|n| n["kind"] == "mod" && n["level"] == "needs" && n["read_at"].is_null())
+        .map(|n| Approval {
+            id: n["id"].as_i64().unwrap_or(0),
+            machine: n["machine"].as_str().unwrap_or("local").to_owned(),
+            title: text(&n["title"]),
+            body: n["body"].as_str().filter(|b| !b.is_empty()).map(str::to_owned),
+            at_ms: n["at"].as_str().and_then(parse_rfc3339_ms).unwrap_or(0),
+        })
+        .collect()
+}
+
+/// The tool calls of a `conversation.show` reply that wait for an answer.
+pub fn decode_requests(reply: &Value) -> Vec<ConversationRequest> {
+    reply["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| item["tool"]["status"] == "asking")
+        .filter_map(|item| {
+            let tool = &item["tool"];
+            let request = tool["request"].as_str()?.to_owned();
+            let name = text(&tool["name"]);
+            let kind = match name.as_str() {
+                "AskUserQuestion" | "request_user_input" | "ask_person" => {
+                    let codex = name != "AskUserQuestion";
+                    RequestKind::Questions(
+                        tool["input"]["questions"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(|q| RequestQuestion {
+                                id: if codex { text(&q["id"]) } else { text(&q["question"]) },
+                                question: text(&q["question"]),
+                                options: options_of(q),
+                                multi: q["multiSelect"] == true,
+                            })
+                            .collect(),
+                    )
+                }
+                _ => RequestKind::Permission { summary: ["command", "file_path", "description", "path"].iter().find_map(|k| tool["input"][k].as_str()).unwrap_or_default().to_owned(), tool: name },
+            };
+            Some(ConversationRequest { request, kind, at_ms: item["started_at"].as_i64() })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn terminal(address: &str, status: &str, msg: Option<&str>) -> SessionTerminal {
+        let machine = address.split_once('/').map_or("local", |(m, _)| m);
+        SessionTerminal {
+            address: address.into(),
+            name: "claude".into(),
+            role: "agent".into(),
+            status: Some(status.into()),
+            machine: machine.into(),
+            report_kind: msg.map(|_| "question".into()),
+            report_msg: msg.map(str::to_owned),
+        }
+    }
+
+    fn session(id: &str, name: &str, status: &str, terminals: Vec<SessionTerminal>, updated_ms: i64) -> Session {
+        let machine = id.split_once('/').map_or("local", |(m, _)| m);
+        Session {
+            id: id.into(),
+            name: name.into(),
+            machine: machine.into(),
+            status: Some(status.into()),
+            repo: "acme/api".into(),
+            terminals,
+            updated_ms,
+            state: "active".into(),
+            kind: "code".into(),
+            ..Session::default()
+        }
+    }
+
+    fn snapshot(sessions: Vec<Session>) -> Snapshot {
+        Snapshot { as_of_ms: 1, sessions, ..Snapshot::default() }
+    }
+
+    fn screen(text: &str) -> Reading<Option<String>> {
+        Reading { key: String::new(), value: Some(text.to_owned()) }
+    }
+
+    const MENU: &str = "Which lands first: PR #88 or the catalog?
+❯ 1. #88 first (Recommended)
+  2. Catalog first
+";
+
+    #[test]
+    fn a_blocked_terminal_with_a_menu_gives_one_tap_digits() {
+        let snap =
+            snapshot(vec![session("box/s-1", "review", "blocked", vec![terminal("box/t7", "blocked", Some("answer: Which lands first: PR #88 or the catalog? (#88 first · Catalog first)"))], 5_000)]);
+        let mut evidence = Evidence::default();
+        evidence.screens.insert("box/t7".into(), screen(MENU));
+        let items = derive(&snap, &evidence);
+        assert_eq!(items.len(), 1);
+        let item = &items[0];
+        assert_eq!((item.id.as_str(), item.source, item.machine.as_str(), item.title.as_str(), item.repo.as_str()), ("terminal:box/t7", NeedsYouSource::TerminalQuestion, "box", "review", "acme/api"));
+        assert_eq!(item.question, "Which lands first: PR #88 or the catalog?");
+        assert_eq!(item.options[1].answer, Some(Answer::TerminalDigit { terminal: "box/t7".into(), digit: 2 }));
+        assert_eq!(item.terminal.as_deref(), Some("box/t7"));
+    }
+
+    #[test]
+    fn without_a_menu_on_screen_the_report_gives_words_and_no_blind_keys() {
+        let snap = snapshot(vec![session("local/s-1", "a", "blocked", vec![terminal("t1", "blocked", Some("answer: Tabs or spaces? (Tabs · Spaces)"))], 1)]);
+        let mut evidence = Evidence::default();
+        evidence.screens.insert("t1".into(), Reading { key: String::new(), value: None });
+        let item = &derive(&snap, &evidence)[0];
+        assert_eq!(item.question, "Tabs or spaces?");
+        assert_eq!(item.options.iter().map(|o| (o.label.as_str(), o.answer.is_some())).collect::<Vec<_>>(), [("Tabs", false), ("Spaces", false)]);
+
+        let trust = snapshot(vec![session("local/s-2", "b", "blocked", vec![terminal("t2", "blocked", Some("trust this folder"))], 1)]);
+        let item = &derive(&trust, &Evidence::default())[0];
+        assert_eq!((item.question.as_str(), item.options.len()), ("trust this folder", 0));
+    }
+
+    #[test]
+    fn a_session_that_waits_on_its_conversation_lists_its_requests() {
+        let snap = snapshot(vec![session("local/s-3", "chat", "blocked", vec![], 9_000)]);
+        let reply = json!({"items": [
+            {"id": "i1", "kind": "assistant", "text": "hi"},
+            {"id": "i2", "kind": "tool", "started_at": 8_500, "tool": {"name": "Bash", "status": "asking", "request": "r1", "input": {"command": "rm -rf build"}}},
+            {"id": "i3", "kind": "tool", "started_at": 8_700, "tool": {"name": "AskUserQuestion", "status": "asking", "request": "r2", "input": {"questions": [{"question": "Which db?", "options": [{"label": "Postgres", "description": "boring"}, {"label": "SQLite"}], "multiSelect": false}]}}},
+            {"id": "i4", "kind": "tool", "tool": {"name": "Bash", "status": "done", "request": "r0", "input": {}}}]});
+        let mut evidence = Evidence::default();
+        evidence.requests.insert("local/s-3".into(), Reading { key: "9000".into(), value: decode_requests(&reply) });
+        let items = derive(&snap, &evidence);
+        assert_eq!(
+            items.iter().map(|i| (i.id.as_str(), i.source)).collect::<Vec<_>>(),
+            [("request:local/s-3:r2", NeedsYouSource::ConversationQuestion), ("request:local/s-3:r1", NeedsYouSource::Permission)],
+            "newest first"
+        );
+        assert_eq!(
+            items[0].options[0].answer,
+            Some(Answer::Question { session: "local/s-3".into(), request: "r2".into(), answers: HashMap::from([("Which db?".to_owned(), vec!["Postgres".to_owned()])]) })
+        );
+        assert_eq!(items[0].options[0].detail.as_deref(), Some("boring"));
+        assert_eq!(items[1].question, "Allow Bash: rm -rf build");
+        assert_eq!(items[1].options[1].answer, Some(Answer::Permission { session: "local/s-3".into(), request: "r1".into(), allow: false }));
+    }
+
+    #[test]
+    fn several_questions_or_a_multi_pick_are_opened_not_answered_on_the_phone() {
+        let reply = json!({"items": [{"id": "i", "kind": "tool", "tool": {"name": "AskUserQuestion", "status": "asking", "request": "r", "input": {"questions": [
+            {"question": "One?", "options": [{"label": "a"}], "multiSelect": false}, {"question": "Two?", "options": [{"label": "b"}], "multiSelect": false}]}}}]});
+        let snap = snapshot(vec![session("local/s-1", "x", "blocked", vec![], 1)]);
+        let mut evidence = Evidence::default();
+        evidence.requests.insert("local/s-1".into(), Reading { key: "1".into(), value: decode_requests(&reply) });
+        let item = &derive(&snap, &evidence)[0];
+        assert_eq!((item.question.as_str(), item.options.len(), item.options[0].answer.is_none()), ("One?", 1, true));
+    }
+
+    #[test]
+    fn an_ask_answers_with_its_label_and_names_its_session_and_machine() {
+        let reply = json!({"asks": [
+            {"id": "box/ask-1", "machine": "box", "session": "s-9", "question": "Ship it?", "options": [{"label": "Yes"}, {"label": "No", "description": "wait"}], "status": "pending", "created_at": "2026-12-11T09:41:00Z", "multi": false},
+            {"id": "ask-2", "machine": "local", "question": "Old", "options": [], "status": "answered", "created_at": "2026-12-11T09:00:00Z"},
+            {"id": "ask-3", "machine": "local", "question": "Pick some", "options": [{"label": "a"}], "status": "pending", "multi": true, "created_at": "2026-12-11T09:42:00Z"}]});
+        let asks = decode_asks(&reply);
+        assert_eq!(asks.len(), 2, "an answered ask is not pending");
+        let snap = snapshot(vec![session("box/s-9", "deploy", "idle", vec![], 1)]);
+        let items = derive(&snap, &Evidence { asks, ..Evidence::default() });
+        assert_eq!(items[0].id, "ask:ask-3", "newest first");
+        assert!(items[0].options[0].answer.is_none(), "a multi-pick ask is answered on the desktop");
+        let ship = &items[1];
+        assert_eq!((ship.machine.as_str(), ship.session.as_deref(), ship.title.as_str()), ("box", Some("box/s-9"), "deploy"));
+        assert_eq!(ship.options[1].answer, Some(Answer::Ask { id: "box/ask-1".into(), options: vec!["No".into()] }));
+    }
+
+    #[test]
+    fn a_plugin_approval_is_read_only_and_only_unread_needs_rows_count() {
+        let reply = json!({"notifications": [
+            {"id": 12, "machine": "local", "kind": "mod", "level": "needs", "title": "Approve deploy of api", "body": "orc approval 4", "at": "2026-12-11T09:41:00Z", "source": "orchestration:approvals"},
+            {"id": 11, "machine": "local", "kind": "mod", "level": "needs", "title": "Read", "at": "2026-12-11T09:40:00Z", "read_at": "2026-12-11T09:41:00Z"},
+            {"id": 10, "machine": "local", "kind": "mod", "level": "info", "title": "FYI", "at": "2026-12-11T09:39:00Z"},
+            {"id": 9, "machine": "local", "kind": "agent", "level": "needs", "title": "an agent", "at": "2026-12-11T09:38:00Z"}]});
+        let items = derive(&snapshot(vec![]), &Evidence { approvals: decode_approvals(&reply), ..Evidence::default() });
+        assert_eq!(items.len(), 1);
+        assert_eq!((items[0].id.as_str(), items[0].source, items[0].question.as_str(), items[0].options.len()), ("approval:local:12", NeedsYouSource::PluginApproval, "orc approval 4", 0));
+    }
+
+    #[test]
+    fn a_blocked_session_with_nothing_readable_still_has_an_item_so_the_chip_and_the_list_agree() {
+        let snap = snapshot(vec![
+            session("local/s-1", "quiet", "blocked", vec![terminal("t1", "blocked", None)], 4),
+            session("local/s-2", "broke", "error", vec![], 3),
+            session("local/s-3", "fine", "working", vec![], 2),
+            Session { stale: true, ..session("nuc/s-4", "cached", "blocked", vec![], 1) },
+        ]);
+        let items = derive(&snap, &Evidence::default());
+        assert_eq!(items.iter().map(|i| i.title.as_str()).collect::<Vec<_>>(), ["quiet", "broke"], "a cached row of an offline machine cannot be answered");
+        let needing = snap.sessions.iter().filter(|s| !s.stale && is_needing(s.status.as_deref())).count();
+        assert_eq!(items.len(), needing);
+    }
+
+    #[test]
+    fn a_blocked_loose_terminal_is_listed_with_its_command() {
+        let snap = Snapshot {
+            loose_terminals: vec![
+                LooseTerminal { address: "box/t9".into(), name: "bash build.sh".into(), machine: "box".into(), status: Some("blocked".into()) },
+                LooseTerminal { address: "t2".into(), name: "htop".into(), machine: "local".into(), status: Some("live".into()) },
+            ],
+            ..Snapshot::default()
+        };
+        let mut evidence = Evidence::default();
+        evidence.screens.insert(
+            "box/t9".into(),
+            screen(
+                "Overwrite?
+1. yes
+2. no
+",
+            ),
+        );
+        let items = derive(&snap, &evidence);
+        assert_eq!(
+            (items.len(), items[0].title.as_str(), items[0].session.clone(), items[0].options[0].answer.clone()),
+            (1, "bash build.sh", None, Some(Answer::TerminalDigit { terminal: "box/t9".into(), digit: 1 }))
+        );
+    }
+
+    #[test]
+    fn a_session_with_an_ask_does_not_also_get_a_blank_blocked_item() {
+        let snap = snapshot(vec![session("local/s-1", "asker", "blocked", vec![], 1)]);
+        let asks = vec![Ask {
+            id: "ask-1".into(),
+            machine: "local".into(),
+            session: Some("s-1".into()),
+            question: "Go?".into(),
+            options: vec![AskOption { label: "Yes".into(), description: None }],
+            ..Ask::default()
+        }];
+        let items = derive(&snap, &Evidence { asks, ..Evidence::default() });
+        assert_eq!(items.iter().map(|i| i.source).collect::<Vec<_>>(), [NeedsYouSource::Ask]);
+    }
+
+    #[test]
+    fn the_hub_reads_a_screen_once_per_report_and_drops_it_when_the_terminal_stops_waiting() {
+        let mut snap = snapshot(vec![session("local/s-1", "a", "blocked", vec![terminal("t1", "blocked", Some("answer: Q? (a · b)"))], 7)]);
+        let mut evidence = Evidence::default();
+        let wanted = screens_to_read(&snap, &evidence);
+        assert_eq!(wanted.len(), 1);
+        evidence.screens.insert(wanted[0].0.clone(), Reading { key: wanted[0].1.clone(), value: None });
+        assert!(screens_to_read(&snap, &evidence).is_empty(), "the same report is not read twice");
+        snap.sessions[0].terminals[0].report_msg = Some("answer: Next? (c · d)".into());
+        assert_eq!(screens_to_read(&snap, &evidence).len(), 1, "a new question is read");
+        snap.sessions[0].terminals[0].status = Some("working".into());
+        prune(&snap, &mut evidence);
+        assert!(evidence.screens.is_empty());
+    }
+
+    #[test]
+    fn conversation_sessions_are_read_only_when_blocked_without_a_blocked_terminal() {
+        let snap = snapshot(vec![
+            session("local/s-1", "chat", "blocked", vec![], 3),
+            session("local/s-2", "term", "blocked", vec![terminal("t1", "blocked", None)], 3),
+            session("nuc/s-3", "gone", "blocked", vec![], 3),
+        ]);
+        let snap = Snapshot { sessions: snap.sessions.into_iter().map(|s| if s.id == "nuc/s-3" { Session { stale: true, ..s } } else { s }).collect(), ..snap };
+        assert_eq!(conversations_to_read(&snap, &Evidence::default()), [("local/s-1".to_owned(), "3".to_owned())]);
+    }
+
+    #[test]
+    fn the_groups_put_the_hub_first_and_keep_each_machine_newest_first() {
+        let item = |id: &str, machine: &str, at_ms: i64| NeedsYouItem {
+            id: id.into(),
+            source: NeedsYouSource::Ask,
+            machine: machine.into(),
+            session: None,
+            title: String::new(),
+            repo: String::new(),
+            terminal: None,
+            question: String::new(),
+            options: vec![],
+            at_ms,
+        };
+        let groups = group_by_machine(vec![item("a", "box", 9), item("b", "local", 1), item("c", "box", 5), item("d", "air", 7), item("e", "local", 3)]);
+        assert_eq!(
+            groups.iter().map(|g| (g.machine.as_str(), g.items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>())).collect::<Vec<_>>(),
+            [("local", vec!["e", "b"]), ("air", vec!["d"]), ("box", vec!["a", "c"])]
+        );
+    }
+}

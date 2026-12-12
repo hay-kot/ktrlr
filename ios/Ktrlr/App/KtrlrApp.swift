@@ -39,8 +39,9 @@ struct RootTabs: View {
     var body: some View {
         TabView(selection: $selection) {
             Tab("Needs you", systemImage: "exclamationmark.bubble", value: AppTab.needsYou) {
-                EmptyScreen(title: "Needs you")
+                NeedsYouTab()
             }
+            .badge(store.needsYouCount)
             Tab("Sessions", systemImage: "terminal", value: AppTab.sessions) {
                 SessionsTab()
             }
@@ -54,19 +55,6 @@ struct RootTabs: View {
         .onAppear {
             // With a hub to look at, the app opens on its sessions.
             if store.hasHub { selection = .sessions }
-        }
-    }
-}
-
-struct EmptyScreen: View {
-    let title: String
-
-    var body: some View {
-        NavigationStack {
-            Color.clear
-                .navigationTitle(title)
-                .navigationBarTitleDisplayMode(.large)
-                .linkCapsule()
         }
     }
 }

@@ -3,9 +3,11 @@
 pub mod bands;
 pub mod hub;
 pub mod model;
+pub mod needs_you;
 pub mod poke;
 pub mod rpc;
 pub mod terminal;
+pub mod terminal_question;
 pub mod transport;
 
 uniffi::setup_scaffolding!();

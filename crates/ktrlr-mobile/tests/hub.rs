@@ -81,6 +81,10 @@ struct Replies {
     sessions: Value,
     machines: Value,
     terminals: Value,
+    asks: Value,
+    notifications: Value,
+    /// What `terminal.read` answers for a blocked terminal.
+    screen: String,
 }
 
 fn session(id: &str, name: &str, status: &str) -> Value {
@@ -93,6 +97,9 @@ fn replies(sessions: Vec<Value>) -> Replies {
         sessions: json!({"sessions": sessions, "machines": [{"name": "local", "state": "connected"}]}),
         machines: json!({"machines": [{"name": "local", "link": "connected"}]}),
         terminals: json!({"terminals": [{"address": "t9", "argv": ["htop"], "state": "live", "machine": "local"}]}),
+        asks: json!({"asks": []}),
+        notifications: json!({"notifications": []}),
+        screen: String::new(),
     }
 }
 
@@ -131,15 +138,20 @@ impl Daemon {
         vec![hello, subscribe]
     }
 
-    /// The three reads of a snapshot, without the hello and subscribe of a new link.
+    /// The reads of a snapshot, without the hello and subscribe of a new link: the three lists, the asks and the plugin
+    /// notifications, and a screen for each blocked terminal.
     async fn handshake_reads(&mut self, replies: &Replies) -> Vec<Value> {
         let mut seen = Vec::new();
-        for _ in 0..3 {
+        let blocked = replies.sessions["sessions"].as_array().unwrap().iter().flat_map(|s| s["terminals"].as_array().unwrap().iter()).filter(|t| t["status"] == "blocked").count();
+        for _ in 0..5 + blocked {
             let request = self.request().await;
             let result = match request["method"].as_str().unwrap() {
                 "session.list" => replies.sessions.clone(),
                 "machine.list" => replies.machines.clone(),
                 "terminal.list" => replies.terminals.clone(),
+                "ask.list" => replies.asks.clone(),
+                "notification.list" => replies.notifications.clone(),
+                "terminal.read" => json!({"address": request["params"]["terminal"], "text": replies.screen, "complete": true}),
                 other => panic!("unexpected call {other}"),
             };
             self.send(reply(request["id"].clone(), Ok(result))).await;
@@ -205,7 +217,7 @@ async fn it_connects_reads_everything_and_pushes_the_first_snapshot() {
     let (calls, events) = daemon.handshake(&replies(vec![session("local/s-1", "api work", "blocked")])).await;
     assert_eq!(calls[0]["method"], "hello");
     assert_eq!(events[0]["method"], "hello");
-    assert_eq!(events[1]["params"], json!({"topics": ["sessions", "machines"]}));
+    assert_eq!(events[1]["params"], json!({"topics": ["sessions", "machines", "notifications"]}));
     assert!(calls.iter().all(|request| request["method"] != "events.subscribe"), "the calls connection never subscribes: the daemon would stop answering it");
 
     let snapshot = rig.heard.snapshot(|_| true).await;
@@ -479,4 +491,84 @@ async fn a_terminal_cannot_open_while_offline_or_without_a_core_channel() {
     rig.heard.connected().await;
     let HubError::Failed { kind, .. } = rig.hub.open_terminal("t1".into(), 40, 20, Arc::new(Silent)).await.err().unwrap();
     assert_eq!(kind, "unsupported");
+}
+
+fn blocked_replies() -> Replies {
+    let mut blocked = session("box/s-1", "review", "blocked");
+    blocked["terminals"] = json!([{"address": "box/t7", "name": "claude", "role": "agent", "status": "blocked", "machine": "box",
+        "report": {"state": "blocked", "kind": "question", "msg": "answer: Which first? (a · b)"}}]);
+    Replies { screen: "Which first?\n❯ 1. #88 first\n  2. Catalog first\n".into(), ..replies(vec![blocked]) }
+}
+
+#[tokio::test]
+async fn a_blocked_terminal_becomes_a_needs_you_item_that_a_tap_answers_with_its_digit() {
+    let mut rig = Rig::new(None);
+    let mut daemon = rig.pipe();
+    rig.hub.start().await;
+    let (seen, _) = daemon.handshake(&blocked_replies()).await;
+    assert!(seen.iter().any(|r| r["method"] == "terminal.read" && r["params"] == json!({"terminal": "box/t7", "lines": 0})), "only the blocked terminal is read: {seen:?}");
+    let snapshot = rig.heard.snapshot(|s| !s.needs_you.is_empty()).await;
+    let item = &snapshot.needs_you[0];
+    assert_eq!((item.id.as_str(), item.machine.as_str(), item.question.as_str()), ("terminal:box/t7", "box", "Which first?"));
+    let answer = item.options[1].answer.clone().expect("a menu option answers");
+    rig.heard.connected().await;
+
+    let hub = rig.hub.clone();
+    let sending = tokio::spawn(async move { hub.answer(answer).await });
+    let keys = daemon.calls.request().await;
+    assert_eq!((keys["method"].as_str(), keys["params"].clone()), (Some("terminal.keys"), json!({"terminal": "box/t7", "keys": ["2"]})));
+    daemon.calls.send(reply(keys["id"].clone(), Ok(json!({"address": "box/t7", "turn": 1})))).await;
+    sending.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn an_answer_that_lost_the_race_keeps_the_daemons_kind_and_an_offline_hub_sends_nothing() {
+    let mut rig = Rig::new(None);
+    let mut daemon = rig.pipe();
+    rig.hub.start().await;
+    daemon.handshake(&blocked_replies()).await;
+    rig.heard.connected().await;
+
+    let ask = ktrlr_mobile::needs_you::Answer::Ask { id: "ask-1".into(), options: vec!["Yes".into()] };
+    let hub = rig.hub.clone();
+    let sending = tokio::spawn({
+        let ask = ask.clone();
+        async move { hub.answer(ask).await }
+    });
+    let request = daemon.calls.request().await;
+    assert_eq!((request["method"].as_str(), request["params"].clone()), (Some("ask.answer"), json!({"id": "ask-1", "answer": ["Yes"]})));
+    daemon.calls.send(reply(request["id"].clone(), Err(ktrlr_proto::RpcError::new(ErrorKind::Conflict, "ask-1 is answered already")))).await;
+    let HubError::Failed { kind, .. } = sending.await.unwrap().unwrap_err();
+    assert_eq!(kind, "conflict");
+
+    rig.hub.stop().await;
+    let HubError::Failed { kind, .. } = rig.hub.answer(ask).await.unwrap_err();
+    assert_eq!(kind, "unavailable", "nothing is queued for later");
+}
+
+#[tokio::test]
+async fn an_ask_event_reads_the_asks_again_and_a_conversation_answer_goes_to_conversation_answer() {
+    let mut rig = Rig::new(None);
+    let mut daemon = rig.pipe();
+    rig.hub.start().await;
+    daemon.handshake(&replies(vec![session("local/s-1", "api", "idle")])).await;
+    rig.heard.snapshot(|_| true).await;
+    rig.heard.connected().await;
+
+    daemon.events.event("ask.changed", json!({"id": "ask-1"})).await;
+    let request = daemon.calls.request().await;
+    assert_eq!(request["method"], "ask.list");
+    let ask =
+        json!({"id": "ask-1", "machine": "local", "session": "s-1", "question": "Ship it?", "options": [{"label": "Yes"}, {"label": "No"}], "status": "pending", "created_at": "2026-12-11T09:41:00Z"});
+    daemon.calls.send(reply(request["id"].clone(), Ok(json!({"asks": [ask]})))).await;
+    let snapshot = rig.heard.snapshot(|s| !s.needs_you.is_empty()).await;
+    assert_eq!((snapshot.needs_you[0].title.as_str(), snapshot.needs_you[0].session.as_deref()), ("api", Some("local/s-1")));
+
+    let permission = ktrlr_mobile::needs_you::Answer::Permission { session: "local/s-1".into(), request: "r1".into(), allow: true };
+    let hub = rig.hub.clone();
+    let sending = tokio::spawn(async move { hub.answer(permission).await });
+    let request = daemon.calls.request().await;
+    assert_eq!((request["method"].as_str(), request["params"].clone()), (Some("conversation.answer"), json!({"session": "local/s-1", "request": "r1", "allow": true})));
+    daemon.calls.send(reply(request["id"].clone(), Ok(json!({})))).await;
+    sending.await.unwrap().unwrap();
 }

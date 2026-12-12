@@ -20,7 +20,7 @@ enum SessionChip: Hashable {
     var filter: SessionFilter {
         switch self {
         case .all: SessionFilter(statuses: [], tag: nil, machine: nil, repo: nil)
-        case .needsYou: SessionFilter(statuses: StatusTable.needsYouWords, tag: nil, machine: nil, repo: nil)
+        case .needsYou: SessionFilter(statuses: [], tag: nil, machine: nil, repo: nil)
         case .lane(let tag): SessionFilter(statuses: [], tag: tag, machine: nil, repo: nil)
         case .machine(let name): SessionFilter(statuses: [], tag: nil, machine: name, repo: nil)
         }

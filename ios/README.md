@@ -1,6 +1,6 @@
 # ktrlr for iOS
 
-A SwiftUI app on a shared Rust core. The core (`crates/ktrlr-mobile`) is a client of the ktrl daemon's JSON-RPC protocol, exposed to Swift through UniFFI. The app is a view over that core and holds no domain logic. The Sessions and Machines tabs read the hub live; Needs you and Settings are still empty.
+A SwiftUI app on a shared Rust core. The core (`crates/ktrlr-mobile`) is a client of the ktrl daemon's JSON-RPC protocol, exposed to Swift through UniFFI. The app is a view over that core and holds no domain logic. The Needs you, Sessions and Machines tabs read the hub live; Settings is still empty.
 
 ## Prerequisites
 
@@ -32,6 +32,14 @@ The terminal view (`ios/Ktrlr/Terminal`) scrolls with a drag and coasts after it
 ## Live state
 
 `Hub` (`crates/ktrlr-mobile/src/hub.rs`) holds one link to the daemon (a connection for calls and one for events, because the daemon sends only notifications on a connection that subscribed), reads `session.list`, `machine.list` and `terminal.list`, applies `session.*` events to that snapshot and reads everything again after a `missed` notice or a machine change, and pushes each snapshot to `HubStore` (`ios/Ktrlr/Hub`). The daemon's 15 s heartbeat is the keepalive: 45 s of silence drops the link. A dropped link reconnects at once, then with a 1 s to 30 s backoff. `wake()` (the app coming to the foreground, or `NWPathMonitor` seeing another network) retries a waiting hub and probes a connected one. The last snapshot persists in the app's caches folder, so a cold start shows it faded, with the link capsule saying "Offline, as of" its time. While the hub is not connected, rows are faded and cannot be opened, and nothing is queued.
+
+## Needs you
+
+The Needs you tab (`ios/Ktrlr/NeedsYou`) lists what waits on the person, by machine, newest first, and its badge counts the items. The list comes from the core (`crates/ktrlr-mobile/src/needs_you.rs`), which the hub fills from five sources: a blocked terminal agent (its report from `session.list`, plus the numbered menu on its screen, read with `terminal.read` once per report and only for blocked terminals), a blocked conversation session's pending question or permission request (`conversation.show`), a `ktrl ask` question (`ask.list`), and a plugin approval (an unread `mod` notification that asks for action). Every blocked session has at least one item, so the Sessions "Needs you" chip, which counts the sessions that have an item, always agrees with the tab.
+
+One tap answers an option through the op that takes it: a terminal menu sends the option's digit with `terminal.keys` (no Enter), an ask uses `ask.answer`, a conversation question or permission uses `conversation.answer`. Several questions in one request, a multi-pick ask, a menu the screen did not show and a plugin approval have no one-tap answer: the row lists the words and offers Open terminal or Open session (approvals say to answer on the desktop). Nothing is queued: with the hub away the buttons are off. A sent answer shows "Sent" until the daemon's next snapshot drops the item, and a `not_found` or `conflict` reply shows "Answered elsewhere". `terminal_question.rs` finds the menu in a terminal's text; the desktop has no such reader, so its cases are the shapes claude draws and its own tests.
+
+`ios/KtrlrUITests/NeedsYouUITests.swift` drives it against a scratch hub with two blocked stub agents (a numbered menu, and a dialog with no menu); it needs `TEST_RUNNER_POKE_ASK_SESSION` and `TEST_RUNNER_POKE_TRUST_SESSION` besides the poke variables.
 
 ## Layout
 

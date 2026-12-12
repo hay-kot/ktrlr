@@ -10,6 +10,8 @@ final class HubStore {
 
     private(set) var snapshot: Snapshot
     private(set) var link: LinkState
+    /// What happened to the answer sent for a Needs you item, by item id. Gone once the item is.
+    private(set) var answerStates: [String: AnswerState] = [:]
     let hasHub: Bool
     private let client: HubClient?
     private let relay = HubRelay()
@@ -19,7 +21,7 @@ final class HubStore {
         let client = factory(relay)
         self.client = client
         hasHub = client != nil
-        snapshot = client?.snapshot() ?? Snapshot(asOfMs: 0, sessions: [], machines: [], looseTerminals: [])
+        snapshot = client?.snapshot() ?? Snapshot(asOfMs: 0, sessions: [], machines: [], looseTerminals: [], needsYou: [])
         link = client?.link() ?? .offline(reason: "no hub")
         relay.store = self
     }
@@ -61,6 +63,35 @@ final class HubStore {
         }
     }
 
+    /// Every item that needs the person, newest first: the one source of the Needs you tab, its badge and the Sessions chip.
+    var needsYou: [NeedsYouItem] { snapshot.needsYou }
+
+    var needsYouCount: Int { snapshot.needsYou.count }
+
+    /// The session ids that have an item, for the Sessions "Needs you" chip.
+    var needsYouSessions: Set<String> { Set(snapshot.needsYou.compactMap(\.session)) }
+
+    /// Sends the answer behind one option of an item. Nothing is queued: with the hub away nothing is sent. The item leaves the
+    /// list when the daemon's next snapshot no longer has it, so a sent answer stays on screen as "Sent" until then.
+    func answer(_ item: NeedsYouItem, option index: Int) async {
+        guard let client, canWrite, item.options.indices.contains(index), let answer = item.options[index].answer else { return }
+        if case .sending = answerStates[item.id] { return }
+        answerStates[item.id] = .sending(option: index)
+        do {
+            try await client.answer(answer: answer)
+            answerStates[item.id] = .sent(option: index)
+        } catch HubError.Failed(let kind, let message) {
+            if kind == "not_found" || kind == "conflict" {
+                answerStates[item.id] = .elsewhere
+                await refresh()
+            } else {
+                answerStates[item.id] = .failed(option: index, message: message)
+            }
+        } catch {
+            answerStates[item.id] = .failed(option: index, message: error.localizedDescription)
+        }
+    }
+
     func openTerminal(address: String, cols: UInt16, rows: UInt16, listener: TerminalListener) async throws -> Terminal {
         guard let client else { throw HubError.Failed(kind: "unavailable", message: "no hub") }
         return try await client.openTerminal(address: address, cols: cols, rows: rows, listener: listener)
@@ -72,7 +103,18 @@ final class HubStore {
 
     fileprivate func apply(snapshot: Snapshot) {
         self.snapshot = snapshot
+        let ids = Set(snapshot.needsYou.map(\.id))
+        answerStates = answerStates.filter { ids.contains($0.key) }
     }
+}
+
+/// What became of the answer sent for one item.
+enum AnswerState: Equatable {
+    case sending(option: Int)
+    case sent(option: Int)
+    case failed(option: Int, message: String)
+    /// The daemon said it was already answered or gone.
+    case elsewhere
 }
 
 /// Receives the Rust hub's callbacks on its own threads and hands them to the store on the main queue, in the order they came.

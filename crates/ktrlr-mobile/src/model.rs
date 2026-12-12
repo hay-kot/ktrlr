@@ -14,6 +14,12 @@ pub struct SessionTerminal {
     /// blocked, working, done or idle; None until the program reports.
     pub status: Option<String>,
     pub machine: String,
+    /// What the program said when it blocked: `question` or `permission`.
+    #[serde(default)]
+    pub report_kind: Option<String>,
+    /// Its words, such as `answer: Which first? (a · b)` or `approve Bash: touch x`.
+    #[serde(default)]
+    pub report_msg: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, uniffi::Record)]
@@ -83,6 +89,9 @@ pub struct Snapshot {
     pub sessions: Vec<Session>,
     pub machines: Vec<Machine>,
     pub loose_terminals: Vec<LooseTerminal>,
+    /// Everything that needs the person, newest first. A cache written before the field existed reads it as empty.
+    #[serde(default)]
+    pub needs_you: Vec<crate::needs_you::NeedsYouItem>,
 }
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
@@ -115,6 +124,16 @@ struct WireTerminal {
     status: Option<String>,
     #[serde(default)]
     machine: String,
+    #[serde(default)]
+    report: Option<WireReport>,
+}
+
+#[derive(Deserialize)]
+struct WireReport {
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    msg: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -196,7 +215,15 @@ pub fn decode_session(value: &Value, stale: bool) -> Result<Session, String> {
         terminals: wire
             .terminals
             .into_iter()
-            .map(|t| SessionTerminal { machine: if t.machine.is_empty() { machine.clone() } else { t.machine }, address: t.address, name: t.name, role: t.role, status: t.status })
+            .map(|t| SessionTerminal {
+                machine: if t.machine.is_empty() { machine.clone() } else { t.machine },
+                address: t.address,
+                name: t.name,
+                role: t.role,
+                status: t.status,
+                report_kind: t.report.as_ref().and_then(|r| r.kind.clone()),
+                report_msg: t.report.and_then(|r| r.msg),
+            })
             .collect(),
         pr: wire.pr.map(|p| PullRequest { number: p.number, state: p.state, draft: p.draft, checks: p.checks }),
         updated_ms: wire.updated_at.as_deref().and_then(parse_rfc3339_ms).unwrap_or(0),

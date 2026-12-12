@@ -5,8 +5,13 @@
 //! the link drops it reconnects with backoff and reads everything again. The last snapshot persists in a cache file so a cold
 //! start shows something, marked by the time it is as of. Nothing is queued: a call made while the hub is not connected fails
 //! with `unavailable`.
+//!
+//! The Needs you items are part of every snapshot. They come from the sessions, `ask.list`, the unread plugin notifications, the
+//! screens of blocked terminals (`terminal.read`, once per report) and the pending requests of blocked conversation sessions
+//! (`conversation.show`); [`needs_you`](crate::needs_you) turns that evidence into items.
 
 use crate::model::{self, HubError, LooseTerminal, Snapshot};
+use crate::needs_you::{self, Answer, Evidence, Reading};
 use crate::rpc::{Notice, Notices, RpcClient};
 use crate::terminal::{Terminal, TerminalListener};
 use crate::transport::{CoreStream, CoreStreams, LinkFactory};
@@ -98,6 +103,7 @@ struct Inner {
     options: HubOptions,
     state: Mutex<State>,
     wake: Notify,
+    evidence: Mutex<Evidence>,
     core: Mutex<Option<CoreLink>>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
@@ -112,7 +118,8 @@ impl Hub {
     pub fn new_with(links: Arc<dyn LinkFactory>, cores: Option<Arc<dyn CoreStreams>>, listener: Arc<dyn HubListener>, cache: Option<PathBuf>, options: HubOptions) -> Arc<Hub> {
         let snapshot = cache.as_deref().and_then(read_cache).unwrap_or_default();
         let state = State { snapshot, link: LinkState::Offline { reason: "not connected yet".into() }, client: None };
-        let inner = Inner { links, cores, listener, cache, options, state: Mutex::new(state), wake: Notify::new(), core: Mutex::new(None), task: Mutex::new(None) };
+        let inner =
+            Inner { links, cores, listener, cache, options, state: Mutex::new(state), wake: Notify::new(), evidence: Mutex::new(Evidence::default()), core: Mutex::new(None), task: Mutex::new(None) };
         Arc::new(Hub { inner: Arc::new(inner) })
     }
 }
@@ -135,8 +142,19 @@ impl Hub {
     /// Reads sessions, machines and loose terminals again. Fails with `unavailable` while the hub is not connected.
     pub async fn refresh(&self) -> Result<(), HubError> {
         let client = self.inner.client().ok_or_else(|| HubError::unavailable("the hub is not connected"))?;
-        let snapshot = read_all(&client).await?;
+        let mut snapshot = read_all(&client).await?;
+        self.inner.complete(&client, &mut snapshot, Dirty::ALL).await;
         self.inner.publish(snapshot);
+        Ok(())
+    }
+
+    /// Sends one tap's answer through the op that takes it. Fails with `unavailable` while the hub is not connected, and with the
+    /// daemon's kind otherwise (`not_found` or `conflict` mean it was answered elsewhere). Nothing is queued. The daemon's events
+    /// bring the item's removal.
+    pub async fn answer(&self, answer: Answer) -> Result<(), HubError> {
+        let client = self.inner.client().ok_or_else(|| HubError::unavailable("the hub is not connected"))?;
+        let (method, params) = answer_call(&answer);
+        client.call(method, params).await?;
         Ok(())
     }
 
@@ -262,8 +280,10 @@ impl Inner {
         let setup = async {
             let (client, call_notices) = self.open_client("calls").await?;
             let (events, notices) = self.open_client("events").await?;
-            events.subscribe(vec![Topic::Sessions, Topic::Machines]).await.map_err(|e| format!("cannot follow the hub: {}", e.message))?;
-            let snapshot = read_all(&client).await.map_err(|e| e.to_string())?;
+            events.subscribe(vec![Topic::Sessions, Topic::Machines, Topic::Notifications]).await.map_err(|e| format!("cannot follow the hub: {}", e.message))?;
+            *self.evidence.lock().unwrap() = Evidence::default();
+            let mut snapshot = read_all(&client).await.map_err(|e| e.to_string())?;
+            self.complete(&client, &mut snapshot, Dirty::ALL).await;
             drop(call_notices);
             Ok::<_, String>((client, events, notices, snapshot))
         };
@@ -285,7 +305,8 @@ impl Inner {
                 _ = client.closed() => return Err("the hub closed the connection".into()),
                 _ = sleep_until(deadline) => return Err(format!("the hub went quiet for {} s", self.options.silence_limit.as_secs())),
                 _ = self.wake.notified() => {
-                    let snapshot = timeout(self.options.probe_timeout, read_all(&client)).await.map_err(|_| "the hub did not answer".to_owned())?.map_err(|e| e.to_string())?;
+                    let mut snapshot = timeout(self.options.probe_timeout, read_all(&client)).await.map_err(|_| "the hub did not answer".to_owned())?.map_err(|e| e.to_string())?;
+                    self.complete(&client, &mut snapshot, Dirty::ALL).await;
                     deadline = Instant::now() + self.options.silence_limit;
                     self.publish(snapshot);
                 }
@@ -304,9 +325,10 @@ impl Inner {
     async fn follow(&self, client: &RpcClient, notices: &mut Notices, first: Notice) -> Result<(), String> {
         let mut snapshot = self.state.lock().unwrap().snapshot.clone();
         let (mut changed, mut reread) = (false, false);
+        let mut dirty = Dirty::default();
         let mut next = Some(first);
         while let Some(notice) = next.take() {
-            match apply_notice(&mut snapshot, &notice) {
+            match apply_notice(&mut snapshot, &notice, &mut dirty) {
                 Applied::Unchanged => {}
                 Applied::Changed => changed = true,
                 Applied::Reread => reread = true,
@@ -315,12 +337,72 @@ impl Inner {
         }
         if reread {
             snapshot = read_all(client).await.map_err(|e| e.to_string())?;
+            dirty = Dirty::ALL;
             changed = true;
         }
         if changed {
+            self.complete(client, &mut snapshot, dirty).await;
             self.publish(snapshot);
         }
         Ok(())
+    }
+
+    /// Fills `snapshot.needs_you`: reads what `dirty` names and what a blocked terminal or conversation still lacks, and derives
+    /// the items. A read that fails or times out keeps what the hub had; the next change tries it again.
+    async fn complete(&self, client: &RpcClient, snapshot: &mut Snapshot, dirty: Dirty) {
+        let patience = self.options.probe_timeout;
+        let call = |method: &'static str, params: Value| async move { timeout(patience, client.call(method, params)).await.ok() };
+        let mut evidence = self.evidence.lock().unwrap().clone();
+        if dirty.requests {
+            evidence.requests.clear();
+        }
+        let (asks, approvals) = tokio::join!(async { if dirty.asks { call("ask.list", json!({})).await } else { None } }, async {
+            if dirty.approvals { call("notification.list", json!({"unread": true, "kind": "mod"})).await } else { None }
+        },);
+        if let Some(Ok(reply)) = asks {
+            evidence.asks = needs_you::decode_asks(&reply);
+        }
+        if let Some(Ok(reply)) = approvals {
+            evidence.approvals = needs_you::decode_approvals(&reply);
+        }
+        needs_you::prune(snapshot, &mut evidence);
+        for (address, key) in needs_you::screens_to_read(snapshot, &evidence) {
+            if let Some(Ok(reply)) = call("terminal.read", json!({"terminal": address, "lines": 0})).await {
+                evidence.screens.insert(address, Reading { key, value: reply["text"].as_str().map(str::to_owned) });
+            }
+        }
+        for (session, key) in needs_you::conversations_to_read(snapshot, &evidence) {
+            match call("conversation.show", json!({"session": session})).await {
+                Some(Ok(reply)) => drop(evidence.requests.insert(session, Reading { key, value: needs_you::decode_requests(&reply) })),
+                // A session in the terminal view has no conversation to read: that answer is final until the session changes.
+                Some(Err(error)) if error.kind() != ktrlr_proto::ErrorKind::Unavailable => drop(evidence.requests.insert(session, Reading { key, value: Vec::new() })),
+                _ => {}
+            }
+        }
+        snapshot.needs_you = needs_you::derive(snapshot, &evidence);
+        *self.evidence.lock().unwrap() = evidence;
+    }
+}
+
+/// What a batch of events says is out of date besides the sessions.
+#[derive(Clone, Copy, Default)]
+struct Dirty {
+    asks: bool,
+    approvals: bool,
+    requests: bool,
+}
+
+impl Dirty {
+    const ALL: Dirty = Dirty { asks: true, approvals: true, requests: true };
+}
+
+/// The op and params that carry one answer.
+pub fn answer_call(answer: &Answer) -> (&'static str, Value) {
+    match answer {
+        Answer::Ask { id, options } => ("ask.answer", json!({"id": id, "answer": options})),
+        Answer::Permission { session, request, allow } => ("conversation.answer", json!({"session": session, "request": request, "allow": allow})),
+        Answer::Question { session, request, answers } => ("conversation.answer", json!({"session": session, "request": request, "answers": answers})),
+        Answer::TerminalDigit { terminal, digit } => ("terminal.keys", json!({"terminal": terminal, "keys": [digit.to_string()]})),
     }
 }
 
@@ -353,7 +435,7 @@ async fn read_all(client: &RpcClient) -> Result<Snapshot, HubError> {
     let (sessions, statuses) = model::decode_sessions(&sessions).map_err(|e| bad("session.list", e))?;
     let machines = model::merge_machines(&machines, &statuses).map_err(|e| bad("machine.list", e))?;
     let loose_terminals: Vec<LooseTerminal> = model::loose_terminals(&sessions, &terminals);
-    Ok(Snapshot { as_of_ms: 0, sessions, machines, loose_terminals })
+    Ok(Snapshot { as_of_ms: 0, sessions, machines, loose_terminals, needs_you: Vec::new() })
 }
 
 #[derive(Debug, PartialEq)]
@@ -365,16 +447,28 @@ enum Applied {
 }
 
 /// One notice of the events stream applied to the snapshot, as docs/ktrl-protocol.md says: an event carries the whole item.
-fn apply_notice(snapshot: &mut Snapshot, notice: &Notice) -> Applied {
+fn apply_notice(snapshot: &mut Snapshot, notice: &Notice, dirty: &mut Dirty) -> Applied {
     match notice.method.as_str() {
         "missed" | "snapshot" => Applied::Reread,
-        "event" => apply_event(snapshot, &notice.params["type"], &notice.params["data"]),
+        "event" => apply_event(snapshot, &notice.params["type"], &notice.params["data"], dirty),
         _ => Applied::Unchanged,
     }
 }
 
-fn apply_event(snapshot: &mut Snapshot, kind: &Value, data: &Value) -> Applied {
+fn apply_event(snapshot: &mut Snapshot, kind: &Value, data: &Value, dirty: &mut Dirty) -> Applied {
     match kind.as_str().unwrap_or_default() {
+        "ask.changed" => {
+            dirty.asks = true;
+            Applied::Changed
+        }
+        "notification" => {
+            dirty.approvals = true;
+            Applied::Changed
+        }
+        "conversation.changed" => {
+            dirty.requests = true;
+            Applied::Changed
+        }
         "session.created" | "session.updated" => {
             let Ok(mut session) = model::decode_session(data, false) else { return Applied::Reread };
             session.stale = snapshot.machines.iter().any(|m| m.name == session.machine && m.stale);

@@ -34,33 +34,22 @@ struct SessionsTab: View {
         if !store.hasHub {
             ContentUnavailableView("No hub yet", systemImage: "server.rack", description: Text("Add a device to see its sessions."))
         } else if !store.hasData {
-            noData
+            HubNoData()
         } else {
             list
         }
     }
 
-    /// Nothing is known yet: the first connect is under way, or it failed.
-    @ViewBuilder
-    private var noData: some View {
-        switch store.link {
-        case .connecting, .reconnecting:
-            ProgressView("Connecting...")
-        case .offline(let reason):
-            ContentUnavailableView {
-                Label("Cannot reach the hub", systemImage: "wifi.exclamationmark")
-            } description: {
-                Text(reason)
-            } actions: {
-                Button("Try again") { store.wake() }
-            }
-        case .connected:
-            ProgressView("Reading sessions...")
-        }
+    /// The Needs you chip counts the sessions that have an item on the Needs you tab, so the chip and the tab share one source.
+    private var chips: SessionChips {
+        var chips = sessionChips(sessions: store.snapshot.sessions, needsYou: StatusTable.needsYouWords)
+        chips.needsYou = UInt32(waiting.count)
+        return chips
     }
 
-    private var chips: SessionChips {
-        sessionChips(sessions: store.snapshot.sessions, needsYou: StatusTable.needsYouWords)
+    private var waiting: [Session] {
+        let ids = store.needsYouSessions
+        return store.snapshot.sessions.filter { ids.contains($0.id) }
     }
 
     /// A chip whose sessions are gone falls back to All, so the list never sits empty behind a chip nobody can see.
@@ -83,7 +72,7 @@ struct SessionsTab: View {
     }
 
     private var list: some View {
-        let bands = groupSessions(sessions: store.snapshot.sessions, filter: shown.filter)
+        let bands = groupSessions(sessions: shown == .needsYou ? waiting : store.snapshot.sessions, filter: shown.filter)
         let loose = loose
         return List {
             ForEach(bands, id: \.id) { band in

@@ -23,12 +23,20 @@ final class FakeHub: HubClient, @unchecked Sendable {
     func refresh() async throws { refreshes += 1 }
     func wake() { wakes += 1 }
 
+    private(set) var answered: [Answer] = []
+    var answerError: HubError?
+
+    func answer(answer: Answer) async throws {
+        if let answerError { throw answerError }
+        answered.append(answer)
+    }
+
     func openTerminal(address: String, cols: UInt16, rows: UInt16, listener: TerminalListener) async throws -> Terminal {
         throw HubError.Failed(kind: "unavailable", message: "a fake has no terminals")
     }
 }
 
-let emptySnapshot = Snapshot(asOfMs: 0, sessions: [], machines: [], looseTerminals: [])
+let emptySnapshot = Snapshot(asOfMs: 0, sessions: [], machines: [], looseTerminals: [], needsYou: [])
 
 func session(_ id: String, name: String, status: String? = nil, repo: String = "acme/api", machine: String = "local", tags: [String] = [], stale: Bool = false) -> Session {
     Session(id: id, name: name, machine: machine, kind: "code", state: "active", status: status, repo: repo, workspace: nil, branch: nil, tags: tags, terminals: [], pr: nil, updatedMs: 0, stale: stale)
@@ -51,7 +59,7 @@ final class HubStoreTests: XCTestCase {
     }
 
     func testAColdStartShowsTheCachedSnapshotAsStaleUntilTheHubConnects() {
-        let cached = Snapshot(asOfMs: 1_700_000_000_000, sessions: [session("local/s-1", name: "kept")], machines: [], looseTerminals: [])
+        let cached = Snapshot(asOfMs: 1_700_000_000_000, sessions: [session("local/s-1", name: "kept")], machines: [], looseTerminals: [], needsYou: [])
         let store = store(FakeHub(snapshot: cached))
         XCTAssertTrue(store.hasData)
         XCTAssertFalse(store.isLive, "cached data is shown faded, not as live")
@@ -75,8 +83,8 @@ final class HubStoreTests: XCTestCase {
     func testSnapshotsReplaceTheStateInTheOrderTheyArrive() async {
         let hub = FakeHub()
         let store = store(hub)
-        hub.listener?.onSnapshot(snapshot: Snapshot(asOfMs: 1, sessions: [session("local/s-1", name: "first")], machines: [], looseTerminals: []))
-        hub.listener?.onSnapshot(snapshot: Snapshot(asOfMs: 2, sessions: [session("local/s-1", name: "second")], machines: [], looseTerminals: []))
+        hub.listener?.onSnapshot(snapshot: Snapshot(asOfMs: 1, sessions: [session("local/s-1", name: "first")], machines: [], looseTerminals: [], needsYou: []))
+        hub.listener?.onSnapshot(snapshot: Snapshot(asOfMs: 2, sessions: [session("local/s-1", name: "second")], machines: [], looseTerminals: [], needsYou: []))
         await flush()
         XCTAssertEqual(store.snapshot.sessions.map(\.name), ["second"])
         XCTAssertEqual(store.snapshot.asOfMs, 2)
@@ -111,5 +119,66 @@ final class HubStoreTests: XCTestCase {
             await flush()
             XCTAssertEqual(store.isLive, live, "\(link)")
         }
+    }
+
+    private func item(_ id: String, answer: Answer? = .terminalDigit(terminal: "t1", digit: 2)) -> NeedsYouItem {
+        NeedsYouItem(id: id, source: .terminalQuestion, machine: "local", session: "local/s-1", title: "review", repo: "acme/api", terminal: "t1", question: "Which first?",
+            options: [NeedsYouOption(label: "One", detail: nil, answer: answer), NeedsYouOption(label: "Two", detail: nil, answer: answer)], atMs: 1)
+    }
+
+    private func connected(_ hub: FakeHub, items: [NeedsYouItem]) async -> HubStore {
+        let store = store(hub)
+        hub.listener?.onLink(link: .connected(kex: "k", postQuantum: false))
+        hub.listener?.onSnapshot(snapshot: Snapshot(asOfMs: 1, sessions: [], machines: [], looseTerminals: [], needsYou: items))
+        await flush()
+        return store
+    }
+
+    func testAnAnswerIsSentOnceAndShowsAsSentUntilTheItemGoes() async {
+        let hub = FakeHub()
+        let one = item("terminal:t1")
+        let store = await connected(hub, items: [one])
+        XCTAssertEqual(store.needsYou.count, 1)
+        await store.answer(one, option: 1)
+        XCTAssertEqual(hub.answered, [.terminalDigit(terminal: "t1", digit: 2)])
+        XCTAssertEqual(store.answerStates["terminal:t1"], .sent(option: 1))
+        hub.listener?.onSnapshot(snapshot: Snapshot(asOfMs: 2, sessions: [], machines: [], looseTerminals: [], needsYou: []))
+        await flush()
+        XCTAssertTrue(store.answerStates.isEmpty, "the state goes with the item")
+    }
+
+    func testNothingIsSentWhileTheHubIsAwayAndNothingIsQueued() async {
+        let hub = FakeHub()
+        let one = item("terminal:t1")
+        let store = await connected(hub, items: [one])
+        hub.listener?.onLink(link: .reconnecting)
+        await flush()
+        await store.answer(one, option: 0)
+        XCTAssertTrue(hub.answered.isEmpty)
+        hub.listener?.onLink(link: .connected(kex: "k", postQuantum: false))
+        await flush()
+        XCTAssertTrue(hub.answered.isEmpty, "coming back sends nothing the person tapped while away")
+    }
+
+    func testAnOptionTheDaemonCannotAnswerSendsNothing() async {
+        let hub = FakeHub()
+        let one = item("ask:a", answer: nil)
+        let store = await connected(hub, items: [one])
+        await store.answer(one, option: 0)
+        XCTAssertTrue(hub.answered.isEmpty)
+        XCTAssertNil(store.answerStates["ask:a"])
+    }
+
+    func testAFailedAnswerKeepsItsMessageAndAnsweredElsewhereReadsAgain() async {
+        let hub = FakeHub()
+        let one = item("terminal:t1")
+        let store = await connected(hub, items: [one])
+        hub.answerError = .Failed(kind: "internal", message: "boom")
+        await store.answer(one, option: 0)
+        XCTAssertEqual(store.answerStates["terminal:t1"], .failed(option: 0, message: "boom"))
+        hub.answerError = .Failed(kind: "conflict", message: "answered already")
+        await store.answer(one, option: 0)
+        XCTAssertEqual(store.answerStates["terminal:t1"], .elsewhere)
+        XCTAssertEqual(hub.refreshes, 1, "it reads again to drop the item")
     }
 }
