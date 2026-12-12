@@ -803,7 +803,7 @@ mod tests {
         assert_eq!([status("starting"), status("working"), status("idle"), status("blocked"), status("stopped")], [Some("working"), Some("working"), Some("idle"), Some("blocked"), None]);
         assert_eq!(PaneAgent::of(None, Some("idle")), None);
         assert_eq!(PaneAgent::of(Some(""), Some("idle")), None);
-        assert_eq!(PaneAgent::of(Some("pi"), None).unwrap().icon(), Some(("icons/pi.svg".to_owned(), true)));
+        assert_eq!(PaneAgent::of(Some("pi"), None).unwrap().icon(), Some(("icons/pi.svg".to_owned(), false)));
     }
 
     #[test]

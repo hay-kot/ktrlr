@@ -8,6 +8,10 @@
 
 - [CLI only] `ktrl pr open` opens the GitHub pull request of a session's pushed branch through gh on its machine, as a draft unless the ship settings say otherwise. `ktrl pr draft` lets the session's agent hand over the title and body for you to read first. Try it: `ktrl pr draft <session> --title "..." --body "..."`, then `ktrl pr open <session>`
 
+#### Improvements
+
+- pi shows with its new colourful block mark everywhere ktrlr draws an agent's icon: session rows, tabs, the new session menu and the agent pickers.
+
 ## [0.1.285] - 2026-12-12
 
 ### Chats

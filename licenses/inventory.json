@@ -171,6 +171,13 @@
       ]
     },
     {
+      "name": "pi agent icon",
+      "source": "https://github.com/earendil-works/pi",
+      "files": [
+        "defaults/icons/LICENSE-pi.txt"
+      ]
+    },
+    {
       "name": "oh-my-pi agent icon",
       "source": "https://github.com/can1357/oh-my-pi",
       "files": [
