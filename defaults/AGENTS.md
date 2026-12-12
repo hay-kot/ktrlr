@@ -5499,17 +5499,19 @@ use as a release.
   that arrives any other way (a sync, a pull, a file written by hand) starts off with
   `new: true` until someone switches it. `ktrl plugin job list [--machine box]
   [--plugin p]` lists every machine's jobs with `plugin` (null for a schedule of an
-  external workspace), `kind`, `title`, `on`, `new` and `stopped` (its plugin is
-  disabled there); the rows of one job id across machines say where it runs, and one
+  external workspace), `kind`, `title`, `on`, `new`, `new_reason` (`plugin_new`: none of
+  its plugin's jobs was switched there yet; `folder`: it appeared beside switched ones)
+  and `stopped` (its plugin is disabled there); the rows of one job id across machines say where it runs, and one
   that is off everywhere runs nowhere (linked machines only). `ktrl plugin job set
   <job> --on true|false [--machine box]` switches it on that machine. The switches
   live in `plugins.json` (`{ "plugins": { "lab": { "jobs": { "workflow:lab:sweep":
   true } } } }`, under the plugin the job's id names); a hand edit applies live. Deleting a workflow or a
   schedule through an op drops its switch, and `piece rename` moves it. `workflow
   list` and `schedule list` rows carry `job`, `on` and `new` too. A plugin's page in
-  Settings lists its jobs in a table with a switch per machine, "Runs on ..." or
-  "Runs on no linked machine", and a "New on <machine>" line for a job no one
-  switched yet; All plugins lists every job by plugin, and the ones of no plugin last. A job added with `plugin add` (an outside folder) starts off too.
+  Settings lists its jobs in a table with a switch per machine, "Runs on ...", "Off on
+  <machine>" or "Off everywhere" ("Runs on no linked machine" only when no machine that
+  has it answers), and a "New on <machine>" line for a job no one switched yet, its
+  reason in the tooltip; All plugins lists every job by plugin, and the ones of no plugin last. A job added with `plugin add` (an outside folder) starts off too.
   `ktrl plugin collection list`,
   `ktrl plugin collection add <path>` and `ktrl plugin collection remove <name or path>`
   (each takes `--machine box`; the path is on that machine and needs a

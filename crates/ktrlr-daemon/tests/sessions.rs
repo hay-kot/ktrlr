@@ -3910,6 +3910,9 @@ fn a_job_switch_stops_a_schedule_live_and_an_added_folders_schedule_starts_off()
     let listed = conn.call("plugin_job.list", json!({})).unwrap();
     let gtm = listed["jobs"].as_array().unwrap().iter().find(|j| j["job"].as_str().is_some_and(|id| id.contains("gtm#daily"))).unwrap_or_else(|| panic!("{listed}")).clone();
     assert_eq!((gtm["plugin"].clone(), gtm["on"].as_bool(), gtm["new"].as_bool()), (json!("gtm"), Some(false), Some(true)), "an added folder's schedule belongs to its plugin and starts off: {gtm}");
+    assert_eq!(gtm["new_reason"], "plugin_new", "it came with a plugin this machine never switched: {gtm}");
+    let daily = listed["jobs"].as_array().unwrap().iter().find(|j| j["job"] == "schedule:personal:home#daily").unwrap();
+    assert!(daily.get("new_reason").is_none(), "a switched job has no reason to be new: {daily}");
     conn.call("plugin_job.set", json!({"job": gtm["job"], "on": true})).unwrap();
     let file: Value = serde_json::from_str(&std::fs::read_to_string(h.paths.config_home.join("plugins.json")).unwrap()).unwrap();
     assert_eq!(file["plugins"]["gtm"]["jobs"][gtm["job"].as_str().unwrap()], true, "{file}");

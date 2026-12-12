@@ -945,7 +945,7 @@ test("the Plugins page lists each plugin once with where it is on, and its page 
     const needs = texts(control(tree, "st-pblock-needs")!);
     expect(needs).toContain("workflow:sweep: it panicked");
     expect(needs).toContain("bad index");
-    expect(needs, "a plugin with a problem is not also listed as new").not.toContain("New plugin: it arrived by sync and stays off until you turn it on.");
+    expect(needs, "a plugin with a problem is not also listed as new").not.toContain("New on this computer: off until you turn it on.");
     expect(text).toContain("Couldn't connect to box");
 
     Object.assign(view, { handle: { focus: () => {} }, picking: null, installConfirm: null, inputEdit: null });
@@ -953,7 +953,7 @@ test("the Plugins page lists each plugin once with where it is on, and its page 
     expect(view.section).toBe("plugin:standup");
     const page = texts(pageOf(view.pluginPage({}, "standup", cx)));
     expect(page, "the machine with the problem shows first").toContain("workflow:sweep: it panicked");
-    expect(page).toContain("New here: it arrived by sync and stays off until you turn it on.");
+    expect(page).toContain("New on box: off until you turn it on.");
     expect(page).toContain("Couldn't connect to box");
     const built = texts(pageOf(view.pluginPage({}, "ktrlr", cx)));
     expect(built).toContain("/data/built-in/ktrlr");
@@ -976,7 +976,7 @@ test("a plugin's jobs show where they run, a new one says so, and a switch goes 
     result: {
       jobs: [
         jobRow(),
-        jobRow({ machine: "box", on: false, new: true }),
+        jobRow({ machine: "box", on: false, new: true, new_reason: "folder" }),
         jobRow({ job: "schedule:standup:standup#daily", kind: "schedule", title: "Daily in Standup", on: false }),
         jobRow({ machine: "box", plugin: null, job: "schedule:/x/gtm#daily", kind: "schedule", title: "Daily in GTM", on: false, new: true }),
       ],
@@ -996,13 +996,16 @@ test("a plugin's jobs show where they run, a new one says so, and a switch goes 
     expect(overview).toContain("No plugin");
     expect(overview).toContain("Daily in GTM");
     expect(overview, "every plugin's jobs show on the overview too").toContain("Workflow · Runs on this computer");
-    expect(overview).toContain("New workflow of standup: it arrived by sync and stays off until you turn it on.");
-    expect(overview).toContain("New schedule: it arrived by sync and stays off until you turn it on.");
+    expect(overview).toContain("New workflow in standup: off until you turn it on.");
+    expect(overview).toContain("New schedule: off until you turn it on.");
+    const tree0 = view.pluginsSection({}, cx);
+    expect(control(tree0, "st-need-j-about-box/workflow:digest")!.tip, "the daemon's reason waits in the tooltip").toBe("It appeared in standup's folder, by a sync or an edit, and nobody has switched it on box yet.");
+    expect(control(tree0, "st-need-j-about-box/schedule:/x/gtm#daily")!.tip, "a daemon without a reason says only that it waits").toBe("Nobody has switched it on box yet.");
     const pageTree = pageOf(view.pluginPage({}, "standup", cx));
     const text = [...renderedItems(pageTree)].filter((item): item is string => typeof item === "string");
     expect(text).toContain("Workflow · Runs on this computer");
-    expect(text).toContain("Schedule · Runs on no linked machine");
-    expect(text).toContain("New on box: it arrived by sync and stays off until you turn it on.");
+    expect(text).toContain("Schedule · Off on this computer");
+    expect(text).toContain("New on box: off until you turn it on.");
     expect(control(pageTree, "st-job-local/workflow:digest")).toBeDefined();
     expect(control(pageTree, "st-job-box/workflow:digest"), "a switch per machine in the table").toBeDefined();
 
@@ -1500,7 +1503,7 @@ test("a first Plugins read that fails draws the error instead of breaking the pa
 });
 
 const inputRow = (over: any = {}) => ({ machine: "local", plugin: "standup", key: "host", type: "string", set: true, env: "KTRLR_INPUT_HOST", title: "Host", default: "a.lan", value: null, ...over });
-const bindingRow = (over: any = {}) => ({ machine: "local", plugin: "standup", binding: "inbox.alerts", adopted: true, label: "Alerts", target: "in-1", problem: null, ...over });
+const bindingRow = (over: any = {}) => ({ machine: "local", plugin: "standup", binding: "inbox.alerts", title: "Lab alerts", adopted: true, label: "Alerts", target: "in-1", problem: null, ...over });
 
 test("an input shows its about line and bounds, picks from its options, and says when the machine's value is not used", async () => {
   daemonCalls.length = 0;
@@ -1520,9 +1523,10 @@ test("an input shows its about line and bounds, picks from its options, and says
     let tree = pageOf(view.pluginPage({}, "standup", plainCx));
     const text = texts(tree);
     expect(text).toContain("Where the lab runs");
-    expect(text).toContain("number, 1 to 14 · Set here: 30");
+    expect(text).toContain("Set here: 30");
     expect(text).toContain("Not used: 30 is above the maximum 14, so the default applies.");
-    expect(text).toContain("number, at least 2 · Not set");
+    expect(text).toContain("Not set");
+    expect(control(tree, "st-input-row-local/standup/size")!.tip, "the type waits in the tooltip").toBe("number, at least 2 · KTRLR_INPUT_SIZE");
     expect(control(tree, "st-input-edit-local/standup/region"), "an input with options has no free text").toBe(undefined);
 
     control(tree, "st-input-pick-local/standup/region")!.click!(null, plainCx);
@@ -1557,9 +1561,9 @@ test("a plugin's inputs show each machine's value, and edits go to that machine"
     await drain();
     let tree = pageOf(view.pluginPage({}, "standup", plainCx));
     const text = texts(tree);
-    expect(text).toContain("string · Default: a.lan");
-    expect(text, "the page shows one machine's values").not.toContain("string · Set here: box.lan");
-    expect(text).toContain("KTRLR_INPUT_LIMIT");
+    expect(text).toContain("Default: a.lan");
+    expect(text, "the page shows one machine's values").not.toContain("Set here: box.lan");
+    expect(control(tree, "st-input-row-local/standup/limit")!.tip, "the env var waits in the tooltip").toContain("KTRLR_INPUT_LIMIT");
 
     control(tree, "st-input-edit-local/standup/host")!.click!(null, plainCx);
     expect(view.inputField.value()).toBe("a.lan");
@@ -1572,7 +1576,7 @@ test("a plugin's inputs show each machine's value, and edits go to that machine"
 
     view.pluginMachine.standup = "box";
     const boxPage = pageOf(view.pluginPage({}, "standup", plainCx));
-    expect(texts(boxPage)).toContain("string · Set here: box.lan");
+    expect(texts(boxPage)).toContain("Set here: box.lan");
     control(boxPage, "st-input-reset-box/standup/host")!.click!(null, plainCx);
     await drain();
     expect(daemonCalls).toContainEqual(["plugin_input.set", { machine: "box", plugin: "standup", key: "host" }]);
@@ -1605,7 +1609,7 @@ test("a plugin's inbox keys show what they point at, and the picker binds on the
   daemonAnswers["plugin_binding.list"] = { ok: true, result: { machines, bindings: [
     bindingRow(),
     bindingRow({ machine: "box", adopted: false, label: null, target: null, problem: "two inboxes could be it: in-a, in-b" }),
-    bindingRow({ binding: "drive.notes", adopted: false, label: "/drive/notes", target: "drive/notes" }),
+    bindingRow({ binding: "drive.notes", title: null, adopted: false, label: "/drive/notes", target: "drive/notes" }),
   ] } };
   daemonAnswers["inbox.list"] = { ok: true, result: { folders: [], machines, inboxes: [
     { machine: "box", id: "box/in-a", title: "Alerts" },
@@ -1622,6 +1626,9 @@ test("a plugin's inbox keys show what they point at, and the picker binds on the
     expect(text).toContain("Folder /drive/notes");
     expect(texts(control(tree, "st-bind-pick-local/standup/inbox.alerts")!), "the closed selector names the bound inbox").toContain("Alerts");
     expect(control(tree, "st-bind-pick-local/standup/drive.notes")).toBeUndefined();
+    expect(texts(control(tree, "st-bind-title-local/standup/inbox.alerts")!), "a key reads by its title, not its key").toEqual(["Lab alerts inbox"]);
+    expect(control(tree, "st-bind-title-local/standup/inbox.alerts")!.tip).toBe("inbox.alerts");
+    expect(texts(control(tree, "st-bind-title-local/standup/drive.notes")!), "a Drive key has no title: its key in words").toEqual(["Notes folder"]);
     view.pluginMachine.standup = "box";
     tree = pageOf(view.pluginPage({}, "standup", plainCx));
     expect(texts(tree)).toContain("Not bound here");
@@ -1743,15 +1750,15 @@ test("the nav lists a page per plugin that is on somewhere or needs a look, fixe
     const view = pluginsView();
     view.readShownSection(plainCx);
     await drain();
-    expect(view.pluginEntries().map((e) => e.label)).toEqual(["Scratch", "broken", "fresh", "standup"]);
+    expect(view.pluginEntries().map((e) => e.label)).toEqual(["broken", "fresh", "Scratch", "standup"]);
     let nav = view.navList({}, false);
     const pages = (tree: Rendered) => [...renderedItems(control(tree, "st-g-plugins")!)].filter((i): i is Rendered => typeof i !== "string" && typeof i.id === "string" && i.id.startsWith("st-s-")).map((r) => r.id);
-    expect(pages(nav)).toEqual(["st-s-plugins", "st-s-plugin:scratch", "st-s-plugin:broken", "st-s-plugin:fresh", "st-s-plugin:standup"]);
+    expect(pages(nav)).toEqual(["st-s-plugins", "st-s-plugin:broken", "st-s-plugin:fresh", "st-s-plugin:scratch", "st-s-plugin:standup"]);
 
     const cx = { ...plainCx, stop_propagation: () => {} };
     view.section = "plugins";
     view.step(1, cx);
-    expect(view.section, "Down walks into the plugin pages").toBe("plugin:scratch");
+    expect(view.section, "Down walks into the plugin pages").toBe("plugin:broken");
     view.step(10, cx);
     expect(view.section).toBe("plugin:standup");
 
@@ -1759,7 +1766,7 @@ test("the nav lists a page per plugin that is on somewhere or needs a look, fixe
     pluginLists([pluginRow({ name: "standup", enabled: false }), pluginRow({ name: "scratch", title: "Scratch", origin: "mine", enabled: true })], undefined, machines);
     view.loadPlugins(plainCx);
     await drain();
-    expect(view.pluginEntries().map((e) => [e.id, e.faded])).toEqual([["scratch", false], ["broken", true], ["fresh", true], ["standup", true]]);
+    expect(view.pluginEntries().map((e) => [e.id, e.faded])).toEqual([["broken", true], ["fresh", true], ["scratch", false], ["standup", true]]);
 
     // A page with no entry of its own keeps All plugins selected.
     view.section = "plugin:quiet";
@@ -1835,8 +1842,8 @@ test("a plugin shows its title everywhere, sorts and filters by it, and adds its
     const view = pluginsView();
     view.readShownSection(plainCx);
     await drain();
-    expect(view.pluginEntries().map((e) => [e.id, e.label]), "Scratch, then by title, then by id").toEqual([
-      ["scratch", "Scratch"], ["zebra", "Animals"], ["apple", "apple"], ["ktrlr-gtm", "gtm"], ["recipinned-gtm", "GTM"], ["mixed", "Here"],
+    expect(view.pluginEntries().map((e) => [e.id, e.label]), "by title, case aside, then by id").toEqual([
+      ["zebra", "Animals"], ["apple", "apple"], ["ktrlr-gtm", "gtm"], ["recipinned-gtm", "GTM"], ["mixed", "Here"], ["scratch", "Scratch"],
     ]);
     expect(view.pluginLabel("mixed"), "this computer's title wins").toBe("Here");
 
@@ -2152,7 +2159,7 @@ test("What it adds lists each piece of the picked machine with its kind, opens w
   pluginLists([pluginRow({ enabled: true, state: "ok" }), pluginRow({ machine: "box", enabled: true, state: "ok" })], undefined, machines);
   const asked: any[] = [];
   daemonAnswers["plugin.pieces"] = { ok: true, result: { machine: "box", plugin: "standup", pieces: [
-    { kind: "workspace", id: "standup:ops", open: { name: "workspace.open", args: { id: "box/workspace/standup:ops" } } },
+    { kind: "workspace", id: "standup:ops", title: "Ops", open: { name: "workspace.open", args: { id: "box/workspace/standup:ops" } } },
     { kind: "skill", id: "standup:deploy" },
     { kind: "mod", id: "standup:panel", note: "Mods and layouts load only from this computer" },
     { kind: "package", id: "standup:infra", skills: ["deploy", "ship-mcp"] },
@@ -2180,7 +2187,7 @@ test("What it adds lists each piece of the picked machine with its kind, opens w
     expect(scrolls, "then the link scrolls to it").toHaveLength(1);
     const adds = control(tree, "st-ppage-adds")!;
     expect(texts(adds)).toContain("What it adds");
-    expect(texts(control(adds, "st-piece-workspace-0")!)).toEqual(["Workspace", "standup:ops", "Open"]);
+    expect(texts(control(adds, "st-piece-workspace-0")!)).toEqual(["Workspace", "Ops", "standup:ops", "Open"]);
     expect(texts(control(adds, "st-piece-skill-1")!), "a skill opens nowhere, so it has no Open").toEqual(["Skill", "standup:deploy"]);
     expect(control(adds, "st-piece-mod-2-slot"), "a mod that can't open here keeps a faded Open with the reason").toBeDefined();
     expect(texts(control(adds, "st-piece-package-3")!), "a skill package names the skills it selects").toEqual(["Skill package", "standup:infra", "Selects deploy, ship-mcp"]);

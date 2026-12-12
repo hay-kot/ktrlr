@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Plugins
+
+#### Improvements
+
+- Plugin settings use plain words. A new job reads "New workflow in Triage: off until you turn it on", with the reason in its tooltip. A job that is off reads "Off on this computer" or "Off everywhere", and "Runs on no linked machine" only shows when no machine that has it answers. Inputs show their title, description and value, with the type and env var in the tooltip. Inbox and Drive keys show their names, and What it adds shows each workspace's and workflow's name before its id. `plugin_job.list` rows carry `new_reason`, `plugin.pieces` rows a `title`, and `plugin_binding.list` rows the inbox key's `title`.
+
 ## [0.1.293] - 2026-12-12
 
 ### CLI

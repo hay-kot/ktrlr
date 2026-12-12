@@ -299,6 +299,9 @@ pub struct PluginPiece {
     /// The name the piece goes by elsewhere: a workspace key, a workflow id, a skill, mod or layout name, an MCP server, a bin path.
     /// Names of the default plugin's pieces have no `<plugin>:` in front.
     pub id: String,
+    /// The name people read, when the piece has one: a workspace's or a workflow's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// What opens it in the app, as `ktrlr do <name> <args>` takes it. Null when nothing opens this kind, or not here and now (see `note`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open: Option<PieceOpen>,
@@ -563,6 +566,11 @@ pub struct JobRow {
     /// The job appeared on the machine by a sync or a hand edit, not through an op of that machine, and nobody has switched it yet. It
     /// starts off.
     pub new: bool,
+    /// Why a new job is new: `plugin_new` (none of its plugin's jobs was ever switched on the machine: an added collection or folder)
+    /// or `folder` (it appeared beside switched jobs in its plugin's folder, by a sync or a hand edit). Absent when the job is not new, and from a
+    /// daemon that predates it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_reason: Option<String>,
     /// Why the job starts nothing on the machine although it is switched on: its plugin is disabled there. Absent when it runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped: Option<String>,

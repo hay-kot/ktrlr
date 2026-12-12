@@ -1210,10 +1210,21 @@ export default class Settings extends View {
     return name === "local" ? "this computer" : name;
   }
 
-  // Where a job runs now: on and not stopped by its plugin's switch.
+  // Where a job runs now: on and not stopped by its plugin's switch. "No linked machine" only when every machine that has it is out of reach.
   runsOn(entry, down) {
     const where = entry.rows.filter((r) => r.on && !r.stopped && !down.has(r.machine)).map((r) => this.machineInText(r.machine));
-    return where.length ? `Runs on ${where.join(", ")}` : "Runs on no linked machine";
+    if (where.length) return `Runs on ${where.join(", ")}`;
+    if (entry.rows.every((r) => down.has(r.machine))) return "Runs on no linked machine";
+    return entry.rows.length === 1 ? `Off on ${this.machineInText(entry.rows[0].machine)}` : "Off everywhere";
+  }
+
+  // Why a job waits off, from the daemon's new_reason; a daemon that predates it says nothing more than that.
+  jobReason(job) {
+    const plugin = job.plugin ? this.pluginLabel(job.plugin) : null;
+    const here = this.machineInText(job.machine);
+    if (job.new_reason === "plugin_new" && plugin) return `${plugin} is new on ${here}: none of its jobs is switched on there yet.`;
+    if (job.new_reason === "folder" && plugin) return `It appeared in ${plugin}'s folder, by a sync or an edit, and nobody has switched it on ${here} yet.`;
+    return `Nobody has switched it on ${here} yet.`;
   }
 
   // `prefix` keeps the ids apart when a job's switch shows twice on one page (Needs you and the jobs table).
@@ -1271,7 +1282,7 @@ export default class Settings extends View {
   }
 
   // Plugins with a nav entry: on for a reachable machine, or with a problem or a new arrival on any. The built-in plugin has
-  // nothing to set, so it gets one only with a problem. `scratch`, the default plugin, comes first.
+  // nothing to set, so it gets one only with a problem.
   pluginEntryIds(data) {
     const down = this.downMachines(data);
     const ids = [...new Set(data.plugins.map((p) => p.name))].filter((id) => {
@@ -1279,7 +1290,7 @@ export default class Settings extends View {
       return rows.some((r) => r.origin !== "built-in" && r.enabled && !down.has(r.machine)) || rows.some((r) => r.problems.length || r.new);
     });
     const label = (id) => this.pluginLabel(id, data);
-    return ids.sort((a, b) => (a === "scratch" ? -1 : b === "scratch" ? 1 : label(a).localeCompare(label(b)) || a.localeCompare(b)));
+    return ids.sort((a, b) => label(a).localeCompare(label(b), undefined, { sensitivity: "base" }) || a.localeCompare(b));
   }
 
   // The nav's plugin entries. The set is fixed at the first good read after Settings opens, so a switch flipped on a page
@@ -1546,12 +1557,12 @@ export default class Settings extends View {
     const title = i.title || i.key;
     const line = (color) => div().text_size(TEXT.body).line_height("17px").text_color(color);
     const fallback = i.default !== null && i.default !== undefined ? "the default applies" : "it has no value";
+    // The type and env var are for whoever writes the plugin: they wait in the row's tooltip.
     const about = v_flex().gap(2)
-      .when(Boolean(i.about), (el) => el.child(line(t.foreground).id(`st-input-about-${id}`).child(i.about)))
-      .child(line(t.muted).child(`${this.inputType(i)} · ${this.inputState(i)}`))
-      .when(Boolean(i.unused), (el) => el.child(line(t[LEVEL.needs.token]).id(`st-input-unused-${id}`).child(`Not used: ${i.unused}, so ${fallback}.`)))
-      .child(line(t.dim).font_family(mono()).child(i.env));
-    const row = v_flex().id(`st-input-row-${id}`).w_full().when(down, (el) => el.opacity(FADE.inactive))
+      .when(Boolean(i.about), (el) => el.child(line(t.muted).id(`st-input-about-${id}`).child(i.about)))
+      .child(line(t.foreground).id(`st-input-value-${id}`).child(this.inputState(i)))
+      .when(Boolean(i.unused), (el) => el.child(line(t[LEVEL.needs.token]).id(`st-input-unused-${id}`).child(`Not used: ${i.unused}, so ${fallback}.`)));
+    const row = v_flex().id(`st-input-row-${id}`).w_full().tooltip(`${this.inputType(i)} · ${i.env}`).when(down, (el) => el.opacity(FADE.inactive))
       .child(this.row(t, title, about, this.inputControl(t, i, down)));
     if (!editing) return row;
     const busy = Boolean(this.inputBusy[id]);
@@ -1675,9 +1686,16 @@ export default class Settings extends View {
       .child(Popup.new(`${pick}-popover`, trigger).when(open, (el) => el.content(this.pickerList(t, pick, choices, note))));
   }
 
+  // A key by its plugin.yaml title ("Alerts inbox"), or its key in words for a Drive key, which has no title.
+  bindingTitle(b) {
+    const [kind, key] = b.binding.split(/\.(.*)/s);
+    const name = b.title || key.replace(/[-_]+/g, " ").replace(/^./, (c) => c.toUpperCase());
+    return kind === "drive" ? `${name} folder` : `${name} inbox`;
+  }
+
   bindingRow(t, b, down) {
     const id = this.bindingId(b);
-    const title = div().font_family(mono()).child(b.binding);
+    const title = div().id(`st-bind-title-${id}`).tooltip(b.binding).child(this.bindingTitle(b));
     const line = this.bindingText(b);
     const about = v_flex().gap(2)
       .when(line !== null, (el) => el.child(div().text_size(TEXT.body).line_height("17px").text_color(t.muted).child(line)))
@@ -1901,10 +1919,10 @@ export default class Settings extends View {
       const j = need.job;
       const key = `${j.machine}/${j.job}`;
       const kind = j.kind === "workflow" ? "workflow" : "schedule";
-      const about = j.plugin ? `New ${kind} of ${this.pluginLabel(j.plugin)}: it arrived by sync and stays off until you turn it on.` : `New ${kind}: it arrived by sync and stays off until you turn it on.`;
+      const about = j.plugin ? `New ${kind} in ${this.pluginLabel(j.plugin)}: off until you turn it on.` : `New ${kind}: off until you turn it on.`;
       return div().id(`st-need-j-${key}`).w_full().when(down.has(j.machine), (el) => el.opacity(FADE.inactive)).child(this.row(t,
         this.needTitle(t, t[LEVEL.needs.token], j.title || j.job, `st-need-j-m-${key}`, j.machine),
-        line(`st-need-j-about-${key}`, about),
+        line(`st-need-j-about-${key}`, about).tooltip(this.jobReason(j)),
         this.jobSwitch(t, { job: j.job, rows: [j] }, j.machine, down, "st-need-job")));
     }
     const r = need.row;
@@ -1912,7 +1930,7 @@ export default class Settings extends View {
     if (need.kind === "plugin") {
       return div().id(`st-need-n-${key}`).w_full().when(down.has(r.machine), (el) => el.opacity(FADE.inactive)).child(this.row(t,
         this.needTitle(t, t[LEVEL.needs.token], this.pluginName(t, r.name), `st-need-n-m-${key}`, r.machine),
-        line(`st-need-n-about-${key}`, "New plugin: it arrived by sync and stays off until you turn it on."),
+        line(`st-need-n-about-${key}`, `New on ${this.machineInText(r.machine)}: off until you turn it on.`),
         this.pluginSwitch(t, r, down.has(r.machine))));
     }
     const first = r.problems[0];
@@ -2000,7 +2018,7 @@ export default class Settings extends View {
   jobsBlock(t, data, down) {
     const jobs = this.jobGroups(data.jobs);
     const machines = data.machines.map((m) => m.name);
-    const ids = [...jobs.keys()].filter((id) => id !== null).sort((a, b) => (a === "scratch" ? -1 : b === "scratch" ? 1 : a.localeCompare(b)));
+    const ids = [...jobs.keys()].filter((id) => id !== null).sort((a, b) => this.pluginLabel(a).localeCompare(this.pluginLabel(b), undefined, { sensitivity: "base" }) || a.localeCompare(b));
     const tables = [...ids, ...(jobs.has(null) ? [null] : [])].map((id) => v_flex().id(`st-pjobs-group-${id ?? "none"}`).w_full().gap(6)
       .child(div().px(2).text_size(TEXT.body).font_semibold().text_color(t.muted).child(id === null ? "No plugin" : this.pluginName(t, id)))
       .child(this.jobsTable(t, `st-pjobs-${id ?? "none"}`, jobs.get(id), machines, down)));
@@ -2439,7 +2457,7 @@ export default class Settings extends View {
       .when(others.length > 0, (el) => el.child(div().id("st-ppage-where").text_size(TEXT.body).line_height("17px").text_color(t.muted)
         .child(`Elsewhere: ${this.pluginWhere(others, down)}`)))
       .when(row.new, (el) => el.child(div().id(`st-plugin-new-${row.machine}-${id}`).text_size(TEXT.body).line_height("17px").text_color(t.blocked)
-        .child("New here: it arrived by sync and stays off until you turn it on.")));
+        .child(`New on ${this.machineInText(row.machine)}: off until you turn it on.`)));
     return v_flex().id("st-ppage-machine").w_full()
       .child(this.heading(t, "On this machine"))
       .child(this.card(t, [div().w_full().when(isDown, (el) => el.opacity(FADE.inactive))
@@ -2484,7 +2502,9 @@ export default class Settings extends View {
         // One column for the chips, so the ids start at one x.
         .child(h_flex().flex_none().w(PIECE_KIND_COLUMN).child(Chip.new(`${rowId}-kind`, { label: PIECE_KINDS[p.kind] ?? p.kind })))
         .child(v_flex().flex_1().min_w(0).gap(2)
-          .child(div().truncate().font_family(mono()).text_size(TEXT.body).text_color(t.foreground).child(p.id))
+          .child(h_flex().min_w(0).gap(6).items_center()
+            .when(Boolean(p.title), (el) => el.child(div().flex_none().text_size(TEXT.field).text_color(t.foreground).child(p.title)))
+            .child(div().min_w(0).truncate().font_family(mono()).text_size(TEXT.body).text_color(p.title ? t.dim : t.foreground).child(p.id)))
           .when(Boolean(p.skills?.length), (el) => el.child(div().id(`${rowId}-skills`).text_size(TEXT.body).line_height("17px").text_color(t.muted)
             .child(p.skills.length ? `Selects ${p.skills.join(", ")}` : ""))))
         .child(control);
@@ -2521,7 +2541,8 @@ export default class Settings extends View {
       const about = v_flex().gap(2)
         .child(div().text_size(TEXT.body).line_height("17px").text_color(t.muted).child(`${entry.kind === "workflow" ? "Workflow" : "Schedule"} · ${this.runsOn(entry, down)}`))
         .children(fresh.map((r) => div().id(`st-job-new-${r.machine}-${entry.job}`).text_size(TEXT.body).line_height("17px").text_color(t.blocked)
-          .child(`New on ${this.machineInText(r.machine)}: it arrived by sync and stays off until you turn it on.`)))
+          .tooltip(this.jobReason({ ...r, plugin: entry.plugin }))
+          .child(`New on ${this.machineInText(r.machine)}: off until you turn it on.`)))
         .children(stopped.map((r) => div().id(`st-job-stop-${r.machine}-${entry.job}`).text_size(TEXT.body).line_height("17px").text_color(t.dim)
           .child(`Not on ${this.machineInText(r.machine)}: ${r.stopped}`)));
       return h_flex().id(`st-job-row-${entry.job}`).w_full().min_h(SETTING.rowMin).px(SETTING.padX).py(SETTING.padY).gap(SETTING.gap).items_center()
@@ -3671,6 +3692,7 @@ export default class Settings extends View {
   sectionTitle() {
     const page = pluginPageId(this.section);
     if (page && this.pluginEntries().some((e) => e.id === page)) return this.pluginLabel(page);
+    if (this.section === BROWSE) return "Browse sources";
     return SECTIONS.find((s) => s.id === this.section)?.title ?? SECTIONS.find((s) => s.id === "plugins").title;
   }
 

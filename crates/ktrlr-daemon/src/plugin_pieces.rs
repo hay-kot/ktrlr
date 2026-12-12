@@ -19,10 +19,22 @@ pub(crate) fn pieces(inner: &Inner, input: &PluginRef) -> Result<PluginPiecesOut
     let Some(source) = crate::plugins::piece_source(inner, &plugin)? else {
         return Ok(PluginPiecesOut { machine: LOCAL.to_owned(), plugin, pieces: Vec::new() });
     };
-    let (open_workspaces, workflows) = {
+    let (open_workspaces, workflows, titles) = {
         let state = inner.state();
-        let open: Vec<String> = state.workspace_rows.iter().filter_map(|row| row.get("id")?.as_str().map(str::to_owned)).collect();
-        (open, crate::inbox::plugin_workflow_ids(&state, &plugin))
+        let mut titles: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+        let open: Vec<String> = state
+            .workspace_rows
+            .iter()
+            .filter_map(|row| {
+                let id = row.get("id")?.as_str()?.to_owned();
+                if let Some(name) = row.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()) {
+                    titles.insert(id.clone(), name.to_owned());
+                }
+                Some(id)
+            })
+            .collect();
+        titles.extend(crate::inbox::workflow_titles(&state).into_iter().filter(|(_, title)| !title.is_empty()));
+        (open, crate::inbox::plugin_workflow_ids(&state, &plugin), titles)
     };
     let name = |piece: &str| ::workspaces::store::plugin_key(&plugin, piece);
     let mut out = Vec::new();
@@ -36,12 +48,12 @@ pub(crate) fn pieces(inner: &Inner, input: &PluginRef) -> Result<PluginPiecesOut
         let open = open_workspaces.contains(&id).then(|| opener("workspace.open", json!({ "id": id })));
         let why = if source.removed.contains(&workspace) { REMOVED } else { SWITCHED_OFF };
         let note = open.is_none().then(|| why.to_owned());
-        out.push(piece("workspace", key, open, note));
+        out.push(PluginPiece { title: titles.get(&id).cloned(), ..piece("workspace", key, open, note) });
     }
     // Workflows stay loaded, stopped, while their plugin is off, so they open either way.
     for id in sorted(workflows) {
         let open = Some(opener("workflow.open", json!({ "workflow": format!("{LOCAL}/{id}") })));
-        out.push(piece("workflow", id, open, None));
+        out.push(PluginPiece { title: titles.get(&id).cloned(), ..piece("workflow", id, open, None) });
     }
     for skill in folders(&source.folder.join("skills")) {
         if source.folder.join("skills").join(&skill).join("SKILL.md").is_file() {
@@ -80,7 +92,7 @@ pub(crate) fn pieces(inner: &Inner, input: &PluginRef) -> Result<PluginPiecesOut
 }
 
 fn piece(kind: &str, id: String, open: Option<PieceOpen>, note: Option<String>) -> PluginPiece {
-    PluginPiece { kind: kind.to_owned(), id, open, note, skills: Vec::new() }
+    PluginPiece { kind: kind.to_owned(), id, title: None, open, note, skills: Vec::new() }
 }
 
 fn opener(name: &str, args: Value) -> PieceOpen {

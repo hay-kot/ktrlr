@@ -321,6 +321,8 @@ pub(crate) struct JobState {
     pub on: bool,
     /// It has no switch: it came by a sync or a hand edit, not through an op of this machine.
     pub new: bool,
+    /// Why a new job is new, as `JobRow::new_reason` words it. None when it is not new.
+    pub new_reason: Option<&'static str>,
     /// Its plugin is switched off here, which stops it whatever its own switch says.
     pub plugin_off: Option<String>,
 }
@@ -342,13 +344,23 @@ impl JobState {
 pub(crate) fn job_state(inner: &Inner, piece: Piece) -> JobState {
     let owner = owner_of(piece);
     let plugin_off = owner.as_deref().filter(|plugin| switched_off(inner, plugin)).map(|plugin| format!("plugin {plugin} is disabled on this machine"));
-    let switch = find_job(&lock(&inner.plugins.view).switches, owner.as_deref(), &piece.job());
-    JobState { on: switch == Some(true), new: switch.is_none(), plugin_off }
+    let view = lock(&inner.plugins.view);
+    let switch = find_job(&view.switches, owner.as_deref(), &piece.job());
+    let new_reason = switch.is_none().then(|| new_job_reason(&view.switches, owner.as_deref()));
+    JobState { on: switch == Some(true), new: switch.is_none(), new_reason, plugin_off }
 }
 
 /// Why the piece does not start anything on this machine: its plugin is switched off here, or the job is not switched on.
 pub(crate) fn stopped(inner: &Inner, piece: Piece) -> Option<String> {
     job_state(inner, piece).stopped()
+}
+
+/// Installs and updates through this machine's ops switch their jobs on, so a job with no switch came with a plugin none of whose
+/// jobs was ever switched here (an added collection or folder, a synced folder's new plugin), or appeared beside switched ones in its
+/// plugin's folder by a sync or a hand edit. The daemon cannot tell a sync from a hand edit, so both are `folder`.
+fn new_job_reason(file: &StateFile, owner: Option<&str>) -> &'static str {
+    let known = owner.and_then(|plugin| file.plugins.get(plugin)).is_some_and(|switch| !switch.jobs.is_empty());
+    if known { "folder" } else { "plugin_new" }
 }
 
 /// A job's switch, under its plugin only.

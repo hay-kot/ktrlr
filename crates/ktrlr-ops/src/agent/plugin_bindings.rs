@@ -34,6 +34,9 @@ pub struct BindingRow {
     pub plugin: String,
     /// `inbox.<key>` or `drive.<key>`, as `$inbox.<key>` and `KTRLR_DRIVE_<KEY>` name it.
     pub binding: String,
+    /// The key's own name from plugin.yaml: an inbox key's title. Null for a Drive key, which has none, and for an orphaned key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// What it points at on the machine: an inbox id (`in-3k9x0abq`), or a Drive folder `<project>/<path>`. Null while the key is
     /// unbound: its plugin is disabled there, or two inboxes could be it.
     #[serde(default)]

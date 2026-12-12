@@ -65,7 +65,17 @@ fn row(inner: &Inner, job: &Job) -> JobRow {
         Job::Workflow { title, .. } => (JobKind::Workflow, title.clone()),
         Job::Schedule { title, .. } => (JobKind::Schedule, title.clone()),
     };
-    JobRow { machine: LOCAL.to_owned(), plugin: plugins::owner_of(piece), job: piece.job(), kind, title, on: state.on, new: state.new, stopped: state.plugin_off }
+    JobRow {
+        machine: LOCAL.to_owned(),
+        plugin: plugins::owner_of(piece),
+        job: piece.job(),
+        kind,
+        title,
+        on: state.on,
+        new: state.new,
+        new_reason: state.new_reason.map(str::to_owned),
+        stopped: state.plugin_off,
+    }
 }
 
 fn list(inner: &Arc<Inner>, input: &JobListIn) -> Result<JobListOut, RpcError> {
