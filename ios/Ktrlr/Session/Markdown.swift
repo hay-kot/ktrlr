@@ -96,7 +96,7 @@ struct MarkdownText: View {
     let text: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 12) {
             ForEach(Array(Markdown.blocks(text).enumerated()), id: \.offset) { _, block in
                 view(for: block)
             }
@@ -159,6 +159,7 @@ struct CodeBlock: View {
             HorizontalCode {
                 Text(text)
                     .font(.system(.footnote, design: .monospaced))
+                    .lineSpacing(1)
                     .foregroundStyle(theme.color("code_foreground"))
             }
             .accessibilityIdentifier("chat-code-scroll")

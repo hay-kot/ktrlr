@@ -17,6 +17,19 @@ enum ChatTextSize {
         return clamp(base + Int((log(Double(magnification)) / log(1.12)).rounded()))
     }
 
+    /// Extra space between the lines of running text. It grows with the step because a larger font needs more air to read as comfortably.
+    static func lineSpacing(step: Int) -> CGFloat {
+        CGFloat(5) + CGFloat(clamp(step)) * 0.75
+    }
+
+    /// Space between turns, so a message reads as one block apart from the next.
+    static let turnSpacing: CGFloat = 22
+
+    /// How far the end of the content is below the visible area, never negative: an overscroll bounce past the end is not a distance to travel.
+    static func distanceToEnd(contentHeight: CGFloat, contentInsetBottom: CGFloat, visibleMaxY: CGFloat) -> CGFloat {
+        max(0, contentHeight + contentInsetBottom - visibleMaxY)
+    }
+
     /// `base` moved by `step` sizes, stopping at the smallest and the largest.
     static func size(_ base: DynamicTypeSize, step: Int) -> DynamicTypeSize {
         let all = DynamicTypeSize.allCases
@@ -31,7 +44,9 @@ struct ChatTextScale: ViewModifier {
     @Environment(\.dynamicTypeSize) private var system
 
     func body(content: Content) -> some View {
-        content.dynamicTypeSize(ChatTextSize.size(system, step: step))
+        content
+            .dynamicTypeSize(ChatTextSize.size(system, step: step))
+            .lineSpacing(ChatTextSize.lineSpacing(step: step))
     }
 }
 

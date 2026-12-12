@@ -104,7 +104,7 @@ private struct Transcript: View {
             ScrollView {
                 // Not lazy: the core hands over a window of at most a few pages of turns, and a lazy stack with bottom anchoring and rows
                 // of changing heights (an opened diff) kept SwiftUI laying out without end.
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: ChatTextSize.turnSpacing) {
                     if view.earlier > 0 {
                         Button("Show \(min(Int(view.earlier), 60)) earlier") {
                             anchorAfterEarlier = view.turns.first?.id
@@ -121,11 +121,15 @@ private struct Transcript: View {
                         ContentUnavailableView("No messages yet", systemImage: "bubble.left", description: Text("Send one to start."))
                             .accessibilityIdentifier("chat-empty")
                     }
-                    Color.clear.frame(height: 1).id("chat-bottom")
+                    Color.clear.frame(height: 0).id("chat-bottom")
                 }
+                // The width is the pane's, whatever the rows ask for: a wide child (a code line) must not make the transcript pan sideways.
+                .containerRelativeFrame(.horizontal) { width, _ in width - 24 }
                 .padding(.horizontal, 12)
-                .padding(.vertical, 8)
+                .padding(.top, 8)
+                .padding(.bottom, 4)
             }
+            .scrollBounceBehavior(.basedOnSize)
             .defaultScrollAnchor(.bottom)
             .simultaneousGesture(
                 MagnifyGesture()
@@ -138,7 +142,8 @@ private struct Transcript: View {
             )
             .scrollDismissesKeyboard(.interactively)
             .onScrollGeometryChange(for: ScrollEnd.self) { geometry in
-                ScrollEnd(nearBottom: geometry.contentSize.height - (geometry.contentOffset.y + geometry.containerSize.height) < 80, height: geometry.containerSize.height)
+                let distance = ChatTextSize.distanceToEnd(contentHeight: geometry.contentSize.height, contentInsetBottom: geometry.contentInsets.bottom, visibleMaxY: geometry.visibleRect.maxY)
+                return ScrollEnd(nearBottom: distance < 80, height: geometry.containerSize.height)
             } action: { old, new in
                 // The keyboard or a taller composer shrinks the pane: the end stays in view when it was.
                 if old.height != new.height && atBottom {
