@@ -3885,6 +3885,15 @@ unavailable (exit 5) with the reason and both paths.
   rule's, then the session's own) and `own`, the session's own settings. Each flag becomes part
   of the session's own settings and outlasts restarts; `--reset` drops them first. Everything
   is off until the person turns it on: never turn it on for them.
+- `ktrl pr draft <session> --title <title> [--body <markdown>]` hands ktrlr the pull request title
+  and body you wrote for the session's branch, when the person asks you to draft one: they read
+  and edit it before it opens. Write the title like the repo's recent commit subjects and the
+  body for a reviewer: what changed and why. It opens nothing, unless the session's `open` is
+  `auto` and its branch is pushed with no pull request. `ktrl pr open <session> [--title ..]
+  [--body ..] [--draft true|false] [--base <branch>]` opens the GitHub pull request of the
+  session's pushed branch through gh on its machine; title and body default to the draft. Other
+  people see it, so open one only when the person asked. A branch with commits left to push or
+  an open pull request is a conflict; other forges are unsupported.
 - `ktrl review put` stores a review of a session's branch diff for the person to read and act
   on. Every put adds a review, so put the whole review once. A put supersedes what is still
   open of the same `author`'s earlier reviews of the session: those comments leave the next

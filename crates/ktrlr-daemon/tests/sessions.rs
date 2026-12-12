@@ -5211,6 +5211,86 @@ fn ship_settings_layer_daemon_json_rules_and_the_session_and_reload_live() {
     assert!(invalid["error"].as_str().unwrap().contains("ship.max_fix_rounds"), "{invalid}");
 }
 
+/// A `gh` for opening a pull request on github.com/o/r from branch `feat`: the create call saves its request to `pr-request.json`
+/// and answers pull request 12, and from then on the batched lookup finds it. Any other call fails.
+fn fake_gh_for_open(h: &Harness) {
+    let node = r#"{"number":12,"url":"https://github.com/o/r/pull/12","state":"OPEN","isDraft":true,"title":"Add the widget","additions":1,"deletions":0,"commits":{"nodes":[]}}"#;
+    let script = format!(
+        r#"#!/bin/sh
+d=$(dirname "$0")
+[ "$GH_PROMPT_DISABLED" = 1 ] || exit 1
+if [ "$*" = "api --hostname github.com --method POST --input - repos/o/r/pulls" ]; then
+  cat > "$d/pr-request.json"
+  touch "$d/pr-created"
+  echo '{{"number":12,"html_url":"https://github.com/o/r/pull/12"}}'
+  exit 0
+fi
+[ "$1 $2 $3" = "api -i graphql" ] || exit 1
+printf 'HTTP/2.0 200 OK\r\nX-Ratelimit-Remaining: 4000\r\nX-Ratelimit-Limit: 5000\r\n\r\n{{"data":{{'
+sep=""
+for arg in "$@"; do
+  case "$arg" in
+    b[0-9]*=*) alias=${{arg%%=*}}; alias=p${{alias#b}}; value=${{arg#*=}}
+      if [ "$value" = feat ] && [ -f "$d/pr-created" ]; then nodes='[{node}]'; else nodes='[]'; fi
+      printf '%s"%s":{{"pullRequests":{{"nodes":%s}}}}' "$sep" "$alias" "$nodes"; sep=",";;
+  esac
+done
+printf '}}}}\n'
+"#
+    );
+    executable(&h.paths.data_home.join("fake-gh"), &script);
+}
+
+/// A checkout on `feat`, one commit past `main`, whose origin (github.com/o/r) has both branches: pushed, with no network.
+fn pushed_feature_branch(h: &Harness, name: &str) -> String {
+    let folder = h.folder(name);
+    let dir = Path::new(&folder);
+    git(dir, &["commit", "-q", "--allow-empty", "-m", "base"]);
+    git(dir, &["remote", "add", "origin", "git@github.com:o/r.git"]);
+    git(dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(dir, &["checkout", "-q", "-b", "feat"]);
+    git(dir, &["commit", "-q", "--allow-empty", "-m", "add the widget"]);
+    git(dir, &["update-ref", "refs/remotes/origin/feat", "HEAD"]);
+    git(dir, &["branch", "-q", "--set-upstream-to=origin/feat"]);
+    folder
+}
+
+#[test]
+fn pr_open_takes_the_agents_draft_and_opens_a_draft_pull_request_once() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    fake_gh_for_open(&h);
+    let folder = pushed_feature_branch(&h, "w");
+    let id = create_id(&mut conn, json!({"name": "s", "path": folder}));
+
+    let err = conn.call("pr.open", json!({"session": "s"})).unwrap_err();
+    assert!(err["message"].as_str().unwrap().contains("needs a title"), "{err}");
+    assert!(!h.paths.data_home.join("pr-request.json").exists(), "a refusal sends nothing");
+
+    git(Path::new(&folder), &["commit", "-q", "--allow-empty", "-m", "not pushed"]);
+    let err = conn.call("pr.open", json!({"session": "s", "title": "x"})).unwrap_err();
+    assert_eq!(err["data"]["kind"], "conflict", "{err}");
+    assert!(err["data"]["hint"].as_str().unwrap().contains("push the branch"), "{err}");
+    git(Path::new(&folder), &["update-ref", "refs/remotes/origin/feat", "HEAD"]);
+
+    let drafted = conn.call("pr.draft", json!({"session": "s", "title": " Add the widget ", "body": "It adds the widget."})).unwrap();
+    assert_eq!(drafted["draft"], json!({"title": "Add the widget", "body": "It adds the widget."}));
+    assert_eq!(conn.call("session.show", json!({"session": id})).unwrap()["ship"]["draft_pr"]["title"], "Add the widget");
+
+    let opened = conn.call("pr.open", json!({"session": "s"})).unwrap();
+    assert_eq!((opened["number"].as_u64(), opened["draft"].as_bool(), opened["base"].as_str(), opened["branch"].as_str()), (Some(12), Some(true), Some("main"), Some("feat")), "{opened}");
+    let sent: Value = serde_json::from_str(&std::fs::read_to_string(h.paths.data_home.join("pr-request.json")).unwrap()).unwrap();
+    assert_eq!(sent, json!({"title": "Add the widget", "body": "It adds the widget.", "head": "feat", "base": "main", "draft": true}));
+    let shown = conn.call("session.show", json!({"session": id})).unwrap();
+    assert_eq!((shown["pr"]["number"].as_u64(), shown["ship"]["draft_pr"].is_null()), (Some(12), true), "the view shows the pull request at once and drops the draft");
+
+    std::fs::remove_file(h.paths.data_home.join("pr-request.json")).unwrap();
+    let err = conn.call("pr.open", json!({"session": "s", "title": "again"})).unwrap_err();
+    assert!(err["message"].as_str().unwrap().contains("#12 open"), "{err}");
+    assert!(!h.paths.data_home.join("pr-request.json").exists());
+    wait_until("the poll to keep the pull request it now finds", || conn.call("session.show", json!({"session": id})).unwrap()["pr"]["title"] == "Add the widget");
+}
+
 #[test]
 fn sessions_on_github_share_one_pull_request_lookup_per_poll() {
     let h = Harness::start();

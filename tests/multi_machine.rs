@@ -108,6 +108,8 @@ const ADDRESSED: &[(&str, &str)] = &[
     ("branch.switch", "the session id carries the machine (`box/s-1a2b`); the hub routes it"),
     ("branch.push", "the session id carries the machine (`box/s-1a2b`); the hub routes it"),
     ("session.ship", "the session id carries the machine (`box/s-1a2b`); the hub routes it, and the settings are that machine's"),
+    ("pr.draft", "the session id carries the machine (`box/s-1a2b`); the hub routes it, and the draft stays on that machine"),
+    ("pr.open", "the session id carries the machine (`box/s-1a2b`); the hub routes it, and gh runs there with that machine's login"),
     ("branch.sync", "the session id carries the machine (`box/s-1a2b`); the hub routes it"),
     ("review.put", "the session id carries the machine (`box/s-1a2b`), and a put without one is the caller's own on the daemon it called; the hub routes it"),
     ("review.state", "the session id carries the machine (`box/s-1a2b`); the hub routes it"),

@@ -37052,6 +37052,218 @@
     },
     {
       "effect": "write",
+      "guidance": "An agent calls this when asked to draft the pull request of its session's branch: the person reads and edits the draft before the pull request opens. Write the title like the repository's recent commit subjects and the body as what changed and why, for a reviewer. This never opens a pull request by itself, unless the session's ship settings say open: auto and its branch is pushed with none open. A new draft replaces the last one; the daemon keeps it until the pull request opens or the daemon restarts.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "body": {
+            "default": "",
+            "description": "The pull request's description, in Markdown.",
+            "type": "string"
+          },
+          "session": {
+            "description": "The session's id (`box/s-1a2b` for another machine's), or an active or stopped session's name or slug.",
+            "type": "string"
+          },
+          "title": {
+            "description": "The pull request's title.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session",
+          "title"
+        ],
+        "title": "PrDraftIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "pr.draft",
+      "output_schema": {
+        "$defs": {
+          "PrDraft": {
+            "description": "The pull request title and body the session's agent drafted, kept by the daemon until the pull request opens.",
+            "properties": {
+              "body": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "title",
+              "body"
+            ],
+            "type": "object"
+          },
+          "PrOpenOut": {
+            "properties": {
+              "base": {
+                "description": "The branch it merges into.",
+                "type": "string"
+              },
+              "branch": {
+                "description": "The session's branch.",
+                "type": "string"
+              },
+              "draft": {
+                "type": "boolean"
+              },
+              "machine": {
+                "type": "string"
+              },
+              "number": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "machine",
+              "session",
+              "number",
+              "url",
+              "draft",
+              "base",
+              "branch"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "draft": {
+            "$ref": "#/$defs/PrDraft"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "opened": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PrOpenOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The pull request the draft opened at once: the session's `open` is auto and its branch was pushed with none."
+          },
+          "session": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "session",
+          "draft"
+        ],
+        "title": "PrDraftOut",
+        "type": "object"
+      },
+      "summary": "Hand ktrlr a pull request title and body for a session's branch",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "write",
+      "guidance": "Opens a pull request from the session's branch into base, through gh on the session's machine with its login. Other people see it: open one only when the person asked for it, or when the session's ship settings say open: auto. Title and body default to the agent's draft (pr.draft); with neither, it is invalid. draft defaults to the session's ship settings (true unless set). The branch must be pushed with nothing left to push, and have no open pull request (conflict). GitHub only: other forges are unsupported.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "base": {
+            "description": "The branch to merge into. Default: the repository's default branch.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "body": {
+            "description": "The description, in Markdown. Default: the agent's draft.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "draft": {
+            "description": "Open it as a draft: true or false. Default: the session's ship settings.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "session": {
+            "description": "The session's id (`box/s-1a2b` for another machine's), or an active or stopped session's name or slug.",
+            "type": "string"
+          },
+          "title": {
+            "description": "The title. Default: the agent's draft.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "session"
+        ],
+        "title": "PrOpenIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "pr.open",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "base": {
+            "description": "The branch it merges into.",
+            "type": "string"
+          },
+          "branch": {
+            "description": "The session's branch.",
+            "type": "string"
+          },
+          "draft": {
+            "type": "boolean"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "number": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "session",
+          "number",
+          "url",
+          "draft",
+          "base",
+          "branch"
+        ],
+        "title": "PrOpenOut",
+        "type": "object"
+      },
+      "summary": "Open a GitHub pull request for a session's pushed branch",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "write",
       "guidance": "Runs `git add -A` and then `git commit -m <message>` on that machine, in the repository's top folder. A failing git (nothing to commit, a hook, a missing identity) is a conflict error that carries git's message. When the machine is offline, nothing changed.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",

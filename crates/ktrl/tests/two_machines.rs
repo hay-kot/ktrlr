@@ -45,6 +45,7 @@ const PENDING: &[(&str, &str)] = &[
     ("cloud.logout", "home-only: removes the hub's own token, and no machine is asked; covered in crates/ktrlr-daemon/tests/cloud.rs"),
     ("conversation.task_output", "needs a stub claude with a background shell on the remote; routed like conversation.image (t-lmtg431b)"),
     ("conversation.task_stop", "needs a stub claude with a background shell on the remote; routed like conversation.interrupt (t-lmtg431b)"),
+    ("pr.open", "needs a fake gh on the remote machine; routed like branch.push (BY_SESSION), covered with a fake gh in crates/ktrlr-daemon/tests/sessions.rs"),
     ("conversation.adopt", "never forwarded: it acts on the caller's own session on the daemon the caller is connected to; covered in crates/ktrlr-daemon/tests/sessions.rs"),
     ("session.end", "never forwarded: it acts on the caller's own session on the daemon the caller is connected to; covered in crates/ktrlr-daemon/tests/sessions.rs"),
     ("session.revive", "never forwarded: it acts on the caller's own session on the daemon the caller is connected to; covered in crates/ktrlr-daemon/tests/sessions.rs"),
@@ -400,6 +401,15 @@ fn two_machines_session_ship() {
     assert_eq!((there["machine"].as_str(), there["session"].as_str(), there["ship"]["open"].as_str()), (Some(REMOTE), Some("box/s-same0001"), Some("ask")), "{there}");
     let own = f.machines.remote.json(&["session", "ship", SAME_ID]);
     assert_eq!(own["own"], json!({"open": "ask"}), "the setting lives on the session's machine: {own}");
+}
+
+#[test]
+fn two_machines_pr_draft() {
+    let f = Fixture::new(State::Active, State::Active);
+    let there = f.machines.local.json(&["pr", "draft", &Fixture::qualified(), "--title", "Fix it", "--body", "Why"]);
+    assert_eq!((there["machine"].as_str(), there["session"].as_str(), there["draft"]["title"].as_str()), (Some(REMOTE), Some("box/s-same0001"), Some("Fix it")), "{there}");
+    let shown = f.machines.remote.json(&["session", "show", SAME_ID]);
+    assert_eq!(shown["ship"]["draft_pr"]["body"], "Why", "the draft lives on the session's machine: {shown}");
 }
 
 #[test]

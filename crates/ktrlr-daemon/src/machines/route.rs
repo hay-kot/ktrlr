@@ -54,6 +54,8 @@ const BY_SESSION: &[&str] = &[
     "branch.push",
     "branch.sync",
     "session.ship",
+    "pr.draft",
+    "pr.open",
     "conversation.show",
     "conversation.switch",
     "conversation.send",
@@ -320,7 +322,7 @@ fn send_wait(method: &str, params: &Value) -> Duration {
         return sessions::git::PUSH_TIMEOUT;
     }
     // Two reads and up to a few writes of gh, each of which may take its own timeout when GitHub is slow.
-    if method == "review.publish" {
+    if method == "review.publish" || method == "pr.open" {
         return PUBLISH_WAIT;
     }
     if method == "branch.sync" {

@@ -25,6 +25,7 @@ pub(crate) const GROUP_ABOUT: &[(&str, &str)] = &[
     ("agent", "Detect, configure and wire agent programs"),
     ("ask", "Ask the person questions and read the answers"),
     ("branch", "List, switch, push and sync a session's branches"),
+    ("pr", "Draft and open the pull request of a session's branch"),
     ("cloud", "Share Drive documents through Ktrlr Cloud"),
     ("conversation", "Read and drive a session's agent conversation"),
     ("debug", "Profile and measure the daemon, app and core"),

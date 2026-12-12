@@ -658,6 +658,8 @@ pub(crate) const QUALIFIED_OPS: &[&str] = &[
     "branch.push",
     "branch.sync",
     "session.ship",
+    "pr.draft",
+    "pr.open",
     "diff.branches",
     "diff.changes",
     "diff.context",
@@ -807,7 +809,7 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
         }
     } else if method == "action.run" {
         run_detail(machine, reply);
-    } else if method.starts_with("diff.") || method.starts_with("branch.") || method == "session.ship" {
+    } else if method.starts_with("diff.") || method.starts_with("branch.") || method.starts_with("pr.") || method == "session.ship" {
         if let Some(slot) = reply.get_mut("machine") {
             set_machine(slot, machine);
         }

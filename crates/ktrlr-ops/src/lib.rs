@@ -307,6 +307,8 @@ impl Catalog {
                 info::<agent::diff::BranchPush>(),
                 info::<agent::diff::BranchSync>(),
                 info::<agent::ship::SessionShip>(),
+                info::<agent::ship::PrDraftSet>(),
+                info::<agent::ship::PrOpen>(),
                 info::<agent::reviews::ReviewPut>(),
                 info::<agent::reviews::ReviewList>(),
                 info::<agent::reviews::ReviewStateOp>(),
