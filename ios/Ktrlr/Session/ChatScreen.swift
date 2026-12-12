@@ -1,0 +1,283 @@
+import KtrlrCore
+import SwiftUI
+
+/// A session's conversation: the transcript, the docked ask, the live line with Stop, and the composer. The core pushes the whole
+/// view after each change; this draws it and keeps the scroll at the bottom while the person has not scrolled up.
+struct ChatScreen: View {
+    @Environment(HubStore.self) private var store
+    @Environment(\.theme) private var theme
+    let chat: ChatStore
+    @State private var draft = ""
+
+    var body: some View {
+        Group {
+            switch chat.phase {
+            case .idle, .loading:
+                ProgressView("Loading the conversation").frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .accessibilityIdentifier("chat-loading")
+            case .failed(let message):
+                ContentUnavailableView {
+                    Label("Couldn't load the conversation", systemImage: "exclamationmark.bubble")
+                } description: {
+                    Text(message)
+                } actions: {
+                    Button("Try again") { Task { await chat.retry() } }
+                        .disabled(!store.isLive)
+                        .accessibilityIdentifier("chat-retry")
+                }
+            case .ready:
+                if let view = chat.view {
+                    if view.inChatView {
+                        conversation(view)
+                    } else {
+                        ContentUnavailableView("This session runs in its terminal", systemImage: "terminal", description: Text("Switch it to chat on your desktop to read it here."))
+                    }
+                }
+            }
+        }
+        .background(theme.color("background"))
+    }
+
+    private func conversation(_ view: ChatView) -> some View {
+        VStack(spacing: 0) {
+            Transcript(chat: chat, view: view)
+                .opacity(store.isLive ? 1 : 0.6)
+            VStack(spacing: 8) {
+                if let ask = view.ask {
+                    AskDock(ask: ask, enabled: store.canWrite, sent: chat.answered.contains(ask.request), answering: chat.answering == ask.request) { option in
+                        Task { await chat.answer(ask, option: option) }
+                    }
+                }
+                if view.status == .working || view.status == .blocked || view.status == .starting {
+                    ActivityLine(view: view, stopping: chat.stopping, enabled: store.canWrite) { Task { await chat.stop() } }
+                }
+                if let problem = chat.problem {
+                    Text(problem)
+                        .font(.footnote)
+                        .foregroundStyle(theme.color("danger"))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityIdentifier("chat-problem")
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
+            Composer(text: $draft, enabled: store.canWrite, sending: chat.sending, agent: view.agent, model: view.model) {
+                let text = draft
+                Task { if await chat.send(text) { draft = "" } }
+            }
+        }
+    }
+}
+
+/// What the scroll tracks to follow the end: the turns, and how much the last one has grown.
+private struct Tail: Equatable {
+    var count: Int
+    var size: Int
+}
+
+/// Whether the end of the transcript is in view, and the height of the pane.
+private struct ScrollEnd: Equatable {
+    var nearBottom: Bool
+    var height: CGFloat
+}
+
+private struct Transcript: View {
+    @Environment(\.theme) private var theme
+    let chat: ChatStore
+    let view: ChatView
+    @State private var expanded: Set<String> = []
+    @State private var atBottom = true
+    @State private var unseen = 0
+    @State private var seenCount = 0
+    @State private var anchorAfterEarlier: String?
+
+    private var tail: Tail {
+        let last = view.turns.last
+        return Tail(count: view.turns.count, size: (last?.text.count ?? 0) + (last?.tool?.output.count ?? 0) + (last?.tool?.diffs.count ?? 0))
+    }
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                // Not lazy: the core hands over a window of at most a few pages of turns, and a lazy stack with bottom anchoring and rows
+                // of changing heights (an opened diff) kept SwiftUI laying out without end.
+                VStack(alignment: .leading, spacing: 12) {
+                    if view.earlier > 0 {
+                        Button("Show \(min(Int(view.earlier), 60)) earlier") {
+                            anchorAfterEarlier = view.turns.first?.id
+                            chat.showEarlier()
+                        }
+                        .font(.footnote.weight(.medium))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .accessibilityIdentifier("chat-earlier")
+                    }
+                    ForEach(view.turns, id: \.id) { turn in
+                        row(turn).id(turn.id)
+                    }
+                    if view.turns.isEmpty {
+                        ContentUnavailableView("No messages yet", systemImage: "bubble.left", description: Text("Send one to start."))
+                            .accessibilityIdentifier("chat-empty")
+                    }
+                    Color.clear.frame(height: 1).id("chat-bottom")
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+            }
+            .defaultScrollAnchor(.bottom)
+            .scrollDismissesKeyboard(.interactively)
+            .onScrollGeometryChange(for: ScrollEnd.self) { geometry in
+                ScrollEnd(nearBottom: geometry.contentSize.height - (geometry.contentOffset.y + geometry.containerSize.height) < 80, height: geometry.containerSize.height)
+            } action: { old, new in
+                // The keyboard or a taller composer shrinks the pane: the end stays in view when it was.
+                if old.height != new.height && atBottom {
+                    proxy.scrollTo("chat-bottom", anchor: .bottom)
+                    return
+                }
+                atBottom = new.nearBottom
+                if new.nearBottom { unseen = 0 }
+            }
+            .onChange(of: tail) { old, new in
+                if atBottom {
+                    proxy.scrollTo("chat-bottom", anchor: .bottom)
+                } else if new.count > old.count && anchorAfterEarlier == nil {
+                    unseen += new.count - old.count
+                }
+            }
+            .onChange(of: view.earlier) {
+                if let id = anchorAfterEarlier {
+                    proxy.scrollTo(id, anchor: .top)
+                    anchorAfterEarlier = nil
+                }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if !atBottom {
+                    Button {
+                        withAnimation { proxy.scrollTo("chat-bottom", anchor: .bottom) }
+                        unseen = 0
+                    } label: {
+                        Image(systemName: "arrow.down")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(width: 44, height: 44)
+                            .foregroundStyle(theme.color("foreground"))
+                            .background(theme.color("raised"), in: Circle())
+                            .overlay(alignment: .topTrailing) {
+                                if unseen > 0 {
+                                    Circle().fill(theme.color("accent")).frame(width: 12, height: 12)
+                                }
+                            }
+                            .shadow(radius: 3)
+                    }
+                    .padding(12)
+                    .accessibilityLabel(unseen > 0 ? "Jump to latest, \(unseen) new" : "Jump to latest")
+                    .accessibilityIdentifier("chat-jump")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func row(_ turn: ChatTurn) -> some View {
+        switch turn.role {
+        case .user:
+            HStack {
+                Spacer(minLength: 48)
+                Text(turn.text)
+                    .font(.body)
+                    .foregroundStyle(theme.color("foreground"))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(theme.color("raised"), in: RoundedRectangle(cornerRadius: 16))
+                    .textSelection(.enabled)
+            }
+        case .assistant:
+            if turn.text.isEmpty {
+                ProgressView().controlSize(.small)
+            } else {
+                MarkdownText(text: turn.text)
+                    .foregroundStyle(theme.color("foreground"))
+            }
+        case .thinking:
+            Button {
+                toggle(turn.id)
+            } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("Thinking", systemImage: expanded.contains(turn.id) ? "chevron.down" : "chevron.right")
+                        .font(.footnote)
+                        .foregroundStyle(theme.color("dim"))
+                    if expanded.contains(turn.id) {
+                        Text(turn.text).font(.footnote).italic().foregroundStyle(theme.color("muted")).multilineTextAlignment(.leading)
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        case .tool:
+            if let tool = turn.tool {
+                ToolCallRow(id: turn.id, tool: tool, expanded: expanded.contains(turn.id)) { toggle(turn.id) }
+            }
+        case .notice:
+            Text(turn.text)
+                .font(.footnote)
+                .foregroundStyle(theme.color("dim"))
+                .frame(maxWidth: .infinity)
+                .multilineTextAlignment(.center)
+        }
+    }
+
+    private func toggle(_ id: String) {
+        if expanded.contains(id) { expanded.remove(id) } else { expanded.insert(id) }
+    }
+}
+
+/// What the agent does right now, its elapsed time, and Stop.
+private struct ActivityLine: View {
+    @Environment(\.theme) private var theme
+    let view: ChatView
+    let stopping: Bool
+    let enabled: Bool
+    let stop: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ProgressView().controlSize(.small)
+            Text(words).font(.footnote).foregroundStyle(theme.color("muted")).lineLimit(1)
+            if let started = view.turnStartedMs {
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    Text(elapsed(since: Date(timeIntervalSince1970: Double(started) / 1000), now: context.date))
+                        .font(.footnote.monospacedDigit())
+                        .foregroundStyle(theme.color("dim"))
+                }
+            }
+            Spacer(minLength: 8)
+            Button(action: stop) {
+                Label("Stop", systemImage: "stop.fill")
+                    .font(.footnote.weight(.semibold))
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 44)
+                    .foregroundStyle(theme.color("danger"))
+                    .background(theme.color("raised"), in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(!enabled || stopping)
+            .opacity(enabled ? 1 : 0.45)
+            .accessibilityIdentifier("chat-stop")
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat-activity")
+    }
+
+    private var words: String {
+        if let activity = view.activity, !activity.isEmpty { return activity }
+        switch view.status {
+        case .blocked: return "Waiting for you"
+        case .starting: return "Starting"
+        default: return "Working"
+        }
+    }
+
+    private func elapsed(since start: Date, now: Date) -> String {
+        let seconds = max(0, Int(now.timeIntervalSince(start)))
+        return "\(seconds / 60):" + String(format: "%02d", seconds % 60)
+    }
+}

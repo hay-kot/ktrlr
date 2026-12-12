@@ -15,7 +15,13 @@ final class PokeUITests: XCTestCase {
         app.launch()
 
         let row = app.buttons["terminal-\(fixture)"]
-        XCTAssertTrue(row.waitForExistence(timeout: 60), "the fixture terminal is listed")
+        var swipes = 0
+        // A long list renders lazily: the terminals section sits under every session.
+        while !row.waitForExistence(timeout: 5) && swipes < 12 {
+            app.swipeUp()
+            swipes += 1
+        }
+        XCTAssertTrue(row.exists, "the fixture terminal is listed")
         try save(app, shots, "poke-sessions.png")
         row.tap()
 

@@ -38,7 +38,7 @@ final class SessionsUITests: XCTestCase {
 
         row.tap()
         XCTAssertTrue(app.navigationBars[session].waitForExistence(timeout: 30), "the session screen opens")
-        XCTAssertFalse(app.descendants(matching: .any)["view-chat"].isEnabled, "Chat is not built yet and shows disabled")
+        XCTAssertFalse(app.descendants(matching: .any)["view-chat"].isEnabled, "a terminal-view session has no chat to switch to")
         let terminal = app.descendants(matching: .any)["terminal"]
         XCTAssertTrue(terminal.waitForExistence(timeout: 60), "the session's terminal opens")
         try save(app, shots, "session-terminal.png")

@@ -1,0 +1,406 @@
+//! An open conversation over a scripted daemon on in-memory pipes: the first read, live items, a message sent, the turn stopped,
+//! and the reads again after a drop or a lost-events notice. Each test waits on what the listener hears or the daemon is sent.
+
+use ktrlr_mobile::chat::{ChatRole, ChatStatus, ChatView, ToolState};
+use ktrlr_mobile::conversation::{Conversation, ConversationListener};
+use ktrlr_mobile::hub::{Hub, HubListener, HubOptions, LinkState};
+use ktrlr_mobile::model::{HubError, Snapshot};
+use ktrlr_mobile::needs_you::Answer;
+use ktrlr_mobile::transport::{DuplexTransport, LinkFactory};
+use ktrlr_proto::{ErrorKind, notification, reply};
+use serde_json::{Value, json};
+use std::io;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, ReadHalf, WriteHalf};
+use tokio::sync::mpsc;
+
+struct Quiet;
+
+impl HubListener for Quiet {
+    fn on_link(&self, _: LinkState) {}
+    fn on_snapshot(&self, _: Snapshot) {}
+}
+
+struct Links(tokio::sync::Mutex<mpsc::UnboundedReceiver<DuplexTransport>>);
+
+impl LinkFactory for Links {
+    fn open(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = io::Result<ktrlr_mobile::transport::Link>> + Send + '_>> {
+        Box::pin(async move {
+            let next = self.0.lock().await.recv().await.expect("the test ended");
+            ktrlr_mobile::transport::Transport::open(next).await
+        })
+    }
+}
+
+struct Chat(Mutex<mpsc::UnboundedSender<ChatView>>);
+
+impl ConversationListener for Chat {
+    fn on_chat(&self, view: ChatView) {
+        let _ = self.0.lock().unwrap().send(view);
+    }
+}
+
+struct Views(mpsc::UnboundedReceiver<ChatView>);
+
+impl Views {
+    async fn until(&mut self, wanted: impl Fn(&ChatView) -> bool) -> ChatView {
+        loop {
+            let view = self.0.recv().await.expect("the conversation is gone");
+            if wanted(&view) {
+                return view;
+            }
+        }
+    }
+}
+
+struct Daemon {
+    reader: BufReader<ReadHalf<DuplexStream>>,
+    writer: WriteHalf<DuplexStream>,
+}
+
+impl Daemon {
+    async fn request(&mut self) -> Value {
+        let mut line = String::new();
+        assert!(self.reader.read_line(&mut line).await.unwrap() > 0, "the hub closed the link");
+        serde_json::from_str(&line).unwrap()
+    }
+
+    async fn send(&mut self, message: Value) {
+        let mut line = serde_json::to_vec(&message).unwrap();
+        line.push(b'\n');
+        self.writer.write_all(&line).await.unwrap();
+    }
+
+    async fn event(&mut self, kind: &str, data: Value) {
+        self.send(notification("event", json!({"seq": 1, "machine": "local", "type": kind, "data": data}))).await;
+    }
+
+    async fn answer(&mut self, request: &Value, result: Value) {
+        self.send(reply(request["id"].clone(), Ok(result))).await;
+    }
+
+    async fn hello(&mut self) {
+        let hello = self.request().await;
+        self.answer(&hello, json!({"generation": ktrlr_proto::GENERATION, "version": "9.9.9", "methods": [], "features": []})).await;
+    }
+
+    /// The first snapshot's five reads: a working session raises no more.
+    async fn reads(&mut self) {
+        for _ in 0..5 {
+            let request = self.request().await;
+            let result = match request["method"].as_str().unwrap() {
+                "session.list" => {
+                    json!({"sessions": [{"id": "local/s-1", "name": "api work", "machine": "local", "kind": "code", "state": "active", "status": "working", "terminals": []}], "machines": [{"name": "local", "state": "connected"}]})
+                }
+                "machine.list" => json!({"machines": [{"name": "local", "link": "connected"}]}),
+                "terminal.list" => json!({"terminals": []}),
+                "ask.list" => json!({"asks": []}),
+                "notification.list" => json!({"notifications": []}),
+                other => panic!("unexpected call {other}"),
+            };
+            self.answer(&request, result).await;
+        }
+    }
+}
+
+struct Rig {
+    hub: Arc<Hub>,
+    links: mpsc::UnboundedSender<DuplexTransport>,
+    calls: Daemon,
+    events: Daemon,
+}
+
+fn connection(links: &mpsc::UnboundedSender<DuplexTransport>) -> Daemon {
+    let (transport, daemon) = DuplexTransport::pair();
+    links.send(transport).unwrap();
+    let (read, writer) = tokio::io::split(daemon);
+    Daemon { reader: BufReader::new(read), writer }
+}
+
+impl Rig {
+    /// A connected hub with its first snapshot read.
+    async fn new() -> Rig {
+        let (links, rx) = mpsc::unbounded_channel();
+        let options = HubOptions { backoff_initial: Duration::ZERO, backoff_max: Duration::ZERO, ..HubOptions::default() };
+        let hub = Hub::new_with(Arc::new(Links(tokio::sync::Mutex::new(rx))), None, Arc::new(Quiet), None, options);
+        let (calls, events) = (connection(&links), connection(&links));
+        let mut rig = Rig { hub, links, calls, events };
+        rig.hub.start().await;
+        rig.handshake().await;
+        rig
+    }
+
+    async fn handshake(&mut self) {
+        let Rig { calls, events, .. } = self;
+        tokio::join!(
+            async {
+                calls.hello().await;
+                calls.reads().await;
+            },
+            async {
+                events.hello().await;
+                let subscribe = events.request().await;
+                events.answer(&subscribe, json!({"seq": 1, "snapshot": {"machine": "local"}})).await;
+            }
+        );
+        while !matches!(self.hub.link(), LinkState::Connected { .. }) {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// Opens the conversation of local/s-1 and answers its read with `view`.
+    async fn open(&mut self, view: Value) -> (Arc<Conversation>, Views) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let hub = self.hub.clone();
+        let opening = tokio::spawn(async move { hub.open_conversation("local/s-1".into(), Arc::new(Chat(Mutex::new(tx)))).await });
+        let show = self.calls.request().await;
+        assert_eq!((show["method"].as_str(), show["params"].clone()), (Some("conversation.show"), json!({"session": "local/s-1"})));
+        self.calls.answer(&show, view).await;
+        (opening.await.unwrap().unwrap(), Views(rx))
+    }
+}
+
+fn user(id: &str, text: &str) -> Value {
+    json!({"id": id, "kind": "user", "text": text, "started_at": 1_000})
+}
+
+fn assistant(id: &str, text: &str, streaming: bool) -> Value {
+    let mut item = json!({"id": id, "kind": "assistant", "text": text});
+    if streaming {
+        item["streaming"] = json!(true);
+    }
+    item
+}
+
+fn show(items: Vec<Value>, status: &str) -> Value {
+    json!({"session": "s-1", "machine": "local", "view": "conversation", "status": status, "agent": "claude", "items": items})
+}
+
+fn item_event(item: Value) -> Value {
+    json!({"session": "s-1", "machine": "local", "item": item})
+}
+
+#[tokio::test]
+async fn it_reads_the_conversation_and_pushes_the_first_view() {
+    let mut rig = Rig::new().await;
+    let (conversation, mut views) = rig.open(show(vec![user("u1", "add a retry"), assistant("a1", "Done.", false)], "idle")).await;
+    let first = views.until(|_| true).await;
+    assert_eq!(first.turns.iter().map(|t| (t.role, t.text.as_str())).collect::<Vec<_>>(), [(ChatRole::User, "add a retry"), (ChatRole::Assistant, "Done.")]);
+    assert!(first.in_chat_view && first.status == ChatStatus::Idle && first.agent == "claude");
+    assert_eq!(conversation.view(), first);
+}
+
+#[tokio::test]
+async fn a_session_in_the_terminal_view_has_no_chat_and_says_so() {
+    let mut rig = Rig::new().await;
+    let (_conversation, mut views) = rig.open(json!({"session": "s-1", "machine": "local", "view": "terminal", "status": "stopped", "agent": ""})).await;
+    let view = views.until(|_| true).await;
+    assert!(!view.in_chat_view && view.turns.is_empty());
+}
+
+#[tokio::test]
+async fn items_arrive_live_and_a_streaming_answer_grows_in_place() {
+    let mut rig = Rig::new().await;
+    let (_conversation, mut views) = rig.open(show(vec![user("u1", "hi")], "idle")).await;
+    views.until(|_| true).await;
+
+    rig.events.event("conversation.item", item_event(assistant("a1", "Hel", true))).await;
+    let view = views.until(|v| v.turns.len() == 2).await;
+    assert!(view.turns[1].streaming);
+    rig.events.event("conversation.item", item_event(assistant("a1", "Hello there", false))).await;
+    let view = views.until(|v| v.turns[1].text == "Hello there").await;
+    assert_eq!((view.turns.len(), view.turns[1].streaming), (2, false), "the same id replaced the turn");
+
+    rig.events
+        .event(
+            "conversation.changed",
+            json!({"session": "s-1", "machine": "local", "view": "conversation", "status": "working", "agent": "claude", "activity": "Running cargo test", "turn_started_at": 5_000}),
+        )
+        .await;
+    let view = views.until(|v| v.status == ChatStatus::Working).await;
+    assert_eq!((view.activity.as_deref(), view.turn_started_ms, view.turns.len()), (Some("Running cargo test"), Some(5_000), 2), "a change without items keeps the turns");
+}
+
+#[tokio::test]
+async fn a_change_that_carries_items_replaces_them_and_other_conversations_are_ignored() {
+    let mut rig = Rig::new().await;
+    let (_conversation, mut views) = rig.open(show(vec![user("u1", "old")], "idle")).await;
+    views.until(|_| true).await;
+
+    rig.events.event("conversation.item", json!({"session": "s-2", "machine": "local", "item": user("x", "another session")})).await;
+    rig.events.event("conversation.item", json!({"session": "s-1", "terminal": "pi-2", "machine": "local", "item": user("y", "an extra agent")})).await;
+    let mut replaced = show(vec![user("n1", "new one"), user("n2", "new two")], "idle");
+    replaced["session"] = json!("local/s-1");
+    rig.events.event("conversation.changed", replaced).await;
+    let view = views.until(|_| true).await;
+    assert_eq!(view.turns.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["new one", "new two"], "the first push is the replacement: nothing else changed the turns");
+}
+
+#[tokio::test]
+async fn an_event_that_arrives_during_the_read_is_applied_after_it() {
+    let mut rig = Rig::new().await;
+    let (tx, rx) = mpsc::unbounded_channel();
+    let hub = rig.hub.clone();
+    let opening = tokio::spawn(async move { hub.open_conversation("local/s-1".into(), Arc::new(Chat(Mutex::new(tx)))).await });
+    let show_request = rig.calls.request().await;
+    rig.events.event("conversation.item", item_event(assistant("a2", "arrived mid-read", false))).await;
+    // The event reaches the hub on its own connection: let the hub hear it before the answer goes out.
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+    rig.calls.answer(&show_request, show(vec![user("u1", "hi")], "working")).await;
+    let _conversation = opening.await.unwrap().unwrap();
+    let mut views = Views(rx);
+    let view = views.until(|v| v.turns.len() == 2).await;
+    assert_eq!(view.turns[1].text, "arrived mid-read");
+}
+
+#[tokio::test]
+async fn send_posts_the_message_and_takes_the_status_from_the_answer() {
+    let mut rig = Rig::new().await;
+    let (conversation, mut views) = rig.open(show(vec![], "idle")).await;
+    views.until(|_| true).await;
+
+    let sending = {
+        let conversation = conversation.clone();
+        tokio::spawn(async move { conversation.send("run the tests".into()).await })
+    };
+    let request = rig.calls.request().await;
+    assert_eq!((request["method"].as_str(), request["params"].clone()), (Some("conversation.send"), json!({"session": "local/s-1", "text": "run the tests"})));
+    rig.calls.answer(&request, json!({"session": "s-1", "machine": "local", "view": "conversation", "status": "working", "agent": "claude"})).await;
+    sending.await.unwrap().unwrap();
+    views.until(|v| v.status == ChatStatus::Working).await;
+
+    rig.events.event("conversation.item", item_event(user("u9", "run the tests"))).await;
+    let view = views.until(|v| v.turns.len() == 1).await;
+    assert_eq!(view.turns[0].text, "run the tests", "the message shows when the daemon's item arrives");
+}
+
+#[tokio::test]
+async fn a_refused_send_keeps_the_daemons_kind() {
+    let mut rig = Rig::new().await;
+    let (conversation, _views) = rig.open(show(vec![], "idle")).await;
+    let sending = tokio::spawn(async move { conversation.send("hi".into()).await });
+    let request = rig.calls.request().await;
+    rig.calls.send(reply(request["id"].clone(), Err(ktrlr_proto::RpcError::new(ErrorKind::Conflict, "the session is in the terminal view")))).await;
+    let HubError::Failed { kind, message } = sending.await.unwrap().unwrap_err();
+    assert_eq!((kind.as_str(), message.as_str()), ("conflict", "the session is in the terminal view"));
+}
+
+#[tokio::test]
+async fn stop_interrupts_the_turn() {
+    let mut rig = Rig::new().await;
+    let (conversation, mut views) = rig.open(show(vec![], "working")).await;
+    views.until(|v| v.status == ChatStatus::Working).await;
+    let stopping = tokio::spawn(async move { conversation.stop().await });
+    let request = rig.calls.request().await;
+    assert_eq!((request["method"].as_str(), request["params"].clone()), (Some("conversation.interrupt"), json!({"session": "local/s-1"})));
+    rig.calls.answer(&request, json!({"session": "s-1", "machine": "local", "view": "conversation", "status": "idle", "agent": "claude"})).await;
+    stopping.await.unwrap().unwrap();
+    views.until(|v| v.status == ChatStatus::Idle).await;
+}
+
+#[tokio::test]
+async fn a_tool_that_asks_is_docked_and_a_tap_goes_to_conversation_answer() {
+    let mut rig = Rig::new().await;
+    let asking = json!({"id": "t1", "kind": "tool", "text": "", "tool": {"name": "Bash", "kind": "shell", "input": {"command": "rm -rf build"}, "status": "asking", "request": "r7"}});
+    let (_conversation, mut views) = rig.open(show(vec![user("u1", "clean up"), asking], "blocked")).await;
+    let view = views.until(|_| true).await;
+    let ask = view.ask.expect("the request is docked");
+    assert_eq!((ask.request.as_str(), ask.question.as_str(), view.status), ("r7", "Allow Bash: rm -rf build", ChatStatus::Blocked));
+    assert_eq!(view.turns[1].tool.as_ref().unwrap().state, ToolState::Asking);
+
+    let answer = ask.options[0].answer.clone().unwrap();
+    assert_eq!(answer, Answer::Permission { session: "local/s-1".into(), request: "r7".into(), allow: true });
+    let hub = rig.hub.clone();
+    let answering = tokio::spawn(async move { hub.answer(answer).await });
+    let request = rig.calls.request().await;
+    assert_eq!((request["method"].as_str(), request["params"].clone()), (Some("conversation.answer"), json!({"session": "local/s-1", "request": "r7", "allow": true})));
+    rig.calls.answer(&request, json!({})).await;
+    answering.await.unwrap().unwrap();
+
+    let mut allowed = json!({"id": "t1", "kind": "tool", "text": "", "tool": {"name": "Bash", "kind": "shell", "input": {"command": "rm -rf build"}, "status": "running", "request": "r7"}});
+    rig.events.event("conversation.item", item_event(allowed.take())).await;
+    let view = views.until(|v| v.ask.is_none()).await;
+    assert_eq!(view.turns[1].tool.as_ref().unwrap().state, ToolState::Running);
+}
+
+#[tokio::test]
+async fn earlier_turns_are_held_back_and_show_earlier_widens_the_window() {
+    let mut rig = Rig::new().await;
+    let items: Vec<Value> = (0..150).map(|n| user(&format!("m{n}"), &format!("turn {n}"))).collect();
+    let (conversation, mut views) = rig.open(show(items, "idle")).await;
+    let first = views.until(|_| true).await;
+    assert_eq!((first.turns.len(), first.earlier, first.turns[0].text.as_str()), (60, 90, "turn 90"));
+    conversation.show_earlier();
+    let wider = views.until(|_| true).await;
+    assert_eq!((wider.turns.len(), wider.earlier, wider.turns[0].text.as_str()), (120, 30, "turn 30"));
+    conversation.show_earlier();
+    let all = views.until(|_| true).await;
+    assert_eq!((all.turns.len(), all.earlier), (150, 0));
+}
+
+#[tokio::test]
+async fn a_new_link_and_a_lost_events_notice_read_the_conversation_again() {
+    let mut rig = Rig::new().await;
+    let (_conversation, mut views) = rig.open(show(vec![user("u1", "first")], "idle")).await;
+    views.until(|_| true).await;
+
+    rig.events.send(notification("missed", json!({"seq": 9, "snapshot": {"machine": "local"}}))).await;
+    // The hub reads its lists again, and the open conversation with them.
+    let mut shown = false;
+    for _ in 0..8 {
+        let request = rig.calls.request().await;
+        let method = request["method"].as_str().unwrap().to_owned();
+        let result = match method.as_str() {
+            "conversation.show" => {
+                shown = true;
+                show(vec![user("u1", "first"), assistant("a1", "while you were away", false)], "idle")
+            }
+            "session.list" => {
+                json!({"sessions": [{"id": "local/s-1", "name": "api work", "machine": "local", "kind": "code", "state": "active", "status": "working", "terminals": []}], "machines": []})
+            }
+            "machine.list" => json!({"machines": []}),
+            "terminal.list" => json!({"terminals": []}),
+            "ask.list" => json!({"asks": []}),
+            "notification.list" => json!({"notifications": []}),
+            other => panic!("unexpected {other}"),
+        };
+        rig.calls.answer(&request, result).await;
+        if shown {
+            break;
+        }
+    }
+    let view = views.until(|v| v.turns.len() == 2).await;
+    assert_eq!(view.turns[1].text, "while you were away");
+
+    drop(std::mem::replace(&mut rig.calls, connection(&rig.links)));
+    drop(std::mem::replace(&mut rig.events, connection(&rig.links)));
+    // The old connections are gone and the new pair is what the hub reconnects through.
+    rig.handshake().await;
+    let again = rig.calls.request().await;
+    assert_eq!(again["method"], "conversation.show", "a new link reads the open conversation again");
+    rig.calls.answer(&again, show(vec![user("u1", "first"), assistant("a1", "while you were away", false), assistant("a2", "after the drop", false)], "idle")).await;
+    views.until(|v| v.turns.len() == 3).await;
+}
+
+#[tokio::test]
+async fn a_closed_conversation_hears_nothing_more_and_an_offline_hub_sends_nothing() {
+    let mut rig = Rig::new().await;
+    let (conversation, mut views) = rig.open(show(vec![], "idle")).await;
+    views.until(|_| true).await;
+    conversation.close();
+    rig.events.event("conversation.item", item_event(user("u2", "ignored"))).await;
+    rig.events.event("session.updated", json!({"id": "local/s-1", "name": "api work", "machine": "local", "kind": "code", "state": "active", "status": "idle", "terminals": []})).await;
+    // The snapshot event is one the hub handles after the conversation event: once it has, the first was routed.
+    while rig.hub.snapshot().sessions[0].status.as_deref() != Some("idle") {
+        tokio::task::yield_now().await;
+    }
+    assert!(views.0.try_recv().is_err(), "a closed conversation pushes nothing");
+
+    let hub = rig.hub.clone();
+    hub.stop().await;
+    let HubError::Failed { kind, .. } = conversation.send("hi".into()).await.unwrap_err();
+    assert_eq!(kind, "unavailable");
+}

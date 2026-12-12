@@ -319,15 +319,15 @@ fn terminal_menu(address: &str, report: Option<&str>, screen: Option<&str>) -> (
     }
 }
 
-fn request_item(session: &Session, request: &ConversationRequest) -> NeedsYouItem {
-    let at_ms = request.at_ms.unwrap_or(session.updated_ms);
-    let (source, question, options) = match &request.kind {
+/// What a pending request asks and the taps that answer it, for the Needs you row and the chat's docked ask.
+pub fn request_options(session: &str, request: &ConversationRequest) -> (NeedsYouSource, String, Vec<NeedsYouOption>) {
+    match &request.kind {
         RequestKind::Permission { tool, summary } => {
             let question = if summary.is_empty() { format!("Allow {tool}?") } else { format!("Allow {tool}: {summary}") };
             let option = |label: &str, allow: bool| NeedsYouOption {
                 label: label.into(),
                 detail: None,
-                answer: Some(Answer::Permission { session: session.id.clone(), request: request.request.clone(), allow }),
+                answer: Some(Answer::Permission { session: session.to_owned(), request: request.request.clone(), allow }),
             };
             (NeedsYouSource::Permission, question, vec![option("Allow", true), option("Deny", false)])
         }
@@ -342,14 +342,19 @@ fn request_item(session: &Session, request: &ConversationRequest) -> NeedsYouIte
                         .map(|o| NeedsYouOption {
                             label: o.label.clone(),
                             detail: o.description.clone(),
-                            answer: single.map(|q| Answer::Question { session: session.id.clone(), request: request.request.clone(), answers: HashMap::from([(q.id.clone(), vec![o.label.clone()])]) }),
+                            answer: single.map(|q| Answer::Question { session: session.to_owned(), request: request.request.clone(), answers: HashMap::from([(q.id.clone(), vec![o.label.clone()])]) }),
                         })
                         .collect()
                 })
                 .unwrap_or_default();
             (NeedsYouSource::ConversationQuestion, question, options)
         }
-    };
+    }
+}
+
+fn request_item(session: &Session, request: &ConversationRequest) -> NeedsYouItem {
+    let at_ms = request.at_ms.unwrap_or(session.updated_ms);
+    let (source, question, options) = request_options(&session.id, request);
     NeedsYouItem {
         id: format!("request:{}:{}", session.id, request.request),
         source,
@@ -444,10 +449,13 @@ pub fn decode_approvals(reply: &Value) -> Vec<Approval> {
 
 /// The tool calls of a `conversation.show` reply that wait for an answer.
 pub fn decode_requests(reply: &Value) -> Vec<ConversationRequest> {
-    reply["items"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    decode_requests_in(reply["items"].as_array().map_or(&[], Vec::as_slice))
+}
+
+/// The tool calls among `items` that wait for an answer.
+pub fn decode_requests_in(items: &[Value]) -> Vec<ConversationRequest> {
+    items
+        .iter()
         .filter(|item| item["tool"]["status"] == "asking")
         .filter_map(|item| {
             let tool = &item["tool"];

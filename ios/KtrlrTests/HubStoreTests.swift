@@ -34,6 +34,10 @@ final class FakeHub: HubClient, @unchecked Sendable {
     func openTerminal(address: String, cols: UInt16, rows: UInt16, listener: TerminalListener) async throws -> Terminal {
         throw HubError.Failed(kind: "unavailable", message: "a fake has no terminals")
     }
+
+    func openConversation(session: String, listener: ConversationListener) async throws -> Conversation {
+        throw HubError.Failed(kind: "unavailable", message: "a fake has no conversations")
+    }
 }
 
 let emptySnapshot = Snapshot(asOfMs: 0, sessions: [], machines: [], looseTerminals: [], needsYou: [])

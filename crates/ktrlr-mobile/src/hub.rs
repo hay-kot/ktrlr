@@ -95,7 +95,7 @@ struct State {
     client: Option<Arc<RpcClient>>,
 }
 
-struct Inner {
+pub(crate) struct Inner {
     links: Arc<dyn LinkFactory>,
     cores: Option<Arc<dyn CoreStreams>>,
     listener: Arc<dyn HubListener>,
@@ -106,6 +106,7 @@ struct Inner {
     evidence: Mutex<Evidence>,
     core: Mutex<Option<CoreLink>>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    pub(crate) conversations: crate::conversation::Registry,
 }
 
 #[derive(uniffi::Object)]
@@ -118,9 +119,24 @@ impl Hub {
     pub fn new_with(links: Arc<dyn LinkFactory>, cores: Option<Arc<dyn CoreStreams>>, listener: Arc<dyn HubListener>, cache: Option<PathBuf>, options: HubOptions) -> Arc<Hub> {
         let snapshot = cache.as_deref().and_then(read_cache).unwrap_or_default();
         let state = State { snapshot, link: LinkState::Offline { reason: "not connected yet".into() }, client: None };
-        let inner =
-            Inner { links, cores, listener, cache, options, state: Mutex::new(state), wake: Notify::new(), evidence: Mutex::new(Evidence::default()), core: Mutex::new(None), task: Mutex::new(None) };
+        let inner = Inner {
+            links,
+            cores,
+            listener,
+            cache,
+            options,
+            state: Mutex::new(state),
+            wake: Notify::new(),
+            evidence: Mutex::new(Evidence::default()),
+            core: Mutex::new(None),
+            task: Mutex::new(None),
+            conversations: Default::default(),
+        };
         Arc::new(Hub { inner: Arc::new(inner) })
+    }
+
+    pub(crate) fn inner(&self) -> Arc<Inner> {
+        self.inner.clone()
     }
 }
 
@@ -200,7 +216,7 @@ impl Drop for Hub {
 }
 
 impl Inner {
-    fn client(&self) -> Option<Arc<RpcClient>> {
+    pub(crate) fn client(&self) -> Option<Arc<RpcClient>> {
         self.state.lock().unwrap().client.clone()
     }
 
@@ -293,6 +309,7 @@ impl Inner {
         connected.store(true, std::sync::atomic::Ordering::Relaxed);
         self.publish(snapshot);
         self.set_link(LinkState::Connected { kex: self.options.kex.clone(), post_quantum: self.options.post_quantum });
+        self.conversations.reload();
 
         let mut deadline = Instant::now() + self.options.silence_limit;
         loop {
@@ -326,14 +343,21 @@ impl Inner {
         let mut snapshot = self.state.lock().unwrap().snapshot.clone();
         let (mut changed, mut reread) = (false, false);
         let mut dirty = Dirty::default();
+        let mut lost_events = false;
         let mut next = Some(first);
         while let Some(notice) = next.take() {
+            self.conversations.route(&notice);
+            lost_events |= matches!(notice.method.as_str(), "missed" | "snapshot");
             match apply_notice(&mut snapshot, &notice, &mut dirty) {
                 Applied::Unchanged => {}
                 Applied::Changed => changed = true,
                 Applied::Reread => reread = true,
             }
             next = notices.try_recv().ok();
+        }
+        self.conversations.flush();
+        if lost_events {
+            self.conversations.reload();
         }
         if reread {
             snapshot = read_all(client).await.map_err(|e| e.to_string())?;

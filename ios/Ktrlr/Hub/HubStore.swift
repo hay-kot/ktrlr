@@ -97,6 +97,17 @@ final class HubStore {
         return try await client.openTerminal(address: address, cols: cols, rows: rows, listener: listener)
     }
 
+    func openConversation(session: String, listener: ConversationListener) async throws -> Conversation {
+        guard let client else { throw HubError.Failed(kind: "unavailable", message: "no hub") }
+        return try await client.openConversation(session: session, listener: listener)
+    }
+
+    /// Sends an answer that is not tied to a Needs you item, such as the chat's docked ask. Nothing is queued: with the hub away it fails.
+    func send(answer: Answer) async throws {
+        guard let client, canWrite else { throw HubError.Failed(kind: "unavailable", message: "the hub is not connected") }
+        try await client.answer(answer: answer)
+    }
+
     fileprivate func apply(link: LinkState) {
         self.link = link
     }

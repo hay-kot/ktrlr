@@ -10,6 +10,7 @@ protocol HubClient: AnyObject, Sendable {
     func wake()
     func answer(answer: Answer) async throws
     func openTerminal(address: String, cols: UInt16, rows: UInt16, listener: TerminalListener) async throws -> Terminal
+    func openConversation(session: String, listener: ConversationListener) async throws -> Conversation
 }
 
 extension Hub: HubClient {}

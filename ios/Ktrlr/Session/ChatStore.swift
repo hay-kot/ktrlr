@@ -1,0 +1,140 @@
+import KtrlrCore
+import SwiftUI
+
+/// One open conversation: opens it through the hub, keeps the view the Rust core pushes, and sends, stops and answers. The core owns
+/// the turns and the status; this holds only what the screen needs between pushes (loading, sending, what went wrong).
+@MainActor @Observable
+final class ChatStore {
+    enum Phase: Equatable {
+        case idle
+        case loading
+        case ready
+        case failed(String)
+    }
+
+    private(set) var phase = Phase.idle
+    private(set) var view: ChatView?
+    private(set) var sending = false
+    private(set) var stopping = false
+    /// The last send, stop or answer that failed, until the next one.
+    private(set) var problem: String?
+    /// Requests whose answer went out, until the daemon's next view no longer asks them.
+    private(set) var answered: Set<String> = []
+    private(set) var answering: String?
+    private var conversation: Conversation?
+    private var session: String?
+    private var hub: HubStore?
+    private let relay = ChatRelay()
+
+    init() {
+        relay.store = self
+    }
+
+    func attach(session: String, hub: HubStore) {
+        self.session = session
+        self.hub = hub
+    }
+
+    /// Opens the conversation unless it is open or opening. A failure leaves the phase `failed` and a later call tries again.
+    func open() async {
+        guard let session, let hub, conversation == nil, phase != .loading else { return }
+        phase = .loading
+        do {
+            let opened = try await hub.openConversation(session: session, listener: relay)
+            conversation = opened
+            view = opened.view()
+            phase = .ready
+        } catch HubError.Failed(_, let message) {
+            phase = .failed(message)
+        } catch {
+            phase = .failed(error.localizedDescription)
+        }
+    }
+
+    func close() {
+        conversation?.close()
+        conversation = nil
+        if phase == .loading || phase == .ready { phase = .idle }
+    }
+
+    func retry() async {
+        conversation = nil
+        phase = .idle
+        await open()
+    }
+
+    /// Sends the message. True when the daemon took it; the turn itself arrives as an event.
+    func send(_ text: String) async -> Bool {
+        guard let conversation, !sending else { return false }
+        sending = true
+        problem = nil
+        defer { sending = false }
+        do {
+            try await conversation.send(text: text)
+            return true
+        } catch {
+            problem = Self.words(error)
+            return false
+        }
+    }
+
+    func stop() async {
+        guard let conversation, !stopping else { return }
+        stopping = true
+        problem = nil
+        defer { stopping = false }
+        do {
+            try await conversation.stop()
+        } catch {
+            problem = Self.words(error)
+        }
+    }
+
+    func showEarlier() {
+        conversation?.showEarlier()
+    }
+
+    /// Sends one tap of the docked ask. `not_found` and `conflict` mean it was answered elsewhere.
+    func answer(_ ask: ChatAsk, option: NeedsYouOption) async {
+        guard let answer = option.answer, let hub, answering == nil else { return }
+        answering = ask.request
+        problem = nil
+        defer { answering = nil }
+        do {
+            try await hub.send(answer: answer)
+            answered.insert(ask.request)
+        } catch HubError.Failed(let kind, let message) {
+            if kind == "not_found" || kind == "conflict" {
+                answered.insert(ask.request)
+                problem = "Answered elsewhere"
+            } else {
+                problem = message
+            }
+        } catch {
+            problem = error.localizedDescription
+        }
+    }
+
+    fileprivate func apply(view: ChatView) {
+        self.view = view
+        if phase == .ready || conversation != nil { phase = .ready }
+        let asking = view.ask?.request
+        answered = answered.filter { $0 == asking }
+    }
+
+    private static func words(_ error: Error) -> String {
+        if case HubError.Failed(_, let message) = error { return message }
+        return error.localizedDescription
+    }
+}
+
+/// Receives the core's pushes on its own threads and hands them to the store on the main queue, in order.
+final class ChatRelay: ConversationListener, @unchecked Sendable {
+    weak var store: ChatStore?
+
+    func onChat(view: ChatView) {
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated { self?.store?.apply(view: view) }
+        }
+    }
+}
