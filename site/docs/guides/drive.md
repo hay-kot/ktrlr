@@ -105,6 +105,7 @@ A `.csv` or `.tsv` file opens as a table. The machine that holds the file reads 
 - Column width: drag the right edge of a header. Double-click the edge to reset it.
 - Select: click a cell, then <kbd>Shift</kbd>+click or drag. Click a row number to select rows.
 - Copy: <kbd>Cmd</kbd>+<kbd>C</kbd> copies the selection as tab-separated text, up to 10,000 rows.
+- Scroll or move with the arrow keys: the table stops on whole rows and columns, so the top row and the first column always show whole.
 - Read a long cell: double-click it, or press <kbd>Enter</kbd>. To close it, press <kbd>Esc</kbd>, press an arrow key, scroll, or click somewhere else.
 - Move: arrow keys, <kbd>Page Up</kbd>, <kbd>Page Down</kbd>, <kbd>Home</kbd> and <kbd>End</kbd>. <kbd>Cmd</kbd>+arrow goes to the edge.
 

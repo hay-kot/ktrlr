@@ -1174,7 +1174,9 @@ The main ones:
   shows the raw file, its first 2 MiB). A click on a header sorts by that column
   (ascending, descending, off; numbers when every cell is one); sort and filter
   are built on the machine, and the old order stays on screen until the new one
-  is ready. Drag a header's right edge to size a column, double-click it for the
+  is ready. Scrolling and moves snap to the grid: the top row and the first
+  column shown always start whole at the edge. Drag a header's right edge to
+  size a column, double-click it for the
   sampled width again. Click, Shift+click or drag selects cells (a row number
   selects rows, a header the column); arrows move, Shift extends, Cmd+arrows go
   to an edge, Home and End to the row's ends, Page Up and Page Down by a screen,

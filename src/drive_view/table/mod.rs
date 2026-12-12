@@ -124,6 +124,8 @@ pub struct TableView {
     error: Option<SharedString>,
     /// The daemon no longer has the shown order's view: no pages are asked for until it is built again.
     shown_lost: bool,
+    /// How far the wheel moved past the grid point shown, carried to the next scroll event.
+    wheel_rest: (f32, f64),
     /// A short note in the status: what a copy took.
     note: Option<SharedString>,
     _poll: Option<Task<()>>,
@@ -163,6 +165,7 @@ impl TableView {
             filter,
             error: None,
             shown_lost: false,
+            wheel_rest: (0.0, 0.0),
             note: None,
             _poll: None,
             _filter_wait: None,
@@ -472,12 +475,18 @@ impl TableView {
 
     fn max_scroll(&self, columns: &Columns) -> (f32, f64) {
         let (w, h) = self.body_size();
-        (grid::max_scroll(columns.width() as f64, w as f64) as f32, grid::max_scroll(self.shown_rows as f64 * Self::row_height() as f64, h as f64))
+        (columns.max_scroll(w), grid::max_scroll_rows(self.shown_rows, Self::row_height(), h))
     }
 
+    /// Scrolls to the grid point nearest `x`, `y`: the top row and the first column shown always start at the body's
+    /// edge (Hayden, t-95me58qn).
     fn scroll_to(&mut self, x: f32, y: f64, cx: &mut Context<Self>) {
-        let (max_x, max_y) = self.max_scroll(&self.columns());
-        let (x, y) = (x.clamp(0.0, max_x), y.clamp(0.0, max_y));
+        let columns = self.columns();
+        let (w, _) = self.body_size();
+        let (max_x, max_y) = self.max_scroll(&columns);
+        let x = columns.snap(x.clamp(0.0, max_x), w).clamp(0.0, max_x);
+        let y = grid::snap_rows(y.clamp(0.0, max_y), Self::row_height()).clamp(0.0, max_y);
+        self.wheel_rest = (0.0, 0.0);
         if (x, y) != (self.scroll_x, self.scroll_y) {
             self.scroll_x = x;
             self.scroll_y = y;
@@ -492,6 +501,9 @@ impl TableView {
         let rh = Self::row_height() as f64;
         let y = grid::reveal(self.scroll_y, h as f64, at.row as f64 * rh, (at.row + 1) as f64 * rh);
         let x = grid::reveal(self.scroll_x as f64, w as f64, columns.left(at.column) as f64, columns.right(at.column) as f64) as f32;
+        // A move forward rounds up to the next grid line, so the cell it reveals shows whole at the far edge.
+        let y = if y > self.scroll_y { (y / rh).ceil() * rh } else { y };
+        let x = if x > self.scroll_x { columns.snap_forward(x, at.column) } else { x };
         self.scroll_to(x, y, cx);
     }
 
@@ -725,21 +737,32 @@ impl TableView {
     }
 
     fn drag_end(&mut self, cx: &mut Context<Self>) {
-        if self.drag.take().is_some() {
+        if let Some(drag) = self.drag.take() {
+            if matches!(drag, Drag::Resize { .. }) {
+                // A column resized left of the view moves the edges under it: line the view up again.
+                self.scroll_to(self.scroll_x, self.scroll_y, cx);
+            }
             cx.notify();
         }
     }
 
+    /// A wheel or trackpad scroll moves an exact offset and shows the grid point nearest it; the part between carries to
+    /// the next event, so slow trackpad motion adds up and momentum keeps its own pace in whole rows. Snapping on each
+    /// event, not when the scroll ends, needs no timer: macOS sends momentum after the gesture's Ended phase, with no
+    /// end of its own.
     fn wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let delta = event.delta.pixel_delta(z(ROW_HEIGHT));
-        let (mut dx, dy) = (f32::from(delta.x), f32::from(delta.y));
+        let (mut dx, mut dy) = (f32::from(delta.x), f32::from(delta.y));
         // A mouse wheel has no sideways axis: shift turns it.
         if event.modifiers.shift && dx == 0.0 {
-            dx = dy;
-            self.scroll_to(self.scroll_x - dx, self.scroll_y, cx);
-        } else {
-            self.scroll_to(self.scroll_x - dx, self.scroll_y - dy as f64, cx);
+            (dx, dy) = (dy, 0.0);
         }
+        let (rest_x, rest_y) = self.wheel_rest;
+        let x = self.scroll_x + rest_x - dx;
+        let y = self.scroll_y + rest_y - dy as f64;
+        self.scroll_to(x, y, cx);
+        let (max_x, max_y) = self.max_scroll(&self.columns());
+        self.wheel_rest = (x.clamp(0.0, max_x) - self.scroll_x, y.clamp(0.0, max_y) - self.scroll_y);
         cx.stop_propagation();
     }
 

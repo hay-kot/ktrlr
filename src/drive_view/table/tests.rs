@@ -316,7 +316,7 @@ struct Beside {
 
 impl gpui::Render for Beside {
     fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
-        use gpui::{InteractiveElement as _, ParentElement, StatefulInteractiveElement as _, Styled};
+        use gpui::{InteractiveElement as _, ParentElement, Styled};
         gpui::div().flex().size_full().child(gpui::div().id("strip").w(px(120.0)).h_full()).child(gpui::div().flex_1().h_full().child(self.table.clone()))
     }
 }
@@ -367,4 +367,108 @@ fn a_double_click_opens_the_full_cell_view_only_for_a_cell_that_does_not_show_wh
     assert_eq!(whole_of(&view, cx), None, "a short value that fits its cell opens nothing");
     double(cx, 3);
     assert_eq!(whole_of(&view, cx), Some((1, 3, Some(1), Some("r1c3".into()))), "a cut cell opens, read whole");
+}
+
+fn scroll_wheel(view: &gpui::Entity<TableView>, cx: &mut VisualTestContext, delta: gpui::ScrollDelta, shift: bool) {
+    let origin = view.read_with(cx, |v, _| v.viewport.get().origin);
+    let modifiers = Modifiers { shift, ..Modifiers::none() };
+    cx.simulate_event(gpui::ScrollEvent { position: point(origin.x + px(200.0), origin.y + px(200.0)), delta, modifiers, ..Default::default() });
+    draw(cx);
+}
+
+fn on_grid(view: &gpui::Entity<TableView>, cx: &mut VisualTestContext) -> (f64, f32, bool, bool) {
+    view.read_with(cx, |v, _| {
+        let rh = TableView::row_height() as f64;
+        let columns = v.columns();
+        let x_on_edge = (0..=columns.len()).any(|c| columns.left(c) == v.scroll_x);
+        (v.scroll_y, v.scroll_x, v.scroll_y % rh == 0.0, x_on_edge)
+    })
+}
+
+#[gpui::test]
+fn trackpad_motion_adds_up_and_the_table_shows_whole_rows(cx: &mut TestAppContext) {
+    let (view, cx) = open(Grid::new(5000, 30), cx);
+    let rh = TableView::row_height() as f64;
+    for _ in 0..10 {
+        scroll_wheel(&view, cx, gpui::ScrollDelta::Pixels(point(px(0.0), px(-(rh as f32) / 4.0))), false);
+        let (_, _, rows, _) = on_grid(&view, cx);
+        assert!(rows, "every step shows whole rows");
+    }
+    let (y, _, _, _) = on_grid(&view, cx);
+    assert_eq!(y, super::grid::snap_rows(2.5 * rh, rh as f32), "ten quarter rows add up to the nearest whole row");
+    scroll_wheel(&view, cx, gpui::ScrollDelta::Lines(point(0.0, -3.0)), false);
+    assert_eq!(on_grid(&view, cx).0, y + 3.0 * rh, "a wheel notch of three lines moves three rows");
+    for _ in 0..8 {
+        scroll_wheel(&view, cx, gpui::ScrollDelta::Pixels(point(px(-37.0), px(0.0))), false);
+        assert!(on_grid(&view, cx).3, "the first column shown starts at the body's left");
+    }
+    assert!(on_grid(&view, cx).1 > 0.0, "sideways motion reached the next column");
+    scroll_wheel(&view, cx, gpui::ScrollDelta::Lines(point(0.0, -1.0)), true);
+    assert!(on_grid(&view, cx).3, "shift turns the wheel sideways, onto a column edge");
+}
+
+#[gpui::test]
+fn the_end_of_the_table_keeps_the_top_row_and_first_column_whole(cx: &mut TestAppContext) {
+    let (view, cx) = open(Grid::new(5000, 30), cx);
+    press(&view, cx, "secondary-down secondary-right");
+    let (y, _, rows, columns) = on_grid(&view, cx);
+    assert!(rows && columns, "the far corner sits on the grid");
+    let (max_x, max_y) = view.read_with(cx, |v, _| v.max_scroll(&v.columns()));
+    assert_eq!(y, max_y);
+    assert_eq!(on_grid(&view, cx).1, max_x);
+    let shows_last = view.read_with(cx, |v, _| {
+        let (w, h) = v.body_size();
+        let rh = TableView::row_height() as f64;
+        v.scroll_y + h as f64 >= 5000.0 * rh && v.scroll_x + w >= v.columns().width()
+    });
+    assert!(shows_last, "the last row and column still show whole");
+}
+
+#[gpui::test]
+fn arrow_keys_reveal_the_cursor_whole_and_keep_the_view_on_the_grid(cx: &mut TestAppContext) {
+    let (view, cx) = open(Grid::new(5000, 30), cx);
+    let check = |view: &gpui::Entity<TableView>, cx: &mut VisualTestContext, what: &str| {
+        let (_, _, rows, columns) = on_grid(view, cx);
+        assert!(rows && columns, "{what}: the view is on the grid");
+        let whole = view.read_with(cx, |v, _| {
+            let at = v.cursor.unwrap();
+            let (w, h) = v.body_size();
+            let rh = TableView::row_height() as f64;
+            let c = v.columns();
+            at.row as f64 * rh >= v.scroll_y && (at.row + 1) as f64 * rh <= v.scroll_y + h as f64 && c.left(at.column) >= v.scroll_x && c.right(at.column) <= v.scroll_x + w
+        });
+        assert!(whole, "{what}: the cursor's cell shows whole");
+    };
+    press(&view, cx, "down");
+    for _ in 0..60 {
+        press(&view, cx, "down");
+    }
+    check(&view, cx, "down");
+    for _ in 0..12 {
+        press(&view, cx, "right");
+    }
+    check(&view, cx, "right");
+    press(&view, cx, "pagedown pagedown");
+    check(&view, cx, "page down");
+    for _ in 0..40 {
+        press(&view, cx, "up");
+    }
+    check(&view, cx, "up");
+    press(&view, cx, "home");
+    check(&view, cx, "home");
+    assert_eq!(on_grid(&view, cx).1, 0.0);
+}
+
+#[gpui::test]
+fn dragging_the_scrollbar_lands_on_a_whole_row(cx: &mut TestAppContext) {
+    let (view, cx) = open(Grid::new(5000, 3), cx);
+    view.update(cx, |v, cx| {
+        v.drag = Some(super::Drag::ThumbY { grab: 0.0 });
+        let bounds = v.viewport.get();
+        v.drag_to(point(bounds.origin.x, bounds.origin.y + bounds.size.height * 0.37), cx);
+        v.drag_end(cx);
+    });
+    draw(cx);
+    let (y, _, rows, _) = on_grid(&view, cx);
+    assert!(y > 0.0 && rows, "the thumb moved the view to a whole row: {y}");
 }

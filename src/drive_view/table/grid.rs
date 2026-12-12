@@ -53,6 +53,36 @@ impl Columns {
         first..last.max(first)
     }
 
+    /// The column edge nearest to `x`, so the first column shown starts at the body's left. Inside a column wider than
+    /// `view` the offset stays where it is, or the middle of that column could never show.
+    pub fn snap(&self, x: f32, view: f32) -> f32 {
+        if self.len() == 0 || x <= 0.0 {
+            return x.max(0.0);
+        }
+        let i = (self.edges.partition_point(|e| *e <= x) - 1).min(self.len() - 1);
+        let (left, right) = (self.edges[i], self.edges[i + 1]);
+        if right - left > view {
+            return x;
+        }
+        if x - left <= right - x { left } else { right }
+    }
+
+    /// The column edge at or past `x`, but not past `column`'s left: how far right a move must go to show `column` whole
+    /// with the first column shown starting at the body's left.
+    pub fn snap_forward(&self, x: f32, column: usize) -> f32 {
+        let i = self.edges.partition_point(|e| *e < x).min(self.len());
+        self.edges[i].min(self.left(column))
+    }
+
+    /// The furthest a scroll goes on the grid: the first column edge from which the rest fits in `view`.
+    pub fn max_scroll(&self, view: f32) -> f32 {
+        let past = self.width() - view;
+        if past <= 0.0 {
+            return 0.0;
+        }
+        self.edges[self.edges.partition_point(|e| *e < past).min(self.len())]
+    }
+
     /// The column whose right edge is within `slop` of `x`: the one a drag there resizes.
     pub fn edge_near(&self, x: f32, slop: f32) -> Option<usize> {
         let i = self.edges.partition_point(|e| *e < x - slop);
@@ -84,6 +114,19 @@ pub fn row_at(top: f64, y: f32, row_height: f32, rows: u64) -> Option<u64> {
 /// The furthest a scroll goes: the content past the viewport, or 0.
 pub fn max_scroll(content: f64, viewport: f64) -> f64 {
     (content - viewport).max(0.0)
+}
+
+/// The furthest a scroll of rows goes, rounded up to a whole row so the top row never shows cut: the last row may then
+/// sit above some empty room.
+pub fn max_scroll_rows(rows: u64, row_height: f32, viewport: f32) -> f64 {
+    let h = row_height as f64;
+    (max_scroll(rows as f64 * h, viewport as f64) / h).ceil() * h
+}
+
+/// The row edge nearest to `y`.
+pub fn snap_rows(y: f64, row_height: f32) -> f64 {
+    let h = row_height as f64;
+    (y / h).round() * h
 }
 
 /// The scroll offset that brings `[start, end)` into a viewport `size` long scrolled to `at`: unchanged when it shows.
@@ -123,6 +166,41 @@ mod tests {
         assert_eq!(shown_rows(deep, 240.0, 24.0, 10_000_000), 9_999_990..10_000_000, "f64 keeps whole rows past f32's range");
         assert_eq!(row_at(deep, 30.0, 24.0, 10_000_000), Some(9_999_991));
         assert_eq!(row_at(0.0, 100.0, 20.0, 3), None);
+    }
+
+    #[test]
+    fn column_offsets_snap_to_the_nearest_edge_except_inside_a_column_wider_than_the_view() {
+        let c = Columns::new([100.0, 100.0, 400.0, 100.0]);
+        assert_eq!([c.snap(-5.0, 250.0), c.snap(40.0, 250.0), c.snap(60.0, 250.0), c.snap(150.0, 250.0)], [0.0, 0.0, 100.0, 100.0], "a tie goes left");
+        assert_eq!(c.snap(300.0, 250.0), 300.0, "a 400 wide column in a 250 wide view scrolls freely");
+        assert_eq!(c.snap(300.0, 500.0), 200.0, "the same column in a 500 wide view snaps");
+        assert_eq!(c.snap(760.0, 250.0), 700.0, "past the end snaps to the last edge");
+        assert_eq!(Columns::new([]).snap(30.0, 100.0), 30.0);
+    }
+
+    #[test]
+    fn a_move_right_snaps_forward_without_passing_its_columns_left() {
+        let c = Columns::new([100.0, 100.0, 100.0, 100.0]);
+        assert_eq!(c.snap_forward(150.0, 3), 200.0, "column 3 ends at 400: a 250 view at 150 cuts column 1, so the view starts at 200");
+        assert_eq!(c.snap_forward(200.0, 3), 200.0, "an edge stays");
+        assert_eq!(c.snap_forward(350.0, 3), 300.0, "never past the column's own left");
+    }
+
+    #[test]
+    fn the_largest_scroll_is_on_the_grid() {
+        let c = Columns::new([100.0, 100.0, 100.0, 100.0]);
+        assert_eq!(c.max_scroll(250.0), 200.0, "150 past the view rounds up to the edge at 200");
+        assert_eq!(c.max_scroll(500.0), 0.0);
+        assert_eq!(max_scroll_rows(100, 24.0, 250.0), 2160.0, "2150 past the view rounds up to row 90");
+        assert_eq!(max_scroll_rows(100, 24.0, 2400.0), 0.0);
+        assert_eq!(max_scroll_rows(100, 24.0, 240.0), 2160.0, "a view of whole rows needs no rounding");
+        let deep = max_scroll_rows(10_000_000, 24.0, 1000.0);
+        assert_eq!(deep % 24.0, 0.0, "whole rows at ten million rows");
+    }
+
+    #[test]
+    fn row_offsets_snap_to_the_nearest_row() {
+        assert_eq!([snap_rows(0.0, 24.0), snap_rows(11.0, 24.0), snap_rows(13.0, 24.0), snap_rows(239_999_771.0, 24.0)], [0.0, 0.0, 24.0, 239_999_760.0]);
     }
 
     #[test]
