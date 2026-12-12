@@ -561,6 +561,10 @@ impl FoldApi for Fold {
         json!({ "id": request, "method": tool_input["piDialog"] })
     }
 
+    fn at_rest(&self) -> bool {
+        !self.running && self.streaming.is_none() && self.dialogs.is_empty()
+    }
+
     fn replay_sent(&mut self, record: &Value) -> Option<String> {
         record["id"].as_str().filter(|_| record["type"] == "extension_ui_response").map(str::to_owned)
     }

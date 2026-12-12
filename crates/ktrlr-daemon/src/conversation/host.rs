@@ -32,6 +32,28 @@ pub(super) struct Meta {
     /// reattach reads the history up to there and replays the log for the rest, so no turn shows twice.
     pub history_id: Option<String>,
     pub history_len: u64,
+    /// Where in the log a reattach starts its replay: the history up to `history_len` holds what came before
+    /// (`Link::compact`).
+    #[serde(default)]
+    pub replay_from: u64,
+}
+
+/// What a conversation learned from records before `Meta::replay_from`, which a replay from there no longer reads: the
+/// agent's models, commands, modes and context use.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+pub(super) struct Kept {
+    pub models: Vec<ktrlr_ops::agent::conversation::ModelChoice>,
+    pub commands: Vec<ktrlr_ops::agent::conversation::CommandChoice>,
+    pub modes: Vec<ktrlr_ops::agent::conversation::ModeInfo>,
+    pub seen_model: Option<String>,
+    pub seen_effort: Option<String>,
+    pub context_used: Option<u64>,
+    pub context_window: Option<u64>,
+}
+
+/// What `Link::compact` kept, for a reattach that replays from `Meta::replay_from`.
+pub(super) fn read_kept(dir: &Path) -> Option<Kept> {
+    serde_json::from_slice(&std::fs::read(dir.join("kept.json")).ok()?).ok()
 }
 
 /// A hosted agent's input: the FIFO, with each record also kept in the notes (`Link::note_sent`).
@@ -83,6 +105,8 @@ pub(super) struct Started {
 pub(super) struct Link {
     pub dir: PathBuf,
     applied: Arc<AtomicU64>,
+    /// Where a reattach would start its replay (`Meta::replay_from`).
+    from: Arc<AtomicU64>,
 }
 
 /// What the daemon did that the agent's log does not hold, kept with the log offset it came at, so a replay puts it
@@ -100,8 +124,32 @@ struct Noted {
 }
 
 impl Link {
-    fn new(dir: PathBuf) -> Link {
-        Link { dir, applied: Arc::new(AtomicU64::new(0)) }
+    fn new(dir: PathBuf, from: u64) -> Link {
+        Link { dir, applied: Arc::new(AtomicU64::new(from)), from: Arc::new(AtomicU64::new(from)) }
+    }
+
+    /// Moves where a reattach starts its replay up to now, once the log has grown `after` bytes past the last start:
+    /// the agent's transcript, read up to `history`'s length, then holds everything before. Called at an idle send,
+    /// when claude or pi has written the last turn to its transcript and its fold is at rest. The log itself stays
+    /// whole; only the replay gets shorter. Answers whether it moved.
+    pub(super) fn compact(&self, history: (Option<String>, u64), kept: &Kept, after: u64) -> bool {
+        let applied = self.applied();
+        if applied.saturating_sub(self.from.load(Ordering::SeqCst)) < after || history.0.is_none() || history.1 == 0 {
+            return false;
+        }
+        let Some(mut meta) = read_meta(&self.dir) else { return false };
+        (meta.history_id, meta.history_len, meta.replay_from) = (history.0, history.1, applied);
+        let written = crate::paths::write_atomic(&self.dir.join("kept.json"), serde_json::to_vec(kept).expect("kept is JSON")).and_then(|()| write_meta(&self.dir, &meta));
+        match written {
+            Ok(()) => {
+                self.from.store(applied, Ordering::SeqCst);
+                true
+            }
+            Err(e) => {
+                tracing::warn!(dir = %self.dir.display(), "cannot move the replay start of the agent's log: {e}");
+                false
+            }
+        }
     }
 
     /// Keeps `item` for a later daemon's replay. Best effort: a lost note costs that daemon one bubble, not the turn.
@@ -150,9 +198,10 @@ fn cut_mid_record(dir: &Path) -> bool {
     notes.filter(|n| n.sent.is_some() || n.wrote).last().is_some_and(|n| !n.wrote)
 }
 
-fn read_noted(dir: &Path) -> std::collections::VecDeque<Noted> {
+/// The notes a replay from log offset `from` puts back: earlier ones are in the transcript's history.
+fn read_noted(dir: &Path, from: u64) -> std::collections::VecDeque<Noted> {
     let text = std::fs::read_to_string(dir.join("noted")).unwrap_or_default();
-    let mut noted: Vec<Noted> = text.lines().filter_map(|line| serde_json::from_str(line).ok()).collect();
+    let mut noted: Vec<Noted> = text.lines().filter_map(|line| serde_json::from_str::<Noted>(line).ok()).filter(|n| n.at >= from).collect();
     noted.sort_by_key(|n| n.at);
     noted.into()
 }
@@ -252,9 +301,9 @@ pub(super) fn start(inner: &Inner, key: &ConvKey, agent: Agent, argv: &[String],
     let pid = child.id();
     // The host is this daemon's child until the daemon ends: something has to reap it.
     std::thread::Builder::new().name("conversation-host-reaper".into()).spawn(move || drop(child.wait()))?;
-    let meta = Meta { session: key.session.clone(), terminal: key.terminal.clone(), agent: agent.as_str().to_owned(), pid, history_id: history.0, history_len: history.1 };
+    let meta = Meta { session: key.session.clone(), terminal: key.terminal.clone(), agent: agent.as_str().to_owned(), pid, history_id: history.0, history_len: history.1, replay_from: 0 };
     write_meta(&dir, &meta)?;
-    let link = Link::new(dir);
+    let link = Link::new(dir, 0);
     Ok(Started { stdin: Input::new(stdin, link.clone()), pid, link })
 }
 
@@ -347,8 +396,13 @@ pub(super) fn tail(inner: &Arc<Inner>, key: &ConvKey, generation: u64, link: &Li
     let dir = &link.dir;
     let mut replaying = replay_to.is_some();
     let replay_to = replay_to.unwrap_or(0);
-    let mut noted = if replaying { read_noted(dir) } else { Default::default() };
-    let mut log = match std::fs::File::open(dir.join("out")) {
+    let from = link.from.load(Ordering::SeqCst);
+    let mut noted = if replaying { read_noted(dir, from) } else { Default::default() };
+    let opened = std::fs::File::open(dir.join("out")).and_then(|mut log| {
+        std::io::Seek::seek(&mut log, std::io::SeekFrom::Start(from))?;
+        Ok(log)
+    });
+    let mut log = match opened {
         Ok(log) => log,
         Err(e) => {
             super::process_ended(inner, key, generation, true, &format!("the agent's output is gone: {e}"));
@@ -356,7 +410,7 @@ pub(super) fn tail(inner: &Arc<Inner>, key: &ConvKey, generation: u64, link: &Li
             return;
         }
     };
-    let (mut applied, mut pending, mut dropped) = (0u64, Vec::<u8>::new(), 0usize);
+    let (mut applied, mut pending, mut dropped) = (from, Vec::<u8>::new(), 0usize);
     let mut buf = vec![0u8; 64 * 1024];
     let mut nap = NAP_MIN;
     let mut exit: Option<Option<i32>> = None;
@@ -483,7 +537,7 @@ pub(crate) fn reattach_all(inner: &Arc<Inner>) {
                 std::io::Write::write_all(&mut fifo, b"\n")?;
             }
             let replay_to = std::fs::metadata(dir.join("out"))?.len();
-            let link = Link::new(dir.clone());
+            let link = Link::new(dir.clone(), meta.replay_from);
             Ok(Found { meta: meta.clone(), stdin: Input::new(fifo, link.clone()), link, replay_to })
         });
         let taken = found.map_err(|e| e.to_string()).and_then(|found| super::reattach(inner, found));

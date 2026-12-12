@@ -1496,6 +1496,10 @@ impl FoldApi for Fold {
         answer(request, held, allow, message, answers, mode)
     }
 
+    fn at_rest(&self) -> bool {
+        !self.turn_open && self.stop_hooks_running == 0 && self.background.is_empty() && self.shells.is_empty() && self.commands.is_empty() && self.stream_message.is_none()
+    }
+
     fn replay_sent(&mut self, record: &Value) -> Option<String> {
         (record["type"] == "control_response").then(|| record["response"]["request_id"].as_str().map(str::to_owned)).flatten()
     }

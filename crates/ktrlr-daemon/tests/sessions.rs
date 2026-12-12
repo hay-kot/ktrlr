@@ -309,6 +309,10 @@ impl Harness {
         options.releases = Arc::new(ReleaseFolder(paths.data_home.join("releases")));
         options.local_bin = paths.data_home.join("local-bin");
         options.pr_poll = Duration::from_millis(200);
+        // A test of the replay after a moved start drops this marker in `prepare`.
+        if paths.data_home.join("compact-at-once").exists() {
+            options.conversation_compact_after = 1;
+        }
         // A test that wants to run `workflow.migrate` itself drops this marker in `prepare`.
         options.migrate_workflows = !paths.data_home.join("manual-migration").exists();
         options.file_events = !paths.data_home.join("no-file-events").exists();
@@ -9704,6 +9708,47 @@ fn a_restart_keeps_a_shell_row_in_place_and_ends_a_record_the_old_daemon_cut_off
     assert!(lines.lines().any(|l| l == r#"{"type":"control_request","reque"#), "the cut record ended as a line of its own: {lines}");
     let three = lines.lines().find(|l| l.contains("three")).expect("the third message reached claude");
     assert!(serde_json::from_str::<Value>(three).is_ok(), "the next record is whole: {three}");
+}
+
+/// t-tq63yi9m: a long-lived agent's restart must not replay its whole log. An idle send moves the replay start up to
+/// the send, and the next daemon reads the turns before it from claude's transcript and replays only the log after: each
+/// message shows once.
+#[cfg(unix)]
+#[test]
+fn a_restart_after_a_moved_replay_start_reads_the_earlier_turns_from_the_transcript_and_shows_each_once() {
+    let mut h = Harness::start_seeded(|paths, _| std::fs::write(paths.data_home.join("compact-at-once"), "").unwrap());
+    let mut conn = h.conn();
+    let folder = h.folder("compacted");
+    let claude = executable(&h.dir.path().join("bin/claude"), LINES_CLAUDE);
+    let id = create_id(&mut conn, json!({"name": "compacted", "path": folder, "agent": claude.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    let replied = |n: u32| move |v: &Value| v["status"] == "idle" && texts(v).contains(&format!("assistant: reply {n}"));
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    conversation_until(&mut conn, &id, replied(1));
+    // claude keeps the turn in its transcript, as it does before it answers the next message.
+    let conv = held_conversation(&mut conn, &id);
+    let project = h.paths.data_home.join("claude/projects").join(folder.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "-"));
+    std::fs::create_dir_all(&project).unwrap();
+    let turn = [
+        json!({"type":"user","uuid":"u1","timestamp":"2030-01-01T00:00:00.000Z","message":{"role":"user","content":"one"}}),
+        json!({"type":"assistant","uuid":"a1","timestamp":"2030-01-01T00:00:01.000Z","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"reply 1"}]}}),
+    ];
+    std::fs::write(project.join(format!("{conv}.jsonl")), turn.iter().map(|r| format!("{r}\n")).collect::<String>()).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+    conversation_until(&mut conn, &id, replied(2));
+    let hosts = conversation_hosts(&h, bare(&id));
+    let meta: Value = serde_json::from_slice(&std::fs::read(hosts[0].0.join("meta.json")).unwrap()).unwrap();
+    assert!(meta["replay_from"].as_u64().unwrap() > 0, "the send moved the replay start: {meta}");
+
+    h.restart();
+    let mut conn = h.conn();
+    let after = conversation_until(&mut conn, &id, replied(2));
+    assert_eq!(texts(&after), ["user: one", "assistant: reply 1", "user: two", "assistant: reply 2"], "each message once: {after}");
+    conn.call("conversation.send", json!({"session": id, "text": "three"})).unwrap();
+    let three = conversation_until(&mut conn, &id, replied(3));
+    assert_eq!(texts(&three).len(), 6, "{three}");
+    let started = std::fs::read_to_string(format!("{}.args", claude.display())).unwrap();
+    assert_eq!(started.lines().count(), 1, "one claude across the restart: {started}");
 }
 
 /// A claude that streams as 2.1.345 does: an `init` naming its conversation at start and on every turn, and on

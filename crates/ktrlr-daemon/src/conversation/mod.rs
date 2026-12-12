@@ -1638,6 +1638,7 @@ fn send(inner: &Arc<Inner>, input: ConversationSendIn) -> Result<ConversationVie
         // a replayed one, and the transcript kept the old item in its place.
         let id = format!("local-{}", sessions::new_uuid());
         let conversation = entry(&mut state, &slot.key, agent);
+        compact(inner, &slot, agent, conversation);
         let now = now_ms();
         // The bubble shows the person's words and a thumbnail per image; the files that are not images show as the
         // paths the agent got.
@@ -2123,6 +2124,24 @@ fn history_mark(inner: &Inner, slot: &Slot, agent: Agent) -> (Option<String>, u6
     (Some(id), len)
 }
 
+/// Before an idle send to a hosted agent whose fold is at rest, moves where a later reattach starts its replay up to
+/// here (`host::Link::compact`), so a long-lived agent's restart does not replay its whole log. At a send, not at the
+/// turn's end: by now the agent has written the last turn to its transcript, which the reattach reads up to here.
+fn compact(inner: &Arc<Inner>, slot: &Slot, agent: Agent, conversation: &Conversation) {
+    let at_rest = conversation.status == ConversationStatus::Idle && !conversation.replaying && conversation.driver.as_ref().is_some_and(|d| d.at_rest());
+    let Some(link) = conversation.process.as_ref().and_then(|p| p.host.as_ref()).filter(|_| at_rest) else { return };
+    let kept = host::Kept {
+        models: conversation.models.clone(),
+        commands: conversation.commands.clone(),
+        modes: conversation.modes.clone(),
+        seen_model: conversation.seen_model.clone(),
+        seen_effort: conversation.seen_effort.clone(),
+        context_used: conversation.context_used,
+        context_window: conversation.context_window,
+    };
+    link.compact(history_mark(inner, slot, agent), &kept, inner.options.conversation_compact_after);
+}
+
 /// Takes over a hosted agent an earlier daemon started: its conversation gets the history up to where the process
 /// started, then a replay of everything the process said, then its live records.
 fn reattach(inner: &Arc<Inner>, found: host::Found) -> Result<(), String> {
@@ -2153,6 +2172,15 @@ fn reattach(inner: &Arc<Inner>, found: host::Found) -> Result<(), String> {
         conversation.history_read = true;
         conversation.replaying = true;
         conversation.replay_clock = 0;
+        if let Some(kept) = host::read_kept(&found.link.dir).filter(|_| meta.replay_from > 0) {
+            conversation.models = kept.models;
+            conversation.commands = kept.commands;
+            conversation.modes = kept.modes;
+            conversation.seen_model = kept.seen_model;
+            conversation.seen_effort = kept.seen_effort;
+            conversation.context_used = kept.context_used;
+            conversation.context_window = kept.context_window;
+        }
     }
     let (reader, (pid, link, replay_to)) = (Arc::clone(inner), (meta.pid, found.link.clone(), found.replay_to));
     let held = (slot.session.agent_session_id == meta.history_id).then_some(meta.history_len);

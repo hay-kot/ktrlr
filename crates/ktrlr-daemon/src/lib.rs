@@ -227,6 +227,10 @@ pub struct DaemonOptions {
     pub tea_config: PathBuf,
     /// How often the daemon reads each session's pull request. GitHub rate limits calls and a view of one machine needs no faster answer, so production reads every minute; tests shorten it.
     pub pr_poll: Duration,
+    /// How far a hosted conversation agent's log grows past where a reattach starts its replay before an idle send moves
+    /// that start up to the send (claude and pi, `conversation::host`). The replay after a restart then reads only the
+    /// log since. Tests shorten it.
+    pub conversation_compact_after: u64,
     /// Whether the daemon turns old `inbox/*.yaml` sheets into workflows at start. `KTRLR_WORKFLOW_MIGRATE=manual` turns it off, so
     /// `workflow.migrate` (with `--dry-run`) can print the plan first.
     pub migrate_workflows: bool,
@@ -263,6 +267,7 @@ impl DaemonOptions {
             curl_program: PathBuf::from("curl"),
             tea_config: std::env::home_dir().unwrap_or_default().join(".config/tea/config.yml"),
             pr_poll: Duration::from_secs(60),
+            conversation_compact_after: 8 * 1024 * 1024,
             migrate_workflows: std::env::var("KTRLR_WORKFLOW_MIGRATE").map_or(true, |mode| mode != "manual"),
             before_job: None,
             file_events: true,

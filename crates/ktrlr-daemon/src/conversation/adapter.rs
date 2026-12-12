@@ -215,6 +215,13 @@ pub(crate) trait Fold: Send {
         None
     }
 
+    /// Whether the fold holds nothing open between turns (no turn, hook, background task or dialog), so a fresh fold
+    /// that reads the log only from here on folds it the same way. Only such an agent's replay can start mid-log
+    /// (`host::Link::compact`); codex and ACP keep their thread and request ids in the fold, so theirs never does.
+    fn at_rest(&self) -> bool {
+        false
+    }
+
     /// Whether the agent's first record, whatever it is, shows it is up. codex is ready only once it names its thread.
     fn ready_on_record(&self) -> bool {
         true
