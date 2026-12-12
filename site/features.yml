@@ -36,6 +36,7 @@ features:
   - { id: conversation-new, area: Sessions, title: Start a new conversation in the same place, page: guides/conversation-view.md#start-a-new-conversation, status: page, media: none, since: 0.1.243 }
   - { id: conversation-context, area: Sessions, title: Context window meter in the conversation composer, page: guides/conversation-view.md#write-a-message, status: page, media: none, since: 0.1.250 }
   - { id: conversation-history, area: Sessions, title: Recall sent messages with Up and Down in the conversation composer, page: guides/conversation-view.md#write-a-message, status: page, media: none, since: 0.1.269 }
+  - { id: conversation-background-shells, area: Chats, title: Background shells in the conversation view (status, output, addresses, Stop), page: guides/conversation-view.md#watch-background-shells, status: page, media: none, since: 0.1.283 }
   - { id: conversation-shell, area: Sessions, title: Run a shell command from the conversation view (!), page: guides/conversation-view.md#run-a-shell-command, status: page, media: none, since: 0.1.235 }
   - { id: ask, area: Sessions, title: Agents ask the person a question, page: guides/conversation-view.md#answer-an-agents-question, status: page, media: shot, since: 0.1.197 }
   - { id: git-statusbar, area: Sessions, title: Session status bar, branch picker, commit, push, catch up, page: guides/git.md, status: page, media: shot, since: 0.1.62 }
@@ -115,7 +116,7 @@ features:
   - { id: agent-skills, area: CLI, title: Skills ktrlr gives session agents, page: agents/ktrl.md#skills, status: verified, media: none, since: 0.1.55 }
   - { id: kv, area: CLI, title: ktrl kv records, page: agents/ktrl.md#keep-shared-records, status: verified, media: none, since: 0.1.45 }
   - { id: drive-for-agents, area: Drive, title: Drive from an agent (ktrl drive, .hive), page: agents/ktrl.md#write-documents-to-drive, status: verified, media: none, since: 0.1.107 }
-  - { id: ktrlr-view-env, area: Sessions, title: KTRLR_VIEW tells an agent its view for the person's hooks, page: agents/ktrl.md#run-ktrl-from-a-session, status: page, media: none, since: 0.1.282 }
+  - { id: ktrlr-view-env, area: Sessions, title: KTRLR_VIEW tells an agent its view for the person's hooks, page: agents/ktrl.md#run-ktrl-from-a-session, status: page, media: none, since: 0.1.283 }
 
   - { id: app-control, area: CLI, title: Drive the window (ktrlr do, ktrlr --skill), page: docs/commands.md, status: page, media: none, since: 0.1.0 }
   - { id: protocol, area: CLI, title: The ktrl daemon protocol, page: docs/ktrl-protocol.md, status: page, media: none, since: 0.1.32 }

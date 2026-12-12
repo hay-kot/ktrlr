@@ -34,6 +34,11 @@ the foreground.
 A message that contains "summary" gets only a Markdown answer with nested headings, bold, inline
 code and a link.
 
+A message that contains "serve" starts two shells in the background, as claude 2.1.346 does (`task_started`
+with `task_type` `local_bash`, a launch result with `backgroundTaskId` and `backgroundOutputPath`): a preview server
+that keeps running and prints its address, and a build that fails with exit code 1 (`task_notification`). A
+`stop_task` control request stops the server.
+
 A message that contains "long" gets a turn whose Bash output and new file run to hundreds of lines,
 so the cards show their clipped previews and their capped scroll boxes.
 
@@ -42,6 +47,7 @@ DEMO_STREAM_SPEED scales every delay (default 1; 0.2 for a quick run).
 import json
 import os
 import sys
+import tempfile
 import time
 import uuid
 
@@ -255,6 +261,47 @@ def finish_background(session_id):
     answer_with(session_id, "Both background subagents finished: the rollout settled and the limiter is in src/middleware/rate-limit.ts.".split(" "))
 
 
+SHELLS = [
+    ({"command": "bun run dev --port 5173", "description": "Start the preview server", "run_in_background": True},
+     "$ vite\n\n  VITE v6.2.0  ready in 412 ms\n\n  ➜  Local:   http://localhost:5173/\n  ➜  Network: use --host to expose\n\n10:42:07 [vite] page reload src/routes/login.ts\n10:42:31 [vite] hmr update /src/App.tsx", None),
+    ({"command": "bun run build", "description": "Build the app", "run_in_background": True},
+     "$ tsc && vite build\nsrc/routes/login.ts(12,7): error TS2322: Type 'string' is not assignable to type 'number'.\nerror: script \"build\" exited with code 1", 1),
+]
+running_shells = {}
+
+
+def shells_turn(session_id):
+    message = f"msg_{uuid.uuid4().hex[:12]}"
+    event({"type": "message_start", "message": {"id": message}})
+    folder = tempfile.mkdtemp(prefix="demo-tasks-")
+    ended = []
+    for tool_input, output, exit_code in SHELLS:
+        call = f"toolu_{uuid.uuid4().hex[:12]}"
+        task = f"b{uuid.uuid4().hex[:8]}"
+        path = os.path.join(folder, f"{task}.output")
+        with open(path, "w") as f:
+            f.write(output + "\n")
+        out({"type": "assistant", "session_id": session_id, "message": {"id": message, "content": [{"type": "tool_use", "id": call, "name": "Bash", "input": tool_input}]}})
+        out({"type": "system", "subtype": "task_started", "task_id": task, "tool_use_id": call, "description": tool_input["description"], "is_backgrounded": True, "task_type": "local_bash", "session_id": session_id})
+        out({"type": "user", "session_id": session_id, "tool_use_result": {"backgroundTaskId": task, "backgroundOutputPath": path}, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": call, "content": f"Command running in background with ID: {task}. Output is being written to: {path}."}]}})
+        if exit_code is None:
+            running_shells[task] = (call, tool_input["description"], path, time.time())
+        else:
+            ended.append((task, call, tool_input["description"], path, exit_code))
+        wait(0.3)
+    for task, call, description, path, exit_code in ended:
+        wait(1.0)
+        out({"type": "system", "subtype": "task_notification", "task_id": task, "tool_use_id": call, "status": "failed", "output_file": path, "summary": f'Background command "{description}" failed with exit code {exit_code}', "duration_ms": 1400, "session_id": session_id})
+    answer_with(session_id, "The preview server runs at http://localhost:5173/ and the build failed on a type error in `login.ts`.".split(" "))
+
+
+def stop_shell(session_id, task):
+    call, description, path, started = running_shells.pop(task, (None, "", "", time.time()))
+    if call:
+        out({"type": "system", "subtype": "task_updated", "task_id": task, "patch": {"status": "killed"}, "session_id": session_id})
+        out({"type": "system", "subtype": "task_notification", "task_id": task, "tool_use_id": call, "status": "stopped", "output_file": path, "summary": description, "duration_ms": int((time.time() - started) * 1000), "session_id": session_id})
+
+
 def fail_turn(session_id):
     message = f"msg_{uuid.uuid4().hex[:12]}"
     event({"type": "message_start", "message": {"id": message}})
@@ -423,6 +470,8 @@ def main():
                 planning = propose(session_id)
             elif "wordy" in content.lower():
                 asking = ask(session_id, WORDY_QUESTIONS)
+            elif "serve" in content.lower():
+                shells_turn(session_id)
             elif "background" in content.lower():
                 background_turn(session_id)
             elif content.strip().lower() == "finish":
@@ -451,6 +500,8 @@ def main():
             asking = None
         elif record.get("type") == "control_request":
             answer_request(record)
+            if record.get("request", {}).get("subtype") == "stop_task":
+                stop_shell(session_id, record["request"].get("task_id"))
             # claude 2.1 names the mode it moved to, as the daemon expects.
             if record.get("request", {}).get("subtype") == "set_permission_mode":
                 out({"type": "system", "subtype": "status", "status": None, "permissionMode": record["request"].get("mode"), "session_id": session_id})

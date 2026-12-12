@@ -18,6 +18,7 @@ use crate::conversation_completions as completions;
 mod context_meter;
 mod history;
 mod session_info;
+mod shells;
 mod todos;
 use crate::daemon;
 use crate::diff_view::data::RowKind;
@@ -187,6 +188,8 @@ pub struct ConversationView {
     /// The menu that is open, hung from its chip in the composer.
     chip_menu: Option<ChipMenu>,
     menu_list: ui::MenuList,
+    /// The background shells popover's output reads and the shells the person dismissed.
+    shells: shells::Shells,
     anchors: ui::Anchors,
     /// The session's pending asks (`ask.create`), drawn in the tail row of the main agent's conversation.
     asks: Entity<crate::ask_card::AskCards>,
@@ -470,6 +473,7 @@ fn summarize_run(items: &[Value]) -> RunLine {
     }
     let thinking_only = items.iter().all(|i| i["kind"] == "thinking");
     let took = duration_between(items);
+    let left = shells::left_running(items).map(|l| format!(" \u{b7} {l}")).unwrap_or_default();
     let text = match (thinking_only, took) {
         (true, Some(took)) => format!("Thought {took}"),
         (true, None) => "Thought".to_owned(),
@@ -484,7 +488,7 @@ fn summarize_run(items: &[Value]) -> RunLine {
             }
         }
     };
-    RunLine { live: false, failed, text }
+    RunLine { live: false, failed, text: text + &left }
 }
 
 /// `path` as a tool header shows it: relative to the session's checkout when inside it, else its last two parts.
@@ -815,6 +819,7 @@ impl ConversationView {
             file_thumbs: std::collections::HashMap::new(),
             attach_focus: cx.focus_handle(),
             chip_menu: None,
+            shells: shells::Shells::default(),
             menu_list: ui::MenuList::default(),
             anchors: ui::Anchors::default(),
             _watch: watch,
@@ -1925,6 +1930,26 @@ impl ConversationView {
             .child(ui::icon(kind.icon(), sidebar_icons::ROW_ICON, if failed { ui::danger() } else { c("dim") }))
             .child(div().flex_none().max_w(relative(0.6)).truncate().text_size(z(tokens::text::DETAIL)).when(failed, |d| d.text_color(ui::danger())).child(title))
             .child(div().flex_1().min_w_0().truncate().font_family(mono()).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(hint))
+            .children(shells::row_words(tool).map(|(words, status)| {
+                div()
+                    .id(SharedString::from(format!("conversation-tool-shell-{id}")))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(z(space::HAIR))
+                    .px(z(6.0))
+                    .rounded(z(tokens::radius::CONTROL_SM))
+                    .text_size(z(tokens::text::CAPTION))
+                    .text_color(c("dim"))
+                    .hover(|s| s.bg(c("hover")).text_color(c("foreground")))
+                    .tooltip(ui::tip("Show the conversation's background shells"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.open_shells(cx);
+                    }))
+                    .child(ui::status_mark::run_mark(status, 12.0))
+                    .child(words)
+            }))
             .child(div().flex_none().child(mark));
         let asking = (status == "asking").then(|| tool["request"].as_str().map(str::to_owned)).flatten();
         if let Some(plan) = plan_of(tool) {
@@ -2435,6 +2460,7 @@ impl ConversationView {
     fn pick_from_menu(&mut self, menu: ChipMenu, id: &str, cx: &mut Context<Self>) {
         match (menu, id.split_once(':')) {
             (ChipMenu::Subagents, _) => self.reveal(id, cx),
+            (ChipMenu::Shells, _) => {}
             (ChipMenu::Mode, _) => self.set_mode(id, cx),
             (ChipMenu::Model, Some(("model", value))) => self.set_model(json!({ "model": value }), cx),
             (ChipMenu::Model, Some(("effort", level))) => self.set_model(json!({ "effort": level }), cx),
@@ -2495,6 +2521,9 @@ impl ConversationView {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.chip_menu = if this.chip_menu == Some(menu) { None } else { Some(menu) };
                     this.menu_list = ui::MenuList::default();
+                    if this.chip_menu == Some(ChipMenu::Shells) {
+                        this.watch_shells(cx);
+                    }
                     cx.notify();
                 }))
                 .into_any_element()
@@ -2555,23 +2584,29 @@ impl ConversationView {
         self.chip(ChipMenu::Model, model_label(view), model_tip(view, can_write), ChipLook::Quiet, can_write && listed, cx)
     }
 
-    fn chip_menu(&self, view: &Value, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    fn chip_menu(&self, view: &Value, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.chip_menu?;
+        if menu == ChipMenu::Shells {
+            return Some(self.shells_popover(cx));
+        }
         let items = daemon::with_conversation(&self.session, self.terminal.as_deref(), |c| c.map(|c| c.items.clone())).unwrap_or_default();
         let this = cx.entity().downgrade();
-        Some(ui::menu(
-            menu.menu_id(),
-            self.anchors.below(menu.anchor(), Point::default()),
-            &self.menu_list,
-            menu_entries(menu, view, &items),
-            cx.listener(move |this, id: &SharedString, _, cx| this.pick_from_menu(menu, id, cx)),
-            move |_, cx| {
-                let _ = this.update(cx, |this, cx| {
-                    this.chip_menu = None;
-                    cx.notify();
-                });
-            },
-        ))
+        Some(
+            ui::menu(
+                menu.menu_id(),
+                self.anchors.below(menu.anchor(), Point::default()),
+                &self.menu_list,
+                menu_entries(menu, view, &items),
+                cx.listener(move |this, id: &SharedString, _, cx| this.pick_from_menu(menu, id, cx)),
+                move |_, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        this.chip_menu = None;
+                        cx.notify();
+                    });
+                },
+            )
+            .into_any_element(),
+        )
     }
 
     /// The list's last row. While a turn runs it is the turn's activity line, so the line sits under the latest
@@ -2969,6 +3004,8 @@ enum ChipMenu {
     Model,
     /// The context line's subagents chip.
     Subagents,
+    /// The context line's background shells chip: a popover of its own, not a menu.
+    Shells,
 }
 
 impl ChipMenu {
@@ -2977,6 +3014,7 @@ impl ChipMenu {
             ChipMenu::Mode => "conversation-mode",
             ChipMenu::Model => "conversation-model",
             ChipMenu::Subagents => "conversation-subagents",
+            ChipMenu::Shells => "conversation-shells",
         }
     }
 
@@ -2985,6 +3023,7 @@ impl ChipMenu {
             ChipMenu::Mode => "conversation-mode-menu",
             ChipMenu::Model => "conversation-model-menu",
             ChipMenu::Subagents => "conversation-subagents-menu",
+            ChipMenu::Shells => "conversation-shells-menu",
         }
     }
 }
@@ -2994,6 +3033,7 @@ fn menu_entries(menu: ChipMenu, view: &Value, items: &[Value]) -> Vec<ui::MenuEn
         ChipMenu::Mode => mode_entries(view),
         ChipMenu::Model => model_entries(view),
         ChipMenu::Subagents => session_info::subagent_entries(session_info::lineage(items, session_info::stopped(view))),
+        ChipMenu::Shells => Vec::new(),
     }
 }
 

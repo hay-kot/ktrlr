@@ -168,13 +168,13 @@ impl ConversationView {
             let look = status.map_or(ChipLook::Quiet, ChipLook::Status);
             self.chip(ChipMenu::Subagents, label, "The conversation's subagents: pick one to show it".to_owned(), look, true, cx).into_any_element()
         });
-        context_row(facts, chip)
+        context_row(facts, chip, self.shells_chip(cx))
     }
 }
 
 /// The context line's layout. Its parts wrap onto a second row in a narrow pane instead of running into each other,
 /// and a long repo name is cut, never the machine.
-pub(super) fn context_row(facts: ContextFacts, subagents: Option<AnyElement>) -> Stateful<Div> {
+pub(super) fn context_row(facts: ContextFacts, subagents: Option<AnyElement>, shells: Option<AnyElement>) -> Stateful<Div> {
     div()
         .id("conversation-context")
         .debug_selector(|| "conversation-context".into())
@@ -211,6 +211,7 @@ pub(super) fn context_row(facts: ContextFacts, subagents: Option<AnyElement>) ->
                 ),
         )
         .children(subagents.map(|chip| div().id("conversation-context-subagents").debug_selector(|| "conversation-context-subagents".into()).flex_none().child(chip)))
+        .children(shells.map(|chip| div().id("conversation-context-shells").debug_selector(|| "conversation-context-shells".into()).flex_none().child(chip)))
 }
 
 /// What the line under the composer says about the session: its repo or workspace (name and full name) and its machine.
@@ -349,7 +350,7 @@ mod tests {
             use gpui::{InteractiveElement as _, IntoElement as _, ParentElement as _, Styled as _, div, px};
             let facts = ContextFacts { place: Some(("a-repository-with-a-very-long-name".to_owned(), "demo/a-repository-with-a-very-long-name".to_owned())), machine: "build-box-east".to_owned() };
             let chip = div().debug_selector(|| "subagents-chip".into()).w(px(150.0)).h(px(20.0)).into_any_element();
-            div().w(px(300.0)).child(super::context_row(facts, Some(chip)))
+            div().w(px(300.0)).child(super::context_row(facts, Some(chip), None))
         }
     }
 

@@ -153,6 +153,19 @@ The line under the box has a subagents chip:
 
 Click the chip to list each subagent with its status, kind, run time, last step and the tokens it used. Pick one to go to its card. A background subagent that was still running when Ktrlr restarted shows as stopped, because nothing can tell Ktrlr how it ended.
 
+## Watch background shells
+
+Claude can start a shell in the background, such as a preview server or a watcher. Its call ends at once, and its row says **Running in the background**.
+
+The line under the box then has a shells chip, such as "1 shell running". Click it, or the row's **Running in the background**, to list each shell:
+
+- Its description, command, and run time or how it ended ("Failed with exit code 1 after 2s").
+- The last lines of its output, read again every few seconds while it runs.
+- The web addresses it printed. Click one to open it. An address on another machine opens through a forwarded port.
+- **Stop** while it runs. **Dismiss** removes an ended shell from the list until Ktrlr restarts.
+
+Click the shell's description to go to its call. Only Claude reports background shells. Codex, Pi and ACP agents do not.
+
 ## Start a new conversation
 
 Right-click an agent's pane and pick **New conversation**. The agent starts again in the same tab and view, on a new conversation. This works in the terminal and in the conversation view. The old conversation stays saved in the agent's own records. If the agent is working, Ktrlr asks first, because its turn stops.

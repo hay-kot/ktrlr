@@ -8371,6 +8371,10 @@ impl AppWindow {
                 let r = self.conversation_view_for(a).and_then(|view| view.update(cx, |v, cx| v.question_act(a, window, cx)));
                 self.answer(r);
             }
+            "conversation.shells" => {
+                let r = self.conversation_view_for(a).map(|view| view.update(cx, |v, cx| v.shells_act(a["shown"].as_bool(), cx)));
+                self.answer(r);
+            }
             n if n.starts_with("diff.") => {
                 let r = self.diff_view_for(a).and_then(|view| view.update(cx, |v, cx| v.act(n, a, window, cx)));
                 self.answer(r);

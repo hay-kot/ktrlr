@@ -139,6 +139,11 @@ pub const COMMANDS: &[Command] = &[
         "Experimental (feature conversation). Attach files of this computer to the message being written in a conversation pane (default: the focused one, else the only one), as a drop on the composer does: paths is a list of absolute paths. Each file shows as a badge above the text until the message is sent or its x removes it. A file over 8 MiB, a folder or a missing file is refused with the reason and the others are kept. Answers { attached, refused }.",
     ),
     cmd(
+        "conversation.shells",
+        &[opt("pane"), opt("shown")],
+        "Experimental (feature conversation). Show or hide the background shells popover of a conversation pane (default: the focused one, else the only one), as a click on its shells chip does: shown true or false, else it toggles. It lists the shells and monitors the agent left running past the call that started them, with their last output lines, the addresses they printed, Stop and Dismiss. Answers { shown, shells: [{ call, title, status }] }.",
+    ),
+    cmd(
         "conversation.question",
         &[opt("pane"), opt("key"), opt("other")],
         "Experimental (feature conversation). Answer the question card waiting in a conversation pane (default: the focused one, else the only one) as the keyboard does. The card is the agent's own question, else the session's oldest `ktrl ask`: key is one key as an empty composer passes it to the card (1-9 pick an option, the number after the last option goes to Other, enter for Next or Answer, shift-tab back, s skips the shown question of a multi-question ask). other sets the shown question's Other text. Decline and Stop stay clicks. Answers { taken } and fails when no question is waiting.",

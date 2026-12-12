@@ -2268,6 +2268,23 @@ doesn't show.
   daemon reads claude's task_started and task_notification records) until it
   ends. Read again from claude's transcript after a daemon restart, one with
   no end there is `lost` and shows as stopped, not done.
+- A shell or monitor claude runs in the background (Bash with
+  `run_in_background`, Monitor) ends its call at once, so its run stops
+  spinning; the call's `tool.background` says how the shell stands
+  (`running`, `completed`, `failed`, `stopped`, `lost`) with its task id,
+  exit code, duration and output file. The call's row says "Running in the
+  background", and a finished run notes "N shells in the background". A
+  "N shells" chip in the line under the composer (beside the subagents) opens
+  them, newest first: status, command, live clock or how it ended, the last
+  output lines, the addresses it printed (a click opens one; a loopback
+  address of another machine goes through a forwarded port), Stop while it
+  runs and Dismiss once it ended. A dismissed shell leaves the list until the
+  app restarts. `conversation.shells {pane?, shown?}` shows or hides that
+  popover. The daemon's `conversation.task_output {session, terminal?, call}`
+  answers the last lines and the addresses from the output file on the
+  session's machine; `conversation.task_stop {session, terminal?, call}`
+  stops the shell through claude (`stop_task`). codex, pi and ACP agents
+  report no background shells yet.
 - A skill's loaded Markdown (SKILL.md) is never a message. A Skill tool call
   is one card ("Skill  review") that opens to it. A skill the person ran with
   its command (`/review 12`, pi's `/skill:wrap`) is an `event` item of kind
