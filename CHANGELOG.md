@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Improvements
+
+- The Ship settings dialog looks like Settings: each row has its title and description on the left and a compact dropdown, switch or stepper on the right, and Use defaults and Done sit at the bottom right at the usual button size.
+
 ## [0.1.289] - 2026-12-12
 
 ### Sessions

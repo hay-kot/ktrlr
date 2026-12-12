@@ -19,7 +19,7 @@ class Element {
   constructor() {
     const proxy: Element = new Proxy(this, {
       get: (target, key: string) => key in target ? Reflect.get(target, key) : (...args: unknown[]) => {
-        if (key === "child") target.nodes.push(args[0] as Element);
+        if (key === "child" || key === "content") target.nodes.push(args[0] as Element);
         else if (key === "children") target.nodes.push(...(args[0] as Element[]));
         else if (key === "when") { if (args[0]) (args[1] as (el: Element) => void)(proxy); }
         else target.calls[key] = args;
@@ -48,6 +48,7 @@ async function dialog(answer: (input: Record<string, unknown>) => Reply) {
   const element = () => new Element();
   const values: Record<string, unknown> = {
     View: class {}, div: element, svg: element, h_flex: element, v_flex: element, Switch: { new: element }, SwitchFace: { new: element },
+    Popup: { new: (_id: string, trigger: Element) => element().child(trigger) },
     daemonCall: async (method: string, input: Record<string, unknown>): Promise<Reply> => { expect(method).toBe("session.ship"); calls.push(input); return answer(input); },
     closeOverlay: (id: string) => closed.push(id), props: () => ({ session: "box/s-1", overlay: "o1" }), spaces: () => [], theme: () => ({}), shell: () => shellStub(),
   };
@@ -71,12 +72,16 @@ test("it reads what applies, marks the session's own keys, and a choice sets tha
   const page = d.render();
   expect(page.findById("ship-row-checks-own")).toBeDefined();
   expect(page.findById("ship-row-open-own")).toBeUndefined();
-  expect(page.findById("ship-open-auto")).toBeUndefined();
-  click(page.findById("ship-open-ask")!, d.cx);
+  expect(page.findById("ship-open-ask")).toBeUndefined();
+  click(page.findById("ship-open")!, d.cx);
+  const open = d.render();
+  expect(open.findById("ship-open-auto")).toBeUndefined();
+  click(open.findById("ship-open-ask")!, d.cx);
   await d.settle();
   expect(d.calls[1]).toEqual({ session: "box/s-1", open: "ask" });
   expect(d.render().findById("ship-row-open-own")).toBeDefined();
-  expect(d.render().findById("ship-open-ask")!.calls.on_click).toBeUndefined();
+  expect(d.render().findById("ship-open-ask")).toBeUndefined();
+  expect(d.render().findById("ship-open")!.text()).toContain("Ask");
 });
 
 test("Use defaults resets the session's own keys and fades when it has none", async () => {
