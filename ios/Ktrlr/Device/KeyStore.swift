@@ -1,12 +1,18 @@
 import CryptoKit
 import Foundation
 import KtrlrCore
+import LocalAuthentication
 import Security
 import UIKit
 
 /// This install's one ssh key: P-256, in the Secure Enclave on a device and a Keychain software key on the simulator, which has no
 /// Secure Enclave. It signs for the Rust hub (`KeySigner`) and never exports a private key. The Secure Enclave key's own handle (an
 /// encrypted blob only this device's enclave can use) is what the Keychain holds.
+///
+/// A new Secure Enclave key needs the person (`.userPresence`: biometry or passcode) for every signature. It signs with the
+/// LAContext from `KeyAuthentication`, which the app lock fills when it unlocks, so one unlock covers the connect without a second
+/// prompt; with no context the system asks itself. A key made before this had no access control and keeps working unprompted: a
+/// new key would change the public key and the hub would need it again.
 final class KeyStore: KeySigner, @unchecked Sendable {
     static let defaultService = "app.ktrlr.ios.device-key"
 
@@ -25,12 +31,13 @@ final class KeyStore: KeySigner, @unchecked Sendable {
     }
 
     private enum Key {
-        case enclave(SecureEnclave.P256.Signing.PrivateKey)
+        /// The handle is loaded with the context at signing time, not here, so the unlock that happens later is the one used.
+        case enclave(publicKey: P256.Signing.PublicKey, handle: Data)
         case software(P256.Signing.PrivateKey)
 
         var publicKey: P256.Signing.PublicKey {
             switch self {
-            case .enclave(let key): key.publicKey
+            case .enclave(let publicKey, _): publicKey
             case .software(let key): key.publicKey
             }
         }
@@ -40,33 +47,44 @@ final class KeyStore: KeySigner, @unchecked Sendable {
     /// The comment of the authorized_keys line, so the person can tell this phone's key apart on the hub.
     let comment: String
     let usesSecureEnclave: Bool
+    private let authentication: KeyAuthentication
 
     /// Loads the key saved under `service`, or makes and saves one. `useSecureEnclave` is a device-only choice: a key's kind is fixed
     /// when it is made, so a Keychain that holds the other kind is a different account and gets its own key.
-    @MainActor init(service: String = KeyStore.defaultService, comment: String = KeyStore.defaultComment(), useSecureEnclave: Bool = KeyStore.secureEnclaveInUse) throws {
+    @MainActor init(service: String = KeyStore.defaultService, comment: String = KeyStore.defaultComment(), useSecureEnclave: Bool = KeyStore.secureEnclaveInUse, authentication: KeyAuthentication = KeyAuthentication()) throws {
         self.comment = comment
+        self.authentication = authentication
         usesSecureEnclave = useSecureEnclave
         let account = useSecureEnclave ? "secure-enclave" : "software"
         if let saved = try Keychain.read(service: service, account: account) {
             do {
-                key = useSecureEnclave ? .enclave(try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: saved)) : .software(try P256.Signing.PrivateKey(x963Representation: saved))
+                key = useSecureEnclave ? .enclave(publicKey: try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: saved).publicKey, handle: saved) : .software(try P256.Signing.PrivateKey(x963Representation: saved))
             } catch {
                 throw Failure.unreadable
             }
         } else if useSecureEnclave {
             let made: SecureEnclave.P256.Signing.PrivateKey
             do {
-                made = try SecureEnclave.P256.Signing.PrivateKey()
+                made = try SecureEnclave.P256.Signing.PrivateKey(accessControl: try Self.userPresenceAccessControl())
             } catch {
                 throw Failure.enclave(error.localizedDescription)
             }
             try Keychain.write(made.dataRepresentation, service: service, account: account)
-            key = .enclave(made)
+            key = .enclave(publicKey: made.publicKey, handle: made.dataRepresentation)
         } else {
             let made = P256.Signing.PrivateKey()
             try Keychain.write(made.x963Representation, service: service, account: account)
             key = .software(made)
         }
+    }
+
+    /// Biometry or the passcode, on this device only, and only while the phone has a passcode.
+    private static func userPresenceAccessControl() throws -> SecAccessControl {
+        var error: Unmanaged<CFError>?
+        guard let control = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly, [.privateKeyUsage, .userPresence], &error) else {
+            throw error?.takeRetainedValue() ?? Failure.enclave("no access control")
+        }
+        return control
     }
 
     /// Removes the saved key, so the next `KeyStore` makes a new one. Tests use it; the app never calls it.
@@ -106,7 +124,9 @@ final class KeyStore: KeySigner, @unchecked Sendable {
     func sign(data: Data) throws -> Data {
         do {
             switch key {
-            case .enclave(let key): return try key.signature(for: data).rawRepresentation
+            case .enclave(_, let handle):
+                let key = try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: handle, authenticationContext: authentication.current)
+                return try key.signature(for: data).rawRepresentation
             case .software(let key): return try key.signature(for: data).rawRepresentation
             }
         } catch {

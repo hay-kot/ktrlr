@@ -7,11 +7,16 @@ struct KtrlrApp: App {
     @State private var devices: DeviceManager
     @State private var navigation = AppNavigation()
     @State private var banners = BannerCenter()
+    @State private var lock: AppLock
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
         let deviceStore = DeviceStore(url: Self.devicesFile())
-        let devices = DeviceManager(store: deviceStore)
+        let lock = AppLock.standard()
+        let keyAuthentication = lock.keyAuthentication
+        let devices = DeviceManager(store: deviceStore, makeKeys: { try KeyStore(authentication: keyAuthentication) })
+        lock.attachToSystem()
+        _lock = State(initialValue: lock)
         let store = HubStore(factory: Self.pokeFactory)
         devices.attachActive(to: store)
         _devices = State(initialValue: devices)
@@ -41,6 +46,8 @@ struct KtrlrApp: App {
                 .environment(devices)
                 .environment(navigation)
                 .environment(banners)
+                .environment(lock)
+                .onAppear { lock.showCover() }
                 .task { store.start() }
         }
         .onChange(of: scenePhase) { _, phase in
@@ -56,6 +63,7 @@ struct RootTabs: View {
     @Environment(AppNavigation.self) private var nav
     @Environment(BannerCenter.self) private var banners
     @Environment(DeviceManager.self) private var devices
+    @Environment(AppLock.self) private var lock
 
     private var bannerInput: BannerInput {
         BannerInput(hasLiveData: store.pushedSnapshots > 0, items: store.bannerItems, sessions: store.bannerSessions, location: nav.location)
@@ -104,7 +112,9 @@ struct RootTabs: View {
             }
         }
         .onChange(of: store.link) { _, link in devices.record(link: link) }
-        .overlay(alignment: .top) { BannerHost() }
+        .overlay(alignment: .top) {
+            if !lock.isCovered { BannerHost() }
+        }
         .onChange(of: bannerInput, initial: true) { _, input in banners.update(input) }
     }
 }

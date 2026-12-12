@@ -4,13 +4,15 @@ import SwiftUI
 struct SettingsScreen: View {
     @Environment(HubStore.self) private var store
     @Environment(DeviceManager.self) private var devices
+    @Environment(AppLock.self) private var lock
     @State private var removing: Device?
     #if DEBUG
     @State private var debugSSID = ""
     #endif
 
     var body: some View {
-        NavigationStack {
+        @Bindable var lock = lock
+        return NavigationStack {
             List {
                 if devices.devices.isEmpty {
                     emptySection
@@ -36,6 +38,16 @@ struct SettingsScreen: View {
                             Text("Device")
                         }
                     }
+                }
+                Section {
+                    Picker("Lock after", selection: $lock.lockAfter) {
+                        ForEach(LockAfter.allCases) { Text($0.title).tag($0) }
+                    }
+                    .accessibilityIdentifier("settings-lock-after")
+                } header: {
+                    Text("Security")
+                } footer: {
+                    Text("Face ID or the passcode unlocks Ktrlr after this long in the background. It always asks on a fresh launch.")
                 }
                 #if DEBUG
                 Section {
