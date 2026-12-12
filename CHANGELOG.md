@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.1.277] - 2026-12-12
+
+### Drive
+
+#### Features
+
+- [UI coming] The daemon reads CSV and TSV files in Drive of any size, in place, a window of rows and columns at a time, on the machine that holds the file. It finds the delimiter, the header and the column widths, counts the rows in the background, and can sort and filter. Before, a CSV over 2 MiB could not be read. The table view that uses it comes next. Try it: `ktrl drive table <project> <path>`
+
 ## [0.1.276] - 2026-12-12
 
 ### Drive
