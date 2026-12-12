@@ -468,6 +468,7 @@ fn a_session_on_a_folder_starts_an_agent_and_shells_labeled_for_the_app() {
     assert_eq!(agent.argv.last().map(String::as_str), Some("it's broken"));
     let env = h.fake.core.lock().unwrap().env[&agent.address].clone();
     assert_eq!(env["KTRLR_SESSION"], h.caller_token(&id));
+    assert_eq!(env["KTRLR_VIEW"], "terminal");
     assert!(terminals.iter().filter(|t| t.labels["ktrlr.role"] == "shell").all(|t| t.argv.is_empty()), "shells run the core's own shell");
 
     let error = create(&mut conn, json!({"name": "fix MENU", "path": folder})).unwrap_err();
@@ -1001,6 +1002,7 @@ fn starting_a_stopped_session_runs_what_it_was_created_with() {
     assert!(launched_line(agent).starts_with("codex --no-daemon --yolo "), "{:?}", agent.argv);
     assert!(!agent.argv.iter().any(|a| a == "first message"), "the prompt is not replayed: {:?}", agent.argv);
     assert_eq!(h.fake.core.lock().unwrap().env[&agent.address]["KTRLR_SESSION"], h.caller_token(&id));
+    assert_eq!(h.fake.core.lock().unwrap().env[&agent.address]["KTRLR_VIEW"], "terminal");
     assert_eq!(kind(&conn.call("session.start", json!({"session": id})).unwrap_err()), "conflict");
 }
 
@@ -1064,6 +1066,7 @@ fn opening_a_terminal_in_a_stopped_session_makes_it_active_with_that_terminal_an
     assert_eq!((agent.cwd.as_str(), agent.labels["ktrlr.session"].as_str(), agent.labels["ktrlr.space"].as_str()), (folder.as_str(), id.as_str(), id.as_str()));
     assert!(launched_line(agent).starts_with("codex "), "{:?}", agent.argv);
     assert_eq!(h.fake.core.lock().unwrap().env[&agent.address]["KTRLR_SESSION"], h.caller_token(&id));
+    assert_eq!(h.fake.core.lock().unwrap().env[&agent.address]["KTRLR_VIEW"], "terminal");
 
     let opened = conn.call("session.open", json!({"session": id, "terminal": "api"})).unwrap()["session"].clone();
     assert_eq!(names(&opened), [("codex".into(), "agent".into()), ("api".into(), "shell".into())], "a launch terminal opens by name on an active session");
@@ -1100,6 +1103,7 @@ fn opening_with_argv_runs_that_command_with_the_role_tab_and_size_given() {
     assert_eq!((started.cwd.as_str(), started.labels["ktrlr.role"].as_str(), started.labels["ktrlr.terminal"].as_str()), (folder.as_str(), "shell", "shell"));
     assert_eq!(started.labels["ktrlr.tab"], format!("{id}:shell"), "the default tab label");
     assert_eq!(h.fake.core.lock().unwrap().env[&started.address]["KTRLR_SESSION"], h.caller_token(&id));
+    assert_eq!(h.fake.core.lock().unwrap().env[&started.address]["KTRLR_VIEW"], "terminal");
 
     let out = conn.call("session.open", json!({"session": id, "terminal": "shell", "argv": ["top"], "role": "agent", "tab": "tb7", "size": {"cols": 100, "rows": 30}})).unwrap();
     let second = h.fake.terminals().into_iter().find(|t| t.address == out["terminal"].as_str().unwrap()).unwrap();
@@ -2812,6 +2816,7 @@ fn a_chat_starts_one_agent_terminal_in_the_workspace_folder() {
     assert!(std::path::Path::new(&folder).join(".mcp.json").is_file(), "the agent files are regenerated on create");
     let stored = h.fake.core.lock().unwrap().env[&agent.address].clone();
     assert_eq!(stored["KTRLR_SESSION"], h.caller_token(&id));
+    assert_eq!(stored["KTRLR_VIEW"], "terminal");
 
     let shown = conn.call("session.show", json!({"session": &id})).unwrap();
     assert_eq!(shown["agent_session_id"], uuid.as_str());
@@ -9041,6 +9046,39 @@ fn an_agent_that_dies_inside_a_tool_call_ends_its_turn_and_takes_the_next_messag
     assert!(again["items"].as_array().unwrap().iter().any(|i| i["text"] == "again"), "{again}");
     let pid = std::fs::read_to_string(bin.join("claude.pid")).unwrap().trim().to_owned();
     std::process::Command::new("kill").args(["-9", &pid]).status().unwrap();
+}
+
+/// A claude that records the KTRLR_VIEW it was started with, then answers like STUB_CLAUDE_CUT.
+const STUB_CLAUDE_VIEW: &str = r#"#!/bin/sh
+printf '%s' "$KTRLR_VIEW" > "$0.view"
+echo $ > "$0.pid"
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'
+while IFS= read -r line; do :; done
+"#;
+
+/// t-y75p1cbx: a person's hooks tell the views apart by KTRLR_VIEW: `terminal` in the session's terminal, also after a
+/// switch back, and `conversation` for the agent the Conversation View starts.
+#[test]
+fn agents_learn_their_view_from_ktrlr_view() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let bin = h.dir.path().join("bin");
+    let claude = executable(&bin.join("claude"), STUB_CLAUDE_VIEW);
+    let id = create_id(&mut conn, json!({"name": "view", "path": h.folder("view"), "agent": claude.to_string_lossy()}));
+    let terminal_views = |h: &Harness| {
+        let core = h.fake.core.lock().unwrap();
+        core.terminals.values().filter(|t| t.labels["ktrlr.role"] == "agent").map(|t| core.env[&t.address]["KTRLR_VIEW"].clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(terminal_views(&h), ["terminal"]);
+
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "hi"})).unwrap();
+    wait_until("the agent to start", || bin.join("claude.pid").exists());
+    assert_eq!(std::fs::read_to_string(bin.join("claude.view")).unwrap(), "conversation");
+
+    conn.call("conversation.switch", json!({"session": id, "view": "terminal", "force": true})).unwrap();
+    let views = terminal_views(&h);
+    assert!(!views.is_empty() && views.iter().all(|v| v == "terminal"), "the terminal the switch back starts: {views:?}");
 }
 
 fn conversation_until(conn: &mut Conn, session: &str, mut pick: impl FnMut(&Value) -> bool) -> Value {

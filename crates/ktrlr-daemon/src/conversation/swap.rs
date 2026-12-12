@@ -197,7 +197,7 @@ fn summary_from_agent(inner: &Arc<Inner>, session: &Session, source: &Slot, from
     let argv = agent_sessions::command_argv(&agent_sessions::login_shell(), &line);
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]).current_dir(&session.path);
-    cmd.env("KTRLR_SESSION", format!("{}/{}", inner.machines.machine_id, session.id));
+    cmd.envs(super::agent_env(inner, session));
     let kept = file.as_deref().map(handoff::KeptLength::of);
     let said = handoff::run_bounded(&mut cmd, handoff::SUMMARY_TIMEOUT);
     if let Some(kept) = kept {

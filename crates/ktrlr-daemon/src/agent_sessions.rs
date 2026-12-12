@@ -682,11 +682,16 @@ pub(crate) fn issue_token(inner: &Arc<Inner>, id: &str) -> Result<String, RpcErr
     Ok(token)
 }
 
+/// Tells a process where its agent runs, `conversation` or `terminal`, so the person's own hooks can add context for
+/// one view only. A documented contract (defaults/AGENTS.md): ktrlr only sets it and never acts on it.
+pub(crate) const VIEW_ENV: &str = "KTRLR_VIEW";
+
 pub(crate) fn run_spec(inner: &Inner, session: &Session, token: Option<&str>, name: &str, role: Role, argv: Vec<String>) -> RunSpec {
     let mut spec = RunSpec::new(argv);
     spec.cwd = Some(session.path.clone());
     spec.env.extend(crate::plugin_bindings::session_env(inner, session));
     spec.env.insert("KTRLR_SESSION".into(), format!("{}/{}", inner.machines.machine_id, session.id));
+    spec.env.insert(VIEW_ENV.into(), "terminal".into());
     if let Some(token) = token {
         spec.env.insert("KTRLR_TOKEN".into(), token.to_owned());
     }

@@ -3501,6 +3501,15 @@ unavailable (exit 5) with the reason and both paths.
   as a scheduled one, runs it when its work is done. It fails without a valid
   token, and always acts on the machine `ktrl` runs on. Starting the session
   again makes a new token, so do not copy the old one.
+- Every agent ktrlr starts has `KTRLR_VIEW`: `conversation` for the agent of
+  the Conversation View (its turns, history reads and summaries), `terminal`
+  for anything in a session's terminal, also after a switch back, a restart or
+  on another machine. ktrlr only sets it and adds no prompt of its own, so your
+  own hooks can add context for one view. A claude SessionStart hook in
+  `~/.claude/settings.json` that prints a file only in the Conversation View:
+  ```json
+  {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "[ \"$KTRLR_VIEW\" = conversation ] && cat ~/.claude/conversation-view.md || true"}]}]}}
+  ```
 - `--props '{"acme.key": 1}'` keeps your own data on an item or comment.
   Namespace keys. On update, keys merge and `null` removes one.
 - A coding session is a checkout plus its terminals in herdr-core: an

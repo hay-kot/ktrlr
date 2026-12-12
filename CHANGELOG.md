@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Features
+
+- Every agent ktrlr starts has `KTRLR_VIEW`: `conversation` in the Conversation View, `terminal` in a session's terminal. Your own hooks, such as a claude SessionStart hook, can use it to add context for one view only.
+
 ## [0.1.281] - 2026-12-12
 
 ### Sessions

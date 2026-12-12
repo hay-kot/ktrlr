@@ -100,10 +100,30 @@ Each `ktrlr-*` config skill is a section of the [App and mod guide](../docs/guid
 
 ## Run ktrl from a session
 
-Every terminal of a session has two variables:
+Every terminal of a session has these variables:
 
 - `KTRLR_SESSION`: the session's id with its machine, such as `local/s-1a2b`. Commands that act for "me" use it: `task next --assign`, `ask create`, `drive init`, `drive show`, `review put`.
 - `KTRLR_TOKEN`: proves the call comes from that session's terminal. `ktrl session end` needs it.
+- `KTRLR_VIEW`: `terminal`. The agent the Conversation View starts gets `KTRLR_VIEW=conversation` instead, with the same `KTRLR_SESSION`.
+
+`KTRLR_VIEW` lets your own hooks add context for one view. ktrlr only sets it. This claude SessionStart hook in `~/.claude/settings.json` prints a file into the conversation only in the Conversation View:
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ \"$KTRLR_VIEW\" = conversation ] && cat ~/.claude/conversation-view.md || true"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
 
 Ids name their machine: `box/t-1a2b` is a task on `box`. A qualified id runs the command on that machine. A bare id means this machine. Lists merge every machine. Create commands take `--machine`.
 

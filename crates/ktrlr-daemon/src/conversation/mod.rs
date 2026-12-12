@@ -1026,6 +1026,12 @@ fn read_history(inner: &Arc<Inner>, slot: &Slot, agent: Agent) {
     }
 }
 
+/// The variables of every process the Conversation View starts for an agent (its turns, history reads and summaries):
+/// the session it acts for, and `KTRLR_VIEW=conversation`.
+fn agent_env(inner: &Inner, session: &Session) -> [(&'static str, String); 2] {
+    [("KTRLR_SESSION", format!("{}/{}", inner.machines.machine_id, session.id)), (agent_sessions::VIEW_ENV, "conversation".to_owned())]
+}
+
 /// How long a read waits for codex to start and answer `thread/read`.
 const HISTORY_DEADLINE: Duration = Duration::from_secs(15);
 
@@ -1040,7 +1046,7 @@ fn codex_history(inner: &Arc<Inner>, session: &Session, command: &str) -> Result
     let argv = agent_sessions::command_argv(&agent_sessions::login_shell(), &codex::line(&command));
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]).current_dir(&session.path).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-    cmd.env("KTRLR_SESSION", format!("{}/{}", inner.machines.machine_id, session.id));
+    cmd.envs(agent_env(inner, session));
     let mut child = spawn::spawn(&mut cmd).map_err(|e| format!("cannot start {}: {e}", program(&command)))?;
     let stdin = child.stdin.take().expect("stdin is piped");
     let stdout = child.stdout.take().expect("stdout is piped");
@@ -2057,7 +2063,7 @@ fn ensure_process(inner: &Arc<Inner>, slot: &Slot, agent: Agent) -> Result<Input
     let argv = agent_sessions::command_argv(&agent_sessions::login_shell(), &line);
     let prepare = |cmd: &mut Command| {
         cmd.current_dir(&session.path);
-        cmd.env("KTRLR_SESSION", format!("{}/{}", inner.machines.machine_id, session.id));
+        cmd.envs(agent_env(inner, session));
         cmd.envs(crate::plugin_bindings::session_env(inner, session));
     };
     let cannot_start = |e: std::io::Error| RpcError::new(ErrorKind::Unavailable, format!("cannot start {}: {e}", program(command)));
