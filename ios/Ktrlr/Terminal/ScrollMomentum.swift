@@ -26,6 +26,12 @@ struct ScrollMomentum {
     }
 
     mutating func stop() { velocity = 0 }
+
+    /// A coast ends at the scrollback's ends. A program that takes the wheel has no ends the view can see (its scrollbar stays
+    /// at offset 0), so there the coast runs until it decays.
+    static func reachedEnd(appScrolls: Bool, atTop: Bool, atBottom: Bool) -> Bool {
+        !appScrolls && (atTop || atBottom)
+    }
 }
 
 /// Points of drag to whole lines, keeping the part of a line that is left over for the next call.

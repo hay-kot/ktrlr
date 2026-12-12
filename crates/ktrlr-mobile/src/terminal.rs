@@ -180,6 +180,9 @@ pub struct TermFrame {
     pub dirty: Vec<TermRow>,
     pub cursor: TermCursor,
     pub scrollbar: TermScrollbar,
+    /// The program takes the wheel (mouse tracking, or the alternate screen), so there is no scrollback to drag through and the
+    /// scrollbar says nothing about where the view is.
+    pub app_scrolls: bool,
     pub theme_bg: u32,
     pub selection: Option<TermSelection>,
     /// Set when the program changed it since the last frame.
@@ -193,7 +196,7 @@ enum Event {
     Key(TermKey),
     Text(String),
     Paste(String),
-    Scroll(i32),
+    Scroll { rows: i32, at: TermCell },
     ScrollToBottom,
     Select { from: TermCell, to: TermCell },
     SelectWord(TermCell),
@@ -283,9 +286,11 @@ impl Terminal {
         let _ = self.events.send(Event::Paste(text));
     }
 
-    /// Positive rows show older output.
-    pub fn scroll(&self, rows: i32) {
-        let _ = self.events.send(Event::Scroll(rows));
+    /// Scrolls like a wheel turn over the visible cell `at`; positive rows show older output. On the primary screen that moves
+    /// the viewport through the scrollback. A program that tracks the mouse gets wheel reports, and one on the alternate screen
+    /// without mouse tracking gets arrow keys, as on the desktop (`Terminal::scroll` in `src/terminal.rs`).
+    pub fn scroll(&self, rows: i32, at: TermCell) {
+        let _ = self.events.send(Event::Scroll { rows, at });
     }
 
     pub fn scroll_to_bottom(&self) {
@@ -337,6 +342,7 @@ impl TermFrame {
             dirty: Vec::new(),
             cursor: TermCursor { visible: false, col: 0, row: 0, shape: TermCursorShape::Block, color: 0 },
             scrollbar: TermScrollbar { total: 0, offset: 0, len: 0 },
+            app_scrolls: false,
             theme_bg: 0,
             selection: None,
             title: None,
@@ -423,10 +429,13 @@ impl Actor {
                     let bytes = self.vt.paste_bytes(&text);
                     self.type_bytes(&bytes);
                 }
-                Event::Scroll(rows) => {
-                    self.vt.scroll_viewport(-(rows as isize));
-                    self.changed();
-                }
+                Event::Scroll { rows, at } => match wheel_input(&mut self.vt, rows, at, self.cell) {
+                    Some(bytes) => self.core.input(self.channel, &bytes),
+                    None => {
+                        self.vt.scroll_viewport(-(rows as isize));
+                        self.changed();
+                    }
+                },
                 Event::ScrollToBottom => {
                     self.vt.scroll_to_bottom();
                     self.changed();
@@ -547,10 +556,42 @@ impl Actor {
             dirty,
             cursor: cursor(frame.cursor),
             scrollbar: TermScrollbar { total: scrollbar.total, offset: scrollbar.offset, len: scrollbar.len },
+            app_scrolls: wheel_goes_to_program(&self.vt),
             theme_bg: pack(frame.bg),
             selection: self.vt.selection_positions().map(|s| viewport_selection(s, scrollbar.offset)),
             title: self.vt.take_title(),
         }
+    }
+}
+
+fn wheel_goes_to_program(vt: &Vt) -> bool {
+    vt.mouse_tracking() || vt.alt_screen()
+}
+
+/// The bytes a wheel turn of `rows` sends to the program, or None when the terminal scrolls its own history. Mouse tracking
+/// wins over the alternate screen, and Shift is never held on a phone, so the desktop's override does not apply.
+fn wheel_input(vt: &mut Vt, rows: i32, at: TermCell, cell: (u32, u32)) -> Option<Vec<u8>> {
+    let up = rows > 0;
+    let count = rows.unsigned_abs() as usize;
+    if vt.mouse_tracking() {
+        let (cell_w, cell_h) = (cell.0 as f32, cell.1 as f32);
+        let (x, y) = ((f32::from(at.col) + 0.5) * cell_w, (f32::from(at.row) + 0.5) * cell_h);
+        let size = (u32::from(vt.cols), u32::from(vt.rows), cell_w, cell_h);
+        let button = if up { GHOSTTY_MOUSE_BUTTON_FOUR } else { GHOSTTY_MOUSE_BUTTON_FIVE };
+        let mut out = Vec::new();
+        for _ in 0..count {
+            out.extend(vt.encode_mouse(GHOSTTY_MOUSE_ACTION_PRESS, Some(button), 0, x, y, size, false));
+        }
+        Some(out)
+    } else if vt.alt_screen() {
+        let key = if up { GHOSTTY_KEY_ARROW_UP } else { GHOSTTY_KEY_ARROW_DOWN };
+        let mut out = Vec::new();
+        for _ in 0..count {
+            out.extend(vt.encode_key(key, 0, 0, None, None));
+        }
+        Some(out)
+    } else {
+        None
     }
 }
 
@@ -771,6 +812,48 @@ mod tests {
         let after = vt.frame();
         assert_eq!(after.bg, Rgb(0xff, 0xff, 0xff));
         assert_eq!(after.rows[0][0].fg, Rgb(0xc6, 0x2a, 0x2a));
+    }
+
+    const CELL: (u32, u32) = (10, 20);
+
+    fn at(col: u16, row: u16) -> TermCell {
+        TermCell { col, row }
+    }
+
+    #[test]
+    fn the_primary_screen_scrolls_its_own_history() {
+        let mut vt = vt();
+        assert_eq!(wheel_input(&mut vt, 3, at(0, 0), CELL), None);
+        assert!(!wheel_goes_to_program(&vt));
+    }
+
+    #[test]
+    fn the_alternate_screen_gets_arrow_keys_one_per_row() {
+        let mut vt = vt();
+        vt.write(b"\x1b[?1049h");
+        assert!(wheel_goes_to_program(&vt));
+        assert_eq!(wheel_input(&mut vt, 2, at(0, 0), CELL).unwrap(), b"\x1b[A\x1b[A");
+        assert_eq!(wheel_input(&mut vt, -1, at(0, 0), CELL).unwrap(), b"\x1b[B");
+        vt.write(b"\x1b[?1h");
+        assert_eq!(wheel_input(&mut vt, 1, at(0, 0), CELL).unwrap(), b"\x1bOA", "application cursor keys");
+    }
+
+    #[test]
+    fn a_program_that_tracks_the_mouse_gets_wheel_reports_at_the_touched_cell() {
+        let mut vt = vt();
+        vt.write(b"\x1b[?1000h\x1b[?1006h");
+        assert!(wheel_goes_to_program(&vt));
+        assert_eq!(wheel_input(&mut vt, 2, at(4, 2), CELL).unwrap(), b"\x1b[<64;5;3M\x1b[<64;5;3M");
+        assert_eq!(wheel_input(&mut vt, -1, at(0, 0), CELL).unwrap(), b"\x1b[<65;1;1M");
+    }
+
+    #[test]
+    fn mouse_tracking_wins_over_the_alternate_screen_and_ends_with_the_program() {
+        let mut vt = vt();
+        vt.write(b"\x1b[?1049h\x1b[?1000h\x1b[?1006h");
+        assert_eq!(wheel_input(&mut vt, 1, at(0, 0), CELL).unwrap(), b"\x1b[<64;1;1M");
+        vt.write(b"\x1b[?1000l\x1b[?1049l");
+        assert_eq!(wheel_input(&mut vt, 1, at(0, 0), CELL), None);
     }
 
     fn key(key: TermKeyCode, ctrl: bool) -> TermKey {

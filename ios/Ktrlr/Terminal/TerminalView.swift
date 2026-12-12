@@ -30,6 +30,8 @@ final class TerminalView: UIView {
     var cursor: TermCursor?
     var selection: TermSelection?
     var scrollbar = TermScrollbar(total: 0, offset: 0, len: 0)
+    var appScrolls = false
+    var scrollCell = TermCell(col: 0, row: 0)
     var fitted = Fit()
     var fetching = false
     var wantsAnotherFrame = false
@@ -293,6 +295,7 @@ final class TerminalView: UIView {
         cursor = frame.cursor.visible ? frame.cursor : nil
         if let new = cursor { invalidate(row: Int(new.row)) }
         scrollbar = frame.scrollbar
+        appScrolls = frame.appScrolls
         selection = frame.selection
         updateJumpButton()
         updateHandles()
@@ -326,7 +329,7 @@ final class TerminalView: UIView {
         }
     }
 
-    var isScrolledUp: Bool { scrollbar.offset + scrollbar.len < scrollbar.total }
+    var isScrolledUp: Bool { !appScrolls && scrollbar.offset + scrollbar.len < scrollbar.total }
 
     private func updateJumpButton() {
         setPresent(jumpButton, isScrolledUp)

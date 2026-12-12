@@ -115,6 +115,13 @@ final class HardwareKeysTests: XCTestCase {
 }
 
 final class ScrollMomentumTests: XCTestCase {
+    func testACoastOverAProgramThatTakesTheWheelIgnoresTheScrollbarEnds() {
+        XCTAssertTrue(ScrollMomentum.reachedEnd(appScrolls: false, atTop: true, atBottom: false))
+        XCTAssertTrue(ScrollMomentum.reachedEnd(appScrolls: false, atTop: false, atBottom: true))
+        XCTAssertFalse(ScrollMomentum.reachedEnd(appScrolls: false, atTop: false, atBottom: false))
+        XCTAssertFalse(ScrollMomentum.reachedEnd(appScrolls: true, atTop: true, atBottom: true))
+    }
+
     func testASlowReleaseDoesNotCoast() {
         XCTAssertFalse(ScrollMomentum(velocity: 10).isMoving)
     }

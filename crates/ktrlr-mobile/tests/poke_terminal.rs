@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 const SESSION: &str = "ktrlr-poke-test-rust";
 const POLISH_SESSION: &str = "ktrlr-poke-t-polish";
+const WHEEL_SESSION: &str = "ktrlr-poke-t-wheel";
 const RESTORE_SESSION: &str = "ktrlr-poke-t-restore";
 const PATIENCE: Duration = Duration::from_secs(90);
 
@@ -141,7 +142,7 @@ fn a_fixture_terminal_shows_colours_and_scrollback_and_takes_a_key() {
     let frame = phone.screen.last.as_ref().unwrap();
     assert!(frame.scrollbar.total > frame.rows as u64, "the 300 history lines are kept as scrollback: {:?}", (frame.scrollbar.total, frame.rows));
 
-    phone.terminal.scroll(10);
+    phone.terminal.scroll(10, TermCell { col: 0, row: 0 });
     phone.wait_for("scrolled history", |screen| screen.last.as_ref().is_some_and(|f| f.scrollbar.offset + f.scrollbar.len < f.scrollbar.total));
     phone.terminal.scroll_to_bottom();
     phone.wait_for("the bottom again", |screen| screen.contains_row("2. Catalog first"));
@@ -156,6 +157,57 @@ fn a_fixture_terminal_shows_colours_and_scrollback_and_takes_a_key() {
 
     phone.terminal.close();
     core.kill(&address).expect("end the fixture terminal");
+}
+
+/// Prints what the program reads after it asks for the alternate screen (and mouse reports when MOUSE is set).
+const WHEEL_FIXTURE: &str = r#"
+for i in $(seq 1 100); do echo "history line $i"; done
+printf '\033[?1049h'
+if [ -n "$MOUSE" ]; then printf '\033[?1000h\033[?1006h'; fi
+printf 'WHEEL-READY\n'
+IFS= read -rsn "$COUNT" input
+printf 'GOT:%s\n' "$(printf %s "$input" | od -An -c | tr -d ' \n' | sed 's/033//g;s/<//g;s/;/,/g')"
+sleep 120
+"#;
+
+fn open_wheel_terminal(core: &Arc<Core>, session: &str, mouse: bool) -> (Phone, String) {
+    let mut spec = RunSpec::new(vec!["bash".into(), "-c".into(), WHEEL_FIXTURE.into()]);
+    spec.size = Some((60, 20));
+    spec.env.insert("COUNT".into(), if mouse { "20" } else { "9" }.into());
+    if mouse {
+        spec.env.insert("MOUSE".into(), "1".into());
+    }
+    let address = core.run(&spec).unwrap_or_else(|e| panic!("start the wheel fixture in {session}: {e}"));
+    let (dirty_tx, dirty) = mpsc::channel();
+    let (closed_tx, closed) = mpsc::channel();
+    let listener = Arc::new(Listener { dirty: Mutex::new(dirty_tx), closed: Mutex::new(closed_tx) });
+    let terminal = Terminal::open(core.clone(), &address, 40, 15, &support::hive_palette(), listener).expect("attach");
+    let mut phone = Phone { terminal, dirty, closed, screen: Screen::default() };
+    phone.wait_for("the program on the alternate screen", |screen| screen.contains_row("WHEEL-READY"));
+    (phone, address)
+}
+
+/// A program on the alternate screen has no scrollback to drag through, so the wheel reaches it as arrow keys, or as wheel
+/// reports once it tracks the mouse, as on the desktop.
+#[test]
+fn the_wheel_reaches_a_program_on_the_alternate_screen_as_arrows_or_mouse_reports() {
+    let _stop = StopScratchCore(WHEEL_SESSION);
+    let core = Core::connect(hc_command(WHEEL_SESSION), ConnectOptions { hello_timeout: Some(Duration::from_secs(30)) }).expect("connect to the scratch core");
+
+    let (mut arrows, address) = open_wheel_terminal(&core, WHEEL_SESSION, false);
+    assert!(arrows.screen.last.as_ref().unwrap().app_scrolls);
+    arrows.terminal.scroll(2, TermCell { col: 3, row: 3 });
+    arrows.terminal.scroll(-1, TermCell { col: 3, row: 3 });
+    arrows.wait_for("two ups and a down as arrow keys", |screen| screen.contains_row("GOT:[A[A[B"));
+    arrows.terminal.close();
+    core.kill(&address).expect("end the arrow fixture");
+
+    let (mut mouse, address) = open_wheel_terminal(&core, WHEEL_SESSION, true);
+    mouse.terminal.scroll(1, TermCell { col: 3, row: 2 });
+    mouse.terminal.scroll(-1, TermCell { col: 3, row: 2 });
+    mouse.wait_for("a wheel up and a wheel down report at the cell", |screen| screen.contains_row("GOT:[64,4,3M[65,4,3M"));
+    mouse.terminal.close();
+    core.kill(&address).expect("end the mouse fixture");
 }
 
 const POLISH_FIXTURE: &str = r#"
@@ -216,7 +268,7 @@ fn selection_copies_text_scrollback_stays_put_and_a_resize_changes_the_grid() {
     phone.wait_for("the cleared selection", |screen| screen.last.as_ref().is_some_and(|f| f.selection.is_none()));
     assert_eq!(phone.terminal.selection_text(), None);
 
-    phone.terminal.scroll(30);
+    phone.terminal.scroll(30, TermCell { col: 0, row: 0 });
     phone.wait_for("scrolled history", |screen| screen.last.as_ref().is_some_and(|f| f.scrollbar.offset + f.scrollbar.len < f.scrollbar.total));
     let before = phone.screen.last.as_ref().unwrap().scrollbar.offset;
     let total = phone.screen.last.as_ref().unwrap().scrollbar.total;

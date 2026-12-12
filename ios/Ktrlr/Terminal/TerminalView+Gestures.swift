@@ -25,6 +25,7 @@ extension TerminalView: UIGestureRecognizerDelegate, @preconcurrency UIEditMenuI
             stopMomentum()
             lineAccumulator.reset()
         case .changed:
+            scrollCell = cell(at: pan.location(in: self))
             scroll(byPoints: pan.translation(in: self).y)
             pan.setTranslation(.zero, in: self)
         case .ended:
@@ -37,7 +38,7 @@ extension TerminalView: UIGestureRecognizerDelegate, @preconcurrency UIEditMenuI
     /// Dragging down pulls older output into view.
     private func scroll(byPoints points: CGFloat) {
         let lines = lineAccumulator.lines(adding: points, lineHeight: metrics.cellHeight)
-        if lines != 0 { terminal?.scroll(rows: Int32(clamping: lines)) }
+        if lines != 0 { terminal?.scroll(rows: Int32(clamping: lines), at: scrollCell) }
     }
 
     private func startMomentum(velocity: CGFloat) {
@@ -56,7 +57,7 @@ extension TerminalView: UIGestureRecognizerDelegate, @preconcurrency UIEditMenuI
         scroll(byPoints: points)
         let atTop = scrollbar.offset == 0 && momentum.velocity > 0
         let atBottom = !isScrolledUp && momentum.velocity < 0
-        if !momentum.isMoving || atTop || atBottom { stopMomentum() }
+        if !momentum.isMoving || ScrollMomentum.reachedEnd(appScrolls: appScrolls, atTop: atTop, atBottom: atBottom) { stopMomentum() }
     }
 
     func stopMomentum() {
