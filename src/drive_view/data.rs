@@ -604,6 +604,16 @@ pub trait Backend: Send + Sync + 'static {
         let _ = (project, path);
         Err(no_daemon())
     }
+    /// A window of a CSV or TSV file (`drive.table`).
+    fn table(&self, project: &str, path: &str, ask: &super::table::Ask) -> Result<super::table::Reply, ReadError> {
+        let _ = (project, path, ask);
+        Err(ReadError::Other(no_daemon().message))
+    }
+    /// A page of a file's raw text from byte `offset` (`drive.read` with offset): the text and the file's size.
+    fn read_page(&self, project: &str, path: &str, offset: u64, length: u64) -> Result<(String, u64), ReadError> {
+        let _ = (project, path, offset, length);
+        Err(ReadError::Other(no_daemon().message))
+    }
     /// The documents of `project` that match `query`, best first.
     fn search(&self, project: &str, query: &str) -> Result<Found, ReadError> {
         let _ = (project, query);
@@ -787,6 +797,15 @@ impl Backend for DaemonBackend {
             ErrorKind::NotFound => ReadError::NotFound(e.message),
             _ => ReadError::Other(e.message),
         })
+    }
+
+    fn table(&self, project: &str, path: &str, ask: &super::table::Ask) -> Result<super::table::Reply, ReadError> {
+        crate::daemon::call("drive.table", ask.params(project, path)).map(|v| super::table::Reply::from_json(&v)).map_err(read_error)
+    }
+
+    fn read_page(&self, project: &str, path: &str, offset: u64, length: u64) -> Result<(String, u64), ReadError> {
+        let reply = crate::daemon::call("drive.read", json!({ "project": project, "path": path, "offset": offset, "length": length })).map_err(read_error)?;
+        Ok((reply["body"].as_str().unwrap_or_default().to_owned(), reply["size"].as_u64().unwrap_or_default()))
     }
 
     fn mkdir(&self, project: &str, path: &str) -> Result<Vec<String>, WriteError> {

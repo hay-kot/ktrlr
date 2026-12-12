@@ -20,6 +20,7 @@ mod memory_form;
 mod memory_query;
 mod picture;
 mod search;
+mod table;
 mod upload;
 pub mod web;
 mod words;
@@ -63,6 +64,9 @@ const TREE: Spec = Spec { key: "drive.tree", side: Side::Left, default: Size::Px
 const TOP_BAR_HEIGHT: f32 = crate::ui::shell::BAR;
 /// The note above an HTML document's source, a fixed row so the source never moves under it.
 const NOTE_ROW_HEIGHT: f32 = 30.0;
+/// The raw text a table's Text view shows: one `drive.read` page.
+const TEXT_PAGE: u64 = 2 * 1024 * 1024;
+const TABLE_FILTER_WIDTH: f32 = 180.0;
 /// How many files the tree's Recent section lists.
 const RECENT: usize = 8;
 /// Well inside `file.watch`'s ten-minute lease, so one late renewal does not end the watch.
@@ -145,6 +149,10 @@ pub struct DriveView {
     comments: comments::Comments,
     /// A file that is not Markdown, by its path: a new path gets a new editor, for its language.
     code: Option<(String, Entity<gpui_base::input::EditorState>)>,
+    /// The open CSV or TSV file's table.
+    table: Option<Entity<table::TableView>>,
+    /// The open table shown as its raw text instead, by path, and the file's size.
+    table_text: Option<(String, u64)>,
     picker: Entity<Select>,
     menu: Option<OpenMenu>,
     /// The top bar's item that shows its confirmation (`Copied`, `Saved`) for a moment after a pick.
@@ -361,6 +369,8 @@ impl DriveView {
             find: None,
             comments: comments::Comments::new(),
             code: None,
+            table: None,
+            table_text: None,
             picker,
             menu: None,
             flash: None,
@@ -528,6 +538,8 @@ impl DriveView {
             self.find = None;
             self.forget_comments(cx);
             self.code = None;
+            self.table = None;
+            self.table_text = None;
             self.web = None;
             self.fill_picker(cx);
             self.load_entries(window, cx);
@@ -595,6 +607,9 @@ impl DriveView {
             self.reveal_open_document();
         }
         self.document_seen = crate::daemon::drive_document_changes(&project, &path);
+        if table::is_table(&path) && data::parse_file_folder(&project).is_none() {
+            return self.read_table(project, path, window, cx);
+        }
         let (asked_project, asked_path) = (project.clone(), path.clone());
         self.load(
             window,
@@ -629,10 +644,127 @@ impl DriveView {
         cx.notify();
     }
 
+    /// Opens a CSV or TSV file as a table: the first answer has the first screen of cells. A read again after the file
+    /// changed keeps the table and its scroll, and gives it the new first screen.
+    fn read_table(&mut self, project: String, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        let (asked_project, asked_path) = (project.clone(), path.clone());
+        self.load(
+            window,
+            cx,
+            move |b| match b.table(&project, &path, &table::first_ask()) {
+                Err(ReadError::NotFound(_)) if matches!(b.list(&project), Ok(entries) if entries.iter().all(|e| e.path != path)) => Err(None),
+                other => other.map_err(Some),
+            },
+            move |this, result, window, cx| {
+                if this.project.as_deref() != Some(&asked_project) || this.path.as_deref() != Some(&asked_path) {
+                    return;
+                }
+                match result {
+                    Err(None) => return this.document_gone(asked_project, asked_path, window, cx),
+                    Ok(reply) => {
+                        this.show_table(asked_project.clone(), asked_path.clone(), reply, window, cx);
+                        this.sync_comments(window, cx);
+                    }
+                    Err(Some(e)) => {
+                        this.document = Some(Load::Failed(e.message().to_owned().into()));
+                        this.forget_comments(cx);
+                    }
+                }
+                cx.emit(DriveEvent::Opened { project: asked_project, path: Some(asked_path), title: this.title() });
+                cx.notify();
+            },
+        );
+        cx.notify();
+    }
+
+    fn show_table(&mut self, project: String, path: String, reply: table::Reply, window: &mut Window, cx: &mut Context<Self>) {
+        self.web = None;
+        self.markdown = None;
+        self.markdown_watch = None;
+        let changed = !matches!(&self.document, Some(Load::Ready(d)) if d.project == project && d.path == path && d.modified == reply.modified);
+        let doc = Document { project: project.clone(), path: path.clone(), kind: Kind::Other, title: None, front_matter: None, body: String::new(), modified: reply.modified.clone(), pixels: None };
+        match self.table.clone().filter(|t| t.read(cx).project() == project && t.read(cx).path() == path) {
+            Some(shown) => {
+                if changed {
+                    shown.update(cx, |t, cx| t.reload(reply, cx));
+                    if self.table_text.is_some() {
+                        self.show_table_text(true, window, cx);
+                    }
+                }
+            }
+            None => {
+                let backend = self.backend.clone();
+                self.table = Some(cx.new(|cx| table::TableView::new(backend, project, path, reply, window, cx)));
+                self.table_text = None;
+                self.code = None;
+            }
+        }
+        self.document = Some(Load::Ready(doc));
+    }
+
+    /// Shows the open table as its raw text (its first page, at most 2 MiB), or as the table again.
+    fn show_table_text(&mut self, text: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(shown) = self.table.clone() else { return };
+        if !text {
+            self.table_text = None;
+            return cx.notify();
+        }
+        let (project, path) = (shown.read(cx).project().to_owned(), shown.read(cx).path().to_owned());
+        self.table_text = Some((path.clone(), 0));
+        self.code = None;
+        let asked = path.clone();
+        self.load(
+            window,
+            cx,
+            move |b| b.read_page(&project, &path, 0, TEXT_PAGE),
+            move |this, result, window, cx| {
+                if this.table_text.as_ref().is_none_or(|(p, _)| *p != asked) {
+                    return;
+                }
+                let (text, size) = match result {
+                    Ok(page) => page,
+                    Err(e) => (e.message().to_owned(), 0),
+                };
+                this.table_text = Some((asked.clone(), size));
+                this.code = Some((asked.clone(), code::code_state(&text, &asked, window, cx)));
+                cx.notify();
+            },
+        );
+        cx.notify();
+    }
+
+    /// The table's controls for the top bar: what it holds, its filter, and Table or Text.
+    fn table_controls(&self, table: &Entity<table::TableView>, cx: &mut Context<Self>) -> AnyElement {
+        let text = self.table_text.is_some();
+        let status = table.read(cx).status();
+        let mode = |id: &'static str, label: &'static str, on: bool, to_text: bool| {
+            ui::segment(id, label, None, on).debug_selector(move || id.into()).on_click(cx.listener(move |this, _, window, cx| this.show_table_text(to_text, window, cx)))
+        };
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(z(12.0))
+            .child(div().flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).debug_selector(|| "drive-table-status".into()).child(status))
+            .when(!text, |d| d.child(div().w(z(TABLE_FILTER_WIDTH)).child(ui::search_field(table.read(cx).filter_input()))))
+            .child(ui::segmented().child(mode("drive-table-mode-table", "Table", !text, false)).child(mode("drive-table-mode-text", "Text", text, true)))
+            .into_any_element()
+    }
+
+    /// The table of the shown document, when it is one.
+    fn shown_table(&self, doc: &Document, cx: &App) -> Option<Entity<table::TableView>> {
+        self.table.clone().filter(|t| {
+            let t = t.read(cx);
+            t.project() == doc.project && t.path() == doc.path
+        })
+    }
+
     fn document_gone(&mut self, project: String, path: String, window: &mut Window, cx: &mut Context<Self>) {
         self.path = None;
         self.document = None;
         self.markdown = None;
+        self.table = None;
+        self.table_text = None;
         self.code = None;
         self.web = None;
         self.forget_comments(cx);
@@ -2211,9 +2343,11 @@ impl DriveView {
                 None => html_source(doc, self.code.as_ref().map(|(_, state)| state), cx),
             },
             (Kind::Image, _) => self.render_picture(doc, cx),
-            (Kind::Other, _) => match &self.code {
-                Some((_, state)) => code::code_view(state, cx).into_any_element(),
-                None => div().into_any_element(),
+            (Kind::Other, _) => match (self.shown_table(doc, cx), &self.table_text, &self.code) {
+                (Some(table), None, _) => table.into_any_element(),
+                (Some(_), Some((_, size)), code) => table_text(*size, code.as_ref().map(|(_, state)| state), cx),
+                (None, _, Some((_, state))) => code::code_view(state, cx).into_any_element(),
+                (None, _, None) => div().into_any_element(),
             },
             (Kind::Markdown, Some(state)) => {
                 let this = cx.weak_entity();
@@ -2249,6 +2383,10 @@ impl DriveView {
         };
         // A linked file is no Drive document either, so it takes no comments.
         let controls = self.file.is_none().then(|| self.render_comment_controls(doc, cx));
+        let controls = match self.shown_table(doc, cx) {
+            Some(table) => Some(div().flex().flex_none().items_center().gap(z(12.0)).child(self.table_controls(&table, cx)).children(controls).into_any_element()),
+            None => controls,
+        };
         let controls = match (doc.kind, doc.pixels) {
             (Kind::Image, Some(pixels)) => Some(div().flex().flex_none().items_center().gap(z(12.0)).child(self.render_zoom_controls(pixels, cx)).children(controls).into_any_element()),
             _ => controls,
@@ -2310,6 +2448,32 @@ fn header(doc: &Document) -> reader::Header {
         title: title_of(doc).filter(|t| !starts_with_heading(&doc.body, t)),
         updated: Some(crate::ui::time::local_date_time(&doc.modified)).filter(|t| !t.is_empty()),
         rows: reader::front_matter_rows(doc.front_matter.as_ref()),
+    }
+}
+
+/// A table's raw text: its first page in the code view, under a note when the file is larger than the page.
+fn table_text(size: u64, code: Option<&Entity<gpui_base::input::EditorState>>, cx: &mut App) -> AnyElement {
+    let note = (size > TEXT_PAGE).then(|| {
+        div().flex().flex_none().items_center().h(z(NOTE_ROW_HEIGHT)).px(z(16.0)).border_b_1().border_color(c("border")).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(format!(
+            "Showing the first {} of {}. The table shows every row.",
+            bytes_text(TEXT_PAGE),
+            bytes_text(size)
+        ))
+    });
+    let source = match code {
+        Some(state) => code::code_view(state, cx).into_any_element(),
+        None => ui::empty_state(ui::load::LOADING, None).into_any_element(),
+    };
+    div().flex().flex_col().size_full().children(note).child(div().flex_1().min_h_0().child(source)).into_any_element()
+}
+
+/// A size in bytes as people read it: 2 MB, 609 MB, 1.2 GB.
+fn bytes_text(n: u64) -> String {
+    const MB: f64 = 1024.0 * 1024.0;
+    match n as f64 {
+        b if b >= MB * 1024.0 => format!("{:.1} GB", b / MB / 1024.0),
+        b if b >= MB => format!("{:.0} MB", b / MB),
+        b => format!("{:.0} KB", (b / 1024.0).max(1.0)),
     }
 }
 

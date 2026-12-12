@@ -456,7 +456,7 @@ milliseconds: ask again before a `shot`.
 A file anywhere on a machine opens in a Drive reader tab from its link,
 `ktrlr://file/<machine>/<absolute path>` (`local` is this computer, each segment
 %-encoded): `ktrlr do link.open --url ktrlr://file/box/home/me/notes/plan.md`. The
-app reads it through that machine's daemon. A tab that shows it already comes forward.
+app reads it through that machine's daemon. A tab that shows it already comes forward. A `.csv` or `.tsv` file opens as a table that reads only the rows on screen, at any size (`ktrl drive table` reads the same).
 
 A Drive row has a menu (right click, the "..." at its end, or More actions in the reader's top
 bar) with New folder here, Rename (F2), Move to (a folder list; a person also drags a row onto a folder, with Undo in the toast; files dropped from Finder or pasted with Cmd+V are copied in through `drive.upload`), Edit tags (`drive.edit {id}`, id `<project id>/<path>`; tagged items list in Code's Drive section, `{"view": "drive-panel"}`), Reveal, Copy path, Send to agent (a document) and Delete; More actions also has Copy as Markdown and Save as Markdown for a Markdown

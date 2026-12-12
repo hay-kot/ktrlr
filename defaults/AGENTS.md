@@ -1164,6 +1164,23 @@ The main ones:
   `pane`: a Drive pane id, default the first Drive pane on screen with an HTML
   document) and answers `{snapshot: out}`, or fails with "no HTML document on
   screen". Overlays and the pane's chrome are not in it.
+  A `.csv` or `.tsv` file opens as a table: a sticky header, row numbers,
+  column widths from a sample of the file, numbers right-aligned, and a cell's
+  newlines shown as ↵. The document's machine reads only the rows on screen
+  (`drive.table`), so a file of any size opens at once and scrolls in both
+  directions while the machine indexes it in the background; the top bar counts
+  the rows read so far ("Reading... 120,000 rows"), then the total. The top bar
+  has a Filter field (rows whose text contains it) and Table and Text (Text
+  shows the raw file, its first 2 MiB). A click on a header sorts by that column
+  (ascending, descending, off; numbers when every cell is one); sort and filter
+  are built on the machine, and the old order stays on screen until the new one
+  is ready. Drag a header's right edge to size a column, double-click it for the
+  sampled width again. Click, Shift+click or drag selects cells (a row number
+  selects rows, a header the column); arrows move, Shift extends, Cmd+arrows go
+  to an edge, Home and End to the row's ends, Page Up and Page Down by a screen,
+  Cmd+A selects all, Cmd+C copies the selection as tab-separated text (at most
+  10,000 rows), Cmd+F goes to the filter, and Enter or a double-click shows the
+  cell in full with a Copy button.
   A top-level ```` ```mermaid ```` fence in a Markdown document (column 1; one inside a
   list or a quote stays code) draws as a diagram card in the reader, in place:
   a bordered card with a dotted grid and the diagram centered at 100% (fitted to

@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Drive
+
+#### Features
+
+- A CSV or TSV file in Drive opens as a table instead of plain text. Files of any size open at once and scroll smoothly in both directions: the machine that holds the file reads only the rows on screen and counts the rest in the background. The table has a sticky header, row numbers, columns sized from the file that you can drag wider, sort by a header click, a filter field, cell selection with Cmd+C to copy as tab-separated text, Enter to see a long cell in full, and a Text switch back to the raw file. Quoted fields with commas or line breaks, tab and semicolon files, and UTF-8 with a BOM all read correctly. `ktrl drive table` reads the same windows from the CLI.
+
 ### CLI
 
 #### Improvements
