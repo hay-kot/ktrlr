@@ -104,7 +104,7 @@ struct Composer: View {
             .fileImporter(isPresented: $showFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
                 switch result {
                 case .success(let urls): Task { await tray.load(files: urls) }
-                case .failure(let error): tray.report(error.localizedDescription)
+                case .failure(let error): tray.report(error.plainText)
                 }
             }
     }

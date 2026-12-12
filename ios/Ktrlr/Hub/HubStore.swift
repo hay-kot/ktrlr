@@ -203,7 +203,7 @@ final class HubStore {
                 answerStates[item.id] = .failed(option: index, message: message)
             }
         } catch {
-            answerStates[item.id] = .failed(option: index, message: error.localizedDescription)
+            answerStates[item.id] = .failed(option: index, message: error.plainText)
         }
     }
 

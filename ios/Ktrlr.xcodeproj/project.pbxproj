@@ -77,6 +77,7 @@
 		A037DC49A88659BECDDC1520 /* NeedsYouTab.swift in Sources */ = {isa = PBXBuildFile; fileRef = B550EC826609F04572AC4D1E /* NeedsYouTab.swift */; };
 		A159DF0071CBCE32960164E7 /* StatusMark.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF2E0B7FE8AF87C1784477C6 /* StatusMark.swift */; };
 		A2B62D2F5BA0F5653FBD0446 /* LinkCapsule.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FA599053B8E104295CB9714 /* LinkCapsule.swift */; };
+		A3E04C54466DAACFDB96934E /* ErrorText.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCDFC1F67CC5D33D6521C98C /* ErrorText.swift */; };
 		A3E4ACC2A33547C454B8614B /* PokeUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE69F3E874515655ED691E74 /* PokeUITests.swift */; };
 		A4B78EED666F035BE25BD026 /* SessionChipTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EA06A72DDEF38C10AED7E56B /* SessionChipTests.swift */; };
 		A551924573C81125211FF79B /* HardwareKeys.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9560938959B71499C74D80F /* HardwareKeys.swift */; };
@@ -111,6 +112,7 @@
 		E80E9949C4D7985941439A57 /* ComposerPickersTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6E88E2695E83FB4DBEBB17A /* ComposerPickersTests.swift */; };
 		EB41FA150C7C5C6FADA44BAD /* DeviceRoute.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B2C9185D9DB150488B9624E /* DeviceRoute.swift */; };
 		EBFEDD583C3603B16A2E8D87 /* BannerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6AC56511F390A5CB5DCDB8A /* BannerView.swift */; };
+		F0EAA9546AEF3FE89F4B4FAE /* ErrorTextTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4CF8623CC5F86E6C31616D53 /* ErrorTextTests.swift */; };
 		F34323EC6D4D69584845C678 /* KexChip.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0B9E2A4A4301D6391E555C7A /* KexChip.swift */; };
 		F903BA64561D2DDD49DE7841 /* ChatUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 30A6AB7D1BFA63C38E343754 /* ChatUITests.swift */; };
 		FA9120F3AFA1424FB3D9A7AD /* AskDock.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC5D78DD3B4CA116059522B2 /* AskDock.swift */; };
@@ -170,6 +172,7 @@
 		478D94CE3797880207D51157 /* HostKeyFingerprint.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostKeyFingerprint.swift; sourceTree = "<group>"; };
 		47EFC8E9CC3FEE4DFB6EDE1D /* RuleEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RuleEditor.swift; sourceTree = "<group>"; };
 		480218415D3E42BC2774C85D /* KtrlrApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KtrlrApp.swift; sourceTree = "<group>"; };
+		4CF8623CC5F86E6C31616D53 /* ErrorTextTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ErrorTextTests.swift; sourceTree = "<group>"; };
 		4D42B8E135CBDAE27D17C39D /* HubCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HubCache.swift; sourceTree = "<group>"; };
 		4F0A4D23C6B945EB746502DC /* ChatScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatScreen.swift; sourceTree = "<group>"; };
 		52E8BB891892734C3B21BD0F /* AttachmentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachmentTests.swift; sourceTree = "<group>"; };
@@ -247,6 +250,7 @@
 		F5F73C077AF0B43E1A76CF0D /* NoDevice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoDevice.swift; sourceTree = "<group>"; };
 		F78A8C9E18655D1368FBFA5D /* HubNoData.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HubNoData.swift; sourceTree = "<group>"; };
 		FA765D3ADF2D7923A7180BAE /* Appearance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Appearance.swift; sourceTree = "<group>"; };
+		FCDFC1F67CC5D33D6521C98C /* ErrorText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ErrorText.swift; sourceTree = "<group>"; };
 		FF2E0B7FE8AF87C1784477C6 /* StatusMark.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusMark.swift; sourceTree = "<group>"; };
 		FF43C77E448EB96B00FB7352 /* MarkdownTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -274,6 +278,7 @@
 		0BD21A1C36EF3C61101AA33B /* Hub */ = {
 			isa = PBXGroup;
 			children = (
+				FCDFC1F67CC5D33D6521C98C /* ErrorText.swift */,
 				4D42B8E135CBDAE27D17C39D /* HubCache.swift */,
 				E3E74B6BA560B1BE7E4B9C79 /* HubClient.swift */,
 				F78A8C9E18655D1368FBFA5D /* HubNoData.swift */,
@@ -461,6 +466,7 @@
 				04EA19CBD773D4023AAEDC99 /* ComposerSnapshotTests.swift */,
 				ADE7B6FC6A870324161A2A57 /* CoreVersionTests.swift */,
 				E65124B27A9FE61016CF44C4 /* DeviceStoreTests.swift */,
+				4CF8623CC5F86E6C31616D53 /* ErrorTextTests.swift */,
 				E646793FAF2495789F768B25 /* HubStoreTests.swift */,
 				7752CECAFE0170BF115A81DC /* KeyBarTests.swift */,
 				20EE0C2633F4AB4BDCA4857D /* KeyStoreTests.swift */,
@@ -696,6 +702,7 @@
 				504D81E6F6C5AA3544348C16 /* ComposerSnapshotTests.swift in Sources */,
 				C0ABD37A50E3A2EE0FDECF8F /* CoreVersionTests.swift in Sources */,
 				DA79209FFFF822DA4036F21E /* DeviceStoreTests.swift in Sources */,
+				F0EAA9546AEF3FE89F4B4FAE /* ErrorTextTests.swift in Sources */,
 				BDAC01865FFCD8BB68F696C6 /* HubStoreTests.swift in Sources */,
 				491F13E031EBB7BD1ECF4AEE /* KeyBarTests.swift in Sources */,
 				9A471E74F4622E17780AB737 /* KeyStoreTests.swift in Sources */,
@@ -738,6 +745,7 @@
 				517BF9AD282366945A561F4A /* DeviceManager.swift in Sources */,
 				EB41FA150C7C5C6FADA44BAD /* DeviceRoute.swift in Sources */,
 				72E09E84DCB1F680691649E0 /* DeviceStore.swift in Sources */,
+				A3E04C54466DAACFDB96934E /* ErrorText.swift in Sources */,
 				0D23189E171D48D55D99558C /* FilterChips.swift in Sources */,
 				A551924573C81125211FF79B /* HardwareKeys.swift in Sources */,
 				E378AADF001F4D2474BE5199 /* HostKeyFingerprint.swift in Sources */,

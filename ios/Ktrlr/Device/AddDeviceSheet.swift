@@ -33,7 +33,7 @@ struct AddDeviceSheet: View {
                     commit: { device in try devices.add(device, to: store) }
                 )
             } catch {
-                keyError = error.localizedDescription
+                keyError = error.plainText
             }
         }
     }

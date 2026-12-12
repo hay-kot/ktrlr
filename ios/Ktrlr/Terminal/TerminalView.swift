@@ -222,7 +222,7 @@ final class TerminalView: UIView {
             startDisplayLink()
         } catch {
             opening = false
-            show("Could not open the terminal: \(error.localizedDescription)")
+            show("Could not open the terminal: \(error.plainText)")
         }
     }
 

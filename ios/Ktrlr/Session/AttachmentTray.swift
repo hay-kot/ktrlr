@@ -102,7 +102,7 @@ final class AttachmentTray {
                     }
                 }
             } catch {
-                report("A picked photo could not be read: \(error.localizedDescription)")
+                report("A picked photo could not be read: \(error.plainText)")
             }
         }
     }
@@ -120,7 +120,7 @@ final class AttachmentTray {
             } catch let failure as ReadFailure {
                 report(failure.words(name, limit: limit))
             } catch {
-                report("\(name): \(error.localizedDescription)")
+                report("\(name): \(error.plainText)")
             }
         }
     }

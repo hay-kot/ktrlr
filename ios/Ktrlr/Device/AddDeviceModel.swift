@@ -112,7 +112,7 @@ final class AddDeviceModel {
                 lastAdded = device
                 phase = .added
             } catch {
-                phase = .failed(.message(error.localizedDescription))
+                phase = .failed(.message(error.plainText))
             }
         case .hostKeyUnknown(let hostKey, let kex, let postQuantum):
             phase = .trust(TrustOffer(hostKey: hostKey, kex: kex, postQuantum: postQuantum))

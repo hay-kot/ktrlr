@@ -49,7 +49,7 @@ final class ChatStore {
         } catch HubError.Failed(_, let message) {
             phase = .failed(message)
         } catch {
-            phase = .failed(error.localizedDescription)
+            phase = .failed(error.plainText)
         }
     }
 
@@ -145,7 +145,7 @@ final class ChatStore {
                 problem = message
             }
         } catch {
-            problem = error.localizedDescription
+            problem = error.plainText
         }
     }
 
@@ -158,7 +158,7 @@ final class ChatStore {
 
     private static func words(_ error: Error) -> String {
         if case HubError.Failed(_, let message) = error { return message }
-        return error.localizedDescription
+        return error.plainText
     }
 }
 
