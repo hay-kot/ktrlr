@@ -2238,8 +2238,10 @@ doesn't show.
   ("Thinking", "Running cargo test", "Writing lib.rs") with the turn's elapsed
   time and Stop; `conversation.show` answers the same words as `activity` and
   the start as `turn_started_at`. Text, thoughts and tool rows stream in as the
-  agent writes them. Scrolled up, the view stays put and a round button jumps
-  back to the latest.
+  agent writes them. Scrolled up, the view stays put; more than a pane's height
+  up, or with new output below, a round button jumps back to the latest (a dot
+  marks new output). `conversation.scroll {pane?, pages? | to: "bottom"}`
+  scrolls the transcript: negative pages go up, `to: "bottom"` jumps.
 - Consecutive tool calls and thoughts fold into one dim line ("Worked for
   20s", or what the run did when the times are unknown) that opens into one
   card per call: shell commands with their output, edits as a small diff,

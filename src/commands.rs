@@ -144,6 +144,11 @@ pub const COMMANDS: &[Command] = &[
         "Experimental (feature conversation). Show or hide the background shells popover of a conversation pane (default: the focused one, else the only one), as a click on its shells chip does: shown true or false, else it toggles. It lists the shells and monitors the agent left running past the call that started them, with their last output lines, the addresses they printed, Stop and Dismiss. Answers { shown, shells: [{ call, title, status }] }.",
     ),
     cmd(
+        "conversation.scroll",
+        &[opt("pane"), opt("pages"), opt("to")],
+        "Experimental (feature conversation). Scroll a conversation pane's transcript (default: the focused one, else the only one) as the wheel does: pages moves by the pane's height, negative up toward older messages, and may be fractional; to \"bottom\" jumps to the latest and follows new output again, as the jump button and End do. Scrolled more than a pane's height up, the jump button shows. Answers { following }.",
+    ),
+    cmd(
         "conversation.question",
         &[opt("pane"), opt("key"), opt("other")],
         "Experimental (feature conversation). Answer the question card waiting in a conversation pane (default: the focused one, else the only one) as the keyboard does. The card is the agent's own question, else the session's oldest `ktrl ask`: key is one key as an empty composer passes it to the card (1-9 pick an option, the number after the last option goes to Other, enter for Next or Answer, shift-tab back, s skips the shown question of a multi-question ask). other sets the shown question's Other text. Decline and Stop stay clicks. Answers { taken } and fails when no question is waiting.",

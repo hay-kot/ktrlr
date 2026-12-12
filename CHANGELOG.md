@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Chats
+
+#### Fixes
+
+- The Conversation View's jump-to-latest button shows again in a long conversation. Scroll up more than a screen and the round arrow button appears over the bottom of the transcript, with a dot when new output arrived; a click, End or Cmd+Down jumps back and follows new output again. It never showed in a long chat, because the view could not tell how far from the end it was. Agents can scroll the transcript with `ktrlr do conversation.scroll`.
+
 ## [0.1.284] - 2026-12-12
 
 ### Sessions

@@ -169,7 +169,7 @@ pub struct ConversationView {
     /// Items that arrived while the person read further up; the jump button shows a dot for them.
     unseen: usize,
     /// Whether the last draw showed the jump button, so a scroll redraws the cached pane only when it should change.
-    jump_shown: std::rc::Rc<std::cell::Cell<bool>>,
+    jump_shown: std::cell::Cell<bool>,
     /// The first `conversation.show`: the pane shows its note until the daemon answers.
     load: ui::Load<()>,
     /// The last failed call, shown above the composer until the next one.
@@ -765,16 +765,19 @@ impl ConversationView {
         // One row more than the items: the turn gap after the last one, so it scrolls with the feed (Hayden).
         let list = ListState::new(1, ListAlignment::Top, px(1000.0));
         list.set_follow_mode(FollowMode::Tail);
-        let jump_shown = std::rc::Rc::new(std::cell::Cell::new(false));
-        // The pane is drawn cached, so a scroll redraws it only when the jump button may come or go. The handler runs
-        // while the list holds its state: it reads the event, never the list.
+        // The pane is drawn cached, so a scroll redraws it only when the jump button comes or goes. The handler runs
+        // while the list holds its state, so the list is read once the handler is done.
         list.set_scroll_handler({
-            let (this, shown) = (cx.entity().downgrade(), std::rc::Rc::clone(&jump_shown));
-            move |event, _, cx| {
-                let at_end = event.visible_range.end >= event.count;
-                if shown.get() == event.is_following_tail || (shown.get() && at_end) {
-                    let _ = this.update(cx, |_, cx| cx.notify());
-                }
+            let this = cx.entity().downgrade();
+            move |_, _, cx| {
+                let this = this.clone();
+                cx.defer(move |cx| {
+                    let _ = this.update(cx, |view, cx| {
+                        if view.jump_wanted() != view.jump_shown.get() {
+                            cx.notify();
+                        }
+                    });
+                });
             }
         });
         let asks = cx.new(|cx| crate::ask_card::AskCards::new(crate::ask_card::Owner::Session(session.clone()), crate::ask_card::Shape::All, cx));
@@ -809,7 +812,7 @@ impl ConversationView {
             seen_live: false,
             seen_name: None,
             unseen: 0,
-            jump_shown,
+            jump_shown: std::cell::Cell::new(false),
             load: ui::Load::Loading,
             error: None,
             images: std::collections::HashMap::new(),
@@ -1007,6 +1010,32 @@ impl ConversationView {
     /// The space either side of the conversation's centred column (settings.json `conversation.width`).
     fn lane_padding(&self) -> Pixels {
         crate::markdown::reader::side_padding(self.pane_width.get(), z(crate::markdown::reader::conversation_settings().width), z(LANE_MARGIN))
+    }
+
+    /// Whether the jump button shows: the person read more than a pane's height up (Hayden, t-8vysblc4), or new
+    /// items arrived below while they read. The list's own `is_scrolled_to_end` knows nothing until it measured every
+    /// row, which a long conversation never does, so the distance comes from the rows it measured: the ones below the
+    /// view were measured on the way up.
+    fn jump_wanted(&self) -> bool {
+        if self.list.is_following_tail() {
+            return false;
+        }
+        let below = self.list.max_offset_for_scrollbar().y + self.list.scroll_px_offset_for_scrollbar().y;
+        below > self.list.viewport_bounds().size.height || (self.unseen > 0 && below > px(0.0))
+    }
+
+    /// `conversation.scroll`: `pages` moves by the pane's height (negative goes up, as `terminal.scroll`), `to: "bottom"`
+    /// jumps to the latest as the jump button does.
+    pub fn scroll_act(&mut self, a: &Value, cx: &mut Context<Self>) -> Result<Value, String> {
+        if a["to"] == "bottom" {
+            self.jump_to_latest(cx);
+        } else if let Some(pages) = a["pages"].as_f64() {
+            self.list.scroll_by(self.list.viewport_bounds().size.height * pages as f32);
+            cx.notify();
+        } else {
+            return Err("conversation.scroll: give pages or to: \"bottom\"".to_owned());
+        }
+        Ok(json!({ "following": self.list.is_following_tail() }))
     }
 
     fn jump_to_latest(&mut self, cx: &mut Context<Self>) {
@@ -2654,7 +2683,7 @@ impl ConversationView {
     /// The round button that scrolls back to the latest message, over the transcript's bottom edge while the person
     /// reads further up, with a dot for messages that arrived meanwhile.
     fn jump_button(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let shown = !self.list.is_following_tail() && self.list.is_scrolled_to_end() == Some(false);
+        let shown = self.jump_wanted();
         self.jump_shown.set(shown);
         if !shown {
             return None;
@@ -3847,6 +3876,52 @@ mod tests {
             cx.run_until_parked();
             cx.update(|window, cx| window.draw(cx).clear(cx));
         }
+    }
+
+    /// t-8vysblc4: in a long conversation the list never measures every row, and the jump button never showed. It
+    /// shows once the person reads more than a pane's height up, new items then leave the view where it is and mark
+    /// the button, and the jump follows the end again.
+    #[gpui::test]
+    fn the_jump_button_shows_a_screen_up_and_new_items_do_not_move_the_view(cx: &mut gpui::TestAppContext) {
+        use crate::daemon;
+        use gpui::AppContext as _;
+        cx.update(gpui_base::init);
+        let items: Vec<serde_json::Value> =
+            (0..300).map(|i| json!({"id": format!("a{i}"), "kind": "assistant", "text": format!("Reply {i}.\n\nA second paragraph so each reply takes a few lines.")})).collect();
+        daemon::set_conversation("s-jump-test", None, json!({"view": "conversation", "agent": "claude", "status": "idle", "items": items}));
+        let (pane, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| super::ConversationView::from_props(&json!({"session": "s-jump-test"}), window, cx));
+            Pane(view)
+        });
+        redraw(cx);
+        let view = pane.read_with(cx, |p, _| p.0.clone());
+        let shown = |cx: &mut gpui::VisualTestContext| view.read_with(cx, |v, _| v.jump_shown.get());
+        let scroll_by = |by: gpui::Pixels, cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |v, _| v.list.scroll_by(by));
+            redraw(cx);
+        };
+        assert!(!shown(cx) && view.read_with(cx, |v, _| v.list.is_following_tail()), "at the end the view follows and has no button");
+        let pane_height = view.read_with(cx, |v, _| v.list.viewport_bounds().size.height);
+        scroll_by(-pane_height / 2.0, cx);
+        assert!(!shown(cx), "half a pane up is still close to the end");
+        scroll_by(-pane_height * 2.0, cx);
+        assert!(shown(cx), "more than a pane up shows the button");
+
+        let top = view.read_with(cx, |v, _| v.list.scroll_px_offset_for_scrollbar().y);
+        daemon::apply_event_for_test(json!({"seq": 1, "machine": "local", "type": "conversation.item",
+            "data": {"session": "s-jump-test", "machine": "local", "item": {"id": "late", "kind": "assistant", "text": "New output."}}}));
+        view.update(cx, |view, _| {
+            let _ = view.sync_list();
+        });
+        redraw(cx);
+        let (after, following, unseen) = view.read_with(cx, |v, _| (v.list.scroll_px_offset_for_scrollbar().y, v.list.is_following_tail(), v.unseen));
+        assert_eq!((after, following, unseen), (top, false, 1), "new output leaves the view where the person reads and marks the button");
+        assert!(shown(cx));
+
+        view.update(cx, |view, cx| view.jump_to_latest(cx));
+        redraw(cx);
+        let (following, unseen) = view.read_with(cx, |v, _| (v.list.is_following_tail(), v.unseen));
+        assert!(following && unseen == 0 && !shown(cx), "the jump follows the end again and the button goes");
     }
 
     /// t-u0xhz4by: a pane opened on this machine's session by its qualified id (`local/s-1`) follows the daemon's
