@@ -1,7 +1,7 @@
 import XCTest
 
 /// The Sessions tab against a scratch hub that has the sessions named in the environment (a repo session, its lane, and one outside
-/// that lane): the list renders, a lane chip narrows it, a tap opens the session's terminal, and the Machines tab lists the hub.
+/// that lane): the list renders, a lane in the Filter menu narrows it, a tap opens the session's terminal, and the Machines tab lists the hub.
 /// Needs TEST_RUNNER_KTRLR_POKE_DAEMON, _CORE, TEST_RUNNER_POKE_SHOT_DIR, TEST_RUNNER_POKE_SESSION (the session that opens a
 /// terminal), TEST_RUNNER_POKE_OTHER_SESSION (one outside the lane) and TEST_RUNNER_POKE_LANE; skipped without them. Every wait is
 /// on something the app shows, never on time.
@@ -25,12 +25,15 @@ final class SessionsUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Connected"].waitForExistence(timeout: 60), "the link capsule says Connected")
         try save(app, shots, "sessions.png")
 
-        let laneChip = app.buttons["chip-lane-\(lane)"]
-        XCTAssertTrue(laneChip.waitForExistence(timeout: 30), "the lane has a chip")
+        let filterMenu = app.buttons["filter-menu"]
+        XCTAssertTrue(filterMenu.waitForExistence(timeout: 30), "the Filter control is in the top row")
+        filterMenu.tap()
+        let laneChip = app.buttons["filter-lane-\(lane)"]
+        XCTAssertTrue(laneChip.waitForExistence(timeout: 30), "the lane is in the Filter menu")
         laneChip.tap()
         try waitFor(otherRow, "exists == false", "the session outside the lane drops out")
         XCTAssertTrue(row.exists, "the session in the lane stays")
-        XCTAssertTrue(laneChip.isSelected, "the chip shows it is selected")
+        XCTAssertTrue(filterMenu.isSelected, "the Filter control shows it is active")
         try save(app, shots, "sessions-filter.png")
 
         app.buttons["chip-all"].tap()

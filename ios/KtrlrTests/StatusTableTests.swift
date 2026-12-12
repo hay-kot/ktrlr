@@ -42,12 +42,13 @@ final class StatusTableTests: XCTestCase {
 
     func testTheRustGroupingReachesSwift() {
         let rows = [session("local/s-1", name: "a", status: "blocked", repo: "acme/api", tags: ["lane"]), session("local/s-2", name: "b", status: "idle", repo: "acme/web")]
-        let bands = groupSessions(sessions: rows, filter: SessionFilter(statuses: StatusTable.needsYouWords, tag: nil, machine: nil, repo: nil))
+        let bands = groupSessions(sessions: rows, filter: SessionFilter(statuses: StatusTable.needsYouWords, tag: nil, machine: nil, repo: nil, kind: nil))
         XCTAssertEqual(bands.map(\.label), ["acme/api"])
         let chips = sessionChips(sessions: rows, needsYou: StatusTable.needsYouWords)
         XCTAssertEqual(chips.all, 2)
         XCTAssertEqual(chips.needsYou, 1)
         XCTAssertEqual(chips.lanes.map(\.name), ["lane"])
+        XCTAssertEqual(chips.code, 2)
     }
 
     func testTheRustNeedsYouGroupingReachesSwift() {

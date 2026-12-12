@@ -38,6 +38,8 @@ pub struct SessionFilter {
     pub tag: Option<String>,
     pub machine: Option<String>,
     pub repo: Option<String>,
+    /// A session kind as the daemon spells it: `code` or `chat`.
+    pub kind: Option<String>,
 }
 
 impl SessionFilter {
@@ -46,6 +48,7 @@ impl SessionFilter {
             && self.tag.as_ref().is_none_or(|tag| session.tags.iter().any(|t| t.eq_ignore_ascii_case(tag)))
             && self.machine.as_ref().is_none_or(|machine| &session.machine == machine)
             && self.repo.as_ref().is_none_or(|repo| &session.repo == repo)
+            && self.kind.as_ref().is_none_or(|kind| &session.kind == kind)
     }
 }
 
@@ -60,6 +63,10 @@ pub struct ChipCount {
 pub struct SessionChips {
     pub all: u32,
     pub needs_you: u32,
+    /// Sessions of kind `code`.
+    pub code: u32,
+    /// Sessions of kind `chat`, which the tab calls chats and workspaces.
+    pub chats: u32,
     /// Tags, most used first.
     pub lanes: Vec<ChipCount>,
     /// Machines, named only when sessions span more than one.
@@ -194,6 +201,8 @@ pub fn session_chips(sessions: Vec<Session>, needs_you: Vec<String>) -> SessionC
     SessionChips {
         all: sessions.len() as u32,
         needs_you: sessions.iter().filter(|s| s.status.as_ref().is_some_and(|status| needs_you.contains(status))).count() as u32,
+        code: sessions.iter().filter(|s| s.kind == "code").count() as u32,
+        chats: sessions.iter().filter(|s| s.kind == "chat").count() as u32,
         lanes: counted(sessions.iter().flat_map(|s| s.tags.iter().cloned())),
         machines: if machines.len() > 1 { machines } else { Vec::new() },
     }
@@ -285,6 +294,16 @@ mod tests {
         assert_eq!(outline(&group_sessions(sessions.clone(), SessionFilter { machine: Some("box".into()), ..all() })), ["acme/web: errored"]);
         assert_eq!(outline(&group_sessions(sessions.clone(), SessionFilter { repo: Some("acme/api".into()), ..all() })), ["acme/api: busy,needs"]);
         assert!(group_sessions(sessions, SessionFilter { tag: Some("nothing".into()), ..all() }).is_empty());
+    }
+
+    #[test]
+    fn the_kind_filter_keeps_code_sessions_or_chats() {
+        let sessions = vec![code("local/s1", "coder", "acme/api"), chat("local/s2", "talker", "homelab")];
+        assert_eq!(outline(&group_sessions(sessions.clone(), SessionFilter { kind: Some("code".into()), ..all() })), ["acme/api: coder"]);
+        assert_eq!(outline(&group_sessions(sessions.clone(), SessionFilter { kind: Some("chat".into()), ..all() })), ["homelab: talker"]);
+        assert!(group_sessions(sessions.clone(), SessionFilter { kind: Some("other".into()), ..all() }).is_empty());
+        let chips = session_chips(sessions, vec![]);
+        assert_eq!((chips.code, chips.chats), (1, 1));
     }
 
     #[test]

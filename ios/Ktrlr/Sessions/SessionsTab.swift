@@ -54,27 +54,18 @@ struct SessionsTab: View {
         return store.snapshot.sessions.filter { ids.contains($0.id) }
     }
 
-    /// A chip whose sessions are gone falls back to All, so the list never sits empty behind a chip nobody can see.
     private var shown: SessionChip {
-        let chips = chips
-        switch chip {
-        case .all: return .all
-        case .needsYou: return chips.needsYou > 0 ? chip : .all
-        case .lane(let name): return chips.lanes.contains { $0.name == name } ? chip : .all
-        case .machine(let name): return chips.machines.contains { $0.name == name } ? chip : .all
-        }
+        chip.available(in: chips, terminals: store.snapshot.looseTerminals.count)
     }
 
     private var loose: [LooseTerminal] {
-        switch shown {
-        case .all: store.snapshot.looseTerminals
-        case .machine(let name): store.snapshot.looseTerminals.filter { $0.machine == name }
-        default: []
-        }
+        guard shown.showsLooseTerminals else { return [] }
+        if case .machine(let name) = shown { return store.snapshot.looseTerminals.filter { $0.machine == name } }
+        return store.snapshot.looseTerminals
     }
 
     private var list: some View {
-        let bands = groupSessions(sessions: shown == .needsYou ? waiting : store.snapshot.sessions, filter: shown.filter)
+        let bands = shown.showsSessions ? groupSessions(sessions: shown == .needsYou ? waiting : store.snapshot.sessions, filter: shown.filter) : []
         let loose = loose
         return List {
             ForEach(bands, id: \.id) { band in
@@ -109,7 +100,7 @@ struct SessionsTab: View {
         }
         .listStyle(.insetGrouped)
         .safeAreaBar(edge: .top, spacing: 0) {
-            FilterChips(chips: chips, selection: $chip)
+            FilterChips(chips: chips, terminals: store.snapshot.looseTerminals.count, selection: $chip)
         }
         .refreshable { await store.refresh() }
     }
