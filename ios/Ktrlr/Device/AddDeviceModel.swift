@@ -41,6 +41,11 @@ final class AddDeviceModel {
     var host = ""
     var portText = "22"
     var user = ""
+    /// The rule of the first address, asked only with a second one. Alone it is used on every network.
+    var primaryRule = RuleDraft(kind: .wifi)
+    var primaryRouteName = ""
+    /// A second address of the same hub (a Tailscale name next to a home LAN one), or nil for none.
+    var second: RouteDraft?
     private(set) var phase = Phase.editing
     private(set) var lastAdded: Device?
 
@@ -62,28 +67,46 @@ final class AddDeviceModel {
     }
 
     var canConnect: Bool {
-        !host.trimmed.isEmpty && !user.trimmed.isEmpty && port != nil && phase != .connecting
+        !user.trimmed.isEmpty && routes != nil && phase != .connecting
+    }
+
+    func addSecondAddress() {
+        var draft = RouteDraft()
+        draft.rule = RuleDraft(kind: .anyOther)
+        second = draft
+    }
+
+    func removeSecondAddress() {
+        second = nil
+    }
+
+    /// The device's routes as the form describes them, or nil while one of them cannot be used.
+    var routes: [DeviceRoute]? {
+        guard !host.trimmed.isEmpty, let port else { return nil }
+        guard let second else { return [DeviceRoute(host: host.trimmed, port: port)] }
+        guard let rule = primaryRule.rule, let other = second.route() else { return nil }
+        return [DeviceRoute(name: primaryRouteName.trimmed, host: host.trimmed, port: port, rule: rule), other]
     }
 
     /// Opens the ssh link once and acts on how it ended. A host or port or user the person changed since the last attempt starts over,
     /// because a trust given to one host says nothing about another.
     func connect() async {
-        guard canConnect, let port else { return }
+        guard canConnect, let routes else { return }
         phase = .connecting
-        let now = "\(host.trimmed)|\(port)|\(user.trimmed)"
+        let now = "\(user.trimmed)|" + routes.map { "\($0.host):\($0.port):\($0.user ?? ""):\($0.rule)" }.joined(separator: "|")
         if now != target {
             target = now
             probe = nil
             pinned = nil
         }
-        let probe = self.probe ?? makeProbe(DeviceConfig(host: host.trimmed, port: port, user: user.trimmed, name: displayName, pinnedHostKey: pinned))
+        let probe = self.probe ?? makeProbe(DeviceConfig(routes: routes.map { $0.core() }, user: user.trimmed, name: displayName, pinnedHostKey: pinned))
         self.probe = probe
         let outcome = await probe.connect()
         switch outcome {
         case .connected(let kex, let postQuantum, let hostKey):
             await probe.disconnect()
             self.probe = nil
-            let device = Device(name: displayName, host: host.trimmed, port: port, user: user.trimmed, pinnedHostKey: pinned ?? hostKey.openssh, kex: kex, postQuantum: postQuantum)
+            let device = Device(name: displayName, user: user.trimmed, routes: routes, pinnedHostKey: pinned ?? hostKey.openssh, kex: kex, postQuantum: postQuantum)
             do {
                 try commit(device)
                 lastAdded = device

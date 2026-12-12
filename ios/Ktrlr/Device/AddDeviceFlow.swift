@@ -45,6 +45,7 @@ struct AddDeviceFlow: View {
                 } footer: {
                     Text("The machine that runs ktrl and reaches your other machines. A Tailscale name works like any other host.")
                 }
+                secondAddressSection
                 KeyCard(keys: model.keys)
                 connectSection
             }
@@ -75,6 +76,45 @@ struct AddDeviceFlow: View {
             .onChange(of: model.phase) { _, phase in
                 if phase == .added, let device = addedDevice { added(device) }
             }
+        }
+    }
+
+    @ViewBuilder
+    private var secondAddressSection: some View {
+        @Bindable var model = model
+        Section {
+            if model.second == nil {
+                Button {
+                    model.addSecondAddress()
+                } label: {
+                    Label("Add a second address", systemImage: "plus.circle")
+                }
+                .accessibilityIdentifier("add-device-second-route")
+            } else {
+                TextField("First address name", text: $model.primaryRouteName, prompt: Text("Home Wi-Fi"))
+                    .accessibilityIdentifier("add-device-first-name")
+                RuleEditor(rule: $model.primaryRule, idPrefix: "add-device-first")
+                if let second = model.second {
+                    let draft = Binding(get: { second }, set: { model.second = $0 })
+                    TextField("Second address name", text: draft.name, prompt: Text("Tailscale"))
+                        .accessibilityIdentifier("add-device-second-name")
+                    TextField("Second host", text: draft.host, prompt: Text("studio.tail1234.ts.net"))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                        .accessibilityIdentifier("add-device-second-host")
+                    TextField("Second port", text: draft.portText)
+                        .keyboardType(.numberPad)
+                        .accessibilityIdentifier("add-device-second-port")
+                    RuleEditor(rule: draft.rule, idPrefix: "add-device-second")
+                }
+                Button("Remove the second address", role: .destructive) { model.removeSecondAddress() }
+                    .accessibilityIdentifier("add-device-remove-second-route")
+            }
+        } header: {
+            Text("Other networks")
+        } footer: {
+            Text("A hub with a home address and a Tailscale name: the app picks the address that fits the network it is on, and does not dial the others.")
         }
     }
 

@@ -14,6 +14,7 @@ struct LinkCapsule: View {
                 Text(text)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("link-capsule")
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
@@ -31,7 +32,7 @@ struct LinkCapsule: View {
 
     private var text: String {
         switch store.link {
-        case .connected: "Connected"
+        case .connected: store.routeLabel.map { "Connected via \($0)" } ?? "Connected"
         case .connecting: store.hasData ? "Connecting" : "Connecting..."
         case .reconnecting: "Reconnecting"
         case .offline: store.asOf.map { "Offline, as of \($0.formatted(date: .omitted, time: .shortened))" } ?? "Offline"

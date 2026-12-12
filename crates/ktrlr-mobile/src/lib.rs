@@ -7,6 +7,7 @@ pub mod hub;
 pub mod model;
 pub mod needs_you;
 pub mod poke;
+pub mod route;
 pub mod rpc;
 pub mod signer;
 pub mod ssh;

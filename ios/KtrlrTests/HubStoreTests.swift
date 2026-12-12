@@ -23,6 +23,12 @@ final class FakeHub: HubClient, @unchecked Sendable {
     func refresh() async throws { refreshes += 1 }
     func wake() { wakes += 1 }
 
+    private(set) var networks: [NetworkKind] = []
+    var route: UInt32?
+
+    func setNetwork(network: NetworkKind) async { networks.append(network) }
+    func routeInUse() -> UInt32? { route }
+
     var outcome = ConnectOutcome.unreachable(step: .tcp, message: "a fake does not connect")
     private(set) var connects = 0
     private(set) var disconnects = 0

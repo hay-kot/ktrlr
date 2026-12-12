@@ -5,6 +5,7 @@
 //! credentials, and answers `HostKeyUnknown` with the key's fingerprint. The caller pins the key and connects again.
 
 use crate::hub::{Hub, HubListener, HubOptions};
+use crate::route::{NetworkKind, Route, RouteRule, choose_route, dial_in_order};
 use crate::rpc::RpcClient;
 use crate::signer::{KeySigner, KeySignerAuth, public_key};
 use crate::transport::{BoxWrite, CoreStream, CoreStreams, Link, LinkFactory, Transport};
@@ -62,11 +63,14 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long a failed exec waits for the exit status that explains it.
 const EXIT_STATUS_WAIT: Duration = Duration::from_secs(2);
 const KEEPALIVE: Duration = Duration::from_secs(15);
+/// How long one of several routes gets to answer before the next is tried.
+const DIAL_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct DeviceConfig {
-    pub host: String,
-    pub port: u16,
+    /// The device's addresses in the person's order, with the rule that says when each is used. One host key is pinned for all of them.
+    pub routes: Vec<Route>,
+    /// The login on every route that names none of its own.
     pub user: String,
     pub name: String,
     /// OpenSSH `type base64` of the pinned host key; None on first use.
@@ -90,6 +94,8 @@ pub enum ConnectStep {
     Auth,
     Exec,
     Hello,
+    /// No address of the device fits the network the phone is on, so nothing was dialled.
+    Route,
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Enum)]
@@ -164,12 +170,6 @@ pub struct SshTarget {
     pub key_comment: String,
 }
 
-impl From<&DeviceConfig> for SshTarget {
-    fn from(config: &DeviceConfig) -> SshTarget {
-        SshTarget { host: config.host.clone(), port: config.port, user: config.user.clone(), pinned: config.pinned_host_key.clone(), key_comment: format!("ktrlr-ios {}", config.name) }
-    }
-}
-
 #[derive(Default)]
 struct Seen {
     host_key: Option<PublicKey>,
@@ -232,13 +232,20 @@ impl SshSession {
     /// Resolves, connects, completes the handshake, checks the host key and authenticates. Every way this can fail is a
     /// non-`Connected` [`ConnectOutcome`]; the `ktrl` check comes after, in [`preflight`].
     pub async fn connect(target: &SshTarget, signer: Arc<dyn KeySigner>) -> Result<SshSession, ConnectOutcome> {
+        SshSession::connect_within(target, signer, None).await
+    }
+
+    /// As [`SshSession::connect`], with `limit` capping the steps that wait on the network (lookup, TCP, handshake). Auth is not capped:
+    /// it may wait for the person.
+    pub async fn connect_within(target: &SshTarget, signer: Arc<dyn KeySigner>, limit: Option<Duration>) -> Result<SshSession, ConnectOutcome> {
+        let cap = |step: Duration| limit.map_or(step, |limit| limit.min(step));
         let pinned = match &target.pinned {
             Some(line) => Some(PublicKey::from_openssh(line).map_err(|e| unreachable(ConnectStep::Handshake, format!("the pinned host key is unreadable: {e}")))?),
             None => None,
         };
         let key = public_key(signer.as_ref(), &target.key_comment).map_err(|e| unreachable(ConnectStep::Auth, e))?;
 
-        let addrs: Vec<_> = timeout(RESOLVE_TIMEOUT, tokio::net::lookup_host((target.host.as_str(), target.port)))
+        let addrs: Vec<_> = timeout(cap(RESOLVE_TIMEOUT), tokio::net::lookup_host((target.host.as_str(), target.port)))
             .await
             .map_err(|_| unreachable(ConnectStep::Resolve, format!("looking up {} took too long", target.host)))?
             .map_err(|e| unreachable(ConnectStep::Resolve, format!("cannot look up {}: {e}", target.host)))?
@@ -246,14 +253,14 @@ impl SshSession {
         if addrs.is_empty() {
             return Err(unreachable(ConnectStep::Resolve, format!("{} has no address", target.host)));
         }
-        let stream = timeout(TCP_TIMEOUT, tcp(&addrs))
+        let stream = timeout(cap(TCP_TIMEOUT), tcp(&addrs))
             .await
             .map_err(|_| unreachable(ConnectStep::Tcp, format!("{}:{} did not answer", target.host, target.port)))?
             .map_err(|e| unreachable(ConnectStep::Tcp, e))?;
 
         let seen = Arc::new(Mutex::new(Seen::default()));
         let checker = Checker { pinned: pinned.clone(), seen: seen.clone() };
-        let handshake = timeout(HANDSHAKE_TIMEOUT, client::connect_stream(Arc::new(client_config(pinned.as_ref())), stream, checker)).await;
+        let handshake = timeout(cap(HANDSHAKE_TIMEOUT), client::connect_stream(Arc::new(client_config(pinned.as_ref())), stream, checker)).await;
         let (offered, kex) = {
             let seen = seen.lock().unwrap();
             (seen.host_key.clone(), seen.kex.clone())
@@ -533,15 +540,68 @@ impl Transport for SshTransport {
 
 /// Opens daemon links over one ssh session, and a new session when the old one is gone. This is the hub's link factory.
 pub struct SshLinks {
+    /// The login, the pinned host key and the key comment. Its host and port are not used: each dial takes them from a route.
     target: Mutex<SshTarget>,
+    routes: Vec<Route>,
+    network: Mutex<NetworkKind>,
+    route_in_use: Mutex<Option<usize>>,
+    dial_timeout: Duration,
     signer: Arc<dyn KeySigner>,
     session: tokio::sync::Mutex<Option<Arc<SshSession>>>,
     negotiated: Mutex<Option<Negotiated>>,
 }
 
 impl SshLinks {
+    /// Links to one address, which every network may use.
     pub fn new(target: SshTarget, signer: Arc<dyn KeySigner>) -> SshLinks {
-        SshLinks { target: Mutex::new(target), signer, session: Default::default(), negotiated: Mutex::new(None) }
+        let route = Route { host: target.host.clone(), port: target.port, user: None, rule: RouteRule::AnyOtherNetwork };
+        SshLinks::with_routes(target, vec![route], signer)
+    }
+
+    /// Links to a device with several addresses. The network starts as a Wi-Fi of unknown name, so every route that may fit is tried
+    /// until the app says more with [`SshLinks::set_network`].
+    pub fn with_routes(target: SshTarget, routes: Vec<Route>, signer: Arc<dyn KeySigner>) -> SshLinks {
+        SshLinks {
+            target: Mutex::new(target),
+            routes,
+            network: Mutex::new(NetworkKind::Wifi { ssid: None }),
+            route_in_use: Mutex::new(None),
+            dial_timeout: DIAL_TIMEOUT,
+            signer,
+            session: Default::default(),
+            negotiated: Mutex::new(None),
+        }
+    }
+
+    pub fn from_config(config: &DeviceConfig, signer: Arc<dyn KeySigner>) -> SshLinks {
+        let target = SshTarget { host: String::new(), port: 0, user: config.user.clone(), pinned: config.pinned_host_key.clone(), key_comment: format!("ktrlr-ios {}", config.name) };
+        SshLinks::with_routes(target, config.routes.clone(), signer)
+    }
+
+    /// How long a route may take to answer when other routes could be tried instead.
+    pub fn with_dial_timeout(mut self, dial_timeout: Duration) -> SshLinks {
+        self.dial_timeout = dial_timeout;
+        self
+    }
+
+    /// The index of the route the live session uses.
+    pub fn route_in_use(&self) -> Option<usize> {
+        *self.route_in_use.lock().unwrap()
+    }
+
+    /// Tells the links what network the phone is on. A live session over a route that does not fit it is closed, so the hub's
+    /// reconnect picks again.
+    pub async fn set_network(&self, network: NetworkKind) {
+        *self.network.lock().unwrap() = network.clone();
+        let Some(in_use) = self.route_in_use() else { return };
+        if choose_route(&self.routes, &network).contains(&in_use) {
+            return;
+        }
+        if let Some(session) = self.session.lock().await.take() {
+            session.close().await;
+        }
+        self.negotiated.lock().unwrap().take();
+        self.route_in_use.lock().unwrap().take();
     }
 
     /// Trust `openssh` (`type base64`) as the hub's host key from now on.
@@ -561,8 +621,19 @@ impl SshLinks {
             old.close().await;
         }
         self.negotiated.lock().unwrap().take();
+        self.route_in_use.lock().unwrap().take();
         let target = self.target.lock().unwrap().clone();
-        let session = Arc::new(SshSession::connect(&target, self.signer.clone()).await?);
+        let order = choose_route(&self.routes, &self.network.lock().unwrap());
+        let dial = |at: usize, short: bool| {
+            let route = &self.routes[at];
+            let target = SshTarget { host: route.host.clone(), port: route.port, user: route.user.clone().unwrap_or_else(|| target.user.clone()), ..target.clone() };
+            let signer = self.signer.clone();
+            let limit = short.then_some(self.dial_timeout);
+            async move { SshSession::connect_within(&target, signer, limit).await }
+        };
+        let (used, result) = dial_in_order(&order, dial).await;
+        let session = Arc::new(result?);
+        *self.route_in_use.lock().unwrap() = used;
         *self.negotiated.lock().unwrap() = Some(session.negotiated.clone());
         *slot = Some(session.clone());
         Ok(session)
@@ -580,6 +651,7 @@ impl SshLinks {
         let mut slot = self.session.lock().await;
         if slot.as_ref().is_some_and(|current| Arc::ptr_eq(current, session)) {
             slot.take();
+            self.route_in_use.lock().unwrap().take();
         }
         drop(slot);
         session.close().await;
@@ -590,6 +662,7 @@ impl SshLinks {
             session.close().await;
         }
         self.negotiated.lock().unwrap().take();
+        self.route_in_use.lock().unwrap().take();
     }
 }
 
@@ -712,7 +785,12 @@ impl Hub {
     /// Terminals open a third exec channel running `ktrl core stdio` when the first one is opened, and close it with the last.
     #[uniffi::constructor]
     pub fn over_ssh(config: DeviceConfig, signer: Arc<dyn KeySigner>, cache_path: Option<String>, listener: Arc<dyn HubListener>) -> Arc<Hub> {
-        Hub::over_ssh_with(Arc::new(SshLinks::new(SshTarget::from(&config), signer)), listener, cache_path.map(PathBuf::from), HubOptions::default())
+        Hub::over_ssh_with(Arc::new(SshLinks::from_config(&config, signer)), listener, cache_path.map(PathBuf::from), HubOptions::default())
+    }
+
+    /// The index in `DeviceConfig.routes` of the address the live link uses. None while there is no link.
+    pub fn route_in_use(&self) -> Option<u32> {
+        self.ssh.get()?.route_in_use().map(|at| at as u32)
     }
 
     /// Trusts `openssh` (`HostKey.openssh` of a `HostKeyUnknown`) as this hub's host key. The next `connect` checks against it.
@@ -737,6 +815,14 @@ impl Hub {
             self.start().await;
         }
         outcome
+    }
+
+    /// What network the phone is on now. The next connect dials the routes that fit it, and a live link over a route that does not
+    /// fit it is closed so the hub reconnects. Call `wake` after it.
+    pub async fn set_network(&self, network: NetworkKind) {
+        if let Some(links) = self.ssh.get() {
+            links.set_network(network).await;
+        }
     }
 
     /// Ends the link and closes the ssh session.

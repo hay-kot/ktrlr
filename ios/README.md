@@ -88,6 +88,14 @@ To try it in the simulator without a real machine, run `just ios-demo-hub` (`scr
 
 `ios/KtrlrUITests/AddDeviceUITests.swift` runs the flow against `demo_hub` (it appends the app's key to the hub's authorized_keys file itself, and needs the `TEST_RUNNER_ADD_DEVICE_*` variables listed in its comment) , opens the hub's terminal over ssh and types into it (`testOpenTheDemoHubsTerminalOverSshAndTypeIntoIt`, which also needs `TEST_RUNNER_ADD_DEVICE_TERMINAL=bash demo-terminal.sh`), and checks that a pinned key that differs from the hub's shows the blocking sheet. In debug builds `KTRLR_RESET_DEVICES=1` starts with no devices and `KTRLR_SEED_DEVICES` (a JSON array) starts with those, in a separate devices file (`ios/Ktrlr/Poke/DebugDevices.swift`).
 
+## Routes
+
+A device has one or more addresses, each with a rule: on Wi-Fi named X (one or more names), on any other network, or never automatically. The order is the order they are tried in. Add a device takes an optional second address, and Settings > Routes adds, edits, reorders and removes them. The Rust core picks (`route::choose_route`, pure and table-tested): the routes whose rule fits the network, never the others, so a home LAN address that is out of reach is not dialled away from home. "Any other network" means a network no Wi-Fi rule of the device names, whatever the order. Every route checks the device's one pinned host key, and a route that shows another key is a changed-key refusal. The link capsule and the Settings row say which route is in use ("Connected via Tailscale") when a device has more than one.
+
+The app tells the core the network at launch, on foreground and when NWPathMonitor reports a change (`Hub.set_network`), and a live link over a route that no longer fits is closed so the hub reconnects on the right one. The Wi-Fi name comes from `NEHotspotNetwork.fetchCurrent` (`HotspotWifiName`), which iOS answers only with the Access Wi-Fi Information entitlement and location permission. This build has neither (they need the developer account), so the name is unknown and the core dials every route that may fit, in order, with a 3 second limit on lookup, connect and handshake while more than one is in the running. A lone route keeps the full timeouts.
+
+The simulator has no Wi-Fi: in debug builds `KTRLR_DEBUG_SSID=<name>` or `KTRLR_DEBUG_NETWORK=wifi|cellular|wired|offline` sets the network, and Settings has a Debug network field for the Wi-Fi name. `ios/KtrlrUITests/RoutesUITests.swift` runs a two-route device against two `demo_hub`s that share one host key (its comment lists the `TEST_RUNNER_ROUTES_*` variables). Devices saved before routes load as one route that every network uses.
+
 ## Layout
 
 `crates/ktrlr-mobile` is its own cargo workspace with its own `Cargo.lock` and `target/`, listed in the root `exclude`. It builds with the `mobile` profile (size-optimized, stripped).

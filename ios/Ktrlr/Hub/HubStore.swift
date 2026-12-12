@@ -16,15 +16,20 @@ final class HubStore {
     private(set) var pushedSnapshots = 0
     /// Why the ssh hub is not connected, when its connect did not end in `Connected`. Nil while the link is up or no connect has failed.
     private(set) var connectIssue: ConnectOutcome?
+    /// The index of the device's route the live link uses, and the titles of all routes, so the app can say which one it is on.
+    private(set) var routeInUse: Int?
+    private(set) var routeTitles: [String] = []
+    private let networkContext: NetworkContext
     private var client: HubClient?
     private var viaSsh = false
     private var connecting = false
     private var generation = 0
     private var relay: HubRelay
-    private let network = NetworkWatcher()
+    private let networkWatcher = NetworkWatcher()
     private var watchingNetwork = false
 
-    init(factory: Factory) {
+    init(factory: Factory, network: NetworkContext = NetworkContext.standard()) {
+        networkContext = network
         let relay = HubRelay()
         let client = factory(relay)
         self.relay = relay
@@ -35,6 +40,26 @@ final class HubStore {
     }
 
     var hasHub: Bool { client != nil }
+
+    /// Where the link goes through, such as "Home Wi-Fi", for a device with more than one route. Nil with one route or no link.
+    var routeLabel: String? {
+        guard routeTitles.count > 1, let routeInUse, routeTitles.indices.contains(routeInUse), isLive else { return nil }
+        return routeTitles[routeInUse]
+    }
+
+    /// Names the routes of the device this hub reaches.
+    func setRouteTitles(_ titles: [String]) {
+        routeTitles = titles
+    }
+
+    /// The debug network override, for the Settings toggle.
+    var debugNetwork: DebugNetwork? {
+        get { networkContext.override }
+        set {
+            networkContext.override = newValue
+            Task { await refreshNetwork() }
+        }
+    }
 
     /// The pinned and offered host keys when the hub's key is not the one the person trusted. The link stays shut until the device is removed.
     var changedHostKey: (pinned: String, offered: HostKey)? {
@@ -54,6 +79,8 @@ final class HubStore {
         generation += 1
         relay = HubRelay()
         connectIssue = nil
+        routeInUse = nil
+        routeTitles = []
         connecting = false
         pushedSnapshots = 0
         answerStates = [:]
@@ -88,7 +115,7 @@ final class HubStore {
         guard client != nil else { return }
         if !watchingNetwork {
             watchingNetwork = true
-            network.start { [weak self] in
+            networkWatcher.start { [weak self] in
                 DispatchQueue.main.async { MainActor.assumeIsolated { self?.wake() } }
             }
         }
@@ -105,11 +132,14 @@ final class HubStore {
         connecting = true
         let mine = generation
         link = .connecting
+        await refreshNetwork()
+        guard mine == generation else { return }
         let outcome = await client.connect()
         guard mine == generation else { return }
         connecting = false
         if case .connected = outcome {
             connectIssue = nil
+            routeInUse = client.routeInUse().map(Int.init)
         } else {
             connectIssue = outcome
             link = .offline(reason: outcome.userMessage)
@@ -120,10 +150,22 @@ final class HubStore {
     func wake() {
         guard viaSsh, connectIssue != nil else {
             client?.wake()
+            if viaSsh { Task { await refreshNetwork() } }
             return
         }
         // A changed host key is a hard stop: nothing retries until the person removes the device.
         if changedHostKey == nil { Task { await connect() } }
+    }
+
+    /// Tells the core which network this is, so it dials the routes that fit it. A live link over a route that no longer fits is closed
+    /// there and the hub reconnects on its own.
+    func refreshNetwork() async {
+        guard let client, viaSsh else { return }
+        let mine = generation
+        let network = await networkContext.network(for: networkWatcher.kind)
+        guard mine == generation else { return }
+        await client.setNetwork(network: network)
+        routeInUse = client.routeInUse().map(Int.init)
     }
 
     /// Pull to refresh: reads again when connected, tries the link again when not.
@@ -183,6 +225,7 @@ final class HubStore {
 
     fileprivate func apply(link: LinkState) {
         self.link = link
+        if case .connected = link { routeInUse = client?.routeInUse().map(Int.init) }
     }
 
     private static let emptySnapshotValue = Snapshot(asOfMs: 0, sessions: [], machines: [], looseTerminals: [], needsYou: [])

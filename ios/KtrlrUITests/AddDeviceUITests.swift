@@ -59,6 +59,7 @@ final class AddDeviceUITests: XCTestCase {
         let keyLine = app.staticTexts["device-key-line"]
         XCTAssertTrue(scrollTo(keyLine, in: app), "the key is on the form")
         XCTAssertTrue(keyLine.label.hasPrefix("ecdsa-sha2-nistp256 AAAA"), keyLine.label)
+        XCTAssertTrue(scrollTo(app.staticTexts["device-key-command"], in: app), "the command is on the form")
         XCTAssertTrue(app.staticTexts["device-key-command"].label.contains(">> ~/.ssh/authorized_keys"))
         let line = keyLine.label
 

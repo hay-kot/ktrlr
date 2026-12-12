@@ -45,6 +45,37 @@ final class AddDeviceModelTests: XCTestCase {
         return model
     }
 
+    func testASecondAddressMakesTwoRoutesThatShareTheOnePin() async {
+        let probe = FakeProbe([
+            .hostKeyUnknown(hostKey: demoHostKey, kex: "k", postQuantum: false),
+            .connected(kex: "k", postQuantum: false, hostKey: demoHostKey),
+        ])
+        let model = model(probe)
+        XCTAssertEqual(model.routes?.map(\.rule), [.anyOtherNetwork], "one address is used on every network")
+        model.addSecondAddress()
+        XCTAssertNil(model.routes, "the first address needs a Wi-Fi name and the second a host")
+        model.primaryRouteName = "Home Wi-Fi"
+        model.primaryRule.namesText = "Home"
+        model.second?.name = "Tailscale"
+        model.second?.host = "studio.tail1234.ts.net"
+        XCTAssertEqual(model.routes?.map(\.rule), [.onWifi(["Home"]), .anyOtherNetwork])
+        await model.connect()
+        guard case .trust(let offer) = model.phase else { return XCTFail("expected the trust sheet, got \(model.phase)") }
+        await model.trust(offer)
+        XCTAssertEqual(model.phase, .added)
+        let saved = committed[0]
+        XCTAssertEqual(saved.routes.map(\.title), ["Home Wi-Fi", "Tailscale"])
+        XCTAssertEqual(saved.pinnedHostKey, "ssh-ed25519 AAAA", "the pin is the device's, not a route's")
+    }
+
+    func testRemovingTheSecondAddressGoesBackToOneRoute() {
+        let model = model(FakeProbe([]))
+        model.addSecondAddress()
+        model.removeSecondAddress()
+        XCTAssertEqual(model.routes?.count, 1)
+        XCTAssertTrue(model.canConnect)
+    }
+
     func testAnUnknownHostKeyAsksTheNameThenPinsItAndSavesTheDevice() async {
         let probe = FakeProbe([
             .hostKeyUnknown(hostKey: demoHostKey, kex: "mlkem768x25519-sha256", postQuantum: true),

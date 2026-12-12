@@ -24,6 +24,7 @@ extension ConnectStep {
         case .auth: "The login failed"
         case .exec: "The hub would not start ktrl"
         case .hello: "ktrl on the hub did not answer"
+        case .route: "Nothing to dial here"
         }
     }
 }

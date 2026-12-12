@@ -41,6 +41,15 @@ final class DeviceManager {
         hub.start()
     }
 
+    /// Saves the device's routes and connects again through them. The host key pin stays: it belongs to the device, not to a route.
+    func setRoutes(_ routes: [DeviceRoute], of device: Device, on hub: HubStore) {
+        guard !routes.isEmpty, let keys = try? keys() else { return }
+        store.update(device.id) { $0.routes = routes }
+        guard let saved = store.devices.first(where: { $0.id == device.id }), saved.id == store.active?.id else { return }
+        attach(saved, keys: keys, to: hub)
+        hub.start()
+    }
+
     func remove(_ device: Device, from hub: HubStore) {
         hub.detach()
         store.remove(device.id)
@@ -58,9 +67,10 @@ final class DeviceManager {
     }
 
     private func attach(_ device: Device, keys: KeyStore, to hub: HubStore) {
-        let config = DeviceConfig(host: device.host, port: device.port, user: device.user, name: device.name, pinnedHostKey: device.pinnedHostKey)
+        let config = DeviceConfig(routes: device.routes.map { $0.core() }, user: device.user, name: device.name, pinnedHostKey: device.pinnedHostKey)
         hub.attach(ssh: true) { listener in
             Hub.overSsh(config: config, signer: keys, cachePath: HubCache.path(for: device.id.uuidString), listener: listener)
         }
+        hub.setRouteTitles(device.routes.map(\.title))
     }
 }

@@ -263,6 +263,8 @@ cloud-image tag="ktrlr-cloud:dev":
 # The iOS core's Rust tests. The crate has its own workspace, so `just test` does not run them.
 [unix]
 mobile-test: git-setup
+    # tests/ssh_terminal.rs runs the repo's ktrl (core stdio), which just trim deletes.
+    {{cargo}} build -p ktrl
     {{cargo}} test --manifest-path crates/ktrlr-mobile/Cargo.toml
 
 # Regenerates the Swift status and theme tables in ios/Ktrlr/Generated from src/status.rs and src/settings.rs (scripts/ios-tables).

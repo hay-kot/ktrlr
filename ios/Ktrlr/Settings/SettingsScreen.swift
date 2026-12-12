@@ -5,6 +5,9 @@ struct SettingsScreen: View {
     @Environment(HubStore.self) private var store
     @Environment(DeviceManager.self) private var devices
     @State private var removing: Device?
+    #if DEBUG
+    @State private var debugSSID = ""
+    #endif
 
     var body: some View {
         NavigationStack {
@@ -15,6 +18,12 @@ struct SettingsScreen: View {
                     ForEach(devices.devices) { device in
                         Section {
                             DeviceRow(device: device)
+                            NavigationLink {
+                                RoutesScreen(deviceID: device.id)
+                            } label: {
+                                LabeledContent("Routes", value: "\(device.routes.count)")
+                            }
+                            .accessibilityIdentifier("settings-routes")
                             NavigationLink {
                                 DeviceKeyScreen()
                             } label: {
@@ -28,6 +37,19 @@ struct SettingsScreen: View {
                         }
                     }
                 }
+                #if DEBUG
+                Section {
+                    TextField("Wi-Fi name", text: $debugSSID, prompt: Text("empty uses the real network"))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .onSubmit { store.debugNetwork = debugSSID.isEmpty ? nil : .wifi(ssid: debugSSID) }
+                        .accessibilityIdentifier("settings-debug-ssid")
+                } header: {
+                    Text("Debug network")
+                } footer: {
+                    Text("The simulator has no Wi-Fi. A name here picks the routes as if the phone were on that network.")
+                }
+                #endif
                 Section("About") {
                     LabeledContent("Core", value: version())
                 }
@@ -81,7 +103,7 @@ struct DeviceRow: View {
                 StatusMark(entry: StatusTable.linkEntry(linkWord), size: 18)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(device.name).font(.body.weight(.medium))
-                    Text(device.address)
+                    Text(device.address(route: store.routeInUse))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -90,6 +112,12 @@ struct DeviceRow: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(theme.color(StatusTable.linkEntry(linkWord).token))
                     .accessibilityIdentifier("device-link-state")
+            }
+            if let label = store.routeLabel {
+                Label("via \(label)", systemImage: "arrow.triangle.branch")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("device-route-in-use")
             }
             if let postQuantum = postQuantum {
                 KexChip(postQuantum: postQuantum)

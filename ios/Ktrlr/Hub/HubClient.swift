@@ -8,6 +8,8 @@ protocol HubClient: AnyObject, Sendable {
     func stop() async
     func refresh() async throws
     func wake()
+    func setNetwork(network: NetworkKind) async
+    func routeInUse() -> UInt32?
     func connect() async -> ConnectOutcome
     func disconnect() async
     func answer(answer: Answer) async throws
