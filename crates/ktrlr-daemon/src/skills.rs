@@ -26,9 +26,18 @@ fn purpose(toolset: &str) -> String {
     }
 }
 
+/// When an agent should load the toolset's skill. Most say what the commands do; ask says when to reach for it, because
+/// an agent that does not think to ask never looks for a way to.
+fn description(toolset: &str) -> String {
+    match toolset {
+        "ask" => "Use when you need the person to decide before you go on: a design choice, an approval, a missing fact.".to_owned(),
+        other => format!("Use the ktrl CLI to {}.", purpose(other)),
+    }
+}
+
 fn render(toolset: &str, ops: &[&OpInfo]) -> RenderedSkill {
     let slug = format!("ktrl-{toolset}");
-    let description = format!("Use the ktrl CLI to {}.", purpose(toolset));
+    let description = description(toolset);
     let mut body = format!("---\nname: {slug}\ndescription: {}\n---\n\n# ktrl {toolset}\n\n", serde_json::to_string(&description).expect("a string is JSON"));
     body.push_str("Every command takes `--machine <name>` or a machine-qualified id and defaults to this machine.\n");
     for op in ops {
@@ -230,6 +239,16 @@ mod tests {
         let tasks = text(skills.iter().find(|s| s.slug == "ktrl-tasks").unwrap());
         assert!(tasks.starts_with("---\nname: ktrl-tasks\ndescription: \"Use the ktrl CLI to "), "{tasks}");
         assert!(tasks.contains("## `ktrl task create`"));
+    }
+
+    #[test]
+    fn asking_the_person_is_its_own_skill_with_a_trigger() {
+        let skills = toolset_skills(&Catalog::all());
+        let ask = text(skills.iter().find(|s| s.slug == "ktrl-ask").unwrap());
+        assert!(ask.starts_with("---\nname: ktrl-ask\ndescription: \"Use when you need the person to decide before you go on: "), "{ask}");
+        assert!(ask.contains("## `ktrl ask create`"), "{ask}");
+        let sessions = text(skills.iter().find(|s| s.slug == "ktrl-sessions").unwrap());
+        assert!(!sessions.contains("## `ktrl ask "), "{sessions}");
     }
 
     #[test]

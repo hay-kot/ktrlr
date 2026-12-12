@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::core::tasks::is_false;
 use crate::{Effect, Layer, Op, Spec, Validate};
 
-const TOOLSET: &str = "sessions";
+const TOOLSET: &str = "ask";
 
 /// Seconds `ask.create` and `ask.wait` hold their reply for an answer when the call gives no `wait`. Below codex's
 /// 60 s MCP tool timeout, so the agent gets `pending` back, not a timeout.

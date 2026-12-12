@@ -70,7 +70,7 @@ ktrl mcp --tools default,memories
 ktrl mcp --tools tasks,sessions
 ```
 
-Every list also has `op_search` and `op_call`. The toolsets are `actions`, `cloud`, `drive`, `glossary`, `inbox`, `kv`, `machines`, `memories`, `pieces`, `plugins`, `reviews`, `runs`, `sessions`, `tasks`, `terminals`, `workflow` and `workspaces`. `--tools` also takes a layer, `core` or `agent`, as `ktrl ops` gives it. `core` ops work for any client. `agent` ops are about coding agents.
+Every list also has `op_search` and `op_call`. The toolsets are `actions`, `ask`, `cloud`, `drive`, `glossary`, `inbox`, `kv`, `machines`, `memories`, `pieces`, `plugins`, `reviews`, `runs`, `sessions`, `tasks`, `terminals`, `workflow` and `workspaces`. `--tools` also takes a layer, `core` or `agent`, as `ktrl ops` gives it. `core` ops work for any client. `agent` ops are about coding agents.
 
 ## Skills
 

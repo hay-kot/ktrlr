@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Improvements
+
+- Asking the person is its own agent skill, `ktrl-ask`, described by when to use it: when the agent needs you to decide before it goes on (a design choice, an approval, a missing fact). It is no longer buried in `ktrl-sessions`, and `ktrl mcp --tools ask` picks the ask tools alone.
+
 ### Chats
 
 #### Features
