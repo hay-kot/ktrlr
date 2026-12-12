@@ -1180,7 +1180,12 @@ The main ones:
   to an edge, Home and End to the row's ends, Page Up and Page Down by a screen,
   Cmd+A selects all, Cmd+C copies the selection as tab-separated text (at most
   10,000 rows), Cmd+F goes to the filter, and Enter or a double-click shows the
-  cell in full with a Copy button.
+  cell in full with a Copy button. `drive.table_show {pane?, row?, column?,
+  sort?, descending?, filter?}` moves the open table's cursor and scrolls to it,
+  and asks for a sort (a column, null for the file's order) or a filter; it
+  answers `{rows, complete, sort, filter, pending, cursor, shown}`: `pending`
+  is true until the machine has built a new order, `shown` once the cursor's
+  cell has loaded.
   A top-level ```` ```mermaid ```` fence in a Markdown document (column 1; one inside a
   list or a quote stays code) draws as a diagram card in the reader, in place:
   a bordered card with a dotted grid and the diagram centered at 100% (fitted to

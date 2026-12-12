@@ -197,7 +197,7 @@ Reference pages, too large for llms-full.txt:
   { "guides/memories.md" = "Save what agents and people learn about a repo, a workspace or yourself, and recall it at the start of later work." },
   { "guides/cloud.md" = "Push Drive documents to your own Ktrlr Cloud server, share them as read links, and bring the comments people write on the web back to ktrlr." },
   { "guides/inbox.md" = "Read the pull requests, issues and other items that workflows and agents collect, in inboxes and folders on every machine." },
-  { "guides/workflows.md" = "Poll GitHub searches and commands, route what they find with scripts, and deliver it to inboxes, notifications, chats or sessions." },
+  { "guides/workflows.md" = "Poll GitHub searches and commands, route what they find with scripts, and deliver it to inboxes, notifications, chats, sessions or tasks." },
   { "guides/actions.md" = "Add commands, new sessions and links to inbox item menus, session menus and the session status bar with actions.yml." },
   { "guides/notifications.md" = "See when an agent needs you or finishes, in the bell's history, toasts, desktop notifications and sounds, and choose what reaches you and when." },
   { "guides/machines.md" = "Add a server, a VM or another laptop over ssh, run sessions and chats on it, and keep it up to date." },

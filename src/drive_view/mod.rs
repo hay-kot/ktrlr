@@ -751,6 +751,15 @@ impl DriveView {
             .into_any_element()
     }
 
+    /// `drive.table_show` on the open table, which leaves the Text view for it.
+    pub fn table_show(&mut self, args: &Value, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        let table = self.table.clone().filter(|_| matches!(&self.document, Some(Load::Ready(d)) if table::is_table(&d.path))).ok_or("No table is open: open a .csv or .tsv file first")?;
+        if self.table_text.is_some() {
+            self.show_table_text(false, window, cx);
+        }
+        table.update(cx, |t, cx| t.show(args, window, cx))
+    }
+
     /// The table of the shown document, when it is one.
     fn shown_table(&self, doc: &Document, cx: &App) -> Option<Entity<table::TableView>> {
         self.table.clone().filter(|t| {

@@ -183,3 +183,40 @@ fn a_utf16_file_does_not_open() {
     let file = file_with(b"\xFF\xFEa\0,\0b\0");
     assert!(matches!(Table::open(file.path(), false), Err(Error::Sniff(SniffError::Utf16))));
 }
+
+#[test]
+fn bench_shaped_rows_sort_by_each_column_and_filter() {
+    let mut text = String::from("order_id,customer,city,quantity,unit_price,total,status,ordered_at,note\n");
+    let notes = ["", "Gift wrap", "\"Leave at the \"\"back\"\" door\"", "\"Call first,\nthen deliver\""];
+    for i in 0..5000u32 {
+        let q = i % 12 + 1;
+        text.push_str(&format!("{},Ann Berg,Oslo,{q},{}.{:02},{}.50,paid,2026-01-02,{}\n", 100000 + i, i % 400, i % 100, q * 3, notes[(i % 4) as usize]));
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("b.csv");
+    std::fs::write(&path, &text).unwrap();
+    let table = Table::open(&path, false).unwrap();
+    table.index(&AtomicBool::new(false)).unwrap();
+    assert_eq!(table.progress().rows, 5000);
+    for column in 0..9 {
+        for descending in [false, true] {
+            let order = Order::build(&table, Some(Sort { column, descending }), None, &AtomicBool::new(false)).unwrap();
+            assert_eq!(order.len(), 5000, "column {column}");
+        }
+    }
+    let kept = Order::build(&table, None, Some("Gift"), &AtomicBool::new(false)).unwrap();
+    assert_eq!(kept.len(), 1250);
+}
+
+#[test]
+fn a_column_that_turns_to_text_after_numbers_sorts_every_row_as_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("m.csv");
+    std::fs::write(&path, "id,v\n0,10\n1,9\n2,b\n3,a\n4,100\n").unwrap();
+    let table = Table::open(&path, false).unwrap();
+    table.index(&AtomicBool::new(false)).unwrap();
+    let order = Order::build(&table, Some(Sort { column: 1, descending: false }), None, &AtomicBool::new(false)).unwrap();
+    assert_eq!(order.slice(0, 10), vec![0, 4, 1, 3, 2], "text order: 10, 100, 9, a, b");
+    let kept = Order::build(&table, Some(Sort { column: 1, descending: true }), Some("0"), &AtomicBool::new(false)).unwrap();
+    assert_eq!(kept.slice(0, 10), vec![4, 0], "rows with a 0, numbers descending");
+}

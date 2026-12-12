@@ -135,6 +135,10 @@ debug = 0
 [profile.dev.package.ktrlr-shell]
 opt-level = 2
 
+# The CSV table's scans and sorts run over whole files; unoptimized they are 10x slower in dev builds and tests.
+[profile.dev.package.ktrlr-table]
+opt-level = 2
+
 # Vendored path crates get incremental data like workspace crates, one copy
 # per feature set (build, test, a -p subset, check): 5 to 10 copies each,
 # about 9G per checkout. They are rarely edited, so incremental buys nothing.

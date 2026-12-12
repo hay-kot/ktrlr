@@ -244,6 +244,7 @@ impl Table {
                 }
                 index.scanned = self.size;
                 index.complete = true;
+                index.checkpoints.shrink_to_fit();
                 self.scanned.store(self.size, Ordering::Relaxed);
                 break;
             }

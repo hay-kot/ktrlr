@@ -96,6 +96,22 @@ A PNG, JPEG, GIF or WebP image opens fitted to the reader's width.
 
 A plain drag draws a box to comment on (see [Comment on an image](annotate.md#annotate-image)).
 
+## Tables { #tables }
+
+A `.csv` or `.tsv` file opens as a table. The machine that holds the file reads only the rows on screen, so a file of any size opens at once. While the machine counts the rows, the top bar shows **Reading...** and the count so far.
+
+- Sort: click a column header. Click again for descending, and a third time for the file's order.
+- Filter: type in **Filter rows**. The table keeps the rows that contain the text.
+- Column width: drag the right edge of a header. Double-click the edge to reset it.
+- Select: click a cell, then <kbd>Shift</kbd>+click or drag. Click a row number to select rows.
+- Copy: <kbd>Cmd</kbd>+<kbd>C</kbd> copies the selection as tab-separated text, up to 10,000 rows.
+- Read a long cell: double-click it, or press <kbd>Enter</kbd>.
+- Move: arrow keys, <kbd>Page Up</kbd>, <kbd>Page Down</kbd>, <kbd>Home</kbd> and <kbd>End</kbd>. <kbd>Cmd</kbd>+arrow goes to the edge.
+
+To see the raw file, click **Text** in the top bar. It shows the first 2 MiB. Click **Table** to go back.
+
+The table reads comma, tab, semicolon and pipe files in UTF-8, with or without a BOM. Quoted fields can hold commas, quotes and line breaks.
+
 Any other text file opens read-only in a code view.
 
 ## Open files from links and terminals { #file-links }
@@ -145,6 +161,7 @@ See [Write documents to Drive](../agents/ktrl.md#write-documents-to-drive).
 | `ktrl drive projects` | List projects with their ids and folders. |
 | `ktrl drive list <project>` | List folders and files. |
 | `ktrl drive read <project> <path>` | Read a document. |
+| `ktrl drive table <project> <path>` | Read rows of a CSV or TSV file, sorted or filtered. |
 | `ktrl drive search <words>` | Search documents by text. |
 | `ktrl drive path` | Print a project's folder. Make it if missing. |
 | `ktrl drive init` | Link a checkout's `.hive` to its project. |

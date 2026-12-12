@@ -124,10 +124,14 @@ impl Tables {
         let state = Arc::new(Mutex::new(ViewState::Building));
         let (table, built, stopped, wanted) = (entry.table.clone(), state.clone(), stop.clone(), key.clone());
         let started = std::thread::Builder::new().name("drive-table-view".into()).spawn(move || {
-            let result = Order::build(&table, wanted.sort, wanted.filter.as_deref(), &stopped);
+            // A panic must still end the build, or callers would wait on a view that never comes.
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Order::build(&table, wanted.sort, wanted.filter.as_deref(), &stopped)));
             *lock(&built) = match result {
-                Ok(order) => ViewState::Ready(Arc::new(order)),
-                Err(e) => ViewState::Failed(e.to_string()),
+                Ok(Ok(order)) => ViewState::Ready(Arc::new(order)),
+                Ok(Err(e)) => ViewState::Failed(e.to_string()),
+                Err(panic) => {
+                    ViewState::Failed(panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|s| (*s).to_owned())).unwrap_or_else(|| "the view's build stopped".into()))
+                }
             };
         });
         if let Err(e) = started {

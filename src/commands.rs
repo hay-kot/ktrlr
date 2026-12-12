@@ -337,6 +337,11 @@ pub const COMMANDS: &[Command] = &[
         "Show a Drive item in its view's Files tree: the folders above it open, a folded tree or Files section opens, a search clears, and the tree's cursor goes to its row, scrolled into view. path defaults to the open document. alone: true folds every other folder first (Collapse to open document in the Files heading's menu). Show in tree in the reader's More actions and Cmd+Alt+L (Ctrl+Alt+L off macOS) do it for the open document and give the tree the keyboard. Answers { path }; fails with \"no <path> in this project\" when the tree does not list it, or \"No document is open\".",
     ),
     cmd(
+        "drive.table_show",
+        &[opt("pane"), opt("row"), opt("column"), opt("sort"), opt("descending"), opt("filter")],
+        "Move the open CSV or TSV table's cursor to row and column (from 0, in the shown order) and scroll to it, and ask for a sort (a column from 0, descending: true for the other way, null for the file's order) or a filter (rows that contain the text; \"\" for none). The Text view switches back to the table. Answers { rows, complete, sort, filter, pending, cursor, shown }, shown true once the cursor's cell has loaded: a new sort or filter shows once the document's machine has built it, so pending is true until then; call again with no arguments to read the state. Fails with \"No table is open\" when the view shows no table.",
+    ),
+    cmd(
         "drive.send",
         &[opt("pane"), opt("project"), opt("path"), opt("session")],
         "Send an agent a line that points at a Drive document: \"Read <absolute path>\", typed into the session's agent with enter pressed, never forced. path defaults to the open document; session is a session or chat id from the sessions list (box/s-1a2b on another machine). Answers { project, path, session }. The path exists only on the document's own machine, so a session on another machine fails with \"The document is on <machine>\"; an agent that waits on a prompt is refused with the daemon's words. A person's call with no session opens the Send to agent dialog and answers { asked: \"session\" }; an agent's call without session fails.",

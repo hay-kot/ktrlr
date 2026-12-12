@@ -190,3 +190,35 @@ fn counts_read_in_groups_of_three() {
     assert_eq!(super::tsv_cell("say \"hi\""), "\"say \"\"hi\"\"\"");
     assert_eq!(super::tsv_cell("plain"), "plain");
 }
+
+#[gpui::test]
+fn table_show_moves_the_cursor_and_asks_for_a_sort_and_a_filter(cx: &mut TestAppContext) {
+    let grid = Grid::new(10_000, 4);
+    let (view, cx) = open(grid.clone(), cx);
+    let reply = view.update_in(cx, |v, window, cx| v.show(&serde_json::json!({ "row": 9_000, "column": 2, "sort": 0, "descending": true, "filter": "r9" }), window, cx)).unwrap();
+    assert_eq!(reply["cursor"], serde_json::json!({ "row": 9_000, "column": 2 }));
+    assert_eq!(reply["pending"], true);
+    draw(cx);
+    assert_eq!(shown_cell(&view, cx, 9_000, 2).as_deref(), Some("r9000c2"), "the cursor's row is on screen");
+    cx.executor().advance_clock(POLL);
+    cx.run_until_parked();
+    let asked = grid.asked();
+    assert!(asked.iter().any(|a| a.order.sort == Some((0, true)) && a.order.filter == "r9"));
+    let bad = view.update_in(cx, |v, window, cx| v.show(&serde_json::json!({ "sort": 4 }), window, cx));
+    assert_eq!(bad.unwrap_err(), "sort must be a column from 0 to 3");
+}
+
+#[gpui::test]
+fn asking_again_for_the_order_being_built_keeps_the_poll_on_time(cx: &mut TestAppContext) {
+    let grid = Grid::new(300, 3);
+    let (view, cx) = open(grid, cx);
+    let sort = serde_json::json!({ "sort": 0, "descending": true });
+    view.update_in(cx, |v, window, cx| v.show(&sort, window, cx)).unwrap();
+    for _ in 0..4 {
+        cx.executor().advance_clock(POLL / 2);
+        view.update_in(cx, |v, window, cx| v.show(&sort, window, cx)).unwrap();
+        view.update_in(cx, |v, window, cx| v.show(&serde_json::json!({}), window, cx)).unwrap();
+    }
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |v, _| (v.order.sort, v.pending.is_none())), (Some((0, true)), true));
+}

@@ -8504,6 +8504,10 @@ impl AppWindow {
                 let r = self.drive_path_command(name, a, cx);
                 self.answer(r);
             }
+            "drive.table_show" => {
+                let r = self.drive_target(a, cx).and_then(|(view, _, _)| view.update(cx, |view, cx| view.table_show(a, window, cx)));
+                self.answer(r);
+            }
             "drive.collapse_all" | "drive.expand_all" | "drive.locate" => {
                 let r = self.drive_tree_command(name, a, window, cx);
                 self.answer(r);

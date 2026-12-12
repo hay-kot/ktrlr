@@ -49,30 +49,70 @@ impl Order {
         let finder = needle.as_deref().map(memchr::memmem::Finder::new);
         let mut folded = Vec::new();
         let mut rows: Vec<u32> = Vec::new();
-        let mut keys = Keys::default();
-        table.each_row(cancel, |row, bytes| {
-            if let Some(finder) = &finder {
+        let mut keep = |bytes: &[u8]| match &finder {
+            Some(finder) => {
                 folded.clear();
                 folded.extend(bytes.iter().map(u8::to_ascii_lowercase));
-                if finder.find(&folded).is_none() {
-                    return true;
-                }
+                finder.find(&folded).is_some()
+            }
+            None => true,
+        };
+        let mut keys = Keys::default();
+        table.each_row(cancel, |row, bytes| {
+            if !keep(bytes) {
+                return true;
             }
             if let Some(sort) = sort {
-                let row_bytes = trim_cr(bytes);
-                keys.push(field_at(row_bytes, delimiter, sort.column).as_deref().unwrap_or_default());
+                keys.push(field_at(trim_cr(bytes), delimiter, sort.column).as_deref().unwrap_or_default());
             }
             rows.push(row as u32);
             true
         })?;
-        if let Some(sort) = sort {
-            keys.sort(&mut rows, sort.descending);
+        let Some(sort) = sort else {
+            rows.shrink_to_fit();
+            return Ok(Order { rows });
+        };
+        if keys.missing > 0 {
+            // The column turned out to be text after some numbers: read the text of those first rows again.
+            let mut head = Keys { numeric: false, seen_any: true, ..Keys::default() };
+            let wanted = keys.missing;
+            table.each_row(cancel, |_, bytes| {
+                if keep(bytes) {
+                    head.push(field_at(trim_cr(bytes), delimiter, sort.column).as_deref().unwrap_or_default());
+                }
+                head.ends.len() < wanted
+            })?;
+            keys.prepend(head);
         }
+        keys.sort(&mut rows, sort.descending);
+        rows.shrink_to_fit();
         Ok(Order { rows })
     }
 }
 
-/// The sort keys of the kept rows, in keep order: text in one arena, and numbers while every cell parses as one.
+/// 12 bytes, not 16: a sort of 10M rows holds 120 MB of these for its length.
+#[repr(C, packed)]
+struct Packed {
+    key: u64,
+    place: u32,
+}
+
+/// A number's bits, flipped so they compare as unsigned integers in the number's order.
+fn number_key(n: f64) -> u64 {
+    let bits = n.to_bits();
+    if bits >> 63 == 1 { !bits } else { bits | 1 << 63 }
+}
+
+/// The first 8 bytes of a text, big-endian, zero-padded: comparing two compares the texts' first 8 bytes.
+fn prefix_key(text: &[u8]) -> u64 {
+    let mut first = [0u8; 8];
+    let n = text.len().min(8);
+    first[..n].copy_from_slice(&text[..n]);
+    u64::from_be_bytes(first)
+}
+
+/// The sort keys of the kept rows, in keep order: numbers while every cell parses as one, else text in one arena.
+/// Text is kept only once a cell is not a number, so a numeric column holds 8 bytes a row.
 #[derive(Default)]
 struct Keys {
     text: Vec<u8>,
@@ -81,6 +121,8 @@ struct Keys {
     numbers: Vec<f64>,
     numeric: bool,
     seen_any: bool,
+    /// How many first keys have no text: the numbers seen before the column turned out to be text.
+    missing: usize,
 }
 
 impl Keys {
@@ -98,13 +140,26 @@ impl Keys {
                     Some(n) => self.numbers.push(n),
                     None => {
                         self.numeric = false;
+                        self.missing = self.numbers.len();
                         self.numbers = Vec::new();
                     }
                 }
             }
         }
-        self.text.extend(trimmed.iter().map(u8::to_ascii_lowercase));
-        self.ends.push(self.text.len() as u64);
+        if !self.numeric {
+            self.text.extend(trimmed.iter().map(u8::to_ascii_lowercase));
+            self.ends.push(self.text.len() as u64);
+        }
+    }
+
+    /// Puts `head`, the text keys of the first `missing` rows, before these.
+    fn prepend(&mut self, head: Keys) {
+        let shift = head.text.len() as u64;
+        let mut text = head.text;
+        text.extend_from_slice(&self.text);
+        let mut ends = head.ends;
+        ends.extend(self.ends.iter().map(|e| e + shift));
+        (self.text, self.ends, self.missing) = (text, ends, 0);
     }
 
     fn text_of(&self, i: usize) -> &[u8] {
@@ -112,36 +167,41 @@ impl Keys {
         &self.text[start..self.ends[i] as usize]
     }
 
-    /// Sorts `rows` (kept rows, in keep order, as long as the keys) by key.
-    fn sort(&self, rows: &mut [u32], descending: bool) {
-        let mut places: Vec<u32> = (0..rows.len() as u32).collect();
-        let direct = |c: Cmp| if descending { c.reverse() } else { c };
-        if self.numeric {
-            places.sort_unstable_by(|a, b| {
-                let (x, y) = (self.numbers[*a as usize], self.numbers[*b as usize]);
-                match (x.is_nan(), y.is_nan()) {
-                    (true, true) => Cmp::Equal,
-                    (true, false) => Cmp::Greater,
-                    (false, true) => Cmp::Less,
-                    _ => direct(x.total_cmp(&y)),
-                }
-                .then(a.cmp(b))
-            });
+    /// Sorts `rows` (kept rows, in keep order, as long as the keys) by key, using up the keys.
+    ///
+    /// Each key packs into 12 bytes with its place, so most comparisons read one contiguous array and never the keys:
+    /// a number as its order-keeping bits, text as its first 8 bytes. An empty cell packs as `u64::MAX`, which no
+    /// number and no UTF-8 text reaches, so it sorts last either way. Only text whose first 8 bytes tie reads the
+    /// arena. Ties fall back to the place, which keeps file order and makes the unstable sort stable.
+    fn sort(mut self, rows: &mut Vec<u32>, descending: bool) {
+        let flip = |key: u64| if descending { !key } else { key };
+        let mut packed: Vec<Packed> = if self.numeric {
+            let numbers = std::mem::take(&mut self.numbers);
+            numbers.iter().enumerate().map(|(i, n)| Packed { key: if n.is_nan() { u64::MAX } else { flip(number_key(*n)) }, place: i as u32 }).collect()
         } else {
-            places.sort_unstable_by(|a, b| {
-                let (x, y) = (self.text_of(*a as usize), self.text_of(*b as usize));
-                match (x.is_empty(), y.is_empty()) {
-                    (true, true) => Cmp::Equal,
-                    (true, false) => Cmp::Greater,
-                    (false, true) => Cmp::Less,
-                    _ => direct(x.cmp(y)),
-                }
-                .then(a.cmp(b))
-            });
-        }
-        let kept: Vec<u32> = rows.to_vec();
-        for (slot, place) in rows.iter_mut().zip(places) {
-            *slot = kept[place as usize];
-        }
+            (0..self.ends.len())
+                .map(|i| {
+                    let text = self.text_of(i);
+                    Packed { key: if text.is_empty() { u64::MAX } else { flip(prefix_key(text)) }, place: i as u32 }
+                })
+                .collect()
+        };
+        let numeric = self.numeric;
+        packed.sort_unstable_by(|a, b| {
+            let (a_key, a_place, b_key, b_place) = (a.key, a.place, b.key, b.place);
+            a_key
+                .cmp(&b_key)
+                .then_with(|| {
+                    if numeric {
+                        return Cmp::Equal;
+                    }
+                    let (x, y) = (self.text_of(a_place as usize), self.text_of(b_place as usize));
+                    x.is_empty().cmp(&y.is_empty()).then_with(|| if descending { y.cmp(x) } else { x.cmp(y) })
+                })
+                .then(a_place.cmp(&b_place))
+        });
+        drop(self);
+        let sorted: Vec<u32> = packed.iter().map(|p| rows[p.place as usize]).collect();
+        *rows = sorted;
     }
 }

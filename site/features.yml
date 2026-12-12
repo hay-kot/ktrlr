@@ -67,7 +67,7 @@ features:
   - { id: drive-drag-out, area: Drive, title: Drag documents out to Finder or another app, page: guides/drive.md, status: page, media: none, since: 0.1.256 }
   - { id: drive-open-in-editor, area: Drive, title: Open a document in your editor on any machine, page: guides/drive.md#file-links, status: page, media: none, since: 0.1.255 }
   - { id: html-docs, area: Drive, title: HTML documents, page: guides/drive.md#html-documents, status: verified, media: shot, since: 0.1.52 }
-  - { id: drive-tables, area: Drive, title: CSV and TSV tables, page: guides/drive.md#tables, status: missing, media: none, since: 0.1.278 }
+  - { id: drive-tables, area: Drive, title: CSV and TSV tables, page: guides/drive.md#tables, status: page, media: none, since: 0.1.279 }
   - { id: images, area: Drive, title: Images, zoom and pan, page: guides/drive.md#images, status: verified, media: shot, since: 0.1.118 }
   - { id: annotate-markdown, area: Drive, title: Comment on Markdown documents, page: guides/annotate.md#annotate-markdown, status: verified, media: shot, since: 0.1.81 }
   - { id: annotate-html, area: Drive, title: Comment on HTML text and elements, page: guides/annotate.md#annotate-html, status: verified, media: shot, since: 0.1.147 }

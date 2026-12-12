@@ -58,6 +58,11 @@ notices:
 table-bench sizes="": git-setup
     KTRLR_TABLE_BENCH="{{sizes}}" {{cargo}} bench -p ktrlr-table --bench table
 
+# The Drive table in the app: open, frame times while scrolling, jump to end, sort, filter and memory (scripts/table_bench.py).
+[unix]
+table-bench-app sizes="100k,1m,10m,wide": build
+    python3 -u scripts/table_bench.py --sizes "{{sizes}}"
+
 # The tests against a real machine over ssh (crates/ktrl/tests/box_ssh.rs). Needs `scripts/box up` first; never part of `just test`.
 [unix]
 box-test:

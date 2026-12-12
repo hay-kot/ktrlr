@@ -338,7 +338,8 @@ impl TableView {
     }
 
     fn ask_order(&mut self, order: Order, cx: &mut Context<Self>) {
-        if order == self.order && self.pending.is_none() {
+        // Asking again for the order being built must not restart the poll's timer.
+        if self.pending.as_ref() == Some(&order) || (order == self.order && self.pending.is_none()) {
             return;
         }
         self.error = None;
@@ -358,6 +359,46 @@ impl TableView {
             })
             .ok();
         }));
+    }
+
+    /// `drive.table_show`: moves the cursor to `row` and `column` and scrolls to it, and asks for a `sort` (a column,
+    /// or null for the file's order) and a `filter`. Answers what shows now: a new order shows once the machine has
+    /// built it, so `pending` is true until then.
+    pub fn show(&mut self, args: &serde_json::Value, window: &mut Window, cx: &mut Context<Self>) -> Result<serde_json::Value, String> {
+        let columns = self.facts.header.len();
+        let mut order = self.pending.clone().unwrap_or_else(|| self.order.clone());
+        match args.get("sort") {
+            Some(serde_json::Value::Null) => order.sort = None,
+            Some(v) => {
+                let column = v.as_u64().filter(|c| (*c as usize) < columns).ok_or_else(|| format!("sort must be a column from 0 to {}", columns.saturating_sub(1)))?;
+                order.sort = Some((column as u32, args.get("descending").and_then(serde_json::Value::as_bool) == Some(true)));
+            }
+            None => {}
+        }
+        if let Some(filter) = args.get("filter").and_then(serde_json::Value::as_str) {
+            order.filter = filter.trim().to_owned();
+            self.filter.update(cx, |input, cx| input.set_value(filter.to_owned(), window, cx));
+            self._filter_wait = None;
+        }
+        if args.get("sort").is_some() || args.get("filter").is_some() {
+            self.ask_order(order, cx);
+        }
+        let row = args.get("row").and_then(serde_json::Value::as_u64);
+        let column = args.get("column").and_then(serde_json::Value::as_u64).map(|c| c as usize);
+        if row.is_some() || column.is_some() {
+            let at = self.cursor.unwrap_or(CellAt { row: 0, column: 0 });
+            self.move_cursor(CellAt { row: row.unwrap_or(at.row), column: column.unwrap_or(at.column) }, false, cx);
+        }
+        let cursor = self.cursor.map(|c| serde_json::json!({ "row": c.row, "column": c.column }));
+        Ok(serde_json::json!({
+            "rows": self.shown_rows,
+            "complete": self.facts.complete,
+            "sort": self.order.sort.map(|(column, descending)| serde_json::json!({ "column": column, "descending": descending })),
+            "filter": self.order.filter,
+            "pending": self.pending.is_some(),
+            "cursor": cursor,
+            "shown": self.cursor.is_some_and(|c| self.pages.cell(c.row, c.column).is_some()),
+        }))
     }
 
     /// A click on a header: ascending, then descending, then the file's order.
