@@ -433,6 +433,12 @@ Properties any node can have:
 - Root only: `"link_handlers": ["my-browser", "my-viewer"]` chooses which mods
   handle Ctrl-clicks (Cmd-clicks on macOS) in terminals, in order. Clone a
   shipped layout before adding link handlers.
+- Phone pushes: no setting. `mod.clone {name: "toast", as: "ntfy-toast"}`,
+  set `"toast": "ntfy-toast"` on a personal layout, and in its `init` call
+  `exec("curl", ["-fsS", "-H", "Title: ...", "--data-binary", "@-", topicUrl], {stdin: body})`
+  for `needs` and `error` levels. Keep the topic URL in a file, not in the mod.
+  It sends only while the app runs. The notifications guide on ktrlr.app has
+  the full example.
 - Root only: `"toast": "my-toast"` chooses the mod that shows notifications
   (Ktrlr's own and every `notify()`), in place of the shipped `toast`; an
   unknown mod logs a warning and falls back to `toast`. It gets the same

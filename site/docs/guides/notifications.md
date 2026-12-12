@@ -82,6 +82,45 @@ ktrl notification raise --title "Disk almost full" --level needs --source backup
 
 `--session` ties it to a session. `ktrl notification raise` also takes `--terminal`, `--task`, `--kind` and `--machine`.
 
+## Push to your phone with ntfy
+
+ktrlr has no push setting. A copy of the toast mod can send each toast to [ntfy](https://ntfy.sh) with one `curl` call. Do this on the computer where the ktrlr app shows your toasts.
+
+1. Copy the shipped toast mod and the layout you use:
+
+    ```sh
+    ktrlr do mod.clone '{"name":"toast","as":"ntfy-toast"}'
+    ktrlr do layout.clone '{"name":"main","as":"my-layout"}'
+    ```
+
+2. In `~/.config/ktrlr/layouts/my-layout.json`, add `"toast": "ntfy-toast"` at the root.
+3. Put your topic URL in `~/.config/ktrlr/mods/ntfy-toast/topic`, such as `https://ntfy.example.ts.net/ktrlr-7f3k`.
+4. In `~/.config/ktrlr/mods/ntfy-toast/main.js`, add `exec` and `home` to the import from `"ktrlr"`. Then add the `push` function and its call:
+
+    ```js
+    const TOPIC_FILE = `${home()}/.config/ktrlr/mods/ntfy-toast/topic`;
+
+    async function push(p) {
+      if (p.level !== "needs" && p.level !== "error") return;
+      const topic = (await exec("cat", [TOPIC_FILE])).stdout.trim();
+      if (!topic) return;
+      const priority = p.level === "needs" ? "high" : "default";
+      await exec("curl", ["-fsS", "-H", `Title: ${p.title}`, "-H", `Priority: ${priority}`, "--data-binary", "@-", topic], { stdin: p.body ?? "", timeout: 10000 });
+    }
+
+    // First line of the Toast class's init(_props, cx):
+    push(props()).catch(() => {});
+    ```
+
+The mod pushes only what needs you and what failed. A failed push never stops the toast. The mod sees only toasts that ktrlr shows, so your filters under [Choose what reaches you](#choose-what-reaches-you) apply to pushes too.
+
+- Keep the topic in the file, not in the mod. On a public ntfy server, the topic name is the only lock.
+- A self-hosted ntfy server on your tailnet keeps the messages off the internet. Android needs nothing more.
+- iOS gets pushes only through ntfy.sh. Set `upstream-base-url: "https://ntfy.sh"` in the server's `server.yml`. ntfy.sh then gets only a message id and a topic hash.
+
+!!! note
+    Mods run in the app window. The mod sends nothing while the app is closed or the computer sleeps.
+
 ## From an agent or the CLI
 
 | Command | What it does |

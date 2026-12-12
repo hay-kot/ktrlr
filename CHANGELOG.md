@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Notifications
+
+#### Improvements
+
+- The notifications guide on ktrlr.app shows how to push toasts to your phone with ntfy: a copy of the toast mod with one `curl` call, the topic URL in a file, and a self-hosted ntfy server on a tailnet. It sends only while the app runs.
+
 ### Drive
 
 #### Features

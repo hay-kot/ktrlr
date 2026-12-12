@@ -111,6 +111,7 @@ features:
   - { id: agent-onboarding, area: Docs, title: Prompts and llms.txt for agents that set up ktrlr, page: agents/onboard.md, status: page, media: none, since: 0.1.218 }
   - { id: ktrl-cli, area: CLI, title: ktrl CLI and MCP server for agents, page: agents/ktrl.md, status: verified, media: none, since: 0.1.32 }
   - { id: mcp-tool-list, area: CLI, title: ktrl mcp default tool set with op_search and op_call, page: agents/ktrl.md#pick-the-tools-it-lists, status: page, media: none, since: 0.1.279 }
+  - { id: ntfy-push, area: Notifications, title: Push toasts to a phone with ntfy from a mod, page: guides/notifications.md#push-to-your-phone-with-ntfy, status: page, media: none, since: 0.1.279 }
   - { id: agent-skills, area: CLI, title: Skills ktrlr gives session agents, page: agents/ktrl.md#skills, status: verified, media: none, since: 0.1.55 }
   - { id: kv, area: CLI, title: ktrl kv records, page: agents/ktrl.md#keep-shared-records, status: verified, media: none, since: 0.1.45 }
   - { id: drive-for-agents, area: Drive, title: Drive from an agent (ktrl drive, .hive), page: agents/ktrl.md#write-documents-to-drive, status: verified, media: none, since: 0.1.107 }
