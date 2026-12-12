@@ -126,6 +126,7 @@ const READS: &[&str] = &[
     "drive.list",
     "drive.read",
     "drive.file",
+    "drive.table",
     "drive.search",
     "drive.resolve",
     "glossary.list",

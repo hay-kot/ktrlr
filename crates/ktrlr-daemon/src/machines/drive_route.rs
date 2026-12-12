@@ -29,6 +29,7 @@ pub(super) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
         "drive.list"
         | "drive.read"
         | "drive.file"
+        | "drive.table"
         | "drive.upload"
         | "drive.mkdir"
         | "drive.move"

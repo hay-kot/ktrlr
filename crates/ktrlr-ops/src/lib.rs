@@ -195,6 +195,7 @@ impl Catalog {
                 info::<core::drive::DriveList>(),
                 info::<core::drive::DriveRead>(),
                 info::<core::drive::DriveFile>(),
+                info::<core::drive::DriveTable>(),
                 info::<core::drive::FileRead>(),
                 info::<core::drive::FileBytes>(),
                 info::<core::drive::FileList>(),

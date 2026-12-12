@@ -16714,6 +16714,233 @@
       "toolset": "drive"
     },
     {
+      "effect": "read",
+      "guidance": "Answer with the table's header, sampled column widths and row count, and the window of count rows from row from and columns from column.                    Rows count from 0 after the header row. The delimiter is found from the file (comma, tab, semicolon or pipe; a .tsv prefers tab); quoted fields may hold delimiters, quotes and newlines.                    The text must be UTF-8 (a BOM is fine); UTF-16 and binary files are invalid. Any size works: the machine that holds the file reads only the window.                    The first call on a file indexes it in the background: complete false means rows is so far, and a later call answers more.                    sort orders the view by a column (numbers when every cell is one, else text ignoring ASCII case; empty cells last), and filter keeps rows whose text contains it.                    Such a view is built in the background once the index is complete: view.ready false means ask again; the window then follows the view's order and each row keeps its file number.                    Cells are cut at cell_limit characters (default 200); ask for one cell with a larger cell_limit to read it whole.                    project is the id drive.projects gave, which names the machine; the call runs on that machine.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "cell_limit": {
+            "description": "Cut each cell to this many characters; the row's cut lists the cells that were. Default 200.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "column": {
+            "default": 0,
+            "description": "The first column of the window, from 0.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "columns": {
+            "default": 50,
+            "description": "How many columns the window holds, at most 500.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "count": {
+            "default": 100,
+            "description": "How many rows the window holds, at most 1000. 0 answers the table's facts alone.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "descending": {
+            "description": "With sort: largest first.",
+            "type": "boolean"
+          },
+          "filter": {
+            "description": "Show only rows whose text contains this, ignoring ASCII case.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "from": {
+            "default": 0,
+            "description": "The first row of the window, counted from 0 after the header row (in the view's order when sorted or filtered).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "path": {
+            "description": "The CSV or TSV file's path relative to the project.",
+            "type": "string"
+          },
+          "project": {
+            "description": "The project's id from drive.projects: `<machine>/drive/<project>`.",
+            "type": "string"
+          },
+          "sort": {
+            "description": "Sort the view by this column, from 0.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "project",
+          "path"
+        ],
+        "title": "DriveTableIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "drive.table",
+      "output_schema": {
+        "$defs": {
+          "DriveTableRow": {
+            "properties": {
+              "cells": {
+                "description": "The window's cells. A row with fewer fields has fewer cells.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "cut": {
+                "description": "The places in cells of the cells cut at cell_limit. Absent when none was.",
+                "items": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "row": {
+                "description": "The row's number in the file, from 0 after the header row, also in a sorted or filtered view.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "row",
+              "cells"
+            ],
+            "type": "object"
+          },
+          "DriveTableView": {
+            "properties": {
+              "ready": {
+                "description": "The view is built and the window follows its order. False while it is built: ask again.",
+                "type": "boolean"
+              },
+              "rows": {
+                "description": "The view's rows so far: every row that passes the filter, once ready.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "rows",
+              "ready"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "complete": {
+            "description": "The whole file is indexed: rows is the table's length. False while the index runs: ask again for the rest.",
+            "type": "boolean"
+          },
+          "delimiter": {
+            "description": "comma, tab, semicolon or pipe.",
+            "type": "string"
+          },
+          "header": {
+            "description": "The first row's cells, every column.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "indexed": {
+            "description": "Bytes of the file the index has read.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "modified": {
+            "description": "RFC 3339, UTC.",
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "rows": {
+            "description": "The rows after the header, as far as the index got.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "size": {
+            "description": "Bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "view": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/DriveTableView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "With sort or filter: the view's state. Absent without."
+          },
+          "widths": {
+            "description": "Each column's sampled width in characters, at most 80; as many as the table's columns, which can be more than the header's.",
+            "items": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "window": {
+            "description": "The asked window.",
+            "items": {
+              "$ref": "#/$defs/DriveTableRow"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "project",
+          "path",
+          "modified",
+          "size",
+          "delimiter",
+          "header",
+          "widths",
+          "rows",
+          "complete",
+          "indexed",
+          "window"
+        ],
+        "title": "DriveTableOut",
+        "type": "object"
+      },
+      "summary": "Read a window of rows and columns from a CSV or TSV file in Drive",
+      "toolset": "drive"
+    },
+    {
       "effect": "write",
       "guidance": "Delete one comment of the person's draft review of the document. The draft goes with its last comment. A sent comment cannot be deleted. project is the id drive.projects gave, which names the machine; the call runs on that machine. It sends drive.comments_changed.",
       "input_schema": {

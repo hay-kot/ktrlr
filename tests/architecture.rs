@@ -129,6 +129,7 @@ const ALLOWED_DEPS: &[(&str, &[&str])] = &[
             "ktrlr-kernel",
             "ktrlr-memories",
             "ktrlr-plugins",
+            "ktrlr-table",
             "ktrlr-reviews",
             "ktrlr-runs",
             "ktrlr-sessions",

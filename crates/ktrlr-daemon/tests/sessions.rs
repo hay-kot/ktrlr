@@ -4783,6 +4783,67 @@ fn drive_file_round_trips_bytes_and_refuses_bad_projects_and_paths() {
     fails(json!({"project": "local/drive/shared", "path": ""}), "invalid");
 }
 
+#[test]
+fn drive_table_reads_windows_indexes_in_the_background_and_builds_sorted_views() {
+    let (h, _) = drive_show_harness();
+    let mut conn = h.conn();
+    let root = h.dir.path().join("vault");
+    let mut text = String::from("id,name,note\n");
+    for i in 0..20_000 {
+        text.push_str(&format!("{i},name {},\"a, \"\"quoted\"\"\nnote {i}\"\n", 19_999 - i));
+    }
+    std::fs::create_dir_all(root.join("shared/data")).unwrap();
+    std::fs::write(root.join("shared/data/big.csv"), &text).unwrap();
+    let call = |conn: &mut Conn, extra: Value| {
+        let mut params = json!({"project": "local/drive/shared", "path": "data/big.csv"});
+        params.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        conn.call("drive.table", params).unwrap()
+    };
+
+    let first = call(&mut conn, json!({"count": 2}));
+    assert_eq!((first["project"].as_str(), first["delimiter"].as_str()), (Some("local/drive/shared"), Some("comma")), "{first}");
+    assert_eq!(first["header"], json!(["id", "name", "note"]));
+    assert_eq!(first["window"], json!([{"row": 0, "cells": ["0", "name 19999", "a, \"quoted\"\nnote 0"]}, {"row": 1, "cells": ["1", "name 19998", "a, \"quoted\"\nnote 1"]}]));
+    wait_until("the index completes", || call(&mut conn, json!({"count": 0}))["complete"] == true);
+    let whole = call(&mut conn, json!({"from": 19_999, "count": 5, "column": 1, "columns": 1, "cell_limit": 4}));
+    assert_eq!((whole["rows"].as_u64(), whole["indexed"].as_u64()), (Some(20_000), Some(text.len() as u64)), "{whole}");
+    assert_eq!(whole["window"], json!([{"row": 19_999, "cells": ["name"], "cut": [0]}]), "the end, one column, cut");
+
+    let sorted = wait_test_view(&mut conn, &call, json!({"sort": 1, "count": 2, "columns": 1}));
+    assert_eq!(sorted["view"], json!({"rows": 20_000, "ready": true}));
+    assert_eq!(sorted["window"], json!([{"row": 19_999, "cells": ["19999"]}, {"row": 19_998, "cells": ["19998"]}]), "text order: name 0, then name 1");
+    let found = wait_test_view(&mut conn, &call, json!({"filter": "NOTE 1999", "sort": 0, "descending": true, "columns": 1}));
+    assert_eq!(found["view"]["rows"], 11, "{found}");
+    assert_eq!(found["window"][0]["cells"], json!(["19999"]));
+
+    std::fs::write(root.join("shared/data/big.csv"), "x\ty\n1\t2\n").unwrap();
+    let changed = call(&mut conn, json!({}));
+    assert_eq!(
+        (changed["header"].clone(), changed["rows"].as_u64(), changed["delimiter"].as_str()),
+        (json!(["x", "y"]), Some(1), Some("tab")),
+        "a changed file opens again, its delimiter read from its text: {changed}"
+    );
+    std::fs::write(root.join("shared/data/t.tsv"), "x\ty\n1\t2\n").unwrap();
+    let tsv = conn.call("drive.table", json!({"project": "local/drive/shared", "path": "data/t.tsv"})).unwrap();
+    assert_eq!((tsv["delimiter"].as_str(), tsv["window"][0]["cells"].clone()), (Some("tab"), json!(["1", "2"])));
+
+    std::fs::write(root.join("shared/data/u16.csv"), b"\xFF\xFEa\0").unwrap();
+    let mut fails = |params: Value, want: &str| {
+        let error = conn.call("drive.table", params.clone()).unwrap_err();
+        assert_eq!(kind(&error), want, "{params}: {error}");
+    };
+    fails(json!({"project": "local/drive/shared", "path": "data/u16.csv"}), "invalid");
+    fails(json!({"project": "local/drive/shared", "path": "data/none.csv"}), "not_found");
+    fails(json!({"project": "shared", "path": "data/big.csv"}), "invalid");
+    fails(json!({"project": "local/drive/shared", "path": "data/big.csv", "count": 1001}), "invalid");
+    fails(json!({"project": "local/drive/shared", "path": "data"}), "invalid");
+}
+
+/// Asks for a sorted or filtered view until it is built.
+fn wait_test_view(conn: &mut Conn, call: &impl Fn(&mut Conn, Value) -> Value, extra: Value) -> Value {
+    test_support::wait_for_some("the view is built", || Some(call(conn, extra.clone())).filter(|got| got["view"]["ready"] == true))
+}
+
 fn drive_show_harness() -> (Harness, String) {
     let h = Harness::start();
     let mut conn = h.conn();

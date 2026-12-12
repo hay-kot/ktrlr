@@ -4872,6 +4872,7 @@ dependencies = [
  "ktrlr-runs",
  "ktrlr-sessions",
  "ktrlr-spawn",
+ "ktrlr-table",
  "ktrlr-tasks",
  "ktrlr-test-support",
  "ktrlr-workspaces",

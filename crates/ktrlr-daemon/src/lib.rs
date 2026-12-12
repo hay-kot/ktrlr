@@ -29,6 +29,7 @@ mod diff;
 mod drive;
 mod drive_comments;
 mod drive_glossary;
+mod drive_table;
 mod drive_tags;
 mod errors;
 mod events;
@@ -164,6 +165,7 @@ pub fn all_handlers(router: &mut Router) {
     drive_handlers(router);
     drive_glossary::handlers(router);
     drive_comments::drive_comment_handlers(router);
+    drive_table::drive_table_handlers(router);
     file_watch::handlers(router);
     agents::agent_handlers(router);
     repo_folders::repo_folder_handlers(router);
@@ -341,6 +343,8 @@ struct Inner {
     drive_watch: drive::DriveWatch,
     file_watch: file_watch::FileWatch,
     drive_index: drive::Indexer,
+    /// Open CSV and TSV tables for `drive.table`.
+    drive_tables: drive_table::Tables,
     /// What this hub pushed to Ktrlr Cloud (`cloud.db`).
     cloud_uploads: cloud_uploads::Uploads,
     scheduler: scheduler::Scheduler,
@@ -440,6 +444,7 @@ impl Daemon {
             drive_watch: drive::DriveWatch::default(),
             file_watch: file_watch::FileWatch::default(),
             drive_index: drive::Indexer::open(&options.paths.data_home.join("drive-index.db"))?,
+            drive_tables: drive_table::Tables::default(),
             cloud_uploads: cloud_uploads::Uploads::open(&options.paths.data_home.join("cloud.db"))?,
             scheduler: scheduler::Scheduler::new(),
             runs: run_service::Runs::new(),

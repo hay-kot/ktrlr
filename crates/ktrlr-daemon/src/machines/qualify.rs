@@ -1115,7 +1115,7 @@ fn drive_reply(machine: &str, method: &str, reply: &mut Value) {
             drive_project_id(machine, reply, "project");
             glossary_reply(machine, reply);
         }
-        "drive.list" | "drive.file" | "drive.upload" | "drive.mkdir" | "drive.move" | "drive.delete" | "drive.path" | "drive.init" | "drive.cloud_threads" => {
+        "drive.list" | "drive.file" | "drive.table" | "drive.upload" | "drive.mkdir" | "drive.move" | "drive.delete" | "drive.path" | "drive.init" | "drive.cloud_threads" => {
             drive_project_id(machine, reply, "project")
         }
         "drive.show" | "drive.send_comments" => {

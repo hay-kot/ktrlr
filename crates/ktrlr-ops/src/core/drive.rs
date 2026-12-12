@@ -492,6 +492,144 @@ impl Op for DriveFile {
     type Out = DriveFileOut;
 }
 
+/// The most rows one drive.table call answers.
+pub const TABLE_MAX_ROWS: u32 = 1000;
+/// The most columns one drive.table call answers.
+pub const TABLE_MAX_COLUMNS: u32 = 500;
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct DriveTableIn {
+    /// The project's id from drive.projects: `<machine>/drive/<project>`.
+    #[arg(index = 1)]
+    pub project: String,
+    /// The CSV or TSV file's path relative to the project.
+    #[arg(index = 2)]
+    pub path: String,
+    /// The first row of the window, counted from 0 after the header row (in the view's order when sorted or filtered).
+    #[serde(default)]
+    #[arg(long, default_value_t = 0)]
+    pub from: u64,
+    /// How many rows the window holds, at most 1000. 0 answers the table's facts alone.
+    #[serde(default = "table_count")]
+    #[arg(long, default_value_t = 100)]
+    pub count: u32,
+    /// The first column of the window, from 0.
+    #[serde(default)]
+    #[arg(long, default_value_t = 0)]
+    pub column: u32,
+    /// How many columns the window holds, at most 500.
+    #[serde(default = "table_columns")]
+    #[arg(long, default_value_t = 50)]
+    pub columns: u32,
+    /// Cut each cell to this many characters; the row's cut lists the cells that were. Default 200.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub cell_limit: Option<u32>,
+    /// Sort the view by this column, from 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub sort: Option<u32>,
+    /// With sort: largest first.
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[arg(long)]
+    pub descending: bool,
+    /// Show only rows whose text contains this, ignoring ASCII case.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub filter: Option<String>,
+}
+
+fn table_count() -> u32 {
+    100
+}
+
+fn table_columns() -> u32 {
+    50
+}
+
+impl DriveTableIn {
+    /// Whether the call asks for a sorted or filtered view.
+    pub fn viewed(&self) -> bool {
+        self.sort.is_some() || self.filter.as_deref().is_some_and(|f| !f.is_empty())
+    }
+}
+
+impl Validate for DriveTableIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.count > TABLE_MAX_ROWS {
+            return Err(RpcError::new(ErrorKind::Invalid, format!("count is {}; the most is {TABLE_MAX_ROWS}", self.count)));
+        }
+        if self.columns > TABLE_MAX_COLUMNS {
+            return Err(RpcError::new(ErrorKind::Invalid, format!("columns is {}; the most is {TABLE_MAX_COLUMNS}", self.columns)));
+        }
+        if self.cell_limit == Some(0) {
+            return Err(RpcError::new(ErrorKind::Invalid, "cell_limit is 0; give at least 1 character"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DriveTableRow {
+    /// The row's number in the file, from 0 after the header row, also in a sorted or filtered view.
+    pub row: u64,
+    /// The window's cells. A row with fewer fields has fewer cells.
+    pub cells: Vec<String>,
+    /// The places in cells of the cells cut at cell_limit. Absent when none was.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cut: Vec<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DriveTableView {
+    /// The view's rows so far: every row that passes the filter, once ready.
+    pub rows: u64,
+    /// The view is built and the window follows its order. False while it is built: ask again.
+    pub ready: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DriveTableOut {
+    pub project: String,
+    pub path: String,
+    /// RFC 3339, UTC.
+    pub modified: String,
+    /// Bytes.
+    pub size: u64,
+    /// comma, tab, semicolon or pipe.
+    pub delimiter: String,
+    /// The first row's cells, every column.
+    pub header: Vec<String>,
+    /// Each column's sampled width in characters, at most 80; as many as the table's columns, which can be more than the header's.
+    pub widths: Vec<u16>,
+    /// The rows after the header, as far as the index got.
+    pub rows: u64,
+    /// The whole file is indexed: rows is the table's length. False while the index runs: ask again for the rest.
+    pub complete: bool,
+    /// Bytes of the file the index has read.
+    pub indexed: u64,
+    /// With sort or filter: the view's state. Absent without.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<DriveTableView>,
+    /// The asked window.
+    pub window: Vec<DriveTableRow>,
+}
+
+pub struct DriveTable;
+
+impl Op for DriveTable {
+    const SPEC: Spec = Spec {
+        name: "drive.table",
+        effect: Effect::Read,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Read a window of rows and columns from a CSV or TSV file in Drive",
+        guidance: "Answer with the table's header, sampled column widths and row count, and the window of count rows from row from and columns from column.                    Rows count from 0 after the header row. The delimiter is found from the file (comma, tab, semicolon or pipe; a .tsv prefers tab); quoted fields may hold delimiters, quotes and newlines.                    The text must be UTF-8 (a BOM is fine); UTF-16 and binary files are invalid. Any size works: the machine that holds the file reads only the window.                    The first call on a file indexes it in the background: complete false means rows is so far, and a later call answers more.                    sort orders the view by a column (numbers when every cell is one, else text ignoring ASCII case; empty cells last), and filter keeps rows whose text contains it.                    Such a view is built in the background once the index is complete: view.ready false means ask again; the window then follows the view's order and each row keeps its file number.                    Cells are cut at cell_limit characters (default 200); ask for one cell with a larger cell_limit to read it whole.                    project is the id drive.projects gave, which names the machine; the call runs on that machine.",
+    };
+    type In = DriveTableIn;
+    type Out = DriveTableOut;
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct DriveUploadIn {
     /// The project's id from drive.projects: `<machine>/drive/<project>`.

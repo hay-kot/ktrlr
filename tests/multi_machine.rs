@@ -120,6 +120,7 @@ const ADDRESSED: &[(&str, &str)] = &[
     ("drive.list", "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub routes it"),
     ("drive.read", "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub routes it"),
     ("drive.file", "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub routes it"),
+    ("drive.table", "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub routes it, and the window is read on that machine"),
     ("drive.upload", "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub routes it"),
     ("drive.mkdir", "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub routes it"),
     ("drive.move", "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub routes it"),

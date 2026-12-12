@@ -322,6 +322,21 @@ impl Root {
         Ok(File { bytes, mime: mime_of(&full), modified: modified_of(&meta) })
     }
 
+    /// The absolute path of the file at `project/path`, its metadata and its modified time (RFC 3339), under the path
+    /// rules of `read`, for a reader that opens the file itself.
+    pub fn file_at(&self, project: &str, path: &str) -> Result<(PathBuf, fs::Metadata, String), DriveError> {
+        if path.is_empty() {
+            return Err(DriveError::Invalid("path is empty".into()));
+        }
+        let full = self.resolve(project, path)?;
+        let meta = self.checked_metadata(&full)?;
+        if meta.is_dir() {
+            return Err(DriveError::Invalid(format!("{path} is a folder")));
+        }
+        let modified = modified_of(&meta);
+        Ok((full, meta, modified))
+    }
+
     /// What is at `project/path`, the project folder when `path` is empty, under the path rules of `read`.
     pub fn stat(&self, project: &str, path: &str) -> Result<EntryKind, DriveError> {
         let full = self.resolve(project, path)?;

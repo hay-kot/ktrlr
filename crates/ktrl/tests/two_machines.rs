@@ -2332,6 +2332,23 @@ fn two_machines_drive_file() {
     assert_eq!(bare.status.code(), Some(2), "a bare project names no machine: {}", stderr(&bare));
 }
 
+#[test]
+fn two_machines_drive_table() {
+    let machines = drive_machines_with(|m| {
+        drive_doc(&m.remote, "shared/rows.csv", "where,n\nthere,1\n");
+        drive_doc(&m.local, "shared/rows.csv", "where,n\nhere,2\n");
+    });
+    let local = &machines.local;
+    let there = local.json(&["drive", "table", "box/drive/shared", "rows.csv"]);
+    assert_eq!((there["project"].as_str(), there["window"][0]["cells"].clone()), (Some("box/drive/shared"), json!(["there", "1"])), "{there}");
+    let here = local.json(&["drive", "table", "local/drive/shared", "rows.csv"]);
+    assert_eq!((here["project"].as_str(), here["window"][0]["cells"].clone()), (Some("local/drive/shared"), json!(["here", "2"])), "{here}");
+
+    let gone = local.run(&["drive", "table", "box/drive/shared", "missing.csv"]);
+    assert_eq!(gone.status.code(), Some(3), "{}", stderr(&gone));
+    assert!(!stderr(&gone).contains("local/drive"), "an error never names the remote's own local: {}", stderr(&gone));
+}
+
 /// The project's folder on each machine's disk, to check a write landed on one machine only.
 fn drive_disks(machines: &Machines) -> (impl Fn(&str) -> std::path::PathBuf + '_, impl Fn(&str) -> std::path::PathBuf + '_) {
     (move |rel: &str| machines.remote.path(&format!("data/drive/hay-kot/ktrlr/{rel}")), move |rel: &str| machines.local.path(&format!("data/drive/hay-kot/ktrlr/{rel}")))
