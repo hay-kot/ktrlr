@@ -1015,8 +1015,10 @@ The main ones:
   `p` `diff.prev_comment` and `escape` `diff.stop_walk`. An agent's review (`ktrl review put`) shows in the
   pane: the file list's Overview row (`r`, `diff.overview`; Escape closes it) opens the Overview page in place
   of the diff in two columns, and a diff with a description, a review or comments opens on it until you move.
-  The wide one reads like a pull request: the branch, its Description (the newest one a review wrote, Markdown
-  with Mermaid diagrams), a foldable Commits section with one row per commit (a click shows its message), then
+  The wide one reads like a pull request: the branch, its Description (the newest one a review wrote on the
+  branch the checkout is on now, Markdown with Mermaid diagrams; a line under it says when it was written for an
+  older commit, "Written for 7a42892, 3 commits behind", or for one the branch no longer has; Clear hides it, as
+  `ktrl review clear_description <session>` does), a foldable Commits section with one row per commit (a click shows its message), then
   each open review (who, when, its verdict and summary, Dismiss all) with every comment as a thread: its file,
   "Comment on lines +5 to +7", the diff rows it is about, the comment, the replies, a Reply box and Resolve.
   Resolve dismisses the comment, so it is not sent, and folds the thread. Your own comments follow, then Earlier

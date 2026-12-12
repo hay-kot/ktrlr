@@ -5524,6 +5524,50 @@ fn dismiss_and_clear_change_a_status_and_keep_the_rows() {
     assert_eq!(kind(&conn.call("review.dismiss", json!({"session": id})).unwrap_err()), "invalid");
 }
 
+/// t-zlf794du: a session's checkout that switched branches kept showing the description a review wrote on the first one.
+#[test]
+fn a_description_follows_the_checkouts_branch_says_where_its_commit_stands_and_clears() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = review_checkout(&h);
+    let id = create(&mut conn, json!({"name": "Reviewed", "path": folder, "agent": "claude"})).unwrap()["id"].as_str().unwrap().to_owned();
+    let git = |args: &[&str]| {
+        let status = Command::new("git").arg("-C").arg(&folder).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(args).status().unwrap();
+        assert!(status.success(), "git {args:?}");
+    };
+    let described = |conn: &mut Conn| conn.call("review.state", json!({"session": id})).unwrap()["description"].clone();
+
+    let put = conn.call("review.put", json!({"session": id, "description": "Changes keep.txt."})).unwrap();
+    let shown = described(&mut conn);
+    assert_eq!((&shown["review"], shown["branch"].as_str(), &shown["standing"]), (&put["id"], Some("feature"), &json!({"at": "head"})), "{shown}");
+
+    std::fs::write(
+        Path::new(&folder).join("more.txt"),
+        "x
+",
+    )
+    .unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "more"]);
+    assert_eq!(described(&mut conn)["standing"], json!({"at": "behind", "commits": 1}));
+
+    git(&["commit", "-q", "--amend", "-m", "more, amended"]);
+    git(&["reset", "-q", "--hard", "HEAD~1"]);
+    git(&["commit", "-q", "--amend", "-m", "change, amended"]);
+    assert_eq!(described(&mut conn)["standing"], json!({"at": "elsewhere"}), "a rewritten branch no longer has the commit");
+
+    git(&["checkout", "-q", "-b", "other", "main"]);
+    assert_eq!(described(&mut conn), Value::Null, "another branch of the same session has no description");
+    git(&["checkout", "-q", "feature"]);
+    assert_eq!(described(&mut conn)["review"], put["id"]);
+
+    let state = conn.call("review.clear_description", json!({"session": id})).unwrap();
+    assert!(state.get("description").is_none(), "{state}");
+    assert_eq!(described(&mut conn), Value::Null);
+    let history = conn.call("review.list", json!({"session": id})).unwrap();
+    assert_eq!(history["reviews"][0]["description"], "Changes keep.txt.", "the text stays in the history: {history}");
+}
+
 #[test]
 fn seen_clears_unseen_and_announces_it_once() {
     let h = Harness::start();

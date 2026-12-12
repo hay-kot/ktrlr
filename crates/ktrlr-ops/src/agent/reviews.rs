@@ -356,6 +356,35 @@ impl Op for ReviewClear {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ReviewClearDescriptionIn {
+    /// The session's id (`box/s-1a2b` for another machine's), name or slug.
+    #[arg(index = 1)]
+    pub session: String,
+}
+
+impl Validate for ReviewClearDescriptionIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        need_session(&self.session)
+    }
+}
+
+pub struct ReviewClearDescription;
+
+impl Op for ReviewClearDescription {
+    const SPEC: Spec = Spec {
+        name: "review.clear_description",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Clear the description of a session's branch",
+        guidance: "Hides the description an agent's review wrote for the branch the session's checkout is on now, and every older one of that branch, as Clear in the diff view does, \
+                   and answers the session's state. Nothing is deleted: review.list still has the text. The next review.put with a description shows again.",
+    };
+    type In = ReviewClearDescriptionIn;
+    type Out = ReviewState;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct ReviewDismissIn {
     /// The session's id (`box/s-1a2b` for another machine's), name or slug.
     #[arg(index = 1)]

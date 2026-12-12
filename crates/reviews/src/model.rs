@@ -401,6 +401,28 @@ pub struct Description {
     pub created_at: Timestamp,
     /// Markdown with Mermaid diagrams.
     pub text: String,
+    /// The branch the session's checkout was on when it was written. Empty for a detached HEAD, and for a description written
+    /// before reviews recorded the branch.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub branch: String,
+    /// Where `head` stands in the history of the branch the checkout is on now.
+    #[serde(default)]
+    pub standing: Standing,
+}
+
+/// Where the commit a description was written for stands in the branch's history now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "at", rename_all = "snake_case")]
+pub enum Standing {
+    /// The machine could not tell: the session has no checkout, or git did not answer in time.
+    #[default]
+    Unknown,
+    /// It was written for the branch's head.
+    Head,
+    /// It was written for an older commit of the branch, and `commits` came after it.
+    Behind { commits: u32 },
+    /// Its commit is not in the branch's history: it was written on another branch, or the branch was rebased or amended since.
+    Elsewhere,
 }
 
 /// What the session tree needs to mark a session: counts, not rows.
@@ -425,6 +447,8 @@ pub struct NewReview {
     pub target: Target,
     pub summary: String,
     pub description: String,
+    /// The branch the checkout is on, or empty for a detached HEAD.
+    pub branch: String,
     pub comments: Vec<NewComment>,
 }
 

@@ -560,7 +560,7 @@ mod tests {
     fn doc_rows_stay_out_of_diff_results_and_both_drafts_coexist() {
         let (mut store, _) = store();
         store.upsert_doc_comment(&doc("a.md"), whole("doc")).unwrap();
-        assert!(store.state("").unwrap().draft.is_none());
+        assert!(store.state("", None).unwrap().draft.is_none());
         assert!(store.summaries().unwrap().is_empty());
         assert!(store.list(&ListFilter::default()).unwrap().is_empty());
         assert!(store.list(&ListFilter { repo: Some("hay-kot/ktrlr".into()), ..ListFilter::default() }).unwrap().is_empty());
@@ -580,7 +580,7 @@ mod tests {
         };
         let diff_id = store.add_draft_comment(diff).unwrap();
         assert_eq!(store.list(&ListFilter::default()).unwrap().len(), 1);
-        assert_eq!(store.state("s-1").unwrap().draft.unwrap().comments[0].id, diff_id);
+        assert_eq!(store.state("s-1", None).unwrap().draft.unwrap().comments[0].id, diff_id);
         assert_eq!(store.doc_state(&doc("a.md")).unwrap().draft.unwrap().subject, Subject::Doc);
         store.mark_sent("s-1", &[diff_id], &[]).unwrap();
         assert!(store.doc_state(&doc("a.md")).unwrap().draft.is_some(), "sending a diff draft leaves the document draft");

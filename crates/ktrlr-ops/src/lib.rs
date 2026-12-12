@@ -308,6 +308,7 @@ impl Catalog {
                 info::<agent::reviews::ReviewList>(),
                 info::<agent::reviews::ReviewStateOp>(),
                 info::<agent::reviews::ReviewClear>(),
+                info::<agent::reviews::ReviewClearDescription>(),
                 info::<agent::reviews::ReviewDismiss>(),
                 info::<agent::reviews::ReviewViewed>(),
                 info::<agent::reviews::ReviewComment>(),

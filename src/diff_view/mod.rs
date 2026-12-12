@@ -33,7 +33,7 @@ use crate::ui::{self, Icon, file_tree, shell, sidebar_icons};
 use card::CardHead;
 use data::{
     Base, ChangedFile, Changes, Comment, CommentKind, CommentStatus, CommentWrite, CommitInfo, DiffSource, Dismiss, FileDiff, ReviewState, Row, RowKind, SendRequest, SendTarget, Severity, Side,
-    Target, ViewedMarks,
+    Standing, Target, ViewedMarks,
 };
 use overview::ThreadCode;
 use stream::{At, Expanded, Extras, Item, Note, Placed, RailRow, Spans, Step};
@@ -1354,6 +1354,32 @@ impl DiffView {
             let (source, session) = (self.source.clone(), self.session.clone());
             cx.background_executor().spawn(async move { source.seen(&session) }).detach();
         }
+    }
+
+    /// Clears the branch's description. It leaves the Overview at once; the daemon's answer, or a read again after a failure, settles it.
+    fn clear_description(&mut self, cx: &mut Context<Self>) {
+        if let Some(state) = &mut self.reviews {
+            state.description = None;
+        }
+        cx.notify();
+        let (source, session) = (self.source.clone(), self.session.clone());
+        let task = cx.background_executor().spawn(async move { source.clear_description(&session) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| match result {
+                Ok(state) => {
+                    this.review_error = None;
+                    this.apply_state(state, cx);
+                }
+                Err(e) => {
+                    this.review_error = Some(format!("Couldn't clear the description: {e}"));
+                    this.read_reviews(cx);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Dismisses a comment or a review. It leaves the stream at once; the daemon's answer, or a read again after a failure, settles it.
@@ -3510,6 +3536,7 @@ mod tests {
         session_gone: Arc<Mutex<bool>>,
         state_reads: Arc<Mutex<u32>>,
         dismissed: Arc<Mutex<Vec<Dismiss>>>,
+        descriptions_cleared: Arc<Mutex<u32>>,
         seen_calls: Arc<Mutex<u32>>,
         /// The target and write of each `review.comment` call.
         comments: Arc<Mutex<Vec<(Target, CommentWrite)>>>,
@@ -3545,6 +3572,7 @@ mod tests {
                 session_gone: self.session_gone.clone(),
                 state_reads: self.state_reads.clone(),
                 dismissed: self.dismissed.clone(),
+                descriptions_cleared: self.descriptions_cleared.clone(),
                 seen_calls: self.seen_calls.clone(),
                 comments: self.comments.clone(),
                 uncommented: self.uncommented.clone(),
@@ -3617,6 +3645,12 @@ mod tests {
                 return Err(super::data::ReadFailure { message: "no session s-gone".into(), session_gone: true });
             }
             Ok(self.reviews.lock().unwrap().clone())
+        }
+        fn clear_description(&self, _: &str) -> Result<ReviewState, String> {
+            *self.descriptions_cleared.lock().unwrap() += 1;
+            let mut state = self.reviews.lock().unwrap();
+            state.description = None;
+            Ok(state.clone())
         }
         fn dismiss(&self, _: &str, target: Dismiss) -> Result<ReviewState, String> {
             self.dismissed.lock().unwrap().push(target.clone());
@@ -4900,6 +4934,34 @@ mod tests {
         cx.simulate_click(commits.center(), Modifiers::none());
         cx.run_until_parked();
         assert!(cx.debug_bounds("diff-overview-commit-0").is_none(), "the section folds");
+    }
+
+    #[gpui::test]
+    fn a_description_behind_the_branch_says_so_and_clear_takes_it_away(cx: &mut TestAppContext) {
+        let mut state = reviewed(false);
+        let behind = super::data::Standing::Behind { commits: 3 };
+        state.description = Some(super::data::Description { review: "rv-1".into(), agent: "claude".into(), head: "7a428924303".into(), text: "Old.".into(), standing: behind, ..Default::default() });
+        let fake = Fake { changes: changed(2), reviews: Arc::new(Mutex::new(state)), ..Fake::default() };
+        let spare = fake.spare();
+        let (view, cx) = open(cx, fake);
+        assert!(cx.debug_bounds("diff-overview-description-stale").is_some(), "a description behind the branch says so");
+        let clear = cx.debug_bounds("diff-overview-description-clear").expect("the description has Clear");
+        cx.simulate_click(clear.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(*spare.descriptions_cleared.lock().unwrap(), 1, "Clear asks the daemon, with no confirm, as Dismiss does");
+        cx.read(|cx| assert!(view.read(cx).reviews.as_ref().unwrap().description.is_none()));
+        assert!(cx.debug_bounds("diff-overview-description").is_none(), "the section goes");
+    }
+
+    #[gpui::test]
+    fn a_description_for_the_branch_head_has_no_stale_line(cx: &mut TestAppContext) {
+        let mut state = reviewed(false);
+        state.description =
+            Some(super::data::Description { review: "rv-1".into(), agent: "claude".into(), head: "abc1234".into(), text: "Now.".into(), standing: super::data::Standing::Head, ..Default::default() });
+        let (_view, cx) = open(cx, Fake { changes: changed(2), reviews: Arc::new(Mutex::new(state)), ..Fake::default() });
+        assert!(cx.debug_bounds("diff-overview-description").is_some());
+        assert!(cx.debug_bounds("diff-overview-description-stale").is_none());
+        assert!(cx.debug_bounds("diff-overview-description-clear").is_some(), "Clear is there whatever the standing");
     }
 
     #[gpui::test]

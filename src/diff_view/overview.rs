@@ -137,7 +137,7 @@ impl DiffView {
                                 .child(self.facts_body(&reviews, mine.len(), cx)),
                         )
                     })
-                    .children(self.overview_description())
+                    .children(self.overview_description(cx))
                     .when(!commits.is_empty(), |d| d.child(self.overview_commits(&commits, cx)))
                     .when(!reviews.is_empty() && !self.shows_branch(), |d| {
                         d.child(
@@ -198,11 +198,12 @@ impl DiffView {
             .when(!narrow, |d| d.child(self.overview_facts(&reviews, mine.len(), cx)))
     }
 
-    /// The branch's description, as the newest agent review that wrote one has it.
-    fn overview_description(&self) -> Option<Div> {
+    /// The branch's description, as the newest agent review that wrote one has it, with how far behind the branch it is and Clear.
+    fn overview_description(&self, cx: &mut Context<Self>) -> Option<Div> {
         let description = self.reviews.as_ref()?.description.as_ref()?;
         let who = if description.author.is_empty() { description.agent.clone() } else { description.author.clone() };
         let meta = [format!("by {who}"), ui::ago_long(&description.created_at), short_id(&description.head)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
+        let stale = stale_note(description.standing, &short_id(&description.head));
         Some(
             div()
                 .debug_selector(|| "diff-overview-description".to_owned())
@@ -216,8 +217,22 @@ impl DiffView {
                         .gap(z(10.0))
                         .child(card::agent_mark(&description.agent))
                         .child(page_heading("Description"))
-                        .child(div().min_w_0().truncate().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(meta)),
+                        .child(div().flex_1().min_w_0().truncate().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(meta))
+                        .child(ui::Button::new("diff-overview-description-clear", "Clear", ui::ButtonKind::Secondary).compact().on_click(cx.listener(|this, _, _, cx| this.clear_description(cx)))),
                 )
+                .children(stale.map(|(short, why)| {
+                    div()
+                        .id("diff-overview-description-stale")
+                        .debug_selector(|| "diff-overview-description-stale".to_owned())
+                        .flex()
+                        .items_center()
+                        .gap(z(6.0))
+                        .text_size(z(tokens::text::BODY))
+                        .text_color(c("muted"))
+                        .tooltip(move |_, cx| cx.new(|_| ui::Tip(why.clone().into())).into())
+                        .child(div().flex_none().size(z(6.0)).rounded_full().bg(ui::warm()))
+                        .child(short)
+                }))
                 .child(
                     div().px(z(18.0)).py(z(14.0)).rounded(z(tokens::radius::LG)).border_1().border_color(c("border")).child(self.markdown_sized(&description_key(description), tokens::text::FIELD)),
                 ),
@@ -695,6 +710,22 @@ impl DiffView {
     }
 }
 
+/// What the Overview says under a description written for an older or another commit: a line to read at a glance and the
+/// tooltip that says what to do. None when it is for the branch's head, or the machine could not tell.
+pub(super) fn stale_note(standing: Standing, commit: &str) -> Option<(String, String)> {
+    match standing {
+        Standing::Head | Standing::Unknown => None,
+        Standing::Behind { commits } => {
+            let newer = crate::confirm::count(commits as usize, "commit");
+            Some((format!("Written for {commit}, {newer} behind"), format!("The branch has {newer} newer than {commit}. Clear it, or ask the agent to review the branch again.")))
+        }
+        Standing::Elsewhere => Some((
+            format!("Written for {commit}, which is not in this branch's history"),
+            "It is from another branch, or the branch was rebased or amended since. Clear it, or ask the agent to review the branch again.".to_owned(),
+        )),
+    }
+}
+
 /// The Markdown key of the branch's description.
 pub(super) fn description_key(description: &data::Description) -> String {
     format!("desc:{}", description.review)
@@ -702,8 +733,25 @@ pub(super) fn description_key(description: &data::Description) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{range_words, verdict};
-    use crate::diff_view::data::{Comment, CommentKind, Side};
+    use super::{range_words, stale_note, verdict};
+    use crate::diff_view::data::{Comment, CommentKind, Side, Standing};
+
+    #[test]
+    fn a_stale_note_says_where_the_commit_stands() {
+        assert_eq!(stale_note(Standing::Head, "7a42892"), None);
+        assert_eq!(stale_note(Standing::Unknown, "7a42892"), None, "no word when the machine could not tell");
+        assert_eq!(stale_note(Standing::Behind { commits: 1 }, "7a42892").unwrap().0, "Written for 7a42892, 1 commit behind");
+        assert_eq!(stale_note(Standing::Behind { commits: 4 }, "7a42892").unwrap().0, "Written for 7a42892, 4 commits behind");
+        assert_eq!(stale_note(Standing::Elsewhere, "7a42892").unwrap().0, "Written for 7a42892, which is not in this branch's history");
+    }
+
+    #[test]
+    fn a_standing_reads_from_the_daemons_words_and_an_unknown_word_is_unknown() {
+        let read = |v: serde_json::Value| serde_json::from_value::<Standing>(v).unwrap();
+        assert_eq!(read(serde_json::json!({"at": "behind", "commits": 2})), Standing::Behind { commits: 2 });
+        assert_eq!(read(serde_json::json!({"at": "elsewhere"})), Standing::Elsewhere);
+        assert_eq!(read(serde_json::json!({"at": "someday"})), Standing::Unknown);
+    }
 
     #[test]
     fn a_verdict_reads_from_the_summary_in_sentence_case() {

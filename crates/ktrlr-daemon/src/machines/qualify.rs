@@ -639,6 +639,7 @@ pub(crate) const QUALIFIED_OPS: &[&str] = &[
     "workflow.refresh",
     "workflow.run",
     "review.clear",
+    "review.clear_description",
     "review.comment",
     "review.dismiss",
     "review.list",
@@ -1005,7 +1006,7 @@ fn review_reply(machine: &str, method: &str, reply: &mut Value) {
             }
         }
         "review.publish" => review_publish(machine, reply),
-        "review.state" | "review.dismiss" | "review.seen" | "review.viewed" | "review.comment" | "review.uncomment" | "review.reply" => review_state(machine, reply),
+        "review.state" | "review.clear_description" | "review.dismiss" | "review.seen" | "review.viewed" | "review.comment" | "review.uncomment" | "review.reply" => review_state(machine, reply),
         _ => {
             if let Some(slot) = reply.get_mut("machine") {
                 set_machine(slot, machine);

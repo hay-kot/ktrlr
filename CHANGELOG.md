@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Features
+
+- A branch description on a diff's Overview says when it is out of date: "Written for 7a42892, 3 commits behind", or that the branch no longer has that commit. Clear removes it, and agents can clear it with `ktrl review clear_description`.
+
+#### Fixes
+
+- A diff's Overview shows only the description a review wrote on the branch the session is on now. A session that switched branches kept showing the old branch's description.
+
 ## [0.1.280] - 2026-12-12
 
 ### Notifications

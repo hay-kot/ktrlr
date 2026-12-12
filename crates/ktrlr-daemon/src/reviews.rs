@@ -3,23 +3,25 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gitdiff::{Base, FileState, Repo, Row, Side, Target, span_quote};
 use ktrlr_ops::agent::reviews::{
-    CommentInput, DEFAULT_LIST_LIMIT, DraftKind, MAX_QUOTED_ROWS, NormalizedComment, ReviewClear, ReviewClearIn, ReviewClearOut, ReviewComment, ReviewCommentIn, ReviewDismiss, ReviewDismissIn,
-    ReviewList, ReviewListIn, ReviewListOut, ReviewPublish, ReviewPut, ReviewPutIn, ReviewReply, ReviewReplyIn, ReviewSeen, ReviewSeenIn, ReviewSend, ReviewSendIn, ReviewSendOut, ReviewStateIn,
-    ReviewStateOp, ReviewUncomment, ReviewUncommentIn, ReviewViewed, ReviewViewedIn,
+    CommentInput, DEFAULT_LIST_LIMIT, DraftKind, MAX_QUOTED_ROWS, NormalizedComment, ReviewClear, ReviewClearDescription, ReviewClearDescriptionIn, ReviewClearIn, ReviewClearOut, ReviewComment,
+    ReviewCommentIn, ReviewDismiss, ReviewDismissIn, ReviewList, ReviewListIn, ReviewListOut, ReviewPublish, ReviewPut, ReviewPutIn, ReviewReply, ReviewReplyIn, ReviewSeen, ReviewSeenIn, ReviewSend,
+    ReviewSendIn, ReviewSendOut, ReviewStateIn, ReviewStateOp, ReviewUncomment, ReviewUncommentIn, ReviewViewed, ReviewViewedIn,
 };
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_ops::core::terminals::SendText;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
-use reviews::{CommentKind, ListFilter, NewComment, NewDraftComment, NewReview, Review, ReviewState, feedback, outgoing};
+use reviews::{CommentKind, ListFilter, NewComment, NewDraftComment, NewReview, Review, ReviewState, Standing, feedback, outgoing};
 use serde_json::{Value, json};
-use sessions::{Kind, Session};
+use sessions::{Kind, Session, git};
 
 use crate::agent_sessions::{agent_name, resolve, target};
 use crate::diff::git_error;
 use crate::errors::store_error;
+use crate::repo_info;
 use crate::terminals::{send_text, shown};
 use crate::{Caller, Ctx, Inner, Router, State};
 
@@ -29,6 +31,7 @@ pub fn review_handlers(router: &mut Router) {
     router.bind::<ReviewList>(|ctx: &mut Ctx, input| list(ctx.state, &input));
     router.bind::<ReviewStateOp>(|ctx: &mut Ctx, input| state_of(ctx.state, &input));
     router.bind::<ReviewClear>(|ctx: &mut Ctx, input| clear(ctx.state, &input));
+    router.bind::<ReviewClearDescription>(|ctx: &mut Ctx, input| clear_description(ctx.state, &input));
     router.bind::<ReviewDismiss>(|ctx: &mut Ctx, input| dismiss(ctx.state, &input));
     router.bind::<ReviewViewed>(|ctx: &mut Ctx, input| viewed(ctx.state, &input));
     // Free: a comment on lines reads the diff to quote them, and a send types into a terminal.
@@ -69,7 +72,44 @@ fn session_id(state: &State, reference: &str) -> Result<String, RpcError> {
 
 fn state_of(state: &mut State, input: &ReviewStateIn) -> Result<ReviewState, RpcError> {
     let session = session_id(state, &input.session)?;
-    state.reviews.state(&session).map_err(store_error)
+    review_state(state, &session)
+}
+
+/// A session's review state with the description of the branch its checkout is on now, and where that description's
+/// commit stands in the branch.
+pub(crate) fn review_state(state: &State, session: &str) -> Result<ReviewState, RpcError> {
+    let checkout = state.sessions.get(session).ok().map(|s| s.path).filter(|path| !path.trim().is_empty());
+    let branch = checkout.as_deref().and_then(|path| git::branch(Path::new(path)));
+    let mut review = state.reviews.state(session, branch.as_deref()).map_err(store_error)?;
+    if let (Some(description), Some(path)) = (review.description.as_mut(), checkout.as_deref()) {
+        description.standing = standing(path, &description.head);
+    }
+    Ok(review)
+}
+
+/// How long the description's place in the branch may take to read. Views ask for the state often, under the state lock.
+const STANDING_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Where `head` stands in the history of the checkout's HEAD. One git call: `rev-list --left-right --count head...HEAD` counts
+/// the commits only `head` has and the ones only HEAD has. A commit git does not know (gone after a rebase, or another
+/// clone's) is not in the branch's history either.
+fn standing(path: &str, head: &str) -> Standing {
+    if head.is_empty() || !head.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Standing::Unknown;
+    }
+    let Some((ok, out, _)) = repo_info::git_within(path, &["rev-list", "--left-right", "--count", &format!("{head}...HEAD")], STANDING_TIMEOUT) else {
+        return Standing::Unknown;
+    };
+    if !ok {
+        return Standing::Elsewhere;
+    }
+    let counts: Vec<u32> = out.split_whitespace().filter_map(|n| n.parse().ok()).collect();
+    match counts[..] {
+        [0, 0] => Standing::Head,
+        [0, commits] => Standing::Behind { commits },
+        [_, _] => Standing::Elsewhere,
+        _ => Standing::Unknown,
+    }
 }
 
 fn list(state: &mut State, input: &ReviewListIn) -> Result<ReviewListOut, RpcError> {
@@ -94,6 +134,16 @@ fn clear(state: &mut State, input: &ReviewClearIn) -> Result<ReviewClearOut, Rpc
     Ok(ReviewClearOut { machine: LOCAL.to_owned(), session, cleared })
 }
 
+/// Hides the description of the branch the session's checkout is on now. The rows keep the text for `review.list`.
+fn clear_description(state: &mut State, input: &ReviewClearDescriptionIn) -> Result<ReviewState, RpcError> {
+    let session = resolve(state, &input.session)?;
+    let branch = checkout(&session).ok().and_then(git::branch);
+    if state.reviews.clear_description(&session.id, branch.as_deref()).map_err(store_error)? > 0 {
+        publish(state, &session.id, None);
+    }
+    review_state(state, &session.id)
+}
+
 fn dismiss(state: &mut State, input: &ReviewDismissIn) -> Result<ReviewState, RpcError> {
     let session = session_id(state, &input.session)?;
     let review = match (&input.comment, &input.review) {
@@ -108,7 +158,7 @@ fn dismiss(state: &mut State, input: &ReviewDismissIn) -> Result<ReviewState, Rp
         (None, None) => return Err(RpcError::new(ErrorKind::Invalid, "give exactly one of comment and review")),
     };
     publish(state, &session, review);
-    state.reviews.state(&session).map_err(store_error)
+    review_state(&state, &session)
 }
 
 fn viewed(state: &mut State, input: &ReviewViewedIn) -> Result<ReviewState, RpcError> {
@@ -116,7 +166,7 @@ fn viewed(state: &mut State, input: &ReviewViewedIn) -> Result<ReviewState, RpcE
     state.reviews.set_viewed(&session, input.path.trim(), &input.version, input.viewed).map_err(store_error)?;
     // Another pane of the same diff (another window, another app on the hub) shows the mark too.
     publish(state, &session, None);
-    state.reviews.state(&session).map_err(store_error)
+    review_state(&state, &session)
 }
 
 /// A person's comment on the diff the pane shows. Its rows are quoted from that diff now, as `put` quotes an agent's, so a
@@ -128,7 +178,7 @@ fn comment(inner: &Arc<Inner>, input: &ReviewCommentIn) -> Result<ReviewState, R
         let session = session_id(&state, &input.session)?;
         state.reviews.edit_draft_comment(&session, id, &text).map_err(store_error)?;
         publish(&mut state, &session, None);
-        return state.reviews.state(&session).map_err(store_error);
+        return review_state(&state, &session);
     }
     let session = resolve(&inner.state(), &input.session)?;
     let repo = Repo::new(checkout(&session)?);
@@ -178,7 +228,7 @@ fn comment(inner: &Arc<Inner>, input: &ReviewCommentIn) -> Result<ReviewState, R
     let mut state = inner.state();
     state.reviews.add_draft_comment(new).map_err(store_error)?;
     publish(&mut state, &session.id, None);
-    state.reviews.state(&session.id).map_err(store_error)
+    review_state(&state, &session.id)
 }
 
 /// An agent's answer in the thread of a comment. The comment comes back to the diff pane, so the event names its review.
@@ -186,14 +236,14 @@ fn reply(state: &mut State, input: &ReviewReplyIn) -> Result<ReviewState, RpcErr
     let session = session_id(state, &input.session)?;
     let answer = state.reviews.add_agent_reply(&session, input.comment.trim(), input.text.trim()).map_err(store_error)?;
     publish(state, &session, Some(&answer.review));
-    state.reviews.state(&session).map_err(store_error)
+    review_state(&state, &session)
 }
 
 fn uncomment(state: &mut State, input: &ReviewUncommentIn) -> Result<ReviewState, RpcError> {
     let session = session_id(state, &input.session)?;
     state.reviews.delete_draft_comment(&session, &input.comment).map_err(store_error)?;
     publish(state, &session, None);
-    state.reviews.state(&session).map_err(store_error)
+    review_state(&state, &session)
 }
 
 /// Types the review into the agent the way `session.send` types text, then marks what it held as sent. A failure before the
@@ -202,7 +252,7 @@ fn send(inner: &Arc<Inner>, input: &ReviewSendIn) -> Result<ReviewSendOut, RpcEr
     let (session, out) = {
         let state = inner.state();
         let session = session_id(&state, &input.session)?;
-        let review = state.reviews.state(&session).map_err(store_error)?;
+        let review = state.reviews.state(&session, None).map_err(store_error)?;
         (session, outgoing(&review, input.note.as_deref().unwrap_or("")))
     };
     if out.comments.is_empty() {
@@ -234,13 +284,13 @@ fn send(inner: &Arc<Inner>, input: &ReviewSendIn) -> Result<ReviewSendOut, RpcEr
 
 fn seen(state: &mut State, input: &ReviewSeenIn) -> Result<ReviewState, RpcError> {
     let session = session_id(state, &input.session)?;
-    let before = state.reviews.state(&session).map_err(store_error)?;
+    let before = state.reviews.state(&session, None).map_err(store_error)?;
     state.reviews.mark_seen(&session).map_err(store_error)?;
     // Only a change of `unseen` is news: the pane calls this on every open, and an event per open would wake every client.
     if before.unseen {
         publish(state, &session, None);
     }
-    state.reviews.state(&session).map_err(store_error)
+    review_state(&state, &session)
 }
 
 /// The folder of a session's checkout, or why a review of it makes no sense.
@@ -342,6 +392,7 @@ fn put(inner: &Arc<Inner>, caller: Option<&Caller>, input: &ReviewPutIn) -> Resu
         target: changes.resolved.clone(),
         summary: input.summary_text().to_owned(),
         description: input.description_text().to_owned(),
+        branch: git::branch(dir).unwrap_or_default(),
         comments: stored,
     };
     let mut state = inner.state();

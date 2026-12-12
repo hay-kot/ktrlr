@@ -582,6 +582,24 @@ fn two_machines_review_clear() {
 }
 
 #[test]
+fn two_machines_review_clear_description() {
+    let f = ReviewFixture::new();
+    let mut hub = Relay::spawn(&f.machines.local.stdio_argv());
+    hub.call("hello", json!({"generation": 1}));
+    let put = hub.call("review.put", json!({"session": Fixture::qualified(), "description": "On the box."}));
+    assert!(put["error"].is_null(), "{put}");
+    let here = f.machines.local.run(&["review", "put", "--session", &format!("local/{SAME_ID}"), "--description", "Here."]);
+    assert!(here.status.success(), "{}", String::from_utf8_lossy(&here.stderr));
+    assert_eq!(f.box_state()["description"]["text"], "On the box.");
+
+    let state = f.machines.local.json(&["review", "clear_description", &Fixture::qualified()]);
+    assert_eq!((state["machine"].as_str(), state["session"].as_str()), (Some(REMOTE), Some("box/s-same0001")), "{state}");
+    assert!(state.get("description").is_none(), "{state}");
+    assert!(f.box_state().get("description").is_none(), "the box's store cleared it");
+    assert_eq!(f.here_state()["description"]["text"], "Here.", "the same session id here keeps its own");
+}
+
+#[test]
 fn two_machines_review_seen() {
     let f = ReviewFixture::new();
     f.put_on_box("one");

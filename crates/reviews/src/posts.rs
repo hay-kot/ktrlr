@@ -185,6 +185,7 @@ mod tests {
             target: Target::default(),
             summary: "s".into(),
             description: String::new(),
+            branch: String::new(),
             comments: vec![NewComment {
                 kind: CommentKind::Lines,
                 path: Some("a.rs".into()),

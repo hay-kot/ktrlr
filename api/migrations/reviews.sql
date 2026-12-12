@@ -71,3 +71,8 @@ CREATE TABLE review_posts (
   PRIMARY KEY (comment_id, host, repo, pr)
 );
 
+-- ktrlr migration 10
+
+ALTER TABLE reviews ADD COLUMN branch TEXT NOT NULL DEFAULT '';
+ALTER TABLE reviews ADD COLUMN description_cleared_at INTEGER;
+

@@ -36042,6 +36042,1029 @@
     },
     {
       "effect": "write",
+      "guidance": "Hides the description an agent's review wrote for the branch the session's checkout is on now, and every older one of that branch, as Clear in the diff view does, and answers the session's state. Nothing is deleted: review.list still has the text. The next review.put with a description shows again.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "session": {
+            "description": "The session's id (`box/s-1a2b` for another machine's), name or slug.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session"
+        ],
+        "title": "ReviewClearDescriptionIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "review.clear_description",
+      "output_schema": {
+        "$defs": {
+          "Anchor": {
+            "description": "Where an `element` comment sits in an HTML document's rendered page, so the page finds it again after the file changes.",
+            "properties": {
+              "prefix": {
+                "description": "Up to 32 characters of the page's text just before the quote, which tell apart a quote that occurs more than once.",
+                "type": "string"
+              },
+              "selector": {
+                "description": "A CSS selector that matched one element when the comment was written: the element the quote is in, or the one\nclicked.",
+                "type": "string"
+              },
+              "suffix": {
+                "description": "Up to 32 characters of the page's text just after the quote.",
+                "type": "string"
+              },
+              "tag": {
+                "description": "That element's tag name, lower case.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "selector"
+            ],
+            "type": "object"
+          },
+          "AuthorKind": {
+            "enum": [
+              "human",
+              "agent"
+            ],
+            "type": "string"
+          },
+          "Base": {
+            "description": "What a diff compares.",
+            "oneOf": [
+              {
+                "const": "branch",
+                "description": "The working tree against the merge base with the default branch (or `against`).",
+                "type": "string"
+              },
+              {
+                "const": "uncommitted",
+                "description": "The working tree against HEAD, with untracked files.",
+                "type": "string"
+              },
+              {
+                "const": "staged",
+                "description": "The index against HEAD.",
+                "type": "string"
+              },
+              {
+                "const": "unstaged",
+                "description": "The working tree against the index, with untracked files.",
+                "type": "string"
+              },
+              {
+                "const": "last_commit",
+                "description": "HEAD's own commit against its first parent.",
+                "type": "string"
+              },
+              {
+                "const": "commit",
+                "description": "One commit (`commit`) against its first parent.",
+                "type": "string"
+              }
+            ]
+          },
+          "CloudComment": {
+            "description": "Who wrote a comment of a Ktrlr Cloud thread.",
+            "properties": {
+              "agent": {
+                "description": "The badge of an agent that wrote it through an API token: the session's name, or the token's.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "author": {
+                "description": "The author's display name.",
+                "type": "string"
+              },
+              "deleted": {
+                "default": false,
+                "description": "The author deleted the thread's first comment; its replies keep their place under it.",
+                "type": "boolean"
+              },
+              "id": {
+                "description": "The comment's id on the server.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "author"
+            ],
+            "type": "object"
+          },
+          "CloudThread": {
+            "description": "Where a review came from when it is a Ktrlr Cloud thread that `cloud.pull_comments` copied in. The server keeps the\nthread: replying and resolving go there (`cloud.reply`, `cloud.resolve`), and the next pull brings the change back.",
+            "properties": {
+              "document": {
+                "description": "The document's id on the server.",
+                "type": "string"
+              },
+              "outdated": {
+                "default": false,
+                "description": "The quoted text is no longer in the document as the server has it.",
+                "type": "boolean"
+              },
+              "resolved_by": {
+                "description": "Who resolved the thread. Absent while it is open.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "server": {
+                "description": "The server's address.",
+                "type": "string"
+              },
+              "thread": {
+                "description": "The thread's id on the server: what `cloud.reply` and `cloud.resolve` take.",
+                "type": "string"
+              },
+              "url": {
+                "description": "The document's page on the server.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "server",
+              "document",
+              "thread",
+              "url"
+            ],
+            "type": "object"
+          },
+          "Comment": {
+            "description": "One comment of a review.",
+            "properties": {
+              "anchor": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Anchor"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Where an `element` comment is in the rendered HTML page."
+              },
+              "cloud": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CloudComment"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on a comment of a Ktrlr Cloud thread: who wrote it there."
+              },
+              "created_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the comment was written. Comments from before the column existed have none."
+              },
+              "crop": {
+                "description": "A `region` comment's pixels as a PNG file on the document's machine, which `drive.comments` writes: an absolute\npath for programs of that machine. Not stored.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "end_line": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "end_side": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Side"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "id": {
+                "description": "`rc-xxxxxxxx`; `box/rc-xxxxxxxx` for another machine's.",
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/$defs/CommentKind"
+              },
+              "parent": {
+                "description": "The comment this one replies to.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "description": "The file, for `lines` and `file` comments.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "quote": {
+                "description": "The rows as they read when the comment was written, as patch text. A view compares it with the rows now to see that the lines moved.",
+                "type": "string"
+              },
+              "region": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Region"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The rectangle of a `region` comment on an image."
+              },
+              "review": {
+                "description": "The review it belongs to.",
+                "type": "string"
+              },
+              "severity": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Severity"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on an agent's comment."
+              },
+              "start_line": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start_side": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Side"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Which side the first line counts on; only for `lines`."
+              },
+              "status": {
+                "$ref": "#/$defs/CommentStatus"
+              },
+              "target": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Target"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The diff a person's comment was written in: its lines count in this diff. An agent's comment is on its review's `target`."
+              },
+              "text": {
+                "type": "string"
+              },
+              "version": {
+                "description": "The `version` of the file's diff the comment was written against.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "review",
+              "kind",
+              "start_line",
+              "end_line",
+              "quote",
+              "version",
+              "text",
+              "status"
+            ],
+            "type": "object"
+          },
+          "CommentKind": {
+            "description": "What a comment is about.",
+            "oneOf": [
+              {
+                "const": "lines",
+                "description": "A run of rows in one file.",
+                "type": "string"
+              },
+              {
+                "const": "file",
+                "description": "One file as a whole: no rows.",
+                "type": "string"
+              },
+              {
+                "const": "review",
+                "description": "The changes as a whole: no file.",
+                "type": "string"
+              },
+              {
+                "const": "region",
+                "description": "A rectangle of an image in Drive: `region`, in the image's own pixels.",
+                "type": "string"
+              },
+              {
+                "const": "element",
+                "description": "Text or an element of an HTML document in Drive, as the page renders it: `quote` and `anchor`. Its lines are those\nof the quote in the HTML source, or 0 when the source does not have the quote as it renders (tags or entities in it).",
+                "type": "string"
+              }
+            ]
+          },
+          "CommentStatus": {
+            "oneOf": [
+              {
+                "enum": [
+                  "open",
+                  "sent",
+                  "accepted",
+                  "dismissed"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "superseded",
+                "description": "A later review from the same author replaced it before it was sent: a send leaves it out.",
+                "type": "string"
+              }
+            ]
+          },
+          "Description": {
+            "description": "A branch's description and the review that wrote it.",
+            "properties": {
+              "agent": {
+                "type": "string"
+              },
+              "author": {
+                "type": "string"
+              },
+              "branch": {
+                "description": "The branch the session's checkout was on when it was written. Empty for a detached HEAD, and for a description written\nbefore reviews recorded the branch.",
+                "type": "string"
+              },
+              "created_at": {
+                "$ref": "#/$defs/Timestamp"
+              },
+              "head": {
+                "description": "The session's HEAD commit when it was written.",
+                "type": "string"
+              },
+              "review": {
+                "description": "The review that wrote it: `rv-xxxxxxxx`, `box/rv-xxxxxxxx` for another machine's.",
+                "type": "string"
+              },
+              "standing": {
+                "$ref": "#/$defs/Standing",
+                "default": {
+                  "at": "unknown"
+                },
+                "description": "Where `head` stands in the history of the branch the checkout is on now."
+              },
+              "text": {
+                "description": "Markdown with Mermaid diagrams.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "review",
+              "author",
+              "agent",
+              "head",
+              "created_at",
+              "text"
+            ],
+            "type": "object"
+          },
+          "DocRef": {
+            "description": "A document in a Drive project.",
+            "properties": {
+              "path": {
+                "description": "The document's path in the project.",
+                "type": "string"
+              },
+              "project": {
+                "description": "The Drive project folder, such as `hay-kot/ktrlr`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "project",
+              "path"
+            ],
+            "type": "object"
+          },
+          "Region": {
+            "description": "A rectangle of an image, in the image's own pixels from its top-left corner: never in a view's scaled pixels, so\nthe same region covers the same pixels at any zoom.",
+            "properties": {
+              "h": {
+                "description": "Height, at least 1.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "w": {
+                "description": "Width, at least 1.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "x": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "y": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "x",
+              "y",
+              "w",
+              "h"
+            ],
+            "type": "object"
+          },
+          "Reply": {
+            "description": "One answer in the thread under an agent's comment, with who wrote it. The comment's own fields sit at the top level.",
+            "properties": {
+              "agent": {
+                "description": "The agent that wrote the review, or empty.",
+                "type": "string"
+              },
+              "anchor": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Anchor"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Where an `element` comment is in the rendered HTML page."
+              },
+              "author": {
+                "description": "The review's author label: the agent's name, or the person's.",
+                "type": "string"
+              },
+              "author_kind": {
+                "$ref": "#/$defs/AuthorKind",
+                "description": "Who wrote the review the reply belongs to: `human` for the person's sent replies, `agent` for the agent's."
+              },
+              "cloud": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CloudComment"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on a comment of a Ktrlr Cloud thread: who wrote it there."
+              },
+              "created_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the comment was written. Comments from before the column existed have none."
+              },
+              "crop": {
+                "description": "A `region` comment's pixels as a PNG file on the document's machine, which `drive.comments` writes: an absolute\npath for programs of that machine. Not stored.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "end_line": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "end_side": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Side"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "id": {
+                "description": "`rc-xxxxxxxx`; `box/rc-xxxxxxxx` for another machine's.",
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/$defs/CommentKind"
+              },
+              "parent": {
+                "description": "The comment this one replies to.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "description": "The file, for `lines` and `file` comments.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "quote": {
+                "description": "The rows as they read when the comment was written, as patch text. A view compares it with the rows now to see that the lines moved.",
+                "type": "string"
+              },
+              "region": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Region"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The rectangle of a `region` comment on an image."
+              },
+              "review": {
+                "description": "The review it belongs to.",
+                "type": "string"
+              },
+              "severity": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Severity"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on an agent's comment."
+              },
+              "start_line": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start_side": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Side"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Which side the first line counts on; only for `lines`."
+              },
+              "status": {
+                "$ref": "#/$defs/CommentStatus"
+              },
+              "target": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Target"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The diff a person's comment was written in: its lines count in this diff. An agent's comment is on its review's `target`."
+              },
+              "text": {
+                "type": "string"
+              },
+              "version": {
+                "description": "The `version` of the file's diff the comment was written against.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "review",
+              "kind",
+              "start_line",
+              "end_line",
+              "quote",
+              "version",
+              "text",
+              "status",
+              "author_kind",
+              "author",
+              "agent"
+            ],
+            "type": "object"
+          },
+          "Review": {
+            "description": "A review of a session's diff or of a document, with its comments.",
+            "properties": {
+              "agent": {
+                "description": "The agent that wrote it (`claude`, `codex`, `pi`), or empty when unknown.",
+                "type": "string"
+              },
+              "author": {
+                "description": "A free label: `claude`, `codex`, a person's name.",
+                "type": "string"
+              },
+              "author_kind": {
+                "$ref": "#/$defs/AuthorKind"
+              },
+              "author_session": {
+                "description": "The session that wrote it, set only when the daemon proved the caller by its `KTRLR_TOKEN`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "cloud": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CloudThread"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on a Ktrlr Cloud thread that `cloud.pull_comments` copied in. Its status is `open`, or `dismissed` once\nresolved on the server; its author is the thread's."
+              },
+              "comments": {
+                "items": {
+                  "$ref": "#/$defs/Comment"
+                },
+                "type": "array"
+              },
+              "created_at": {
+                "$ref": "#/$defs/Timestamp"
+              },
+              "description": {
+                "description": "What the branch changes and why, as Markdown with Mermaid diagrams: the pull-request description an agent's review\nof a diff writes. Empty for every other review.",
+                "type": "string"
+              },
+              "doc": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/DocRef"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The document, for a `doc` review."
+              },
+              "head": {
+                "description": "The session's HEAD commit when the review was written.",
+                "type": "string"
+              },
+              "id": {
+                "description": "`rv-xxxxxxxx`; `box/rv-xxxxxxxx` for another machine's.",
+                "type": "string"
+              },
+              "machine": {
+                "description": "The machine whose session this reviews.",
+                "type": "string"
+              },
+              "marked": {
+                "description": "For a review of a Drive image with `region` comments: the image with each region outlined and numbered in the\ncomments' order, as a PNG file on the document's machine, which `drive.comments` writes. Not stored.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "repo": {
+                "description": "The session's `owner/repo` when the review was written. It stays after the session goes, so a history query by repository finds it.",
+                "type": "string"
+              },
+              "sent_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "session": {
+                "type": "string"
+              },
+              "status": {
+                "$ref": "#/$defs/ReviewStatus"
+              },
+              "subject": {
+                "$ref": "#/$defs/Subject",
+                "default": "diff",
+                "description": "What the review is about. A `doc` review has no session and its `target` holds no meaning."
+              },
+              "summary": {
+                "type": "string"
+              },
+              "target": {
+                "$ref": "#/$defs/Target"
+              }
+            },
+            "required": [
+              "id",
+              "machine",
+              "session",
+              "repo",
+              "author_kind",
+              "author",
+              "agent",
+              "head",
+              "target",
+              "summary",
+              "status",
+              "created_at",
+              "comments"
+            ],
+            "type": "object"
+          },
+          "ReviewStatus": {
+            "description": "Where a review stands. A person has at most one `draft` per session.",
+            "oneOf": [
+              {
+                "const": "draft",
+                "description": "A person's unsent comments.",
+                "type": "string"
+              },
+              {
+                "const": "open",
+                "description": "An agent's review that still waits for the person.",
+                "type": "string"
+              },
+              {
+                "const": "sent",
+                "description": "Its comments went to the agent.",
+                "type": "string"
+              },
+              {
+                "const": "dismissed",
+                "description": "The person dismissed it, or `review.clear` did.",
+                "type": "string"
+              },
+              {
+                "const": "superseded",
+                "description": "A later review from the same author replaced what was still open of it. It stays readable in `ReviewState::earlier`.",
+                "type": "string"
+              }
+            ]
+          },
+          "Severity": {
+            "description": "How much an agent's comment matters.",
+            "oneOf": [
+              {
+                "enum": [
+                  "suggestion"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "issue",
+                "description": "Wrong behavior or a gap that hides a bug.",
+                "type": "string"
+              },
+              {
+                "const": "note",
+                "description": "An observation that needs no change.",
+                "type": "string"
+              }
+            ]
+          },
+          "Side": {
+            "description": "The side of a diff a line number counts on.",
+            "enum": [
+              "additions",
+              "deletions"
+            ],
+            "type": "string"
+          },
+          "Standing": {
+            "description": "Where the commit a description was written for stands in the branch's history now.",
+            "oneOf": [
+              {
+                "description": "The machine could not tell: the session has no checkout, or git did not answer in time.",
+                "properties": {
+                  "at": {
+                    "const": "unknown",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "at"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "It was written for the branch's head.",
+                "properties": {
+                  "at": {
+                    "const": "head",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "at"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "It was written for an older commit of the branch, and `commits` came after it.",
+                "properties": {
+                  "at": {
+                    "const": "behind",
+                    "type": "string"
+                  },
+                  "commits": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "at",
+                  "commits"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Its commit is not in the branch's history: it was written on another branch, or the branch was rebased or amended since.",
+                "properties": {
+                  "at": {
+                    "const": "elsewhere",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "at"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Subject": {
+            "description": "What a review is about.",
+            "oneOf": [
+              {
+                "const": "diff",
+                "description": "A session's changes.",
+                "type": "string"
+              },
+              {
+                "const": "doc",
+                "description": "A document in a Drive project.",
+                "type": "string"
+              }
+            ]
+          },
+          "Target": {
+            "description": "A diff to read: a base plus the optional ref or commit it needs.",
+            "properties": {
+              "against": {
+                "description": "For `branch`: the full ref to compare with, `refs/heads/*` or `refs/remotes/*`. Anything else means the default branch.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "base": {
+                "$ref": "#/$defs/Base",
+                "default": "branch",
+                "description": "What to compare. Defaults to `branch`."
+              },
+              "commit": {
+                "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "Viewed": {
+            "description": "A file's diff the person marked as read, and the version it had.",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "version"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "What a session's review view needs.",
+        "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Description"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The branch's description: the newest one an agent's review of the diff wrote, whatever became of that review since, so\nit stays after the review's threads are resolved or sent."
+          },
+          "draft": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Review"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The person's unsent comments."
+          },
+          "earlier": {
+            "description": "Earlier rounds: agent reviews whose open comments a later review from the same author replaced, newest first, each\nwith only those comments (status `superseded`). A send leaves them out; they stay for the person to read.",
+            "items": {
+              "$ref": "#/$defs/Review"
+            },
+            "type": "array"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "open": {
+            "description": "Agent reviews that are still open, oldest first, each with all its comments and their status.",
+            "items": {
+              "$ref": "#/$defs/Review"
+            },
+            "type": "array"
+          },
+          "replies": {
+            "default": [],
+            "description": "The thread under each open agent comment, apart from the person's unsent replies (those stay in `draft`): the agent's replies\n(`open` or `sent`) and the person's sent replies, oldest first. A reply's `parent` is the agent comment it answers. The\nagent's replies are not in `open`'s comments.",
+            "items": {
+              "$ref": "#/$defs/Reply"
+            },
+            "type": "array"
+          },
+          "session": {
+            "type": "string"
+          },
+          "unseen": {
+            "description": "An open agent review is newer than the last time the person looked.",
+            "type": "boolean"
+          },
+          "viewed": {
+            "items": {
+              "$ref": "#/$defs/Viewed"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "machine",
+          "session",
+          "open",
+          "viewed",
+          "unseen"
+        ],
+        "title": "ReviewState",
+        "type": "object"
+      },
+      "summary": "Clear the description of a session's branch",
+      "toolset": "reviews"
+    },
+    {
+      "effect": "write",
       "guidance": "The diff pane's comment box. A session has one draft: the person's unsent comments, which review.send types into the agent. A comment is on rows of a file (kind lines: start_line, optionally end_line, as in review.put), on a whole file (kind file), or on the changes as a whole (kind review). The lines count in the diff that target names (base, against, commit, as diff.changes takes them), and must be rows of it; give the file's version from diff.files and a file that changed since is refused. parent replies to an open agent comment: the reply goes out under it. id edits a draft comment's text. Answers the session's state.",
       "input_schema": {
         "$defs": {
@@ -36576,6 +37599,10 @@
               "author": {
                 "type": "string"
               },
+              "branch": {
+                "description": "The branch the session's checkout was on when it was written. Empty for a detached HEAD, and for a description written\nbefore reviews recorded the branch.",
+                "type": "string"
+              },
               "created_at": {
                 "$ref": "#/$defs/Timestamp"
               },
@@ -36586,6 +37613,13 @@
               "review": {
                 "description": "The review that wrote it: `rv-xxxxxxxx`, `box/rv-xxxxxxxx` for another machine's.",
                 "type": "string"
+              },
+              "standing": {
+                "$ref": "#/$defs/Standing",
+                "default": {
+                  "at": "unknown"
+                },
+                "description": "Where `head` stands in the history of the branch the checkout is on now."
               },
               "text": {
                 "description": "Markdown with Mermaid diagrams.",
@@ -37011,6 +38045,69 @@
               "deletions"
             ],
             "type": "string"
+          },
+          "Standing": {
+            "description": "Where the commit a description was written for stands in the branch's history now.",
+            "oneOf": [
+              {
+                "description": "The machine could not tell: the session has no checkout, or git did not answer in time.",
+                "properties": {
+                  "at": {
+                    "const": "unknown",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "at"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "It was written for the branch's head.",
+                "properties": {
+                  "at": {
+                    "const": "head",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "at"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "It was written for an older commit of the branch, and `commits` came after it.",
+                "properties": {
+                  "at": {
+                    "const": "behind",
+                    "type": "string"
+                  },
+                  "commits": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "at",
+                  "commits"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Its commit is not in the branch's history: it was written on another branch, or the branch was rebased or amended since.",
+                "properties": {
+                  "at": {
+                    "const": "elsewhere",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "at"
+                ],
+                "type": "object"
+              }
+            ]
           },
           "Subject": {
             "description": "What a review is about.",
@@ -37539,6 +38636,10 @@
               "author": {
                 "type": "string"
               },
+              "branch": {
+                "description": "The branch the session's checkout was on when it was written. Empty for a detached HEAD, and for a description written\nbefore reviews recorded the branch.",
+                "type": "string"
+              },
               "created_at": {
                 "$ref": "#/$defs/Timestamp"
               },
@@ -37549,6 +38650,13 @@
               "review": {
                 "description": "The review that wrote it: `rv-xxxxxxxx`, `box/rv-xxxxxxxx` for another machine's.",
                 "type": "string"
+              },
+              "standing": {
+                "$ref": "#/$defs/Standing",
+                "default": {
+                  "at": "unknown"
+                },
+                "description": "Where `head` stands in the history of the branch the checkout is on now."
               },
               "text": {
                 "description": "Markdown with Mermaid diagrams.",
@@ -37974,6 +39082,69 @@
               "deletions"
             ],
             "type": "string"
+          },
+          "Standing": {
+            "description": "Where the commit a description was written for stands in the branch's history now.",
+            "oneOf": [
+              {
+                "description": "The machine could not tell: the session has no checkout, or git did not answer in time.",
+                "properties": {
+                  "at": {
+                    "const": "unknown",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "at"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "It was written for the branch's head.",
+                "properties": {
+                  "at": {
+                    "const": "head",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "at"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "It was written for an older commit of the branch, and `commits` came after it.",
+                "properties": {
+                  "at": {
+                    "const": "behind",
+                    "type": "string"
+                  },
+                  "commits": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "at",
+                  "commits"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Its commit is not in the branch's history: it was written on another branch, or the branch was rebased or amended since.",
+                "properties": {
+                  "at": {
+                    "const": "elsewhere",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "at"
+                ],
+                "type": "object"
+              }
+            ]
           },
           "Subject": {
             "description": "What a review is about.",
@@ -40554,6 +41725,10 @@
               "author": {
                 "type": "string"
               },
+              "branch": {
+                "description": "The branch the session's checkout was on when it was written. Empty for a detached HEAD, and for a description written\nbefore reviews recorded the branch.",
+                "type": "string"
+              },
               "created_at": {
                 "$ref": "#/$defs/Timestamp"
               },
@@ -40564,6 +41739,13 @@
               "review": {
                 "description": "The review that wrote it: `rv-xxxxxxxx`, `box/rv-xxxxxxxx` for another machine's.",
                 "type": "string"
+              },
+              "standing": {
+                "$ref": "#/$defs/Standing",
+                "default": {
+                  "at": "unknown"
+                },
+                "description": "Where `head` stands in the history of the branch the checkout is on now."
               },
               "text": {
                 "description": "Markdown with Mermaid diagrams.",
@@ -40989,6 +42171,69 @@
               "deletions"
             ],
             "type": "string"
+          },
+          "Standing": {
+            "description": "Where the commit a description was written for stands in the branch's history now.",
+            "oneOf": [
+              {
+                "description": "The machine could not tell: the session has no checkout, or git did not answer in time.",
+                "properties": {
+                  "at": {
+                    "const": "unknown",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "at"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "It was written for the branch's head.",
+                "properties": {
+                  "at": {
+                    "const": "head",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "at"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "It was written for an older commit of the branch, and `commits` came after it.",
+                "properties": {
+                  "at": {
+                    "const": "behind",
+                    "type": "string"
+                  },
+                  "commits": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "at",
+                  "commits"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Its commit is not in the branch's history: it was written on another branch, or the branch was rebased or amended since.",
+                "properties": {
+                  "at": {
+                    "const": "elsewhere",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "at"
+                ],
+                "type": "object"
+              }
+            ]
           },
           "Subject": {
             "description": "What a review is about.",
@@ -41503,6 +42748,10 @@
               "author": {
                 "type": "string"
               },
+              "branch": {
+                "description": "The branch the session's checkout was on when it was written. Empty for a detached HEAD, and for a description written\nbefore reviews recorded the branch.",
+                "type": "string"
+              },
               "created_at": {
                 "$ref": "#/$defs/Timestamp"
               },
@@ -41513,6 +42762,13 @@
               "review": {
                 "description": "The review that wrote it: `rv-xxxxxxxx`, `box/rv-xxxxxxxx` for another machine's.",
                 "type": "string"
+              },
+              "standing": {
+                "$ref": "#/$defs/Standing",
+                "default": {
+                  "at": "unknown"
+                },
+                "description": "Where `head` stands in the history of the branch the checkout is on now."
               },
               "text": {
                 "description": "Markdown with Mermaid diagrams.",
@@ -41938,6 +43194,69 @@
               "deletions"
             ],
             "type": "string"
+          },
+          "Standing": {
+            "description": "Where the commit a description was written for stands in the branch's history now.",
+            "oneOf": [
+              {
+                "description": "The machine could not tell: the session has no checkout, or git did not answer in time.",
+                "properties": {
+                  "at": {
+                    "const": "unknown",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "at"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "It was written for the branch's head.",
+                "properties": {
+                  "at": {
+                    "const": "head",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "at"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "It was written for an older commit of the branch, and `commits` came after it.",
+                "properties": {
+                  "at": {
+                    "const": "behind",
+                    "type": "string"
+                  },
+                  "commits": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "at",
+                  "commits"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Its commit is not in the branch's history: it was written on another branch, or the branch was rebased or amended since.",
+                "properties": {
+                  "at": {
+                    "const": "elsewhere",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "at"
+                ],
+                "type": "object"
+              }
+            ]
           },
           "Subject": {
             "description": "What a review is about.",
@@ -42529,6 +43848,10 @@
               "author": {
                 "type": "string"
               },
+              "branch": {
+                "description": "The branch the session's checkout was on when it was written. Empty for a detached HEAD, and for a description written\nbefore reviews recorded the branch.",
+                "type": "string"
+              },
               "created_at": {
                 "$ref": "#/$defs/Timestamp"
               },
@@ -42539,6 +43862,13 @@
               "review": {
                 "description": "The review that wrote it: `rv-xxxxxxxx`, `box/rv-xxxxxxxx` for another machine's.",
                 "type": "string"
+              },
+              "standing": {
+                "$ref": "#/$defs/Standing",
+                "default": {
+                  "at": "unknown"
+                },
+                "description": "Where `head` stands in the history of the branch the checkout is on now."
               },
               "text": {
                 "description": "Markdown with Mermaid diagrams.",
@@ -42964,6 +44294,69 @@
               "deletions"
             ],
             "type": "string"
+          },
+          "Standing": {
+            "description": "Where the commit a description was written for stands in the branch's history now.",
+            "oneOf": [
+              {
+                "description": "The machine could not tell: the session has no checkout, or git did not answer in time.",
+                "properties": {
+                  "at": {
+                    "const": "unknown",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "at"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "It was written for the branch's head.",
+                "properties": {
+                  "at": {
+                    "const": "head",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "at"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "It was written for an older commit of the branch, and `commits` came after it.",
+                "properties": {
+                  "at": {
+                    "const": "behind",
+                    "type": "string"
+                  },
+                  "commits": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "at",
+                  "commits"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Its commit is not in the branch's history: it was written on another branch, or the branch was rebased or amended since.",
+                "properties": {
+                  "at": {
+                    "const": "elsewhere",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "at"
+                ],
+                "type": "object"
+              }
+            ]
           },
           "Subject": {
             "description": "What a review is about.",
@@ -43483,6 +44876,10 @@
               "author": {
                 "type": "string"
               },
+              "branch": {
+                "description": "The branch the session's checkout was on when it was written. Empty for a detached HEAD, and for a description written\nbefore reviews recorded the branch.",
+                "type": "string"
+              },
               "created_at": {
                 "$ref": "#/$defs/Timestamp"
               },
@@ -43493,6 +44890,13 @@
               "review": {
                 "description": "The review that wrote it: `rv-xxxxxxxx`, `box/rv-xxxxxxxx` for another machine's.",
                 "type": "string"
+              },
+              "standing": {
+                "$ref": "#/$defs/Standing",
+                "default": {
+                  "at": "unknown"
+                },
+                "description": "Where `head` stands in the history of the branch the checkout is on now."
               },
               "text": {
                 "description": "Markdown with Mermaid diagrams.",
@@ -43918,6 +45322,69 @@
               "deletions"
             ],
             "type": "string"
+          },
+          "Standing": {
+            "description": "Where the commit a description was written for stands in the branch's history now.",
+            "oneOf": [
+              {
+                "description": "The machine could not tell: the session has no checkout, or git did not answer in time.",
+                "properties": {
+                  "at": {
+                    "const": "unknown",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "at"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "It was written for the branch's head.",
+                "properties": {
+                  "at": {
+                    "const": "head",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "at"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "It was written for an older commit of the branch, and `commits` came after it.",
+                "properties": {
+                  "at": {
+                    "const": "behind",
+                    "type": "string"
+                  },
+                  "commits": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "at",
+                  "commits"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Its commit is not in the branch's history: it was written on another branch, or the branch was rebased or amended since.",
+                "properties": {
+                  "at": {
+                    "const": "elsewhere",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "at"
+                ],
+                "type": "object"
+              }
+            ]
           },
           "Subject": {
             "description": "What a review is about.",
@@ -44447,6 +45914,10 @@
               "author": {
                 "type": "string"
               },
+              "branch": {
+                "description": "The branch the session's checkout was on when it was written. Empty for a detached HEAD, and for a description written\nbefore reviews recorded the branch.",
+                "type": "string"
+              },
               "created_at": {
                 "$ref": "#/$defs/Timestamp"
               },
@@ -44457,6 +45928,13 @@
               "review": {
                 "description": "The review that wrote it: `rv-xxxxxxxx`, `box/rv-xxxxxxxx` for another machine's.",
                 "type": "string"
+              },
+              "standing": {
+                "$ref": "#/$defs/Standing",
+                "default": {
+                  "at": "unknown"
+                },
+                "description": "Where `head` stands in the history of the branch the checkout is on now."
               },
               "text": {
                 "description": "Markdown with Mermaid diagrams.",
@@ -44882,6 +46360,69 @@
               "deletions"
             ],
             "type": "string"
+          },
+          "Standing": {
+            "description": "Where the commit a description was written for stands in the branch's history now.",
+            "oneOf": [
+              {
+                "description": "The machine could not tell: the session has no checkout, or git did not answer in time.",
+                "properties": {
+                  "at": {
+                    "const": "unknown",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "at"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "It was written for the branch's head.",
+                "properties": {
+                  "at": {
+                    "const": "head",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "at"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "It was written for an older commit of the branch, and `commits` came after it.",
+                "properties": {
+                  "at": {
+                    "const": "behind",
+                    "type": "string"
+                  },
+                  "commits": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "at",
+                  "commits"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Its commit is not in the branch's history: it was written on another branch, or the branch was rebased or amended since.",
+                "properties": {
+                  "at": {
+                    "const": "elsewhere",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "at"
+                ],
+                "type": "object"
+              }
+            ]
           },
           "Subject": {
             "description": "What a review is about.",

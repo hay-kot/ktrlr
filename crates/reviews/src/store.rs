@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 
 use crate::model::{
     AuthorKind, Comment, CommentKind, CommentStatus, Description, DocRef, LOCAL_MACHINE, ListFilter, NewDraftComment, NewReview, Reply, Review, ReviewError, ReviewState, ReviewStatus, Severity,
-    Subject, Summary, Timestamp, Viewed,
+    Standing, Subject, Summary, Timestamp, Viewed,
 };
 
 pub(crate) const REVIEW_PREFIX: &str = "rv-";
@@ -77,6 +77,10 @@ CREATE TABLE review_posts (
   PRIMARY KEY (comment_id, host, repo, pr)
 );
 ",
+    "
+ALTER TABLE reviews ADD COLUMN branch TEXT NOT NULL DEFAULT '';
+ALTER TABLE reviews ADD COLUMN description_cleared_at INTEGER;
+",
 ];
 
 pub(crate) const REVIEW_COLUMNS: &str = "id, machine, session_id, repo, author_kind, author, agent, author_session, head, target, summary, status, created_at, sent_at, subject, project, doc_path";
@@ -91,6 +95,10 @@ pub(crate) const COMMENT_SELECT: &str =
     "id, review_id, parent_id, kind, path, start_side, start_line, end_side, end_line, quote, version, text, severity, status, target, created_at, region, anchor, cloud";
 /// The label of the person's draft. Their replies read "My reply" in the text the agent gets.
 pub(crate) const PERSON: &str = "me";
+/// The rows whose description shows for session ?2 on branch ?3: an agent's review of the diff with a description nobody
+/// cleared, written on that branch or before reviews recorded one (`''`, which also stands for a detached HEAD).
+const DESCRIBED: &str = "machine = ?1 AND session_id = ?2 AND subject = 'diff' AND author_kind = 'agent' AND description != ''
+     AND description_cleared_at IS NULL AND (branch = ?3 OR branch = '')";
 /// How many earlier rounds `state` reads back.
 const EARLIER_ROUNDS: usize = 20;
 
@@ -129,7 +137,7 @@ impl Store {
         supersede_earlier_rounds(&tx, &new.session, &new.author, created_at)?;
         let target = serde_json::to_string(&new.target).expect("a target serializes");
         tx.execute(
-            &format!("INSERT INTO reviews ({REVIEW_COLUMNS}, description) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'diff', NULL, NULL, ?)"),
+            &format!("INSERT INTO reviews ({REVIEW_COLUMNS}, description, branch) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'diff', NULL, NULL, ?, ?)"),
             params![
                 id,
                 LOCAL_MACHINE,
@@ -144,7 +152,8 @@ impl Store {
                 new.summary,
                 ReviewStatus::Open.as_str(),
                 created_at.0,
-                new.description
+                new.description,
+                new.branch
             ],
         )?;
         for (seq, (comment, comment_id)) in new.comments.iter().zip(&comment_ids).enumerate() {
@@ -221,8 +230,9 @@ impl Store {
         self.with_comments(reviews)
     }
 
-    /// What a session's review view reads: the draft, the open agent reviews, the viewed files and whether something new waits.
-    pub fn state(&self, session: &str) -> Result<ReviewState, ReviewError> {
+    /// What a session's review view reads: the draft, the open agent reviews, the viewed files, whether something new waits
+    /// and the description of `branch`, the branch the session's checkout is on now (None for a detached HEAD).
+    pub fn state(&self, session: &str, branch: Option<&str>) -> Result<ReviewState, ReviewError> {
         let in_session = |status: ReviewStatus| ListFilter { session: Some(session.to_owned()), status: vec![status], ..ListFilter::default() };
         let draft = self.list(&in_session(ReviewStatus::Draft))?.into_iter().next();
         let mut open = self.list(&in_session(ReviewStatus::Open))?;
@@ -244,21 +254,43 @@ impl Store {
             viewed,
             earlier,
             unseen: self.unseen(session)?,
-            description: self.description(session)?,
+            description: self.description(session, branch)?,
         })
     }
 
-    fn description(&self, session: &str) -> Result<Option<Description>, ReviewError> {
+    /// The newest description written on `branch`, or on no known branch, that nobody cleared. A session's checkout can
+    /// switch branches, so a description written on another branch of the same session never shows.
+    fn description(&self, session: &str, branch: Option<&str>) -> Result<Option<Description>, ReviewError> {
         Ok(self
             .conn
             .query_row(
-                "SELECT id, author, agent, head, created_at, description FROM reviews
-                 WHERE machine = ? AND session_id = ? AND subject = 'diff' AND author_kind = 'agent' AND description != ''
-                 ORDER BY created_at DESC, rowid DESC LIMIT 1",
-                params![LOCAL_MACHINE, session],
-                |row| Ok(Description { review: row.get(0)?, author: row.get(1)?, agent: row.get(2)?, head: row.get(3)?, created_at: Timestamp(row.get(4)?), text: row.get(5)? }),
+                &format!(
+                    "SELECT id, author, agent, head, created_at, description, branch FROM reviews
+                     WHERE {DESCRIBED} ORDER BY created_at DESC, rowid DESC LIMIT 1"
+                ),
+                params![LOCAL_MACHINE, session, branch.unwrap_or("")],
+                |row| {
+                    Ok(Description {
+                        review: row.get(0)?,
+                        author: row.get(1)?,
+                        agent: row.get(2)?,
+                        head: row.get(3)?,
+                        created_at: Timestamp(row.get(4)?),
+                        text: row.get(5)?,
+                        branch: row.get(6)?,
+                        standing: Standing::default(),
+                    })
+                },
             )
             .optional()?)
+    }
+
+    /// Hides the descriptions that `state` would show for `branch`, so none comes back from an older review. The text stays
+    /// in the rows for `list`. Returns how many it hid.
+    pub fn clear_description(&mut self, session: &str, branch: Option<&str>) -> Result<u32, ReviewError> {
+        let now = (self.clock)();
+        let hidden = self.conn.execute(&format!("UPDATE reviews SET description_cleared_at = ?4 WHERE {DESCRIBED}"), params![LOCAL_MACHINE, session, branch.unwrap_or(""), now.0])?;
+        Ok(hidden as u32)
     }
 
     /// The agent reviews of the session with superseded comments, or superseded whole, newest first, each holding only
@@ -826,6 +858,7 @@ mod tests {
             target: Target::default(),
             summary: "summary".into(),
             description: String::new(),
+            branch: String::new(),
             comments,
         }
     }
@@ -849,7 +882,7 @@ mod tests {
         let store = Store::open(&path).unwrap();
         let old = store.get("rv-old").unwrap();
         assert_eq!((old.subject, old.doc, old.status), (Subject::Diff, None, ReviewStatus::Draft));
-        assert_eq!(store.state("s-1").unwrap().draft.unwrap().id, "rv-old");
+        assert_eq!(store.state("s-1", None).unwrap().draft.unwrap().id, "rv-old");
         let second = store
             .conn
             .execute(&format!("INSERT INTO reviews ({REVIEW_COLUMNS}) VALUES ('rv-new', 'local', 's-1', '', 'human', 'me', '', NULL, '', '{{}}', '', 'draft', 2, NULL, 'diff', NULL, NULL)"), []);
@@ -864,7 +897,7 @@ mod tests {
         let second = store.insert_agent_review(review("s-1", "codex", vec![comment("a.rs", 2), comment("b.rs", 3)])).unwrap();
         assert_eq!((first.id.as_str(), second.id.as_str()), ("rv-00000001", "rv-00000003"));
         assert_eq!(second.comments.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["rc-00000004", "rc-00000005"]);
-        let state = store.state("s-1").unwrap();
+        let state = store.state("s-1", None).unwrap();
         assert_eq!(state.open.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["rv-00000001", "rv-00000003"], "oldest first");
         assert_eq!(store.summary("s-1").unwrap().open, 3);
     }
@@ -881,7 +914,7 @@ mod tests {
         now.store(2_000, Ordering::SeqCst);
         let second = store.insert_agent_review(review("s-1", "claude", vec![comment("a.rs", 6)])).unwrap();
 
-        let state = store.state("s-1").unwrap();
+        let state = store.state("s-1", None).unwrap();
         assert_eq!(state.open.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), [second.id.as_str()], "the first round left the open list");
         assert_eq!(state.earlier.len(), 1);
         assert_eq!((state.earlier[0].id.as_str(), state.earlier[0].status), (first.id.as_str(), ReviewStatus::Superseded));
@@ -908,7 +941,7 @@ mod tests {
         now.store(2_000, Ordering::SeqCst);
         let second = store.insert_agent_review(review("s-1", "claude", vec![comment("a.rs", 6)])).unwrap();
 
-        let state = store.state("s-1").unwrap();
+        let state = store.state("s-1", None).unwrap();
         let open: Vec<&str> = state.open.iter().flat_map(|r| &r.comments).filter(|c| c.status == CommentStatus::Open).map(|c| c.id.as_str()).collect();
         assert_eq!(open, [answered.as_str(), other.comments[0].id.as_str(), second.comments[0].id.as_str()]);
         assert_eq!(store.get(&first.id).unwrap().status, ReviewStatus::Open, "the answered comment keeps its review open");
@@ -927,7 +960,7 @@ mod tests {
         store.insert_agent_review(review("s-2", "claude", Vec::new())).unwrap();
         assert!(matches!(store.add_agent_reply("s-1", &first.comments[0].id, "fixed"), Err(ReviewError::Conflict(_))));
         assert_eq!(store.get(&only_summary.id).unwrap().status, ReviewStatus::Superseded);
-        assert_eq!(store.state("s-2").unwrap().earlier[0].id, only_summary.id);
+        assert_eq!(store.state("s-2", None).unwrap().earlier[0].id, only_summary.id);
     }
 
     #[test]
@@ -962,7 +995,7 @@ mod tests {
         let ended = store.get(&put.id).unwrap();
         assert_eq!(ended.status, ReviewStatus::Dismissed);
         assert!(ended.comments.iter().all(|c| c.status == CommentStatus::Dismissed));
-        assert!(store.state("s-1").unwrap().open.is_empty());
+        assert!(store.state("s-1", None).unwrap().open.is_empty());
     }
 
     #[test]
@@ -989,10 +1022,10 @@ mod tests {
     fn a_review_with_only_a_summary_stays_open_until_it_is_dismissed() {
         let (mut store, _) = store();
         let put = store.insert_agent_review(review("s-1", "claude", vec![])).unwrap();
-        assert_eq!(store.state("s-1").unwrap().open.len(), 1);
+        assert_eq!(store.state("s-1", None).unwrap().open.len(), 1);
         assert_eq!(store.summary("s-1").unwrap().open, 0);
         store.dismiss_review("s-1", &put.id).unwrap();
-        assert!(store.state("s-1").unwrap().open.is_empty());
+        assert!(store.state("s-1", None).unwrap().open.is_empty());
     }
 
     #[test]
@@ -1001,15 +1034,55 @@ mod tests {
         let description = "Limits login tries.\n\n```mermaid\nflowchart LR\n  A --> B\n```";
         let put = store.insert_agent_review(NewReview { description: description.into(), ..review("s-1", "claude", vec![]) }).unwrap();
         assert_eq!(put.description, description);
-        assert_eq!(store.state("s-1").unwrap().open[0].description, description);
+        assert_eq!(store.state("s-1", None).unwrap().open[0].description, description);
         assert_eq!(store.get(&put.id).unwrap().description, description);
-        assert_eq!(store.state("s-1").unwrap().description.map(|d| (d.review, d.text)), Some((put.id.clone(), description.to_owned())));
+        assert_eq!(store.state("s-1", None).unwrap().description.map(|d| (d.review, d.text)), Some((put.id.clone(), description.to_owned())));
         store.dismiss_review("s-1", &put.id).unwrap();
-        assert_eq!(store.state("s-1").unwrap().description.map(|d| d.review), Some(put.id.clone()), "the description stays after its review ends");
+        assert_eq!(store.state("s-1", None).unwrap().description.map(|d| d.review), Some(put.id.clone()), "the description stays after its review ends");
         let newer = store.insert_agent_review(NewReview { description: "Newer.".into(), ..review("s-1", "codex", vec![]) }).unwrap();
         store.insert_agent_review(review("s-1", "pi", vec![])).unwrap();
-        assert_eq!(store.state("s-1").unwrap().description.map(|d| d.review), Some(newer.id), "the newest review that wrote one wins");
-        assert_eq!(store.state("s-2").unwrap().description, None);
+        assert_eq!(store.state("s-1", None).unwrap().description.map(|d| d.review), Some(newer.id), "the newest review that wrote one wins");
+        assert_eq!(store.state("s-2", None).unwrap().description, None);
+    }
+
+    /// t-zlf794du: a session reviewed on one branch whose checkout then switched to another showed the first branch's description.
+    #[test]
+    fn a_description_shows_only_on_the_branch_it_was_written_on() {
+        let (mut store, _) = store();
+        let on = |branch: &str, text: &str| NewReview { description: text.into(), branch: branch.into(), ..review("s-1", "claude", vec![]) };
+        let gaps = store.insert_agent_review(on("nutrition-gaps", "Gaps.")).unwrap();
+        let shown = |store: &Store, branch: Option<&str>| store.state("s-1", branch).unwrap().description.map(|d| (d.review, d.branch));
+        assert_eq!(shown(&store, Some("nutrition-gaps")), Some((gaps.id.clone(), "nutrition-gaps".to_owned())));
+        assert_eq!(shown(&store, Some("nutrient-catalog")), None, "another branch of the same session has no description");
+        assert_eq!(shown(&store, None), None, "a detached HEAD shows no branch's description");
+        let catalog = store.insert_agent_review(on("nutrient-catalog", "Catalog.")).unwrap();
+        assert_eq!(shown(&store, Some("nutrient-catalog")).map(|d| d.0), Some(catalog.id));
+        assert_eq!(shown(&store, Some("nutrition-gaps")).map(|d| d.0), Some(gaps.id), "each branch keeps its own");
+    }
+
+    #[test]
+    fn a_description_from_before_branches_were_recorded_shows_on_any_branch() {
+        let (mut store, _) = store();
+        let old = store.insert_agent_review(NewReview { description: "Old.".into(), ..review("s-1", "claude", vec![]) }).unwrap();
+        assert_eq!(store.state("s-1", Some("main")).unwrap().description.map(|d| d.review), Some(old.id));
+    }
+
+    #[test]
+    fn clearing_a_description_hides_it_for_its_branch_and_keeps_the_text() {
+        let (mut store, _) = store();
+        let on = |branch: &str, text: &str| NewReview { description: text.into(), branch: branch.into(), ..review("s-1", "claude", vec![]) };
+        let older = store.insert_agent_review(on("a", "Older.")).unwrap();
+        store.insert_agent_review(on("a", "Newer.")).unwrap();
+        store.insert_agent_review(on("b", "Other branch.")).unwrap();
+        store.insert_agent_review(NewReview { description: "Other session.".into(), branch: "a".into(), ..review("s-2", "claude", vec![]) }).unwrap();
+        assert_eq!(store.clear_description("s-1", Some("a")).unwrap(), 2);
+        assert_eq!(store.state("s-1", Some("a")).unwrap().description, None, "an older description does not come back");
+        assert_eq!(store.get(&older.id).unwrap().description, "Older.", "the text stays for list");
+        assert!(store.state("s-1", Some("b")).unwrap().description.is_some(), "another branch keeps its own");
+        assert!(store.state("s-2", Some("a")).unwrap().description.is_some(), "another session keeps its own");
+        assert_eq!(store.clear_description("s-1", Some("a")).unwrap(), 0);
+        let fresh = store.insert_agent_review(on("a", "Fresh.")).unwrap();
+        assert_eq!(store.state("s-1", Some("a")).unwrap().description.map(|d| d.review), Some(fresh.id), "a new description shows again");
     }
 
     #[test]
@@ -1020,10 +1093,10 @@ mod tests {
         store.insert_agent_review(review("s-1", "codex", vec![comment("a.rs", 3)])).unwrap();
         store.insert_agent_review(review("s-2", "claude", vec![comment("a.rs", 4)])).unwrap();
         assert_eq!(store.clear("s-1", Some("claude")).unwrap(), 1);
-        assert_eq!(store.state("s-1").unwrap().open.len(), 2);
+        assert_eq!(store.state("s-1", None).unwrap().open.len(), 2);
         assert_eq!(store.clear("s-1", None).unwrap(), 2);
         assert_eq!(store.clear("s-1", None).unwrap(), 0);
-        assert_eq!(store.state("s-2").unwrap().open.len(), 1, "another session is untouched");
+        assert_eq!(store.state("s-2", None).unwrap().open.len(), 1, "another session is untouched");
         let all = store.list(&ListFilter { session: Some("s-1".into()), ..ListFilter::default() }).unwrap();
         assert_eq!(all.len(), 3);
         assert!(all.iter().all(|r| r.status == ReviewStatus::Dismissed));
@@ -1057,7 +1130,7 @@ mod tests {
         store.set_viewed("s-1", "a.rs", "v1", true).unwrap();
         store.mark_seen("s-1").unwrap();
         store.forget_session("s-1").unwrap();
-        let state = store.state("s-1").unwrap();
+        let state = store.state("s-1", None).unwrap();
         assert!(state.viewed.is_empty());
         assert!(state.unseen, "the seen time went with the session");
         let history = store.list(&ListFilter { repo: Some("hay-kot/ktrlr".into()), ..ListFilter::default() }).unwrap();
@@ -1068,18 +1141,18 @@ mod tests {
     #[test]
     fn a_review_is_unseen_until_the_person_looks() {
         let (mut store, now) = store();
-        assert!(!store.state("s-1").unwrap().unseen);
+        assert!(!store.state("s-1", None).unwrap().unseen);
         store.insert_agent_review(review("s-1", "claude", vec![comment("a.rs", 1)])).unwrap();
-        assert!(store.state("s-1").unwrap().unseen);
+        assert!(store.state("s-1", None).unwrap().unseen);
         assert_eq!(store.summaries().unwrap(), vec![Summary { machine: "local".into(), session: "s-1".into(), open: 1, unseen: true }]);
         now.store(1_500, Ordering::SeqCst);
         store.mark_seen("s-1").unwrap();
-        assert!(!store.state("s-1").unwrap().unseen);
+        assert!(!store.state("s-1", None).unwrap().unseen);
         now.store(2_000, Ordering::SeqCst);
         store.insert_agent_review(review("s-1", "claude", vec![comment("a.rs", 2)])).unwrap();
-        assert!(store.state("s-1").unwrap().unseen);
+        assert!(store.state("s-1", None).unwrap().unseen);
         store.clear("s-1", None).unwrap();
-        assert!(!store.state("s-1").unwrap().unseen, "a dismissed review is not news");
+        assert!(!store.state("s-1", None).unwrap().unseen, "a dismissed review is not news");
         assert!(store.summaries().unwrap().is_empty());
     }
 
@@ -1090,8 +1163,8 @@ mod tests {
         store.set_viewed("s-1", "a.rs", "v1", true).unwrap();
         store.set_viewed("s-1", "a.rs", "v2", true).unwrap();
         store.set_viewed("s-1", "b.rs", "v1", false).unwrap();
-        assert_eq!(store.state("s-1").unwrap().viewed, vec![Viewed { path: "a.rs".into(), version: "v2".into() }]);
-        assert!(store.state("s-2").unwrap().viewed.is_empty());
+        assert_eq!(store.state("s-1", None).unwrap().viewed, vec![Viewed { path: "a.rs".into(), version: "v2".into() }]);
+        assert!(store.state("s-2", None).unwrap().viewed.is_empty());
     }
 
     fn draft(session: &str, path: &str, line: u32, text: &str) -> NewDraftComment {
@@ -1121,7 +1194,7 @@ mod tests {
         let first = store.add_draft_comment(draft("s-1", "a.rs", 1, "one")).unwrap();
         let second = store.add_draft_comment(draft("s-1", "b.rs", 2, "two")).unwrap();
         store.add_draft_comment(draft("s-2", "a.rs", 1, "elsewhere")).unwrap();
-        let state = store.state("s-1").unwrap();
+        let state = store.state("s-1", None).unwrap();
         let draft_review = state.draft.unwrap();
         assert_eq!((draft_review.status, draft_review.author_kind, draft_review.author.as_str()), (ReviewStatus::Draft, AuthorKind::Human, "me"));
         assert_eq!(draft_review.comments.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), [first.as_str(), second.as_str()]);
@@ -1131,12 +1204,12 @@ mod tests {
         store.edit_draft_comment("s-1", &first, "one, edited").unwrap();
         assert!(matches!(store.edit_draft_comment("s-2", &first, "x"), Err(ReviewError::NotFound(_))), "another session's draft");
         store.delete_draft_comment("s-1", &first).unwrap();
-        let left = store.state("s-1").unwrap().draft.unwrap();
+        let left = store.state("s-1", None).unwrap().draft.unwrap();
         assert_eq!(left.comments.len(), 1);
         store.delete_draft_comment("s-1", &second).unwrap();
-        assert!(store.state("s-1").unwrap().draft.is_none());
+        assert!(store.state("s-1", None).unwrap().draft.is_none());
         assert!(matches!(store.delete_draft_comment("s-1", &second), Err(ReviewError::NotFound(_))));
-        assert!(store.state("s-2").unwrap().draft.is_some());
+        assert!(store.state("s-2", None).unwrap().draft.is_some());
     }
 
     #[test]
@@ -1145,7 +1218,7 @@ mod tests {
         let put = store.insert_agent_review(review("s-1", "claude", vec![comment("a.rs", 7), comment("a.rs", 8)])).unwrap();
         let answered = &put.comments[0];
         let id = store.add_draft_comment(reply("s-1", &answered.id, "fixed upstream")).unwrap();
-        let draft_review = store.state("s-1").unwrap().draft.unwrap();
+        let draft_review = store.state("s-1", None).unwrap().draft.unwrap();
         let stored = &draft_review.comments[0];
         assert_eq!(stored.id, id);
         assert_eq!(
@@ -1167,13 +1240,13 @@ mod tests {
         store.add_draft_comment(reply("s-1", &put.comments[0].id, "no")).unwrap();
         let kept = store.add_draft_comment(draft("s-1", "a.rs", 3, "mine")).unwrap();
         store.dismiss_comment("s-1", &put.comments[0].id).unwrap();
-        let comments = store.state("s-1").unwrap().draft.unwrap().comments;
+        let comments = store.state("s-1", None).unwrap().draft.unwrap().comments;
         assert_eq!(comments.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), [kept.as_str()]);
 
         store.add_draft_comment(reply("s-1", &put.comments[1].id, "yes")).unwrap();
         store.delete_draft_comment("s-1", &kept).unwrap();
         store.dismiss_review("s-1", &put.id).unwrap();
-        assert!(store.state("s-1").unwrap().draft.is_none(), "a draft left with no comments goes");
+        assert!(store.state("s-1", None).unwrap().draft.is_none(), "a draft left with no comments goes");
     }
 
     #[test]
@@ -1183,7 +1256,7 @@ mod tests {
         let other = store.insert_agent_review(review("s-1", "codex", vec![comment("b.rs", 1), comment("b.rs", 2)])).unwrap();
         let mine = store.add_draft_comment(draft("s-1", "a.rs", 3, "mine")).unwrap();
         let answer = store.add_draft_comment(reply("s-1", &put.comments[0].id, "agreed")).unwrap();
-        let draft_id = store.state("s-1").unwrap().draft.unwrap().id;
+        let draft_id = store.state("s-1", None).unwrap().draft.unwrap().id;
         let late = store.add_draft_comment(draft("s-1", "a.rs", 4, "written while the text was typed")).unwrap();
 
         now.store(5_000, Ordering::SeqCst);
@@ -1195,7 +1268,7 @@ mod tests {
         assert_eq!(store.get(&put.id).unwrap().status, ReviewStatus::Sent, "its only comment went to the agent");
         assert_eq!(store.get(&other.id).unwrap().status, ReviewStatus::Open, "one comment is still open");
 
-        let state = store.state("s-1").unwrap();
+        let state = store.state("s-1", None).unwrap();
         let next = state.draft.unwrap();
         assert_ne!(next.id, draft_id);
         assert_eq!(next.comments.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), [late.as_str()]);
@@ -1223,7 +1296,7 @@ mod tests {
         let mut store = Store::open(&path).unwrap();
         assert_eq!(store.get("rv-old").unwrap().comments[0].created_at, None);
         let reply = store.add_agent_reply("s-1", "rc-old", "new").unwrap().id;
-        let state = store.state("s-1").unwrap();
+        let state = store.state("s-1", None).unwrap();
         assert_eq!(state.replies.iter().map(|r| (r.comment.id.as_str(), r.comment.created_at.is_some())).collect::<Vec<_>>(), [(reply.as_str(), true)]);
     }
 
@@ -1246,10 +1319,10 @@ mod tests {
         store.mark_seen("s-1").unwrap();
         now.store(4_000, Ordering::SeqCst);
         store.add_agent_reply("s-1", &root, "fixed").unwrap();
-        assert!(store.state("s-1").unwrap().unseen);
+        assert!(store.state("s-1", None).unwrap().unseen);
         now.store(5_000, Ordering::SeqCst);
         store.mark_seen("s-1").unwrap();
-        assert!(!store.state("s-1").unwrap().unseen);
+        assert!(!store.state("s-1", None).unwrap().unseen);
     }
 
     #[test]
@@ -1271,7 +1344,7 @@ mod tests {
         );
         assert_eq!(answered.severity, None);
 
-        let state = store.state("s-1").unwrap();
+        let state = store.state("s-1", None).unwrap();
         assert_eq!(state.open.len(), 1);
         assert!(state.open[0].comments.iter().all(|c| c.parent.is_none()), "an answer is a thread entry, not a card");
         assert_eq!(store.summary("s-1").unwrap().open, 1, "the summary counts the root only");
@@ -1288,7 +1361,7 @@ mod tests {
         now.store(3_500, Ordering::SeqCst);
         let earlier = store.add_agent_reply("s-1", &root, "looking").unwrap().id;
 
-        let state = store.state("s-1").unwrap();
+        let state = store.state("s-1", None).unwrap();
         let listed: Vec<_> = state.replies.iter().map(|r| (r.comment.text.as_str(), r.author_kind, r.author.as_str(), r.agent.as_str(), r.comment.status)).collect();
         assert_eq!(
             listed,
@@ -1312,7 +1385,7 @@ mod tests {
         let read = store.get(&put.id).unwrap();
         assert_eq!(read.status, ReviewStatus::Sent);
         assert_eq!(read.comments.iter().find(|c| c.id == answer).unwrap().status, CommentStatus::Sent);
-        assert!(store.state("s-1").unwrap().open.is_empty());
+        assert!(store.state("s-1", None).unwrap().open.is_empty());
     }
 
     #[test]
@@ -1324,7 +1397,7 @@ mod tests {
         let read = store.get(&put.id).unwrap();
         assert_eq!(read.comments.iter().find(|c| c.id == answer).unwrap().status, CommentStatus::Dismissed);
         assert_eq!(read.status, ReviewStatus::Sent, "the sibling was sent, so the review ended as sent");
-        assert!(store.state("s-1").unwrap().replies.is_empty());
+        assert!(store.state("s-1", None).unwrap().replies.is_empty());
     }
 
     #[test]

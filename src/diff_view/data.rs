@@ -371,6 +371,23 @@ pub struct Description {
     /// RFC 3339, as the daemon writes it.
     pub created_at: String,
     pub text: String,
+    pub standing: Standing,
+}
+
+/// Where the commit a description was written for stands in the branch's history now, as the session's machine reads it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(tag = "at", rename_all = "snake_case")]
+pub enum Standing {
+    Head,
+    Behind {
+        commits: u32,
+    },
+    /// Written on another branch, or the branch was rebased or amended since.
+    Elsewhere,
+    /// The machine could not tell, or answered a word this build does not know.
+    #[default]
+    #[serde(other)]
+    Unknown,
 }
 
 /// The patch text of the rows from `start` to `end` among a file's rows in diff order, one line per row
@@ -476,6 +493,8 @@ pub trait DiffSource: Send + Sync + 'static {
     fn state(&self, session: &str) -> Result<ReviewState, ReadFailure>;
     /// Dismisses one comment or one whole review; answers the session's state after it.
     fn dismiss(&self, session: &str, target: Dismiss) -> Result<ReviewState, String>;
+    /// Hides the description of the session's branch (`review.clear_description`); answers the session's state after it.
+    fn clear_description(&self, session: &str) -> Result<ReviewState, String>;
     /// Records that the person looked at the session's reviews.
     fn seen(&self, session: &str) -> Result<ReviewState, String>;
     /// Writes a person's comment, reply or edit into the session's draft (`review.comment`). `target` is the diff its lines count in.
@@ -812,6 +831,10 @@ impl DiffSource for DaemonSource {
         read("review.dismiss", target.params(session))
     }
 
+    fn clear_description(&self, session: &str) -> Result<ReviewState, String> {
+        read("review.clear_description", json!({ "session": session }))
+    }
+
     fn seen(&self, session: &str) -> Result<ReviewState, String> {
         read("review.seen", json!({ "session": session }))
     }
@@ -876,6 +899,10 @@ impl DiffSource for NoDaemon {
     }
 
     fn dismiss(&self, _: &str, _: Dismiss) -> Result<ReviewState, String> {
+        Err("no daemon in tests".into())
+    }
+
+    fn clear_description(&self, _: &str) -> Result<ReviewState, String> {
         Err("no daemon in tests".into())
     }
 

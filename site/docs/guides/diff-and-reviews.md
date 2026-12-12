@@ -100,7 +100,7 @@ In the **Branch** comparison, each open comment is a card under its rows. It sho
 
 The **Overview** row (or <kbd>r</kbd>) opens a pull-request-style page. A diff with a review, a description or comments opens on it, until you move to a file. The page shows:
 
-- **Description**: what the branch changes and why, with before and after diagrams, as the newest review wrote it.
+- **Description**: what the branch changes and why, with before and after diagrams, as the newest review on the current branch wrote it. A line under it says when it is out of date: "Written for 7a42892, 3 commits behind", or that its commit is not in the branch's history (written on another branch, or before a rebase). **Clear** hides it until a review writes a new one; `ktrl review clear_description <session>` does the same.
 - **Commits**: one row per commit. Click a row to read its message, or the heading to fold the section.
 - Each review: the agent, when it reviewed, its verdict and summary, and **Dismiss all**. Each comment is a thread, as on GitHub: the file, the lines ("Comment on lines +5 to +7"), the code it is about, the comment and its replies. **Reply** answers it and **Resolve** dismisses it, so it is not sent. A resolved thread folds to one line.
 
@@ -140,7 +140,7 @@ ktrl review put --input - <<'EOF'
 EOF
 ```
 
-Add `"description"` to give the branch a description for the Overview: a few lines on what changed and why, `mermaid` diagrams of the behavior before and after, then risks. The newest description wins.
+Add `"description"` to give the branch a description for the Overview: a few lines on what changed and why, `mermaid` diagrams of the behavior before and after, then risks. The newest description written on the session's current branch wins.
 
 A comment is on lines, or on a whole file with `"kind": "file"`. A remark on the change as a whole goes in `"summary"`. A put refuses `"kind": "review"`, which is for your own draft comments.
 

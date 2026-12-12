@@ -16,7 +16,7 @@ pub use doc::{DocComment, DocState};
 pub use feedback::{FeedbackComment, doc_feedback, feedback};
 pub use model::{
     Anchor, AuthorKind, CloudAnchor, CloudComment, CloudCommentIn, CloudNews, CloudThread, CloudThreadIn, CloudThreads, Comment, CommentKind, CommentStatus, Description, DocRef, LOCAL_MACHINE,
-    ListFilter, NewComment, NewDraftComment, NewReview, Region, Review, ReviewError, ReviewState, ReviewStatus, Severity, Subject, Summary, Viewed,
+    ListFilter, NewComment, NewDraftComment, NewReview, Region, Review, ReviewError, ReviewState, ReviewStatus, Severity, Standing, Subject, Summary, Viewed,
 };
 pub use outgoing::{Outgoing, outgoing};
 pub use posts::{NewPost, Post, PostTarget, Postable};
