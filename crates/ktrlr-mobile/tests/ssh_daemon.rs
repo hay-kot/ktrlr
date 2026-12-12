@@ -1,0 +1,269 @@
+//! The ssh link against an in-process russh server (tests/support/ssh_server.rs) that serves `ktrl daemon stdio` from a scripted
+//! daemon. Each test waits on what the listener hears or the server counts, never on a sleep.
+
+mod support;
+use support::ssh_server::{self, Exec, ExecResult, Running, Spec};
+
+use ktrlr_mobile::hub::{Hub, HubListener, HubOptions, LinkState};
+use ktrlr_mobile::model::Snapshot;
+use ktrlr_mobile::signer::{KeySigner, SoftwareSigner, authorized_keys_line};
+use ktrlr_mobile::ssh::{ConnectOutcome, ConnectStep, REMOTE_DAEMON_COMMAND, SshLinks, SshTarget};
+use ktrlr_proto::reply;
+use russh::kex;
+use serde_json::{Value, json};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::mpsc;
+
+/// The daemon's replies to the reads of a first snapshot, by method.
+fn answer(method: &str) -> Value {
+    match method {
+        "hello" => json!({"generation": ktrlr_proto::GENERATION, "version": "9.9.9", "methods": [], "features": []}),
+        "events.subscribe" => json!({"seq": 1, "snapshot": {"machine": "local"}}),
+        "session.list" => json!({"sessions": [{"id": "local/s-1", "name": "api work", "machine": "local", "kind": "code", "state": "active", "status": "working", "repo": "acme/api",
+            "tags": [], "updated_at": "2026-12-11T09:41:00Z", "terminals": []}], "machines": [{"name": "local", "state": "connected"}]}),
+        "machine.list" => json!({"machines": [{"name": "local", "link": "connected"}]}),
+        "terminal.list" => json!({"terminals": []}),
+        "ask.list" => json!({"asks": []}),
+        "notification.list" => json!({"notifications": []}),
+        other => panic!("unexpected call {other}"),
+    }
+}
+
+struct FakeDaemon;
+
+impl Exec for FakeDaemon {
+    fn exec(&self, command: &str) -> ExecResult {
+        assert_eq!(command, REMOTE_DAEMON_COMMAND, "the phone runs the one command the plan names");
+        let (ours, theirs) = tokio::io::duplex(64 * 1024);
+        let (read, mut write) = tokio::io::split(theirs);
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(read).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let request: Value = serde_json::from_str(&line).unwrap();
+                let result = answer(request["method"].as_str().unwrap());
+                let mut out = serde_json::to_vec(&reply(request["id"].clone(), Ok(result))).unwrap();
+                out.push(b'\n');
+                if write.write_all(&out).await.is_err() {
+                    return;
+                }
+            }
+        });
+        let (read, write) = tokio::io::split(ours);
+        ExecResult::Run(Box::new(read), Box::new(write))
+    }
+}
+
+/// Answers every exec with an exit status, as a shell does when the program is missing.
+struct NoKtrl;
+
+impl Exec for NoKtrl {
+    fn exec(&self, _command: &str) -> ExecResult {
+        ExecResult::Exit { code: 127, stderr: "ktrl is not installed on this machine\n".into() }
+    }
+}
+
+const HOST_SEED: u8 = 7;
+
+struct Rig {
+    server: Running,
+    signer: Arc<SoftwareSigner>,
+}
+
+async fn rig_with(kex: Option<Vec<kex::Name>>, exec: Arc<dyn Exec>, authorize_device: bool) -> Rig {
+    let (signer, _) = SoftwareSigner::generate();
+    let signer = Arc::new(signer);
+    let device_key = ktrlr_mobile::signer::public_key(signer.as_ref(), "").unwrap();
+    let other_key = ktrlr_mobile::signer::public_key(&SoftwareSigner::generate().0, "").unwrap();
+    let authorized = vec![if authorize_device { device_key } else { other_key }];
+    let spec = Spec { host_key: ssh_server::host_key(HOST_SEED), authorized, authorized_file: None, kex, exec };
+    Rig { server: ssh_server::start(spec, "127.0.0.1:0").await, signer }
+}
+
+async fn rig() -> Rig {
+    rig_with(None, Arc::new(FakeDaemon), true).await
+}
+
+impl Rig {
+    fn target(&self, pinned: Option<String>) -> SshTarget {
+        SshTarget { host: "127.0.0.1".into(), port: self.server.addr.port(), user: "can".into(), pinned, key_comment: "ktrlr-ios test".into() }
+    }
+
+    fn links(&self, pinned: Option<String>) -> Arc<SshLinks> {
+        Arc::new(SshLinks::new(self.target(pinned), self.signer.clone() as Arc<dyn KeySigner>))
+    }
+
+    fn pinned(&self) -> Option<String> {
+        Some(ssh_server::openssh(&ssh_server::host_key(HOST_SEED)))
+    }
+}
+
+#[derive(Debug, Clone)]
+enum Heard {
+    Link(LinkState),
+    Snapshot(Snapshot),
+}
+
+struct Listener(Mutex<mpsc::UnboundedSender<Heard>>);
+
+impl HubListener for Listener {
+    fn on_link(&self, link: LinkState) {
+        let _ = self.0.lock().unwrap().send(Heard::Link(link));
+    }
+
+    fn on_snapshot(&self, snapshot: Snapshot) {
+        let _ = self.0.lock().unwrap().send(Heard::Snapshot(snapshot));
+    }
+}
+
+struct Heard_(mpsc::UnboundedReceiver<Heard>);
+
+impl Heard_ {
+    async fn link(&mut self, wanted: impl Fn(&LinkState) -> bool) -> LinkState {
+        loop {
+            if let Heard::Link(link) = self.0.recv().await.expect("the hub is gone") {
+                if wanted(&link) {
+                    return link;
+                }
+            }
+        }
+    }
+
+    async fn snapshot(&mut self) -> Snapshot {
+        loop {
+            if let Heard::Snapshot(snapshot) = self.0.recv().await.expect("the hub is gone") {
+                return snapshot;
+            }
+        }
+    }
+}
+
+fn hub(links: Arc<SshLinks>) -> (Arc<Hub>, Heard_) {
+    let (tx, rx) = mpsc::unbounded_channel();
+    let options = HubOptions { backoff_initial: Duration::ZERO, backoff_max: Duration::ZERO, ..HubOptions::default() };
+    (Hub::over_ssh_with(links, Arc::new(Listener(Mutex::new(tx))), None, options), Heard_(rx))
+}
+
+#[tokio::test]
+async fn first_contact_returns_the_fingerprint_and_sends_no_credentials() {
+    let rig = rig().await;
+    let (hub, _heard) = hub(rig.links(None));
+    let outcome = hub.connect().await;
+    let ConnectOutcome::HostKeyUnknown { host_key, kex, post_quantum } = outcome else { panic!("{outcome:?}") };
+    let expected = ssh_server::host_key(HOST_SEED);
+    assert_eq!(host_key.sha256, ssh_server::fingerprint(&expected));
+    assert_eq!(host_key.openssh, ssh_server::openssh(&expected));
+    assert_eq!(host_key.algorithm, "ssh-ed25519");
+    assert_eq!((kex.as_str(), post_quantum), ("mlkem768x25519-sha256", true));
+    assert!(rig.server.stats.auth.lock().unwrap().is_empty(), "nothing is sent before the person trusts the key");
+    assert!(rig.server.stats.commands.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn pinning_the_offered_key_connects_and_the_hub_loads_its_snapshot() {
+    let rig = rig().await;
+    let (hub, mut heard) = hub(rig.links(None));
+    let ConnectOutcome::HostKeyUnknown { host_key, .. } = hub.connect().await else { panic!("expected first contact") };
+    hub.pin_host_key(host_key.openssh.clone());
+
+    let outcome = hub.connect().await;
+    let ConnectOutcome::Connected { kex, post_quantum, host_key: connected_key } = outcome else { panic!("{outcome:?}") };
+    assert_eq!((kex.as_str(), post_quantum, &connected_key), ("mlkem768x25519-sha256", true, &host_key));
+
+    let snapshot = heard.snapshot().await;
+    assert_eq!(snapshot.sessions[0].name, "api work");
+    let link = heard.link(|l| matches!(l, LinkState::Connected { .. })).await;
+    assert_eq!(link, LinkState::Connected { kex: "mlkem768x25519-sha256".into(), post_quantum: true });
+    assert_eq!(*rig.server.stats.auth.lock().unwrap(), ["none", "publickey"], "none first, then the key");
+    hub.disconnect().await;
+}
+
+#[tokio::test]
+async fn a_changed_host_key_is_refused_before_any_credentials_are_sent() {
+    let rig = rig().await;
+    let stale = ssh_server::openssh(&ssh_server::host_key(HOST_SEED + 1));
+    let (hub, _heard) = hub(rig.links(Some(stale.clone())));
+    let outcome = hub.connect().await;
+    let ConnectOutcome::HostKeyChanged { pinned, offered } = outcome else { panic!("{outcome:?}") };
+    assert_eq!(pinned, stale);
+    assert_eq!(offered.sha256, ssh_server::fingerprint(&ssh_server::host_key(HOST_SEED)));
+    assert!(rig.server.stats.auth.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_key_the_hub_does_not_know_is_refused_with_the_line_to_copy() {
+    let rig = rig_with(None, Arc::new(FakeDaemon), false).await;
+    let (hub, _heard) = hub(rig.links(rig.pinned()));
+    let outcome = hub.connect().await;
+    let ConnectOutcome::KeyRefused { public_key_line } = outcome else { panic!("{outcome:?}") };
+    assert_eq!(public_key_line, authorized_keys_line(rig.signer.as_ref(), "ktrlr-ios test").unwrap());
+    assert_eq!(*rig.server.stats.auth.lock().unwrap(), ["none", "publickey"]);
+    assert!(rig.server.stats.commands.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_hybrid_kex_is_used_when_the_hub_offers_it_and_the_next_best_when_it_does_not() {
+    let cases: [(&str, Vec<kex::Name>, &str, bool); 3] = [
+        ("mlkem", vec![kex::MLKEM768X25519_SHA256, kex::CURVE25519], "mlkem768x25519-sha256", true),
+        ("sntrup", vec![kex::SNTRUP761X25519_SHA512_OPENSSH, kex::CURVE25519], "sntrup761x25519-sha512@openssh.com", true),
+        ("curve25519", vec![kex::CURVE25519, kex::EXTENSION_SUPPORT_AS_SERVER], "curve25519-sha256", false),
+    ];
+    for (label, offered, negotiated, post_quantum) in cases {
+        let rig = rig_with(Some(offered), Arc::new(FakeDaemon), true).await;
+        let (hub, _heard) = hub(rig.links(rig.pinned()));
+        let outcome = hub.connect().await;
+        let ConnectOutcome::Connected { kex, post_quantum: pq, .. } = outcome else { panic!("{label}: {outcome:?}") };
+        assert_eq!((kex.as_str(), pq), (negotiated, post_quantum), "{label}");
+        hub.disconnect().await;
+    }
+}
+
+#[tokio::test]
+async fn a_dropped_channel_reconnects_on_the_same_ssh_session() {
+    let rig = rig().await;
+    let (hub, mut heard) = hub(rig.links(rig.pinned()));
+    assert!(matches!(hub.connect().await, ConnectOutcome::Connected { .. }));
+    heard.snapshot().await;
+    heard.link(|l| matches!(l, LinkState::Connected { .. })).await;
+
+    rig.server.drop_exec_channels().await;
+    heard.link(|l| matches!(l, LinkState::Reconnecting | LinkState::Offline { .. })).await;
+    heard.link(|l| matches!(l, LinkState::Connected { .. })).await;
+    assert_eq!(rig.server.stats.commands.lock().unwrap().len(), 5, "a preflight channel, calls and events, then calls and events again");
+    assert_eq!(rig.server.stats.sessions.load(Ordering::SeqCst), 1, "the channels came back on the one ssh connection");
+    hub.disconnect().await;
+}
+
+#[tokio::test]
+async fn a_hub_without_ktrl_is_incompatible_and_says_so() {
+    let rig = rig_with(None, Arc::new(NoKtrl), true).await;
+    let (hub, _heard) = hub(rig.links(rig.pinned()));
+    let outcome = hub.connect().await;
+    let ConnectOutcome::Incompatible { message } = outcome else { panic!("{outcome:?}") };
+    assert!(message.contains("ktrl is not installed"), "{message}");
+}
+
+#[tokio::test]
+async fn a_closed_port_is_unreachable_at_the_tcp_step() {
+    let rig = rig().await;
+    let port = {
+        let spare = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        spare.local_addr().unwrap().port()
+    };
+    let mut target = rig.target(rig.pinned());
+    target.port = port;
+    let links = Arc::new(SshLinks::new(target, rig.signer.clone() as Arc<dyn KeySigner>));
+    let (hub, _heard) = hub(links);
+    let outcome = hub.connect().await;
+    assert!(matches!(outcome, ConnectOutcome::Unreachable { step: ConnectStep::Tcp, .. }), "{outcome:?}");
+}
+
+#[tokio::test]
+async fn the_remote_command_looks_for_ktrl_where_the_desktop_puts_it() {
+    for place in [".local/share/ktrlr/bin/ktrl", ".local/bin/ktrl", "command -v ktrl", "daemon stdio", "exit 127"] {
+        assert!(REMOTE_DAEMON_COMMAND.contains(place), "{place}");
+    }
+    assert!(REMOTE_DAEMON_COMMAND.starts_with("sh -c '"), "a login shell that is not POSIX still runs it");
+}

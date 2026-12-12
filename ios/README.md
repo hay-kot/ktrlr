@@ -59,6 +59,17 @@ The app side is `ios/Ktrlr/Session`: `ChatStore` (what the screen holds between 
 
 `ios/KtrlrUITests/BannerUITests.swift` drives it against a scratch hub whose agents act when the test creates files (`go-1`, `go-2`, `go-3` in `TEST_RUNNER_POKE_BANNER_DIR`); it needs `TEST_RUNNER_POKE_BANNER_ONE`, `_TWO`, `_THREE` and `_DONE` (session names) besides the poke variables.
 
+## The ssh link
+
+`crates/ktrlr-mobile/src/ssh.rs` is the link the app uses against a real hub; nothing in Swift calls it yet (Add a device is a later slice), and terminals stay on the poke path until `ktrl core stdio` exists. `Hub.overSsh(config:signer:cachePath:listener:)` builds a hub, `connect()` returns a `ConnectOutcome`, and `pinHostKey(openssh:)` pins the key a `hostKeyUnknown` offered.
+
+- Key exchange order: `mlkem768x25519-sha256`, then `sntrup761x25519-sha512` (both names), then `curve25519-sha256`. The outcome and the `Connected` link state carry the negotiated name and `postQuantum`.
+- Host key: pinned as `type base64`. With no pin the handshake finishes, no credentials are sent, and the outcome is `hostKeyUnknown` with the SHA-256 fingerprint. A different key than the pin is `hostKeyChanged`, with no way to trust it from there.
+- Auth: `none`, then ECDSA P-256 through the `KeySigner` callback, which returns the raw 64 bytes r||s that CryptoKit gives. Rust builds the ssh signature. `keyRefused` carries the authorized_keys line to copy.
+- Each daemon connection is an exec channel on one ssh session (`REMOTE_DAEMON_COMMAND`: `~/.local/share/ktrlr/bin/ktrl`, else the newest `ktrl-<version>` there, else `~/.local/bin/ktrl`, else PATH, then `daemon stdio`). `incompatible` means no `ktrl` (exit 127) or a daemon that refuses hello. Keepalive is 15 s, 3 misses, like the desktop's machine links.
+- `cargo run --example probe -- <host[:port]> --user NAME --key FILE [--trust]` (from `crates/ktrlr-mobile`, through `just cargo`) prints the outcome and kex against a real sshd. It never reads `~/.ssh`. `examples/demo_hub.rs` is a made-up hub on 127.0.0.1 with a fixed host key that serves a scratch daemon (`--home`, `--hc-session`, `--ktrl`); its test key and `authorized_keys` are under `<home>/ssh`.
+- `tests/ssh_daemon.rs` runs the link against an in-process russh server (`tests/support/ssh_server.rs`) that serves a scripted daemon.
+
 ## Layout
 
 `crates/ktrlr-mobile` is its own cargo workspace with its own `Cargo.lock` and `target/`, listed in the root `exclude`. It builds with the `mobile` profile (size-optimized, stripped).

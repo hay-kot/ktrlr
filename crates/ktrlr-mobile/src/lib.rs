@@ -8,6 +8,8 @@ pub mod model;
 pub mod needs_you;
 pub mod poke;
 pub mod rpc;
+pub mod signer;
+pub mod ssh;
 pub mod terminal;
 pub mod terminal_question;
 pub mod transport;

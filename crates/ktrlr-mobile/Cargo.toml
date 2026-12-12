@@ -20,6 +20,9 @@ ghostty-sys = { path = "../ghostty-sys" }
 ktrlr-core-client = { path = "../core-client" }
 ktrlr-proto = { path = "../ktrlr-proto" }
 ktrlr-vt = { path = "../vt" }
+# ring is already in the tree as russh's crypto provider; the software signer uses it directly.
+ring = "0.17"
+russh = { version = "=0.66.1", default-features = false, features = ["ring", "kex-mlkem", "kex-sntrup", "kex-ecdh", "key-ecdsa", "cipher-aes-gcm", "cipher-aes-ctr"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

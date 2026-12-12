@@ -112,6 +112,8 @@ pub(crate) struct Inner {
 #[derive(uniffi::Object)]
 pub struct Hub {
     inner: Arc<Inner>,
+    /// Set for a hub over ssh: what `connect` and `pin_host_key` act on.
+    pub(crate) ssh: std::sync::OnceLock<Arc<crate::ssh::SshLinks>>,
 }
 
 impl Hub {
@@ -132,7 +134,7 @@ impl Hub {
             task: Mutex::new(None),
             conversations: Default::default(),
         };
-        Arc::new(Hub { inner: Arc::new(inner) })
+        Arc::new(Hub { inner: Arc::new(inner), ssh: std::sync::OnceLock::new() })
     }
 
     pub(crate) fn inner(&self) -> Arc<Inner> {
@@ -220,7 +222,7 @@ impl Inner {
         self.state.lock().unwrap().client.clone()
     }
 
-    fn stop(&self, notify: bool) {
+    pub(crate) fn stop(&self, notify: bool) {
         if let Some(task) = self.task.lock().unwrap().take() {
             task.abort();
         }
@@ -308,7 +310,8 @@ impl Inner {
         self.state.lock().unwrap().client = Some(client.clone());
         connected.store(true, std::sync::atomic::Ordering::Relaxed);
         self.publish(snapshot);
-        self.set_link(LinkState::Connected { kex: self.options.kex.clone(), post_quantum: self.options.post_quantum });
+        let (kex, post_quantum) = self.links.negotiated().unwrap_or_else(|| (self.options.kex.clone(), self.options.post_quantum));
+        self.set_link(LinkState::Connected { kex, post_quantum });
         self.conversations.reload();
 
         let mut deadline = Instant::now() + self.options.silence_limit;

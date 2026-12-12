@@ -41,6 +41,11 @@ impl Transport for DuplexTransport {
 /// Opens a fresh [`Link`] each time the hub (re)connects. The ssh transport and the poke TCP link are two of these.
 pub trait LinkFactory: Send + Sync + 'static {
     fn open(&self) -> Pin<Box<dyn Future<Output = io::Result<Link>> + Send + '_>>;
+
+    /// The key exchange of the live connection and whether it is post-quantum, for the Connected link state. None: use the hub's options.
+    fn negotiated(&self) -> Option<(String, bool)> {
+        None
+    }
 }
 
 /// A factory over any closure that makes a [`Transport`] per connection.
