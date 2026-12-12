@@ -10,6 +10,7 @@ use crate::hub::{Hub, Inner};
 use crate::model::HubError;
 use crate::needs_you;
 use crate::rpc::Notice;
+use base64::Engine as _;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex, Weak};
 
@@ -226,24 +227,6 @@ fn too_big(name: &str, len: u64) -> String {
     format!("{name} is {} MB; attachments take files up to {} MB", len.div_ceil(1024 * 1024), MAX_ATTACHMENT / 1024 / 1024)
 }
 
-/// Standard alphabet with padding, as `conversation.attach` reads it. Written here because the core has no base64 crate and a
-/// file part is the only thing it encodes.
-fn base64(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for group in bytes.chunks(3) {
-        let word = (u32::from(group[0]) << 16) | (u32::from(*group.get(1).unwrap_or(&0)) << 8) | u32::from(*group.get(2).unwrap_or(&0));
-        for (i, shift) in [18, 12, 6, 0].into_iter().enumerate() {
-            if i <= group.len() {
-                out.push(ALPHABET[(word >> shift & 63) as usize] as char);
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
-}
-
 fn send_params(session: &str, text: &str, attachments: &[String]) -> Value {
     let mut params = json!({"session": session, "text": text});
     if !attachments.is_empty() {
@@ -253,7 +236,7 @@ fn send_params(session: &str, text: &str, attachments: &[String]) -> Value {
 }
 
 fn attach_params(session: &str, name: &str, bytes: &[u8], append: Option<&str>) -> Value {
-    let mut params = json!({"session": session, "name": name, "data": base64(bytes)});
+    let mut params = json!({"session": session, "name": name, "data": base64::engine::general_purpose::STANDARD.encode(bytes)});
     if let Some(path) = append {
         params["append"] = json!(path);
     }
@@ -365,18 +348,5 @@ impl Conversation {
     pub fn close(&self) {
         let mut open = self.shared.hub.conversations.open.lock().unwrap();
         open.retain(|w| w.upgrade().is_some_and(|s| !Arc::ptr_eq(&s, &self.shared)));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn base64_matches_the_standard_vectors() {
-        for (plain, coded) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg=="), ("fooba", "Zm9vYmE="), ("foobar", "Zm9vYmFy")] {
-            assert_eq!(base64(plain.as_bytes()), coded);
-        }
-        assert_eq!(base64(&[0xfb, 0xff, 0xfe]), "+//+");
     }
 }

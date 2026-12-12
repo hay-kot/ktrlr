@@ -16,6 +16,7 @@ name = "uniffi-bindgen"
 path = "src/bin/uniffi-bindgen.rs"
 
 [dependencies]
+base64 = "0.22"
 ghostty-sys = { path = "../ghostty-sys" }
 ktrlr-core-client = { path = "../core-client" }
 ktrlr-proto = { path = "../ktrlr-proto" }
