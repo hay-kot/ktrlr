@@ -103,29 +103,16 @@ struct RouteEditor: View {
     var body: some View {
         NavigationStack {
             Form {
+                AddressSection(
+                    title: draft.name.trimmingCharacters(in: .whitespaces).isEmpty ? "Address" : draft.name, name: $draft.name, host: $draft.host,
+                    portText: $draft.portText, rule: $draft.rule, namePrompt: "Tailscale",
+                    ids: AddressIDs(name: "route-name", host: "route-host", port: "route-port", rulePrefix: "route"), permissionNote: true)
                 Section {
-                    TextField("Name", text: $draft.name, prompt: Text("Tailscale"))
-                        .accessibilityIdentifier("route-name")
-                    TextField("Host", text: $draft.host, prompt: Text("studio.tail1234.ts.net"))
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.URL)
-                        .accessibilityIdentifier("route-host")
-                    TextField("Port", text: $draft.portText)
-                        .keyboardType(.numberPad)
-                        .accessibilityIdentifier("route-port")
-                    TextField("User", text: $draft.user, prompt: Text("the device's login"))
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .accessibilityIdentifier("route-user")
-                }
-                .themedRows()
-                Section {
-                    RuleEditor(rule: $draft.rule, idPrefix: "route")
+                    LabeledField(title: "User", text: $draft.user, prompt: "the device's login", kind: .literal, identifier: "route-user")
                 } header: {
-                    Text("When")
+                    Text("Login")
                 } footer: {
-                    Text("Reading the Wi-Fi name needs a permission this build does not have yet. Until then every route that may fit is tried in order.")
+                    Text("Only when this address needs another login than the device's.")
                 }
                 .themedRows()
             }

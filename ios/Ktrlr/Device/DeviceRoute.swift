@@ -21,7 +21,7 @@ enum DeviceRouteRule: Codable, Equatable {
     /// One line for a list row.
     var summary: String {
         switch self {
-        case .onWifi(let names): names.isEmpty ? "On Wi-Fi (no name yet)" : "On Wi-Fi \(names.joined(separator: ", "))"
+        case .onWifi(let names): names.isEmpty ? "On Wi-Fi named (no name yet)" : "On Wi-Fi named \(names.joined(separator: ", "))"
         case .anyOtherNetwork: "On any other network"
         case .never: "Never automatically"
         }
@@ -73,6 +73,19 @@ struct RuleDraft: Equatable {
         case .onWifi(let names): self.init(kind: .wifi, namesText: names.joined(separator: ", "))
         case .anyOtherNetwork: self.init(kind: .anyOther)
         case .never: self.init(kind: .never)
+        }
+    }
+
+    static let wifiNameNote = "Reading the Wi-Fi name needs a permission this build does not have yet. Until then every route that may fit is tried in order."
+
+    /// When the app uses an address with this rule, for the footer of its section.
+    var explanation: String {
+        switch kind {
+        case .wifi:
+            let list = names.isEmpty ? "the names you enter" : names.joined(separator: " or ")
+            return "Used on Wi-Fi named \(list). Separate names with commas. Names are case-sensitive."
+        case .anyOther: return "Used on any other network."
+        case .never: return "Never picked automatically. The app keeps it but does not dial it on its own."
         }
     }
 

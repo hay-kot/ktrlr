@@ -65,7 +65,7 @@ final class RouteTests: XCTestCase {
     func testARouteIsNamedByItsNameOrItsHostAndShowsItsRule() {
         XCTAssertEqual(DeviceRoute(name: "Tailscale", host: "studio.ts.net").title, "Tailscale")
         XCTAssertEqual(DeviceRoute(host: "studio.lan").title, "studio.lan")
-        XCTAssertEqual(DeviceRouteRule.onWifi(["Home", "Home 5G"]).summary, "On Wi-Fi Home, Home 5G")
+        XCTAssertEqual(DeviceRouteRule.onWifi(["Home", "Home 5G"]).summary, "On Wi-Fi named Home, Home 5G")
         XCTAssertEqual(DeviceRouteRule.anyOtherNetwork.summary, "On any other network")
         XCTAssertEqual(DeviceRouteRule.never.summary, "Never automatically")
         let route = DeviceRoute(host: "studio.lan", port: 2200, user: "other")

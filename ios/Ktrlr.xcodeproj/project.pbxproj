@@ -50,6 +50,7 @@
 		5DE1A83E79C3FA0B648919E4 /* HubNoData.swift in Sources */ = {isa = PBXBuildFile; fileRef = F78A8C9E18655D1368FBFA5D /* HubNoData.swift */; };
 		5EE1D52FDFD91D78F551F795 /* ChatTextSize.swift in Sources */ = {isa = PBXBuildFile; fileRef = A35B123841B719AD75179B82 /* ChatTextSize.swift */; };
 		5F5416BA3F50D6DF811E7C42 /* AddDeviceFlow.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF52F4049B24088ADD70C1D9 /* AddDeviceFlow.swift */; };
+		61C0E7797B92A73F02D2D6EF /* AddressFormSnapshotTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC9999DADBD603D51CECEF93 /* AddressFormSnapshotTests.swift */; };
 		639151C8E437E3B09AC3A886 /* BannerUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F558C88E2D016C843AEC09A /* BannerUITests.swift */; };
 		65B87484E6A675D7F7237391 /* TerminalPalette.swift in Sources */ = {isa = PBXBuildFile; fileRef = 59CB8778F56FE207792AB45A /* TerminalPalette.swift */; };
 		661F98F271FA728AC096579E /* ComposerPickers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3AC712ADC2E2706BEA65F964 /* ComposerPickers.swift */; };
@@ -217,6 +218,7 @@
 		C9EC8EBEBB322C1CAD22C48A /* Ktrlr.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Ktrlr.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		CC5449431A93D69E746E6AB0 /* NerdFont.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NerdFont.swift; sourceTree = "<group>"; };
 		CC968A763BA31ACAAEC44AA6 /* ScrollMomentum.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScrollMomentum.swift; sourceTree = "<group>"; };
+		CC9999DADBD603D51CECEF93 /* AddressFormSnapshotTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddressFormSnapshotTests.swift; sourceTree = "<group>"; };
 		CF11C307E1A11B472AECE681 /* Markdown.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Markdown.swift; sourceTree = "<group>"; };
 		D34B31CA72DF72B658E300AD /* SymbolsNerdFont-Regular.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "SymbolsNerdFont-Regular.ttf"; sourceTree = "<group>"; };
 		D3C5349A01190E457E58D357 /* BannerPolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BannerPolicyTests.swift; sourceTree = "<group>"; };
@@ -446,6 +448,7 @@
 			isa = PBXGroup;
 			children = (
 				34F69125D3771B8E49639CAE /* AddDeviceModelTests.swift */,
+				CC9999DADBD603D51CECEF93 /* AddressFormSnapshotTests.swift */,
 				60ED00BE0122414D16710C3A /* AppearanceTests.swift */,
 				E072239D01F3EB125B6034E8 /* AppIconTests.swift */,
 				1A13082F7213BBD2D5A708AC /* AppLockTests.swift */,
@@ -680,6 +683,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				6BEADDBC85ADBB411B43EC88 /* AddDeviceModelTests.swift in Sources */,
+				61C0E7797B92A73F02D2D6EF /* AddressFormSnapshotTests.swift in Sources */,
 				313239FC79AEB9F6B9528118 /* AppIconTests.swift in Sources */,
 				73AD4EFBA2BF33B491379465 /* AppLockTests.swift in Sources */,
 				2BC8D1BD293163AD255E4EB4 /* AppearanceTests.swift in Sources */,
