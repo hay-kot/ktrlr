@@ -10646,7 +10646,7 @@ fn the_permission_mode_survives_switches_both_ways_and_the_conversation_changes_
 
     let changed = conn.call("conversation.mode", json!({"session": id, "mode": "acceptEdits"})).unwrap();
     assert_eq!(changed["mode"], "acceptEdits");
-    // Parsed, not matched as text: `just test` builds this crate with the app, whose gpui turns on serde_json's
+    // Parsed, not matched as text: `mise run test` builds this crate with the app, whose gpui turns on serde_json's
     // preserve_order, so the request's key order differs between that build and `cargo test -p ktrlr-daemon`.
     wait_until("claude to get the mode", || {
         std::fs::read_to_string(bin.join("claude.stdin"))
@@ -13254,7 +13254,7 @@ fn on_path(program: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?).map(|dir| dir.join(program)).find(|path| path.is_file())
 }
 
-/// A real ACP agent, run by hand: `just cargo test -p ktrlr-daemon --test sessions acp_real -- --ignored`. It skips
+/// A real ACP agent, run by hand: `mise run cargo test -p ktrlr-daemon --test sessions acp_real -- --ignored`. It skips
 /// when `program` is not on PATH. The agent runs under this machine's own login and config, as in its terminal: one
 /// that asks for a login must say to log in there, one that is logged in answers a prompt with no tools.
 fn acp_real(program: &str) {
@@ -13297,7 +13297,7 @@ fn acp_real(program: &str) {
 }
 
 /// A real agent through the whole life of a conversation-view session, run by hand:
-/// `just cargo test -p ktrlr-daemon --test sessions real_conversation -- --ignored --nocapture`. The session is created
+/// `mise run cargo test -p ktrlr-daemon --test sessions real_conversation -- --ignored --nocapture`. The session is created
 /// in the conversation view with a first message, then stopped and started, switched to its terminal and back. Each
 /// step must keep the agent's conversation id, and the turn after the restart must see the turn before it.
 fn real_conversation(program: &str) {
@@ -13421,7 +13421,7 @@ fn real_chat_and_tab(program: &str) {
 }
 
 /// A real agent asked to pick A or B through its own ask channel, run by hand:
-/// `just cargo test -p ktrlr-daemon --test sessions real_ask -- --ignored --nocapture`. It skips when the program is not
+/// `mise run cargo test -p ktrlr-daemon --test sessions real_ask -- --ignored --nocapture`. It skips when the program is not
 /// on PATH. A question card must arrive as an asking `ask_person` item, and the agent must go on with the person's
 /// pick. pi has no ask tool of its own, so its run loads a small extension whose tool asks through a select dialog;
 /// an ACP agent asks through form elicitation, which needs a version that sends it (OpenCode 2.x, for one).

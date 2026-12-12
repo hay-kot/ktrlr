@@ -260,38 +260,41 @@ fn the_ios_core_path_depends_only_on_allowed_crates() {
     assert!(denied.is_empty(), "crates/ktrlr-mobile may path-depend only on {MOBILE_ALLOWED_PATH_DEPS:?}: {denied:?}");
 }
 
-/// Workspace crates that `just test` leaves out of its package lists, and why.
-const NOT_IN_JUST_TEST: &[(&str, &str)] =
-    &[("ktrlr-shell", "its tests fail on macOS and Windows; the Linux recipe names it itself"), ("ghostty-sys", "bindings to vendored ghostty, with no tests of their own")];
+/// The `[env]` keys in mise.toml that hold the crates `mise run test` tests.
+const PACKAGE_LISTS: [&str; 2] = ["KTRLR_KTRL_PKGS", "KTRLR_LIB_PKGS"];
 
-/// A crate in neither of the justfile's package lists never runs its tests in `just test` or the gate.
+/// Workspace crates that `mise run test` leaves out of its package lists, and why.
+const NOT_IN_TEST_TASK: &[(&str, &str)] =
+    &[("ktrlr-shell", "its tests fail on macOS and Windows; the test task names it itself on Linux"), ("ghostty-sys", "bindings to vendored ghostty, with no tests of their own")];
+
+/// A crate in neither of mise.toml's package lists never runs its tests in `mise run test` or the gate.
 #[test]
-fn just_test_runs_every_workspace_crate() {
-    let justfile = read(&root().join("justfile"));
+fn the_test_task_runs_every_workspace_crate() {
+    let mise = read(&root().join("mise.toml"));
     let mut listed: BTreeSet<String> = BTreeSet::from(["ktrlr".to_owned()]);
-    for line in justfile.lines().filter(|line| line.starts_with("ktrl_pkgs :=") || line.starts_with("lib_pkgs :=")) {
-        let value = line.split_once(":=").unwrap().1.trim().trim_matches('"');
+    for line in mise.lines().filter(|line| PACKAGE_LISTS.iter().any(|list| line.starts_with(&format!("{list} =")))) {
+        let value = line.split_once('=').unwrap().1.trim().trim_matches('"');
         listed.extend(value.split_whitespace().filter(|word| *word != "-p").map(str::to_owned));
     }
-    let skipped: BTreeMap<&str, &str> = NOT_IN_JUST_TEST.iter().copied().collect();
+    let skipped: BTreeMap<&str, &str> = NOT_IN_TEST_TASK.iter().copied().collect();
     let missing: Vec<String> = workspace().into_iter().map(|m| m.name).filter(|name| !listed.contains(name) && !skipped.contains_key(name.as_str())).collect();
-    assert!(missing.is_empty(), "add these to lib_pkgs or ktrl_pkgs in the justfile, or to NOT_IN_JUST_TEST with a reason: {missing:?}");
-    for (name, _) in NOT_IN_JUST_TEST {
-        assert!(!listed.contains(*name), "{name} is in a package list now; drop it from NOT_IN_JUST_TEST");
+    assert!(missing.is_empty(), "add these to KTRLR_LIB_PKGS or KTRLR_KTRL_PKGS in mise.toml, or to NOT_IN_TEST_TASK with a reason: {missing:?}");
+    for (name, _) in NOT_IN_TEST_TASK {
+        assert!(!listed.contains(*name), "{name} is in a package list now; drop it from NOT_IN_TEST_TASK");
     }
 }
 
-/// CI tests what `just test` tests: both workflows take their crate list from the justfile, so the guard above covers them
+/// CI tests what `mise run test` tests: both workflows take their crate list from mise.toml, so the guard above covers them
 /// too, and no list kept by hand in a workflow falls behind (#175).
 #[test]
-fn the_workflows_take_their_test_crates_from_the_justfile() {
+fn the_workflows_take_their_test_crates_from_mise_toml() {
     for workflow in ["ci.yml", "release-platforms.yml"] {
         let text = read(&root().join(".github/workflows").join(workflow));
-        for list in ["ktrl_pkgs", "lib_pkgs"] {
-            assert!(text.contains(&format!("just --evaluate {list}")), "{workflow} does not take {list} from the justfile");
+        for list in PACKAGE_LISTS {
+            assert!(text.contains(&format!("package_list {list}")), "{workflow} does not take {list} from mise.toml");
         }
         for (n, line) in text.lines().enumerate() {
-            assert!(line.matches("-p ").count() <= 2, "{workflow}:{}: a crate list kept in the workflow; take it from the justfile: {line}", n + 1);
+            assert!(line.matches("-p ").count() <= 2, "{workflow}:{}: a crate list kept in the workflow; take it from mise.toml: {line}", n + 1);
         }
     }
 }

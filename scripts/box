@@ -10,7 +10,7 @@
 #   scripts/box ssh     a shell on it, as the tests log in
 #   scripts/box down    stop and remove the container
 #
-# Manual only: never part of just test or CI (`just box-test` runs the tests).
+# Manual only: never part of mise run test or CI (`mise run box-test` runs the tests).
 # It needs Docker (OrbStack). Everything on this side lives under
 # /var/tmp/ktrlr-<id>/box: the run's key, an ssh config and known_hosts, and
 # bin/ssh, a wrapper that runs ssh with that config. The tests put bin/ first

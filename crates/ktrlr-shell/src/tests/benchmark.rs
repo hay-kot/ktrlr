@@ -21,7 +21,7 @@
 //! with output:
 //!
 //! ```text
-//! just cargo test -p ktrlr-shell --release tests::benchmark -- --include-ignored --nocapture
+//! mise run cargo test -p ktrlr-shell --release tests::benchmark -- --include-ignored --nocapture
 //! ```
 
 use std::{ops::Deref, time::Instant};

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Cuts a ktrlr release on GitHub from this Mac, without prompts:
 #
-#   scripts/release 0.1.1           (or: just release 0.1.1)
+#   scripts/release 0.1.1           (or: mise run release 0.1.1)
 #   scripts/release 0.1.1 <sha>     release only if <sha> is still main's head
 #
 # 1. Needs a clean main. Fast-forwards it to origin/main.
@@ -90,7 +90,7 @@ out="dist/release/$tag"
 [[ $(uname -s) == Darwin && $(uname -m) == arm64 ]] || fail "cut releases on an Apple Silicon Mac"
 command -v gh >/dev/null || fail "needs gh"
 command -v bun >/dev/null || fail "needs bun"
-just cargo about --version >/dev/null 2>&1 || fail "needs cargo-about for THIRD-PARTY-NOTICES: cargo install cargo-about --version 0.9.3 --locked --features cli"
+scripts/cargo about --version >/dev/null 2>&1 || fail "needs cargo-about for THIRD-PARTY-NOTICES: mise install"
 gh auth status >/dev/null 2>&1 || fail "gh is not logged in: run gh auth login"
 [[ $(git rev-parse --abbrev-ref HEAD) == main ]] || fail "check out main first"
 [[ -z $(git status --porcelain) ]] || fail "the working tree is dirty: commit or stash first"$'\n'"$(git status --short)"
@@ -175,7 +175,7 @@ else
     sed -i '' "1,/^version = \".*\"/s/^version = \".*\"/version = \"$version\"/" Cargo.toml
     # Only workspace packages change (they share the version), so this never
     # touches a dependency.
-    just cargo update --offline --quiet --workspace
+    scripts/cargo update --offline --quiet --workspace
   fi
   if ! grep -q "^## \[$version\]" CHANGELOG.md; then
     unreleased=$(unreleased_body)

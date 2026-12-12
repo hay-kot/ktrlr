@@ -21,14 +21,14 @@ fn the_op_catalog_matches_its_lock() {
     let locked = std::fs::read_to_string(lock_file()).unwrap_or_default().replace("\r\n", "\n");
     assert!(
         locked == current(),
-        "the op catalog changed: run `just ops-update` and review api/ktrl-ops.json. \
+        "the op catalog changed: run `mise run ops-update` and review api/ktrl-ops.json. \
          Adding ops or optional input fields keeps the generation; removing or changing \
          an op, a field or a required input moves ktrlr_proto::GENERATION."
     );
 }
 
 #[test]
-#[ignore = "writes api/ktrl-ops.json; run through `just ops-update`"]
+#[ignore = "writes api/ktrl-ops.json; run through `mise run ops-update`"]
 fn update_catalog_lock() {
     std::fs::write(lock_file(), current()).unwrap();
 }

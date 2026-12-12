@@ -1,6 +1,6 @@
 import XCTest
 
-/// Add a device against examples/demo_hub (just ios-demo-hub, or a scratch copy of it). The app starts with no device and no poke
+/// Add a device against examples/demo_hub (mise run ios-demo-hub, or a scratch copy of it). The app starts with no device and no poke
 /// bridge. Needs TEST_RUNNER_ADD_DEVICE_HOST, _PORT, _USER, TEST_RUNNER_ADD_DEVICE_AUTHORIZED (the hub's authorized_keys file, which
 /// the test appends the app's key to once the hub has refused it), TEST_RUNNER_ADD_DEVICE_FINGERPRINT (the host key the hub prints),
 /// TEST_RUNNER_ADD_DEVICE_SESSION (the name of one session on the hub), TEST_RUNNER_ADD_DEVICE_OTHER_KEY (another host key, as

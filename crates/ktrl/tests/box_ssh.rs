@@ -1,6 +1,6 @@
 //! A hub against a real machine over real ssh, through a real herdr-core: the
 //! container `scripts/box up` starts (remote-machines design, "Outside CI").
-//! Manual only: `just box-test`. Without the box every test here is ignored.
+//! Manual only: `mise run box-test`. Without the box every test here is ignored.
 //! A box started with `scripts/box up --stable` runs the last stable release's
 //! ktrl: then only the compatibility test runs, and the others skip.
 //!
@@ -35,7 +35,7 @@ struct TheBox {
 
 impl TheBox {
     fn from_env() -> TheBox {
-        let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} is not set: run `scripts/box up`, then `just box-test`"));
+        let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} is not set: run `scripts/box up`, then `mise run box-test`"));
         let home = PathBuf::from(std::env::var_os("HOME").unwrap());
         let hc = std::env::var_os("KTRLR_TEST_HC").map_or_else(|| core_client::pin::pinned_dir(&home).join("hc"), PathBuf::from);
         TheBox {
@@ -194,7 +194,7 @@ fn wait_for(what: &str, mut probe: impl FnMut() -> bool) {
 }
 
 #[test]
-#[ignore = "needs scripts/box up; run with just box-test"]
+#[ignore = "needs scripts/box up; run with mise run box-test"]
 fn machine_add_over_real_ssh_refuses_an_unknown_host_key_then_links_once_it_is_known() {
     let Some(the_box) = the_box_running("build") else { return };
     let hub = Hub::new(&the_box);
@@ -296,7 +296,7 @@ impl Drop for Releases {
 }
 
 #[test]
-#[ignore = "needs scripts/box up; run with just box-test"]
+#[ignore = "needs scripts/box up; run with mise run box-test"]
 fn machine_update_installs_the_release_ktrl_for_the_boxs_platform_through_core() {
     let Some(the_box) = the_box_running("build") else { return };
     the_box.trust_host_key();
@@ -350,7 +350,7 @@ fn machine_update_installs_the_release_ktrl_for_the_boxs_platform_through_core()
 /// the daemon reads core's list and fails with ktrl missing. machine.add still
 /// installs ktrl, and its link step waits for an attempt after the install.
 #[test]
-#[ignore = "needs scripts/box up; run with just box-test"]
+#[ignore = "needs scripts/box up; run with mise run box-test"]
 fn machine_add_installs_and_links_a_machine_core_already_knows() {
     let Some(the_box) = the_box_running("build") else { return };
     the_box.trust_host_key();
@@ -389,7 +389,7 @@ fn machine_add_installs_and_links_a_machine_core_already_knows() {
 /// compares, refuses each op and input field the stable surface lacks before it sends anything, and still runs the
 /// calls both surfaces have. While the two surfaces match, the refusals have no case to check.
 #[test]
-#[ignore = "needs scripts/box up --stable; run with just box-test"]
+#[ignore = "needs scripts/box up --stable; run with mise run box-test"]
 fn a_hub_links_the_last_stable_ktrl_and_refuses_only_what_its_surface_lacks() {
     let Some(the_box) = the_box_running("stable") else { return };
     the_box.trust_host_key();

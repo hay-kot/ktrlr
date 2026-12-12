@@ -49,13 +49,13 @@ const PENDING: &[(&str, &str)] = &[
     ("conversation.adopt", "never forwarded: it acts on the caller's own session on the daemon the caller is connected to; covered in crates/ktrlr-daemon/tests/sessions.rs"),
     ("session.end", "never forwarded: it acts on the caller's own session on the daemon the caller is connected to; covered in crates/ktrlr-daemon/tests/sessions.rs"),
     ("session.revive", "never forwarded: it acts on the caller's own session on the daemon the caller is connected to; covered in crates/ktrlr-daemon/tests/sessions.rs"),
-    ("session.read", "needs a second core: covered over real ssh by just box-test (crates/ktrl/tests/box_ssh.rs), outside just test (hc-0te4v8bk)"),
-    ("session.send", "needs a second core: covered over real ssh by just box-test (crates/ktrl/tests/box_ssh.rs), outside just test (hc-0te4v8bk)"),
-    ("session.open", "needs a second core: covered over real ssh by just box-test (crates/ktrl/tests/box_ssh.rs), outside just test (hc-0te4v8bk)"),
-    ("terminal.keys", "needs a second core: covered over real ssh by just box-test (crates/ktrl/tests/box_ssh.rs), outside just test (hc-0te4v8bk)"),
-    ("terminal.list", "needs a second core: covered over real ssh by just box-test (crates/ktrl/tests/box_ssh.rs), outside just test (hc-0te4v8bk)"),
-    ("terminal.read", "needs a second core: covered over real ssh by just box-test (crates/ktrl/tests/box_ssh.rs), outside just test (hc-0te4v8bk)"),
-    ("terminal.send", "needs a second core: covered over real ssh by just box-test (crates/ktrl/tests/box_ssh.rs), outside just test (hc-0te4v8bk)"),
+    ("session.read", "needs a second core: covered over real ssh by mise run box-test (crates/ktrl/tests/box_ssh.rs), outside mise run test (hc-0te4v8bk)"),
+    ("session.send", "needs a second core: covered over real ssh by mise run box-test (crates/ktrl/tests/box_ssh.rs), outside mise run test (hc-0te4v8bk)"),
+    ("session.open", "needs a second core: covered over real ssh by mise run box-test (crates/ktrl/tests/box_ssh.rs), outside mise run test (hc-0te4v8bk)"),
+    ("terminal.keys", "needs a second core: covered over real ssh by mise run box-test (crates/ktrl/tests/box_ssh.rs), outside mise run test (hc-0te4v8bk)"),
+    ("terminal.list", "needs a second core: covered over real ssh by mise run box-test (crates/ktrl/tests/box_ssh.rs), outside mise run test (hc-0te4v8bk)"),
+    ("terminal.read", "needs a second core: covered over real ssh by mise run box-test (crates/ktrl/tests/box_ssh.rs), outside mise run test (hc-0te4v8bk)"),
+    ("terminal.send", "needs a second core: covered over real ssh by mise run box-test (crates/ktrl/tests/box_ssh.rs), outside mise run test (hc-0te4v8bk)"),
 ];
 
 #[test]

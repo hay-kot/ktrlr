@@ -202,7 +202,7 @@ pub fn names(entries: &[Entry]) -> Vec<Name> {
     names
 }
 
-/// All-caps words ("CI") and code-like names (`just build`, `drive.read`) match only as written;
+/// All-caps words ("CI") and code-like names (`mise run build`, `drive.read`) match only as written;
 /// a term with lower case matches in any case.
 pub fn exact_case(text: &str) -> bool {
     !text.chars().any(char::is_lowercase) || text.contains(['_', '.', '/', ':', '`'])

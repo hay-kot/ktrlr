@@ -85,7 +85,7 @@ A picked channel goes into a new `settings.json` and `daemon.json` in `~/.config
 
 ## Build from source
 
-Follow [Build from source](https://github.com/hay-kot/ktrlr#build-from-source) in the README. You need Rust 1.95.0 or newer, Zig 0.16.0 and `just`.
+Follow [Build from source](https://github.com/hay-kot/ktrlr#build-from-source) in the README. You need [mise](https://mise.jdx.dev): `mise install` sets up Rust, Zig and the other tools.
 
 ## Related
 

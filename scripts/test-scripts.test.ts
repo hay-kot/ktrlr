@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-// `just test` and ci.yml run the script tests through package.json's `test:scripts`, a list of files. A new test file
+// `mise run test` and ci.yml run the script tests through package.json's `test:scripts`, a list of files. A new test file
 // left off it never runs (df7ae5ce: mod-spawn.test.ts), and bun reads a listed path as a name filter, so a deleted file
 // that stays listed matches nothing and passes in silence. This test holds the list to the files in scripts/.
 
@@ -10,7 +10,7 @@ const root = resolve(import.meta.dir, "..");
 
 // Tests another recipe runs instead, each with where.
 const runElsewhere: Record<string, string> = {
-  "scripts/docs.test.ts": "just docs-check, which needs a built ktrlr",
+  "scripts/docs.test.ts": "mise run docs-check, which needs a built ktrlr",
 };
 
 /** The test files `script` names. */

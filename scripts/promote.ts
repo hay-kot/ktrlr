@@ -1,8 +1,8 @@
 // Promotes a dev release to the stable channel, or withdraws a stable one (t-nularfv5,
 // .hive/design-docs/2026-12-09-release-channels.html, sections 3, 5 and 10).
 //
-//   just promote <version> [--dry-run] [--yes] [--known <task id>]...
-//   just promote --withdraw <version> "<reason>" [--dry-run] [--yes]
+//   mise run promote <version> [--dry-run] [--yes] [--known <task id>]...
+//   mise run promote --withdraw <version> "<reason>" [--dry-run] [--yes]
 //
 // Promotion is manual and Hayden's call (approval #199): the report informs and blocks nothing.
 // It builds nothing: stable points at the same release, the same bytes dev got. It refuses a
@@ -193,11 +193,11 @@ export function parseArgs(args: string[]): Options {
     else positional.push(arg);
   }
   if (withdraw) {
-    if (positional.length !== 2 || !positional[1].trim()) throw new Error(`usage: just promote --withdraw <version> "<reason>"`);
+    if (positional.length !== 2 || !positional[1].trim()) throw new Error(`usage: mise run promote --withdraw <version> "<reason>"`);
     if (options.known.length) throw new Error("--known is for a promotion");
     options.withdraw = positional[1].trim();
   } else if (positional.length !== 1) {
-    throw new Error("usage: just promote <version> [--dry-run] [--yes] [--known <task id>]...");
+    throw new Error("usage: mise run promote <version> [--dry-run] [--yes] [--known <task id>]...");
   }
   options.version = positional[0].replace(/^v/, "");
   parseVersion(options.version);

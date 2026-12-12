@@ -15,8 +15,8 @@ The image holds one static `ktrlr-cloud` with the web app built in, on an empty 
 To build it from a checkout instead of pulling it:
 
 ```sh
-just cloud-image                     # tags ktrlr-cloud:dev
-# or, without just:
+mise run cloud-image                 # tags ktrlr-cloud:dev
+# or, without mise:
 docker build -f deploy/cloud/Dockerfile -t ktrlr-cloud:dev .
 ```
 
@@ -125,7 +125,7 @@ To update, pull the new image and start again: `docker compose pull && docker co
 
 ## Try it locally
 
-`compose.local.yaml` runs the same setup on your own machine, over plain HTTP and without domains. It uses `ktrlr-cloud:dev` from `just cloud-image`, and `.env.local` names `cloud.localhost` and `content.localhost`:
+`compose.local.yaml` runs the same setup on your own machine, over plain HTTP and without domains. It uses `ktrlr-cloud:dev` from `mise run cloud-image`, and `.env.local` names `cloud.localhost` and `content.localhost`:
 
 ```sh
 cd deploy/cloud

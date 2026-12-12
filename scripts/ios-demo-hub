@@ -1,7 +1,7 @@
 #!/bin/sh
 # A made-up hub for trying Add a device in the simulator, with no real machine involved.
 #
-#   scripts/ios-demo-hub             (or: just ios-demo-hub)
+#   scripts/ios-demo-hub             (or: mise run ios-demo-hub)
 #
 # Builds examples/demo_hub and ktrl, makes three scratch sessions and one question (a `ktrl ask`) in a scratch home, and serves
 # them, and a made-up terminal (`bash demo-terminal.sh`) through `ktrl core stdio`, over ssh on 127.0.0.1 with a made-up host key. In the app: Add a device, host 127.0.0.1, the port printed below, user demo.
@@ -19,8 +19,8 @@ hc_session=${KTRLR_DEMO_HUB_HC_SESSION:-ktrlr-demo-hub}
 hub=crates/ktrlr-mobile/target/debug/examples/demo_hub
 
 if [ "${KTRLR_DEMO_NO_BUILD:-}" != 1 ]; then
-  just cargo build --manifest-path crates/ktrlr-mobile/Cargo.toml --example demo_hub
-  [ -n "${KTRLR_DEMO_KTRL:-}" ] || just cargo build -p ktrl
+  scripts/cargo build --manifest-path crates/ktrlr-mobile/Cargo.toml --example demo_hub
+  [ -n "${KTRLR_DEMO_KTRL:-}" ] || scripts/cargo build -p ktrl
 fi
 ktrl=${KTRLR_DEMO_KTRL:-$PWD/target/debug/ktrl}
 [ -x "$hub" ] || { echo "ios-demo-hub: no $hub; run without KTRLR_DEMO_NO_BUILD" >&2; exit 1; }

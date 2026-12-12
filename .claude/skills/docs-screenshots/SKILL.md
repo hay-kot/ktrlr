@@ -9,7 +9,7 @@ Every image on the site is public. It shows a scratch app on a demo home (`scrip
 
 ## 1. Start the scratch app
 
-Use the installed app unless the feature is newer than it (then `just build` and drop `KTRLR_APP_BIN`):
+Use the installed app unless the feature is newer than it (then `mise run build` and drop `KTRLR_APP_BIN`):
 
 ```sh
 export KTRLR_APP_BIN=/Applications/Ktrlr.app/Contents/MacOS/Ktrlr

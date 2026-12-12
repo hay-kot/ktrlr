@@ -112,7 +112,7 @@ fn scanned(root: &Path) -> Vec<PathBuf> {
     }
     let tracked = tracked(root);
     paths.retain(|path| tracked.contains(path));
-    paths.extend(["README.md", "SECURITY.md", "justfile", "build.rs"].map(|file| root.join(file)));
+    paths.extend(["README.md", "SECURITY.md", "mise.toml", "build.rs"].map(|file| root.join(file)));
     paths.extend(tracked.into_iter().filter(|path| {
         let file = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
         let script = || path.extension().is_none() && std::fs::read(path).is_ok_and(|bytes| bytes.starts_with(b"#!"));

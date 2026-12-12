@@ -1,6 +1,6 @@
 #!/bin/bash
 # Checks that a published release has every asset an install or an update
-# needs. `just release` uploads the macOS ones from the Mac; the Linux and
+# needs. `mise run release` uploads the macOS ones from the Mac; the Linux and
 # Windows ones come later from .github/workflows/release-platforms.yml, which
 # can fail on its own (t-jpltkevt, t-v627p6r0), and then an update on that
 # platform has no target.

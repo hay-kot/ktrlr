@@ -55,4 +55,4 @@ Mockups are static HTML in the proposal document or beside it in `.hive/mockups/
 - Load the `drive` skill before you write to `.hive/`. Write the document to the path the dispatcher gives, or `.hive/design-docs/<date>-<slug>.html`. Open it with `ktrl drive show <path relative to .hive>`.
 - Follow the writing rules in the user's CLAUDE.md: plain, direct, short sentences, no em-dashes, no hype.
 - Return to the dispatcher: the document path, the ranked list in one line each, the open questions, and anything you could not check (no build, a screen you could not reach).
-- Clean up: `scripts/capture down` and `just dev-stop` for anything you started.
+- Clean up: `scripts/capture down` and `mise run dev-stop` for anything you started.

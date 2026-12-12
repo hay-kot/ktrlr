@@ -1,7 +1,7 @@
 #!/bin/sh
 # The poke build: the iOS app on the simulator, connected to your local ktrlr hub.
 #
-#   scripts/ios-poke             (or: just ios-poke)
+#   scripts/ios-poke             (or: mise run ios-poke)
 #
 # Builds the core and the app, starts the localhost bridge (crates/ktrlr-mobile/examples/poke_bridge.rs), boots the simulator
 # (iPhone 17 Pro, or KTRLR_SIM: a UDID or a device name), installs the app and launches it pointed at the bridge. The bridge stays in the foreground; ctrl-c stops it.
@@ -27,9 +27,9 @@ app=ios/build/Build/Products/Debug-iphonesimulator/Ktrlr.app
 bridge=crates/ktrlr-mobile/target/debug/examples/poke_bridge
 
 if [ "${KTRLR_POKE_NO_BUILD:-}" != 1 ]; then
-  just ios-core
-  just ios-build
-  just cargo build --manifest-path crates/ktrlr-mobile/Cargo.toml --example poke_bridge
+  mise run ios-core
+  mise run ios-build
+  scripts/cargo build --manifest-path crates/ktrlr-mobile/Cargo.toml --example poke_bridge
 fi
 [ -d "$app" ] || { echo "ios-poke: no $app; run without KTRLR_POKE_NO_BUILD" >&2; exit 1; }
 [ -x "$bridge" ] || { echo "ios-poke: no $bridge; run without KTRLR_POKE_NO_BUILD" >&2; exit 1; }

@@ -53,7 +53,7 @@ export function manifestInputs(content: string): string {
 }
 
 function workspaceNames(): Set<string> {
-  const metadata = Bun.spawnSync(["just", "cargo", "metadata", "--no-deps", "--format-version", "1", "--locked"], { cwd: root });
+  const metadata = Bun.spawnSync(["scripts/cargo", "metadata", "--no-deps", "--format-version", "1", "--locked"], { cwd: root });
   if (metadata.exitCode !== 0) throw new Error(metadata.stderr.toString());
   const workspace = JSON.parse(metadata.stdout.toString());
   return new Set(workspace.packages
@@ -100,10 +100,10 @@ export async function checkNotices(): Promise<string[]> {
     const notices = await read(output);
     const lines = new Set(notices.split("\n"));
     for (const line of await inputHashLines(inventory, names)) {
-      if (!lines.has(line)) problems.push(`${line.split(" ").at(-1)} changed; review licenses and run just notices (${output})`);
+      if (!lines.has(line)) problems.push(`${line.split(" ").at(-1)} changed; review licenses and run mise run notices (${output})`);
     }
     for (const path of inventory.components.flatMap(c => c.files)) {
-      if (!notices.includes((await read(path)).trim())) problems.push(`${path} missing from ${output}; run just notices`);
+      if (!notices.includes((await read(path)).trim())) problems.push(`${path} missing from ${output}; run mise run notices`);
     }
   }
   return problems;
@@ -123,7 +123,7 @@ async function generate() {
     if (generated.exitCode !== 0) throw new Error(`cargo-about failed for ${output}`);
 
     let text = `${title}\n${"=".repeat(title.length)}\n`
-      + "Regenerate with just notices. See licenses/README.md.\n\n";
+      + "Regenerate with mise run notices. See licenses/README.md.\n\n";
     text += (await inputHashLines(inventory, names)).map(line => `${line}\n`).join("");
     text += "\n" + generated.stdout.toString().replaceAll("\r\n", "\n");
     for (const component of inventory.components) {

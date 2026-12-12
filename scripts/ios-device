@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds the app for a real iPhone, signs it with your development team and installs it over the cable or Wi-Fi pairing.
 #
-#   just ios-device
+#   mise run ios-device
 #
 # KTRLR_IOS_TEAM is the team ID to sign with; without it the script reads ios/.team (gitignored), so a person's team never
 # lands in the public repo. KTRLR_DEVICE picks the iPhone (a UDID or a name); default: the first paired physical iPhone.
@@ -29,7 +29,7 @@ udid=$(jq -r --arg want "$want" '
   ][0].hardwareProperties.udid // empty' "$devices")
 [ -n "$udid" ] || { echo "ios-device: no paired iPhone found${want:+ named $want}; plug it in and trust this Mac" >&2; exit 1; }
 
-just ios-core
+mise run ios-core
 nice -n 10 xcodebuild build -project ios/Ktrlr.xcodeproj -scheme Ktrlr -configuration Debug \
   -destination "platform=iOS,id=$udid" -derivedDataPath ios/build-device -allowProvisioningUpdates \
   DEVELOPMENT_TEAM="$team" PRODUCT_BUNDLE_IDENTIFIER="$bundle" CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Automatic

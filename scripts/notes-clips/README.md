@@ -1,6 +1,6 @@
 # Release-note clips
 
-On Linux, run `just notes-clip <scene>`. Available scenes are `pane-drag`, `peek`,
+On Linux, run `mise run notes-clip <scene>`. Available scenes are `pane-drag`, `peek`,
 `layout` and `space-marks`. The layout scene also requires btop and Vim.
 An optional second argument selects the version (otherwise Cargo.toml).
 Requires Bun, ffmpeg, ImageMagick, jq, Weston/Xwayland and the sandbox's uv/python-xlib input.
@@ -27,6 +27,6 @@ Override the base with `KTRLR_NOTES_MEDIA_DIR`. Launch the app with that
 same variable to preview CHANGELOG images pointing at the final URLs:
 `https://<media host>/<version>/<scene>.webp`. No CHANGELOG rewrite needed.
 
-`just notes-check <version>` checks every image in that CHANGELOG entry
+`mise run notes-check <version>` checks every image in that CHANGELOG entry
 for HTTP 200 and an image content type. An entry without media
 is valid; a missing entry isn't.

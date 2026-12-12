@@ -25,7 +25,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 checkout=$(cd "$here/.." && pwd -P)
 # One scratch app per checkout, so sessions in other checkouts never share it
-# and just dev-stop can find this one. Both names stay short: the core's
+# and mise run dev-stop can find this one. Both names stay short: the core's
 # socket path under $root/state must fit sun_path (103 bytes on macOS).
 id=$(printf %s "$checkout" | shasum | cut -c1-8)
 root=/var/tmp/ktrlr-$id
@@ -122,7 +122,7 @@ check_app() {
 start_scratch() {
   mkdir -p "$KTRLR_APP_HOME"
   # ktrl too: the app starts the daemon with the ktrl beside it.
-  (cd "$checkout" && just cargo build --locked -q -p ktrlr -p ktrl 2>"$root/build.log") || { cat "$root/build.log" >&2; return 1; }
+  (cd "$checkout" && scripts/cargo build --locked -q -p ktrlr -p ktrl 2>"$root/build.log") || { cat "$root/build.log" >&2; return 1; }
   # Only the app gets these: a changed XDG_STATE_HOME makes cargo rerun build scripts.
   # The scratch core's state (machines, terminals) stays with the scratch home.
   # A release KTRLR_APP_BIN does not tie its daemon to itself; down stops it.

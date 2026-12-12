@@ -6,7 +6,7 @@
 //! that). So a landed migration never changes and never goes: a change appends a new one. Dev builds and scratch homes
 //! run landed migrations too, so the rule starts at landing, not at a release.
 //!
-//! Each store's tests call [`check`] with its list. `just migrations-update` sets `KTRLR_MIGRATIONS_UPDATE=1` to write
+//! Each store's tests call [`check`] with its list. `mise run migrations-update` sets `KTRLR_MIGRATIONS_UPDATE=1` to write
 //! new migrations to the ledger; it still refuses a changed or removed one.
 
 use std::path::PathBuf;
@@ -35,7 +35,7 @@ pub fn check(store: &str, migrations: &[&str]) {
         std::fs::write(&path, render(migrations)).expect("cannot write the migration ledger");
         return;
     }
-    panic!("{store}: {} migration(s) are not in the ledger yet. Run `just migrations-update` and commit {}", migrations.len() - landed.len(), path.display());
+    panic!("{store}: {} migration(s) are not in the ledger yet. Run `mise run migrations-update` and commit {}", migrations.len() - landed.len(), path.display());
 }
 
 fn ledger_dir() -> PathBuf {

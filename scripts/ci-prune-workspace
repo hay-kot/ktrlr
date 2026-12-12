@@ -4,7 +4,7 @@
 # workspace version, so those crates build again anyway; keeping them only
 # fills the 10 GB cache. Crates with a version of their own (ghostty-sys, whose
 # Zig build is slow) and every dependency stay. The names come from the
-# manifests, not cargo metadata: the ktrl job has no `just` to run cargo with.
+# manifests, not cargo metadata: the ktrl job has no Rust toolchain to run cargo with.
 #
 #   scripts/ci-prune-workspace <dir>    e.g. target/release
 set -euo pipefail

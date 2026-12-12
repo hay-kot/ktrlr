@@ -484,7 +484,7 @@ mod tests {
     }
 
     /// Times each way to a ready checkout, through the same calls a create makes (index refresh included). By hand only:
-    /// KTRLR_COW_BENCH_REMOTE=<remote> KTRLR_COW_BENCH_DIR=<empty scratch folder> just cargo test -p ktrlr-sessions
+    /// KTRLR_COW_BENCH_REMOTE=<remote> KTRLR_COW_BENCH_DIR=<empty scratch folder> mise run cargo test -p ktrlr-sessions
     /// cow_bench -- --ignored --nocapture
     #[test]
     #[ignore = "a benchmark against a real remote, run by hand"]

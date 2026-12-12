@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds the ktrlr-mobile Rust core for iOS and packages it for the Swift package in ios/KtrlrCore:
 #
-#   scripts/ios-core             (or: just ios-core)
+#   scripts/ios-core             (or: mise run ios-core)
 #
 # Writes the UniFFI Swift bindings into ios/KtrlrCore/Sources/KtrlrCore/ and an xcframework
 # (device and simulator, arm64 only) into ios/KtrlrCore/KtrlrMobileCore.xcframework. Both are
@@ -18,7 +18,7 @@ device=aarch64-apple-ios
 simulator=aarch64-apple-ios-sim
 
 for target in $device $simulator; do
-  just cargo build --manifest-path $manifest --profile mobile --target $target
+  scripts/cargo build --manifest-path $manifest --profile mobile --target $target
 done
 
 rm -rf "$work" "$xcframework"
@@ -26,7 +26,7 @@ mkdir -p "$work" "$sources"
 
 # The library carries the UniFFI metadata, so either slice gives the same bindings.
 library=crates/ktrlr-mobile/target/$simulator/mobile/libktrlr_mobile.a
-just cargo run --manifest-path $manifest --bin uniffi-bindgen -- generate --library $library --language swift --out-dir "$work"
+scripts/cargo run --manifest-path $manifest --bin uniffi-bindgen -- generate --library $library --language swift --out-dir "$work"
 
 cp "$work"/ktrlr_mobile.swift "$sources"/
 mkdir "$work/headers"

@@ -1,6 +1,6 @@
 Ktrlr third-party notices
 =========================
-Regenerate with just notices. See licenses/README.md.
+Regenerate with mise run notices. See licenses/README.md.
 
 Input-SHA256: e3a95060abf967bb5af36c271ab3dcdf7af8712fba4e7fe41f8c0a7a1d859f3c Cargo.lock
 Input-SHA256: 64ea6873ff9e08314acee95b4b5de35957760b9301aed05d8209a41503d7f3cd Cargo.toml
@@ -33,7 +33,7 @@ Input-SHA256: 3f941b3b89cf7b8370ceb83cc76d2120d471b58735d8ca60238a751a48d7f72f l
 Input-SHA256: a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499 licenses/CC0-1.0.txt
 Input-SHA256: 22c1bd99806822d9b184c4e5079ff3845b1e9fcaaabfd3a6e48dd9f443fd4cff licenses/QuickJS-source.txt
 Input-SHA256: 96f73f9d2a16c21a36b418f06073be26e7d6d5e7c1bc99756b21a4f2c74ef171 licenses/QuickJS.txt
-Input-SHA256: 2c4ec4ecbcdbf54e1779270d1e78f568b7b3fb0986d98765c6d127ecab755c05 licenses/README.md
+Input-SHA256: 14639251828f72816fe0209eae56cb68544f34d80b5a32a4fea09e7c474e4cec licenses/README.md
 Input-SHA256: 06545a6ec25fbbff6c62f205f94a35be49e38f33bea827a8cfb07d7b82e4b083 licenses/SQLite.txt
 Input-SHA256: f97daf1a0124413dccf399a4e6626b4b74acd05282f80b6d64ac82225650b77a licenses/Taffy-LICENSE.txt
 Input-SHA256: e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96 licenses/Unicode.txt
@@ -41,7 +41,7 @@ Input-SHA256: 0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594 l
 Input-SHA256: bb811a4b485eac3caeb8bdc58bbafb355fbcb6116010a7ea9179e5c70b0bc878 licenses/Wuffs-LICENSE-MIT.txt
 Input-SHA256: f8ac2c75e7f629a87565c80d61ff9fe5aa15cdea0bda997d52a4dc13fdbd19cb licenses/Wuffs-LICENSE.txt
 Input-SHA256: 5c537d6853e005298a285d508cff9ac7192cea23576c840d485b2b586a7ff177 licenses/Zig.txt
-Input-SHA256: 21290ff37e29b5e74a7cab3d895e420231487a44384349525fbd1464dd063eea licenses/cloud-web.txt
+Input-SHA256: 02450d36814f6a245712af0a5b0543a2d75d3c6992e155709af051d0a0ea3a9d licenses/cloud-web.txt
 Input-SHA256: d25e82e26acd42ca3ccc9993622631163425b869b9e16284226d534cff6470f2 licenses/highway-BSD3.txt
 Input-SHA256: 43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1 licenses/highway.txt
 Input-SHA256: cfd1be94cb37ef6f72b7bfeea043b035baa096c8f933468f524f7a209321da69 licenses/inventory.json
@@ -63,9 +63,9 @@ Input-SHA256: dc06918c1dc02115a43f6ffc66aee5fbd685e397bacbcc4f61c5a8d76fbff0cb l
 Input-SHA256: de219cece932aad5a817bf763393d8d149d378a15d2ad5320e3331eac07626dd licenses/uucode-LICENSE_Bjoern_Hoehrmann.txt
 Input-SHA256: 1eda5a3b026870c737b22e8bcd4954338612c790db688242e003f41a4fa95175 licenses/uucode-LICENSE_unicode.txt
 Input-SHA256: 312e901e142be2477b4ca859e9311f9e3f80d33372991759b7921c1893605f33 licenses/uucode.txt
-Input-SHA256: 78bcf23420ff97f3751d7210a68d5956850d903b1d6af6d7de8a32d0e0b785c6 scripts/cloud-web-licenses.ts
+Input-SHA256: 5afc46a4a8eebe24e00aa7f1dd509382752e207977f4840ce24edbe016acc534 scripts/cloud-web-licenses.ts
 Input-SHA256: d78ac01638fd241bde2eb2952e75c40e5f5fc8dce026971b547265d3845e8333 scripts/notices.hbs
-Input-SHA256: d100b906a23e62f1aef6363cfe0df3762e534741b7cfaa5a1db11fad2d9086bc scripts/notices.ts
+Input-SHA256: d72da182410c72e635f9296cdd028c43d51df54066948aaa58dbc8e5604a4a39 scripts/notices.ts
 Input-SHA256: 386211873e5b7a02f663ae4d7adf96285999f91608f8f9f31fecfd0f4095e6f1 vendor/ghostty/LICENSE
 Input-SHA256: b878e4fc36f9c2b6c9ad82e5ceba58c91905fde89f0ac3d3cb7ab413ea029e39 vendor/ghostty/build.zig.zon
 Input-SHA256: 57103e0424e9ca660756bb2cd0475ca3057e61e7f2d4038aba2a90eae890b932 vendor/ghostty/pkg/highway/build.zig.zon
@@ -25464,7 +25464,7 @@ https://www.npmjs.com (versions pinned in web/cloud/bun.lock)
 
 --- licenses/cloud-web.txt ---
 Ktrlr Cloud web app: npm packages bundled into web/cloud/dist
-Regenerate with just cloud-web-licenses. See licenses/README.md.
+Regenerate with mise run cloud-web-licenses. See licenses/README.md.
 
 ----------------------------------------------------------------------
 @braintree/sanitize-url 7.1.2 (MIT)

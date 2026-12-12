@@ -87,7 +87,7 @@ mod tests {
     #[test]
     fn the_mod_schema_matches_its_lock() {
         let locked = std::fs::read_to_string(lock_file()).unwrap_or_default().replace("\r\n", "\n");
-        assert!(locked == current(), "mod.json's types changed: run `just schemas-update` and review api/schemas/{FILE}");
+        assert!(locked == current(), "mod.json's types changed: run `mise run schemas-update` and review api/schemas/{FILE}");
     }
 
     #[test]
@@ -102,7 +102,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "writes api/schemas/mod.schema.json; run through `just schemas-update`"]
+    #[ignore = "writes api/schemas/mod.schema.json; run through `mise run schemas-update`"]
     fn update_mod_schema() {
         std::fs::write(lock_file(), current()).unwrap();
     }

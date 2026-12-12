@@ -53,4 +53,4 @@ For each UI label, menu path, key and default on the page:
 List the drift as `file:line: claim -> what is true (evidence)`. Fix what you can; for a code bug (the docs are right and the app is wrong), create a task instead of changing the docs to match a bug. Then:
 
 - `site/features.yml`: set the rows the page covers to `verified`, or leave them at `page` with a note in your task comment saying what was not run.
-- Run `just dev-stop` if you started an app, and `$S down`.
+- Run `mise run dev-stop` if you started an app, and `$S down`.

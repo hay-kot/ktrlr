@@ -3,7 +3,7 @@
 # scripts/capture, any app or ktrl daemon run from this checkout's target/,
 # and the core sessions those apps used.
 #
-#   scripts/dev-stop        (or: just dev-stop)
+#   scripts/dev-stop        (or: mise run dev-stop)
 #
 # It matches processes by their executable path under this checkout, so it
 # never touches an installed Ktrlr (/Applications/Ktrlr.app), its daemon, or

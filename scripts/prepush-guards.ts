@@ -4,7 +4,7 @@
 // run on main in the gate.
 //
 // Usage: bun scripts/prepush-guards.ts <base>..<head> [...]
-//   Checks the working tree, as `just fmt-check` in the hook does, for the
+//   Checks the working tree, as `mise run fmt-check` in the hook does, for the
 //   guards that the files changed in those ranges touch.
 
 import { resolve } from "node:path";
@@ -41,7 +41,7 @@ const LOCKED_DTS: [string, string][] = [
 // the checker itself on fixtures and take most of its 30 s.
 const API_LOCK_TESTS = "current api/ is backwards compatible|kitchen-sink fixture type-checks";
 
-/** A port of strip_comments in tests/api_lock.rs: a comment-only edit needs no `just api-update`. */
+/** A port of strip_comments in tests/api_lock.rs: a comment-only edit needs no `mise run api-update`. */
 export function stripComments(source: string): string {
   let out = "";
   let i = 0;
@@ -100,7 +100,7 @@ async function checkApi(): Promise<string[]> {
   const problems: string[] = [];
   for (const [current, locked] of LOCKED_DTS) {
     if (stripComments(await read(current)) !== stripComments(await read(locked))) {
-      problems.push(`${locked} is out of date with ${current}; run \`just api-update\``);
+      problems.push(`${locked} is out of date with ${current}; run \`mise run api-update\``);
     }
   }
   for (const name of unstubbed(await read("defaults/ktrlr.d.ts"), await read("tests/kitchen_sink.rs"))) {

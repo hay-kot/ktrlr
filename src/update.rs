@@ -95,7 +95,7 @@ fn asset_url(releases: &str, version: &str, file: &str) -> String {
     format!("{releases}/download/v{version}/{file}")
 }
 
-/// A stable's merged notes, which `just promote` uploads beside the channel manifests.
+/// A stable's merged notes, which `mise run promote` uploads beside the channel manifests.
 fn stable_notes_url(releases: &str, version: &str) -> String {
     format!("{releases}/download/channels/stable-{version}.md")
 }
@@ -107,9 +107,9 @@ pub struct ChannelInfo {
     pub name: &'static str,
     pub version: Option<String>,
     pub missing: bool,
-    /// Problems known in the channel's version (stable.json `known_issues`, `just promote --known`).
+    /// Problems known in the channel's version (stable.json `known_issues`, `mise run promote --known`).
     pub known_issues: Vec<KnownIssue>,
-    /// Versions pulled from the channel, with why (stable.json `withdrawn`, `just promote --withdraw`).
+    /// Versions pulled from the channel, with why (stable.json `withdrawn`, `mise run promote --withdraw`).
     pub withdrawn: Vec<Withdrawn>,
 }
 

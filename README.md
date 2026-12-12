@@ -149,29 +149,30 @@ See the [command reference](docs/commands.md) for arguments.
 
 For bugs, mod API requests and code contributions, see [Contributing](CONTRIBUTING.md).
 
-Clone this repo with its submodules. Use Rust 1.95.0 or newer and Zig 0.16.0, the versions used in [CI](.github/workflows/ci.yml); `mise install` sets up Zig and just.
+Clone this repo with its submodules and install [mise](https://mise.jdx.dev). `mise install` sets up the tools `mise.toml` pins: Rust, Zig 0.16.0 (the only version `ghostty-sys` builds with), Bun and the rest. The code builds with Rust 1.95.0 or newer, the version [CI](.github/workflows/ci.yml) uses.
 Linux needs the development packages listed in that workflow.
 
 ```sh
 git clone --recurse-submodules https://github.com/hay-kot/ktrlr.git
 cd ktrlr
-just build
-just test
-just install
+mise install
+mise run build
+mise run test
+mise run install
 ```
 
-Install [just](https://github.com/casey/just) to use these recipes.
+`mise tasks` lists every task.
 The platform installer builds a release and adds the app to your desktop.
 On Linux it links to this checkout, so keep the checkout in place.
 Quit and reopen Ktrlr to use the new build.
 
 ## Release
 
-`KTRLR_RELEASE_NOTES=<file> just release <version>` cuts a release from an Apple Silicon Mac with `gh` logged in. The file holds the release notes for people: plain sentences grouped under a `###` area (the areas `scripts/changelog.ts` lists: Sessions, Chats, Drive and so on) and then a `####` kind (Features, Improvements or Fixes, only those that apply), with no commit prefixes and no internal chores. The release stops on notes that read like commit subjects. It needs a clean `main`, sets the version, pushes the version commit, builds the app with update checks on, tags `v<version>` and uploads the tarball, `latest.json`, `changelog.md`, `install.sh` and `install.ps1` to a GitHub release. Publishing the release starts `.github/workflows/release-platforms.yml`, which builds the Linux app and static Linux `ktrl` for x86_64 and aarch64, uploads them and adds them to `latest.json`. Then it points the dev channel at the release: `scripts/channel-publish` writes `dev.json`, that `latest.json` with `"channel":"dev"`, to the rolling `channels` prerelease, and never moves a channel to an older version. `just promote <version>` points the stable channel (`stable.json`) at a released version by hand: it prints a report (time on dev, regressions, crate and core pin changes), checks every asset against `latest.json`, asks, then writes `stable.json`, `stable-history.json` and `stable-<version>.md` (the dev notes since the last stable, merged by area and kind, with the known issues first) and retitles the release. `--dry-run` writes nothing; `--withdraw <version> "<reason>"` points stable back at the last good stable and lists the version as withdrawn. Run that workflow by hand to build any ref without publishing. It never prompts, so another session can run it. Rerun it with the same version after a failed upload. The version commit goes on `main`'s head with no rebase, and the tag is that commit, so a tag always matches `main`. `just release <version> <sha>` releases only when `<sha>` is still `main`'s head, as the gate uses it: when `main` moved, or another push lands first, it exits 3 with nothing tagged, and the gate tests the new head before it releases.
+`KTRLR_RELEASE_NOTES=<file> mise run release <version>` cuts a release from an Apple Silicon Mac with `gh` logged in. The file holds the release notes for people: plain sentences grouped under a `###` area (the areas `scripts/changelog.ts` lists: Sessions, Chats, Drive and so on) and then a `####` kind (Features, Improvements or Fixes, only those that apply), with no commit prefixes and no internal chores. The release stops on notes that read like commit subjects. It needs a clean `main`, sets the version, pushes the version commit, builds the app with update checks on, tags `v<version>` and uploads the tarball, `latest.json`, `changelog.md`, `install.sh` and `install.ps1` to a GitHub release. Publishing the release starts `.github/workflows/release-platforms.yml`, which builds the Linux app and static Linux `ktrl` for x86_64 and aarch64, uploads them and adds them to `latest.json`. Then it points the dev channel at the release: `scripts/channel-publish` writes `dev.json`, that `latest.json` with `"channel":"dev"`, to the rolling `channels` prerelease, and never moves a channel to an older version. `mise run promote <version>` points the stable channel (`stable.json`) at a released version by hand: it prints a report (time on dev, regressions, crate and core pin changes), checks every asset against `latest.json`, asks, then writes `stable.json`, `stable-history.json` and `stable-<version>.md` (the dev notes since the last stable, merged by area and kind, with the known issues first) and retitles the release. `--dry-run` writes nothing; `--withdraw <version> "<reason>"` points stable back at the last good stable and lists the version as withdrawn. Run that workflow by hand to build any ref without publishing. It never prompts, so another session can run it. Rerun it with the same version after a failed upload. The version commit goes on `main`'s head with no rebase, and the tag is that commit, so a tag always matches `main`. `mise run release <version> <sha>` releases only when `<sha>` is still `main`'s head, as the gate uses it: when `main` moved, or another push lands first, it exits 3 with nothing tagged, and the gate tests the new head before it releases.
 
 Installed apps read `releases/latest/download/latest.json` and download the tarball it names. Set `KTRLR_RELEASES_URL` to a folder with the same layout (`latest/download/latest.json`, `download/v<version>/<file>`) to test against another server.
 
-Documentation checks also need [Bun](https://bun.sh): `just docs-check` checks generated pages and CLI examples; `just docs-generate` refreshes the reference pages.
+Documentation checks use Bun from `mise install`: `mise run docs-check` checks generated pages and CLI examples; `mise run docs-generate` refreshes the reference pages.
 
 To compare drawing changes on Windows, Linux or macOS, run the same fixed workloads against each build:
 

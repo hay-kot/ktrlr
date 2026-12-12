@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # The Ktrlr Cloud server image: one static ktrlr-cloud with its web app embedded, on scratch.
-# Build from the repo root: `just cloud-image`, or
+# Build from the repo root: `mise run cloud-image`, or
 #   docker build -f deploy/cloud/Dockerfile -t ktrlr-cloud .
 # docs/cloud-deploy.md covers running it.
 

@@ -1,0 +1,10 @@
+#!/bin/sh
+# Runs cargo under the build caps: at most CARGO_BUILD_JOBS jobs (6 by default) and at lower priority. Builds share one
+# machine with other sessions, and builds with every core hard-locked a Mac (2026-12-05). Scripts in scripts/ run cargo
+# only this way (scripts/cargo-calls.test.ts); `mise run cargo` runs it too.
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-6}"
+case "$(uname -s)" in
+  # Windows (Git Bash) has no process priority to lower.
+  MINGW* | MSYS* | CYGWIN*) exec cargo "$@" ;;
+  *) exec nice -n 10 cargo "$@" ;;
+esac

@@ -1,6 +1,301 @@
+# Dev tools and tasks. `mise install` sets up the tools; `mise tasks` lists the tasks, `mise run <task>` runs one.
 [tools]
+# ghostty-sys builds only with this Zig.
 zig = "0.16.0"
-just = "latest"
+# Builds and formats: rustfmt output shifts between Rust releases, so every checkout formats with this one.
+rust = { version = "1.100.1", profile = "minimal", components = "rustfmt" }
+bun = "1.4.5"
+uv = "0.13.10"
+jq = "1.8.2"
+"github:EmbarkStudios/cargo-about" = "0.9.3"
+xcodegen = { version = "2.49.0", os = ["macos"] }
 
 [env]
-CARGO_BUILD_JOBS = "6"
+# Builds stay below the machine's core count and at lower priority (scripts/cargo): several session checkouts
+# building at once with every core hard-locked a Mac (2026-12-05). A caller's own cap wins.
+CARGO_BUILD_JOBS = "{{ get_env(name='CARGO_BUILD_JOBS', default='6') }}"
+# The daemon, CLI and their crates: headless, tested on every OS. CI reads both lists from here.
+KTRLR_KTRL_PKGS = "-p ktrlr-proto -p ktrlr-tasks -p ktrlr-memories -p ktrlr-drive -p ktrlr-sessions -p ktrlr-ops -p ktrlr-client -p ktrlr-daemon -p ktrl"
+# Domain library crates the daemon links later, and Ktrlr Cloud's server: headless, tested on every OS.
+KTRLR_LIB_PKGS = "-p ktrlr-core-client -p ktrlr-workspaces -p ktrlr-cloud-proto -p ktrlr-cloud-server -p ktrlr-plugins -p ktrlr-inbox -p ktrlr-kernel -p ktrlr-flows -p ktrlr-gitdiff -p ktrlr-reviews -p ktrlr-runs -p ktrlr-spawn -p ktrlr-config-watch -p ktrlr-test-support -p ktrlr-table -p ktrlr-vt"
+
+# Each session checkout is its own clone, and git keeps merge drivers and the hooks path in the clone's config, so the
+# tasks every session runs set them: the CHANGELOG.md driver keeps [Unreleased] lines out of a release a rebase passes
+# over, and the pre-push hook refuses one that got there anyway. A hooks path someone already set is left alone. git
+# blame skips the formatting-only commits in .git-blame-ignore-revs.
+[tasks.git-setup]
+hide = true
+quiet = true
+run = [
+  """git config merge.changelog.driver 'bun "{{config_root}}/scripts/changelog.ts" merge %O %A %B'""",
+  '[ -n "$(git config core.hooksPath)" ] || git config core.hooksPath .githooks',
+  "git config blame.ignoreRevsFile .git-blame-ignore-revs",
+]
+run_windows = "rem"
+
+# Scripts in scripts/ call scripts/cargo directly (scripts/cargo-calls.test.ts).
+[tasks.cargo]
+description = "Any cargo command under the build caps: mise run cargo test -p ktrlr-daemon"
+depends = ["git-setup"]
+run = "scripts/cargo"
+run_windows = "cargo"
+
+[tasks.fmt]
+description = "Format the workspace and the iOS core with the pinned rustfmt"
+depends = ["git-setup"]
+# Never `fmt --all`: that reaches the excluded vendor crates. The iOS core is outside the workspace, so it gets a call
+# of its own.
+run = [
+  "cargo fmt",
+  "cargo fmt --manifest-path crates/ktrlr-mobile/Cargo.toml",
+]
+
+[tasks.fmt-check]
+description = "Check formatting (the pre-push hook runs this)"
+depends = ["git-setup"]
+run = [
+  "cargo fmt --check",
+  "cargo fmt --check --manifest-path crates/ktrlr-mobile/Cargo.toml",
+]
+
+[tasks.build]
+description = "Debug build of the workspace"
+depends = ["git-setup"]
+run = "scripts/cargo build --locked --workspace"
+run_windows = "cargo build --locked --workspace"
+
+# ktrlr-shell and gpui-base tests run on Linux only, as in CI: some fail on macOS and Windows and predate the fork.
+[tasks.test]
+description = "Bun script tests plus the Rust tests"
+alias = "check"
+depends = ["git-setup"]
+run = [
+  "bun install --frozen-lockfile",
+  "bun install --frozen-lockfile --cwd web/cloud",
+  "bun run test:scripts",
+  'scripts/cargo test --locked -p ktrlr $([ "$(uname)" = Linux ] && echo -p ktrlr-shell) $KTRLR_KTRL_PKGS $KTRLR_LIB_PKGS',
+  '[ "$(uname)" != Linux ] || nice -n 10 bash scripts/test-base',
+]
+run_windows = [
+  "bun install --frozen-lockfile",
+  "bun install --frozen-lockfile --cwd web/cloud",
+  "bun run test:scripts",
+  "cargo test --locked -p ktrlr %KTRLR_KTRL_PKGS% %KTRLR_LIB_PKGS%",
+]
+
+[tasks.test-base]
+description = "Vendored gpui-base unit tests (Linux only)"
+run = "nice -n 10 bash scripts/test-base"
+
+[tasks.install]
+description = "Release build, installed with the platform installer"
+run = 'nice -n 10 bash scripts/install-$([ "$(uname)" = Darwin ] && echo macos || echo linux)'
+run_windows = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/install-windows.ps1"
+
+[tasks.trim]
+description = "Drop stale build output: workspace crates in every version, incremental data, target/release"
+run = "scripts/trim"
+
+[tasks.target-size]
+description = "How much disk this checkout's build output takes, biggest parts first"
+quiet = true
+run = [
+  'du -sh target 2>/dev/null || echo "no target/ yet"',
+  "du -sh target/*/incremental target/*/deps target/*/build 2>/dev/null | sort -rh",
+]
+
+[tasks.dev-stop]
+description = "Stop every dev Ktrlr, ktrl daemon and scratch core this checkout started"
+run = "scripts/dev-stop"
+
+[tasks.shot]
+description = "A PNG of the running window, read back from the app (starts a scratch one if needed): [out.png]"
+dir = "{{cwd}}"
+run = '"{{config_root}}/scripts/capture" shot'
+
+[tasks.record]
+description = "A video of the running window (ffmpeg) plus a poster PNG beside it: <secs> [out.mp4] [fps]"
+dir = "{{cwd}}"
+run = '"{{config_root}}/scripts/capture" record'
+
+[tasks.box-test]
+description = "The tests against a real machine over ssh (crates/ktrl/tests/box_ssh.rs). Needs scripts/box up first"
+shell = "bash -c"
+run = """
+set -euo pipefail
+eval "$(scripts/box env | sed 's/^/export /')"
+scripts/cargo test --locked -p ktrl --test box_ssh -- --ignored --test-threads 1
+"""
+
+[tasks.table-bench]
+description = "The CSV table's speed and memory on generated files: [sizes], e.g. 1k,100k"
+depends = ["git-setup"]
+usage = 'arg "[sizes]" default=""'
+run = 'KTRLR_TABLE_BENCH="$usage_sizes" scripts/cargo bench -p ktrlr-table --bench table'
+
+[tasks.table-bench-app]
+description = "The Drive table in the app: open, scroll, jump, sort, filter and memory (scripts/table_bench.py)"
+depends = ["build"]
+usage = 'arg "[sizes]" default="100k,1m,10m,wide"'
+run = 'python3 -u scripts/table_bench.py --sizes "$usage_sizes"'
+
+[tasks.icons]
+description = "Regenerate every shipped icon from assets/icons/ktrlr.svg"
+run = "scripts/icons"
+
+[tasks.notices]
+description = "Regenerate THIRD-PARTY-NOTICES after a dependency or bundled-asset change"
+run = "bun scripts/notices.ts"
+
+[tasks.notes-clip]
+description = "Record a release-notes clip: <scene> [version]"
+run = "bun scripts/notes-media.ts clip"
+
+[tasks.notes-check]
+description = "Check every image in a CHANGELOG entry: <version>"
+run = "bun scripts/notes-media.ts check"
+
+[tasks.pre-release]
+description = "Before a release: tests, docs, the next version's notes and clips, then what changed since the last release"
+depends = ["test", "docs-check"]
+run = "scripts/pre-release"
+
+[tasks.release]
+description = "Cut a release on GitHub from this Mac: <version> [sha] (scripts/release)"
+raw = true
+run = "nice -n 10 bash scripts/release"
+
+[tasks.promote]
+description = "Point the stable channel at a dev release, or withdraw a stable one (scripts/promote.ts). Hayden's call"
+raw = true
+run = "bun scripts/promote.ts"
+
+[tasks.docs-generate]
+description = "Regenerate the reference pages in docs/"
+depends = ["build"]
+run = "bun scripts/docs.ts generate"
+
+[tasks.docs-check]
+description = "Check generated pages and CLI examples"
+depends = ["build"]
+run = ["bun test scripts/docs.test.ts", "bun scripts/docs.ts check"]
+
+[tasks.api-update]
+description = "Write the mod API baseline (api/) after an addition"
+run = "scripts/cargo test --locked -p ktrlr --test api_lock update_api_baseline -- --ignored --nocapture"
+
+[tasks.api-bless]
+description = "Accept a breaking mod API change (api/released/)"
+run = "scripts/cargo test --locked -p ktrlr --test api_lock bless_api_baseline -- --ignored --nocapture"
+
+[tasks.ops-update]
+description = "Accept a change to the public op catalog (api/ktrl-ops.json). See docs/ktrl-protocol.md"
+run = "scripts/cargo test --locked -p ktrlr-ops --test catalog_lock update_catalog_lock -- --ignored"
+
+[tasks.migrations-update]
+description = "Write new store migrations to api/migrations/. It refuses a changed or removed one"
+run = "KTRLR_MIGRATIONS_UPDATE=1 scripts/cargo test --locked -p ktrlr-tasks -p ktrlr-inbox -p ktrlr-sessions -p ktrlr-runs -p ktrlr-memories -p ktrlr-reviews -p ktrlr-cloud-server -p ktrlr-daemon --lib landed_migrations_are_unchanged"
+
+[tasks.schemas-update]
+description = "Accept a change to the plugin file schemas (api/schemas/), which ship in the built-in plugin"
+run = [
+  "scripts/cargo test --locked -p ktrlr-daemon --lib schemas::tests::update_plugin_schemas -- --ignored",
+  "scripts/cargo test --locked -p ktrlr --bin ktrlr mod_schema::tests::update_mod_schema -- --ignored",
+]
+
+# The cloud web app imports the logo and fonts from site/docs, so its tasks sync first and a fresh checkout builds.
+[tasks.site-sync]
+description = "Copy the repo's docs and assets into site/docs"
+run = "bun site/sync.mts"
+
+[tasks.site-build]
+description = "Build the website and docs (site/) with Zensical"
+depends = ["site-sync"]
+dir = "site"
+run = "uv run zensical build --clean"
+
+[tasks.site-serve]
+description = "Serve the website and docs (site/) with Zensical"
+depends = ["site-sync"]
+dir = "site"
+raw = true
+run = "uv run zensical serve"
+
+[tasks.cloud-web]
+description = "Build Ktrlr Cloud's web app (web/cloud)"
+depends = ["site-sync"]
+dir = "web/cloud"
+run = ["bun install --frozen-lockfile", "bun run build"]
+
+[tasks.cloud-web-check]
+description = "Lint, format check and type check for the Ktrlr Cloud web app"
+depends = ["site-sync"]
+dir = "web/cloud"
+run = ["bun install --frozen-lockfile", "bun run check"]
+
+[tasks.cloud-web-licenses]
+description = "Regenerate licenses/cloud-web.txt from the npm packages in web/cloud/dist"
+dir = "web/cloud"
+run = ["bun install --frozen-lockfile", "bun ../../scripts/cloud-web-licenses.ts"]
+
+[tasks.cloud-web-dev]
+description = "Run the Ktrlr Cloud web app's dev server"
+depends = ["site-sync"]
+dir = "web/cloud"
+raw = true
+run = ["bun install --frozen-lockfile", "bun run dev"]
+
+[tasks.cloud-image]
+description = "The Ktrlr Cloud container image (deploy/cloud/Dockerfile), built locally. Pushes nowhere: [tag]"
+usage = 'arg "[tag]" default="ktrlr-cloud:dev"'
+run = """nice -n 10 docker build -f deploy/cloud/Dockerfile --build-arg CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS --build-arg VERSION=$(sed -n 's/^version = "\\(.*\\)"/\\1/p' Cargo.toml | head -1) -t "$usage_tag" ."""
+
+# The iOS core has its own workspace, so `mise run test` does not run its tests.
+[tasks.mobile-test]
+description = "The iOS core's Rust tests"
+depends = ["git-setup"]
+run = [
+  # tests/ssh_terminal.rs runs the repo's ktrl (core stdio), which trim deletes.
+  "scripts/cargo build -p ktrl",
+  "scripts/cargo test --manifest-path crates/ktrlr-mobile/Cargo.toml",
+]
+
+[tasks.ios-tables]
+description = "Regenerate the Swift status and theme tables in ios/Ktrlr/Generated (swift_*_table_is_current checks them)"
+run = "sh scripts/ios-tables"
+
+[tasks.ios-core]
+description = "Build the Rust core for iOS and package the xcframework and Swift bindings in ios/KtrlrCore"
+run = "sh scripts/ios-core"
+
+[tasks.ios-project]
+description = "Regenerate ios/Ktrlr.xcodeproj from ios/project.yml (the generated project is checked in)"
+dir = "ios"
+run = "xcodegen generate"
+
+[tasks.ios-build]
+description = "Build the iOS app for the simulator into ios/build. Run ios-core first; KTRLR_SIM picks the simulator"
+run = 'nice -n 10 xcodebuild build -project ios/Ktrlr.xcodeproj -scheme Ktrlr -destination "$(sh scripts/ios-sim destination)" -derivedDataPath ios/build'
+
+[tasks.ios-test]
+description = "Run the iOS unit tests on the simulator. Run ios-core first; KTRLR_SIM picks the simulator"
+run = 'nice -n 10 xcodebuild test -project ios/Ktrlr.xcodeproj -scheme Ktrlr -destination "$(sh scripts/ios-sim destination)" -derivedDataPath ios/build'
+
+[tasks.ios-device]
+description = "Build, sign and install the app on a paired iPhone. Needs your team ID in KTRLR_IOS_TEAM or ios/.team"
+raw = true
+run = "sh scripts/ios-device"
+
+[tasks.ios-poke]
+description = "Run the app on the simulator against your local hub through a localhost bridge. ctrl-c stops the bridge"
+raw = true
+run = "sh scripts/ios-poke"
+
+[tasks.ios-demo-hub]
+description = "A made-up ssh hub on 127.0.0.1 with scratch sessions, for trying Add a device. ctrl-c stops it"
+raw = true
+run = "sh scripts/ios-demo-hub"
+
+[tasks.ios-shot]
+description = "Launch the built app on the simulator and save a screenshot: [screen] [out.png]. Run ios-build first"
+run = "scripts/ios-shot"

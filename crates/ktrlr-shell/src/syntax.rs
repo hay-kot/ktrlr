@@ -310,7 +310,7 @@ mod tests {
             std::fs::write(&path, &text).unwrap();
         }
         let saved = std::fs::read_to_string(&path).unwrap_or_default();
-        assert!(saved == text, "{} is stale: rerun with KTRLR_BLESS_SYNTAX_LICENSES=1, then `just notices`", path.display());
+        assert!(saved == text, "{} is stale: rerun with KTRLR_BLESS_SYNTAX_LICENSES=1, then `mise run notices`", path.display());
     }
 
     #[test]

@@ -2,7 +2,7 @@ import KtrlrCore
 import SwiftUI
 
 /// The person's devices and the one key they share, and what turns them into the hub the app shows. The poke bridge, when set,
-/// wins over a saved device so `just ios-poke` keeps working.
+/// wins over a saved device so `mise run ios-poke` keeps working.
 @MainActor @Observable
 final class DeviceManager {
     let store: DeviceStore

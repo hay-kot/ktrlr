@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Drops this checkout's stale build output and prints target/ before and after:
 #
-#   scripts/trim             (or: just trim)
+#   scripts/trim             (or: mise run trim)
 #
 # Every release bumps the shared workspace version, which gives every
 # workspace crate a new artifact hash, and different commands (build, test,
@@ -23,10 +23,10 @@ rm -rf crates/ktrlr-mobile/target/*/*/incremental
 [[ -d target ]] || { echo "trim: no target/ yet"; exit 0; }
 before=$(du -sh target | cut -f1)
 
-members=$(just cargo metadata --no-deps --format-version 1 | jq -r '.packages[].name' | grep -vx ghostty-sys)
+members=$(scripts/cargo metadata --no-deps --format-version 1 | jq -r '.packages[].name' | grep -vx ghostty-sys)
 args=()
 for member in $members; do args+=(-p "$member"); done
-just cargo clean --quiet "${args[@]}"
+scripts/cargo clean --quiet "${args[@]}"
 
 # cargo clean -p leaves older hashes in cargo's per-package build directories.
 for profile_dir in target/*/; do

@@ -71,7 +71,7 @@ entries.sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b
 
 const bar = "-".repeat(70);
 let out = "Ktrlr Cloud web app: npm packages bundled into web/cloud/dist\n"
-  + "Regenerate with just cloud-web-licenses. See licenses/README.md.\n\n";
+  + "Regenerate with mise run cloud-web-licenses. See licenses/README.md.\n\n";
 for (const e of entries) {
   out += `${bar}\n${e.name} ${e.version} (${e.license})\n\n`;
   if (e.texts.length === 0) out += `${e.fallback}\n\n`;

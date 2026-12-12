@@ -269,7 +269,7 @@ pub const COMMANDS: &[Command] = &[
     cmd(
         "drive.snapshot",
         &[opt("pane"), req("out")],
-        "Write a PNG of the page an HTML document shows in a Drive pane. pane is a pane id (default: the first Drive pane on screen that shows an HTML document); out is an absolute path ending in .png. It answers { snapshot: out } once the file is written, or fails with \"no HTML document on screen\". Only macOS shows HTML as a page. A web view is a hole in the window's own frame (`ktrlr shot`, `just shot`), so this is the only way to see what a page draws; the pane's chrome and overlays are not in it.",
+        "Write a PNG of the page an HTML document shows in a Drive pane. pane is a pane id (default: the first Drive pane on screen that shows an HTML document); out is an absolute path ending in .png. It answers { snapshot: out } once the file is written, or fails with \"no HTML document on screen\". Only macOS shows HTML as a page. A web view is a hole in the window's own frame (`ktrlr shot`, `mise run shot`), so this is the only way to see what a page draws; the pane's chrome and overlays are not in it.",
     ),
     cmd(
         "drive.diagrams",

@@ -43,12 +43,12 @@ mod tests {
     fn the_plugin_schemas_match_their_lock() {
         for (name, document) in plugin_schemas() {
             let locked = std::fs::read_to_string(lock_dir().join(name)).unwrap_or_default().replace("\r\n", "\n");
-            assert!(locked == pretty(&document), "{name} changed: run `just schemas-update` and review api/schemas/{name}. Plugins in other repos point at these files.");
+            assert!(locked == pretty(&document), "{name} changed: run `mise run schemas-update` and review api/schemas/{name}. Plugins in other repos point at these files.");
         }
     }
 
     #[test]
-    #[ignore = "writes api/schemas; run through `just schemas-update`"]
+    #[ignore = "writes api/schemas; run through `mise run schemas-update`"]
     fn update_plugin_schemas() {
         for (name, document) in plugin_schemas() {
             std::fs::write(lock_dir().join(name), pretty(&document)).unwrap();

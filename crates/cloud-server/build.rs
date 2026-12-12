@@ -1,4 +1,4 @@
-//! Embeds the web app (`web/cloud/dist`, built by `just cloud-web`) into the binary. Release builds serve only
+//! Embeds the web app (`web/cloud/dist`, built by `mise run cloud-web`) into the binary. Release builds serve only
 //! this copy. Debug builds serve the checkout's dist from disk instead when it exists (`src/dev_web.rs`), so a
 //! rebuilt web app shows without rebuilding the server, even though its hashed file names change.
 
@@ -27,4 +27,4 @@ fn main() {
     memory_serve::load_directory_with_embed(dir, embed);
 }
 
-const PLACEHOLDER: &str = "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>ktrlr cloud</title></head>\n<body><p>This ktrlr-cloud was built without its web app. Run <code>just cloud-web</code>, then build the server again.</p></body></html>\n";
+const PLACEHOLDER: &str = "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>ktrlr cloud</title></head>\n<body><p>This ktrlr-cloud was built without its web app. Run <code>mise run cloud-web</code>, then build the server again.</p></body></html>\n";

@@ -33,13 +33,13 @@ So the capture side exists. What is missing is a repeatable demo world and scrip
 
 ## Plan
 
-The original plan, kept for the record. The scripts landed in `scripts/demo/` instead of this workspace, and no `demo-capture` skill or `just demo` exists yet. The plan: a GTM workspace skill, `demo-capture`, plus scripts under `plugins/ktrlr-gtm/workspaces/gtm/demo/`:
+The original plan, kept for the record. The scripts landed in `scripts/demo/` instead of this workspace, and no `demo-capture` skill or `mise run demo` exists yet. The plan: a GTM workspace skill, `demo-capture`, plus scripts under `plugins/ktrlr-gtm/workspaces/gtm/demo/`:
 
 1. **World.** `demo/seed.sh` fills a scratch home: two or three made-up repos (`acme/api`, `acme/web`, `acme/infra`) as small local git repos, an epic with tasks and comments, and sessions on those repos. Names match the landing page's stand-in, so the copy stays true.
 2. **Fake agents.** `demo/fake-agent` is a small script that the demo sessions run instead of a real agent. It prints a scripted transcript at a human pace and sends real OSC 7501 status (working, then blocked or done), so the sidebar, badges and Tasks view show real states. No model calls, no cost, the same result every run. Real agents stay an option for a one-off take.
 3. **Scenes.** `demo/scenes/*.sh`, one per picture: for example "the Code page with three agents", "an agent hands a task to another", "a chat in the Ktrlr workspace". Each scene runs `ktrlr do` steps with pauses while `ktrlr record` runs, or takes one `ktrlr shot`.
 4. **Output.** `demo/render.sh` turns each recording into a looping clip for the site (an MP4 with a poster frame, which is much smaller than a GIF and plays as `<video autoplay muted loop playsinline>`) and a GIF for the README and GitHub, which cannot autoplay video. Files go to `site/docs/assets/demo/`.
-5. **One command.** `just demo` (or `mi demo`) runs up, seed, every scene, render, down. The skill tells an agent how to add a scene and how to check the frames before it commits them.
+5. **One command.** `mise run demo` (or `mi demo`) runs up, seed, every scene, render, down. The skill tells an agent how to add a scene and how to check the frames before it commits them.
 
 Default is always the scratch app. Capturing your real window needs an explicit flag, because it shows whatever you have open.
 
@@ -48,11 +48,11 @@ Default is always the scratch app. Capturing your real window needs an explicit 
 1. A spike: start the scratch app, seed one repo and one fake agent, take one shot. This shows whether OSC 7501 from a plain script is enough for the sidebar states, and the window size and scale to use.
 2. Seed and fake agents for the full world.
 3. The first two scenes: a still of the Code page and a clip of agents through tasks. Swap the landing page's stand-in for them, and drop the "stand-in" note.
-4. The skill and `just demo`.
+4. The skill and `mise run demo`.
 
 ## Open questions for Hayden
 
 - Settled: fake agents. Every clip uses scripted agents or a stub claude.
 - Settled in practice: the homepage clips are 2560x1640, the same size for all four.
 - Settled 2026-12-05: `scripts/demo/`, beside `capture`.
-- Open: a `demo-capture` skill and one command (`just demo`) that makes every clip. Today each clip is its own run (`scripts/demo/README.md`, Publish).
+- Open: a `demo-capture` skill and one command (`mise run demo`) that makes every clip. Today each clip is its own run (`scripts/demo/README.md`, Publish).

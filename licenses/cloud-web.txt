@@ -1,5 +1,5 @@
 Ktrlr Cloud web app: npm packages bundled into web/cloud/dist
-Regenerate with just cloud-web-licenses. See licenses/README.md.
+Regenerate with mise run cloud-web-licenses. See licenses/README.md.
 
 ----------------------------------------------------------------------
 @braintree/sanitize-url 7.1.2 (MIT)

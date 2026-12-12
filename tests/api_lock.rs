@@ -2,7 +2,7 @@
 //! stay in sync with what the current build generates (ignoring comment-only
 //! edits, which are not API).
 //!
-//! Gate 2 (`scripts/api-lock.test.ts`, run in `just check` and Linux CI) uses
+//! Gate 2 (`scripts/api-lock.test.ts`, run in `mise run check` and Linux CI) uses
 //! the TypeScript compiler to verify backwards compatibility against
 //! `api/released/`.
 
@@ -89,7 +89,7 @@ fn api_baseline_matches_generated() {
     let mut stale = Vec::new();
     for (name, current) in [("gpui-kit.d.ts", current_gpui_kit_dts()), ("ktrlr.d.ts", current_ktrlr_dts()), ("ktrlr-ui.d.ts", current_ktrlr_ui_dts())] {
         let path = api_dir.join(name);
-        let committed = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("missing {} ({e}); run `just api-update`", path.display())).replace("\r\n", "\n");
+        let committed = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("missing {} ({e}); run `mise run api-update`", path.display())).replace("\r\n", "\n");
         if strip_comments(&committed) != strip_comments(&current) {
             stale.push(name);
         }
@@ -97,7 +97,7 @@ fn api_baseline_matches_generated() {
     assert!(
         stale.is_empty(),
         "Mod API baseline in api/ is out of date ({}).\n\
-         Run `just api-update` to regenerate api/ so the change appears in the PR diff.",
+         Run `mise run api-update` to regenerate api/ so the change appears in the PR diff.",
         stale.join(", ")
     );
 }
@@ -111,9 +111,9 @@ fn comment_only_edit_matches_gate_one() {
     assert_ne!(strip_comments(a), strip_comments(c));
 }
 
-/// Regenerates `api/gpui-kit.d.ts` and `api/ktrlr.d.ts`. Invoked by `just api-update`.
+/// Regenerates `api/gpui-kit.d.ts` and `api/ktrlr.d.ts`. Invoked by `mise run api-update`.
 #[test]
-#[ignore = "writes api/ baseline files; run via `just api-update`"]
+#[ignore = "writes api/ baseline files; run via `mise run api-update`"]
 fn update_api_baseline() {
     let api_dir = repo_root().join("api");
     std::fs::create_dir_all(&api_dir).expect("create api/");
@@ -125,7 +125,7 @@ fn update_api_baseline() {
 
 /// Advances the locked compatibility floor in `api/released/` (requires Can's OK).
 #[test]
-#[ignore = "writes api/released/ compatibility floor; run via `just api-bless` only with Can's OK"]
+#[ignore = "writes api/released/ compatibility floor; run via `mise run api-bless` only with Can's OK"]
 fn bless_api_baseline() {
     let api_dir = repo_root().join("api");
     let released_dir = api_dir.join("released");

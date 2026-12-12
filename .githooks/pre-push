@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Refuses a push whose CHANGELOG.md changed a released version's entry
 # (scripts/changelog.ts), a push from a checkout that rustfmt would change
-# (just fmt-check), or one that breaks a cheap guard its changed paths touch
-# (scripts/prepush-guards.ts: notices, mod API lock). The `just` recipes point
-# core.hooksPath here.
+# (mise run fmt-check), or one that breaks a cheap guard its changed paths touch
+# (scripts/prepush-guards.ts: notices, mod API lock). The mise tasks point
+# core.hooksPath here (git-setup in mise.toml).
 set -euo pipefail
 
 # It checks the working tree, not the pushed commits: format before you commit.
-if command -v just >/dev/null && ! just fmt-check >/dev/null 2>&1; then
-  echo "pre-push: rustfmt would change files; run \`just fmt\`, commit, and push again" >&2
+if command -v mise >/dev/null && ! mise run fmt-check >/dev/null 2>&1; then
+  echo "pre-push: rustfmt would change files; run \`mise run fmt\`, commit, and push again" >&2
   exit 1
 fi
 

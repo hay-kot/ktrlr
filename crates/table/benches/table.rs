@@ -1,5 +1,5 @@
-//! The table's speed and memory on generated files: `just table-bench` (all sizes) or
-//! `just table-bench 1k,100k` (some). Fixtures are written to a temporary folder and removed after; none is committed.
+//! The table's speed and memory on generated files: `mise run table-bench` (all sizes) or
+//! `mise run table-bench 1k,100k` (some). Fixtures are written to a temporary folder and removed after; none is committed.
 //! Prints one Markdown table, the rows of the results doc (.hive/research/2026-12-11-csv-viewer-bench.md).
 
 use std::io::{BufWriter, Write};

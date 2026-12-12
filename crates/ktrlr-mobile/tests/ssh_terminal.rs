@@ -3,7 +3,7 @@
 //! first terminal, carries keys and frames, and closes with the last terminal. Waits are on conditions, never on time.
 //!
 //! It needs the pinned `hc` (`KTRLR_POKE_HC`, else under the home folder) and a built `ktrl` (`KTRLR_TEST_KTRL`, else
-//! `target/debug/ktrl` of this checkout: `just cargo build -p ktrl`).
+//! `target/debug/ktrl` of this checkout: `mise run cargo build -p ktrl`).
 
 mod support;
 use support::ktrl_process::KtrlProcess;
@@ -44,7 +44,7 @@ fn pinned_hc() -> PathBuf {
 
 fn ktrl() -> PathBuf {
     let ktrl = std::env::var_os("KTRLR_TEST_KTRL").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/ktrl"));
-    assert!(ktrl.exists(), "no ktrl at {}: run `just cargo build -p ktrl`, or set KTRLR_TEST_KTRL", ktrl.display());
+    assert!(ktrl.exists(), "no ktrl at {}: run `mise run cargo build -p ktrl`, or set KTRLR_TEST_KTRL", ktrl.display());
     ktrl
 }
 

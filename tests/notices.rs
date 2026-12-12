@@ -87,7 +87,7 @@ fn third_party_notices_are_current_and_complete() {
             for path in component["files"].as_array().unwrap() {
                 let path = path.as_str().unwrap();
                 inputs.insert(path);
-                assert!(notices.contains(read(path).trim()), "{path} missing from {output}; run just notices");
+                assert!(notices.contains(read(path).trim()), "{path} missing from {output}; run mise run notices");
             }
         }
         for path in inputs {
@@ -100,7 +100,7 @@ fn third_party_notices_are_current_and_complete() {
                 content
             };
             let hash = format!("{:x}", Sha256::digest(content.as_bytes()));
-            assert!(notices.lines().any(|line| line == format!("Input-SHA256: {hash} {path}")), "{path} changed; review licenses and run just notices ({output})");
+            assert!(notices.lines().any(|line| line == format!("Input-SHA256: {hash} {path}")), "{path} changed; review licenses and run mise run notices ({output})");
         }
         for text in expected {
             assert!(notices.contains(text), "{output} lacks {text}");
