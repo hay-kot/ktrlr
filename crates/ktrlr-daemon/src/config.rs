@@ -104,7 +104,9 @@ pub struct AgentWiring {
 }
 
 /// What each agent program can be given per session: claude takes both through one plugin, codex only the MCP server
-/// (its skills come from files in the checkout), pi only skills (its MCP servers come from its own config). The ACP
+/// (its skills come from files in the checkout), pi only skills. pi has MCP built in (checked on pi 1.8.0), but it reads
+/// servers only from `~/.pi/agent/mcp.json` or a trusted project's `.pi/mcp.json`, with no flag for one run, and ktrlr
+/// never writes either. The ACP
 /// agents take the MCP server in `session/new`, so only in the conversation view: their CLIs add none from flags.
 pub const WIRABLE: [(&str, AgentWiring); 6] = [
     ("claude", AgentWiring { mcp: true, skills: true }),
