@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +9,10 @@ import { AREAS, CHECKED_FROM, drifted, driftMessage, git, keepNewLinesUnreleased
 // (4192cac5, b2af822e, 97aa9798, 0b2a7d72, 808391a9) before this check, and
 // sessions twice after it (4f0969cb, 1d98b9b7), which is why the merge driver
 // and the pre-push hook exist.
+
+// The rebase fixtures run git and the script several times each. Under the gate's
+// load one took 5.7 s and failed on bun's 5 s default.
+setDefaultTimeout(60_000);
 
 const root = new URL("..", import.meta.url).pathname;
 const script = join(root, "scripts/changelog.ts");
