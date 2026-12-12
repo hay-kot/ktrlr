@@ -68,6 +68,10 @@ pub struct LiveSessions {
     pub(crate) diff: BTreeMap<String, String>,
     /// Each session's pull request by session id, as the pull request thread last read it.
     pub(crate) pr: BTreeMap<String, sessions::pr::PullRequest>,
+    /// Each session's ship settings, draft and fix rounds by session id, as `ship` last resolved them.
+    pub(crate) ship: BTreeMap<String, sessions::ship::ShipState>,
+    /// The remote each session in `ship` was resolved for, so a config edit can resolve it again without git.
+    pub(crate) ship_remotes: BTreeMap<String, String>,
     /// The watcher has applied a snapshot from core, so `terminals` is current.
     loaded: bool,
 }
@@ -127,6 +131,7 @@ pub(crate) fn view(state: &State, session: &Session) -> SessionView {
     let mut view = SessionView::new(record, git::branch(Path::new(&session.path)), terminals);
     view.git = state.live.git.get(&session.id).cloned();
     view.pr = state.live.pr.get(&session.id).cloned();
+    view.ship = state.live.ship.get(&session.id).cloned();
     if AgentView::of(&session.props) == AgentView::Conversation {
         view.status = state.conversations.session_status(&session.id).map(str::to_owned);
     }
@@ -397,6 +402,8 @@ fn refresh_pr_status(inner: &Arc<Inner>) {
         };
         read.push((s, found));
     }
+    let remotes: BTreeMap<String, String> = read.iter().map(|(s, _)| (s.id.clone(), crate::ship::remote_of(s))).collect();
+    let config = lock(&inner.config).clone();
     let mut hosts: Vec<Option<String>> = Vec::new();
     for (_, host, _) in &on_github {
         if !hosts.contains(host) {
@@ -417,6 +424,7 @@ fn refresh_pr_status(inner: &Arc<Inner>) {
     }
     let mut state = inner.state();
     state.live.pr.retain(|id, _| read.iter().any(|(s, _)| &s.id == id));
+    crate::ship::retain(&mut state, |id| read.iter().any(|(s, _)| s.id == id));
     for (listed, found) in read {
         // Re-read under the lock: a delete or recycle while the forge ran must not bring the session back in an event.
         let Ok(session) = state.sessions.get(&listed.id) else {
@@ -434,6 +442,9 @@ fn refresh_pr_status(inner: &Arc<Inner>) {
                 state.live.pr.remove(&session.id);
             }
             None => {}
+        }
+        if let Some(remote) = remotes.get(&session.id) {
+            crate::ship::refresh(&mut state, &config, &session.id, remote);
         }
         if matches!(session.state, SessionState::Active | SessionState::Stopped) {
             publish(&mut state, &session, "session.updated");

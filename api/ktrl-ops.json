@@ -48501,6 +48501,24 @@
               }
             ]
           },
+          "ConflictMode": {
+            "description": "What happens when the pull request conflicts with its base.",
+            "oneOf": [
+              {
+                "enum": [
+                  "off",
+                  "notify",
+                  "agent"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "catch_up",
+                "description": "Catch the branch up with the base; a clash goes to the agent.",
+                "type": "string"
+              }
+            ]
+          },
           "MatchedRule": {
             "properties": {
               "index": {
@@ -48518,6 +48536,26 @@
               "pattern"
             ],
             "type": "object"
+          },
+          "OpenMode": {
+            "description": "Opening the pull request.",
+            "oneOf": [
+              {
+                "const": "off",
+                "description": "No pull request step; a pull request opened by hand still shows.",
+                "type": "string"
+              },
+              {
+                "const": "ask",
+                "description": "Offer \"Open pull request\" once the branch is pushed; the person reads and edits the agent's draft first.",
+                "type": "string"
+              },
+              {
+                "const": "auto",
+                "description": "Open it when the agent's draft arrives for a pushed branch with no pull request.",
+                "type": "string"
+              }
+            ]
           },
           "ResolvedAgent": {
             "properties": {
@@ -48564,6 +48602,104 @@
               "name"
             ],
             "type": "object"
+          },
+          "ShipLayer": {
+            "additionalProperties": false,
+            "description": "One layer of ship settings, as daemon.json, a rule or a session override writes it.",
+            "properties": {
+              "draft": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "max_fix_rounds": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "open": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/OpenMode"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "watch": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/WatchLayer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "WatchLayer": {
+            "additionalProperties": false,
+            "properties": {
+              "checks": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/WatchMode"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "conflicts": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ConflictMode"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "reviews": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/WatchMode"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "WatchMode": {
+            "description": "What happens when failing checks or new review comments show up.",
+            "oneOf": [
+              {
+                "enum": [
+                  "off"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "notify",
+                "description": "A notification for the person.",
+                "type": "string"
+              },
+              {
+                "const": "agent",
+                "description": "A message to the session's agent, which fixes and pushes.",
+                "type": "string"
+              }
+            ]
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -48612,6 +48748,10 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "ship": {
+            "$ref": "#/$defs/ShipLayer",
+            "description": "The matching rules' `ship` keys, merged; daemon.json's own `ship` and a session's override are not in it."
           },
           "terminals": {
             "description": "None: no matching rule sets terminals, so session.create's own or the default shell apply.",
@@ -50716,6 +50856,24 @@
               }
             ]
           },
+          "ConflictMode": {
+            "description": "What happens when the pull request conflicts with its base.",
+            "oneOf": [
+              {
+                "enum": [
+                  "off",
+                  "notify",
+                  "agent"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "catch_up",
+                "description": "Catch the branch up with the base; a clash goes to the agent.",
+                "type": "string"
+              }
+            ]
+          },
           "ContextUse": {
             "description": "How much of its context window an agent has used.",
             "properties": {
@@ -50972,6 +51130,42 @@
                 "type": "string"
               }
             ]
+          },
+          "OpenMode": {
+            "description": "Opening the pull request.",
+            "oneOf": [
+              {
+                "const": "off",
+                "description": "No pull request step; a pull request opened by hand still shows.",
+                "type": "string"
+              },
+              {
+                "const": "ask",
+                "description": "Offer \"Open pull request\" once the branch is pushed; the person reads and edits the agent's draft first.",
+                "type": "string"
+              },
+              {
+                "const": "auto",
+                "description": "Open it when the agent's draft arrives for a pushed branch with no pull request.",
+                "type": "string"
+              }
+            ]
+          },
+          "PrDraft": {
+            "description": "The pull request title and body the session's agent drafted, kept by the daemon until the pull request opens.",
+            "properties": {
+              "body": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "title",
+              "body"
+            ],
+            "type": "object"
           },
           "PullRequest": {
             "properties": {
@@ -51330,6 +51524,17 @@
                   "null"
                 ]
               },
+              "ship": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShipState"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The ship settings that apply to the session (daemon.json, its rules and its own override) with the agent's pull request draft, as the pull request thread last resolved them. None for a chat and before the first read."
+              },
               "slug": {
                 "description": "The name as a slug: unique among active and stopped sessions.",
                 "type": "string"
@@ -51396,6 +51601,60 @@
             ],
             "type": "object"
           },
+          "ShipState": {
+            "description": "What a session view says about shipping its branch.",
+            "properties": {
+              "checks": {
+                "$ref": "#/$defs/WatchMode"
+              },
+              "conflicts": {
+                "$ref": "#/$defs/ConflictMode"
+              },
+              "draft": {
+                "description": "Open pull requests as drafts.",
+                "type": "boolean"
+              },
+              "draft_pr": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/PrDraft"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The agent's draft, until the pull request opens."
+              },
+              "fix_rounds": {
+                "default": 0,
+                "description": "Messages sent to the agent about the current pull request.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "max_fix_rounds": {
+                "description": "Messages to the agent per pull request before the daemon stops and notifies the person instead.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "open": {
+                "$ref": "#/$defs/OpenMode"
+              },
+              "reviews": {
+                "$ref": "#/$defs/WatchMode"
+              }
+            },
+            "required": [
+              "open",
+              "draft",
+              "checks",
+              "reviews",
+              "conflicts",
+              "max_fix_rounds"
+            ],
+            "type": "object"
+          },
           "State": {
             "oneOf": [
               {
@@ -51433,6 +51692,27 @@
           "Timestamp": {
             "format": "date-time",
             "type": "string"
+          },
+          "WatchMode": {
+            "description": "What happens when failing checks or new review comments show up.",
+            "oneOf": [
+              {
+                "enum": [
+                  "off"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "notify",
+                "description": "A notification for the person.",
+                "type": "string"
+              },
+              {
+                "const": "agent",
+                "description": "A message to the session's agent, which fixes and pushes.",
+                "type": "string"
+              }
+            ]
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -51605,6 +51885,24 @@
       "name": "session.list",
       "output_schema": {
         "$defs": {
+          "ConflictMode": {
+            "description": "What happens when the pull request conflicts with its base.",
+            "oneOf": [
+              {
+                "enum": [
+                  "off",
+                  "notify",
+                  "agent"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "catch_up",
+                "description": "Catch the branch up with the base; a clash goes to the agent.",
+                "type": "string"
+              }
+            ]
+          },
           "ContextUse": {
             "description": "How much of its context window an agent has used.",
             "properties": {
@@ -51946,6 +52244,42 @@
               }
             ]
           },
+          "OpenMode": {
+            "description": "Opening the pull request.",
+            "oneOf": [
+              {
+                "const": "off",
+                "description": "No pull request step; a pull request opened by hand still shows.",
+                "type": "string"
+              },
+              {
+                "const": "ask",
+                "description": "Offer \"Open pull request\" once the branch is pushed; the person reads and edits the agent's draft first.",
+                "type": "string"
+              },
+              {
+                "const": "auto",
+                "description": "Open it when the agent's draft arrives for a pushed branch with no pull request.",
+                "type": "string"
+              }
+            ]
+          },
+          "PrDraft": {
+            "description": "The pull request title and body the session's agent drafted, kept by the daemon until the pull request opens.",
+            "properties": {
+              "body": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "title",
+              "body"
+            ],
+            "type": "object"
+          },
           "PullRequest": {
             "properties": {
               "additions": {
@@ -52236,6 +52570,17 @@
                   "null"
                 ]
               },
+              "ship": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShipState"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The ship settings that apply to the session (daemon.json, its rules and its own override) with the agent's pull request draft, as the pull request thread last resolved them. None for a chat and before the first read."
+              },
               "slug": {
                 "description": "The name as a slug: unique among active and stopped sessions.",
                 "type": "string"
@@ -52302,6 +52647,60 @@
             ],
             "type": "object"
           },
+          "ShipState": {
+            "description": "What a session view says about shipping its branch.",
+            "properties": {
+              "checks": {
+                "$ref": "#/$defs/WatchMode"
+              },
+              "conflicts": {
+                "$ref": "#/$defs/ConflictMode"
+              },
+              "draft": {
+                "description": "Open pull requests as drafts.",
+                "type": "boolean"
+              },
+              "draft_pr": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/PrDraft"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The agent's draft, until the pull request opens."
+              },
+              "fix_rounds": {
+                "default": 0,
+                "description": "Messages sent to the agent about the current pull request.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "max_fix_rounds": {
+                "description": "Messages to the agent per pull request before the daemon stops and notifies the person instead.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "open": {
+                "$ref": "#/$defs/OpenMode"
+              },
+              "reviews": {
+                "$ref": "#/$defs/WatchMode"
+              }
+            },
+            "required": [
+              "open",
+              "draft",
+              "checks",
+              "reviews",
+              "conflicts",
+              "max_fix_rounds"
+            ],
+            "type": "object"
+          },
           "State": {
             "oneOf": [
               {
@@ -52339,6 +52738,27 @@
           "Timestamp": {
             "format": "date-time",
             "type": "string"
+          },
+          "WatchMode": {
+            "description": "What happens when failing checks or new review comments show up.",
+            "oneOf": [
+              {
+                "enum": [
+                  "off"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "notify",
+                "description": "A notification for the person.",
+                "type": "string"
+              },
+              {
+                "const": "agent",
+                "description": "A message to the session's agent, which fixes and pushes.",
+                "type": "string"
+              }
+            ]
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -52476,6 +52896,24 @@
       "name": "session.open",
       "output_schema": {
         "$defs": {
+          "ConflictMode": {
+            "description": "What happens when the pull request conflicts with its base.",
+            "oneOf": [
+              {
+                "enum": [
+                  "off",
+                  "notify",
+                  "agent"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "catch_up",
+                "description": "Catch the branch up with the base; a clash goes to the agent.",
+                "type": "string"
+              }
+            ]
+          },
           "ContextUse": {
             "description": "How much of its context window an agent has used.",
             "properties": {
@@ -52733,6 +53171,26 @@
               }
             ]
           },
+          "OpenMode": {
+            "description": "Opening the pull request.",
+            "oneOf": [
+              {
+                "const": "off",
+                "description": "No pull request step; a pull request opened by hand still shows.",
+                "type": "string"
+              },
+              {
+                "const": "ask",
+                "description": "Offer \"Open pull request\" once the branch is pushed; the person reads and edits the agent's draft first.",
+                "type": "string"
+              },
+              {
+                "const": "auto",
+                "description": "Open it when the agent's draft arrives for a pushed branch with no pull request.",
+                "type": "string"
+              }
+            ]
+          },
           "OpenedConversation": {
             "description": "An agent `session.open` started in the conversation view.",
             "properties": {
@@ -52744,6 +53202,22 @@
                 ]
               }
             },
+            "type": "object"
+          },
+          "PrDraft": {
+            "description": "The pull request title and body the session's agent drafted, kept by the daemon until the pull request opens.",
+            "properties": {
+              "body": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "title",
+              "body"
+            ],
             "type": "object"
           },
           "PullRequest": {
@@ -53036,6 +53510,17 @@
                   "null"
                 ]
               },
+              "ship": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShipState"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The ship settings that apply to the session (daemon.json, its rules and its own override) with the agent's pull request draft, as the pull request thread last resolved them. None for a chat and before the first read."
+              },
               "slug": {
                 "description": "The name as a slug: unique among active and stopped sessions.",
                 "type": "string"
@@ -53102,6 +53587,60 @@
             ],
             "type": "object"
           },
+          "ShipState": {
+            "description": "What a session view says about shipping its branch.",
+            "properties": {
+              "checks": {
+                "$ref": "#/$defs/WatchMode"
+              },
+              "conflicts": {
+                "$ref": "#/$defs/ConflictMode"
+              },
+              "draft": {
+                "description": "Open pull requests as drafts.",
+                "type": "boolean"
+              },
+              "draft_pr": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/PrDraft"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The agent's draft, until the pull request opens."
+              },
+              "fix_rounds": {
+                "default": 0,
+                "description": "Messages sent to the agent about the current pull request.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "max_fix_rounds": {
+                "description": "Messages to the agent per pull request before the daemon stops and notifies the person instead.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "open": {
+                "$ref": "#/$defs/OpenMode"
+              },
+              "reviews": {
+                "$ref": "#/$defs/WatchMode"
+              }
+            },
+            "required": [
+              "open",
+              "draft",
+              "checks",
+              "reviews",
+              "conflicts",
+              "max_fix_rounds"
+            ],
+            "type": "object"
+          },
           "State": {
             "oneOf": [
               {
@@ -53139,6 +53678,27 @@
           "Timestamp": {
             "format": "date-time",
             "type": "string"
+          },
+          "WatchMode": {
+            "description": "What happens when failing checks or new review comments show up.",
+            "oneOf": [
+              {
+                "enum": [
+                  "off"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "notify",
+                "description": "A notification for the person.",
+                "type": "string"
+              },
+              {
+                "const": "agent",
+                "description": "A message to the session's agent, which fixes and pushes.",
+                "type": "string"
+              }
+            ]
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -53400,6 +53960,24 @@
       "name": "session.recycle",
       "output_schema": {
         "$defs": {
+          "ConflictMode": {
+            "description": "What happens when the pull request conflicts with its base.",
+            "oneOf": [
+              {
+                "enum": [
+                  "off",
+                  "notify",
+                  "agent"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "catch_up",
+                "description": "Catch the branch up with the base; a clash goes to the agent.",
+                "type": "string"
+              }
+            ]
+          },
           "ContextUse": {
             "description": "How much of its context window an agent has used.",
             "properties": {
@@ -53657,6 +54235,42 @@
               }
             ]
           },
+          "OpenMode": {
+            "description": "Opening the pull request.",
+            "oneOf": [
+              {
+                "const": "off",
+                "description": "No pull request step; a pull request opened by hand still shows.",
+                "type": "string"
+              },
+              {
+                "const": "ask",
+                "description": "Offer \"Open pull request\" once the branch is pushed; the person reads and edits the agent's draft first.",
+                "type": "string"
+              },
+              {
+                "const": "auto",
+                "description": "Open it when the agent's draft arrives for a pushed branch with no pull request.",
+                "type": "string"
+              }
+            ]
+          },
+          "PrDraft": {
+            "description": "The pull request title and body the session's agent drafted, kept by the daemon until the pull request opens.",
+            "properties": {
+              "body": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "title",
+              "body"
+            ],
+            "type": "object"
+          },
           "PullRequest": {
             "properties": {
               "additions": {
@@ -53848,6 +54462,60 @@
             ],
             "type": "object"
           },
+          "ShipState": {
+            "description": "What a session view says about shipping its branch.",
+            "properties": {
+              "checks": {
+                "$ref": "#/$defs/WatchMode"
+              },
+              "conflicts": {
+                "$ref": "#/$defs/ConflictMode"
+              },
+              "draft": {
+                "description": "Open pull requests as drafts.",
+                "type": "boolean"
+              },
+              "draft_pr": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/PrDraft"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The agent's draft, until the pull request opens."
+              },
+              "fix_rounds": {
+                "default": 0,
+                "description": "Messages sent to the agent about the current pull request.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "max_fix_rounds": {
+                "description": "Messages to the agent per pull request before the daemon stops and notifies the person instead.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "open": {
+                "$ref": "#/$defs/OpenMode"
+              },
+              "reviews": {
+                "$ref": "#/$defs/WatchMode"
+              }
+            },
+            "required": [
+              "open",
+              "draft",
+              "checks",
+              "reviews",
+              "conflicts",
+              "max_fix_rounds"
+            ],
+            "type": "object"
+          },
           "State": {
             "oneOf": [
               {
@@ -53885,6 +54553,27 @@
           "Timestamp": {
             "format": "date-time",
             "type": "string"
+          },
+          "WatchMode": {
+            "description": "What happens when failing checks or new review comments show up.",
+            "oneOf": [
+              {
+                "enum": [
+                  "off"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "notify",
+                "description": "A notification for the person.",
+                "type": "string"
+              },
+              {
+                "const": "agent",
+                "description": "A message to the session's agent, which fixes and pushes.",
+                "type": "string"
+              }
+            ]
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -53985,6 +54674,17 @@
               "string",
               "null"
             ]
+          },
+          "ship": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShipState"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The ship settings that apply to the session (daemon.json, its rules and its own override) with the agent's pull request draft, as the pull request thread last resolved them. None for a chat and before the first read."
           },
           "slug": {
             "description": "The name as a slug: unique among active and stopped sessions.",
@@ -54276,6 +54976,282 @@
       "toolset": "sessions"
     },
     {
+      "effect": "write",
+      "guidance": "Without settings, answer what applies to the session: `ship` in daemon.json on the session's machine, then each matching rule's `ship`, then the session's own. Each setting given becomes the session's own and outlasts restarts; reset drops the session's own first. open: off (no step), ask (offer Open pull request once the branch is pushed) or auto (open it when the agent's draft arrives). checks and reviews: off, notify (a notification) or agent (a message to the session's agent). conflicts also takes catch_up (catch the branch up; a clash goes to the agent). max_fix_rounds caps the agent messages per pull request; past it the person gets a notification. Everything is off by default.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "checks": {
+            "description": "Failing checks: off, notify or agent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "conflicts": {
+            "description": "A conflict with the base: off, notify, catch_up or agent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "draft": {
+            "description": "Open pull requests as drafts: true or false.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "max_fix_rounds": {
+            "description": "Messages to the agent per pull request before the daemon asks the person instead.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "open": {
+            "description": "Opening the pull request: off, ask or auto.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reset": {
+            "description": "Drop the session's own settings first, so daemon.json and its rules apply again.",
+            "type": "boolean"
+          },
+          "reviews": {
+            "description": "New review comments: off, notify or agent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session": {
+            "description": "The session's id (`box/s-1a2b` for another machine's), or an active or stopped session's name or slug.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session"
+        ],
+        "title": "SessionShipIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "session.ship",
+      "output_schema": {
+        "$defs": {
+          "ConflictMode": {
+            "description": "What happens when the pull request conflicts with its base.",
+            "oneOf": [
+              {
+                "enum": [
+                  "off",
+                  "notify",
+                  "agent"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "catch_up",
+                "description": "Catch the branch up with the base; a clash goes to the agent.",
+                "type": "string"
+              }
+            ]
+          },
+          "OpenMode": {
+            "description": "Opening the pull request.",
+            "oneOf": [
+              {
+                "const": "off",
+                "description": "No pull request step; a pull request opened by hand still shows.",
+                "type": "string"
+              },
+              {
+                "const": "ask",
+                "description": "Offer \"Open pull request\" once the branch is pushed; the person reads and edits the agent's draft first.",
+                "type": "string"
+              },
+              {
+                "const": "auto",
+                "description": "Open it when the agent's draft arrives for a pushed branch with no pull request.",
+                "type": "string"
+              }
+            ]
+          },
+          "ShipLayer": {
+            "additionalProperties": false,
+            "description": "One layer of ship settings, as daemon.json, a rule or a session override writes it.",
+            "properties": {
+              "draft": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "max_fix_rounds": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "open": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/OpenMode"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "watch": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/WatchLayer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "ShipSettings": {
+            "description": "The settings that apply to one session, every layer merged.",
+            "properties": {
+              "checks": {
+                "$ref": "#/$defs/WatchMode"
+              },
+              "conflicts": {
+                "$ref": "#/$defs/ConflictMode"
+              },
+              "draft": {
+                "description": "Open pull requests as drafts.",
+                "type": "boolean"
+              },
+              "max_fix_rounds": {
+                "description": "Messages to the agent per pull request before the daemon stops and notifies the person instead.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "open": {
+                "$ref": "#/$defs/OpenMode"
+              },
+              "reviews": {
+                "$ref": "#/$defs/WatchMode"
+              }
+            },
+            "required": [
+              "open",
+              "draft",
+              "checks",
+              "reviews",
+              "conflicts",
+              "max_fix_rounds"
+            ],
+            "type": "object"
+          },
+          "WatchLayer": {
+            "additionalProperties": false,
+            "properties": {
+              "checks": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/WatchMode"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "conflicts": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ConflictMode"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "reviews": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/WatchMode"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "WatchMode": {
+            "description": "What happens when failing checks or new review comments show up.",
+            "oneOf": [
+              {
+                "enum": [
+                  "off"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "notify",
+                "description": "A notification for the person.",
+                "type": "string"
+              },
+              {
+                "const": "agent",
+                "description": "A message to the session's agent, which fixes and pushes.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "type": "string"
+          },
+          "own": {
+            "$ref": "#/$defs/ShipLayer",
+            "description": "The session's own settings; empty when it follows daemon.json and its rules."
+          },
+          "repo": {
+            "description": "The canonical `owner/repo` the rules matched; empty for a checkout with no remote.",
+            "type": "string"
+          },
+          "session": {
+            "type": "string"
+          },
+          "ship": {
+            "$ref": "#/$defs/ShipSettings",
+            "description": "What applies now: daemon.json's `ship`, then the matching rules', then the session's own."
+          }
+        },
+        "required": [
+          "machine",
+          "session",
+          "repo",
+          "ship",
+          "own"
+        ],
+        "title": "SessionShipOut",
+        "type": "object"
+      },
+      "summary": "Show or set how ktrlr opens and watches a session's pull request",
+      "toolset": "sessions"
+    },
+    {
       "effect": "read",
       "guidance": "Answer with the session as session.list shows it. Without session, read the caller's own session (the one its KTRLR_SESSION names), else the session whose checkout holds cwd, a folder on this machine; ktrl fills cwd with its working directory. With neither, or no session there, answer invalid.",
       "input_schema": {
@@ -54303,6 +55279,24 @@
       "name": "session.show",
       "output_schema": {
         "$defs": {
+          "ConflictMode": {
+            "description": "What happens when the pull request conflicts with its base.",
+            "oneOf": [
+              {
+                "enum": [
+                  "off",
+                  "notify",
+                  "agent"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "catch_up",
+                "description": "Catch the branch up with the base; a clash goes to the agent.",
+                "type": "string"
+              }
+            ]
+          },
           "ContextUse": {
             "description": "How much of its context window an agent has used.",
             "properties": {
@@ -54560,6 +55554,42 @@
               }
             ]
           },
+          "OpenMode": {
+            "description": "Opening the pull request.",
+            "oneOf": [
+              {
+                "const": "off",
+                "description": "No pull request step; a pull request opened by hand still shows.",
+                "type": "string"
+              },
+              {
+                "const": "ask",
+                "description": "Offer \"Open pull request\" once the branch is pushed; the person reads and edits the agent's draft first.",
+                "type": "string"
+              },
+              {
+                "const": "auto",
+                "description": "Open it when the agent's draft arrives for a pushed branch with no pull request.",
+                "type": "string"
+              }
+            ]
+          },
+          "PrDraft": {
+            "description": "The pull request title and body the session's agent drafted, kept by the daemon until the pull request opens.",
+            "properties": {
+              "body": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "title",
+              "body"
+            ],
+            "type": "object"
+          },
           "PullRequest": {
             "properties": {
               "additions": {
@@ -54751,6 +55781,60 @@
             ],
             "type": "object"
           },
+          "ShipState": {
+            "description": "What a session view says about shipping its branch.",
+            "properties": {
+              "checks": {
+                "$ref": "#/$defs/WatchMode"
+              },
+              "conflicts": {
+                "$ref": "#/$defs/ConflictMode"
+              },
+              "draft": {
+                "description": "Open pull requests as drafts.",
+                "type": "boolean"
+              },
+              "draft_pr": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/PrDraft"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The agent's draft, until the pull request opens."
+              },
+              "fix_rounds": {
+                "default": 0,
+                "description": "Messages sent to the agent about the current pull request.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "max_fix_rounds": {
+                "description": "Messages to the agent per pull request before the daemon stops and notifies the person instead.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "open": {
+                "$ref": "#/$defs/OpenMode"
+              },
+              "reviews": {
+                "$ref": "#/$defs/WatchMode"
+              }
+            },
+            "required": [
+              "open",
+              "draft",
+              "checks",
+              "reviews",
+              "conflicts",
+              "max_fix_rounds"
+            ],
+            "type": "object"
+          },
           "State": {
             "oneOf": [
               {
@@ -54788,6 +55872,27 @@
           "Timestamp": {
             "format": "date-time",
             "type": "string"
+          },
+          "WatchMode": {
+            "description": "What happens when failing checks or new review comments show up.",
+            "oneOf": [
+              {
+                "enum": [
+                  "off"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "notify",
+                "description": "A notification for the person.",
+                "type": "string"
+              },
+              {
+                "const": "agent",
+                "description": "A message to the session's agent, which fixes and pushes.",
+                "type": "string"
+              }
+            ]
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -54888,6 +55993,17 @@
               "string",
               "null"
             ]
+          },
+          "ship": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShipState"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The ship settings that apply to the session (daemon.json, its rules and its own override) with the agent's pull request draft, as the pull request thread last resolved them. None for a chat and before the first read."
           },
           "slug": {
             "description": "The name as a slug: unique among active and stopped sessions.",
@@ -54980,6 +56096,24 @@
       "name": "session.start",
       "output_schema": {
         "$defs": {
+          "ConflictMode": {
+            "description": "What happens when the pull request conflicts with its base.",
+            "oneOf": [
+              {
+                "enum": [
+                  "off",
+                  "notify",
+                  "agent"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "catch_up",
+                "description": "Catch the branch up with the base; a clash goes to the agent.",
+                "type": "string"
+              }
+            ]
+          },
           "ContextUse": {
             "description": "How much of its context window an agent has used.",
             "properties": {
@@ -55237,6 +56371,42 @@
               }
             ]
           },
+          "OpenMode": {
+            "description": "Opening the pull request.",
+            "oneOf": [
+              {
+                "const": "off",
+                "description": "No pull request step; a pull request opened by hand still shows.",
+                "type": "string"
+              },
+              {
+                "const": "ask",
+                "description": "Offer \"Open pull request\" once the branch is pushed; the person reads and edits the agent's draft first.",
+                "type": "string"
+              },
+              {
+                "const": "auto",
+                "description": "Open it when the agent's draft arrives for a pushed branch with no pull request.",
+                "type": "string"
+              }
+            ]
+          },
+          "PrDraft": {
+            "description": "The pull request title and body the session's agent drafted, kept by the daemon until the pull request opens.",
+            "properties": {
+              "body": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "title",
+              "body"
+            ],
+            "type": "object"
+          },
           "PullRequest": {
             "properties": {
               "additions": {
@@ -55428,6 +56598,60 @@
             ],
             "type": "object"
           },
+          "ShipState": {
+            "description": "What a session view says about shipping its branch.",
+            "properties": {
+              "checks": {
+                "$ref": "#/$defs/WatchMode"
+              },
+              "conflicts": {
+                "$ref": "#/$defs/ConflictMode"
+              },
+              "draft": {
+                "description": "Open pull requests as drafts.",
+                "type": "boolean"
+              },
+              "draft_pr": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/PrDraft"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The agent's draft, until the pull request opens."
+              },
+              "fix_rounds": {
+                "default": 0,
+                "description": "Messages sent to the agent about the current pull request.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "max_fix_rounds": {
+                "description": "Messages to the agent per pull request before the daemon stops and notifies the person instead.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "open": {
+                "$ref": "#/$defs/OpenMode"
+              },
+              "reviews": {
+                "$ref": "#/$defs/WatchMode"
+              }
+            },
+            "required": [
+              "open",
+              "draft",
+              "checks",
+              "reviews",
+              "conflicts",
+              "max_fix_rounds"
+            ],
+            "type": "object"
+          },
           "State": {
             "oneOf": [
               {
@@ -55465,6 +56689,27 @@
           "Timestamp": {
             "format": "date-time",
             "type": "string"
+          },
+          "WatchMode": {
+            "description": "What happens when failing checks or new review comments show up.",
+            "oneOf": [
+              {
+                "enum": [
+                  "off"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "notify",
+                "description": "A notification for the person.",
+                "type": "string"
+              },
+              {
+                "const": "agent",
+                "description": "A message to the session's agent, which fixes and pushes.",
+                "type": "string"
+              }
+            ]
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -55565,6 +56810,17 @@
               "string",
               "null"
             ]
+          },
+          "ship": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShipState"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The ship settings that apply to the session (daemon.json, its rules and its own override) with the agent's pull request draft, as the pull request thread last resolved them. None for a chat and before the first read."
           },
           "slug": {
             "description": "The name as a slug: unique among active and stopped sessions.",
@@ -55657,6 +56913,24 @@
       "name": "session.stop",
       "output_schema": {
         "$defs": {
+          "ConflictMode": {
+            "description": "What happens when the pull request conflicts with its base.",
+            "oneOf": [
+              {
+                "enum": [
+                  "off",
+                  "notify",
+                  "agent"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "catch_up",
+                "description": "Catch the branch up with the base; a clash goes to the agent.",
+                "type": "string"
+              }
+            ]
+          },
           "ContextUse": {
             "description": "How much of its context window an agent has used.",
             "properties": {
@@ -55914,6 +57188,42 @@
               }
             ]
           },
+          "OpenMode": {
+            "description": "Opening the pull request.",
+            "oneOf": [
+              {
+                "const": "off",
+                "description": "No pull request step; a pull request opened by hand still shows.",
+                "type": "string"
+              },
+              {
+                "const": "ask",
+                "description": "Offer \"Open pull request\" once the branch is pushed; the person reads and edits the agent's draft first.",
+                "type": "string"
+              },
+              {
+                "const": "auto",
+                "description": "Open it when the agent's draft arrives for a pushed branch with no pull request.",
+                "type": "string"
+              }
+            ]
+          },
+          "PrDraft": {
+            "description": "The pull request title and body the session's agent drafted, kept by the daemon until the pull request opens.",
+            "properties": {
+              "body": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "title",
+              "body"
+            ],
+            "type": "object"
+          },
           "PullRequest": {
             "properties": {
               "additions": {
@@ -56105,6 +57415,60 @@
             ],
             "type": "object"
           },
+          "ShipState": {
+            "description": "What a session view says about shipping its branch.",
+            "properties": {
+              "checks": {
+                "$ref": "#/$defs/WatchMode"
+              },
+              "conflicts": {
+                "$ref": "#/$defs/ConflictMode"
+              },
+              "draft": {
+                "description": "Open pull requests as drafts.",
+                "type": "boolean"
+              },
+              "draft_pr": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/PrDraft"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The agent's draft, until the pull request opens."
+              },
+              "fix_rounds": {
+                "default": 0,
+                "description": "Messages sent to the agent about the current pull request.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "max_fix_rounds": {
+                "description": "Messages to the agent per pull request before the daemon stops and notifies the person instead.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "open": {
+                "$ref": "#/$defs/OpenMode"
+              },
+              "reviews": {
+                "$ref": "#/$defs/WatchMode"
+              }
+            },
+            "required": [
+              "open",
+              "draft",
+              "checks",
+              "reviews",
+              "conflicts",
+              "max_fix_rounds"
+            ],
+            "type": "object"
+          },
           "State": {
             "oneOf": [
               {
@@ -56142,6 +57506,27 @@
           "Timestamp": {
             "format": "date-time",
             "type": "string"
+          },
+          "WatchMode": {
+            "description": "What happens when failing checks or new review comments show up.",
+            "oneOf": [
+              {
+                "enum": [
+                  "off"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "notify",
+                "description": "A notification for the person.",
+                "type": "string"
+              },
+              {
+                "const": "agent",
+                "description": "A message to the session's agent, which fixes and pushes.",
+                "type": "string"
+              }
+            ]
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -56242,6 +57627,17 @@
               "string",
               "null"
             ]
+          },
+          "ship": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShipState"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The ship settings that apply to the session (daemon.json, its rules and its own override) with the agent's pull request draft, as the pull request thread last resolved them. None for a chat and before the first read."
           },
           "slug": {
             "description": "The name as a slug: unique among active and stopped sessions.",
@@ -56371,6 +57767,24 @@
       "name": "session.switch",
       "output_schema": {
         "$defs": {
+          "ConflictMode": {
+            "description": "What happens when the pull request conflicts with its base.",
+            "oneOf": [
+              {
+                "enum": [
+                  "off",
+                  "notify",
+                  "agent"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "catch_up",
+                "description": "Catch the branch up with the base; a clash goes to the agent.",
+                "type": "string"
+              }
+            ]
+          },
           "ContextUse": {
             "description": "How much of its context window an agent has used.",
             "properties": {
@@ -56628,6 +58042,42 @@
               }
             ]
           },
+          "OpenMode": {
+            "description": "Opening the pull request.",
+            "oneOf": [
+              {
+                "const": "off",
+                "description": "No pull request step; a pull request opened by hand still shows.",
+                "type": "string"
+              },
+              {
+                "const": "ask",
+                "description": "Offer \"Open pull request\" once the branch is pushed; the person reads and edits the agent's draft first.",
+                "type": "string"
+              },
+              {
+                "const": "auto",
+                "description": "Open it when the agent's draft arrives for a pushed branch with no pull request.",
+                "type": "string"
+              }
+            ]
+          },
+          "PrDraft": {
+            "description": "The pull request title and body the session's agent drafted, kept by the daemon until the pull request opens.",
+            "properties": {
+              "body": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "title",
+              "body"
+            ],
+            "type": "object"
+          },
           "PullRequest": {
             "properties": {
               "additions": {
@@ -56819,6 +58269,60 @@
             ],
             "type": "object"
           },
+          "ShipState": {
+            "description": "What a session view says about shipping its branch.",
+            "properties": {
+              "checks": {
+                "$ref": "#/$defs/WatchMode"
+              },
+              "conflicts": {
+                "$ref": "#/$defs/ConflictMode"
+              },
+              "draft": {
+                "description": "Open pull requests as drafts.",
+                "type": "boolean"
+              },
+              "draft_pr": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/PrDraft"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The agent's draft, until the pull request opens."
+              },
+              "fix_rounds": {
+                "default": 0,
+                "description": "Messages sent to the agent about the current pull request.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "max_fix_rounds": {
+                "description": "Messages to the agent per pull request before the daemon stops and notifies the person instead.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "open": {
+                "$ref": "#/$defs/OpenMode"
+              },
+              "reviews": {
+                "$ref": "#/$defs/WatchMode"
+              }
+            },
+            "required": [
+              "open",
+              "draft",
+              "checks",
+              "reviews",
+              "conflicts",
+              "max_fix_rounds"
+            ],
+            "type": "object"
+          },
           "State": {
             "oneOf": [
               {
@@ -56886,6 +58390,27 @@
           "Timestamp": {
             "format": "date-time",
             "type": "string"
+          },
+          "WatchMode": {
+            "description": "What happens when failing checks or new review comments show up.",
+            "oneOf": [
+              {
+                "enum": [
+                  "off"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "notify",
+                "description": "A notification for the person.",
+                "type": "string"
+              },
+              {
+                "const": "agent",
+                "description": "A message to the session's agent, which fixes and pushes.",
+                "type": "string"
+              }
+            ]
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -56997,6 +58522,17 @@
               "string",
               "null"
             ]
+          },
+          "ship": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShipState"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The ship settings that apply to the session (daemon.json, its rules and its own override) with the agent's pull request draft, as the pull request thread last resolved them. None for a chat and before the first read."
           },
           "slug": {
             "description": "The name as a slug: unique among active and stopped sessions.",
@@ -57137,6 +58673,24 @@
       "name": "session.update",
       "output_schema": {
         "$defs": {
+          "ConflictMode": {
+            "description": "What happens when the pull request conflicts with its base.",
+            "oneOf": [
+              {
+                "enum": [
+                  "off",
+                  "notify",
+                  "agent"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "catch_up",
+                "description": "Catch the branch up with the base; a clash goes to the agent.",
+                "type": "string"
+              }
+            ]
+          },
           "ContextUse": {
             "description": "How much of its context window an agent has used.",
             "properties": {
@@ -57393,6 +58947,42 @@
                 "type": "string"
               }
             ]
+          },
+          "OpenMode": {
+            "description": "Opening the pull request.",
+            "oneOf": [
+              {
+                "const": "off",
+                "description": "No pull request step; a pull request opened by hand still shows.",
+                "type": "string"
+              },
+              {
+                "const": "ask",
+                "description": "Offer \"Open pull request\" once the branch is pushed; the person reads and edits the agent's draft first.",
+                "type": "string"
+              },
+              {
+                "const": "auto",
+                "description": "Open it when the agent's draft arrives for a pushed branch with no pull request.",
+                "type": "string"
+              }
+            ]
+          },
+          "PrDraft": {
+            "description": "The pull request title and body the session's agent drafted, kept by the daemon until the pull request opens.",
+            "properties": {
+              "body": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "title",
+              "body"
+            ],
+            "type": "object"
           },
           "PullRequest": {
             "properties": {
@@ -57585,6 +59175,60 @@
             ],
             "type": "object"
           },
+          "ShipState": {
+            "description": "What a session view says about shipping its branch.",
+            "properties": {
+              "checks": {
+                "$ref": "#/$defs/WatchMode"
+              },
+              "conflicts": {
+                "$ref": "#/$defs/ConflictMode"
+              },
+              "draft": {
+                "description": "Open pull requests as drafts.",
+                "type": "boolean"
+              },
+              "draft_pr": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/PrDraft"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The agent's draft, until the pull request opens."
+              },
+              "fix_rounds": {
+                "default": 0,
+                "description": "Messages sent to the agent about the current pull request.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "max_fix_rounds": {
+                "description": "Messages to the agent per pull request before the daemon stops and notifies the person instead.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "open": {
+                "$ref": "#/$defs/OpenMode"
+              },
+              "reviews": {
+                "$ref": "#/$defs/WatchMode"
+              }
+            },
+            "required": [
+              "open",
+              "draft",
+              "checks",
+              "reviews",
+              "conflicts",
+              "max_fix_rounds"
+            ],
+            "type": "object"
+          },
           "State": {
             "oneOf": [
               {
@@ -57622,6 +59266,27 @@
           "Timestamp": {
             "format": "date-time",
             "type": "string"
+          },
+          "WatchMode": {
+            "description": "What happens when failing checks or new review comments show up.",
+            "oneOf": [
+              {
+                "enum": [
+                  "off"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "notify",
+                "description": "A notification for the person.",
+                "type": "string"
+              },
+              {
+                "const": "agent",
+                "description": "A message to the session's agent, which fixes and pushes.",
+                "type": "string"
+              }
+            ]
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -57722,6 +59387,17 @@
               "string",
               "null"
             ]
+          },
+          "ship": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShipState"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The ship settings that apply to the session (daemon.json, its rules and its own override) with the agent's pull request draft, as the pull request thread last resolved them. None for a chat and before the first read."
           },
           "slug": {
             "description": "The name as a slug: unique among active and stopped sessions.",
@@ -57832,6 +59508,24 @@
       "name": "session.wait",
       "output_schema": {
         "$defs": {
+          "ConflictMode": {
+            "description": "What happens when the pull request conflicts with its base.",
+            "oneOf": [
+              {
+                "enum": [
+                  "off",
+                  "notify",
+                  "agent"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "catch_up",
+                "description": "Catch the branch up with the base; a clash goes to the agent.",
+                "type": "string"
+              }
+            ]
+          },
           "ContextUse": {
             "description": "How much of its context window an agent has used.",
             "properties": {
@@ -58088,6 +59782,42 @@
                 "type": "string"
               }
             ]
+          },
+          "OpenMode": {
+            "description": "Opening the pull request.",
+            "oneOf": [
+              {
+                "const": "off",
+                "description": "No pull request step; a pull request opened by hand still shows.",
+                "type": "string"
+              },
+              {
+                "const": "ask",
+                "description": "Offer \"Open pull request\" once the branch is pushed; the person reads and edits the agent's draft first.",
+                "type": "string"
+              },
+              {
+                "const": "auto",
+                "description": "Open it when the agent's draft arrives for a pushed branch with no pull request.",
+                "type": "string"
+              }
+            ]
+          },
+          "PrDraft": {
+            "description": "The pull request title and body the session's agent drafted, kept by the daemon until the pull request opens.",
+            "properties": {
+              "body": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "title",
+              "body"
+            ],
+            "type": "object"
           },
           "PullRequest": {
             "properties": {
@@ -58379,6 +60109,17 @@
                   "null"
                 ]
               },
+              "ship": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ShipState"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The ship settings that apply to the session (daemon.json, its rules and its own override) with the agent's pull request draft, as the pull request thread last resolved them. None for a chat and before the first read."
+              },
               "slug": {
                 "description": "The name as a slug: unique among active and stopped sessions.",
                 "type": "string"
@@ -58445,6 +60186,60 @@
             ],
             "type": "object"
           },
+          "ShipState": {
+            "description": "What a session view says about shipping its branch.",
+            "properties": {
+              "checks": {
+                "$ref": "#/$defs/WatchMode"
+              },
+              "conflicts": {
+                "$ref": "#/$defs/ConflictMode"
+              },
+              "draft": {
+                "description": "Open pull requests as drafts.",
+                "type": "boolean"
+              },
+              "draft_pr": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/PrDraft"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The agent's draft, until the pull request opens."
+              },
+              "fix_rounds": {
+                "default": 0,
+                "description": "Messages sent to the agent about the current pull request.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "max_fix_rounds": {
+                "description": "Messages to the agent per pull request before the daemon stops and notifies the person instead.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "open": {
+                "$ref": "#/$defs/OpenMode"
+              },
+              "reviews": {
+                "$ref": "#/$defs/WatchMode"
+              }
+            },
+            "required": [
+              "open",
+              "draft",
+              "checks",
+              "reviews",
+              "conflicts",
+              "max_fix_rounds"
+            ],
+            "type": "object"
+          },
           "State": {
             "oneOf": [
               {
@@ -58482,6 +60277,27 @@
           "Timestamp": {
             "format": "date-time",
             "type": "string"
+          },
+          "WatchMode": {
+            "description": "What happens when failing checks or new review comments show up.",
+            "oneOf": [
+              {
+                "enum": [
+                  "off"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "notify",
+                "description": "A notification for the person.",
+                "type": "string"
+              },
+              {
+                "const": "agent",
+                "description": "A message to the session's agent, which fixes and pushes.",
+                "type": "string"
+              }
+            ]
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",

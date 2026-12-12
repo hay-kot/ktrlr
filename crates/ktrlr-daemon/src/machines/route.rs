@@ -53,6 +53,7 @@ const BY_SESSION: &[&str] = &[
     "branch.switch",
     "branch.push",
     "branch.sync",
+    "session.ship",
     "conversation.show",
     "conversation.switch",
     "conversation.send",

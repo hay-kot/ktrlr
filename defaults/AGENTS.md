@@ -3876,6 +3876,13 @@ unavailable (exit 5) with the reason and both paths.
   how many commits it `took`. A clash aborts the merge or rebase, so the checkout is as it was,
   and fails as a conflict whose detail `conflicts` lists the files, relative to the checkout:
   resolve those, then sync again. A detached HEAD, a chat or a checkout without origin is invalid.
+- `ktrl session ship <session> [--open off|ask|auto] [--draft true|false] [--checks off|notify|agent]
+  [--reviews off|notify|agent] [--conflicts off|notify|catch_up|agent] [--max-fix-rounds n] [--reset]`
+  shows or sets how ktrlr opens and watches the session's pull request. With no flags it answers
+  the `ship` that applies (daemon.json's `ship` on the session's machine, then each matching
+  rule's, then the session's own) and `own`, the session's own settings. Each flag becomes part
+  of the session's own settings and outlasts restarts; `--reset` drops them first. Everything
+  is off until the person turns it on: never turn it on for them.
 - `ktrl review put` stores a review of a session's branch diff for the person to read and act
   on. Every put adds a review, so put the whole review once. A put supersedes what is still
   open of the same `author`'s earlier reviews of the session: those comments leave the next
@@ -4285,8 +4292,12 @@ unavailable (exit 5) with the reason and both paths.
   pull request of each session; `github.com` is github without an entry, a
   host with no entry gets no lookup, and the values are `github` and `gitea`, which
   covers Forgejo; Gitea uses the token of the `tea` login for that host in
-  `~/.config/tea/config.yml` on the session's machine) and `rules`
-  (a list of `{ "pattern": "grafana/*", "agent": "claude", "branch_template": "me/{slug}", "clone_strategy": "worktree", "setup": ["mise trust"], "copy": [".env"], "terminals": [{ "name": "dev", "command": "make dev" }] }`).
+  `~/.config/tea/config.yml` on the session's machine), `ship`
+  (`{ "open": "ask", "draft": true, "watch": { "checks": "notify", "reviews": "notify", "conflicts": "notify" }, "max_fix_rounds": 3 }`:
+  whether ktrlr opens a session's pull request and what it does when its checks fail, it gets
+  review comments or it conflicts with its base; every key is off by default, a rule's `ship`
+  overrides it per repo key by key, and `ktrl session ship` per session) and `rules`
+  (a list of `{ "pattern": "grafana/*", "agent": "claude", "branch_template": "me/{slug}", "clone_strategy": "worktree", "setup": ["mise trust"], "copy": [".env"], "terminals": [{ "name": "dev", "command": "make dev" }], "ship": { "open": "auto" } }`).
   A `pattern` is a glob on the remote's `owner/repo` (`*` stays inside one
   segment; `""` or `*/*` matches every repo). Every matching rule applies in
   file order: `agent`, `branch_template` and `clone_strategy` come from the

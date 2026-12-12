@@ -15,6 +15,7 @@ pub mod notifications;
 pub mod pr;
 pub mod remote;
 pub mod screen;
+pub mod ship;
 mod store;
 pub mod tags;
 pub mod view;

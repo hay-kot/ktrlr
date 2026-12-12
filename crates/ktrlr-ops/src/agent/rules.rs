@@ -38,6 +38,9 @@ pub struct Rule {
     /// The terminals to start beside the agent when session.create names none. The last matching rule that sets this wins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminals: Option<Vec<RuleTerminal>>,
+    /// Opening and watching the pull requests of the repository's sessions. Each key comes from the last matching rule that sets it, over daemon.json's `ship`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ship: Option<sessions::ship::ShipLayer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -150,6 +153,9 @@ pub struct RulesResolveOut {
     /// None: no matching rule sets terminals, so session.create's own or the default shell apply.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminals: Option<Vec<RuleTerminal>>,
+    /// The matching rules' `ship` keys, merged; daemon.json's own `ship` and a session's override are not in it.
+    #[serde(default, skip_serializing_if = "sessions::ship::ShipLayer::is_empty")]
+    pub ship: sessions::ship::ShipLayer,
 }
 
 pub struct RulesResolve;

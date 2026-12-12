@@ -5162,6 +5162,56 @@ fn a_session_view_carries_its_branchs_pull_request_and_the_forges_key_reloads_li
 }
 
 #[test]
+fn ship_settings_layer_daemon_json_rules_and_the_session_and_reload_live() {
+    let mut h = Harness::start();
+    let mut conn = h.conn();
+    let mut cfg = config_sub(&h);
+    let folder = h.folder("w");
+    git(Path::new(&folder), &["remote", "add", "origin", "git@github.com:acme/app.git"]);
+    let id = create_id(&mut conn, json!({"name": "s", "path": folder}));
+
+    let shown = conn.call("session.ship", json!({"session": "s"})).unwrap();
+    assert_eq!(shown["repo"], "acme/app");
+    assert_eq!(shown["ship"], json!({"open": "off", "draft": true, "checks": "off", "reviews": "off", "conflicts": "off", "max_fix_rounds": 3}), "everything is off by default");
+    assert_eq!(shown["own"], json!({}));
+    wait_until("the poll to resolve the session's settings", || conn.call("session.show", json!({"session": id})).unwrap()["ship"]["open"] == "off");
+
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
+    set_config(
+        &h,
+        &mut cfg,
+        json!({"ship": {"open": "ask", "watch": {"checks": "notify"}}, "rules": [{"pattern": "acme/*", "ship": {"watch": {"checks": "agent"}}}, {"pattern": "other/*", "ship": {"open": "auto"}}]}),
+    );
+    let data = sub.event_matching(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["ship"]["open"] == "ask");
+    assert_eq!((data["ship"]["checks"].as_str(), data["ship"]["reviews"].as_str()), (Some("agent"), Some("off")), "a matching rule's key wins over daemon.json's; another repo's rule does not apply");
+    let resolved = conn.call("rules.resolve", json!({"remote": "git@github.com:acme/app.git"})).unwrap();
+    assert_eq!(resolved["ship"], json!({"watch": {"checks": "agent"}}));
+
+    let set = conn.call("session.ship", json!({"session": "s", "open": "auto", "reviews": "notify", "max_fix_rounds": 1})).unwrap();
+    assert_eq!(
+        (set["ship"]["open"].as_str(), set["ship"]["reviews"].as_str(), set["ship"]["checks"].as_str(), set["ship"]["max_fix_rounds"].as_u64()),
+        (Some("auto"), Some("notify"), Some("agent"), Some(1))
+    );
+    sub.event_matching(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["ship"]["open"] == "auto");
+    let again = conn.call("session.ship", json!({"session": "s", "checks": "off"})).unwrap();
+    assert_eq!(again["own"], json!({"open": "auto", "watch": {"checks": "off", "reviews": "notify"}, "max_fix_rounds": 1}), "a second call adds to the session's own settings");
+
+    h.restart();
+    let mut conn = h.conn();
+    let mut cfg = config_sub(&h);
+    assert_eq!(conn.call("session.ship", json!({"session": "s"})).unwrap()["ship"]["open"], "auto", "the session's own settings outlast a restart");
+    let reset = conn.call("session.ship", json!({"session": "s", "reset": true})).unwrap();
+    assert_eq!((reset["own"].clone(), reset["ship"]["open"].as_str()), (json!({}), Some("ask")));
+
+    let err = conn.call("session.ship", json!({"session": "s", "open": "sometimes"})).unwrap_err();
+    assert!(err["message"].as_str().unwrap().contains("open is off, ask or auto"), "{err}");
+    std::fs::write(h.paths.config_home.join("daemon.json"), json!({"ship": {"max_fix_rounds": 99}}).to_string()).unwrap();
+    let invalid = cfg.event_matching(|kind, _| kind == "config.invalid");
+    assert!(invalid["error"].as_str().unwrap().contains("ship.max_fix_rounds"), "{invalid}");
+}
+
+#[test]
 fn sessions_on_github_share_one_pull_request_lookup_per_poll() {
     let h = Harness::start();
     let mut conn = h.conn();

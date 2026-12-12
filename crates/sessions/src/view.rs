@@ -62,6 +62,9 @@ pub struct SessionView {
     /// The pull request of the checkout's branch, as its forge reported it on the session's machine (every 60 s). None without a branch, without a pull request, for a host with no forge in `forges` of daemon.json, when the forge's CLI is missing or logged out, and before the first read.
     #[serde(default)]
     pub pr: Option<crate::pr::PullRequest>,
+    /// The ship settings that apply to the session (daemon.json, its rules and its own override) with the agent's pull request draft, as the pull request thread last resolved them. None for a chat and before the first read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ship: Option<crate::ship::ShipState>,
     /// What needs the person most over its terminals: blocked, done, working or idle. None: no agent reports.
     pub status: Option<String>,
     /// Agents first, then by name.
@@ -164,7 +167,7 @@ impl SessionView {
     pub fn new(session: Session, branch: Option<String>, mut terminals: Vec<SessionTerminal>) -> Self {
         terminals.sort_by(|a, b| (a.role != Role::Agent, &a.name, &a.address).cmp(&(b.role != Role::Agent, &b.name, &b.address)));
         let status = rollup(terminals.iter().map(|t| t.status.as_deref()));
-        SessionView { refuses: session.kind.refuses(), session, branch, git: None, pr: None, status, terminals, run_id: None }
+        SessionView { refuses: session.kind.refuses(), session, branch, git: None, pr: None, ship: None, status, terminals, run_id: None }
     }
 
     /// The named terminal, else the first agent, else the first terminal.

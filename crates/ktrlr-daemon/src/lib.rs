@@ -80,6 +80,7 @@ mod rules_copy;
 mod rules_handlers;
 mod run_service;
 mod scheduler;
+mod ship;
 mod surface;
 mod unattended;
 mod user;
@@ -133,6 +134,7 @@ pub fn all_handlers(router: &mut Router) {
     conversation::conversation_handlers(router);
     asks::ask_handlers(router);
     diff::diff_handlers(router);
+    ship::ship_handlers(router);
     reviews::review_handlers(router);
     memories::memory_handlers(router);
     user::user_handlers(router);
@@ -489,6 +491,7 @@ impl Daemon {
             plugins::config_changed(&inner);
             agent_workspaces::reload(&inner);
             drive::rewatch(&inner);
+            ship::config_changed(&inner);
             scheduler::wake(&inner);
         })?;
         *lock(&inner.config_watcher) = Some(watcher);

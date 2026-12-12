@@ -44,6 +44,7 @@ pub fn resolve(rules: &[Rule], agents: &AgentsConfig, machine: &str, remote: &st
     let mut agent: Option<&str> = None;
     let (mut branch_template, mut clone_strategy, mut terminals) = (None, None, None);
     let (mut setup, mut copy) = (Vec::new(), Vec::new());
+    let mut ship = sessions::ship::ShipLayer::default();
     for (index, rule) in rules.iter().enumerate().filter(|(_, rule)| rule_matches(rule, &repo)) {
         matched.push(MatchedRule { index, pattern: rule.pattern.clone() });
         agent = rule.agent.as_deref().or(agent);
@@ -52,6 +53,9 @@ pub fn resolve(rules: &[Rule], agents: &AgentsConfig, machine: &str, remote: &st
         terminals = rule.terminals.clone().or(terminals);
         setup.extend(rule.setup.iter().cloned());
         copy.extend(rule.copy.iter().cloned());
+        if let Some(layer) = &rule.ship {
+            ship = ship.merged(layer);
+        }
     }
     let (name, source) = match (agent, agents.default.as_deref()) {
         (Some(name), _) => (name, AgentSource::Rule),
@@ -59,7 +63,7 @@ pub fn resolve(rules: &[Rule], agents: &AgentsConfig, machine: &str, remote: &st
         (None, None) => (DEFAULT_AGENT, AgentSource::Builtin),
     };
     let agent = ResolvedAgent { name: name.to_owned(), source, command: agent_command(agents, name), profile: agents.profiles.contains_key(name) };
-    RulesResolveOut { machine: machine.to_owned(), repo, matched, agent, branch_template, clone_strategy, setup, copy, terminals }
+    RulesResolveOut { machine: machine.to_owned(), repo, matched, agent, branch_template, clone_strategy, setup, copy, terminals, ship }
 }
 
 /// The command line for an agent named `name`: a profile's command with its env and flags, else `name` itself as a command line.
@@ -215,6 +219,9 @@ pub fn validate(rules: &[Rule], agents: &AgentsConfig) -> Result<(), String> {
         for (j, glob) in rule.copy.iter().enumerate() {
             copy_glob_error(glob).map_or(Ok(()), |why| Err(format!("{}: {why}", at(&format!("copy[{j}]")))))?;
         }
+        if let Some(ship) = &rule.ship {
+            ship.check().map_err(|e| format!("{}.{e}", at("ship")))?;
+        }
         let mut seen = HashSet::new();
         for (j, terminal) in rule.terminals.iter().flatten().enumerate() {
             if !valid_terminal_name(&terminal.name) {
@@ -296,6 +303,19 @@ mod tests {
         assert_eq!(none.repo, "");
         let some = resolve_for(&rules, "git@github.com:grafana/loki.git");
         assert_eq!(some.matched.iter().map(|m| m.index).collect::<Vec<_>>(), [0, 1, 2]);
+    }
+
+    #[test]
+    fn ship_keys_take_the_last_matching_rule_that_sets_them() {
+        let layer = |json: &str| Some(serde_json::from_str::<sessions::ship::ShipLayer>(json).unwrap());
+        let rules = [
+            Rule { ship: layer(r#"{"open": "ask", "watch": {"checks": "notify", "reviews": "notify"}}"#), ..rule("") },
+            Rule { ship: layer(r#"{"open": "auto", "watch": {"checks": "agent"}}"#), ..rule("acme/*") },
+            Rule { ship: layer(r#"{"open": "off"}"#), ..rule("other/*") },
+        ];
+        let got = resolve_for(&rules, "git@github.com:acme/app.git").ship;
+        assert_eq!(got, layer(r#"{"open": "auto", "watch": {"checks": "agent", "reviews": "notify"}}"#).unwrap());
+        assert!(validate(&[Rule { ship: layer(r#"{"max_fix_rounds": 50}"#), ..rule("") }], &AgentsConfig::default()).unwrap_err().contains("rules[0].ship.max_fix_rounds"));
     }
 
     #[test]

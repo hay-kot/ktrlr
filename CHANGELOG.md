@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Features
+
+- [CLI only] Ship settings say whether ktrlr opens a session's pull request and what it does when the pull request's checks fail, it gets review comments or it conflicts with its base. Set them for a machine with `ship` in daemon.json, per repo with a rule's `ship`, and per session with `ktrl session ship`. Everything is off until you turn it on. Try it: `ktrl session ship <session>`
+
 ## [0.1.283] - 2026-12-12
 
 ### Sessions

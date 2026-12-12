@@ -51,6 +51,9 @@ pub struct Config {
     pub cloud: CloudConfig,
     /// How this machine's standalone ktrl updates itself.
     pub updates: UpdatesConfig,
+    /// Opening and watching the pull requests of this machine's sessions, under the rules' `ship` and each session's override.
+    /// Everything is off by default.
+    pub ship: sessions::ship::ShipLayer,
 }
 
 impl Config {
@@ -335,6 +338,7 @@ impl Default for Config {
             plugins: PluginsConfig::default(),
             cloud: CloudConfig::default(),
             updates: UpdatesConfig::default(),
+            ship: sessions::ship::ShipLayer::default(),
         }
     }
 }
@@ -636,6 +640,7 @@ fn parse(text: &str, path: &Path) -> Result<Config, String> {
         return Err(format!("{}: plugins.installed {dir:?} must be an absolute path or start with ~", path.display()));
     }
     crate::rules::validate(&config.rules, &config.agents).map_err(|reason| format!("{}: {reason}", path.display()))?;
+    config.ship.check().map_err(|reason| format!("{}: ship.{reason}", path.display()))?;
     for (agent, wiring) in &config.agent_wiring {
         check_wiring(agent, *wiring).map_err(|reason| format!("{}: {reason}", path.display()))?;
     }
