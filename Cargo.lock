@@ -4743,6 +4743,7 @@ dependencies = [
  "ktrlr-core-client",
  "ktrlr-proto",
  "ktrlr-shell",
+ "ktrlr-vt",
  "libc",
  "markdown",
  "merman",
@@ -5138,6 +5139,18 @@ name = "ktrlr-test-support"
 version = "0.1.0"
 dependencies = [
  "tokio",
+]
+
+[[package]]
+name = "ktrlr-vt"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "fancy-regex 0.19.2",
+ "ghostty-sys",
+ "png 0.17.16",
+ "serde",
+ "tracing",
 ]
 
 [[package]]

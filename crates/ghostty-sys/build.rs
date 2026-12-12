@@ -13,6 +13,8 @@ fn zig_target(target: &str) -> &'static str {
         "aarch64-apple-darwin" => "aarch64-macos",
         "x86_64-pc-windows-msvc" => "x86_64-windows-msvc",
         "aarch64-pc-windows-msvc" => "aarch64-windows-msvc",
+        "aarch64-apple-ios" => "aarch64-ios",
+        "aarch64-apple-ios-sim" => "aarch64-ios-simulator",
         other => panic!("ghostty-sys: no Zig target for {other}"),
     }
 }
@@ -28,13 +30,14 @@ fn main() {
     }
     println!("cargo:rerun-if-env-changed=ZIG");
 
+    let target = std::env::var("TARGET").unwrap();
     let zig = std::env::var("ZIG").unwrap_or_else(|_| "zig".into());
     let status = Command::new(&zig)
         .current_dir(&src)
         // Only the static library is linked. Ghostty builds the xcframework whenever it finds
         // xcodebuild, and with only the Command Line Tools /usr/bin/xcodebuild exists but fails.
         .args(["build", "-Demit-lib-vt", "-Demit-xcframework=false", "-Doptimize=ReleaseFast"])
-        .arg(format!("-Dtarget={}", zig_target(&std::env::var("TARGET").unwrap())))
+        .arg(format!("-Dtarget={}", zig_target(&target)))
         .arg("--prefix")
         .arg(out.join("zig-out"))
         .arg("--cache-dir")
@@ -67,6 +70,14 @@ fn main() {
         if let Ok(sdk) = Command::new("xcrun").args(["--show-sdk-path"]).output() {
             builder = builder.clang_arg(format!("-isysroot{}", String::from_utf8_lossy(&sdk.stdout).trim()));
         }
+    } else if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios") {
+        // The host SDK would hand bindgen macOS headers; the layouts are the same on arm64 but the
+        // platform macros are not, so parse against the SDK and triple the library was built for.
+        let simulator = target.ends_with("-sim");
+        let (sdk, triple) = if simulator { ("iphonesimulator", "arm64-apple-ios-simulator") } else { ("iphoneos", "arm64-apple-ios") };
+        let path = Command::new("xcrun").args(["--sdk", sdk, "--show-sdk-path"]).output().expect("xcrun");
+        assert!(path.status.success(), "xcrun cannot find the {sdk} SDK: is Xcode installed?");
+        builder = builder.clang_arg(format!("-isysroot{}", String::from_utf8_lossy(&path.stdout).trim())).clang_arg(format!("--target={triple}"));
     } else if Command::new("clang").arg("--version").output().is_err() {
         // With a clang installed, bindgen asks it for its own builtin headers,
         // which match its libclang; Zig's newer ones break older ones (Ubuntu

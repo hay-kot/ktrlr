@@ -1,0 +1,17 @@
+[package]
+name = "ktrlr-vt"
+version = "0.1.0"
+description = "Ktrlr's terminal core: libghostty-vt fed with terminal bytes, read back as frames, and asked to encode keys and mouse input. No UI and no app dependencies."
+license.workspace = true
+publish.workspace = true
+edition.workspace = true
+
+[dependencies]
+fancy-regex = "0.19"
+ghostty-sys = { path = "../ghostty-sys" }
+png = "0.17"
+serde = { version = "1", features = ["derive"] }
+tracing = "0.1"
+
+[dev-dependencies]
+base64 = "0.22"

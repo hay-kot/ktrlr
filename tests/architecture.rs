@@ -111,7 +111,7 @@ const DOMAIN: &[&str] = &["ktrlr-proto", "ktrlr-spawn", "ktrlr-gitdiff", "ktrlr-
 
 const ALLOWED_DEPS: &[(&str, &[&str])] = &[
     // App: view state only. Domain data comes through the daemon (AGENTS.md, "Where code goes").
-    ("ktrlr", &["ktrlr-client", "ktrlr-proto", "ktrlr-core-client", "ktrlr-shell", "ghostty-sys"]),
+    ("ktrlr", &["ktrlr-client", "ktrlr-proto", "ktrlr-core-client", "ktrlr-shell", "ghostty-sys", "ktrlr-vt"]),
     ("ktrl", &["ktrlr-client", "ktrlr-daemon", "ktrlr-ops", "ktrlr-proto"]),
     (
         "ktrlr-daemon",
@@ -158,6 +158,7 @@ const ALLOWED_DEPS: &[(&str, &[&str])] = &[
     ("ktrlr-core-client", &["ktrlr-spawn"]),
     ("ktrlr-shell", &[]),
     ("ghostty-sys", &[]),
+    ("ktrlr-vt", &["ghostty-sys"]),
     ("ktrlr-proto", &[]),
     ("ktrlr-spawn", &[]),
     // Dev-dependency only: test helpers every crate may share.

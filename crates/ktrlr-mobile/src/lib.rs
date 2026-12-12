@@ -11,8 +11,28 @@ pub fn version() -> String {
     format!("{} (proto {})", env!("CARGO_PKG_VERSION"), ktrlr_proto::GENERATION)
 }
 
+fn probe_theme() -> ktrlr_vt::Theme {
+    use ktrlr_vt::Rgb;
+    ktrlr_vt::Theme { fg: Rgb(0xff, 0xff, 0xff), bg: Rgb(0, 0, 0), cursor: Rgb(0xff, 0xff, 0xff), selection_bg: Rgb(0x40, 0x40, 0x40), palette16: [Rgb(0x80, 0x80, 0x80); 16], minimum_contrast: 1.0 }
+}
+
+/// Link probe: feeds bytes to a libghostty-vt terminal and returns its viewport rows as text. Slice 5's
+/// `Terminal` object replaces it.
+#[uniffi::export]
+pub fn vt_probe(bytes: Vec<u8>, cols: u16, rows: u16) -> Vec<String> {
+    let mut vt = ktrlr_vt::Vt::new(cols, rows, probe_theme());
+    vt.write(&bytes);
+    (0..rows).map(|row| vt.viewport_row(row).unwrap_or_default().iter().map(|cell| cell.text.as_str()).collect::<String>().trim_end().to_owned()).collect()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn vt_probe_reads_styled_text_back_as_plain_rows() {
+        let rows = super::vt_probe(b"hello\x1b[31m red\x1b[0m".to_vec(), 20, 3);
+        assert_eq!(rows, ["hello red", "", ""]);
+    }
+
     #[test]
     fn version_names_the_protocol_generation() {
         assert!(super::version().contains("proto"));

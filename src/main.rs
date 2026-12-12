@@ -94,7 +94,6 @@ mod update;
 mod update_notes;
 mod views;
 mod vt;
-mod win32_keys;
 mod window;
 mod workspace_view;
 mod wsl;
@@ -196,6 +195,8 @@ fn use_ktrlr_core_session() {
 
 fn main() {
     launch_log::start();
+    #[cfg(target_os = "macos")]
+    vt::use_window_option_as_alt();
     use_ktrlr_core_session();
     let args: Vec<String> = std::env::args().collect();
     #[cfg(target_os = "macos")]

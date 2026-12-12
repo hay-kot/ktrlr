@@ -34,7 +34,7 @@ impl Render for Scene {
 }
 
 fn check(window: &mut Window, cx: &mut App) {
-    assert!(sprites::is_sprite("⡇"));
+    assert!(ktrlr_vt::sprite::is_sprite("⡇"));
     let _ = window.draw(cx);
     let image = window.render_to_image().expect("real GPU screenshot");
     let scale = window.scale_factor();

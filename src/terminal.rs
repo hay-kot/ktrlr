@@ -487,7 +487,7 @@ impl TerminalView {
             sending: Vec::new(),
             grid: Rc::new(RefCell::new(Grid {
                 padding: None,
-                vt: Vt::new(size_hint.0.max(2), size_hint.1.max(1)),
+                vt: Vt::new(size_hint.0.max(2), size_hint.1.max(1), vt::theme()),
                 fitted: (size_hint.0.max(2), size_hint.1.max(1)),
                 size_control: core.supports_size_control(),
                 leads: None,
@@ -601,7 +601,7 @@ impl TerminalView {
             let (cols, rows) = g.fitted;
             // The core repaints the whole screen (and history) on attach.
             let cell = device_cell(g.cell, g.scale);
-            g.vt = Vt::new(cols, rows);
+            g.vt = Vt::new(cols, rows, vt::theme());
             g.vt.resize(cols, rows, cell.0, cell.1);
             if self.search_open {
                 g.vt.start_search(&self.search_query);
@@ -2167,11 +2167,11 @@ fn key_bytes_with_alt_override(vt: &mut vt::Vt, ev: &KeyDownEvent, force_alt: bo
     }
     if vt.win32.on && vt.kitty_keyboard_flags() == 0 {
         if k.key == "enter" && (m.shift || m.control || m.alt) {
-            return Some(crate::win32_keys::enter(m.shift, m.control, m.alt));
+            return Some(crate::vt::win32_keys::enter(m.shift, m.control, m.alt));
         }
         // ConPTY combines a bare Escape with the next key as an Alt chord.
         if k.key == "escape" {
-            return Some(crate::win32_keys::escape(m.shift, m.control, m.alt));
+            return Some(crate::vt::win32_keys::escape(m.shift, m.control, m.alt));
         }
     }
     let Some((key, shifted, unshifted)) = map_key(&k.key) else {
@@ -2754,7 +2754,7 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
             continue;
         }
         let color = cell_color(c);
-        if crate::sprites::is_sprite(&c.text) {
+        if crate::vt::sprite::is_sprite(&c.text) {
             ops.push(RowOp::Sprite { x: start, text: c.text.clone(), color });
             continue;
         }
@@ -2797,7 +2797,7 @@ fn row_ops(row: &[vt::Cell], cell: Size<Pixels>, cursor: Option<usize>, window: 
                 if !same
                     || cursor == Some(x)
                     || (d.text.is_empty() && d.underline.is_none() && !d.strike)
-                    || crate::sprites::is_sprite(&d.text)
+                    || crate::vt::sprite::is_sprite(&d.text)
                     || fallback_icon(&d.text, &text_font, window.text_system()).is_some()
                     || fallback_size(d, &text_font, cell.width, window.text_system()).is_some()
                 {
@@ -5460,7 +5460,7 @@ mod tests {
         let mut settings = (*original).clone();
         settings.font_ligatures = true;
         crate::settings::set(settings);
-        let mut vt = Vt::new(30, 2);
+        let mut vt = Vt::new(30, 2, crate::vt::theme());
         vt.write(b"a=>b");
         vt.select(Select::Press, 2, 0, 25., 5., 10., 60.);
         vt.select(Select::Drag, 3, 0, 30., 5., 10., 60.);
@@ -5489,7 +5489,7 @@ mod tests {
         use super::*;
         let original = crate::settings::get();
         let window = cx.add_window(|_, _| Empty);
-        let mut vt = Vt::new(30, 2);
+        let mut vt = Vt::new(30, 2, crate::vt::theme());
         vt.write("界->😀=>中!=x".as_bytes());
         window
             .update(cx, |_, window, _| {
@@ -5673,7 +5673,7 @@ mod tests {
                 (Modifiers { control: true, ..Modifiers::default() }, 16),
                 (Modifiers { shift: true, alt: true, control: true, ..Modifiers::default() }, 28),
             ] {
-                let mut vt = Vt::new(80, 24);
+                let mut vt = Vt::new(80, 24, crate::vt::theme());
                 vt.write(b"\x1b[?1002h");
                 if mode != 0 {
                     vt.write(format!("\x1b[?{mode}h").as_bytes());
@@ -5705,7 +5705,7 @@ mod tests {
             [(ScrollDelta::Lines(point(0.0, 1.0)), if cfg!(target_os = "macos") { vec![1, 2, 1, 2] } else { vec![0, 1, 0, 1] }), (ScrollDelta::Pixels(point(px(0.0), px(10.0))), vec![0, 0, 0, 1])]
         {
             let mut scrolled = point(0.0, 0.0);
-            let mut vt = Vt::new(80, 24);
+            let mut vt = Vt::new(80, 24, crate::vt::theme());
             vt.write(b"\x1b[?1000h\x1b[?1006h");
             for count in expected {
                 let steps = super::scroll_delta_steps(&mut scrolled, delta, TouchPhase::Moved, cell, 80, 24, 0.5);
@@ -5751,7 +5751,7 @@ mod tests {
     #[test]
     fn horizontal_and_vertical_scroll_report_sgr_wheel_buttons() {
         use gpui::{ScrollDelta, TouchPhase, point, px, size};
-        let mut vt = Vt::new(80, 24);
+        let mut vt = Vt::new(80, 24, crate::vt::theme());
         vt.write(b"\x1b[?1000h\x1b[?1006h");
         let cell = size(px(10.0), px(20.0));
         let mut scrolled = point(0.0, 0.0);
@@ -5798,7 +5798,7 @@ mod tests {
     fn alternate_screen_padding_ignores_short_highlights_and_preserves_bands() {
         use super::*;
         use GridEdge::*;
-        let mut vt = Vt::new(12, 10);
+        let mut vt = Vt::new(12, 10, crate::vt::theme());
         let base = Rgb(24, 87, 149);
         let band = Rgb(65, 43, 21);
         let full = [(Top, 0..12, hsla(base)), (Bottom, 0..12, hsla(base)), (Left, 0..10, hsla(base)), (Right, 0..10, hsla(base))];
@@ -5840,7 +5840,7 @@ mod tests {
     #[test]
     fn the_base_color_stays_through_small_changes_in_coverage() {
         use super::*;
-        let mut vt = Vt::new(10, 10);
+        let mut vt = Vt::new(10, 10, crate::vt::theme());
         let blue = Some(Rgb(24, 87, 149));
         vt.write(b"\x1b[?1049h");
         for row in 1..=7 {
@@ -5869,7 +5869,7 @@ mod tests {
     #[test]
     fn periodic_scrolling_rows_keep_the_majority_background() {
         use super::*;
-        let mut vt = Vt::new(100, 80);
+        let mut vt = Vt::new(100, 80, crate::vt::theme());
         vt.write(b"\x1b[?1049h");
         let draw_row = |vt: &mut Vt, row, logical_row| {
             let sgr = if logical_row % 5 == 3 { "173;55;79" } else { "24;87;149" };
@@ -5891,7 +5891,7 @@ mod tests {
     #[test]
     fn a_centered_popup_keeps_the_color_around_it() {
         use super::*;
-        let mut vt = Vt::new(100, 40);
+        let mut vt = Vt::new(100, 40, crate::vt::theme());
         vt.write(b"\x1b[?1049h\x1b[48;2;24;87;149m\x1b[2J");
         let blue = Some(Some(Rgb(24, 87, 149)));
         let base = padding_background(&vt.frame(), None);
@@ -5909,7 +5909,7 @@ mod tests {
     fn a_tab_line_continues_around_short_accents_and_into_the_corner() {
         use super::*;
         use GridEdge::*;
-        let mut vt = Vt::new(14, 8);
+        let mut vt = Vt::new(14, 8, crate::vt::theme());
         vt.write(b"\x1b[?1049h\x1b[48;2;24;87;149m\x1b[2J\x1b[1;1H\x1b[48;2;173;55;79m\x1b[2K");
         vt.write(b"\x1b[1;7H\x1b[48;2;232;174;59m \x1b[1;14H\x1b[48;2;232;174;59mX");
         let frame = vt.frame();
@@ -5923,7 +5923,7 @@ mod tests {
     #[test]
     fn a_mixed_screen_keeps_the_default_background() {
         use super::*;
-        let mut vt = Vt::new(8, 6);
+        let mut vt = Vt::new(8, 6, crate::vt::theme());
         vt.write(b"\x1b[?1049h\x1b[1;1H\x1b[42m\x1b[2K\x1b[6;1H\x1b[41m\x1b[2K\x1b[0m");
         let frame = vt.frame();
         assert_eq!(padding_background(&frame, None), None);
@@ -6094,7 +6094,7 @@ mod tests {
             (b"\x1b[>9u", b"\x1b[98;5u", b"\x1b[49;2u", b"\x1b[D"),
             (b"\x1b[?1h", b"\x02", b"!", b"\x1bOD"),
         ] {
-            let mut vt = Vt::new(20, 3);
+            let mut vt = Vt::new(20, 3, crate::vt::theme());
             vt.write(setup);
             for (spec, expected) in [("ctrl-b", ctrl_b), ("shift-1", shift_1), ("left", left)] {
                 let event = super::synthetic_key(spec).unwrap();
@@ -6111,11 +6111,11 @@ mod tests {
     fn synthetic_alt_keys_stay_alt_regardless_of_option_setting() {
         use super::key_bytes_with_alt_override;
         use gpui_macos::OptionAsAlt;
-        let _guard = OPTION_AS_ALT_TEST_LOCK.lock().unwrap();
+        let _guard = option_as_alt_test_lock();
         let event = super::synthetic_key("alt-b").unwrap();
         for option in [OptionAsAlt::Left, OptionAsAlt::Right, OptionAsAlt::Both, OptionAsAlt::None] {
             gpui_macos::set_option_as_alt(Some(option));
-            let mut vt = Vt::new(20, 3);
+            let mut vt = Vt::new(20, 3, crate::vt::theme());
             assert_eq!(key_bytes_with_alt_override(&mut vt, &event, true).unwrap(), b"\x1bb", "{option:?}");
             vt.write(b"\x1b[>1u");
             assert_eq!(key_bytes_with_alt_override(&mut vt, &event, true).unwrap(), b"\x1b[98;3u", "{option:?}");
@@ -6127,7 +6127,7 @@ mod tests {
 
     #[test]
     fn synthetic_keys_follow_win32_input_mode() {
-        let mut vt = Vt::new(20, 3);
+        let mut vt = Vt::new(20, 3, crate::vt::theme());
         vt.write(b"\x1b[?9001h");
         let enter = super::synthetic_key("shift-enter").unwrap();
         assert_eq!(super::key_bytes_with_alt_override(&mut vt, &enter, true).unwrap(), b"\x1b[13;28;13;1;16;1_\x1b[13;28;13;0;16;1_");
@@ -6137,7 +6137,7 @@ mod tests {
 
     #[test]
     fn ctrl_v_clipboard_text_follows_platform_paste_convention() {
-        let mut vt = Vt::new(20, 3);
+        let mut vt = Vt::new(20, 3, crate::vt::theme());
         assert_eq!(super::paste_image_fallback(&mut vt, None).unwrap(), b"\x16");
         for bracketed in [false, true] {
             vt.write(if bracketed { b"\x1b[?2004h" } else { b"\x1b[?2004l" });
@@ -6150,12 +6150,18 @@ mod tests {
     #[cfg(target_os = "macos")]
     static OPTION_AS_ALT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+    #[cfg(target_os = "macos")]
+    fn option_as_alt_test_lock() -> std::sync::MutexGuard<'static, ()> {
+        crate::vt::use_window_option_as_alt();
+        OPTION_AS_ALT_TEST_LOCK.lock().unwrap()
+    }
+
     #[test]
     #[cfg(target_os = "macos")]
     fn option_as_alt_encodes_legacy_and_kitty_shortcuts() {
-        let _guard = OPTION_AS_ALT_TEST_LOCK.lock().unwrap();
+        let _guard = option_as_alt_test_lock();
         gpui_macos::set_option_as_alt(Some(gpui_macos::OptionAsAlt::Both));
-        let mut vt = Vt::new(20, 3);
+        let mut vt = Vt::new(20, 3, crate::vt::theme());
         for (key, text, bytes) in [("alt-p", "p", b"\x1bp"), ("alt-e", "e", b"\x1be"), ("alt-b", "b", b"\x1bb")] {
             assert_eq!(key_bytes(&mut vt, &press(key, Some(text))).unwrap(), bytes);
         }
@@ -6165,7 +6171,7 @@ mod tests {
         gpui_macos::set_option_as_alt(Some(gpui_macos::OptionAsAlt::None));
         assert_eq!(key_bytes(&mut vt, &press("alt-p", Some("π"))).unwrap(), "π".as_bytes());
         for setup in [b"".as_slice(), b"\x1b[>1u"] {
-            let mut vt = Vt::new(20, 3);
+            let mut vt = Vt::new(20, 3, crate::vt::theme());
             vt.write(setup);
             for (key, text) in [("alt-shift-2", "@"), ("alt-l", "@"), ("alt-5", "["), ("alt-6", "]"), ("alt-7", "|"), ("alt-8", "{"), ("alt-9", "}"), ("alt-shift-7", "\\"), ("alt-n", "~")] {
                 assert_eq!(key_bytes(&mut vt, &press(key, Some(text))).unwrap(), text.as_bytes(), "{key}, mode={setup:?}");
@@ -6179,13 +6185,13 @@ mod tests {
     fn option_sides_encode_shortcuts_and_native_text() {
         use gpui::OptionSide;
         use gpui_macos::OptionAsAlt;
-        let _guard = OPTION_AS_ALT_TEST_LOCK.lock().unwrap();
+        let _guard = option_as_alt_test_lock();
         for setting in [OptionAsAlt::Left, OptionAsAlt::Right] {
             gpui_macos::set_option_as_alt(Some(setting));
             for side in [OptionSide::Left, OptionSide::Right, OptionSide::Both] {
                 let as_alt = side == OptionSide::Both || matches!((setting, side), (OptionAsAlt::Left, OptionSide::Left) | (OptionAsAlt::Right, OptionSide::Right));
                 for kitty in [false, true] {
-                    let mut vt = Vt::new(20, 3);
+                    let mut vt = Vt::new(20, 3, crate::vt::theme());
                     if kitty {
                         vt.write(b"\x1b[>1u");
                     }
@@ -6219,7 +6225,7 @@ mod tests {
             (b"\x1b[?9001h\x1b[>9u", b"\x1b[107;5u", b"\x1b[97u"),
         ];
         for (setup, control_k, letter_a) in modes {
-            let mut vt = Vt::new(20, 3);
+            let mut vt = Vt::new(20, 3, crate::vt::theme());
             vt.write(setup);
             // replay_pending_input clones the original keystroke and sets
             // prefer_character_input, even for non-character shortcuts.
@@ -6237,7 +6243,7 @@ mod tests {
     #[test]
     fn keys_send_what_ghostty_sends() {
         #[cfg(target_os = "macos")]
-        let _guard = OPTION_AS_ALT_TEST_LOCK.lock().unwrap();
+        let _guard = option_as_alt_test_lock();
         #[cfg(target_os = "macos")]
         gpui_macos::set_option_as_alt(Some(gpui_macos::OptionAsAlt::None));
         // Ktrlr keeps native Option text on macOS (libghostty's default
@@ -6283,7 +6289,7 @@ mod tests {
         let mut wrong = Vec::new();
         for (m, (name, setup)) in modes.iter().enumerate() {
             for (spec, typed, plain, dis, all) in KEYS {
-                let mut vt = Vt::new(20, 3);
+                let mut vt = Vt::new(20, 3, crate::vt::theme());
                 vt.write(setup);
                 let want: &[u8] = [*plain, *dis, *all][m];
                 let got = key_bytes(&mut vt, &press(spec, *typed)).unwrap_or_default();
@@ -6306,7 +6312,7 @@ mod tests {
             ("ctrl-shift--", Some("_"), b"\x1b[27;6;95~"),
         ] {
             for (setup, expected) in [(b"".as_slice(), b"\x1f".as_slice()), (b"\x1b[>4;1m", b"\x1f"), (b"\x1b[>4;2m", modified), (b"\x1b[>4;2m\x1b[>4;0m", b"\x1f")] {
-                let mut vt = Vt::new(20, 3);
+                let mut vt = Vt::new(20, 3, crate::vt::theme());
                 vt.write(setup);
                 assert_eq!(key_bytes(&mut vt, &press(spec, typed)).as_deref(), Some(expected), "{spec}, typed={typed:?}, setup={setup:?}");
             }
@@ -6323,7 +6329,7 @@ mod tests {
             (b"\x1b[>1u".as_slice(), [b"\x1b[91;5u".as_slice(), b"\x1b[105;5u", b"\x1b[109;5u"]),
             (b"\x1b[>4;2m\x1b[>1u".as_slice(), [b"\x1b[91;5u".as_slice(), b"\x1b[105;5u", b"\x1b[109;5u"]),
         ] {
-            let mut vt = Vt::new(20, 3);
+            let mut vt = Vt::new(20, 3, crate::vt::theme());
             vt.write(setup);
             for (spec, want) in ["ctrl-[", "ctrl-i", "ctrl-m"].into_iter().zip(expected) {
                 assert_eq!(key_bytes(&mut vt, &press(spec, None)).as_deref(), Some(want), "{spec}, setup={setup:?}");
@@ -6336,7 +6342,7 @@ mod tests {
     /// Enter as a native key event instead.
     #[test]
     fn enter_with_a_modifier_goes_as_a_windows_key_event_when_the_program_asks() {
-        let mut vt = Vt::new(20, 3);
+        let mut vt = Vt::new(20, 3, crate::vt::theme());
         let send = |vt: &mut Vt, spec| String::from_utf8(key_bytes(vt, &press(spec, None)).unwrap()).unwrap();
         assert_eq!(send(&mut vt, "shift-enter"), "\x1b[27;2;13~");
         vt.write(b"\x1b[?90");
@@ -6352,7 +6358,7 @@ mod tests {
     fn escape_keeps_the_next_key_separate_in_each_keyboard_mode() {
         for flags in [0, 1, 9] {
             for win32 in [false, true] {
-                let mut vt = Vt::new(20, 3);
+                let mut vt = Vt::new(20, 3, crate::vt::theme());
                 if win32 {
                     vt.write(b"\x1b[?9001h");
                 }
@@ -6381,7 +6387,7 @@ mod tests {
                 assert_eq!(key_bytes(&mut vt, &press("escape", None)).unwrap(), b"\x1b");
             }
         }
-        let mut vt = Vt::new(20, 3);
+        let mut vt = Vt::new(20, 3, crate::vt::theme());
         vt.write(b"\x1b[?9001h");
         for (spec, held) in [("shift-escape", 16), ("ctrl-escape", 8), ("alt-escape", 2)] {
             let expected = format!("\x1b[27;1;27;1;{held};1_\x1b[27;1;27;0;{held};1_");
@@ -6393,7 +6399,7 @@ mod tests {
     fn kitty_input_takes_precedence_over_win32() {
         for flags in 1..=31 {
             for win32_first in [false, true] {
-                let mut vt = Vt::new(20, 3);
+                let mut vt = Vt::new(20, 3, crate::vt::theme());
                 if win32_first {
                     vt.write(b"\x1b[?9001h");
                 }
@@ -6410,7 +6416,7 @@ mod tests {
 
     #[test]
     fn kitty_input_tracks_terminal_mode_changes() {
-        let mut vt = Vt::new(20, 3);
+        let mut vt = Vt::new(20, 3, crate::vt::theme());
         vt.write(b"\x1b[?9001h");
         let win32 = b"\x1b[13;28;13;1;16;1_\x1b[13;28;13;0;16;1_".as_slice();
         let kitty = b"\x1b[13;2u".as_slice();
@@ -6607,7 +6613,7 @@ mod tests {
 
     #[test]
     fn bidi_drag_includes_both_rtl_endpoints() {
-        let mut vt = crate::vt::Vt::new(30, 1);
+        let mut vt = crate::vt::Vt::new(30, 1, crate::vt::theme());
         vt.write("SEL: אבגדה וזחטי כלמנס".as_bytes());
         let row = vt.viewport_row(0).unwrap();
         for (step, x) in [(super::Select::Press, 208.0), (super::Select::Drag, 182.0)] {
@@ -6772,7 +6778,7 @@ mod tests {
 
     #[test]
     fn bidi_viewport_row_reads_cells_for_the_pointer_map() {
-        let mut vt = crate::vt::Vt::new(10, 2);
+        let mut vt = crate::vt::Vt::new(10, 2, crate::vt::theme());
         vt.write("\r\nאבגד".as_bytes());
         let row = vt.viewport_row(1).expect("row 1 exists");
         assert_eq!(row.len(), 10);
@@ -6800,8 +6806,8 @@ mod tests {
         let idle = core.attach(t, 80, 24, json!({}), false).unwrap();
         let leader = core.attach(t, 100, 30, json!({}), false).unwrap();
         let capable = core.automatic_input_enabled(idle.channel);
-        let mut idle_vt = crate::vt::Vt::new(80, 24);
-        let mut leader_vt = crate::vt::Vt::new(100, 30);
+        let mut idle_vt = crate::vt::Vt::new(80, 24, crate::vt::theme());
+        let mut leader_vt = crate::vt::Vt::new(100, 30, crate::vt::theme());
         idle_vt.resize(80, 24, 10, 20);
         leader_vt.resize(100, 30, 10, 20);
         idle_vt.set_core_size_reports(idle.size_control);
