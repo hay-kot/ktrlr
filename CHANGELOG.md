@@ -12,6 +12,13 @@
 
 - Sorting a large CSV or TSV table is faster and uses less memory: 10 million rows sort by a number column in under a second. A sort or filter asked for again while it builds no longer stays on "Sorting..." for ever.
 
+#### Fixes
+
+- A quote inside a CSV field, such as an inch mark in `12" ruler`, no longer joins the rows after it into one.
+- A CSV file emptied while it opens no longer stops every other table from loading.
+- A sorted or filtered table no longer drops rows when its file changes while you look at it, and it no longer asks the machine for pages without a pause while the machine rebuilds a view.
+- A table whose file fails to read says so, where it kept showing "Reading..." for ever.
+
 ## [0.1.279] - 2026-12-12
 
 ### Drive

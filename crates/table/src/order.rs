@@ -44,6 +44,10 @@ impl Order {
     /// Ties and empty cells keep file order; empty cells sort last either way. A column whose every non-empty cell is
     /// a number sorts as numbers, any other as text with ASCII case folded. Run it once the index is complete.
     pub fn build(table: &Table, sort: Option<Sort>, filter: Option<&str>, cancel: &AtomicBool) -> Result<Order, Error> {
+        let total = table.progress().rows;
+        if total > u32::MAX as u64 {
+            return Err(Error::TooManyRows(total));
+        }
         let delimiter = table.format().delimiter;
         let needle = filter.filter(|f| !f.is_empty()).map(|f| f.to_ascii_lowercase().into_bytes());
         let finder = needle.as_deref().map(memchr::memmem::Finder::new);

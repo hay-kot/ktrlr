@@ -52,9 +52,8 @@ pub fn sniff(head: &[u8], tab: bool) -> Result<Format, SniffError> {
     if memchr::memchr(0, body).is_some() {
         return Err(SniffError::Binary);
     }
-    let rows = sample_rows(body);
     let score = |delimiter: u8| -> (usize, usize) {
-        let counts: Vec<usize> = rows.iter().map(|row| field_count(row, delimiter)).collect();
+        let counts: Vec<usize> = sample_rows(body, delimiter).iter().map(|row| field_count(row, delimiter)).collect();
         let Some(&first) = counts.first() else { return (0, 0) };
         if first < 2 {
             return (0, 0);
@@ -69,13 +68,13 @@ pub fn sniff(head: &[u8], tab: bool) -> Result<Format, SniffError> {
     Ok(Format { delimiter: best.unwrap_or(if tab { b'\t' } else { b',' }), bom })
 }
 
-/// The first `LINES` whole rows of `body`.
-fn sample_rows(body: &[u8]) -> Vec<&[u8]> {
-    let mut scan = crate::Scan::default();
+/// The first `LINES` whole rows of `body`, split as `delimiter` would quote them.
+fn sample_rows(body: &[u8], delimiter: u8) -> Vec<&[u8]> {
+    let mut scan = crate::Scan::new(delimiter);
     let mut rows = Vec::new();
     let mut start = 0;
     while rows.len() < LINES {
-        match scan.row_end(body, start) {
+        match scan.row_end(body, start, start) {
             Some(end) => {
                 rows.push(crate::trim_cr(&body[start..end]));
                 start = end + 1;

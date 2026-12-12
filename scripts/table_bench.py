@@ -255,8 +255,13 @@ def main():
             results.append(bench(name, app.pid))
     finally:
         if app:
+            daemon = daemon_pid(app.pid)
             app.terminate()
             app.wait(timeout=20)
+            # The daemon writes into the home as it stops; a cleanup before it exits leaves empty folders behind.
+            deadline = time.monotonic() + 20
+            while daemon and subprocess.run(["kill", "-0", str(daemon)], capture_output=True).returncode == 0 and time.monotonic() < deadline:
+                time.sleep(0.1)
         subprocess.run(["hc", "server", "stop"], env=env(), capture_output=True)
         with open(f"{ROOT}/results.json", "w") as f:
             json.dump(results, f, indent=1)

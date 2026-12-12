@@ -496,6 +496,8 @@ impl Op for DriveFile {
 pub const TABLE_MAX_ROWS: u32 = 1000;
 /// The most columns one drive.table call answers.
 pub const TABLE_MAX_COLUMNS: u32 = 500;
+/// The longest cell a window answers whole, in characters.
+pub const TABLE_MAX_CELL: u32 = 1_000_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct DriveTableIn {
@@ -521,7 +523,7 @@ pub struct DriveTableIn {
     #[serde(default = "table_columns")]
     #[arg(long, default_value_t = 50)]
     pub columns: u32,
-    /// Cut each cell to this many characters; the row's cut lists the cells that were. Default 200.
+    /// Cut each cell to this many characters, at most 1,000,000; the row's cut lists the cells that were. Default 200.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub cell_limit: Option<u32>,
@@ -564,6 +566,9 @@ impl Validate for DriveTableIn {
         }
         if self.cell_limit == Some(0) {
             return Err(RpcError::new(ErrorKind::Invalid, "cell_limit is 0; give at least 1 character"));
+        }
+        if let Some(limit) = self.cell_limit.filter(|l| *l > TABLE_MAX_CELL) {
+            return Err(RpcError::new(ErrorKind::Invalid, format!("cell_limit is {limit}; the most is {TABLE_MAX_CELL}")));
         }
         Ok(())
     }
@@ -624,7 +629,7 @@ impl Op for DriveTable {
         layer: Layer::Core,
         toolset: TOOLSET,
         summary: "Read a window of rows and columns from a CSV or TSV file in Drive",
-        guidance: "Answer with the table's header, sampled column widths and row count, and the window of count rows from row from and columns from column. Rows count from 0 after the header row. The delimiter is found from the file (comma, tab, semicolon or pipe; a .tsv prefers tab); quoted fields may hold delimiters, quotes and newlines. The text must be UTF-8 (a BOM is fine); UTF-16 and binary files are invalid. Any size works: the machine that holds the file reads only the window. The first call on a file indexes it in the background: complete false means rows is so far, and a later call answers more. sort orders the view by a column (numbers when every cell is one, else text ignoring ASCII case; empty cells last), and filter keeps rows whose text contains it. Such a view is built in the background once the index is complete: view.ready false means ask again; the window then follows the view's order and each row keeps its file number. Cells are cut at cell_limit characters (default 200); ask for one cell with a larger cell_limit to read it whole. project is the id drive.projects gave, which names the machine; the call runs on that machine.",
+        guidance: "Answer with the table's header, sampled column widths and row count, and the window of count rows from row from and columns from column. Rows count from 0 after the header row. The delimiter is found from the file (comma, tab, semicolon or pipe; a .tsv prefers tab); quoted fields may hold delimiters, quotes and newlines. The text must be UTF-8 (a BOM is fine); UTF-16 and binary files are invalid. Any size works: the machine that holds the file reads only the window. The first call on a file indexes it in the background: complete false means rows is so far, and a later call answers more. sort orders the view by a column (numbers when every cell is one, else text ignoring ASCII case; empty cells last), and filter keeps rows whose text contains it. Such a view is built in the background once the index is complete: view.ready false means ask again; the window then follows the view's order and each row keeps its file number. Cells are cut at cell_limit characters (default 200, at most 1,000,000); ask for one cell with a larger cell_limit to read it whole. A window stops early past 16 MiB of cell text: go on from the row after its last. project is the id drive.projects gave, which names the machine; the call runs on that machine.",
     };
     type In = DriveTableIn;
     type Out = DriveTableOut;

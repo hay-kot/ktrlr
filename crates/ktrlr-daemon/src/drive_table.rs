@@ -22,6 +22,9 @@ const OPEN_TABLES: usize = 8;
 /// How many sorted or filtered views each table keeps. A view holds 4 bytes per row it shows.
 const VIEWS_PER_TABLE: usize = 4;
 const DEFAULT_CELL_LIMIT: u32 = 200;
+/// A reply stops adding rows past this many bytes of cell text, so no window answers with most of a file.
+/// It always holds at least one row; callers go on from the row after its last.
+const REPLY_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Default)]
 pub(crate) struct Tables {
@@ -33,6 +36,8 @@ struct Open {
     stamp: (u64, Option<SystemTime>),
     table: Arc<Table>,
     stop: Arc<AtomicBool>,
+    /// Why the background index stopped short, once it has.
+    failed: Arc<Mutex<Option<String>>>,
     views: Vec<View>,
     used: Instant,
 }
@@ -71,27 +76,33 @@ enum ViewState {
 
 impl Tables {
     /// The open table for the file at `full`, opened (and its index started) when it is not open or its file changed.
+    /// The open runs outside the lock: it reads the file, and a slow or changing file must not hold up other calls.
     fn table(&self, full: &Path, meta: &std::fs::Metadata) -> Result<Arc<Table>, RpcError> {
         let stamp = (meta.len(), meta.modified().ok());
-        let mut open = lock(&self.open);
-        if let Some(entry) = open.iter_mut().find(|o| o.full == full) {
-            if entry.stamp == stamp {
-                entry.used = Instant::now();
-                return Ok(entry.table.clone());
-            }
+        if let Some(table) = self.current(full, stamp)? {
+            return Ok(table);
         }
-        open.retain(|o| o.full != full);
         let tab = full.extension().is_some_and(|e| e.eq_ignore_ascii_case("tsv"));
         let table = Arc::new(Table::open(full, tab).map_err(table_error)?);
+        let mut open = lock(&self.open);
+        if let Some(entry) = open.iter_mut().find(|o| o.full == full && o.stamp == stamp) {
+            entry.used = Instant::now();
+            return Ok(entry.table.clone());
+        }
+        open.retain(|o| o.full != full);
         let stop = Arc::new(AtomicBool::new(false));
+        let failed = Arc::new(Mutex::new(None));
         if !table.progress().complete {
-            let (table, stop) = (table.clone(), stop.clone());
+            let (table, stop, failed) = (table.clone(), stop.clone(), failed.clone());
             let shown = full.display().to_string();
             std::thread::Builder::new()
                 .name("drive-table-index".into())
                 .spawn(move || match table.index(&stop) {
                     Ok(_) | Err(ktrlr_table::Error::Cancelled) => {}
-                    Err(e) => tracing::warn!(path = %ktrlr_proto::log::redact(&shown), error = %e, "drive table index failed"),
+                    Err(e) => {
+                        tracing::warn!(path = %ktrlr_proto::log::redact(&shown), error = %e, "drive table index failed");
+                        *lock(&failed) = Some(e.to_string());
+                    }
                 })
                 .map_err(|e| RpcError::new(ErrorKind::Internal, format!("cannot start the table index: {e}")))?;
         }
@@ -100,19 +111,34 @@ impl Tables {
                 open.remove(oldest);
             }
         }
-        open.push(Open { full: full.to_owned(), stamp, table: table.clone(), stop, views: Vec::new(), used: Instant::now() });
+        open.push(Open { full: full.to_owned(), stamp, table: table.clone(), stop, failed, views: Vec::new(), used: Instant::now() });
         Ok(table)
     }
 
-    /// The view's state, its build started when it is new and the index is complete. None while the index runs.
-    fn view(&self, full: &Path, key: ViewKey, complete: bool) -> Option<ViewState> {
+    /// The open table for `full` when its file is unchanged. A table whose index failed is closed and reported, so
+    /// the next call opens the file again.
+    fn current(&self, full: &Path, stamp: (u64, Option<SystemTime>)) -> Result<Option<Arc<Table>>, RpcError> {
         let mut open = lock(&self.open);
-        let entry = open.iter_mut().find(|o| o.full == full)?;
+        let Some(at) = open.iter().position(|o| o.full == full && o.stamp == stamp) else { return Ok(None) };
+        let failed = lock(&open[at].failed).clone();
+        if let Some(error) = failed {
+            open.remove(at);
+            return Err(RpcError::new(ErrorKind::Internal, format!("reading the table failed: {error}")));
+        }
+        open[at].used = Instant::now();
+        Ok(Some(open[at].table.clone()))
+    }
+
+    /// The view of `table`, its build started when it is new and the table's index is complete. None while the index
+    /// runs, or when `table` is no longer the open one (its file changed): a view of another table must not answer.
+    fn view(&self, full: &Path, table: &Arc<Table>, key: ViewKey) -> Option<ViewState> {
+        let mut open = lock(&self.open);
+        let entry = open.iter_mut().find(|o| o.full == full && Arc::ptr_eq(&o.table, table))?;
         if let Some(view) = entry.views.iter_mut().find(|v| v.key == key) {
             view.used = Instant::now();
             return Some(lock(&view.state).clone());
         }
-        if !complete {
+        if !entry.table.progress().complete {
             return None;
         }
         if entry.views.len() >= VIEWS_PER_TABLE {
@@ -145,9 +171,24 @@ impl Tables {
 fn table_error(error: ktrlr_table::Error) -> RpcError {
     match error {
         ktrlr_table::Error::Sniff(e) => RpcError::new(ErrorKind::Invalid, e.to_string()).hint("drive.table reads UTF-8 CSV and TSV text"),
+        e @ ktrlr_table::Error::TooManyRows(_) => RpcError::new(ErrorKind::Invalid, e.to_string()),
         ktrlr_table::Error::Io(e) if e.kind() == std::io::ErrorKind::NotFound => RpcError::new(ErrorKind::NotFound, e.to_string()),
         other => RpcError::new(ErrorKind::Internal, other.to_string()),
     }
+}
+
+/// The first rows whose cells fit `REPLY_BYTES`, and always the first row.
+fn within_budget(mut rows: Vec<ktrlr_table::Row>) -> Vec<ktrlr_table::Row> {
+    let mut bytes = 0;
+    let keep = rows
+        .iter()
+        .position(|r| {
+            bytes += r.cells.iter().map(String::len).sum::<usize>();
+            bytes > REPLY_BYTES
+        })
+        .map_or(rows.len(), |over| over.max(1));
+    rows.truncate(keep);
+    rows
 }
 
 fn rows_out(rows: Vec<ktrlr_table::Row>) -> Vec<DriveTableRow> {
@@ -158,23 +199,22 @@ fn table(inner: &Arc<Inner>, input: DriveTableIn) -> Result<DriveTableOut, RpcEr
     let project = local_project(&input.project)?;
     let (full, meta, modified) = root(inner).file_at(project, &input.path).map_err(error_at(project, &input.path))?;
     let table = inner.drive_tables.table(&full, &meta)?;
-    let progress = table.progress();
     let start = input.column as usize;
     let columns = start..start + input.columns as usize;
     let limit = input.cell_limit.unwrap_or(DEFAULT_CELL_LIMIT) as usize;
     let count = input.count as usize;
     let (view, window) = if input.viewed() {
         let key = ViewKey { sort: input.sort.map(|c| Sort { column: c as usize, descending: input.descending }), filter: input.filter.clone().filter(|f| !f.is_empty()) };
-        match inner.drive_tables.view(&full, key, progress.complete) {
+        match inner.drive_tables.view(&full, &table, key) {
             None | Some(ViewState::Building) => (Some(DriveTableView { rows: 0, ready: false }), Vec::new()),
             Some(ViewState::Failed(e)) => return Err(RpcError::new(ErrorKind::Internal, format!("the view failed: {e}"))),
             Some(ViewState::Ready(order)) => {
                 let rows = table.rows_at(&order.slice(input.from, count), columns, limit).map_err(table_error)?;
-                (Some(DriveTableView { rows: order.len() as u64, ready: true }), rows)
+                (Some(DriveTableView { rows: order.len() as u64, ready: true }), within_budget(rows))
             }
         }
     } else {
-        (None, table.rows(input.from, count, columns, limit).map_err(table_error)?)
+        (None, within_budget(table.rows(input.from, count, columns, limit).map_err(table_error)?))
     };
     // The progress read after the window: a window can hold rows indexed after the first read.
     let progress = table.progress();

@@ -42,6 +42,8 @@ pub const FIRST_COLUMNS: u32 = BLOCK_COLUMNS as u32;
 const COPY_ROWS: u64 = 10_000;
 /// A cell read whole for the full-cell view or a copy, in characters.
 const WHOLE_CELL: u32 = 1_000_000;
+/// A copy stops once its text passes this size, at a row's end.
+const COPY_BYTES: usize = 64 * 1024 * 1024;
 
 /// Sizes in unzoomed pixels; `z` scales them.
 const ROW_HEIGHT: f32 = 26.0;
@@ -118,6 +120,8 @@ pub struct TableView {
     focus: FocusHandle,
     filter: Entity<InputState>,
     error: Option<SharedString>,
+    /// The daemon no longer has the shown order's view: no pages are asked for until it is built again.
+    shown_lost: bool,
     /// A short note in the status: what a copy took.
     note: Option<SharedString>,
     _poll: Option<Task<()>>,
@@ -156,6 +160,7 @@ impl TableView {
             focus: cx.focus_handle(),
             filter,
             error: None,
+            shown_lost: false,
             note: None,
             _poll: None,
             _filter_wait: None,
@@ -268,6 +273,7 @@ impl TableView {
             (Some(_), Some((rows, true))) => {
                 self.order = self.pending.take().unwrap_or_default();
                 self.shown_rows = rows;
+                self.shown_lost = false;
                 self.pages.clear();
                 self.generation += 1;
                 self.clamp_after_order();
@@ -276,6 +282,7 @@ impl TableView {
                 self.pending = None;
                 self.order = Order::default();
                 self.shown_rows = self.facts.rows;
+                self.shown_lost = false;
                 self.pages.clear();
                 self.generation += 1;
                 self.clamp_after_order();
@@ -299,7 +306,7 @@ impl TableView {
 
     /// Asks for the pages the shown cells need.
     fn fetch_shown(&mut self, rows: Range<u64>, columns: Range<usize>, cx: &mut Context<Self>) {
-        if self.error.is_some() {
+        if self.error.is_some() || self.shown_lost {
             return;
         }
         for key in self.pages.wanted(rows, columns, self.shown_rows) {
@@ -315,10 +322,27 @@ impl TableView {
                     match reply {
                         Ok(mut reply) => {
                             let window = std::mem::take(&mut reply.window);
-                            if reply.view.is_none_or(|(_, ready)| ready) {
-                                this.pages.put(key, window);
-                            } else {
-                                this.pages.failed(key);
+                            match reply.view {
+                                Some((_, false)) => {
+                                    // The daemon dropped the shown view (evicted, or its file changed): build it again
+                                    // through the poll, which paces the asks, instead of asking for pages at once.
+                                    this.pages.failed(key);
+                                    this.shown_lost = true;
+                                    if this.pending.is_none() {
+                                        this.pending = Some(this.order.clone());
+                                        this.keep_asking(cx);
+                                    }
+                                }
+                                view => {
+                                    let total = view.map_or(reply.rows, |(rows, _)| rows);
+                                    let expected = total.saturating_sub(key.0 * PAGE_ROWS).min(PAGE_ROWS);
+                                    if (window.len() as u64) < expected {
+                                        // Read while the index was short of it: ask again for the rows there are now.
+                                        this.pages.failed(key);
+                                    } else {
+                                        this.pages.put(key, window);
+                                    }
+                                }
                             }
                             if this.pending.is_none() {
                                 this.took_facts(Ok(reply), cx);
@@ -756,7 +780,6 @@ impl TableView {
         let columns = columns.start..columns.end.min(columns.start + MAX_COPY_COLUMNS);
         let (backend, project, path, order) = (self.backend.clone(), self.project.clone(), self.path.clone(), self.order.clone());
         let single = rows.end - rows.start == 1 && columns.len() == 1;
-        let copied = rows.end - rows.start;
         self.note = Some("Copying...".into());
         cx.notify();
         let read = cx.background_executor().spawn(async move { copy_text(&*backend, &project, &path, &order, rows, columns, single) });
@@ -764,7 +787,7 @@ impl TableView {
             let text = read.await;
             this.update(cx, |this, cx| {
                 match text {
-                    Ok(text) => {
+                    Ok((text, copied)) => {
                         cx.write_to_clipboard(ClipboardItem::new_string(text));
                         this.note = Some(match (copied < total, copied) {
                             (true, _) => format!("Copied the first {} of {} rows", thousands(copied), thousands(total)).into(),
@@ -785,10 +808,11 @@ impl TableView {
 /// The most columns a copy takes: what one call answers.
 const MAX_COPY_COLUMNS: usize = 500;
 
-fn copy_text(backend: &dyn Backend, project: &str, path: &str, order: &Order, rows: Range<u64>, columns: Range<usize>, single: bool) -> Result<String, ReadError> {
+/// The selection as text, and how many rows it holds: it stops after `COPY_BYTES`.
+fn copy_text(backend: &dyn Backend, project: &str, path: &str, order: &Order, rows: Range<u64>, columns: Range<usize>, single: bool) -> Result<(String, u64), ReadError> {
     let mut out = String::new();
     let mut from = rows.start;
-    while from < rows.end {
+    while from < rows.end && out.len() < COPY_BYTES {
         let count = (rows.end - from).min(1000) as u32;
         let ask = Ask { from, count, column: columns.start as u32, columns: columns.len() as u32, cell_limit: Some(WHOLE_CELL), order: order.clone() };
         let reply = backend.table(project, path, &ask)?;
@@ -797,7 +821,7 @@ fn copy_text(backend: &dyn Backend, project: &str, path: &str, order: &Order, ro
         }
         for row in &reply.window {
             if single {
-                return Ok(row.cells.first().cloned().unwrap_or_default());
+                return Ok((row.cells.first().cloned().unwrap_or_default(), 1));
             }
             let cells: Vec<String> = (0..columns.len()).map(|i| tsv_cell(row.cells.get(i).map_or("", String::as_str))).collect();
             out.push_str(&cells.join("\t"));
@@ -805,7 +829,7 @@ fn copy_text(backend: &dyn Backend, project: &str, path: &str, order: &Order, ro
         }
         from += reply.window.len() as u64;
     }
-    Ok(out)
+    Ok((out, from - rows.start))
 }
 
 /// A cell for tab-separated text: quoted when it holds a tab, a line break or a quote, as spreadsheets read it.

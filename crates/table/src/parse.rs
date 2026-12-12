@@ -2,32 +2,84 @@
 
 use std::borrow::Cow;
 
+/// A row whose quoted text runs past this many bytes from its start ends at the first newline after them, quotes
+/// or not: an unclosed quote must not make one row of the rest of a large file, held in memory whole.
+pub const MAX_ROW: usize = 16 * 1024 * 1024;
+
 /// Finds row ends across calls, keeping the quote state of bytes it has seen.
-#[derive(Debug, Default, Clone, Copy)]
+///
+/// A quote opens quoting only where a field starts (the row's start or after a delimiter), as `fields` reads it, so a
+/// stray quote inside a field (`12" ruler`) does not join rows. Inside quotes, `""` is a quote.
+#[derive(Debug, Clone, Copy)]
 pub struct Scan {
+    delimiter: u8,
     quoted: bool,
+    /// The last byte seen closed a quote: a quote next is `""`, and quoting goes on.
+    closed: bool,
 }
 
 impl Scan {
-    /// The index of the newline that ends the row going on at `from` in `buf`, or None when `buf` ends first; then
-    /// the scan remembers whether it stopped inside quotes, and the next call goes on from the next unseen byte.
-    ///
-    /// A quote toggles the state: `""` inside quotes toggles it twice, so it needs no special case.
+    pub fn new(delimiter: u8) -> Scan {
+        Scan { delimiter, quoted: false, closed: false }
+    }
+
+    /// The index of the newline that ends the row starting at `row_start` in `buf`, scanning on from `from`, or None
+    /// when `buf` ends first; then the scan remembers its state, and the next call goes on from the next unseen byte.
+    /// `buf` holds the row from `row_start`. A row longer than `MAX_ROW` ends at the first newline past it.
     #[inline]
-    pub fn row_end(&mut self, buf: &[u8], from: usize) -> Option<usize> {
+    pub fn row_end(&mut self, buf: &[u8], row_start: usize, from: usize) -> Option<usize> {
+        let cap = row_start.saturating_add(MAX_ROW);
+        let mut from = from;
+        if from < cap {
+            let limit = buf.len().min(cap);
+            if let Some(end) = self.scan(&buf[..limit], row_start, from) {
+                return Some(end);
+            }
+            if buf.len() < cap {
+                return None;
+            }
+            from = cap;
+        }
+        self.quoted = false;
+        self.closed = false;
+        memchr::memchr(b'\n', &buf[from..]).map(|i| from + i)
+    }
+
+    fn scan(&mut self, buf: &[u8], row_start: usize, from: usize) -> Option<usize> {
         let mut at = from;
+        if self.closed {
+            let next = *buf.get(at)?;
+            self.closed = false;
+            if next == b'"' {
+                self.quoted = true;
+                at += 1;
+            }
+        }
         loop {
             if self.quoted {
-                at += memchr::memchr(b'"', &buf[at..])?;
+                let quote = at + memchr::memchr(b'"', &buf[at..])?;
                 self.quoted = false;
-                at += 1;
+                at = quote + 1;
+                match buf.get(at) {
+                    Some(b'"') => {
+                        self.quoted = true;
+                        at += 1;
+                    }
+                    Some(_) => {}
+                    None => {
+                        self.closed = true;
+                        return None;
+                    }
+                }
                 continue;
             }
             let hit = at + memchr::memchr2(b'\n', b'"', &buf[at..])?;
             if buf[hit] == b'\n' {
                 return Some(hit);
             }
-            self.quoted = true;
+            if hit == row_start || buf[hit - 1] == self.delimiter {
+                self.quoted = true;
+            }
             at = hit + 1;
         }
     }

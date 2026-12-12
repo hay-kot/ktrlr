@@ -22,7 +22,7 @@ use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 pub use order::{Order, Sort};
-pub use parse::{Scan, field_at, fields, fields_while};
+pub use parse::{MAX_ROW, Scan, field_at, fields, fields_while};
 pub use sniff::{Format, SniffError, sniff};
 
 /// One checkpoint per this many rows. Smaller makes a window cheaper to reach and the index bigger.
@@ -46,6 +46,8 @@ pub enum Error {
     Sniff(SniffError),
     /// The index or order was stopped before it finished.
     Cancelled,
+    /// A view numbers its rows in 32 bits: the table has more rows than that.
+    TooManyRows(u64),
 }
 
 impl std::fmt::Display for Error {
@@ -54,6 +56,7 @@ impl std::fmt::Display for Error {
             Error::Io(e) => write!(f, "{e}"),
             Error::Sniff(e) => write!(f, "{e}"),
             Error::Cancelled => f.write_str("cancelled"),
+            Error::TooManyRows(rows) => write!(f, "sort and filter take at most {} rows; this table has {rows}", u32::MAX),
         }
     }
 }
@@ -126,31 +129,38 @@ impl Table {
 
     fn open_reading(path: &Path, tab: bool, head_bytes: usize) -> Result<Table, Error> {
         let file = File::open(path)?;
-        let size = file.metadata()?.len();
-        // The head always holds the whole header row, however long it is.
+        let mut size = file.metadata()?.len();
+        // The head holds the whole header row, up to the longest row there is (`MAX_ROW`).
         let mut want = head_bytes.min(size as usize);
+        let mut format = None;
         let (head, read) = loop {
             let mut head = vec![0; want];
             let read = read_at(&file, &mut head, 0)?;
             head.truncate(read);
-            if read as u64 >= size || Scan::default().row_end(&head, 0).is_some() {
+            if read < want {
+                // The file shrank since its size was read: what was read is all of it.
+                size = read as u64;
+            }
+            let found = *format.get_or_insert(sniff(&head, tab).map_err(Error::Sniff)?);
+            let at = found.bom.min(head.len());
+            if read as u64 >= size || want >= at + MAX_ROW || Scan::new(found.delimiter).row_end(&head, at, at).is_some() {
                 break (head, read);
             }
-            want = (want.max(1) * 2).min(size as usize);
+            want = (want.max(1) * 2).min(size as usize).min(at + MAX_ROW);
         };
-        let format = sniff(&head, tab).map_err(Error::Sniff)?;
+        let format = format.expect("sniffed in the loop");
         let start = format.bom as u64;
         let mut index = Index { checkpoints: Vec::new(), rows: 0, scanned: start, complete: false };
         let body = &head[format.bom..];
         let mut header = Vec::new();
         let mut columns: Vec<Vec<u16>> = Vec::new();
         let at_eof = read as u64 == size;
-        let mut scan = Scan::default();
+        let mut scan = Scan::new(format.delimiter);
         let mut row_start = 0usize;
         let mut sampled = 0usize;
         // Rows wholly inside the head; a last row cut by the head's end waits for the background index.
         loop {
-            let Some(end) = scan.row_end(body, row_start) else {
+            let Some(end) = scan.row_end(body, row_start, row_start) else {
                 if at_eof && row_start < body.len() {
                     index.note_row_start(start + row_start as u64);
                     sample_row(&body[row_start..], format.delimiter, &mut header, &mut columns, &mut sampled);
@@ -215,7 +225,7 @@ impl Table {
             return Ok(self.progress());
         }
         let mut buf = vec![0u8; chunk];
-        let mut scan = Scan::default();
+        let mut scan = Scan::new(self.format.delimiter);
         // Bytes of a row that started in an earlier chunk and has not ended yet sit in `buf[..carry]`.
         let mut carry = 0usize;
         let mut pending: Vec<u64> = Vec::with_capacity(4096);
@@ -229,7 +239,7 @@ impl Table {
             let mut row_start = 0usize;
             // `scan` keeps the quote state of the carried bytes, so they are scanned once.
             let mut from = carry;
-            while let Some(end) = scan.row_end(&buf[..len], from) {
+            while let Some(end) = scan.row_end(&buf[..len], row_start, from) {
                 pending.push(at + row_start as u64);
                 row_start = end + 1;
                 from = row_start;
@@ -282,7 +292,7 @@ impl Table {
             let checkpoint = file_row / STRIDE;
             (index.checkpoints[checkpoint as usize], file_row - checkpoint * STRIDE, (data_rows - from).min(count as u64) as usize)
         };
-        let mut reader = RowReader::new(&self.file, start, self.size);
+        let mut reader = RowReader::new(&self.file, start, self.size, self.format.delimiter);
         for _ in 0..skip {
             reader.skip()?;
         }
@@ -295,28 +305,44 @@ impl Table {
     }
 
     /// The rows named in `wanted` (data row numbers, in any order), in that order. For a sorted or filtered view.
+    /// Rows past the index so far are left out. Rows between wanted ones are skipped, never built.
     pub fn rows_at(&self, wanted: &[u64], columns: Range<usize>, limit: usize) -> Result<Vec<Row>, Error> {
-        let mut out = Vec::with_capacity(wanted.len());
-        // Rows that share a checkpoint run are read in one pass.
-        let mut order: Vec<usize> = (0..wanted.len()).collect();
+        // The checkpoints the wanted rows need, copied out so no lock is held while reading.
+        let (data_rows, checkpoint_at) = {
+            let index = self.index.read().unwrap();
+            let rows = index.rows.saturating_sub(1);
+            let at: std::collections::HashMap<u64, u64> = wanted.iter().filter(|w| **w < rows).map(|w| (w + 1) / STRIDE).map(|c| (c, index.checkpoints[c as usize])).collect();
+            (rows, at)
+        };
+        let mut order: Vec<usize> = (0..wanted.len()).filter(|i| wanted[*i] < data_rows).collect();
         order.sort_unstable_by_key(|i| wanted[*i]);
         let mut found: Vec<Option<Row>> = vec![None; wanted.len()];
-        let mut at = 0;
-        while at < order.len() {
-            let first = wanted[order[at]];
-            let mut last = at;
-            while last + 1 < order.len() && wanted[order[last + 1]] - first < STRIDE * 2 {
-                last += 1;
+        let mut reader: Option<RowReader> = None;
+        // The data row the reader reads next.
+        let mut next = 0u64;
+        for i in order {
+            let row = wanted[i];
+            let near = reader.is_some() && row >= next && row - next < STRIDE * 2;
+            if !near {
+                let file_row = row + 1;
+                let checkpoint = file_row / STRIDE;
+                let mut fresh = RowReader::new(&self.file, checkpoint_at[&checkpoint], self.size, self.format.delimiter);
+                for _ in 0..file_row - checkpoint * STRIDE {
+                    fresh.skip()?;
+                }
+                reader = Some(fresh);
+                next = row;
             }
-            let span = wanted[order[last]] - first + 1;
-            let rows = self.rows(first, span as usize, columns.clone(), limit)?;
-            for &i in &order[at..=last] {
-                found[i] = rows.get((wanted[i] - first) as usize).cloned();
+            let reader = reader.as_mut().expect("set above");
+            while next < row {
+                reader.skip()?;
+                next += 1;
             }
-            at = last + 1;
+            let Some(bytes) = reader.next()? else { break };
+            found[i] = Some(window_of(row, bytes, self.format.delimiter, &columns, limit));
+            next = row + 1;
         }
-        out.extend(found.into_iter().flatten());
-        Ok(out)
+        Ok(found.into_iter().flatten().collect())
     }
 
     /// Calls `each` with every data row's number and bytes (without its newline), from the start, once the index is
@@ -326,7 +352,7 @@ impl Table {
             let index = self.index.read().unwrap();
             (index.checkpoints.first().copied().unwrap_or(self.size), index.rows.saturating_sub(1))
         };
-        let mut reader = RowReader::new(&self.file, start, self.size);
+        let mut reader = RowReader::new(&self.file, start, self.size, self.format.delimiter);
         if rows == 0 {
             return Ok(());
         }
@@ -406,6 +432,8 @@ fn window_of(row: u64, bytes: &[u8], delimiter: u8, columns: &Range<usize>, limi
 
 /// A cell as text, cut to `limit` characters.
 fn cell_text(field: &[u8], limit: usize) -> (String, bool) {
+    // A character is at most 4 bytes: decode no more than the limit can show.
+    let field = &field[..field.len().min(limit.saturating_mul(4).saturating_add(4))];
     let text = String::from_utf8_lossy(field);
     match text.char_indices().nth(limit) {
         Some((at, _)) => (text[..at].to_owned(), true),
@@ -416,6 +444,7 @@ fn cell_text(field: &[u8], limit: usize) -> (String, bool) {
 /// Reads rows one after another from a byte offset, refilling its buffer as needed.
 struct RowReader<'a> {
     file: &'a File,
+    delimiter: u8,
     size: u64,
     /// The file offset of `buf[0]`.
     at: u64,
@@ -427,8 +456,8 @@ struct RowReader<'a> {
 const READ: usize = 64 * 1024;
 
 impl<'a> RowReader<'a> {
-    fn new(file: &'a File, at: u64, size: u64) -> RowReader<'a> {
-        RowReader { file, size, at, buf: vec![0; READ], len: 0, pos: 0 }
+    fn new(file: &'a File, at: u64, size: u64, delimiter: u8) -> RowReader<'a> {
+        RowReader { file, delimiter, size, at, buf: vec![0; READ], len: 0, pos: 0 }
     }
 
     /// The next row's bytes without its newline, or None at the end of the file.
@@ -447,10 +476,10 @@ impl<'a> RowReader<'a> {
 
     /// The bounds of the row at `pos` in `buf` and where the one after starts, reading more of the file as needed.
     fn find(&mut self) -> io::Result<Option<(usize, usize, usize)>> {
-        let mut scan = Scan::default();
+        let mut scan = Scan::new(self.delimiter);
         let mut from = self.pos;
         loop {
-            if let Some(end) = scan.row_end(&self.buf[..self.len], from) {
+            if let Some(end) = scan.row_end(&self.buf[..self.len], self.pos, from) {
                 return Ok(Some((self.pos, end, end + 1)));
             }
             let eof = self.at + self.len as u64 >= self.size;

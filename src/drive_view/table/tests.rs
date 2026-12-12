@@ -16,11 +16,13 @@ struct Grid {
     asked: Mutex<Vec<Ask>>,
     answers: AtomicU64,
     complete_after: u64,
+    /// Views answer not ready while this is set, as when the daemon dropped one.
+    views_lost: std::sync::atomic::AtomicBool,
 }
 
 impl Grid {
     fn new(rows: u64, columns: usize) -> Arc<Grid> {
-        Arc::new(Grid { rows, columns, asked: Mutex::default(), answers: AtomicU64::new(0), complete_after: 0 })
+        Arc::new(Grid { rows, columns, asked: Mutex::default(), answers: AtomicU64::new(0), complete_after: 0, views_lost: Default::default() })
     }
 
     fn asked(&self) -> Vec<Ask> {
@@ -35,8 +37,10 @@ impl Backend for Grid {
         let complete = answered > self.complete_after;
         let rows = if complete { self.rows } else { self.rows / 10 };
         let descending = ask.order.sort == Some((0, true));
-        let view = (!ask.order.is_file_order()).then_some((rows, complete));
-        let window = (ask.from..(ask.from + ask.count as u64).min(rows))
+        let lost = self.views_lost.load(Ordering::SeqCst);
+        let view = (!ask.order.is_file_order()).then_some((rows, complete && !lost));
+        let shown = if lost && !ask.order.is_file_order() { 0..0 } else { ask.from..(ask.from + ask.count as u64).min(rows) };
+        let window = shown
             .map(|i| {
                 let row = if descending { rows - 1 - i } else { i };
                 let columns = ask.column as usize..(ask.column + ask.columns).min(self.columns as u32) as usize;
@@ -52,7 +56,10 @@ impl Backend for Grid {
             rows,
             complete,
             indexed: if complete { 1000 } else { 100 },
-            view: if view.is_some() && !complete { Some((0, false)) } else { view },
+            view: match view {
+                Some((_, false)) => Some((0, false)),
+                other => other,
+            },
             window,
         })
     }
@@ -138,7 +145,7 @@ fn keys_move_and_extend_the_selection_and_a_copy_takes_tab_separated_rows(cx: &m
 
 #[gpui::test]
 fn a_header_click_sorts_once_the_view_is_built_and_keeps_the_old_order_until_then(cx: &mut TestAppContext) {
-    let grid = Arc::new(Grid { rows: 300, columns: 3, asked: Mutex::default(), answers: AtomicU64::new(0), complete_after: 0 });
+    let grid = Arc::new(Grid { rows: 300, columns: 3, asked: Mutex::default(), answers: AtomicU64::new(0), complete_after: 0, views_lost: Default::default() });
     let (view, cx) = open(grid.clone(), cx);
     view.update(cx, |v, cx| {
         v.sort_by(0, cx);
@@ -154,7 +161,7 @@ fn a_header_click_sorts_once_the_view_is_built_and_keeps_the_old_order_until_the
 
 #[gpui::test]
 fn the_index_is_asked_again_until_it_completes(cx: &mut TestAppContext) {
-    let grid = Arc::new(Grid { rows: 5000, columns: 2, asked: Mutex::default(), answers: AtomicU64::new(0), complete_after: 2 });
+    let grid = Arc::new(Grid { rows: 5000, columns: 2, asked: Mutex::default(), answers: AtomicU64::new(0), complete_after: 2, views_lost: Default::default() });
     let (view, cx) = open(grid, cx);
     assert!(view.read_with(cx, |v, _| v.status().starts_with("Reading...")));
     for _ in 0..3 {
@@ -221,4 +228,29 @@ fn asking_again_for_the_order_being_built_keeps_the_poll_on_time(cx: &mut TestAp
     }
     cx.run_until_parked();
     assert_eq!(view.read_with(cx, |v, _| (v.order.sort, v.pending.is_none())), (Some((0, true)), true));
+}
+
+#[gpui::test]
+fn a_shown_view_the_daemon_dropped_is_built_again_at_the_polls_pace(cx: &mut TestAppContext) {
+    let grid = Grid::new(3000, 3);
+    let (view, cx) = open(grid.clone(), cx);
+    view.update_in(cx, |v, window, cx| v.show(&serde_json::json!({ "sort": 0, "descending": true }), window, cx)).unwrap();
+    cx.executor().advance_clock(POLL);
+    draw(cx);
+    assert_eq!(view.read_with(cx, |v, _| v.order.sort), Some((0, true)));
+    grid.views_lost.store(true, Ordering::SeqCst);
+    view.update(cx, |v, cx| {
+        let far = 2000.0 * TableView::row_height() as f64;
+        v.scroll_to(0.0, far, cx);
+    });
+    draw(cx);
+    let asked = grid.asked().len();
+    for _ in 0..5 {
+        draw(cx);
+    }
+    assert!(grid.asked().len() <= asked + 1, "no page asks while the view is rebuilt: {} more", grid.asked().len() - asked);
+    grid.views_lost.store(false, Ordering::SeqCst);
+    cx.executor().advance_clock(POLL);
+    draw(cx);
+    assert_eq!(shown_cell(&view, cx, 2000, 0).as_deref(), Some("r999c0"), "the rebuilt view shows");
 }

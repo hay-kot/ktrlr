@@ -45,11 +45,11 @@ fn fields_unquote_escape_and_keep_delimiters_and_newlines_inside_quotes() {
 #[test]
 fn the_scan_ends_rows_only_outside_quotes_and_carries_its_state_across_buffers() {
     let text = b"a,\"x\ny\"\nb,c\n";
-    let mut scan = Scan::default();
-    assert_eq!(scan.row_end(text, 0), Some(7));
-    let mut scan = Scan::default();
-    assert_eq!(scan.row_end(&text[..5], 0), None, "the buffer ends inside quotes");
-    assert_eq!(scan.row_end(text, 5), Some(7), "the next call goes on inside quotes");
+    let mut scan = Scan::new(b',');
+    assert_eq!(scan.row_end(text, 0, 0), Some(7));
+    let mut scan = Scan::new(b',');
+    assert_eq!(scan.row_end(&text[..5], 0, 0), None, "the buffer ends inside quotes");
+    assert_eq!(scan.row_end(text, 0, 5), Some(7), "the next call goes on inside quotes");
 }
 
 #[test]
@@ -219,4 +219,50 @@ fn a_column_that_turns_to_text_after_numbers_sorts_every_row_as_text() {
     assert_eq!(order.slice(0, 10), vec![0, 4, 1, 3, 2], "text order: 10, 100, 9, a, b");
     let kept = Order::build(&table, Some(Sort { column: 1, descending: true }), Some("0"), &AtomicBool::new(false)).unwrap();
     assert_eq!(kept.slice(0, 10), vec![4, 0], "rows with a 0, numbers descending");
+}
+
+#[test]
+fn a_quote_inside_a_field_is_text_and_an_escaped_quote_split_by_the_buffer_stays_quoted() {
+    let text = b"1,12\" ruler,3\n2,b,c\n";
+    assert_eq!(Scan::new(b',').row_end(text, 0, 0), Some(13), "the inch mark opens no quotes");
+    let text = b"\"a\"\"\nb\",c\nnext\n";
+    let mut scan = Scan::new(b',');
+    assert_eq!(scan.row_end(&text[..3], 0, 0), None, "the buffer ends right after a quote");
+    assert_eq!(scan.row_end(text, 0, 3), Some(9), "the quote after it is an escaped one, so the newline is inside");
+}
+
+#[test]
+fn an_unclosed_quote_ends_its_row_at_the_first_newline_past_the_longest_row() {
+    let mut text = b"\"never closed\n".to_vec();
+    text.resize(MAX_ROW + 10, b'x');
+    text.extend_from_slice(b"\nnext,row\n");
+    let mut scan = Scan::new(b',');
+    assert_eq!(scan.row_end(&text, 0, 0), Some(MAX_ROW + 10));
+    let mut scan = Scan::new(b',');
+    let half = MAX_ROW / 2;
+    assert_eq!(scan.row_end(&text[..half], 0, 0), None);
+    assert_eq!(scan.row_end(&text, 0, half), Some(MAX_ROW + 10), "the same end when read in two parts");
+}
+
+#[test]
+fn a_table_reads_stray_quotes_as_text_and_rows_at_skips_what_it_does_not_want() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.csv");
+    let mut text = String::from("id,size\n");
+    for i in 0..1000 {
+        text.push_str(&format!("{i},{i}\" ruler\n"));
+    }
+    std::fs::write(&path, &text).unwrap();
+    let table = Table::open(&path, false).unwrap();
+    table.index(&AtomicBool::new(false)).unwrap();
+    assert_eq!(table.progress().rows, 1000);
+    let rows = table.rows_at(&[999, 0, 500, 501, 5000], 0..2, 50).unwrap();
+    let got: Vec<(u64, String)> = rows.iter().map(|r| (r.row, r.cells[1].clone())).collect();
+    assert_eq!(got, vec![(999, "999\" ruler".into()), (0, "0\" ruler".into()), (500, "500\" ruler".into()), (501, "501\" ruler".into())]);
+}
+
+#[test]
+fn a_cell_is_cut_before_its_whole_text_is_decoded() {
+    let (text, cut) = super::cell_text("é".repeat(1000).as_bytes(), 3);
+    assert_eq!((text.as_str(), cut), ("ééé", true));
 }
