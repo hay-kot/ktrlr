@@ -10,6 +10,7 @@ use ktrlr_proto::{ErrorKind, Paths, RpcError};
 use serde_json::{Value, json};
 
 mod agent_resume;
+mod core_stdio;
 mod input;
 mod mcp;
 mod secret_input;
@@ -30,6 +31,13 @@ fn root() -> Command {
         .subcommand_required(true)
         .arg_required_else_help(true)
         .subcommand(daemon)
+        .subcommand(
+            Command::new("core")
+                .about("Reach this machine's herdr-core")
+                .subcommand_required(true)
+                .arg_required_else_help(true)
+                .subcommand(Command::new("stdio").about("Relay stdin and stdout to this machine's herdr-core (hc connect, framed), for a client that reaches it over ssh")),
+        )
         .subcommand(
             Command::new("hook")
                 .about("Run as an agent's hook: ktrlr installs these in its session agents")
@@ -192,6 +200,11 @@ fn run(matches: &clap::ArgMatches) -> Result<Option<Value>, RpcError> {
             Some("stop") => ktrlr_client::stop(&paths, &client_name()).map(|stopped| Some(json!({"stopped": stopped}))),
             _ => unreachable!("clap requires a daemon subcommand"),
         };
+    }
+    if let Some(("core", core)) = matches.subcommand()
+        && core.subcommand_name() == Some("stdio")
+    {
+        return core_stdio::relay().map(|()| None);
     }
     let catalog = Catalog::all();
     if matches.subcommand_name() == Some("ops") {
