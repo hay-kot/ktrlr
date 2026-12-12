@@ -53,28 +53,6 @@ pub fn unnamed(id: &str, name: String) -> String {
     if name == id { String::new() } else { name }
 }
 
-/// The first thing wrong with the list, in the order a person fills a row, or `None` when the daemon can take it.
-pub fn schedule_problem(list: &[ScheduleSpec]) -> Option<String> {
-    for (at, s) in list.iter().enumerate() {
-        if s.id.is_empty() {
-            return Some(super::strings::SCHEDULE_NEEDS_ID.to_owned());
-        }
-        if !s.id.chars().all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-') {
-            return Some(super::strings::schedule_bad_id(&s.id));
-        }
-        if list[..at].iter().any(|o| o.id == s.id) {
-            return Some(super::strings::schedule_duplicate_id(&s.id));
-        }
-        if s.cron.split_whitespace().count() != 5 {
-            return Some(super::strings::schedule_bad_cron(&s.id));
-        }
-        if s.prompt.trim().is_empty() {
-            return Some(super::strings::schedule_needs_prompt(&s.id));
-        }
-    }
-    None
-}
-
 fn strings(v: &Value, key: &str) -> Vec<String> {
     v[key].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
 }
@@ -108,6 +86,20 @@ pub struct LastFire {
     /// `running`, `ended` or `failed`.
     pub status: String,
     pub error: Option<String>,
+}
+
+/// `schedule.preview`: when a cron comes due on the workspace's machine, or why it does not parse.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SchedulePreview {
+    /// RFC 3339, as the daemon writes it.
+    pub next: Vec<String>,
+    pub error: Option<String>,
+}
+
+impl SchedulePreview {
+    pub fn from_json(v: &Value) -> SchedulePreview {
+        SchedulePreview { next: strings(v, "next"), error: v["error"].as_str().filter(|e| !e.is_empty()).map(str::to_owned) }
+    }
 }
 
 /// One row of `schedule.list`: only what the editor shows.
@@ -277,6 +269,8 @@ pub trait Backend: Send + Sync + 'static {
     /// `schedule.pause`, `schedule.resume` or `schedule.run` with `input` (workspace, schedule and an op_id when it repeats an
     /// unanswered action), or `plugin_job.set` with the machine, the schedule's job and the switch.
     fn schedule_action(&self, op: &str, input: Value) -> Result<Value, Failure>;
+    /// `schedule.preview` of `cron` on `machine`.
+    fn schedule_preview(&self, machine: &str, cron: &str) -> Result<SchedulePreview, Failure>;
 }
 
 pub struct DaemonBackend;
@@ -335,6 +329,10 @@ impl Backend for DaemonBackend {
     fn schedule_action(&self, op: &str, input: Value) -> Result<Value, Failure> {
         Ok(crate::daemon::call(op, input)?)
     }
+
+    fn schedule_preview(&self, machine: &str, cron: &str) -> Result<SchedulePreview, Failure> {
+        Ok(SchedulePreview::from_json(&crate::daemon::call("schedule.preview", json!({ "machine": machine, "cron": cron }))?))
+    }
 }
 
 /// What window tests use: they run no daemon, and a call to the real one would wait for a connection.
@@ -375,6 +373,9 @@ impl Backend for NoDaemon {
         Self::refuse()
     }
     fn schedule_action(&self, _: &str, _: Value) -> Result<Value, Failure> {
+        Self::refuse()
+    }
+    fn schedule_preview(&self, _: &str, _: &str) -> Result<SchedulePreview, Failure> {
         Self::refuse()
     }
 }
@@ -467,21 +468,5 @@ mod schedule_tests {
         assert_eq!(update_input(&d, &f), Some(json!({ "workspace": "local/workspace/a", "schedules": [] })));
         f.schedules = vec![spec("b"), spec("a")];
         assert!(update_input(&d, &f).is_some());
-    }
-
-    #[test]
-    fn schedule_problem_names_the_first_problem() {
-        let with = |f: &dyn Fn(&mut ScheduleSpec)| {
-            let mut s = spec("ok");
-            f(&mut s);
-            schedule_problem(&[s])
-        };
-        assert_eq!(schedule_problem(&[spec("a"), spec("b-2")]), None);
-        assert_eq!(schedule_problem(&[]), None);
-        assert_eq!(with(&|s| s.id.clear()).as_deref(), Some("Every schedule needs an ID"));
-        assert_eq!(with(&|s| s.id = "Bad_Id".into()).as_deref(), Some("Schedule IDs use lowercase letters, digits and hyphens: Bad_Id"));
-        assert_eq!(schedule_problem(&[spec("a"), spec("a")]).as_deref(), Some("Two schedules share the ID a"));
-        assert_eq!(with(&|s| s.cron = "0 9 * *".into()).as_deref(), Some("ok: cron takes five fields, like 0 9 * * 1-5"));
-        assert_eq!(with(&|s| s.prompt = "  ".into()).as_deref(), Some("ok: give the prompt it starts with"));
     }
 }

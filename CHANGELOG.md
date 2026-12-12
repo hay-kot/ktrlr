@@ -8,6 +8,13 @@
 
 - With `open` set to `ask` or `auto` in the ship settings, the branch popup offers Open pull request once the branch is pushed, faded with the reason until then. It opens a dialog with the title and description your agent drafted, an Ask agent to draft link, and a draft switch. With a pull request open, the row names it and opens it in the browser.
 
+### Chats
+
+#### Improvements
+
+- The workspace editor reads as the workspace's settings page. Its tab is "<name> settings", and its header shows Chats › name › Settings, the plugin, a short folder path with a copy button, "Unsaved changes" with Discard, and Save. A Chats section opens the workspace's chats or starts a new one. The command folds behind "Customise command" in a monospace editor. MCP servers and skill packages group by plugin, show how many are on, and narrow with a filter. Delete workspace moves to its own section at the bottom.
+- Workspace schedules are a list: each row has the name, when it runs in words ("Weekdays at 9:00"), the next time, the last run and an on switch. A click opens it in place with a time picker (hourly, daily, weekdays, weekly, monthly or a custom cron), the next three times from the workspace's machine, problems next to their field, "If it was due while this computer was off" in words, and the ID made from the name under Advanced. `ktrl schedule preview --cron <expr>` checks a cron the same way.
+
 ## [0.1.286] - 2026-12-12
 
 ### Chats

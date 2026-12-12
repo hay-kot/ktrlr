@@ -2177,6 +2177,10 @@ impl AppWindow {
                     }
                     crate::workspace_view::WorkspaceViewEvent::Delete(id) => this.run("workspace.delete", json!({ "id": id }), window, cx),
                     crate::workspace_view::WorkspaceViewEvent::PluginUsed { machine, plugin } => this.remember_plugin(machine, plugin.clone()),
+                    crate::workspace_view::WorkspaceViewEvent::OpenChat(session) => {
+                        this.session_tree_open(Some(crate::sessions::tree::Action::Open(crate::sessions::tree::NodeId::Session(session.clone()))), window, cx)
+                    }
+                    crate::workspace_view::WorkspaceViewEvent::NewChat(workspace) => this.run("chat.new", json!({ "workspace": workspace }), window, cx),
                 }
             });
             let mut remembered = self.model.last_plugin.clone();
@@ -2887,7 +2891,7 @@ impl AppWindow {
             props.as_object_mut().map(|p| (p.remove("existing"), p.remove("machine")));
         }
         if !name.is_empty() {
-            tab.name = name.to_owned();
+            tab.name = crate::workspace_view::strings::tab_name(name);
         }
         self.flush_documents(false, window, cx);
         self.publish_model(cx);
@@ -2908,7 +2912,9 @@ impl AppWindow {
             }
         }
         let name = match workspace {
-            Some(id) => crate::daemon::with_workspaces(|w| w.items.get(id).and_then(|r| r["name"].as_str().map(str::to_owned))).unwrap_or_else(|| id.rsplit('/').next().unwrap_or(id).to_owned()),
+            Some(id) => crate::workspace_view::strings::tab_name(
+                &crate::daemon::with_workspaces(|w| w.items.get(id).and_then(|r| r["name"].as_str().map(str::to_owned))).unwrap_or_else(|| id.rsplit('/').next().unwrap_or(id).to_owned()),
+            ),
             None if props["existing"] == true => crate::workspace_view::strings::add_title(),
             None => crate::workspace_view::strings::new_item(),
         };
@@ -17557,7 +17563,7 @@ mod tests {
         assert_eq!(again["tab"].as_str(), Some(tab.as_str()), "the same workspace is not opened twice");
         view.update(cx, |this, _| {
             assert_eq!(this.workspace_views.len(), 1);
-            assert_eq!(this.model.tab(&tab).map(|t| t.name.as_str()), Some("homelab"));
+            assert_eq!(this.model.tab(&tab).map(|t| t.name.as_str()), Some("homelab settings"), "the tab says it is the workspace's settings");
         });
         // A click on the workspace row's name (or Enter on the row) asks for the editor: the shown tab, not a second one.
         view.update_in(cx, |this, window, cx| this.session_tree_open(Some(crate::sessions::tree::Action::Open(crate::sessions::tree::NodeId::Workspace(id.into()))), window, cx));

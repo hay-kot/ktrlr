@@ -52,15 +52,17 @@ A claude, codex or pi chat can show as a conversation (see [Conversation View](c
 
 ## Edit a workspace
 
-Click a workspace's name in the **Chats** section, or pick **Open settings** in its menu. The editor has these sections:
+Click a workspace's name in the **Chats** section, or pick **Open settings** in its menu. The editor opens as a tab named after the workspace, such as **Homelab settings**, next to its chats. Its header shows where you are (**Chats › Homelab › Settings**), the workspace's plugin, and its folder with a copy button. The editor has these sections:
 
-- **Workspace**: **Name**, **Agent** and **Command**. **Agent** is a command preset, or **Custom**. It fills in **Command**.
-- **Tools**: the **MCP servers** and **Skill packages** from the machine's library. **Not on this machine** marks a missing one.
+- **Chats**: the workspace's chats. Click one to open it, or click **New chat**.
+- **Workspace**: **Name** and **Agent**. **Agent** is a command preset, or **Custom**. Click **Customise command** to see and edit the command. A command that matches no preset always shows.
+- **Tools**: the **MCP servers** and **Skill packages** from the machine's library, grouped by plugin, with how many are on. Type in **Filter tools** to narrow both lists. **Not on this machine** marks a missing one.
 - **Instructions**: the **Context** the agent reads in every chat.
 - **Schedules**: see [Run a prompt on a schedule](#run-a-prompt-on-a-schedule).
+- **Delete workspace**: deletes it after you confirm.
 - **Problems**: why the manifest does not load.
 
-Click **Save**.
+An edit shows **Unsaved changes** in the header. Click **Save** there, or press Cmd+Enter. **Discard** puts back what is saved.
 
 The workspace row's menu also has **Edit...** (name and tags), **Move to plugin...**, **Copy to plugin...** and **Delete workspace**.
 
@@ -105,17 +107,22 @@ A schedule starts an unattended chat in its workspace on a cron. The chat ends i
 
 1. Open the workspace editor.
 2. Under **Schedules**, click **Add schedule**.
-3. Fill in **ID**, **Cron** and **Prompt**. **Name** is optional.
-4. Optional: set **On missed** to **Run** (fire once for the newest missed time) or **Skip**.
-5. Click **Save**.
+3. Type a **Name**.
+4. Under **When**, pick **Hourly**, **Daily**, **Weekdays**, **Weekly** or **Monthly** and set the time. Or pick **Custom** and type a cron with five fields, such as `0 9 * * 1-5`. The next three times show under it, from the workspace's machine.
+5. Type the **Prompt**.
+6. Optional: under **If it was due while this computer was off or asleep**, pick **Run it once when back** or **Skip it**.
+7. Click **Save**.
 
-**ID** has lowercase letters, digits and hyphens, and cannot change after a save. **Cron** has five fields, such as `0 9 * * 1-5`.
+The list shows each schedule's name, when it runs in words (**Weekdays at 9:00**), the next time and the last run. Its switch turns it on or off in the manifest, and waits for **Save** like every other edit. Click a row to open it.
 
-Each schedule row has these buttons:
+The schedule's **ID** comes from its name. To change it, open **Advanced** before the first save. It has lowercase letters, digits and hyphens, and cannot change after a save.
+
+An open schedule has these buttons:
 
 - **Pause** and **Resume**. Times that pass during a pause are dropped. The pause belongs to that machine.
 - **Run here** and **Stop here** flip the schedule's switch on the workspace's machine. A schedule fires only where its switch is on.
 - **Run now** starts the chat at once, even when the schedule is paused or off.
+- **Remove** drops it from the list. **Save** writes the change.
 
 A schedule you save in the editor is on there. A schedule that arrives by a sync or a hand edit of `agent-workspace.yaml` starts off, and reads **New: off on this machine**. A schedule skips a due time while its previous chat is active, and while its manifest has `disabled: true`.
 
@@ -129,7 +136,7 @@ ktrl schedule run --workspace <workspace> --schedule daily-review
 ktrl plugin job set schedule:personal:homelab#daily-review --on true
 ```
 
-`ktrl schedule list` shows the next three times, the last fire, `on`, `new` and why it is `stopped`. Each fire is a run of kind `unattended.start` on the Runs page. Schedules live in `agent-workspace.yaml` under `schedules:`.
+`ktrl schedule list` shows the next three times, the last fire, `on`, `new` and why it is `stopped`. `ktrl schedule preview --cron "0 9 * * 1-5"` checks a cron and lists its next three times on a machine (`--machine box`). Each fire is a run of kind `unattended.start` on the Runs page. Schedules live in `agent-workspace.yaml` under `schedules:`.
 
 ## Tag workspaces and schedules
 

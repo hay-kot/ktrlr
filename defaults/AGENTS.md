@@ -2451,7 +2451,13 @@ The sidebar's + opens the new-session dialog on its Chats segment.
   {id}` shows a workspace (an id from `ktrl workspace list`) with its name,
   command (an agent preset from `workspace.library`, or Custom, and the command
   text), MCP server and skill package checklists from that machine's library,
-  context and problems. Save sends `workspace.update` with only the fields that
+  context and problems. It opens as the tab "<name> settings"; its header is a
+  breadcrumb (Chats > name > Settings) with the plugin, the folder (copy button),
+  "Unsaved changes" with Discard, and Save (Cmd+Enter). A Chats section lists the
+  workspace's chats (a click opens one) and New chat (`chat.new`). The command
+  stays folded behind "Customise command" while it is a preset's. A filter narrows
+  the MCP and skill lists, which group by plugin; Delete workspace sits in its own
+  section at the bottom. Save sends `workspace.update` with only the fields that
   changed and shows the daemon's error in the form. A name in the manifest that
   the machine does not have stays checked, marked "Not on this machine". An
   external workspace (one at the top of a plugin's outside path) is read-only: its fields
@@ -2471,18 +2477,20 @@ The sidebar's + opens the new-session dialog on its Chats segment.
   button offers New workspace and Add existing folder. A machine's command
   override of a workspace lives in its plugins.json; the editor does not write it.
   The editor also lists the workspace's schedules (`schedule.list` on its
-  machine): name, cron, next time, last fire and a state when it does not fire.
-  A row says whether it runs on the workspace's machine: "Runs here", "New: off
-  here" or "Off here", or why it is stopped. Each row has Pause or Resume
-  (`schedule.pause`, `schedule.resume`), Run here or Stop here (`plugin_job.set`:
-  the schedule's switch on that machine) and Run now (`schedule.run`); a schedule
-  disabled in the manifest keeps Pause and Run now faded. The
-  list refetches on `schedule.changed`. Under each row's state are its fields:
-  ID (fixed once saved), Name (optional), Cron (five fields), Prompt, On missed
-  (Run or Skip) and Disabled. Add schedule appends a row and Remove drops one;
-  Save writes the whole list to agent-workspace.yaml (`workspace.update`
-  `schedules`) and stays faded while a row has no ID, a repeated ID, a cron
-  without five fields or an empty prompt.
+  machine): name, timing in words ("Weekdays at 9:00", else the cron), next time,
+  last run, and an on switch (the manifest's `disabled`, saved with the rest).
+  A click opens a row in place: Name, When (Hourly, Daily, Weekdays, Weekly,
+  Monthly or Custom cron; `schedule.preview` on the workspace's machine shows the
+  next three times or why the cron does not parse), Prompt, what a missed time
+  does (Run it once when back or Skip it), and Advanced with the ID (made from
+  the name; fixed once saved). Its footer says whether it runs on the
+  workspace's machine, with Pause or Resume (`schedule.pause`,
+  `schedule.resume`), Run here or Stop here (`plugin_job.set`: the schedule's
+  switch on that machine), Run now (`schedule.run`) and Remove; a schedule
+  disabled in the manifest keeps Pause and Run now faded. The list refetches on
+  `schedule.changed`. Save writes the whole list to agent-workspace.yaml
+  (`workspace.update` `schedules`) and stays faded while a schedule shows a
+  problem under one of its fields.
 - The words "Chats" and "Workspace" are working names.
 
 ### Pages

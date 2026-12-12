@@ -122,11 +122,11 @@ in a section's header menu) flips it. Dragging the line under a section gives it
 own and turns auto off. The last open section (Sessions) takes the rest. Order, sizes and auto
 flags are kept per layout.
 
-`workspace.open {id}` opens a workspace's editor as a tab (name, command, MCP
-servers, skill packages, context, problems; Save sends only what changed; an
-external workspace is read-only; its schedules list who owns each, and Run here
-makes the workspace's machine the owner; Add schedule, Remove and each row's
-fields edit the manifest's schedules, saved with the rest). A click on a workspace row's name in
+`workspace.open {id}` opens a workspace's editor as the tab "<name> settings" (its
+chats, name, agent, command, MCP servers, skills, context, schedules, Delete; Save
+and Discard in the header send only what changed; external is read-only; schedules
+show timing in words and an on switch, open in place with a time picker checked by
+`schedule.preview`, and Run here makes the workspace's machine the owner). A click on a workspace row's name in
 the Chats section opens it too. `workspace.new {machine?, plugin?, existing?}` opens the
 form that makes a workspace, or with `existing: true` lists a folder by its
 path as a plugin (`plugin.add`) and opens the workspace at its top. `workspace.delete {id, confirmed?}` deletes one: a person is asked first,
