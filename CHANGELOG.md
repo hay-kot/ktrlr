@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Chats
+
+#### Fixes
+
+- The Terminal View button in the Conversation View's header switches the pane back to the agent's terminal again. Before, it failed with "conversation.switch: unknown argument(s): send".
+
 ## [0.1.287] - 2026-12-12
 
 ### Sessions

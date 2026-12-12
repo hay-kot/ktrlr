@@ -25370,6 +25370,17 @@ export default class Probe extends View { render() { return div().child("probe")
         assert!(reply.get("error").is_none(), "{reply}");
         assert_eq!(fake.calls.lock().unwrap().as_slice(), [("conversation.switch".to_owned(), json!({ "session": "s-1", "view": "terminal", "force": false }))]);
 
+        // t-7zncora9: the Terminal View button and the / menu pass send (null from the button), which must be a known argument.
+        for (send, expected) in
+            [(json!(null), json!({ "session": "s-1", "view": "terminal", "force": false })), (json!("/login"), json!({ "session": "s-1", "view": "terminal", "force": false, "send": "/login" }))]
+        {
+            fake.calls.lock().unwrap().clear();
+            let reply = view.update_in(cx, |this, window, cx| this.run_as("conversation.switch", json!({ "pane": "pa", "view": "terminal", "send": send }), false, window, cx));
+            cx.run_until_parked();
+            assert!(reply.get("error").is_none(), "{reply}");
+            assert_eq!(fake.calls.lock().unwrap().as_slice(), [("conversation.switch".to_owned(), expected)]);
+        }
+
         // A file dropped on the session's row in the sidebar becomes a chip in its conversation composer.
         let dropped = crate::test_tmp().join(format!("ktrlr-row-drop-{}.txt", std::process::id()));
         std::fs::write(&dropped, b"x").unwrap();

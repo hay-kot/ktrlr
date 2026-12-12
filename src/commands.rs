@@ -120,8 +120,8 @@ pub const COMMANDS: &[Command] = &[
     ),
     cmd(
         "conversation.switch",
-        &[opt("pane"), opt("session"), opt("view"), opt("force")],
-        "Experimental (feature conversation). Switch the pane that shows a claude, codex or pi session's agent between its terminal and its conversation view, in place and keeping the conversation: view conversation (the default) or terminal. Names a pane, else a session, else the shown space's. A working agent, or one waiting on a claude Stop hook, is refused unless force is true, which stops its turn or ends the hook; from the pane's Terminal View button the app asks first.",
+        &[opt("pane"), opt("session"), opt("view"), opt("force"), opt("send")],
+        "Experimental (feature conversation). Switch the pane that shows a claude, codex or pi session's agent between its terminal and its conversation view, in place and keeping the conversation: view conversation (the default) or terminal. Names a pane, else a session, else the shown space's. With view terminal, send is text the agent's terminal gets once it is ready, such as a terminal-only command (/login). A working agent, or one waiting on a claude Stop hook, is refused unless force is true, which stops its turn or ends the hook; from the pane's Terminal View button the app asks first.",
     ),
     cmd(
         "conversation.new",
