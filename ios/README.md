@@ -114,6 +114,8 @@ The terminal is still hive dark in every theme: the Rust core draws it with its 
 
 `ios/Ktrlr` holds the app sources and `ios/KtrlrTests` the unit tests. The app has no signing team and builds for the simulator only.
 
+The app icon is the largest image of `assets/icons/Ktrlr.icns`, reworked for iOS as a full-bleed tile: the macOS margin and outline are gone and the tile's own gradient fills the square, which iOS masks to its rounded shape. It lives at `ios/Ktrlr/Assets.xcassets/AppIcon.appiconset/Icon-1024.png`.
+
 ## Builds
 
 This machine is shared by several sessions. Run cargo only through `just cargo` (the recipes above do), and run the recipes through the build guard so builds queue instead of running at once.
