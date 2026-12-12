@@ -84,9 +84,11 @@ enum Drag {
     },
 }
 
-/// The full-cell view: one cell read whole.
+/// The full-cell view: one cell read whole. It belongs to the cell it opened for, which is the selection.
 struct Whole {
     at: CellAt,
+    /// The cell's row number in the file, as the row-number column shows it (not its place in a sorted view).
+    file_row: Option<u64>,
     text: Option<Result<SharedString, SharedString>>,
 }
 
@@ -479,6 +481,7 @@ impl TableView {
         if (x, y) != (self.scroll_x, self.scroll_y) {
             self.scroll_x = x;
             self.scroll_y = y;
+            self.whole = None;
             cx.notify();
         }
     }
@@ -551,6 +554,7 @@ impl TableView {
         }
         self.note = None;
         self.reveal(to, cx);
+        self.whole = None;
         cx.notify();
     }
 
@@ -603,6 +607,7 @@ impl TableView {
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         self.note = None;
+        self.whole = None;
         let hit = self.hit(event.position);
         let x = f32::from(event.position.x);
         let y = f32::from(event.position.y);
@@ -621,7 +626,7 @@ impl TableView {
                 self.cursor = Some(CellAt { row, column: last_column });
                 self.drag = Some(Drag::Select { rows: true });
             }
-            Hit::Cell(at) if event.click_count >= 2 => self.open_whole(at, cx),
+            Hit::Cell(at) if event.click_count >= 2 && self.shows_cut(at) => self.open_whole(at, cx),
             Hit::Cell(at) => {
                 self.cursor = Some(at);
                 if !(event.modifiers.shift && self.anchor.is_some()) {
@@ -740,13 +745,31 @@ impl TableView {
 
     // ---- Whole cells and copy ----
 
+    /// Whether the cell at `at` does not show whole: cut by the daemon, holding line breaks, or wider than its column.
+    fn shows_cut(&self, at: CellAt) -> bool {
+        let Some(cell) = self.pages.cell(at.row, at.column) else { return true };
+        let room = self.column_width(at.column) - f32::from(z(CELL_PAD)) * 2.0;
+        cell.cut || cell.text.contains('\u{21B5}') || cell.text.chars().count() as f32 * self.char_width.get() > room
+    }
+
+    /// Closes the full-cell view once the selection is no longer its cell, or its cell left the screen: it must never
+    /// show one cell's text beside another selected one.
+    fn close_stale_whole(&mut self, rows: &Range<u64>, columns: &Range<usize>) {
+        let Some(at) = self.whole.as_ref().map(|w| w.at) else { return };
+        let selected = self.cursor == Some(at) && self.anchor == Some(at);
+        if !selected || !rows.contains(&at.row) || !columns.contains(&at.column) {
+            self.whole = None;
+        }
+    }
+
     fn open_whole(&mut self, at: CellAt, cx: &mut Context<Self>) {
         if self.shown_rows == 0 || self.facts.widths.is_empty() {
             return;
         }
         self.cursor = Some(at);
         self.anchor = Some(at);
-        self.whole = Some(Whole { at, text: None });
+        let file_row = self.pages.row(at.row, at.column).map(|r| r.row);
+        self.whole = Some(Whole { at, file_row, text: None });
         let ask = Ask { from: at.row, count: 1, column: at.column as u32, columns: 1, cell_limit: Some(WHOLE_CELL), order: self.order.clone() };
         let (backend, project, path, generation) = (self.backend.clone(), self.project.clone(), self.path.clone(), self.generation);
         let fetch = cx.background_executor().spawn(async move { backend.table(&project, &path, &ask) });
@@ -758,7 +781,11 @@ impl TableView {
                 }
                 if let Some(whole) = this.whole.as_mut().filter(|w| w.at == at) {
                     whole.text = Some(match reply {
-                        Ok(reply) => Ok(reply.window.into_iter().next().and_then(|r| r.cells.into_iter().next()).unwrap_or_default().into()),
+                        Ok(reply) => {
+                            let row = reply.window.into_iter().next();
+                            whole.file_row = row.as_ref().map(|r| r.row).or(whole.file_row);
+                            Ok(row.and_then(|r| r.cells.into_iter().next()).unwrap_or_default().into())
+                        }
                         Err(e) => Err(e.message().to_owned().into()),
                     });
                     cx.notify();
@@ -879,6 +906,7 @@ impl Render for TableView {
         let (body_w, body_h) = self.body_size();
         let rows = grid::shown_rows(self.scroll_y, body_h, Self::row_height(), self.shown_rows);
         let shown_columns = columns.shown(self.scroll_x, body_w);
+        self.close_stale_whole(&rows, &shown_columns);
         self.fetch_shown(rows.clone(), shown_columns.clone(), cx);
         let frame = paint::Frame::new(self, &columns, rows, shown_columns, window, cx);
         let this = cx.entity().downgrade();
@@ -947,6 +975,12 @@ impl TableView {
             .shadow_lg()
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            // Any press outside the box closes it, also on a part of the page that takes no keyboard focus.
+            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                if this.whole.take().is_some() {
+                    cx.notify();
+                }
+            }))
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(
                 div()
@@ -958,7 +992,15 @@ impl TableView {
                     .h(z(tokens::size::MENU_ROW))
                     .border_b_1()
                     .border_color(c("border"))
-                    .child(div().flex_1().min_w_0().truncate().text_size(z(tokens::text::DETAIL)).text_color(c("muted")).child(format!("{name} \u{b7} row {}", thousands(whole.at.row + 1))))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(z(tokens::text::DETAIL))
+                            .text_color(c("muted"))
+                            .child(format!("{name} \u{b7} row {}", whole.file_row.map_or_else(|| "...".to_owned(), |r| thousands(r + 1)))),
+                    )
                     .children(copy),
             )
             .child(div().id("drive-table-whole-text").flex_1().min_h_0().overflow_y_scroll().p(z(12.0)).child(body))

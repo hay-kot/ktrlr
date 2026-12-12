@@ -1179,8 +1179,9 @@ The main ones:
   selects rows, a header the column); arrows move, Shift extends, Cmd+arrows go
   to an edge, Home and End to the row's ends, Page Up and Page Down by a screen,
   Cmd+A selects all, Cmd+C copies the selection as tab-separated text (at most
-  10,000 rows), Cmd+F goes to the filter, and Enter or a double-click shows the
-  cell in full with a Copy button. `drive.table_show {pane?, row?, column?,
+  10,000 rows), Cmd+F goes to the filter, and Enter (or a double-click on a cut
+  cell) shows the cell in full with a Copy button; Esc, an arrow, a scroll or a
+  click anywhere else closes it. `drive.table_show {pane?, row?, column?,
   sort?, descending?, filter?}` moves the open table's cursor and scrolls to it,
   and asks for a sort (a column, null for the file's order) or a filter; it
   answers `{rows, complete, sort, filter, pending, cursor, shown}`: `pending`

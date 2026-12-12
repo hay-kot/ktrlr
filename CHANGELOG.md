@@ -14,6 +14,7 @@
 
 #### Fixes
 
+- The full-cell view of a CSV or TSV table closes on Esc, an arrow key, a scroll, or a click on another cell or anywhere outside it. It shows the row number from the file, also in a sorted view, and a double-click opens it only for a cell that does not show whole.
 - A quote inside a CSV field, such as an inch mark in `12" ruler`, no longer joins the rows after it into one.
 - A CSV file emptied while it opens no longer stops every other table from loading.
 - A sorted or filtered table no longer drops rows when its file changes while you look at it, and it no longer asks the machine for pages without a pause while the machine rebuilds a view.

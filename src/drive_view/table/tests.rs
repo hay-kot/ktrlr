@@ -44,7 +44,11 @@ impl Backend for Grid {
             .map(|i| {
                 let row = if descending { rows - 1 - i } else { i };
                 let columns = ask.column as usize..(ask.column + ask.columns).min(self.columns as u32) as usize;
-                Row { row, cells: columns.map(|c| format!("r{row}c{c}")).collect(), cut: vec![] }
+                // Column 3 holds long text, cut unless the ask reads cells whole.
+                let whole = ask.cell_limit.is_some_and(|l| l > 1000);
+                let cells: Vec<String> = columns.clone().map(|c| if c == 3 && !whole { format!("r{row}c{c} long") } else { format!("r{row}c{c}") }).collect();
+                let cut = columns.enumerate().filter(|(_, c)| *c == 3 && !whole).map(|(i, _)| i as u32).collect();
+                Row { row, cells, cut }
             })
             .collect();
         Ok(Reply {
@@ -253,4 +257,114 @@ fn a_shown_view_the_daemon_dropped_is_built_again_at_the_polls_pace(cx: &mut Tes
     cx.executor().advance_clock(POLL);
     draw(cx);
     assert_eq!(shown_cell(&view, cx, 2000, 0).as_deref(), Some("r999c0"), "the rebuilt view shows");
+}
+
+fn whole_of(view: &gpui::Entity<TableView>, cx: &mut VisualTestContext) -> Option<(u64, usize, Option<u64>, Option<String>)> {
+    view.read_with(cx, |v, _| v.whole.as_ref().map(|w| (w.at.row, w.at.column, w.file_row, w.text.as_ref().and_then(|t| t.as_ref().ok()).map(|t| t.to_string()))))
+}
+
+fn press(view: &gpui::Entity<TableView>, cx: &mut VisualTestContext, keys: &str) {
+    let focus = view.read_with(cx, |v, _| v.focus.clone());
+    cx.update(|window, cx| window.focus(&focus, cx));
+    cx.simulate_keystrokes(keys);
+    draw(cx);
+}
+
+#[gpui::test]
+fn the_full_cell_view_shows_the_selected_cell_and_esc_or_an_arrow_closes_it(cx: &mut TestAppContext) {
+    let (view, cx) = open(Grid::new(500, 4), cx);
+    view.update_in(cx, |v, window, cx| v.show(&serde_json::json!({ "row": 30, "column": 1 }), window, cx)).unwrap();
+    press(&view, cx, "enter");
+    assert_eq!(whole_of(&view, cx), Some((30, 1, Some(30), Some("r30c1".into()))), "it reads the selected cell");
+    press(&view, cx, "escape");
+    assert_eq!(whole_of(&view, cx), None, "Esc closes it");
+    assert_eq!(view.read_with(cx, |v, _| v.cursor.map(|c| c.row)), Some(30), "and keeps the selection");
+    for key in ["down", "up", "left", "right", "shift-down", "pagedown", "secondary-down", "home"] {
+        press(&view, cx, "enter");
+        assert!(whole_of(&view, cx).is_some(), "Enter opens it again before {key}");
+        press(&view, cx, key);
+        assert_eq!(whole_of(&view, cx), None, "{key} closes it");
+    }
+}
+
+#[gpui::test]
+fn the_full_cell_view_closes_on_a_click_on_another_cell_a_scroll_or_a_click_outside(cx: &mut TestAppContext) {
+    let (view, cx) = open(Grid::new(500, 4), cx);
+    view.update_in(cx, |v, window, cx| v.show(&serde_json::json!({ "row": 2, "column": 0 }), window, cx)).unwrap();
+    press(&view, cx, "enter");
+    assert!(whole_of(&view, cx).is_some());
+    let origin = view.read_with(cx, |v, _| v.viewport.get().origin);
+    let (gutter, columns) = view.read_with(cx, |v, _| (v.gutter_width(), v.columns()));
+    let h = TableView::row_height();
+    let another = point(origin.x + px(gutter + columns.left(2) + 5.0), origin.y + px(h * 1.5));
+    cx.simulate_click(another, Modifiers::none());
+    draw(cx);
+    assert_eq!(whole_of(&view, cx), None, "a click on another cell closes it");
+    assert_eq!(view.read_with(cx, |v, _| v.cursor.map(|c| (c.row, c.column))), Some((0, 2)), "and selects that cell");
+
+    press(&view, cx, "enter");
+    assert!(whole_of(&view, cx).is_some());
+    cx.simulate_event(gpui::ScrollEvent { position: another, delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(-3.0 * h))), ..Default::default() });
+    draw(cx);
+    assert_eq!(whole_of(&view, cx), None, "a scroll closes it");
+}
+
+/// The table beside a plain strip, as Drive's tree sits beside a document: a press there takes no focus.
+struct Beside {
+    table: gpui::Entity<TableView>,
+}
+
+impl gpui::Render for Beside {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+        use gpui::{InteractiveElement as _, ParentElement, StatefulInteractiveElement as _, Styled};
+        gpui::div().flex().size_full().child(gpui::div().id("strip").w(px(120.0)).h_full()).child(gpui::div().flex_1().h_full().child(self.table.clone()))
+    }
+}
+
+#[gpui::test]
+fn a_press_outside_the_table_closes_the_full_cell_view(cx: &mut TestAppContext) {
+    let grid = Grid::new(500, 4);
+    let first = grid.table("local/drive/shared", "t.csv", &first_ask()).unwrap();
+    let backend: Arc<dyn Backend> = grid;
+    let (host, cx) = cx.add_window_view(|window, cx| Beside { table: gpui::AppContext::new(cx, |cx| TableView::new(backend, "local/drive/shared".into(), "t.csv".into(), first, window, cx)) });
+    let view = host.read_with(cx, |h, _| h.table.clone());
+    draw(cx);
+    view.update_in(cx, |v, window, cx| v.show(&serde_json::json!({ "row": 3, "column": 0 }), window, cx)).unwrap();
+    draw(cx);
+    press(&view, cx, "enter");
+    assert!(whole_of(&view, cx).is_some());
+    cx.simulate_click(point(px(40.0), px(200.0)), Modifiers::none());
+    draw(cx);
+    assert_eq!(whole_of(&view, cx), None, "a press on the strip beside the table closes it");
+}
+
+#[gpui::test]
+fn in_a_sorted_view_the_full_cell_view_reads_the_shown_row_and_names_its_file_row(cx: &mut TestAppContext) {
+    let (view, cx) = open(Grid::new(300, 4), cx);
+    view.update_in(cx, |v, window, cx| v.show(&serde_json::json!({ "sort": 0, "descending": true }), window, cx)).unwrap();
+    cx.executor().advance_clock(POLL);
+    draw(cx);
+    view.update_in(cx, |v, window, cx| v.show(&serde_json::json!({ "row": 2, "column": 1 }), window, cx)).unwrap();
+    draw(cx);
+    press(&view, cx, "enter");
+    assert_eq!(whole_of(&view, cx), Some((2, 1, Some(297), Some("r297c1".into()))));
+}
+
+#[gpui::test]
+fn a_double_click_opens_the_full_cell_view_only_for_a_cell_that_does_not_show_whole(cx: &mut TestAppContext) {
+    let (view, cx) = open(Grid::new(50, 4), cx);
+    let origin = view.read_with(cx, |v, _| v.viewport.get().origin);
+    let (gutter, columns) = view.read_with(cx, |v, _| (v.gutter_width(), v.columns()));
+    let h = TableView::row_height();
+    let double = |cx: &mut VisualTestContext, column: usize| {
+        let at = point(origin.x + px(gutter + columns.left(column) + 5.0), origin.y + px(h * 2.5));
+        cx.simulate_click(at, Modifiers::none());
+        cx.simulate_event(gpui::MouseDownEvent { button: MouseButton::Left, position: at, modifiers: Modifiers::none(), click_count: 2, first_mouse: false });
+        cx.simulate_event(gpui::MouseUpEvent { button: MouseButton::Left, position: at, modifiers: Modifiers::none(), click_count: 2 });
+        draw(cx);
+    };
+    double(cx, 1);
+    assert_eq!(whole_of(&view, cx), None, "a short value that fits its cell opens nothing");
+    double(cx, 3);
+    assert_eq!(whole_of(&view, cx), Some((1, 3, Some(1), Some("r1c3".into()))), "a cut cell opens, read whole");
 }
