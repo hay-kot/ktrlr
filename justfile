@@ -121,11 +121,14 @@ pre-release: test docs-check
 # `cargo +toolchain` also wins over RUSTUP_TOOLCHAIN. Never `fmt --all`: that reaches the excluded vendor crates.
 rustfmt_toolchain := "1.100.1"
 
+# The iOS core is outside the workspace, so `cargo fmt` skips it and it gets a call of its own.
 fmt: git-setup
     {{cargo}} +{{rustfmt_toolchain}} fmt
+    {{cargo}} +{{rustfmt_toolchain}} fmt --manifest-path crates/ktrlr-mobile/Cargo.toml
 
 fmt-check: git-setup
     {{cargo}} +{{rustfmt_toolchain}} fmt --check
+    {{cargo}} +{{rustfmt_toolchain}} fmt --check --manifest-path crates/ktrlr-mobile/Cargo.toml
 
 build: git-setup
     {{cargo}} build --locked --workspace

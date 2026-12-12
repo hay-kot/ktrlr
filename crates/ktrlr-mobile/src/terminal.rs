@@ -9,6 +9,8 @@ use std::rc::Rc;
 use std::sync::{Arc, mpsc};
 
 const DEFAULT_CELL: (u32, u32) = (9, 18);
+/// The actor answers a close in microseconds; this only bounds the wait when its thread is stuck.
+const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 #[uniffi::export(with_foreign)]
 pub trait TerminalListener: Send + Sync {
@@ -106,8 +108,6 @@ pub struct TermFrame {
     pub cursor: TermCursor,
     pub scrollbar: TermScrollbar,
     pub theme_bg: u32,
-    /// True when this viewer's size is the terminal's: after `fit`, or when the core says the phone leads. Otherwise the grid is another viewer's.
-    pub leads: bool,
     /// Set when the program changed it since the last frame.
     pub title: Option<String>,
 }
@@ -115,14 +115,13 @@ pub struct TermFrame {
 enum Event {
     Frame(mpsc::Sender<TermFrame>),
     Resize { cols: u16, rows: u16, cell: (u32, u32) },
-    Fit,
     Key(TermKey),
     Text(String),
     Paste(String),
     Scroll(i32),
     ScrollToBottom,
     Stream(Stream),
-    Close,
+    Close(mpsc::Sender<()>),
 }
 
 #[derive(uniffi::Object)]
@@ -162,15 +161,10 @@ impl Terminal {
         frame.recv().unwrap_or_else(|_| TermFrame::closed())
     }
 
-    /// Tells the core how many cells fit the phone and how big a cell is in pixels. It never resizes the terminal: the phone
-    /// follows the grid the core reports until `fit`.
+    /// The phone's size in cells and one cell's size in pixels. Call it after every layout change (rotation,
+    /// keyboard); the terminal takes the phone's size while it is open.
     pub fn resize(&self, cols: u16, rows: u16, cell_w: u32, cell_h: u32) {
         let _ = self.events.send(Event::Resize { cols, rows, cell: (cell_w.max(1), cell_h.max(1)) });
-    }
-
-    /// Takes the terminal's size for the phone's grid, for every viewer. Without it the phone shows the grid another viewer set.
-    pub fn fit(&self) {
-        let _ = self.events.send(Event::Fit);
     }
 
     /// Encodes with libghostty-vt's key encoder, so the program's keyboard modes (kitty flags) apply.
@@ -196,14 +190,19 @@ impl Terminal {
         let _ = self.events.send(Event::ScrollToBottom);
     }
 
+    /// Detaches and returns once that is sent, so the core gives the desktop its size back. Safe to call twice.
     pub fn close(&self) {
-        let _ = self.events.send(Event::Close);
+        let (done, sent) = mpsc::channel();
+        if self.events.send(Event::Close(done)).is_ok() {
+            let _ = sent.recv_timeout(CLOSE_WAIT);
+        }
     }
 }
 
 impl Drop for Terminal {
     fn drop(&mut self) {
-        let _ = self.events.send(Event::Close);
+        let (done, _) = mpsc::channel();
+        let _ = self.events.send(Event::Close(done));
     }
 }
 
@@ -216,7 +215,6 @@ impl TermFrame {
             cursor: TermCursor { visible: false, col: 0, row: 0, shape: TermCursorShape::Block, color: 0 },
             scrollbar: TermScrollbar { total: 0, offset: 0, len: 0 },
             theme_bg: 0,
-            leads: false,
             title: None,
         }
     }
@@ -228,7 +226,8 @@ struct Actor {
     channel: u32,
     size_control: bool,
     cell: (u32, u32),
-    fitted: (u16, u16),
+    /// The grid this viewer last asked for (a core without size control).
+    current: (u16, u16),
     shown: Vec<Rc<Vec<Cell>>>,
     show_all: bool,
     listener: Arc<dyn TerminalListener>,
@@ -236,19 +235,17 @@ struct Actor {
     notified: bool,
     address: String,
     events: mpsc::Sender<Event>,
-    leads: bool,
 }
 
 impl Actor {
-    /// Attaches without taking the lead: the grid stays what the terminal's viewers have until `fit`. A core without
-    /// size control resizes the terminal to whatever an attach asks, so then the attach asks for the size it already has.
+    /// Attaches at the phone's size. With size control the core gives this viewer the lead; without it the attach resizes the
+    /// terminal. Either way the core gives the desktop its size back when this attach ends.
     fn attach(core: Arc<Core>, address: &str, cols: u16, rows: u16, listener: Arc<dyn TerminalListener>, events: &mpsc::Sender<Event>) -> Result<Actor, String> {
         let theme = hive_dark();
-        let (grid_cols, grid_rows) = if core.supports_size_control() { (cols, rows) } else { current_size(&core, address).unwrap_or((cols, rows)) };
-        let attached = core.attach(address, grid_cols, grid_rows, display_facts(&theme, DEFAULT_CELL), true).map_err(|e| format!("{e:#}"))?;
+        let attached = core.attach(address, cols, rows, display_facts(&theme, DEFAULT_CELL), false).map_err(|e| format!("{e:#}"))?;
         let (channel, size_control) = forward(attached, events).map_err(|e| e.to_string())?;
-        let mut vt = Vt::new(grid_cols, grid_rows, theme.clone());
-        vt.resize(grid_cols, grid_rows, DEFAULT_CELL.0, DEFAULT_CELL.1);
+        let mut vt = Vt::new(cols, rows, theme.clone());
+        vt.resize(cols, rows, DEFAULT_CELL.0, DEFAULT_CELL.1);
         vt.set_core_size_reports(size_control);
         Ok(Actor {
             vt,
@@ -256,7 +253,7 @@ impl Actor {
             channel,
             size_control,
             cell: DEFAULT_CELL,
-            fitted: (cols, rows),
+            current: (cols, rows),
             shown: Vec::new(),
             show_all: true,
             listener,
@@ -264,7 +261,6 @@ impl Actor {
             notified: false,
             address: address.to_owned(),
             events: events.clone(),
-            leads: false,
         })
     }
 
@@ -275,7 +271,6 @@ impl Actor {
             Ok((channel, size_control)) => {
                 self.channel = channel;
                 self.size_control = size_control;
-                self.leads = false;
                 self.show_all = true;
                 self.changed();
             }
@@ -286,12 +281,15 @@ impl Actor {
     fn run(&mut self, inbox: mpsc::Receiver<Event>) {
         while let Ok(event) = inbox.recv() {
             match event {
-                Event::Close => break,
+                Event::Close(done) => {
+                    self.core.detach(self.channel);
+                    let _ = done.send(());
+                    return;
+                }
                 Event::Frame(reply) => {
                     let _ = reply.send(self.frame());
                 }
                 Event::Resize { cols, rows, cell } => self.resize(cols, rows, cell),
-                Event::Fit => self.fit(),
                 Event::Key(key) => {
                     let bytes = encode_key(&mut self.vt, &key);
                     self.type_bytes(&bytes);
@@ -312,7 +310,6 @@ impl Actor {
                 Event::Stream(item) => self.stream(item),
             }
         }
-        self.core.detach(self.channel);
     }
 
     fn stream(&mut self, item: Stream) {
@@ -325,8 +322,7 @@ impl Actor {
                 self.core.automatic_input(self.channel, &replies);
                 self.changed();
             }
-            Stream::SizeControl { cols, rows, leads } if self.size_control && cols > 0 && rows > 0 => {
-                self.leads = leads;
+            Stream::SizeControl { cols, rows, .. } if self.size_control && cols > 0 && rows > 0 => {
                 self.vt.resize(cols, rows, self.cell.0, self.cell.1);
                 self.show_all = true;
                 self.changed();
@@ -339,27 +335,27 @@ impl Actor {
     }
 
     fn resize(&mut self, cols: u16, rows: u16, cell: (u32, u32)) {
-        self.fitted = (cols, rows);
         if std::mem::replace(&mut self.cell, cell) != cell {
             self.vt.resize(self.vt.cols, self.vt.rows, cell.0, cell.1);
             self.core.facts(self.channel, &display_facts(&self.theme, cell));
         }
+        self.fit(cols, rows);
     }
 
-    fn fit(&mut self) {
-        let (cols, rows) = self.fitted;
+    /// Asks for the phone's grid.
+    fn fit(&mut self, cols: u16, rows: u16) {
         if self.size_control {
-            // The core answers with SizeControl, and this viewer leads from then on.
+            // The core answers with SizeControl, which resizes the screen.
             self.core.facts(self.channel, &json!({"size": {"cols": cols, "rows": rows}}));
-            return;
+        } else if (cols, rows) != self.current {
+            self.current = (cols, rows);
+            self.vt.resize(cols, rows, self.cell.0, self.cell.1);
+            self.core.resize(self.channel, cols, rows);
+            let replies = self.vt.take_replies();
+            self.core.automatic_input(self.channel, &replies);
+            self.show_all = true;
+            self.changed();
         }
-        self.vt.resize(cols, rows, self.cell.0, self.cell.1);
-        self.core.resize(self.channel, cols, rows);
-        let replies = self.vt.take_replies();
-        self.core.automatic_input(self.channel, &replies);
-        self.leads = true;
-        self.show_all = true;
-        self.changed();
     }
 
     fn type_bytes(&mut self, bytes: &[u8]) {
@@ -396,7 +392,6 @@ impl Actor {
             cursor: cursor(frame.cursor),
             scrollbar: TermScrollbar { total: scrollbar.total, offset: scrollbar.offset, len: scrollbar.len },
             theme_bg: pack(frame.bg),
-            leads: self.leads,
             title: self.vt.take_title(),
         }
     }
@@ -414,13 +409,6 @@ fn forward(attached: core_client::Attached, events: &mpsc::Sender<Event>) -> std
         }
     })?;
     Ok((channel, size_control))
-}
-
-/// The terminal's grid as the core has it now.
-fn current_size(core: &Core, address: &str) -> Option<(u16, u16)> {
-    let reply = core.call("terminal.get", json!({"terminal": address})).ok()?;
-    let terminal = reply.get("terminal").unwrap_or(&reply);
-    Some((u16::try_from(terminal["cols"].as_u64()?).ok()?, u16::try_from(terminal["rows"].as_u64()?).ok()?))
 }
 
 fn cursor(cursor: Option<Cursor>) -> TermCursor {

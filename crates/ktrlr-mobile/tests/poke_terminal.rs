@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 const SESSION: &str = "ktrlr-poke-test-rust";
+const RESTORE_SESSION: &str = "ktrlr-poke-t-restore";
 const PATIENCE: Duration = Duration::from_secs(90);
 
 const FIXTURE: &str = r#"
@@ -28,17 +29,17 @@ fn pinned_hc() -> PathBuf {
     hc
 }
 
-fn hc_command() -> Command {
+fn hc_command(session: &str) -> Command {
     let mut command = Command::new(pinned_hc());
-    command.env("HC_SESSION", SESSION);
+    command.env("HC_SESSION", session);
     command
 }
 
-struct StopScratchCore;
+struct StopScratchCore(&'static str);
 
 impl Drop for StopScratchCore {
     fn drop(&mut self) {
-        let _ = hc_command().args(["server", "stop"]).output();
+        let _ = hc_command(self.0).args(["server", "stop"]).output();
     }
 }
 
@@ -113,8 +114,8 @@ impl Phone {
 
 #[test]
 fn a_fixture_terminal_shows_colours_and_scrollback_and_takes_a_key() {
-    let _stop = StopScratchCore;
-    let core = Core::connect(hc_command(), ConnectOptions { hello_timeout: Some(Duration::from_secs(30)) }).expect("connect to the scratch core");
+    let _stop = StopScratchCore(SESSION);
+    let core = Core::connect(hc_command(SESSION), ConnectOptions { hello_timeout: Some(Duration::from_secs(30)) }).expect("connect to the scratch core");
     let mut spec = RunSpec::new(vec!["bash".into(), "-c".into(), FIXTURE.into()]);
     spec.size = Some((60, 20));
     let address = core.run(&spec).expect("start the fixture terminal");
@@ -127,7 +128,7 @@ fn a_fixture_terminal_shows_colours_and_scrollback_and_takes_a_key() {
 
     phone.wait_for("the menu", |screen| screen.contains_row("2. Catalog first"));
     let frame = phone.screen.last.as_ref().unwrap();
-    assert_eq!((frame.cols, frame.rows, frame.leads), (60, 20, false), "attaching keeps the grid the terminal has; the phone's 40x15 is not asked for");
+    assert_eq!((frame.cols, frame.rows), (40, 15), "the terminal takes the phone's size");
     let orange = phone.screen.run_with("ORANGE").expect("the orange run");
     assert_eq!(orange.fg, 0xff8700, "256-colour 208");
     let blue = phone.screen.run_with("BLUE-BG").expect("the blue run");
@@ -145,13 +146,129 @@ fn a_fixture_terminal_shows_colours_and_scrollback_and_takes_a_key() {
     phone.terminal.key(TermKey { key: TermKeyCode::Character { text: "2".into() }, ctrl: false, alt: false, shift: false });
     phone.wait_for("the echoed choice", |screen| screen.contains_row("picked: 2"));
 
-    phone.terminal.resize(40, 15, 18, 36);
-    phone.terminal.fit();
-    phone.wait_for("the fit", |screen| screen.last.as_ref().is_some_and(|f| (f.cols, f.rows, f.leads) == (40, 15, true)));
-    let size = core.call("terminal.get", serde_json::json!({"terminal": address})).expect("terminal.get");
-    let size = size.get("terminal").unwrap_or(&size);
-    assert_eq!((size["cols"].as_u64(), size["rows"].as_u64()), (Some(40), Some(15)), "fit resizes the terminal for every viewer");
-
     phone.terminal.close();
     core.kill(&address).expect("end the fixture terminal");
+}
+
+fn terminal_size(core: &Core, address: &str) -> (u64, u64) {
+    let reply = core.call("terminal.get", serde_json::json!({"terminal": address})).expect("terminal.get");
+    let terminal = reply.get("terminal").unwrap_or(&reply);
+    (terminal["cols"].as_u64().unwrap(), terminal["rows"].as_u64().unwrap())
+}
+
+/// Asks the core until the terminal has this size; each answer is a round trip, so this is a wait on the core, not on time.
+fn wait_for_size(core: &Core, address: &str, wanted: (u64, u64), what: &str) {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let size = terminal_size(core, address);
+        if size == wanted {
+            return;
+        }
+        assert!(Instant::now() < deadline, "gave up waiting for {what}: the terminal is {size:?}, wanted {wanted:?}");
+        std::thread::yield_now();
+    }
+}
+
+/// The poke bridge example, which cargo builds for this test.
+fn bridge_binary() -> PathBuf {
+    let bridge = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/examples/poke_bridge");
+    assert!(bridge.exists(), "the poke_bridge example is not built at {}", bridge.display());
+    bridge
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port()
+}
+
+struct Bridge {
+    child: std::process::Child,
+    core_port: u16,
+}
+
+impl Bridge {
+    fn start(session: &str) -> Bridge {
+        let (daemon_port, core_port) = (free_port(), free_port());
+        let mut child = Command::new(bridge_binary())
+            .args(["--daemon-port", &daemon_port.to_string(), "--core-port", &core_port.to_string()])
+            .env("KTRLR_POKE_HC", pinned_hc())
+            .env("KTRLR_POKE_HC_SESSION", session)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("start the bridge");
+        let mut first = String::new();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(child.stdout.as_mut().unwrap()), &mut first).unwrap();
+        assert!(first.contains("poke bridge"), "the bridge did not start: {first:?}");
+        Bridge { child, core_port }
+    }
+
+    fn connect(&self) -> (Arc<Core>, std::net::TcpStream) {
+        let stream = std::net::TcpStream::connect(("127.0.0.1", self.core_port)).expect("connect to the bridge");
+        let core = Core::connect_stream(stream.try_clone().unwrap(), stream.try_clone().unwrap(), ConnectOptions { hello_timeout: Some(Duration::from_secs(30)) }).expect("hello through the bridge");
+        (core, stream)
+    }
+}
+
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn open_phone(core: Arc<Core>, address: &str) -> Terminal {
+    let (dirty, _) = mpsc::channel();
+    let (closed, _) = mpsc::channel();
+    Terminal::open(core, address, 50, 30, Arc::new(Listener { dirty: Mutex::new(dirty), closed: Mutex::new(closed) })).expect("attach through the bridge")
+}
+
+/// A second viewer plays the desktop: it attaches at 120x40, and the terminal must be that size again after the phone leaves.
+#[test]
+fn the_desktop_gets_its_size_back_when_the_phone_leaves() {
+    let _stop = StopScratchCore(RESTORE_SESSION);
+    let desktop = Core::connect(hc_command(RESTORE_SESSION), ConnectOptions { hello_timeout: Some(Duration::from_secs(30)) }).expect("connect to the scratch core");
+    let address = desktop.run(&RunSpec::new(vec!["bash".into(), "-c".into(), "sleep 600".into()])).expect("start the fixture terminal");
+    let _desktop_view = desktop.attach(&address, 120, 40, serde_json::json!({}), false).expect("the desktop attaches");
+    wait_for_size(&desktop, &address, (120, 40), "the desktop's size");
+    let bridge = Bridge::start(RESTORE_SESSION);
+
+    let (phone_core, _link) = bridge.connect();
+    let phone = open_phone(phone_core, &address);
+    wait_for_size(&desktop, &address, (50, 30), "the phone's size");
+    phone.close();
+    wait_for_size(&desktop, &address, (120, 40), "the size after a clean close");
+
+    let (phone_core, link) = bridge.connect();
+    let _phone = open_phone(phone_core, &address);
+    wait_for_size(&desktop, &address, (50, 30), "the phone's size again");
+    link.shutdown(std::net::Shutdown::Both).unwrap();
+    wait_for_size(&desktop, &address, (120, 40), "the size after the link dropped");
+
+    let mut app = Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "phone_process", "--nocapture"])
+        .env("POKE_CORE_PORT", bridge.core_port.to_string())
+        .env("POKE_ADDRESS", &address)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("start the phone process");
+    let mut lines = std::io::BufRead::lines(std::io::BufReader::new(app.stdout.take().unwrap()));
+    assert!(lines.any(|line| line.is_ok_and(|line| line == "PHONE READY")), "the phone process never attached");
+    wait_for_size(&desktop, &address, (50, 30), "the phone process's size");
+    app.kill().unwrap();
+    app.wait().unwrap();
+    wait_for_size(&desktop, &address, (120, 40), "the size after the phone process was killed");
+
+    desktop.kill(&address).expect("end the fixture terminal");
+}
+
+/// The phone side of the kill check: attaches through the bridge, says so, and stays until it is killed.
+#[test]
+#[ignore = "run by the_desktop_gets_its_size_back_when_the_phone_leaves"]
+fn phone_process() {
+    let stream = std::net::TcpStream::connect(("127.0.0.1", std::env::var("POKE_CORE_PORT").unwrap().parse::<u16>().unwrap())).unwrap();
+    let core = Core::connect_stream(stream.try_clone().unwrap(), stream, ConnectOptions::default()).unwrap();
+    let _phone = open_phone(core, &std::env::var("POKE_ADDRESS").unwrap());
+    println!("PHONE READY");
+    loop {
+        std::thread::park();
+    }
 }

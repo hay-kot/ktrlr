@@ -33,7 +33,8 @@ trap 'kill $bridge_pid 2>/dev/null || true' EXIT
 trap 'exit 130' INT TERM
 
 xcrun simctl boot "$udid" 2>/dev/null || true
-open -a Simulator 2>/dev/null || echo "ios-poke: Simulator.app not found; the simulator runs without a window" >&2
+# Xcode 27 has no Simulator.app; DeviceHub is its window. Without either the simulator runs windowless.
+open -b com.apple.dt.Devices 2>/dev/null || open -a Simulator 2>/dev/null || true
 xcrun simctl bootstatus "$udid" -b >/dev/null
 xcrun simctl install "$udid" "$app"
 SIMCTL_CHILD_KTRLR_POKE_DAEMON=127.0.0.1:$daemon_port SIMCTL_CHILD_KTRLR_POKE_CORE=127.0.0.1:$core_port \

@@ -19,20 +19,18 @@ final class TerminalView: UIView, UIKeyInput {
     private var cursor: TermCursor?
     private var fitted = (cols: UInt16(0), rows: UInt16(0))
     private var scrollRemainder: CGFloat = 0
-    /// The grid may be another viewer's, wider than the phone: it draws scaled and pans sideways.
-    private var zoom: CGFloat = 1
-    private var userZoomed = false
-    private var offsetX: CGFloat = 0
-    private let control: TerminalControl
     private let message = UILabel()
     private lazy var accessory = KeyAccessoryBar { [weak self] key in self?.send(key) }
 
-    init(control: TerminalControl, open: @escaping Open) {
-        self.control = control
+    init(open: @escaping Open) {
         self.open = open
         super.init(frame: .zero)
         backgroundColor = UIColor(rgb: 0x111318)
         contentMode = .redraw
+        isAccessibilityElement = true
+        accessibilityIdentifier = "terminal"
+        accessibilityLabel = "Terminal"
+        accessibilityTraits = .updatesFrequently
         isOpaque = true
         message.textColor = .secondaryLabel
         message.font = .preferredFont(forTextStyle: .footnote)
@@ -41,17 +39,15 @@ final class TerminalView: UIView, UIKeyInput {
         addSubview(message)
         addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
         addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(panned)))
-        addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(pinched)))
         NotificationCenter.default.addObserver(self, selector: #selector(suspend), name: UIApplication.didEnterBackgroundNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(setNeedsLayout), name: UIApplication.willEnterForegroundNotification, object: nil)
-        control.view = self
     }
 
     required init?(coder: NSCoder) { fatalError("TerminalView is made in code") }
 
     // MARK: Lifecycle
 
-    /// Closing detaches from the core, which hands the size back to the other viewers.
+    /// Closing detaches from the core, which gives the desktop its size back.
     func teardown() {
         displayLink?.invalidate()
         displayLink = nil
@@ -59,18 +55,18 @@ final class TerminalView: UIView, UIKeyInput {
         terminal = nil
     }
 
-    /// In the background the terminal is closed; the next layout opens it again.
+    /// In the background the terminal is closed, and a background task keeps the app running until the detach is sent; the next
+    /// layout opens it again.
     @objc private func suspend() {
+        var task = UIBackgroundTaskIdentifier.invalid
+        task = UIApplication.shared.beginBackgroundTask { UIApplication.shared.endBackgroundTask(task) }
+        defer { UIApplication.shared.endBackgroundTask(task) }
         teardown()
         opening = false
         fitted = (0, 0)
         show("Paused in the background.")
     }
 
-    func fit() {
-        userZoomed = false
-        terminal?.fit()
-    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -136,39 +132,30 @@ final class TerminalView: UIView, UIKeyInput {
         apply(terminal.frame())
     }
 
-    private var contentWidth: CGFloat { CGFloat(grid.cols) * fonts.cellWidth * zoom }
-
-    private func clampOffset() {
-        offsetX = min(0, max(offsetX, bounds.width - contentWidth))
-    }
-
-    private var scaled: Bool { zoom != 1 || offsetX != 0 }
-
     private func apply(_ frame: TermFrame) {
         if (Int(frame.cols), Int(frame.rows)) != (grid.cols, grid.rows) {
             grid = (Int(frame.cols), Int(frame.rows))
             rows = rows.filter { $0.key < grid.rows }
-            if !userZoomed, grid.cols > 0 { zoom = min(1, bounds.width / (CGFloat(grid.cols) * fonts.cellWidth)) }
-            clampOffset()
             setNeedsDisplay()
         }
-        if control.leads != frame.leads { control.leads = frame.leads }
         backgroundColor = UIColor(rgb: frame.themeBg)
         for row in frame.dirty {
             rows[Int(row.index)] = row.runs
             invalidate(row: Int(row.index))
         }
+        if !frame.dirty.isEmpty { accessibilityValue = visibleText() }
         if let old = cursor { invalidate(row: Int(old.row)) }
         cursor = frame.cursor.visible ? frame.cursor : nil
         if let new = cursor { invalidate(row: Int(new.row)) }
     }
 
     private func invalidate(row: Int) {
-        if scaled {
-            setNeedsDisplay()
-        } else {
-            setNeedsDisplay(CGRect(x: 0, y: CGFloat(row) * fonts.cellHeight, width: bounds.width, height: fonts.cellHeight))
-        }
+        setNeedsDisplay(CGRect(x: 0, y: CGFloat(row) * fonts.cellHeight, width: bounds.width, height: fonts.cellHeight))
+    }
+
+    /// What is on screen, as text: the accessibility value, which the UI test waits on and VoiceOver can read.
+    private func visibleText() -> String {
+        (0..<grid.rows).map { row in (rows[row] ?? []).map(\.text).joined().trimmingCharacters(in: .whitespaces) }.joined(separator: "\n")
     }
 
     // MARK: Drawing
@@ -177,12 +164,9 @@ final class TerminalView: UIView, UIKeyInput {
         guard let context = UIGraphicsGetCurrentContext() else { return }
         context.setFillColor((backgroundColor ?? .black).cgColor)
         context.fill(rect)
-        let rowHeight = fonts.cellHeight * zoom
-        let first = max(0, Int(rect.minY / rowHeight))
-        let last = min(grid.rows - 1, Int(rect.maxY / rowHeight))
+        let first = max(0, Int(rect.minY / fonts.cellHeight))
+        let last = min(grid.rows - 1, Int(rect.maxY / fonts.cellHeight))
         guard first <= last else { return }
-        context.translateBy(x: offsetX, y: 0)
-        context.scaleBy(x: zoom, y: zoom)
         for row in first...last {
             draw(row: row, in: context)
         }
@@ -294,28 +278,13 @@ final class TerminalView: UIView, UIKeyInput {
     }
 
     @objc private func panned(_ pan: UIPanGestureRecognizer) {
-        let drag = pan.translation(in: self)
+        scrollRemainder += pan.translation(in: self).y
         pan.setTranslation(.zero, in: self)
-        if drag.x != 0, contentWidth > bounds.width {
-            offsetX += drag.x
-            clampOffset()
-            setNeedsDisplay()
-        }
-        scrollRemainder += drag.y
-        let rowHeight = fonts.cellHeight * zoom
-        let lines = Int32((scrollRemainder / rowHeight).rounded(.towardZero))
+        let lines = Int32((scrollRemainder / fonts.cellHeight).rounded(.towardZero))
         guard lines != 0 else { return }
-        scrollRemainder -= CGFloat(lines) * rowHeight
+        scrollRemainder -= CGFloat(lines) * fonts.cellHeight
         // Dragging down pulls older output into view.
         terminal?.scroll(rows: lines)
-    }
-
-    @objc private func pinched(_ pinch: UIPinchGestureRecognizer) {
-        zoom = min(2, max(0.3, zoom * pinch.scale))
-        pinch.scale = 1
-        userZoomed = true
-        clampOffset()
-        setNeedsDisplay()
     }
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
