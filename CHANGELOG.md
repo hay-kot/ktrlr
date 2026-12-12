@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.286] - 2026-12-12
+
 ### Chats
 
 #### Features
