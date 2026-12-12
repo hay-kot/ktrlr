@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.278] - 2026-12-12
+
 ### CLI
 
 #### Improvements
