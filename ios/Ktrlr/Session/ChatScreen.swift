@@ -43,6 +43,13 @@ struct ChatScreen: View {
             Transcript(chat: chat, view: view)
                 .modifier(ChatTextScale())
                 .opacity(store.isLive ? 1 : 0.6)
+                .safeAreaInset(edge: .bottom, spacing: 0) { dock(view) }
+        }
+    }
+
+    // Over the transcript, not under it: the turns scroll behind a soft fade, so the composer floats with no divider line.
+    private func dock(_ view: ChatView) -> some View {
+        VStack(spacing: 0) {
             VStack(spacing: 8) {
                 if let ask = view.ask {
                     AskDock(ask: ask, enabled: store.canWrite, sent: chat.answered.contains(ask.request), answering: chat.answering == ask.request) { option in
@@ -50,7 +57,7 @@ struct ChatScreen: View {
                     }
                 }
                 if view.status == .working || view.status == .blocked || view.status == .starting {
-                    ActivityLine(view: view, stopping: chat.stopping, enabled: store.canWrite) { Task { await chat.stop() } }
+                    ActivityLine(view: view)
                 }
                 if let problem = chat.problem {
                     Text(problem)
@@ -62,10 +69,21 @@ struct ChatScreen: View {
             }
             .padding(.horizontal, 12)
             .padding(.top, 8)
-            Composer(text: $draft, enabled: store.canWrite, sending: chat.sending, agent: view.agent, model: view.model) {
+            Composer(
+                text: $draft, enabled: store.canWrite, sending: chat.sending,
+                working: view.status == .working || view.status == .blocked || view.status == .starting,
+                stopping: chat.stopping, agent: view.agent
+            ) {
                 let text = draft
                 Task { if await chat.send(text) { draft = "" } }
+            } stop: {
+                Task { await chat.stop() }
             }
+        }
+        .background(alignment: .bottom) {
+            LinearGradient(colors: [theme.color("background").opacity(0), theme.color("background")], startPoint: .top, endPoint: .bottom)
+                .padding(.top, -16)
+                .allowsHitTesting(false)
         }
     }
 }
@@ -143,7 +161,8 @@ private struct Transcript: View {
             .scrollDismissesKeyboard(.interactively)
             .onScrollGeometryChange(for: ScrollEnd.self) { geometry in
                 let distance = ChatTextSize.distanceToEnd(contentHeight: geometry.contentSize.height, contentInsetBottom: geometry.contentInsets.bottom, visibleMaxY: geometry.visibleRect.maxY)
-                return ScrollEnd(nearBottom: distance < 80, height: geometry.containerSize.height)
+                // The dock is a bottom inset: its height counts, so a taller composer keeps the end in view like the keyboard does.
+                return ScrollEnd(nearBottom: distance < 80, height: geometry.containerSize.height - geometry.contentInsets.bottom)
             } action: { old, new in
                 // The keyboard or a taller composer shrinks the pane: the end stays in view when it was.
                 if old.height != new.height && atBottom {
@@ -253,13 +272,10 @@ private struct Transcript: View {
     }
 }
 
-/// What the agent does right now, its elapsed time, and Stop.
+/// What the agent does right now and its elapsed time. Stop is the composer's round button.
 private struct ActivityLine: View {
     @Environment(\.theme) private var theme
     let view: ChatView
-    let stopping: Bool
-    let enabled: Bool
-    let stop: () -> Void
 
     var body: some View {
         HStack(spacing: 8) {
@@ -273,18 +289,6 @@ private struct ActivityLine: View {
                 }
             }
             Spacer(minLength: 8)
-            Button(action: stop) {
-                Label("Stop", systemImage: "stop.fill")
-                    .font(.footnote.weight(.semibold))
-                    .padding(.horizontal, 14)
-                    .frame(minHeight: 44)
-                    .foregroundStyle(theme.color("danger"))
-                    .background(theme.color("raised"), in: Capsule())
-            }
-            .buttonStyle(.plain)
-            .disabled(!enabled || stopping)
-            .opacity(enabled ? 1 : 0.45)
-            .accessibilityIdentifier("chat-stop")
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat-activity")

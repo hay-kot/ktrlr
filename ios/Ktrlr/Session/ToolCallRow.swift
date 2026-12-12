@@ -1,7 +1,7 @@
 import KtrlrCore
 import SwiftUI
 
-/// One tool call: a line with the tool, what it was given and how it ended; a tap opens the command, the diff and the output.
+/// One tool call, quiet on the ground with no fill: a line with the tool, what it was given and how it ended; a tap opens the command, the diff and the output.
 struct ToolCallRow: View {
     @Environment(\.theme) private var theme
     let id: String
@@ -17,7 +17,7 @@ struct ToolCallRow: View {
                         .font(.footnote)
                         .foregroundStyle(theme.color("muted"))
                         .frame(width: 18)
-                    Text(tool.name).font(.footnote.weight(.semibold)).foregroundStyle(theme.color("foreground"))
+                    Text(tool.name).font(.footnote.weight(.medium)).foregroundStyle(theme.color("muted"))
                     Text(tool.summary)
                         .font(.footnote)
                         .foregroundStyle(theme.color("muted"))
@@ -34,9 +34,8 @@ struct ToolCallRow: View {
                         .rotationEffect(.degrees(expanded ? 90 : 0))
                 }
                 .padding(.vertical, 8)
-                .padding(.horizontal, 10)
+                .padding(.horizontal, 2)
                 .frame(minHeight: 44)
-                .background(theme.color("raised"), in: RoundedRectangle(cornerRadius: 10))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
