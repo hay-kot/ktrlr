@@ -10033,6 +10033,35 @@ fn an_attachment_is_stored_on_the_machine_and_claude_gets_its_path_in_the_messag
     assert!(message["text"].as_str().unwrap().contains(&notes_path), "{message}");
 }
 
+/// t-mbizd9rv: after a daemon restart the person's attached image showed "Image not available". The next daemon
+/// puts their message back from the host's notes, and the image it names must still read.
+#[cfg(unix)]
+#[test]
+fn an_attached_image_still_reads_after_a_daemon_restart() {
+    use base64::Engine as _;
+    let mut h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("attach-restart");
+    let bin = h.dir.path().join("bin");
+    let claude = executable(&bin.join("claude"), STUB_CLAUDE_MODELS);
+    let id = create_id(&mut conn, json!({"name": "attach-restart", "path": folder, "agent": claude.to_string_lossy()}));
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    let data = base64::engine::general_purpose::STANDARD.encode(b"png");
+    let shot = conn.call("conversation.attach", json!({"session": id, "name": "shot.png", "data": data})).unwrap();
+    conn.call("conversation.send", json!({"session": id, "text": "look", "attachments": [shot["path"]]})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    let image_of = |view: &Value| view["items"].as_array().unwrap().iter().find(|i| i["kind"] == "user").map(|i| i["images"][0]["id"].as_str().unwrap().to_owned());
+    let image = image_of(&conn.call("conversation.show", json!({"session": id})).unwrap()).expect("the person's message");
+    assert_eq!(conn.call("conversation.image", json!({"session": id, "image": image})).unwrap()["data"], data);
+
+    h.restart();
+    let mut conn = h.conn();
+    let shown = conversation_until(&mut conn, &id, |v| image_of(v).is_some());
+    assert_eq!(image_of(&shown).as_deref(), Some(image.as_str()), "{shown}");
+    let read = conn.call("conversation.image", json!({"session": id, "image": image})).unwrap();
+    assert_eq!(read["data"], data, "the restored message's image reads: {read}");
+}
+
 /// A `claude` that lists two models with `initialize` and takes `set_model`. A message "hold" starts a turn that does
 /// not end. It records its arguments and every line it reads.
 const STUB_CLAUDE_MODELS: &str = r#"#!/bin/sh

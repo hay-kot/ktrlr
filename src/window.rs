@@ -3275,13 +3275,15 @@ impl AppWindow {
         if let Some(send) = args["send"].as_str().filter(|_| view == "terminal") {
             params["send"] = json!(send);
         }
+        crate::daemon::begin_conversation_read(&session, agent.as_deref());
         cx.spawn_in(window, {
             let (pane, session, agent, view) = (pane.clone(), session.clone(), agent.clone(), view.clone());
             async move |this, cx| {
                 let reply = cx.background_executor().spawn(async move { calls.lifecycle("conversation.switch", params) }).await;
+                let reply = hold_conversation_reply(&session, agent.as_deref(), reply);
                 let _ = this.update_in(cx, |this, window, cx| {
                     match reply {
-                        Ok(reply) => crate::daemon::set_conversation(&session, agent.as_deref(), reply),
+                        Ok(()) => {}
                         Err(e) => {
                             // A status that never left `working` (a hung process, a lost turn end) must not trap the pane.
                             if !force && agent_is_working(&e) {
@@ -3316,13 +3318,15 @@ impl AppWindow {
         if let Some(agent) = &agent {
             params["terminal"] = json!(agent);
         }
+        crate::daemon::begin_conversation_read(&session, agent.as_deref());
         cx.spawn_in(window, {
             let (pane, session, agent) = (pane.clone(), session.clone(), agent.clone());
             async move |this, cx| {
                 let reply = cx.background_executor().spawn(async move { calls.lifecycle("conversation.new", params) }).await;
+                let reply = hold_conversation_reply(&session, agent.as_deref(), reply);
                 let _ = this.update_in(cx, |this, window, cx| {
                     match reply {
-                        Ok(reply) => crate::daemon::set_conversation(&session, agent.as_deref(), reply),
+                        Ok(()) => {}
                         Err(e) if !force && agent_is_working(&e) => {
                             let detail = "Starting a new conversation now stops its turn. The old conversation stays saved.";
                             this.ask("The agent is still working", detail, "Start new", "conversation.new", json!({ "pane": pane, "force": true }), window, cx);
@@ -13313,6 +13317,21 @@ fn pending_space(model: &Model, id: &str, waited: std::time::Duration) -> Pendin
 }
 
 /// Whether the daemon refused a view switch only because the agent runs a turn, which `force` overrides.
+/// Holds the conversation a lifecycle call answered, or ends its read when the call failed: done outside the window's
+/// update, which does not run once the window is gone, so the read never stays open.
+fn hold_conversation_reply(session: &str, agent: Option<&str>, reply: Result<Value, ktrlr_proto::RpcError>) -> Result<(), ktrlr_proto::RpcError> {
+    match reply {
+        Ok(reply) => {
+            crate::daemon::set_conversation(session, agent, reply);
+            Ok(())
+        }
+        Err(e) => {
+            crate::daemon::abandon_conversation_read(session, agent);
+            Err(e)
+        }
+    }
+}
+
 fn agent_is_working(error: &ktrlr_proto::RpcError) -> bool {
     error.kind() == ktrlr_proto::ErrorKind::Conflict && error.message.ends_with("is working")
 }

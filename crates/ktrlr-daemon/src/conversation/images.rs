@@ -60,6 +60,12 @@ impl Images {
         ImageRef { id, name: file_name(path), media_type: media_type_of(&file).unwrap_or_default().to_owned(), path: Some(path.to_owned()), available }
     }
 
+    /// Keeps image file `path` under the id an item already names: a reattached daemon restores the person's messages
+    /// from the host's notes, and their images must read as they did, whatever id this build would hash.
+    pub(crate) fn keep_file(&mut self, id: &str, path: &str) {
+        self.by_id.insert(id.to_owned(), Source::File(PathBuf::from(path)));
+    }
+
     /// An image block of a message or tool result: claude's `{type: image, source: {type: base64, media_type, data}}`
     /// or pi's `{type: image, data, mimeType}`. None for any other block, or an image given by URL.
     pub(crate) fn block(&mut self, block: &Value, name: String) -> Option<ImageRef> {
@@ -171,6 +177,16 @@ mod tests {
         assert!(!gone.available);
         assert!(images.read(&gone.id).is_err());
         assert!(images.read("img-unknown").is_err());
+    }
+
+    #[test]
+    fn a_kept_file_reads_under_the_id_it_was_given() {
+        let dir = tempfile::tempdir().unwrap();
+        let shot = dir.path().join("shot.png");
+        std::fs::write(&shot, [1u8, 2, 3]).unwrap();
+        let mut images = Images::default();
+        images.keep_file("file-from-an-older-daemon", &shot.to_string_lossy());
+        assert_eq!(images.read("file-from-an-older-daemon"), Ok(("image/png".into(), "AQID".into())));
     }
 
     #[test]

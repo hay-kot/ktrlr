@@ -2235,6 +2235,11 @@ fn restore_item(inner: &Arc<Inner>, key: &ConvKey, generation: u64, item: &Item)
     let mut state = inner.state();
     let Some(conversation) = state.conversations.by_key.get_mut(key).filter(|c| c.process.as_ref().is_some_and(|p| p.generation == generation)) else { return };
     conversation.transcript.entry(&item.id, || item.clone());
+    for image in &item.images {
+        if let Some(path) = &image.path {
+            conversation.transcript.images.keep_file(&image.id, path);
+        }
+    }
     if let Some(at) = item.started_at {
         conversation.replay_clock = conversation.replay_clock.max(at);
     }

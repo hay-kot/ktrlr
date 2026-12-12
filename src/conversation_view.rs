@@ -1027,10 +1027,18 @@ impl ConversationView {
         self.load = ui::Load::Loading;
         let (session, terminal) = self.key();
         let params = self.params(json!({}));
+        daemon::begin_conversation_read(&session, terminal.as_deref());
         cx.spawn(async move |this, cx| {
             let shown = cx.background_executor().spawn(async move { daemon::call("conversation.show", params) }).await;
+            let shown = match shown {
+                Ok(reply) => Ok(daemon::set_conversation(&session, terminal.as_deref(), reply)),
+                Err(e) => {
+                    daemon::abandon_conversation_read(&session, terminal.as_deref());
+                    Err(e.message)
+                }
+            };
             let _ = this.update(cx, |this, cx| {
-                this.load = ui::Load::from_result(shown.map(|reply| daemon::set_conversation(&session, terminal.as_deref(), reply)).map_err(|e| e.message));
+                this.load = ui::Load::from_result(shown);
                 this.sync_list();
                 cx.notify();
             });
@@ -3227,6 +3235,45 @@ impl Render for ConversationView {
     }
 }
 
+/// A chat shaped like the one that stopped partway after a restart (t-mbizd9rv), with made-up text: 613 rows of
+/// turns (a message, thinking, tool calls, a reply), two `/clear`s, hook wakes, an attached image at row 185 and a
+/// tool's image at row 188, where the cut-off view ended.
+#[cfg(test)]
+pub(crate) fn long_chat_fixture() -> Value {
+    const ROWS: usize = 613;
+    let at = |ix: usize| 1_797_000_000_000u64 + ix as u64 * 30_000;
+    let mut items = Vec::with_capacity(ROWS);
+    let mut turn = 0;
+    while items.len() < ROWS {
+        let ix = items.len();
+        let item = match ix {
+            42 | 442 => json!({"id": format!("clear-{ix}"), "kind": "event", "event": {"kind": "cleared", "summary": "Context cleared"}}),
+            185 => json!({"id": "local-21", "kind": "user", "text": "Can the logo have a darker background?",
+                "images": [{"id": "file-0000000000000001", "name": "logo.png", "media_type": "image/png", "path": "/demo/attachments/001/logo.png", "available": true}]}),
+            188 => json!({"id": "toolu-read-188", "kind": "tool", "tool": {"name": "Read", "input": {"file_path": "/demo/logo.png"}, "status": "completed", "kind": "read"},
+                "images": [{"id": "img-0000000000000002", "name": "Image", "media_type": "image/jpeg", "available": true}]}),
+            _ if ix % 97 == 50 => json!({"id": format!("hook-{ix}"), "kind": "event", "event": {"kind": "hook", "summary": "Woken: a task is ready"}}),
+            _ => {
+                turn += 1;
+                match turn % 6 {
+                    0 => json!({"id": format!("local-u{ix}"), "kind": "user", "text": format!("Message {ix}")}),
+                    1 => json!({"id": format!("msg-{ix}:0"), "kind": "thinking"}),
+                    2 | 3 => {
+                        json!({"id": format!("toolu-{ix}"), "kind": "tool", "tool": {"name": "Bash", "input": {"command": format!("echo {ix}")}, "output": format!("{ix}\n"), "status": "completed", "kind": "execute"}})
+                    }
+                    4 => json!({"id": format!("msg-{ix}:1"), "kind": "thinking"}),
+                    _ => json!({"id": format!("msg-{ix}:2"), "kind": "assistant", "text": format!("Reply {ix} with a table\n\n| a | b |\n|---|---|\n| {ix} | done |")}),
+                }
+            }
+        };
+        let mut item = item;
+        item["started_at"] = json!(at(ix));
+        item["ended_at"] = json!(at(ix) + 1_000);
+        items.push(item);
+    }
+    Value::Array(items)
+}
+
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
@@ -3784,6 +3831,40 @@ mod tests {
             view.seen_items.len()
         });
         assert_eq!(drawn, 1, "the event's item reaches the pane");
+    }
+
+    /// t-mbizd9rv: after a restart the view stopped at row 188 of 613. The daemon's full list, sent when its replay caught
+    /// up, reached the app before the answer to the view's read, which held only the rows replayed so far. The view
+    /// holds every row of the chat, the last at the bottom.
+    #[gpui::test]
+    fn a_long_chat_whose_full_list_beat_the_reads_answer_shows_every_row_to_the_end(cx: &mut gpui::TestAppContext) {
+        use crate::daemon;
+        use gpui::AppContext as _;
+        cx.update(gpui_base::init);
+        let session = "s-long-chat-test";
+        let all = super::long_chat_fixture();
+        let rows = all.as_array().unwrap().len();
+        daemon::begin_conversation_read(session, None);
+        daemon::apply_event_for_test(json!({"seq": 1, "machine": "local", "type": "conversation.changed",
+            "data": {"session": session, "machine": "local", "view": "conversation", "agent": "claude", "status": "idle", "items": all}}));
+        let partial: Vec<serde_json::Value> = all.as_array().unwrap()[..189].to_vec();
+        daemon::set_conversation(session, None, json!({"view": "conversation", "agent": "claude", "status": "working", "items": partial}));
+
+        let (pane, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| super::ConversationView::from_props(&json!({"session": session}), window, cx));
+            Pane(view)
+        });
+        let view = pane.read_with(cx, |p, _| p.0.clone());
+        view.update(cx, |view, _| view.sync_list());
+        redraw(cx);
+        let (held, list_rows, following, last) = view.read_with(cx, |view, _| {
+            let last = daemon::with_conversation(session, None, |c| c.and_then(|c| c.items.last()).map(|i| i["id"].clone()));
+            (view.seen_items.len(), view.list.item_count(), view.list.is_following_tail(), last)
+        });
+        assert_eq!(held, rows, "every row the daemon has");
+        assert_eq!(list_rows, rows + 1, "one list row per item and the tail row");
+        assert!(following, "the view stays at the bottom");
+        assert_eq!(last, Some(all[rows - 1]["id"].clone()), "the newest row is the last");
     }
 
     /// t-pchklviz: the turns before the newest `/clear` fold behind one row that says the agent no longer sees them,

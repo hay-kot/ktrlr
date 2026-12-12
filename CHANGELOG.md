@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Chats
+
+#### Fixes
+
+- After a restart, a Conversation View chat whose agent kept running shows its whole history down to the newest turn. Before, a long chat could stop partway, at the turn the daemon had reached when the window first read it, with nothing after.
+- An image you attached to a message still shows after a restart, where it said "Image not available".
+
 ## [0.1.274] - 2026-12-11
 
 ### Sessions

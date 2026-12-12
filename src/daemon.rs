@@ -846,6 +846,10 @@ struct Shared {
     /// with `conversation.show`. `conversation.item` and `conversation.changed` events keep them current; other
     /// conversations' events are dropped.
     conversations: HashMap<ConversationKey, Conversation>,
+    /// The conversations a `conversation.show` is reading, with every event for them since the read began. The daemon
+    /// built its answer at some moment of the read, and an event from either side of it can reach the app before the
+    /// answer does: `set_conversation` applies them all again on top of it, so none is lost (t-mbizd9rv).
+    reading: HashMap<ConversationKey, Reading>,
     /// Rises when a held conversation's agent or status changes, so the window publishes the rows and tabs that show them again.
     /// Items do not move it: they stream, and a publish is not cheap.
     conversation_heads: u64,
@@ -896,6 +900,22 @@ impl Conversation {
         }
     }
 
+    /// Applies a `conversation.item` or `conversation.changed` event. Answers whether the agent or the status changed.
+    fn apply(&mut self, kind: &str, mut data: Value) -> bool {
+        match kind {
+            "conversation.item" => {
+                self.put(data["item"].take());
+                false
+            }
+            // The agent's own record replaced the conversation (a resume, a reattach's replay): the event carries every item.
+            _ if data["items"].is_array() => {
+                *self = Conversation::from_reply(data);
+                true
+            }
+            _ => self.set_view(data),
+        }
+    }
+
     /// Answers whether the agent or the status changed.
     fn set_view(&mut self, view: Value) -> bool {
         let head = |v: &Value| (v["agent"].clone(), v["status"].clone());
@@ -904,6 +924,16 @@ impl Conversation {
         self.revision = next_conversation_revision();
         moved
     }
+}
+
+/// A `conversation.show` in flight (`Shared::reading`).
+#[derive(Default)]
+struct Reading {
+    /// Views reading it at once; the events stay until the last answer is held.
+    readers: usize,
+    events: Vec<(String, Value)>,
+    /// A snapshot came during the read: events may be lost, so the answer is stale (`Conversation::stale`).
+    lost: bool,
 }
 
 /// One counter for every conversation, so a conversation read again (`set_conversation`) never repeats a number a view saw.
@@ -951,6 +981,7 @@ impl Shared {
             config_error: None,
             config_error_news: None,
             conversations: HashMap::new(),
+            reading: HashMap::new(),
             conversation_heads: 0,
             watchers: Vec::new(),
         }
@@ -981,6 +1012,9 @@ impl Shared {
         for (_, conversation) in self.conversations.iter_mut().filter(|((session, _), _)| machine_of_id(session) == machine) {
             conversation.stale = true;
             lost = true;
+        }
+        for (_, reading) in self.reading.iter_mut().filter(|((session, _), _)| machine_of_id(session) == machine) {
+            reading.lost = true;
         }
         if lost {
             self.conversation_heads += 1;
@@ -1039,19 +1073,14 @@ impl Shared {
         } else if kind == "ask.changed" {
             self.apply_ask(data);
         } else if kind == "conversation.item" || kind == "conversation.changed" {
-            let Some(conversation) = data["session"].as_str().and_then(|session| self.conversations.get_mut(&conversation_key(session, data["terminal"].as_str()))) else { return false };
-            match kind.as_str() {
-                "conversation.item" => conversation.put(data["item"].take()),
-                // The agent's own record replaced the conversation (a resume): the event carries every item.
-                _ if data["items"].is_array() => {
-                    *conversation = Conversation::from_reply(data);
-                    self.conversation_heads += 1;
-                }
-                _ => {
-                    if conversation.set_view(data) {
-                        self.conversation_heads += 1;
-                    }
-                }
+            let Some(session) = data["session"].as_str() else { return false };
+            let key = conversation_key(session, data["terminal"].as_str());
+            if let Some(reading) = self.reading.get_mut(&key) {
+                reading.events.push((kind.clone(), data.clone()));
+            }
+            let Some(conversation) = self.conversations.get_mut(&key) else { return false };
+            if conversation.apply(&kind, data) {
+                self.conversation_heads += 1;
             }
         } else if kind.starts_with("run.") {
             self.runs.apply(&machine, seq, &kind, data);
@@ -1592,12 +1621,50 @@ pub fn with_conversation<T>(session: &str, terminal: Option<&str>, f: impl FnOnc
     f(shared().conversations.get(&conversation_key(session, terminal)))
 }
 
+/// Starts a read of a conversation: call it before `conversation.show`, and end it with `set_conversation` or
+/// `abandon_conversation_read`. Its events from now on are kept for the answer.
+pub fn begin_conversation_read(session: &str, terminal: Option<&str>) {
+    shared().begin_read(conversation_key(session, terminal));
+}
+
+/// Ends a read that got no answer.
+pub fn abandon_conversation_read(session: &str, terminal: Option<&str>) {
+    shared().end_read(&conversation_key(session, terminal));
+}
+
 /// Holds a conversation from a `conversation.show` answer, so its events apply from now on.
 pub fn set_conversation(session: &str, terminal: Option<&str>, reply: Value) {
-    change(|s| {
-        s.conversations.insert(conversation_key(session, terminal), Conversation::from_reply(reply));
-        s.conversation_heads += 1;
-    });
+    change(|s| s.hold_conversation(conversation_key(session, terminal), reply));
+}
+
+impl Shared {
+    /// The answer, then every event that came during its read, in order. Events from before the daemon built the
+    /// answer apply again and later ones bring each item back to its newest state, so the result is current.
+    fn hold_conversation(&mut self, key: ConversationKey, reply: Value) {
+        let mut conversation = Conversation::from_reply(reply);
+        if let Some(reading) = self.reading.get(&key) {
+            for (kind, data) in &reading.events {
+                conversation.apply(kind, data.clone());
+            }
+            conversation.stale = reading.lost;
+        }
+        self.end_read(&key);
+        self.conversations.insert(key, conversation);
+        self.conversation_heads += 1;
+    }
+
+    fn begin_read(&mut self, key: ConversationKey) {
+        self.reading.entry(key).or_default().readers += 1;
+    }
+
+    fn end_read(&mut self, key: &ConversationKey) {
+        if let Some(reading) = self.reading.get_mut(key) {
+            reading.readers = reading.readers.saturating_sub(1);
+            if reading.readers == 0 {
+                self.reading.remove(key);
+            }
+        }
+    }
 }
 
 /// The machine an id the app holds names: another machine's ids start with its name (`box/s-1`), this machine's are bare.
@@ -2765,6 +2832,60 @@ mod tests {
         assert!(held.items.is_empty(), "a resume's replay replaces what the app held: {:?}", held.items);
         assert_eq!(held.view["status"], "starting");
         assert_eq!(shared.conversation_heads, 1);
+    }
+
+    /// t-mbizd9rv: after a restart the daemon answered `conversation.show` while it still replayed a hosted agent's
+    /// log, and the full list it sent when the replay caught up reached the app before that answer did. The app dropped
+    /// the event and held the partial answer: the view stopped at item 188 of 613.
+    #[test]
+    fn events_that_beat_a_reads_answer_apply_on_top_of_it() {
+        let mut shared = Shared::new();
+        let key: ConversationKey = ("s-1".into(), None);
+        let all = crate::conversation_view::long_chat_fixture();
+        let partial = Value::Array(all.as_array().unwrap()[..189].to_vec());
+        shared.begin_read(key.clone());
+        let caught_up = json!({ "machine": "local", "session": "local/s-1", "agent": "claude", "status": "idle", "items": all });
+        assert!(!shared.apply_event(Event { seq: 1, machine: "local".into(), kind: "conversation.changed".into(), data: caught_up }), "nothing held yet");
+        let next = json!({ "machine": "local", "session": "local/s-1", "item": { "id": "after", "kind": "assistant", "text": "after the answer" } });
+        shared.apply_event(Event { seq: 2, machine: "local".into(), kind: "conversation.item".into(), data: next });
+        shared.hold_conversation(key.clone(), json!({ "session": "s-1", "agent": "claude", "status": "working", "items": partial }));
+
+        let held = &shared.conversations[&key];
+        let ids: Vec<&str> = held.items.iter().map(|i| i["id"].as_str().unwrap()).collect();
+        assert_eq!(ids.len(), all.as_array().unwrap().len() + 1, "every item, not the answer's 189");
+        assert_eq!(ids.last(), Some(&"after"), "the newest item is last");
+        assert_eq!((held.items.len(), held.item_revisions.len()), (ids.len(), ids.len()));
+        assert_eq!(held.view["status"], "idle", "the newer event's status wins over the answer's");
+        assert!(!held.stale);
+        assert!(shared.reading.is_empty(), "the read is over");
+
+        shared.apply_event(Event {
+            seq: 3,
+            machine: "local".into(),
+            kind: "conversation.item".into(),
+            data: json!({ "machine": "local", "session": "local/s-1", "item": { "id": "live", "kind": "assistant", "text": "live" } }),
+        });
+        assert_eq!(shared.conversations[&key].items.last().unwrap()["id"], "live", "events after the read apply as before");
+    }
+
+    #[test]
+    fn a_snapshot_during_a_read_leaves_its_answer_stale_and_an_abandoned_read_keeps_nothing() {
+        let mut shared = Shared::new();
+        let key: ConversationKey = ("s-1".into(), None);
+        shared.begin_read(key.clone());
+        shared.begin_read(key.clone());
+        shared.apply_snapshot(5, snapshot("local", vec![], vec![]));
+        shared.hold_conversation(key.clone(), json!({ "session": "s-1", "status": "idle", "items": [] }));
+        assert!(shared.conversations[&key].stale, "events may be lost between the read and the snapshot");
+        assert!(shared.reading.contains_key(&key), "a second view still reads it");
+        shared.end_read(&key);
+        assert!(shared.reading.is_empty());
+
+        shared.begin_read(("box/s-2".into(), None));
+        shared.apply_snapshot(6, snapshot("local", vec![], vec![]));
+        assert!(!shared.reading[&("box/s-2".to_owned(), None)].lost, "another machine's snapshot loses nothing of it");
+        shared.end_read(&("box/s-2".to_owned(), None));
+        assert!(shared.reading.is_empty(), "a read that got no answer keeps no events");
     }
 
     #[test]
