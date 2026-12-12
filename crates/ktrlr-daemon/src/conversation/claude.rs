@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use ktrlr_ops::agent::conversation::{CommandChoice, EventKind, HarnessEvent, ImageRef, Item, ItemKind, ModeInfo, ModelChoice, TodoStep, ToolCall, ToolKind, ToolStatus};
+use ktrlr_ops::agent::conversation::{
+    BackgroundStatus, BackgroundTask, CommandChoice, EventKind, HarnessEvent, ImageRef, Item, ItemKind, ModeInfo, ModelChoice, TodoStep, ToolCall, ToolKind, ToolStatus,
+};
 use ktrlr_proto::RpcError;
 use serde_json::{Value, json};
 
@@ -170,6 +172,11 @@ fn commands_of(response: &Value) -> Vec<CommandChoice> {
 /// The paths go in the prompt text, as claude's own paste and drop put them; claude reads an image from a path.
 pub(crate) fn user_message(text: &str, attachments: &Attachments) -> Value {
     json!({ "type": "user", "message": { "role": "user", "content": attachments.in_text(text) } })
+}
+
+/// Stops background task `task`; claude answers with the task's `task_notification`.
+pub(crate) fn stop_task(request_id: &str, task: &str) -> Value {
+    json!({ "type": "control_request", "request_id": request_id, "request": { "subtype": "stop_task", "task_id": task } })
 }
 
 pub(crate) fn interrupt(request_id: &str) -> Value {
@@ -419,6 +426,11 @@ fn lose_unended(fold: &Fold, transcript: &mut Transcript) {
             tool.status = ToolStatus::Lost;
         }
     }
+    for id in &fold.shells {
+        if let Some(task) = transcript.get_mut(id).and_then(|i| i.tool.as_mut()).and_then(|t| t.background.as_mut()).filter(|b| b.running()) {
+            task.status = BackgroundStatus::Lost;
+        }
+    }
 }
 
 /// Folds claude's records into items. The same fold reads the live stream and a transcript file: their `user` and
@@ -446,6 +458,11 @@ pub(crate) struct Fold {
     commands: std::collections::HashMap<String, String>,
     /// Subagent calls claude runs in the background, by tool use id, until their `task_notification`.
     background: std::collections::HashSet<String>,
+    /// Calls whose shell or monitor runs on in the background, by tool use id, until it ends. Unlike a background
+    /// subagent the call itself is done once claude answers it, so its turn's group stops spinning.
+    shells: std::collections::HashSet<String>,
+    /// The call of each background shell, by claude's task id: a `task_updated` names only the task.
+    shell_calls: std::collections::HashMap<String, String>,
     /// The model of the main thread's last model call, whose entry in a `result`'s `modelUsage` has its context window.
     main_model: Option<String>,
     /// The conversation the last `init` named.
@@ -483,6 +500,9 @@ impl Fold {
     /// `task-notification` with the same facts as tags. Without them the call read as done the moment it launched.
     /// Progress and notifications of a subagent in the foreground carry its tokens too.
     fn background_task(&mut self, items: &mut Transcript, record: &Value) -> Option<String> {
+        if let Some(changed) = self.background_shell(items, record) {
+            return changed;
+        }
         match record["type"].as_str()? {
             "system" => {
                 let id = record["tool_use_id"].as_str()?;
@@ -518,6 +538,101 @@ impl Fold {
             }
             _ => None,
         }
+    }
+
+    /// A shell or monitor claude runs in the background (t-ab9sb0l6), as claude 2.1.346 reports it. The stream has
+    /// `task_started` with `is_backgrounded` and a `task_type` (`local_bash`), the launch result's
+    /// `tool_use_result.backgroundTaskId` and `backgroundOutputPath`, `task_updated` with the end's status, and
+    /// `task_notification` with `status`, `output_file`, `duration_ms` and a summary that names the exit code. The
+    /// transcript file has the launch result as `toolUseResult` and the end as a `task-notification` message.
+    /// Answers None when the record is not about a background shell, else the call it changed, if any.
+    fn background_shell(&mut self, items: &mut Transcript, record: &Value) -> Option<Option<String>> {
+        match (record["type"].as_str()?, record["subtype"].as_str()) {
+            ("system", Some("task_started")) if record["is_backgrounded"] == true => {
+                let id = record["tool_use_id"].as_str()?;
+                let task = record["task_id"].as_str()?;
+                is_shell(items, id, record["task_type"].as_str()).then(|| self.start_shell(items, id, task, None))
+            }
+            ("system", Some("task_updated")) => {
+                let task = record["task_id"].as_str()?;
+                if record["patch"]["is_backgrounded"] == true
+                    && let Some(id) = record["tool_use_id"].as_str().or_else(|| self.shell_calls.get(task).map(String::as_str)).map(str::to_owned)
+                    && is_shell(items, &id, record["task_type"].as_str())
+                {
+                    return Some(self.start_shell(items, &id, task, None));
+                }
+                let id = self.shell_calls.get(task)?.clone();
+                let status = record["patch"]["status"].as_str().filter(|s| !matches!(*s, "running" | "pending"))?;
+                Some(self.end_shell(items, &id, ShellEnd { status, ..ShellEnd::default() }))
+            }
+            ("system", Some("task_notification")) => {
+                let id = record["tool_use_id"].as_str()?;
+                has_shell(items, id).then(|| {
+                    let end = ShellEnd {
+                        status: record["status"].as_str().unwrap_or_default(),
+                        summary: record["summary"].as_str().map(str::to_owned),
+                        output_file: record["output_file"].as_str().map(str::to_owned),
+                        duration_ms: record["duration_ms"].as_u64(),
+                    };
+                    self.end_shell(items, id, end)
+                })
+            }
+            ("user", _) if record["origin"]["kind"] == "task-notification" => {
+                let text = message_text(record)?;
+                let id = tag(&text, "tool-use-id")?;
+                has_shell(items, &id).then(|| {
+                    let status = tag(&text, "status").unwrap_or_default();
+                    let end = ShellEnd { status: &status, summary: tag(&text, "summary"), output_file: tag(&text, "output-file"), duration_ms: None };
+                    self.end_shell(items, &id, end)
+                })
+            }
+            ("user", _) => {
+                let result = if record["tool_use_result"].is_object() { &record["tool_use_result"] } else { &record["toolUseResult"] };
+                let task = result["backgroundTaskId"].as_str()?;
+                let id = record["message"]["content"].as_array()?.iter().find_map(|b| b["tool_use_id"].as_str())?.to_owned();
+                Some(self.start_shell(items, &id, task, result["backgroundOutputPath"].as_str()))
+            }
+            _ => None,
+        }
+    }
+
+    /// Marks call `id` as the start of background task `task`, running until claude says it ended.
+    fn start_shell(&mut self, items: &mut Transcript, id: &str, task: &str, output_file: Option<&str>) -> Option<String> {
+        let item = items.get_mut(id)?;
+        let started_at = item.started_at;
+        let tool = item.tool.as_mut()?;
+        let ended = tool.background.as_ref().is_some_and(|b| !b.running());
+        let background = tool.background.get_or_insert_with(|| BackgroundTask { id: task.to_owned(), started_at, ..BackgroundTask::default() });
+        if let Some(file) = output_file {
+            background.output_file = Some(file.to_owned());
+        }
+        if !ended {
+            self.shells.insert(id.to_owned());
+        }
+        self.shell_calls.insert(task.to_owned(), id.to_owned());
+        self.background.remove(id);
+        Some(id.to_owned())
+    }
+
+    /// Ends the background shell of call `id`. A later report of the same end (`task_updated`, then
+    /// `task_notification`) only fills in what the first one lacked.
+    fn end_shell(&mut self, items: &mut Transcript, id: &str, end: ShellEnd) -> Option<String> {
+        let ending = self.shells.remove(id);
+        let task = items.get_mut(id)?.tool.as_mut()?.background.as_mut()?;
+        if ending {
+            task.status = match end.status {
+                "completed" => BackgroundStatus::Completed,
+                "killed" | "stopped" => BackgroundStatus::Stopped,
+                _ => BackgroundStatus::Failed,
+            };
+        }
+        if let Some(summary) = end.summary.filter(|s| !s.trim().is_empty()) {
+            task.exit_code = task.exit_code.or_else(|| exit_code(&summary)).or((task.status == BackgroundStatus::Completed).then_some(0));
+            task.summary = Some(summary.trim().to_owned());
+        }
+        task.output_file = end.output_file.or(task.output_file.take());
+        task.duration_ms = end.duration_ms.or(task.duration_ms);
+        Some(id.to_owned())
     }
 
     /// Ends a background call that still runs. claude may notify again for one it resumed; that one is no longer ours.
@@ -1059,6 +1174,42 @@ fn harness_event(origin: Option<&str>, text: &str) -> Option<HarnessEvent> {
 }
 
 /// The text between the first `<name>` and its `</name>`.
+/// How claude said a background shell ended.
+#[derive(Default)]
+struct ShellEnd<'a> {
+    status: &'a str,
+    summary: Option<String>,
+    output_file: Option<String>,
+    duration_ms: Option<u64>,
+}
+
+/// Whether the background task of call `id` is a shell or monitor rather than a subagent: by claude's `task_type` when
+/// the record has one, else by the call's tool.
+fn is_shell(items: &Transcript, id: &str, task_type: Option<&str>) -> bool {
+    match task_type {
+        Some("local_agent" | "local_workflow" | "remote_agent" | "in_process_teammate") => false,
+        Some(_) => true,
+        None => items.get(id).and_then(|i| i.tool.as_ref()).is_some_and(|t| t.kind != Some(ToolKind::Agent)),
+    }
+}
+
+fn has_shell(items: &Transcript, id: &str) -> bool {
+    items.get(id).and_then(|i| i.tool.as_ref()).is_some_and(|t| t.background.is_some())
+}
+
+/// The exit code a summary names ("... failed with exit code 3").
+fn exit_code(summary: &str) -> Option<i32> {
+    let rest = &summary[summary.find("exit code ")? + "exit code ".len()..];
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit() || *c == '-').collect();
+    digits.parse().ok()
+}
+
+/// A `user` record's text, from a plain string or its text blocks.
+fn message_text(record: &Value) -> Option<String> {
+    let content = &record["message"]["content"];
+    content.as_str().map(str::to_owned).or_else(|| content.as_array().map(|blocks| blocks.iter().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n")))
+}
+
 fn tag(text: &str, name: &str) -> Option<String> {
     let open = format!("<{name}>");
     let start = text.find(&open)? + open.len();
@@ -1350,6 +1501,10 @@ impl FoldApi for Fold {
         vec![interrupt(&format!("interrupt-{}", REQUESTS.fetch_add(1, Ordering::Relaxed)))]
     }
 
+    fn stop_task(&mut self, task: &str) -> Vec<Value> {
+        vec![stop_task(&format!("stop-task-{}", REQUESTS.fetch_add(1, Ordering::Relaxed)), task)]
+    }
+
     fn take_news(&mut self) -> ModelNews {
         std::mem::take(&mut self.news)
     }
@@ -1593,6 +1748,49 @@ mod tests {
         ]);
         assert_eq!(items.get("task1").unwrap().parent, None);
         assert_eq!(items.get("g1").unwrap().parent.as_deref(), Some("task1"));
+    }
+
+    /// t-ab9sb0l6: the records claude 2.1.346 sent for a Bash call run in the background, then stopped.
+    #[test]
+    fn a_background_shell_ends_its_call_at_once_and_runs_on_as_the_calls_background_task() {
+        let call = json!({"type": "assistant", "message": {"id": "m1", "content": [{"type": "tool_use", "id": "sh", "name": "Bash", "input": {"command": "zensical serve", "description": "Start the preview", "run_in_background": true}}]}});
+        let started = json!({"type": "system", "subtype": "task_started", "task_id": "b3f", "tool_use_id": "sh", "is_backgrounded": true, "task_type": "local_bash"});
+        let launched = json!({"type": "user", "tool_use_result": {"backgroundTaskId": "b3f", "backgroundOutputPath": "/tmp/tasks/b3f.output"}, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "sh", "content": "Command running in background with ID: b3f."}]}});
+        let (items, _) = fold(&[call.clone(), started.clone(), launched.clone()]);
+        let tool = items.get("sh").and_then(|i| i.tool.clone()).unwrap();
+        assert_eq!(tool.status, ToolStatus::Done, "the call is done once claude answers it, so its group stops spinning");
+        let task = tool.background.unwrap();
+        assert_eq!((task.id.as_str(), task.status, task.output_file.as_deref()), ("b3f", BackgroundStatus::Running, Some("/tmp/tasks/b3f.output")));
+
+        let killed = json!({"type": "system", "subtype": "task_updated", "task_id": "b3f", "patch": {"status": "killed", "end_time": 1}});
+        let notified = json!({"type": "system", "subtype": "task_notification", "task_id": "b3f", "tool_use_id": "sh", "status": "stopped", "output_file": "/tmp/tasks/b3f.output", "summary": "Start the preview", "duration_ms": 4657});
+        let (items, _) = fold(&[call.clone(), started.clone(), launched.clone(), killed, notified]);
+        let task = items.get("sh").and_then(|i| i.tool.clone()).and_then(|t| t.background).unwrap();
+        assert_eq!((task.status, task.duration_ms, task.exit_code), (BackgroundStatus::Stopped, Some(4657), None), "task_updated ends it and the notification fills in");
+
+        let failed = json!({"type": "system", "subtype": "task_notification", "task_id": "b3f", "tool_use_id": "sh", "status": "failed", "summary": "Background command \"Start the preview\" failed with exit code 3", "duration_ms": 2013});
+        let (items, _) = fold(&[call, started, launched, failed]);
+        let task = items.get("sh").and_then(|i| i.tool.clone()).and_then(|t| t.background).unwrap();
+        assert_eq!((task.status, task.exit_code), (BackgroundStatus::Failed, Some(3)));
+    }
+
+    #[test]
+    fn a_background_shell_read_again_from_the_file_ends_as_written_or_is_lost() {
+        let call = |id: &str| json!({"type": "assistant", "message": {"id": format!("m-{id}"), "content": [{"type": "tool_use", "id": id, "name": "Bash", "input": {"command": "sleep 9", "run_in_background": true}}]}});
+        let launched = |id: &str| json!({"type": "user", "toolUseResult": {"backgroundTaskId": format!("t-{id}"), "backgroundOutputPath": format!("/tmp/{id}.output")}, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": id, "content": "Command running in background"}]}});
+        let ended = json!({"type": "user", "origin": {"kind": "task-notification"}, "message": {"role": "user", "content": "<task-notification>\n<task-id>t-a</task-id>\n<tool-use-id>a</tool-use-id>\n<status>completed</status>\n<summary>Background command \"sleep 9\" completed (exit code 0)</summary>\n</task-notification>"}});
+        let lines = [call("a"), launched("a"), ended, call("b"), launched("b")].iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
+        let transcript = load(&lines);
+        let task = |id: &str| transcript.get(id).and_then(|i| i.tool.clone()).and_then(|t| t.background).unwrap();
+        assert_eq!((task("a").status, task("a").exit_code), (BackgroundStatus::Completed, Some(0)));
+        assert_eq!(task("b").status, BackgroundStatus::Lost, "nothing will say how it ended");
+        assert_eq!(transcript.get("b").and_then(|i| i.tool.as_ref()).map(|t| t.status), Some(ToolStatus::Done));
+    }
+
+    #[test]
+    fn stop_task_names_claudes_task() {
+        let record = stop_task("st-1", "b3f");
+        assert_eq!((record["request"]["subtype"].as_str(), record["request"]["task_id"].as_str()), (Some("stop_task"), Some("b3f")));
     }
 
     /// t-hzkephj5: the records claude 2.1.341 sent for a subagent run in the background.

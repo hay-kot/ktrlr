@@ -287,6 +287,56 @@ pub struct ToolCall {
     /// `task_notification`). Absent for any other call and when the agent does not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokens: Option<u64>,
+    /// The shell or monitor this call left running in the background (claude's `run_in_background` Bash, Monitor). The
+    /// call itself ends when the agent answers it; this says how the task it started stands. Read its output with
+    /// `conversation.task_output` and stop it with `conversation.task_stop`. Absent for any other call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<BackgroundTask>,
+}
+
+/// Where a background shell stands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BackgroundStatus {
+    #[default]
+    Running,
+    /// It exited with code 0.
+    Completed,
+    /// It exited with another code (`exit_code`) or could not run.
+    Failed,
+    /// Someone stopped it: the person, the agent, or the agent's own exit.
+    Stopped,
+    /// The agent's process ended before it said how the task ended: nothing will report it.
+    Lost,
+}
+
+/// A shell or monitor an agent runs in the background, past the call that started it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BackgroundTask {
+    /// The agent's own id for the task (claude's `b48rh7s0l`).
+    pub id: String,
+    pub status: BackgroundStatus,
+    /// How it exited, when the agent said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    /// When the daemon saw it start (ms since the Unix epoch). Absent for one read back from the agent's history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<u64>,
+    /// How long it ran, once it ended and the agent said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    /// One line on how it ended, in the agent's words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    /// The file the agent writes its output to, on the session's machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_file: Option<String>,
+}
+
+impl BackgroundTask {
+    pub fn running(&self) -> bool {
+        self.status == BackgroundStatus::Running
+    }
 }
 
 /// One entry of a conversation. Its id is stable: an update replaces the entry with the same id.
@@ -932,6 +982,83 @@ impl Op for ConversationImageShow {
     };
     type In = ConversationImageIn;
     type Out = ConversationImage;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ConversationTaskIn {
+    /// The session's id, or an active session's name or slug.
+    #[arg(index = 1)]
+    pub session: String,
+    /// The agent terminal, by its name in the session (`pi-2`). Absent, `agent` or the main agent's name: the
+    /// session's main agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub terminal: Option<String>,
+    /// The id of the tool call that started the background task: an item whose `tool.background` is set.
+    #[arg(index = 2)]
+    pub call: String,
+}
+
+impl Validate for ConversationTaskIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.call.trim().is_empty() {
+            return Err(RpcError::new(ErrorKind::Invalid, "call is empty"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ConversationTaskOutput {
+    pub session: String,
+    pub machine: String,
+    pub call: String,
+    /// The output's last lines, terminal escapes taken out.
+    pub output: String,
+    /// The output file's size in bytes.
+    pub bytes: u64,
+    /// `output` is not the whole output.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub truncated: bool,
+    /// Web addresses the output printed (`http://127.0.0.1:8765/`), first seen first. A bare loopback address with a
+    /// port (`localhost:5173`) is answered with `http://` in front.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub urls: Vec<String>,
+}
+
+pub struct ConversationTaskOutputShow;
+
+impl Op for ConversationTaskOutputShow {
+    const SPEC: Spec = Spec {
+        name: "conversation.task_output",
+        effect: Effect::Read,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Read the output of a shell an agent runs in the background (experimental)",
+        guidance: "Answer the last lines of what a background shell or monitor printed, and the web addresses it printed, for the call that started it: an item of conversation.show with tool.background. \
+                   The daemon of the session's machine reads the file the agent writes the output to, so it answers after the task ended too, while the file is there. \
+                   Fails with kind not_found when the conversation has no such call, the call started no background task, or its output file is gone.",
+    };
+    type In = ConversationTaskIn;
+    type Out = ConversationTaskOutput;
+}
+
+pub struct ConversationTaskStop;
+
+impl Op for ConversationTaskStop {
+    const SPEC: Spec = Spec {
+        name: "conversation.task_stop",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Stop a shell an agent runs in the background (experimental)",
+        guidance: "Ask the agent to stop the background shell or monitor that a call started; the agent's turn, if one runs, keeps going. \
+                   The call's tool.background turns stopped when the agent reports it. Does nothing when the task already ended. \
+                   Fails with kind not_found for a call that started no background task, and kind invalid when the agent's process is not running or the agent cannot stop one (only claude can so far). \
+                   Answers the conversation view without items.",
+    };
+    type In = ConversationTaskIn;
+    type Out = ConversationView;
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]

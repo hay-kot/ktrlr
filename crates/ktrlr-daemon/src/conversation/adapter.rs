@@ -183,6 +183,11 @@ pub(crate) trait Fold: Send {
     /// The records that interrupt the running turn; none when there is nothing to interrupt.
     fn interrupt(&mut self) -> Vec<Value>;
 
+    /// The records that stop background task `task` (a `tool.background` id); none from an agent that cannot.
+    fn stop_task(&mut self, _task: &str) -> Vec<Value> {
+        Vec::new()
+    }
+
     /// What the agent said about its models since the last call.
     fn take_news(&mut self) -> ModelNews;
 

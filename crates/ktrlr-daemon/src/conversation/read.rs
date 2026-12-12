@@ -112,7 +112,10 @@ mod tests {
     }
 
     fn tool(name: &str, input: serde_json::Value, output: &str, status: ToolStatus) -> Item {
-        Item { tool: Some(ToolCall { name: name.to_owned(), input, output: output.to_owned(), status, request: None, kind: None, todos: Vec::new(), tokens: None }), ..item(ItemKind::Tool, "") }
+        Item {
+            tool: Some(ToolCall { name: name.to_owned(), input, output: output.to_owned(), status, request: None, kind: None, todos: Vec::new(), tokens: None, background: None }),
+            ..item(ItemKind::Tool, "")
+        }
     }
 
     #[test]

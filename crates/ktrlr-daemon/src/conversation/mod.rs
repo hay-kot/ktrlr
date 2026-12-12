@@ -27,6 +27,7 @@ pub(crate) mod shell;
 pub(crate) mod skills;
 pub(crate) mod store;
 pub(crate) mod swap;
+pub(crate) mod task_output;
 pub(crate) mod write;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -44,8 +45,8 @@ use ktrlr_ops::agent::conversation::{
     AgentView, CONVERSATIONS_PROP, CommandChoice, ContextUse, ConversationAdopt, ConversationAdoptIn, ConversationAdoptOut, ConversationAnswer, ConversationAnswerIn, ConversationAttach,
     ConversationAttachIn, ConversationAttached, ConversationClose, ConversationCloseIn, ConversationFiles, ConversationFilesIn, ConversationFilesOut, ConversationImage, ConversationImageIn,
     ConversationImageShow, ConversationInterrupt, ConversationMode, ConversationModeIn, ConversationModel, ConversationModelIn, ConversationNew, ConversationNewIn, ConversationSend,
-    ConversationSendIn, ConversationShell, ConversationShow, ConversationStatus, ConversationSwitch, ConversationView, ConversationViewIn, EFFORT_PROP, EventKind, HarnessEvent, Item, ItemKind,
-    MODE_PROP, MODEL_PROP, ModeInfo, ModelChoice, ToolStatus, VIEW_PROP,
+    ConversationSendIn, ConversationShell, ConversationShow, ConversationStatus, ConversationSwitch, ConversationTaskIn, ConversationTaskOutput, ConversationTaskOutputShow, ConversationTaskStop,
+    ConversationView, ConversationViewIn, EFFORT_PROP, EventKind, HarnessEvent, Item, ItemKind, MODE_PROP, MODEL_PROP, ModeInfo, ModelChoice, ToolStatus, VIEW_PROP,
 };
 use ktrlr_ops::core::terminals::{SendText, SentOut};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
@@ -2449,6 +2450,45 @@ fn image(inner: &Arc<Inner>, input: ConversationImageIn) -> Result<ConversationI
     Ok(ConversationImage { session: session.id, machine: session.machine, image: input.image, media_type, data })
 }
 
+/// The background task call `call` of conversation `key` started.
+fn background_task(inner: &Inner, key: &ConvKey, call: &str) -> Result<ktrlr_ops::agent::conversation::BackgroundTask, RpcError> {
+    let state = inner.state();
+    let item = state.conversations.by_key.get(key).and_then(|c| c.transcript.get(call)).ok_or_else(|| RpcError::new(ErrorKind::NotFound, format!("no call {call} in this conversation")))?;
+    item.tool.as_ref().and_then(|t| t.background.clone()).ok_or_else(|| RpcError::new(ErrorKind::NotFound, format!("call {call} started no background task")))
+}
+
+fn task_output(inner: &Arc<Inner>, input: ConversationTaskIn) -> Result<ConversationTaskOutput, RpcError> {
+    let session = resolve(&inner.state(), &input.session)?;
+    let command = agent_command(inner, &session).unwrap_or_default();
+    let key = slot(inner, &session, input.terminal.as_deref(), command)?.key;
+    let task = background_task(inner, &key, &input.call)?;
+    let file = task.output_file.ok_or_else(|| RpcError::new(ErrorKind::NotFound, "the agent named no output file for this task"))?;
+    let read = task_output::read(std::path::Path::new(&file)).map_err(|e| RpcError::new(ErrorKind::NotFound, format!("cannot read {file}: {e}")))?;
+    Ok(ConversationTaskOutput { session: session.id, machine: session.machine, call: input.call, output: read.output, bytes: read.bytes, truncated: read.truncated, urls: read.urls })
+}
+
+fn task_stop(inner: &Arc<Inner>, input: ConversationTaskIn) -> Result<ConversationView, RpcError> {
+    let (slot, agent) = conversation_session(inner, &input.session, input.terminal.as_deref())?;
+    let task = background_task(inner, &slot.key, &input.call)?;
+    if !task.running() {
+        return Ok(view_of(&inner.state(), &slot.key, &slot.session, agent.as_str(), false));
+    }
+    let (stdin, records) = {
+        let mut state = inner.state();
+        let conversation = entry(&mut state, &slot.key, agent);
+        let stdin = conversation.process.as_ref().map(|p| Arc::clone(&p.stdin));
+        let stdin = stdin.ok_or_else(|| RpcError::new(ErrorKind::Invalid, "the agent's process is not running, so its background task ended with it"))?;
+        (stdin, conversation.driver.as_mut().map(|d| d.stop_task(&task.id)).unwrap_or_default())
+    };
+    if records.is_empty() {
+        return Err(RpcError::new(ErrorKind::Invalid, format!("{} cannot stop a background task", agent.as_str())));
+    }
+    for record in &records {
+        write_record(&stdin, record)?;
+    }
+    Ok(view_of(&inner.state(), &slot.key, &slot.session, agent.as_str(), false))
+}
+
 /// Stops a session's conversation processes and forgets their items, when the session goes.
 pub(crate) fn forget(inner: &Inner, session: &str) {
     inner.state().conversations.forget(session);
@@ -2608,6 +2648,8 @@ pub fn conversation_handlers(router: &mut Router) {
     router.bind_free::<ConversationAttach>(|inner, _, input| attach(inner, input));
     router.bind_free::<ConversationFiles>(|inner, _, input| list_files(inner, input));
     router.bind_free::<ConversationImageShow>(|inner, _, input| image(inner, input));
+    router.bind_free::<ConversationTaskOutputShow>(|inner, _, input| task_output(inner, input));
+    router.bind_free::<ConversationTaskStop>(|inner, _, input| task_stop(inner, input));
     router.bind_free::<ConversationClose>(|inner, _, input| close(inner, input));
     router.bind_free::<ConversationNew>(|inner, _, input| new_conversation(inner, input));
     router.bind_free::<ConversationAdopt>(|inner, caller, input| adopt(inner, caller, input));

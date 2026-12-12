@@ -3080,6 +3080,94 @@
             ],
             "type": "string"
           },
+          "BackgroundStatus": {
+            "description": "Where a background shell stands.",
+            "oneOf": [
+              {
+                "enum": [
+                  "running"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "completed",
+                "description": "It exited with code 0.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "It exited with another code (`exit_code`) or could not run.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Someone stopped it: the person, the agent, or the agent's own exit.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "The agent's process ended before it said how the task ended: nothing will report it.",
+                "type": "string"
+              }
+            ]
+          },
+          "BackgroundTask": {
+            "description": "A shell or monitor an agent runs in the background, past the call that started it.",
+            "properties": {
+              "duration_ms": {
+                "description": "How long it ran, once it ended and the agent said.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "exit_code": {
+                "description": "How it exited, when the agent said.",
+                "format": "int32",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The agent's own id for the task (claude's `b48rh7s0l`).",
+                "type": "string"
+              },
+              "output_file": {
+                "description": "The file the agent writes its output to, on the session's machine.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "description": "When the daemon saw it start (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/BackgroundStatus"
+              },
+              "summary": {
+                "description": "One line on how it ended, in the agent's words.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "status"
+            ],
+            "type": "object"
+          },
           "CommandChoice": {
             "description": "A slash command or skill the agent offers, as its own CLI listed it.",
             "properties": {
@@ -3489,6 +3577,17 @@
           },
           "ToolCall": {
             "properties": {
+              "background": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/BackgroundTask"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The shell or monitor this call left running in the background (claude's `run_in_background` Bash, Monitor). The\ncall itself ends when the agent answers it; this says how the task it started stands. Read its output with\n`conversation.task_output` and stop it with `conversation.task_stop`. Absent for any other call."
+              },
               "input": {
                 "description": "The tool's input as the agent sent it."
               },
@@ -3853,6 +3952,94 @@
             ],
             "type": "string"
           },
+          "BackgroundStatus": {
+            "description": "Where a background shell stands.",
+            "oneOf": [
+              {
+                "enum": [
+                  "running"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "completed",
+                "description": "It exited with code 0.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "It exited with another code (`exit_code`) or could not run.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Someone stopped it: the person, the agent, or the agent's own exit.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "The agent's process ended before it said how the task ended: nothing will report it.",
+                "type": "string"
+              }
+            ]
+          },
+          "BackgroundTask": {
+            "description": "A shell or monitor an agent runs in the background, past the call that started it.",
+            "properties": {
+              "duration_ms": {
+                "description": "How long it ran, once it ended and the agent said.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "exit_code": {
+                "description": "How it exited, when the agent said.",
+                "format": "int32",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The agent's own id for the task (claude's `b48rh7s0l`).",
+                "type": "string"
+              },
+              "output_file": {
+                "description": "The file the agent writes its output to, on the session's machine.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "description": "When the daemon saw it start (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/BackgroundStatus"
+              },
+              "summary": {
+                "description": "One line on how it ended, in the agent's words.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "status"
+            ],
+            "type": "object"
+          },
           "CommandChoice": {
             "description": "A slash command or skill the agent offers, as its own CLI listed it.",
             "properties": {
@@ -4262,6 +4449,17 @@
           },
           "ToolCall": {
             "properties": {
+              "background": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/BackgroundTask"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The shell or monitor this call left running in the background (claude's `run_in_background` Bash, Monitor). The\ncall itself ends when the agent answers it; this says how the task it started stands. Read its output with\n`conversation.task_output` and stop it with `conversation.task_stop`. Absent for any other call."
+              },
               "input": {
                 "description": "The tool's input as the agent sent it."
               },
@@ -4701,6 +4899,94 @@
             ],
             "type": "string"
           },
+          "BackgroundStatus": {
+            "description": "Where a background shell stands.",
+            "oneOf": [
+              {
+                "enum": [
+                  "running"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "completed",
+                "description": "It exited with code 0.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "It exited with another code (`exit_code`) or could not run.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Someone stopped it: the person, the agent, or the agent's own exit.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "The agent's process ended before it said how the task ended: nothing will report it.",
+                "type": "string"
+              }
+            ]
+          },
+          "BackgroundTask": {
+            "description": "A shell or monitor an agent runs in the background, past the call that started it.",
+            "properties": {
+              "duration_ms": {
+                "description": "How long it ran, once it ended and the agent said.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "exit_code": {
+                "description": "How it exited, when the agent said.",
+                "format": "int32",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The agent's own id for the task (claude's `b48rh7s0l`).",
+                "type": "string"
+              },
+              "output_file": {
+                "description": "The file the agent writes its output to, on the session's machine.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "description": "When the daemon saw it start (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/BackgroundStatus"
+              },
+              "summary": {
+                "description": "One line on how it ended, in the agent's words.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "status"
+            ],
+            "type": "object"
+          },
           "CommandChoice": {
             "description": "A slash command or skill the agent offers, as its own CLI listed it.",
             "properties": {
@@ -5110,6 +5396,17 @@
           },
           "ToolCall": {
             "properties": {
+              "background": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/BackgroundTask"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The shell or monitor this call left running in the background (claude's `run_in_background` Bash, Monitor). The\ncall itself ends when the agent answers it; this says how the task it started stands. Read its output with\n`conversation.task_output` and stop it with `conversation.task_stop`. Absent for any other call."
+              },
               "input": {
                 "description": "The tool's input as the agent sent it."
               },
@@ -5404,6 +5701,94 @@
             ],
             "type": "string"
           },
+          "BackgroundStatus": {
+            "description": "Where a background shell stands.",
+            "oneOf": [
+              {
+                "enum": [
+                  "running"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "completed",
+                "description": "It exited with code 0.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "It exited with another code (`exit_code`) or could not run.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Someone stopped it: the person, the agent, or the agent's own exit.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "The agent's process ended before it said how the task ended: nothing will report it.",
+                "type": "string"
+              }
+            ]
+          },
+          "BackgroundTask": {
+            "description": "A shell or monitor an agent runs in the background, past the call that started it.",
+            "properties": {
+              "duration_ms": {
+                "description": "How long it ran, once it ended and the agent said.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "exit_code": {
+                "description": "How it exited, when the agent said.",
+                "format": "int32",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The agent's own id for the task (claude's `b48rh7s0l`).",
+                "type": "string"
+              },
+              "output_file": {
+                "description": "The file the agent writes its output to, on the session's machine.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "description": "When the daemon saw it start (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/BackgroundStatus"
+              },
+              "summary": {
+                "description": "One line on how it ended, in the agent's words.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "status"
+            ],
+            "type": "object"
+          },
           "CommandChoice": {
             "description": "A slash command or skill the agent offers, as its own CLI listed it.",
             "properties": {
@@ -5813,6 +6198,17 @@
           },
           "ToolCall": {
             "properties": {
+              "background": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/BackgroundTask"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The shell or monitor this call left running in the background (claude's `run_in_background` Bash, Monitor). The\ncall itself ends when the agent answers it; this says how the task it started stands. Read its output with\n`conversation.task_output` and stop it with `conversation.task_stop`. Absent for any other call."
+              },
               "input": {
                 "description": "The tool's input as the agent sent it."
               },
@@ -6116,6 +6512,94 @@
             ],
             "type": "string"
           },
+          "BackgroundStatus": {
+            "description": "Where a background shell stands.",
+            "oneOf": [
+              {
+                "enum": [
+                  "running"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "completed",
+                "description": "It exited with code 0.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "It exited with another code (`exit_code`) or could not run.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Someone stopped it: the person, the agent, or the agent's own exit.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "The agent's process ended before it said how the task ended: nothing will report it.",
+                "type": "string"
+              }
+            ]
+          },
+          "BackgroundTask": {
+            "description": "A shell or monitor an agent runs in the background, past the call that started it.",
+            "properties": {
+              "duration_ms": {
+                "description": "How long it ran, once it ended and the agent said.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "exit_code": {
+                "description": "How it exited, when the agent said.",
+                "format": "int32",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The agent's own id for the task (claude's `b48rh7s0l`).",
+                "type": "string"
+              },
+              "output_file": {
+                "description": "The file the agent writes its output to, on the session's machine.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "description": "When the daemon saw it start (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/BackgroundStatus"
+              },
+              "summary": {
+                "description": "One line on how it ended, in the agent's words.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "status"
+            ],
+            "type": "object"
+          },
           "CommandChoice": {
             "description": "A slash command or skill the agent offers, as its own CLI listed it.",
             "properties": {
@@ -6525,6 +7009,17 @@
           },
           "ToolCall": {
             "properties": {
+              "background": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/BackgroundTask"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The shell or monitor this call left running in the background (claude's `run_in_background` Bash, Monitor). The\ncall itself ends when the agent answers it; this says how the task it started stands. Read its output with\n`conversation.task_output` and stop it with `conversation.task_stop`. Absent for any other call."
+              },
               "input": {
                 "description": "The tool's input as the agent sent it."
               },
@@ -6818,6 +7313,94 @@
             ],
             "type": "string"
           },
+          "BackgroundStatus": {
+            "description": "Where a background shell stands.",
+            "oneOf": [
+              {
+                "enum": [
+                  "running"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "completed",
+                "description": "It exited with code 0.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "It exited with another code (`exit_code`) or could not run.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Someone stopped it: the person, the agent, or the agent's own exit.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "The agent's process ended before it said how the task ended: nothing will report it.",
+                "type": "string"
+              }
+            ]
+          },
+          "BackgroundTask": {
+            "description": "A shell or monitor an agent runs in the background, past the call that started it.",
+            "properties": {
+              "duration_ms": {
+                "description": "How long it ran, once it ended and the agent said.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "exit_code": {
+                "description": "How it exited, when the agent said.",
+                "format": "int32",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The agent's own id for the task (claude's `b48rh7s0l`).",
+                "type": "string"
+              },
+              "output_file": {
+                "description": "The file the agent writes its output to, on the session's machine.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "description": "When the daemon saw it start (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/BackgroundStatus"
+              },
+              "summary": {
+                "description": "One line on how it ended, in the agent's words.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "status"
+            ],
+            "type": "object"
+          },
           "CommandChoice": {
             "description": "A slash command or skill the agent offers, as its own CLI listed it.",
             "properties": {
@@ -7227,6 +7810,17 @@
           },
           "ToolCall": {
             "properties": {
+              "background": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/BackgroundTask"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The shell or monitor this call left running in the background (claude's `run_in_background` Bash, Monitor). The\ncall itself ends when the agent answers it; this says how the task it started stands. Read its output with\n`conversation.task_output` and stop it with `conversation.task_stop`. Absent for any other call."
+              },
               "input": {
                 "description": "The tool's input as the agent sent it."
               },
@@ -7532,6 +8126,94 @@
             ],
             "type": "string"
           },
+          "BackgroundStatus": {
+            "description": "Where a background shell stands.",
+            "oneOf": [
+              {
+                "enum": [
+                  "running"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "completed",
+                "description": "It exited with code 0.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "It exited with another code (`exit_code`) or could not run.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Someone stopped it: the person, the agent, or the agent's own exit.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "The agent's process ended before it said how the task ended: nothing will report it.",
+                "type": "string"
+              }
+            ]
+          },
+          "BackgroundTask": {
+            "description": "A shell or monitor an agent runs in the background, past the call that started it.",
+            "properties": {
+              "duration_ms": {
+                "description": "How long it ran, once it ended and the agent said.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "exit_code": {
+                "description": "How it exited, when the agent said.",
+                "format": "int32",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The agent's own id for the task (claude's `b48rh7s0l`).",
+                "type": "string"
+              },
+              "output_file": {
+                "description": "The file the agent writes its output to, on the session's machine.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "description": "When the daemon saw it start (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/BackgroundStatus"
+              },
+              "summary": {
+                "description": "One line on how it ended, in the agent's words.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "status"
+            ],
+            "type": "object"
+          },
           "CommandChoice": {
             "description": "A slash command or skill the agent offers, as its own CLI listed it.",
             "properties": {
@@ -7941,6 +8623,17 @@
           },
           "ToolCall": {
             "properties": {
+              "background": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/BackgroundTask"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The shell or monitor this call left running in the background (claude's `run_in_background` Bash, Monitor). The\ncall itself ends when the agent answers it; this says how the task it started stands. Read its output with\n`conversation.task_output` and stop it with `conversation.task_stop`. Absent for any other call."
+              },
               "input": {
                 "description": "The tool's input as the agent sent it."
               },
@@ -8235,6 +8928,94 @@
             ],
             "type": "string"
           },
+          "BackgroundStatus": {
+            "description": "Where a background shell stands.",
+            "oneOf": [
+              {
+                "enum": [
+                  "running"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "completed",
+                "description": "It exited with code 0.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "It exited with another code (`exit_code`) or could not run.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Someone stopped it: the person, the agent, or the agent's own exit.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "The agent's process ended before it said how the task ended: nothing will report it.",
+                "type": "string"
+              }
+            ]
+          },
+          "BackgroundTask": {
+            "description": "A shell or monitor an agent runs in the background, past the call that started it.",
+            "properties": {
+              "duration_ms": {
+                "description": "How long it ran, once it ended and the agent said.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "exit_code": {
+                "description": "How it exited, when the agent said.",
+                "format": "int32",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The agent's own id for the task (claude's `b48rh7s0l`).",
+                "type": "string"
+              },
+              "output_file": {
+                "description": "The file the agent writes its output to, on the session's machine.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "description": "When the daemon saw it start (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/BackgroundStatus"
+              },
+              "summary": {
+                "description": "One line on how it ended, in the agent's words.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "status"
+            ],
+            "type": "object"
+          },
           "CommandChoice": {
             "description": "A slash command or skill the agent offers, as its own CLI listed it.",
             "properties": {
@@ -8644,6 +9425,17 @@
           },
           "ToolCall": {
             "properties": {
+              "background": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/BackgroundTask"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The shell or monitor this call left running in the background (claude's `run_in_background` Bash, Monitor). The\ncall itself ends when the agent answers it; this says how the task it started stands. Read its output with\n`conversation.task_output` and stop it with `conversation.task_stop`. Absent for any other call."
+              },
               "input": {
                 "description": "The tool's input as the agent sent it."
               },
@@ -8933,6 +9725,94 @@
             ],
             "type": "string"
           },
+          "BackgroundStatus": {
+            "description": "Where a background shell stands.",
+            "oneOf": [
+              {
+                "enum": [
+                  "running"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "completed",
+                "description": "It exited with code 0.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "It exited with another code (`exit_code`) or could not run.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Someone stopped it: the person, the agent, or the agent's own exit.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "The agent's process ended before it said how the task ended: nothing will report it.",
+                "type": "string"
+              }
+            ]
+          },
+          "BackgroundTask": {
+            "description": "A shell or monitor an agent runs in the background, past the call that started it.",
+            "properties": {
+              "duration_ms": {
+                "description": "How long it ran, once it ended and the agent said.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "exit_code": {
+                "description": "How it exited, when the agent said.",
+                "format": "int32",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The agent's own id for the task (claude's `b48rh7s0l`).",
+                "type": "string"
+              },
+              "output_file": {
+                "description": "The file the agent writes its output to, on the session's machine.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "description": "When the daemon saw it start (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/BackgroundStatus"
+              },
+              "summary": {
+                "description": "One line on how it ended, in the agent's words.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "status"
+            ],
+            "type": "object"
+          },
           "CommandChoice": {
             "description": "A slash command or skill the agent offers, as its own CLI listed it.",
             "properties": {
@@ -9342,6 +10222,17 @@
           },
           "ToolCall": {
             "properties": {
+              "background": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/BackgroundTask"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The shell or monitor this call left running in the background (claude's `run_in_background` Bash, Monitor). The\ncall itself ends when the agent answers it; this says how the task it started stands. Read its output with\n`conversation.task_output` and stop it with `conversation.task_stop`. Absent for any other call."
+              },
               "input": {
                 "description": "The tool's input as the agent sent it."
               },
@@ -9657,6 +10548,94 @@
             ],
             "type": "string"
           },
+          "BackgroundStatus": {
+            "description": "Where a background shell stands.",
+            "oneOf": [
+              {
+                "enum": [
+                  "running"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "completed",
+                "description": "It exited with code 0.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "It exited with another code (`exit_code`) or could not run.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Someone stopped it: the person, the agent, or the agent's own exit.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "The agent's process ended before it said how the task ended: nothing will report it.",
+                "type": "string"
+              }
+            ]
+          },
+          "BackgroundTask": {
+            "description": "A shell or monitor an agent runs in the background, past the call that started it.",
+            "properties": {
+              "duration_ms": {
+                "description": "How long it ran, once it ended and the agent said.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "exit_code": {
+                "description": "How it exited, when the agent said.",
+                "format": "int32",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The agent's own id for the task (claude's `b48rh7s0l`).",
+                "type": "string"
+              },
+              "output_file": {
+                "description": "The file the agent writes its output to, on the session's machine.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "description": "When the daemon saw it start (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/BackgroundStatus"
+              },
+              "summary": {
+                "description": "One line on how it ended, in the agent's words.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "status"
+            ],
+            "type": "object"
+          },
           "CommandChoice": {
             "description": "A slash command or skill the agent offers, as its own CLI listed it.",
             "properties": {
@@ -10066,6 +11045,17 @@
           },
           "ToolCall": {
             "properties": {
+              "background": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/BackgroundTask"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The shell or monitor this call left running in the background (claude's `run_in_background` Bash, Monitor). The\ncall itself ends when the agent answers it; this says how the task it started stands. Read its output with\n`conversation.task_output` and stop it with `conversation.task_stop`. Absent for any other call."
+              },
               "input": {
                 "description": "The tool's input as the agent sent it."
               },
@@ -10317,6 +11307,886 @@
         "type": "object"
       },
       "summary": "Move a session's agent between its terminal and the conversation view (experimental)",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "read",
+      "guidance": "Answer the last lines of what a background shell or monitor printed, and the web addresses it printed, for the call that started it: an item of conversation.show with tool.background. The daemon of the session's machine reads the file the agent writes the output to, so it answers after the task ended too, while the file is there. Fails with kind not_found when the conversation has no such call, the call started no background task, or its output file is gone.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "call": {
+            "description": "The id of the tool call that started the background task: an item whose `tool.background` is set.",
+            "type": "string"
+          },
+          "session": {
+            "description": "The session's id, or an active session's name or slug.",
+            "type": "string"
+          },
+          "terminal": {
+            "description": "The agent terminal, by its name in the session (`pi-2`). Absent, `agent` or the main agent's name: the\nsession's main agent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "session",
+          "call"
+        ],
+        "title": "ConversationTaskIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "conversation.task_output",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "bytes": {
+            "description": "The output file's size in bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "call": {
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "output": {
+            "description": "The output's last lines, terminal escapes taken out.",
+            "type": "string"
+          },
+          "session": {
+            "type": "string"
+          },
+          "truncated": {
+            "description": "`output` is not the whole output.",
+            "type": "boolean"
+          },
+          "urls": {
+            "description": "Web addresses the output printed (`http://127.0.0.1:8765/`), first seen first. A bare loopback address with a\nport (`localhost:5173`) is answered with `http://` in front.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "session",
+          "machine",
+          "call",
+          "output",
+          "bytes"
+        ],
+        "title": "ConversationTaskOutput",
+        "type": "object"
+      },
+      "summary": "Read the output of a shell an agent runs in the background (experimental)",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "write",
+      "guidance": "Ask the agent to stop the background shell or monitor that a call started; the agent's turn, if one runs, keeps going. The call's tool.background turns stopped when the agent reports it. Does nothing when the task already ended. Fails with kind not_found for a call that started no background task, and kind invalid when the agent's process is not running or the agent cannot stop one (only claude can so far). Answers the conversation view without items.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "call": {
+            "description": "The id of the tool call that started the background task: an item whose `tool.background` is set.",
+            "type": "string"
+          },
+          "session": {
+            "description": "The session's id, or an active session's name or slug.",
+            "type": "string"
+          },
+          "terminal": {
+            "description": "The agent terminal, by its name in the session (`pi-2`). Absent, `agent` or the main agent's name: the\nsession's main agent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "session",
+          "call"
+        ],
+        "title": "ConversationTaskIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "conversation.task_stop",
+      "output_schema": {
+        "$defs": {
+          "AgentView": {
+            "description": "Where a session's agent runs: its terminal (the default) or the conversation runtime.",
+            "enum": [
+              "terminal",
+              "conversation"
+            ],
+            "type": "string"
+          },
+          "BackgroundStatus": {
+            "description": "Where a background shell stands.",
+            "oneOf": [
+              {
+                "enum": [
+                  "running"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "completed",
+                "description": "It exited with code 0.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "It exited with another code (`exit_code`) or could not run.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Someone stopped it: the person, the agent, or the agent's own exit.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "The agent's process ended before it said how the task ended: nothing will report it.",
+                "type": "string"
+              }
+            ]
+          },
+          "BackgroundTask": {
+            "description": "A shell or monitor an agent runs in the background, past the call that started it.",
+            "properties": {
+              "duration_ms": {
+                "description": "How long it ran, once it ended and the agent said.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "exit_code": {
+                "description": "How it exited, when the agent said.",
+                "format": "int32",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The agent's own id for the task (claude's `b48rh7s0l`).",
+                "type": "string"
+              },
+              "output_file": {
+                "description": "The file the agent writes its output to, on the session's machine.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "description": "When the daemon saw it start (ms since the Unix epoch). Absent for one read back from the agent's history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/BackgroundStatus"
+              },
+              "summary": {
+                "description": "One line on how it ended, in the agent's words.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "status"
+            ],
+            "type": "object"
+          },
+          "CommandChoice": {
+            "description": "A slash command or skill the agent offers, as its own CLI listed it.",
+            "properties": {
+              "description": {
+                "type": "string"
+              },
+              "hint": {
+                "description": "What the command takes after its name (`[PR_NUMBER]`), when the agent says.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "insert": {
+                "description": "The text that runs it, in the agent's own syntax: `/compact` (claude, pi), `$review` (a codex skill).",
+                "type": "string"
+              },
+              "kind": {
+                "description": "`command`, `skill`, or `terminal`: a command only the agent's own terminal runs (`/login`), which a client runs\nby switching to the terminal with it as `send`.",
+                "type": "string"
+              },
+              "name": {
+                "description": "The name as the agent lists it, without its prefix (`compact`, `skill:review`).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "kind",
+              "insert"
+            ],
+            "type": "object"
+          },
+          "ContextUse": {
+            "description": "How much of its context window the conversation fills, as the agent last reported it.",
+            "properties": {
+              "percent": {
+                "description": "`used` as a percent of `window`, 0 to 100.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "used": {
+                "description": "Tokens in the context: the prompt of the agent's last model call.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "window": {
+                "description": "The model's context window in tokens.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "used",
+              "window",
+              "percent"
+            ],
+            "type": "object"
+          },
+          "ConversationStatus": {
+            "description": "What the conversation runtime is doing.",
+            "oneOf": [
+              {
+                "enum": [
+                  "idle",
+                  "working"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "No agent process: the next send starts one.",
+                "type": "string"
+              },
+              {
+                "const": "starting",
+                "description": "The process starts and loads the conversation.",
+                "type": "string"
+              },
+              {
+                "const": "blocked",
+                "description": "A tool waits for an answer (`conversation.answer`).",
+                "type": "string"
+              }
+            ]
+          },
+          "EventKind": {
+            "description": "What a harness message is.",
+            "oneOf": [
+              {
+                "const": "task",
+                "description": "A background command or agent ended.",
+                "type": "string"
+              },
+              {
+                "const": "hook",
+                "description": "A hook's feedback that woke the agent.",
+                "type": "string"
+              },
+              {
+                "const": "reminder",
+                "description": "A reminder the harness added for the agent.",
+                "type": "string"
+              },
+              {
+                "const": "compacted",
+                "description": "The earlier turns were compacted into a summary.",
+                "type": "string"
+              },
+              {
+                "const": "message",
+                "description": "A message from another session or agent.",
+                "type": "string"
+              },
+              {
+                "const": "command",
+                "description": "A shell command the person ran in the agent's prompt, or its output.",
+                "type": "string"
+              },
+              {
+                "const": "interrupted",
+                "description": "The person interrupted the turn.",
+                "type": "string"
+              },
+              {
+                "const": "skill",
+                "description": "A skill the person ran with its command. `summary` is what they typed; `text` is the skill's Markdown the\nagent got, empty while the daemon has not read it.",
+                "type": "string"
+              },
+              {
+                "const": "slash",
+                "description": "A command of the agent's own that the person ran (`/compact`, `/context`). `summary` is what they typed; `text`\nis what the command printed, empty until it does.",
+                "type": "string"
+              },
+              {
+                "const": "cleared",
+                "description": "The person cleared the agent's context (`/clear`): the agent no longer sees the turns before this row, and runs\non under a new conversation id.",
+                "type": "string"
+              }
+            ]
+          },
+          "HarnessEvent": {
+            "properties": {
+              "failed": {
+                "description": "The event reports a failure: a task that failed or was killed.",
+                "type": "boolean"
+              },
+              "kind": {
+                "$ref": "#/$defs/EventKind"
+              },
+              "summary": {
+                "description": "One line for the row (\"Background command \\\"cargo test\\\" failed with exit code 1\").",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "summary"
+            ],
+            "type": "object"
+          },
+          "ImageRef": {
+            "description": "An image in a message or a tool's result. Its bytes come from `conversation.image`.",
+            "properties": {
+              "available": {
+                "description": "The daemon can answer its bytes. False for a file that is gone or unreadable.",
+                "type": "boolean"
+              },
+              "id": {
+                "description": "The id to read it with; stable for the same image in the same conversation.",
+                "type": "string"
+              },
+              "media_type": {
+                "description": "`image/png` and the like; empty when the daemon could not tell.",
+                "type": "string"
+              },
+              "name": {
+                "description": "The file name, or the agent's label (`Image #2`).",
+                "type": "string"
+              },
+              "path": {
+                "description": "Where the image came from on the session's machine, when the agent said.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "available"
+            ],
+            "type": "object"
+          },
+          "Item": {
+            "description": "One entry of a conversation. Its id is stable: an update replaces the entry with the same id.",
+            "properties": {
+              "ended_at": {
+                "description": "When it settled: a thought or answer stopped growing, a tool finished, failed or was declined.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "event": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/HarnessEvent"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What an `event` item is."
+              },
+              "id": {
+                "type": "string"
+              },
+              "images": {
+                "description": "Images the person attached or a tool answered, in order.",
+                "items": {
+                  "$ref": "#/$defs/ImageRef"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "$ref": "#/$defs/ItemKind"
+              },
+              "parent": {
+                "description": "The tool call of the subagent that wrote this entry (claude's `parent_tool_use_id`): a client shows it under\nthat call, not in the main transcript.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "started_at": {
+                "description": "When the daemon saw the entry start (ms since the Unix epoch). Absent for entries read back from the agent's\nown history.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "streaming": {
+                "description": "The text still grows, or a tool's input is still being written.",
+                "type": "boolean"
+              },
+              "text": {
+                "description": "The text of a user, assistant, thinking or notice entry; empty for a tool. A `Skill` tool call's loaded Markdown\nis its `tool.output`.",
+                "type": "string"
+              },
+              "tool": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ToolCall"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "kind"
+            ],
+            "type": "object"
+          },
+          "ItemKind": {
+            "oneOf": [
+              {
+                "const": "user",
+                "description": "What the person sent.",
+                "type": "string"
+              },
+              {
+                "const": "assistant",
+                "description": "The agent's answer text (markdown).",
+                "type": "string"
+              },
+              {
+                "const": "thinking",
+                "description": "The agent's visible reasoning.",
+                "type": "string"
+              },
+              {
+                "const": "tool",
+                "description": "One tool call with its input, output and approval.",
+                "type": "string"
+              },
+              {
+                "const": "notice",
+                "description": "Something the runtime says about the conversation: a start, a failure, an interrupt.",
+                "type": "string"
+              },
+              {
+                "const": "event",
+                "description": "A message the agent's harness put in the conversation, not the person's words: a background task's end, hook\nfeedback, a summary after compaction, a message from another session. `event` says which; `text` is the raw message.",
+                "type": "string"
+              }
+            ]
+          },
+          "ModeInfo": {
+            "description": "How a client shows one permission mode.",
+            "properties": {
+              "cycles": {
+                "description": "Whether Shift+Tab cycles through this mode.",
+                "type": "boolean"
+              },
+              "hint": {
+                "description": "One line on what the mode lets the agent do; empty when there is none.",
+                "type": "string"
+              },
+              "label": {
+                "description": "The mode's name in a chip or menu.",
+                "type": "string"
+              },
+              "risky": {
+                "description": "Whether the mode runs with little or no check on the agent, so a client draws it in the warning tone.",
+                "type": "boolean"
+              },
+              "value": {
+                "description": "The mode word `conversation.mode` takes.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "value",
+              "label",
+              "hint",
+              "cycles",
+              "risky"
+            ],
+            "type": "object"
+          },
+          "ModelChoice": {
+            "description": "A model the agent offers, as `conversation.model` takes it.",
+            "properties": {
+              "efforts": {
+                "description": "The effort levels this model takes, lowest first; empty when it has no such choice.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "label": {
+                "description": "The name to show (\"Opus 5.5\").",
+                "type": "string"
+              },
+              "resolved": {
+                "description": "The id the CLI reports the model by while it runs, when that differs from `value` (claude's alias `opus` runs as\n`claude-opus-4-8`), so a record that names the running model finds its choice.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "runs": {
+                "description": "The name of the model this choice runs, when `label` does not say it: claude's `default` (\"Default\n(recommended)\") runs Opus 5.5. Absent from an older daemon.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "value": {
+                "description": "What `conversation.model` takes and the CLI's `--model` names: claude's alias (`opus`), codex's model id, pi's `provider/id`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "value",
+              "label"
+            ],
+            "type": "object"
+          },
+          "TodoStatus": {
+            "description": "Where a step of an agent's todo list stands.",
+            "enum": [
+              "pending",
+              "in_progress",
+              "completed"
+            ],
+            "type": "string"
+          },
+          "TodoStep": {
+            "description": "One step of an agent's todo list.",
+            "properties": {
+              "status": {
+                "$ref": "#/$defs/TodoStatus"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "status"
+            ],
+            "type": "object"
+          },
+          "ToolCall": {
+            "properties": {
+              "background": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/BackgroundTask"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The shell or monitor this call left running in the background (claude's `run_in_background` Bash, Monitor). The\ncall itself ends when the agent answers it; this says how the task it started stands. Read its output with\n`conversation.task_output` and stop it with `conversation.task_stop`. Absent for any other call."
+              },
+              "input": {
+                "description": "The tool's input as the agent sent it."
+              },
+              "kind": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ToolKind"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What the tool does, as ktrlr groups tools for display. Absent for a tool it does not group (MCP tools, unknown\nones) and from a daemon older than the field."
+              },
+              "name": {
+                "description": "The agent's tool name (`Bash`, `Edit`, `Read`, an MCP tool's full name).",
+                "type": "string"
+              },
+              "output": {
+                "description": "The tool's result text, once it ran.",
+                "type": "string"
+              },
+              "request": {
+                "description": "The id to answer an approval with, while `status` is `asking`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/ToolStatus"
+              },
+              "todos": {
+                "description": "The agent's todo list as of this call. The daemon sets it for a `todo` kind call and leaves it empty for any\nother, so a view needs no knowledge of an agent's own tool input.",
+                "items": {
+                  "$ref": "#/$defs/TodoStep"
+                },
+                "type": "array"
+              },
+              "tokens": {
+                "description": "The tokens a subagent's call used so far, as the agent reports them (claude's `task_progress` and\n`task_notification`). Absent for any other call and when the agent does not say.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "name",
+              "input",
+              "status"
+            ],
+            "type": "object"
+          },
+          "ToolKind": {
+            "description": "What a tool does, as ktrlr groups tools for display.",
+            "enum": [
+              "shell",
+              "read",
+              "write",
+              "edit",
+              "grep",
+              "glob",
+              "web",
+              "todo",
+              "agent",
+              "skill"
+            ],
+            "type": "string"
+          },
+          "ToolStatus": {
+            "oneOf": [
+              {
+                "enum": [
+                  "running",
+                  "done",
+                  "failed"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "asking",
+                "description": "Waits for `conversation.answer`.",
+                "type": "string"
+              },
+              {
+                "const": "denied",
+                "description": "The person declined it.",
+                "type": "string"
+              },
+              {
+                "const": "lost",
+                "description": "The agent's process ended before it said how the call ended: a claude background subagent whose end the\ntranscript does not have when the daemon reads it again. It may have finished or not; nothing will report it.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "activity": {
+            "description": "What the agent does right now, in words for a live status line (\"Thinking\", \"Running cargo test\",\n\"Writing lib.rs\"); absent while no turn runs.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "agent": {
+            "description": "The agent program (`claude`, `codex`, `pi`), or empty when the session's agent has no structured mode.",
+            "type": "string"
+          },
+          "agent_session_id": {
+            "description": "The id the agent keeps the conversation under, once known.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "commands": {
+            "description": "The agent's slash commands and skills, as its running process listed them (claude `initialize`, codex\n`skills/list`, pi `get_commands`); empty until it has.",
+            "items": {
+              "$ref": "#/$defs/CommandChoice"
+            },
+            "type": "array"
+          },
+          "context": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ContextUse"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How full the context window is, as the running agent reported it (claude's usage, codex's token usage, pi's\nsession stats); absent until it has reported both the tokens and the window, and from an older daemon."
+          },
+          "effort": {
+            "description": "The agent's effort level (thinking level), as its CLI names it; absent until chosen or reported.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error": {
+            "description": "Why the last start or turn failed.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "first_prompt": {
+            "description": "The person's first message, on one line and cut short, for the tab's tooltip; absent until there is one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "items": {
+            "default": [],
+            "description": "The entries, oldest first. A `conversation.changed` event that only moves the status leaves the field out; one\nthat has it replaces every item the client holds.",
+            "items": {
+              "$ref": "#/$defs/Item"
+            },
+            "type": "array"
+          },
+          "last_used_ms": {
+            "description": "When an entry last started or settled (ms since the Unix epoch), for the tab's tooltip; absent while only\nentries read back from the agent's own history are known.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "machine": {
+            "type": "string"
+          },
+          "mode": {
+            "description": "The agent's permission mode, as its CLI names it (claude: `default`, `acceptEdits`, `plan`, `auto`, `dontAsk`,\n`bypassPermissions`; codex: `read-only`, `auto`, `full-access`); absent until known.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mode_info": {
+            "description": "How to show each of `modes`, in the same order; empty for an agent with no modes and from a daemon older\nthan the field.",
+            "items": {
+              "$ref": "#/$defs/ModeInfo"
+            },
+            "type": "array"
+          },
+          "model": {
+            "description": "The agent's model, as its CLI names it: the session's choice, else the one the running agent reported; absent until known.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "models": {
+            "description": "The models `conversation.model` takes, as the running agent listed them; empty until it has, and for an\nagent that cannot list them.",
+            "items": {
+              "$ref": "#/$defs/ModelChoice"
+            },
+            "type": "array"
+          },
+          "modes": {
+            "description": "The modes `conversation.mode` takes for this agent; empty when the agent has none (pi).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "session": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/$defs/ConversationStatus"
+          },
+          "terminal": {
+            "description": "The agent terminal this conversation belongs to; absent for the session's main agent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "turn_started_at": {
+            "description": "When the running turn started (ms since the Unix epoch), for its elapsed time; absent while no turn runs.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "view": {
+            "$ref": "#/$defs/AgentView"
+          }
+        },
+        "required": [
+          "session",
+          "machine",
+          "view",
+          "status",
+          "agent"
+        ],
+        "title": "ConversationView",
+        "type": "object"
+      },
+      "summary": "Stop a shell an agent runs in the background (experimental)",
       "toolset": "sessions"
     },
     {
