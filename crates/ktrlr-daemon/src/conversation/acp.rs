@@ -2,7 +2,9 @@
 //! agent without a native one. An agent is a row of `PROGRAMS`; the fold speaks the protocol for all of them.
 //!
 //! The client advertises neither file system nor terminals, so the agent reads, writes and runs commands itself on its
-//! own machine, as it does in its terminal. The fold reads the few v1 shapes it needs from the records and ignores
+//! own machine, as it does in its terminal. It does advertise form elicitation (`elicitation/create`): the agent's
+//! questions show as the conversation's question card, as an `ask_person` tool item, and the answer goes back as the
+//! form's content. URL elicitation is not advertised. The fold reads the few v1 shapes it needs from the records and ignores
 //! update kinds it does not know, as the spec requires.
 
 use std::collections::{BTreeMap, HashMap};
@@ -17,7 +19,7 @@ use super::attachments::Attachments;
 use super::store::TranscriptStore;
 use super::{ModelNews, Refused, Settings, Signal, Slot, Transcript};
 use crate::Inner;
-use ktrlr_ops::agent::conversation::{CommandChoice, Item, ItemKind, ModeInfo, ModelChoice, TodoStep, ToolCall, ToolKind, ToolStatus};
+use ktrlr_ops::agent::conversation::{CommandChoice, Item, ItemKind, ModeInfo, ModelChoice, QUESTION_TOOL, TodoStep, ToolCall, ToolKind, ToolStatus};
 
 /// The protocol version the fold speaks.
 const PROTOCOL_VERSION: u64 = 1;
@@ -241,7 +243,8 @@ pub(crate) struct Fold {
     login: Option<String>,
     /// The plan item of the turn it belongs to.
     plan: Option<(u64, String)>,
-    /// The permission requests the agent waits on, by tool: an interrupt answers them `cancelled`.
+    /// The requests the agent waits on, by tool: the response an interrupt sends for each (a permission's
+    /// `cancelled` outcome, an elicitation's `cancel` action).
     asking: HashMap<String, Value>,
     wanted: Wanted,
     options: Options,
@@ -487,7 +490,24 @@ impl Fold {
                     call.input["acpOptions"] = params["options"].clone();
                 }
                 self.open = None;
-                self.asking.insert(tool.clone(), id.clone());
+                self.asking.insert(tool.clone(), json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": { "outcome": "cancelled" } } }));
+                (vec![tool.clone()], Signal::Asking { request, tool }, Vec::new())
+            }
+            "elicitation/create" => {
+                let schema = &params["requestedSchema"];
+                if params["mode"].as_str().is_some_and(|m| m != "form") || !schema["properties"].is_object() {
+                    return (Vec::new(), Signal::None, vec![json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32602, "message": "ktrlr answers only form elicitation" } })]);
+                }
+                let mut tool = format!("elicit-{}", id.as_str().map_or_else(|| id.to_string(), str::to_owned));
+                if items.get(&tool).is_some() {
+                    tool = self.fresh_id(items);
+                }
+                let request = id.to_string();
+                let input = json!({ "questions": elicitation_questions(params["message"].as_str().unwrap_or_default(), schema), "acpElicitation": schema });
+                let item = items.entry(&tool, || adapter::item(tool.clone(), ItemKind::Tool));
+                item.tool = Some(ToolCall { name: QUESTION_TOOL.into(), input, status: ToolStatus::Asking, request: Some(request.clone()), ..ToolCall::default() });
+                self.open = None;
+                self.asking.insert(tool.clone(), json!({ "jsonrpc": "2.0", "id": id, "result": { "action": "cancel" } }));
                 (vec![tool.clone()], Signal::Asking { request, tool }, Vec::new())
             }
             _ => (Vec::new(), Signal::None, vec![json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": format!("ktrlr does not answer {method}") } })]),
@@ -595,6 +615,101 @@ impl Fold {
     }
 }
 
+/// One choice of a form property: what the person sees, the value the agent gets, and a detail line.
+struct Choice {
+    label: String,
+    value: Value,
+    description: String,
+}
+
+fn choice_of_const(entry: &Value) -> Option<Choice> {
+    let value = entry.get("const")?.clone();
+    let label = entry["title"].as_str().map_or_else(|| value.as_str().map_or_else(|| value.to_string(), str::to_owned), str::to_owned);
+    Some(Choice { label, value, description: entry["description"].as_str().unwrap_or_default().to_owned() })
+}
+
+/// The options a property offers, and whether several may be picked. A boolean offers Yes and No.
+fn choices(schema: &Value) -> (Vec<Choice>, bool) {
+    let of_enum = |values: &Value| -> Vec<Choice> {
+        values.as_array().into_iter().flatten().map(|v| Choice { label: v.as_str().map_or_else(|| v.to_string(), str::to_owned), value: v.clone(), description: String::new() }).collect()
+    };
+    let of_const = |entries: &Value| -> Vec<Choice> { entries.as_array().into_iter().flatten().filter_map(choice_of_const).collect() };
+    let single = |schema: &Value| {
+        if schema["enum"].is_array() {
+            of_enum(&schema["enum"])
+        } else if schema["oneOf"].is_array() {
+            of_const(&schema["oneOf"])
+        } else {
+            Vec::new()
+        }
+    };
+    match schema["type"].as_str() {
+        Some("boolean") => {
+            (vec![Choice { label: "Yes".into(), value: json!(true), description: String::new() }, Choice { label: "No".into(), value: json!(false), description: String::new() }], false)
+        }
+        Some("array") => {
+            let items = &schema["items"];
+            let mut options = single(items);
+            if options.is_empty() {
+                options = of_const(&items["anyOf"]);
+            }
+            (options, true)
+        }
+        _ => (single(schema), false),
+    }
+}
+
+/// The form as questions in codex's shape. A form of one property takes the elicitation's message as its question;
+/// a longer form puts the message before the first question.
+fn elicitation_questions(message: &str, schema: &Value) -> Vec<Value> {
+    let properties = schema["properties"].as_object().cloned().unwrap_or_default();
+    let alone = properties.len() == 1;
+    properties
+        .iter()
+        .enumerate()
+        .map(|(index, (name, property))| {
+            let title = property["title"].as_str().filter(|t| !t.is_empty());
+            let own = property["description"].as_str().filter(|d| !d.is_empty()).or(title).unwrap_or(name);
+            let question = match (alone && !message.is_empty(), index == 0 && !message.is_empty()) {
+                (true, _) => message.to_owned(),
+                (false, true) => format!("{message}\n\n{own}"),
+                _ => own.to_owned(),
+            };
+            let (options, multi) = choices(property);
+            let other = options.is_empty();
+            let options: Vec<Value> = options.iter().map(|o| json!({ "label": o.label, "description": o.description })).collect();
+            json!({ "id": name, "header": title.unwrap_or(name), "question": question, "options": options, "multiSelect": multi, "isOther": other })
+        })
+        .collect()
+}
+
+/// The form's content from the person's answers: each answered property as its schema's type. A number that does not
+/// parse is left out for the agent to validate against its schema, as an unanswered property is.
+fn elicitation_content(schema: &Value, answers: &BTreeMap<String, Vec<String>>) -> Value {
+    let mut content = serde_json::Map::new();
+    for (name, property) in schema["properties"].as_object().into_iter().flatten() {
+        let Some(given) = answers.get(name).filter(|a| !a.is_empty()) else { continue };
+        let (options, multi) = choices(property);
+        let value_of = |label: &String| options.iter().find(|o| &o.label == label).map(|o| o.value.clone());
+        let value = if multi {
+            Some(Value::Array(given.iter().map(|l| value_of(l).unwrap_or_else(|| json!(l))).collect()))
+        } else if let Some(value) = value_of(&given[0]) {
+            Some(value)
+        } else {
+            match property["type"].as_str() {
+                Some("boolean") => Some(json!(given[0] == "Yes")),
+                Some("integer") => given[0].trim().parse::<i64>().ok().map(|n| json!(n)),
+                Some("number") => given[0].trim().parse::<f64>().ok().map(|n| json!(n)),
+                _ => Some(json!(given[0])),
+            }
+        };
+        if let Some(value) = value {
+            content.insert(name.clone(), value);
+        }
+    }
+    Value::Object(content)
+}
+
 /// Builds or updates the tool item of an ACP `tool_call`, `tool_call_update` or a permission's `toolCall`. The tool's
 /// name is ACP's kind, which `tool_kind` groups; its title is the input's `description`, as claude's Bash has it.
 fn put_tool(items: &mut Transcript, call: &Value) -> Option<String> {
@@ -646,7 +761,7 @@ impl FoldApi for Fold {
         let version = env!("CARGO_PKG_VERSION");
         let params = json!({
             "protocolVersion": PROTOCOL_VERSION,
-            "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false },
+            "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false, "elicitation": { "form": {} } },
             "clientInfo": { "name": "ktrlr", "version": version },
         });
         vec![self.request("initialize", params, Pending::Initialize)]
@@ -672,16 +787,23 @@ impl FoldApi for Fold {
         }
     }
 
-    /// `session/cancel`, then `cancelled` for each permission request still open, as the spec asks of the client. The
-    /// agent answers the prompt with `cancelled`.
+    /// `session/cancel`, then `cancelled` for each permission request and `cancel` for each elicitation still open, as
+    /// the spec asks of the client. The agent answers the prompt with `cancelled`.
     fn interrupt(&mut self) -> Vec<Value> {
         let Some(session) = self.session.clone() else { return Vec::new() };
         let cancel = json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": { "sessionId": session } });
-        let open = self.asking.drain().map(|(_, id)| json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": { "outcome": "cancelled" } } }));
-        std::iter::once(cancel).chain(open).collect()
+        std::iter::once(cancel).chain(self.asking.drain().map(|(_, reply)| reply)).collect()
     }
 
-    fn answer(&self, _request: &str, held: &Value, allow: bool, _message: Option<&str>, _answers: Option<&BTreeMap<String, Vec<String>>>, _mode: Option<&str>) -> Value {
+    fn answer(&self, _request: &str, held: &Value, allow: bool, _message: Option<&str>, answers: Option<&BTreeMap<String, Vec<String>>>, _mode: Option<&str>) -> Value {
+        if let Some(schema) = held.get("elicitation") {
+            let content = answers.map(|a| elicitation_content(schema, a));
+            let result = match content {
+                Some(content) if allow || answers.is_some_and(|a| !a.is_empty()) => json!({ "action": "accept", "content": content }),
+                _ => json!({ "action": "decline" }),
+            };
+            return json!({ "jsonrpc": "2.0", "id": held["id"], "result": result });
+        }
         let options = held["options"].as_array().cloned().unwrap_or_default();
         let pick = |kinds: &[&str]| kinds.iter().find_map(|kind| options.iter().find(|o| o["kind"] == *kind)).and_then(|o| o["optionId"].as_str());
         let chosen = if allow { pick(&["allow_once", "allow_always"]) } else { pick(&["reject_once", "reject_always"]) };
@@ -709,6 +831,9 @@ impl FoldApi for Fold {
     }
 
     fn held_for(&self, request: &str, tool_input: Value) -> Value {
+        if let Some(schema) = tool_input.get("acpElicitation") {
+            return json!({ "id": serde_json::from_str::<Value>(request).unwrap_or(Value::Null), "elicitation": schema });
+        }
         json!({ "id": serde_json::from_str::<Value>(request).unwrap_or(Value::Null), "options": tool_input["acpOptions"] })
     }
 
@@ -736,6 +861,7 @@ mod tests {
         let start = fold.start();
         assert_eq!((start[0]["method"].as_str(), start[0]["params"]["protocolVersion"].as_u64()), (Some("initialize"), Some(1)));
         assert_eq!(start[0]["params"]["clientCapabilities"]["terminal"], false, "ktrlr owns no terminals for the agent yet");
+        assert_eq!(start[0]["params"]["clientCapabilities"]["elicitation"], json!({ "form": {} }), "form elicitation only, no url mode");
         let (_, _, out) = run(&mut fold, &mut items, json!({ "id": 1, "result": { "protocolVersion": 1, "agentCapabilities": {} } }));
         assert_eq!((out[0]["method"].as_str(), out[0]["params"]["cwd"].as_str()), (Some("session/new"), Some("/w")));
         let (_, signal, _) = run(&mut fold, &mut items, json!({ "id": 2, "result": { "sessionId": "s-1" } }));
@@ -831,6 +957,93 @@ mod tests {
         assert_eq!(fold.answer("7", &held, false, None, None, None)["result"]["outcome"]["optionId"], "no");
         let none = fold.held_for("8", json!({}));
         assert_eq!(fold.answer("8", &none, true, None, None, None)["result"]["outcome"], json!({ "outcome": "cancelled" }));
+    }
+
+    fn elicit(fold: &mut Fold, items: &mut Transcript, id: u64, params: Value) -> (Vec<String>, Signal, Vec<Value>) {
+        run(fold, items, json!({ "jsonrpc": "2.0", "id": id, "method": "elicitation/create", "params": params }))
+    }
+
+    fn held(fold: &Fold, items: &Transcript, tool: &str, request: &str) -> Value {
+        fold.held_for(request, items.get(tool).unwrap().tool.as_ref().unwrap().input.clone())
+    }
+
+    fn picks(pairs: &[(&str, &[&str])]) -> BTreeMap<String, Vec<String>> {
+        pairs.iter().map(|(k, v)| ((*k).to_owned(), v.iter().map(|s| (*s).to_owned()).collect())).collect()
+    }
+
+    #[test]
+    fn a_single_enum_elicitation_asks_with_its_message_and_the_pick_goes_back_as_content() {
+        let (mut fold, mut items) = opened();
+        let params = json!({ "sessionId": "s-1", "mode": "form", "message": "Which branch?", "requestedSchema": { "type": "object", "properties": { "branch": { "type": "string", "title": "Branch", "enum": ["A", "B"] } }, "required": ["branch"] } });
+        let (changed, signal, out) = elicit(&mut fold, &mut items, 11, params);
+        assert_eq!((changed, signal, out.len()), (vec!["elicit-11".to_owned()], Signal::Asking { request: "11".into(), tool: "elicit-11".into() }, 0));
+        let call = items.get("elicit-11").unwrap().tool.as_ref().unwrap();
+        assert_eq!((call.name.as_str(), call.status, call.request.as_deref()), ("ask_person", ToolStatus::Asking, Some("11")));
+        let question = &call.input["questions"][0];
+        assert_eq!(
+            (question["id"].as_str(), question["header"].as_str(), question["question"].as_str(), question["isOther"].as_bool()),
+            (Some("branch"), Some("Branch"), Some("Which branch?"), Some(false))
+        );
+        assert_eq!(question["options"], json!([{ "label": "A", "description": "" }, { "label": "B", "description": "" }]));
+        let held = held(&fold, &items, "elicit-11", "11");
+        assert_eq!(
+            fold.answer("11", &held, true, None, Some(&picks(&[("branch", &["B"])])), None),
+            json!({ "jsonrpc": "2.0", "id": 11, "result": { "action": "accept", "content": { "branch": "B" } } })
+        );
+    }
+
+    #[test]
+    fn a_multi_property_form_converts_each_answer_to_its_schema_type() {
+        let (mut fold, mut items) = opened();
+        let schema = json!({ "type": "object", "properties": {
+            "confirm": { "type": "boolean", "title": "Sure?" },
+            "mode": { "type": "string", "title": "Mode", "oneOf": [{ "const": "fast", "title": "Fast", "description": "skips checks" }, { "const": "safe", "title": "Safe" }] },
+            "tags": { "type": "array", "items": { "anyOf": [{ "const": "t1", "title": "One" }, { "const": "t2", "title": "Two" }] } },
+            "count": { "type": "integer", "description": "How many?" },
+            "ratio": { "type": "number" },
+            "note": { "type": "string" },
+            "skipped": { "type": "string" },
+        } });
+        elicit(&mut fold, &mut items, 12, json!({ "mode": "form", "message": "Set up", "requestedSchema": schema }));
+        let call = items.get("elicit-12").unwrap().tool.as_ref().unwrap();
+        let questions = call.input["questions"].as_array().unwrap();
+        let by = |id: &str| questions.iter().find(|q| q["id"] == id).unwrap();
+        assert!(questions.iter().any(|q| q["question"].as_str().is_some_and(|t| t.starts_with("Set up\n\n"))), "the message leads one question");
+        assert_eq!(by("confirm")["options"][0]["label"], "Yes");
+        assert_eq!(by("mode")["options"][0], json!({ "label": "Fast", "description": "skips checks" }));
+        assert_eq!((by("tags")["multiSelect"].clone(), by("tags")["options"][1]["label"].clone()), (json!(true), json!("Two")));
+        assert_eq!((by("count")["isOther"].clone(), by("count")["options"].clone()), (json!(true), json!([])));
+        assert!(by("count")["question"].as_str().unwrap().contains("How many?"));
+        let held = held(&fold, &items, "elicit-12", "12");
+        let answers = picks(&[("confirm", &["Yes"]), ("mode", &["Safe"]), ("tags", &["One", "Two"]), ("count", &["3"]), ("ratio", &["nope"]), ("note", &["hi"])]);
+        let reply = fold.answer("12", &held, true, None, Some(&answers), None);
+        assert_eq!(reply["result"], json!({ "action": "accept", "content": { "confirm": true, "mode": "safe", "tags": ["t1", "t2"], "count": 3, "note": "hi" } }));
+        let no = picks(&[("confirm", &["No"])]);
+        assert_eq!(fold.answer("12", &held, true, None, Some(&no), None)["result"]["content"], json!({ "confirm": false }));
+    }
+
+    #[test]
+    fn declining_an_elicitation_sends_decline_and_an_interrupt_cancels_it() {
+        let (mut fold, mut items) = opened();
+        let schema = json!({ "type": "object", "properties": { "x": { "type": "string" } } });
+        elicit(&mut fold, &mut items, 13, json!({ "mode": "form", "message": "m", "requestedSchema": schema }));
+        let held = held(&fold, &items, "elicit-13", "13");
+        assert_eq!(fold.answer("13", &held, false, None, None, None), json!({ "jsonrpc": "2.0", "id": 13, "result": { "action": "decline" } }));
+        run(&mut fold, &mut items, json!({ "id": 2, "result": { "sessionId": "s-1" } }));
+        run(&mut fold, &mut items, json!({ "jsonrpc": "2.0", "id": 14, "method": "session/request_permission", "params": { "toolCall": { "toolCallId": "c1" }, "options": [] } }));
+        let out = fold.interrupt();
+        assert!(out.contains(&json!({ "jsonrpc": "2.0", "id": 13, "result": { "action": "cancel" } })), "{out:?}");
+        assert!(out.contains(&json!({ "jsonrpc": "2.0", "id": 14, "result": { "outcome": { "outcome": "cancelled" } } })), "{out:?}");
+    }
+
+    #[test]
+    fn url_elicitation_and_a_form_without_properties_are_refused() {
+        let (mut fold, mut items) = opened();
+        let (changed, signal, out) = elicit(&mut fold, &mut items, 15, json!({ "mode": "url", "message": "Log in", "url": "https://example.com" }));
+        assert_eq!((changed.len(), signal), (0, Signal::None));
+        assert_eq!((out[0]["id"].clone(), out[0]["error"]["code"].clone()), (json!(15), json!(-32602)));
+        let (_, _, out) = elicit(&mut fold, &mut items, 16, json!({ "mode": "form", "message": "m", "requestedSchema": {} }));
+        assert_eq!(out[0]["error"]["code"], -32602);
     }
 
     #[test]

@@ -123,6 +123,8 @@ For several questions, the card shows them one at a time, with **Back** and **Ne
 - **Decline** answers none, and the turn goes on.
 - **Stop** ends the turn.
 
+Each agent asks in its own way, and each shows as this card: Claude's questions, Codex's, a form question from an ACP agent such as OpenCode, Gemini or Copilot, and a select, confirm or text prompt from a pi extension. A pi prompt that wants several lines of text is still declined.
+
 ### Questions from any agent
 
 Any agent, in a terminal or a conversation, can ask you a question through `ktrl ask create` or the `ask_create` MCP tool:

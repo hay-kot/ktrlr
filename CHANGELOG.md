@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Chats
+
+#### Features
+
+- OpenCode, Gemini, Copilot and pi ask you their questions on the Conversation View's question card, as Claude and Codex do. An ACP agent's form question and a pi extension's select, confirm or text prompt wait for your answer there, and the answer goes back to the agent; before, ktrlr declined them at once.
+
 ### Sessions
 
 #### Features

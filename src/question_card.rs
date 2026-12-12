@@ -1,7 +1,8 @@
 //! The one question card (Hayden, t-78n6n09z): every source that asks the person converts its questions to
 //! [`Question`]s, and [`QuestionCard`] draws them in direction A (t-uld14ueb) wherever they show, in the conversation's
 //! transcript and in the strip over an agent's terminal. The sources today are an agent's own question tool (claude's
-//! AskUserQuestion, codex's request_user_input; [`from_agent_tool`]) and a `ktrl ask` record ([`from_ask_record`]).
+//! AskUserQuestion, codex's request_user_input, and the neutral `ask_person` tool that the ACP and pi adapters make for
+//! elicitation and extension dialogs; [`from_agent_tool`]) and a `ktrl ask` record ([`from_ask_record`]).
 //! The card only says what the person chose ([`QuestionCardEvent`]); its owner sends that to the source's op.
 
 use std::collections::{BTreeMap, HashMap};
@@ -26,6 +27,9 @@ mod space {
     /// Around the card's edge: the compact list keeps its rows close to the rim (t-uld14ueb).
     pub const ASK: f32 = 10.0;
 }
+
+/// `ktrlr_ops::agent::conversation::QUESTION_TOOL`: the app does not link ktrlr-ops, so the name is repeated here.
+const ASK_PERSON: &str = "ask_person";
 
 /// One question, as every source puts it.
 #[derive(Clone, Debug, PartialEq)]
@@ -55,9 +59,9 @@ fn options_of(question: &Value) -> Vec<QuestionOption> {
 }
 
 /// The questions of an agent's question tool: claude's AskUserQuestion (always takes typed text) or codex's
-/// request_user_input (`isOther`). Any other tool has none.
+/// request_user_input (`isOther`), or the neutral tool of the adapters, which has codex's shape. Any other tool has none.
 pub fn from_agent_tool(tool: &Value) -> Vec<Question> {
-    let codex = tool["name"] == "request_user_input";
+    let codex = tool["name"] == "request_user_input" || tool["name"] == ASK_PERSON;
     if !(codex || tool["name"] == "AskUserQuestion") {
         return Vec::new();
     }
@@ -497,6 +501,10 @@ mod tests {
         let codex = json!({"name": "request_user_input", "input": {"questions": [{"id": "db", "question": "Which?", "options": [], "isOther": false}]}});
         let q = &from_agent_tool(&codex)[0];
         assert_eq!((q.id.as_str(), q.other, q.multi), ("db", false, false));
+        let neutral =
+            json!({"name": "ask_person", "input": {"questions": [{"id": "answer", "header": "Pick", "question": "Which?", "options": [{"label": "A"}], "isOther": true}], "piDialog": "select"}});
+        let q = &from_agent_tool(&neutral)[0];
+        assert_eq!((q.id.as_str(), q.other, q.options.len()), ("answer", true, 1));
         assert!(from_agent_tool(&json!({"name": "Bash", "input": {"questions": []}})).is_empty());
     }
 

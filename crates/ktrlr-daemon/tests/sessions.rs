@@ -10593,14 +10593,14 @@ fn a_codex_session_takes_its_thread_from_the_app_server_and_both_views_keep_it()
 }
 
 /// A `pi --mode rpc` that answers each prompt with one bash call and a reply, the records pi 1.7.0 writes, trimmed. It
-/// asks an extension dialog first, which hangs unless the daemon answers it. It records its arguments.
+/// asks an editor dialog first, which hangs unless the daemon cancels it (pi's select, confirm and input dialogs ask the person). It records its arguments.
 const STUB_PI: &str = r#"#!/bin/sh
 printf '%s\n' "$*" >> "$0.args"
 printf '%s\n' '{"type":"extension_ui_request","id":"s1","method":"setStatus","statusKey":"shells"}'
 while IFS= read -r line; do
   case "$line" in
     *'"type":"prompt"'*)
-      printf '%s\n' '{"type":"extension_ui_request","id":"d1","method":"confirm","title":"Trust?"}'
+      printf '%s\n' '{"type":"extension_ui_request","id":"d1","method":"editor","title":"Trust?"}'
       IFS= read -r answer
       case "$answer" in *'"id":"d1"'*) ;; *) exit 3 ;; esac
       case "$answer" in *'"cancelled":true'*) ;; *) exit 3 ;; esac

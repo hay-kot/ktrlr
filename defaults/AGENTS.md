@@ -2130,7 +2130,8 @@ doesn't show.
   `/config`, `/mcp`...), tagged "Terminal". Picking one, or sending one as the
   whole message, switches the pane to the terminal and runs it there.
 - A question the agent asks (claude's AskUserQuestion, codex's
-  request_user_input) waits as a compact numbered list. Number keys pick, the
+  request_user_input, an ACP agent's form elicitation, a pi extension's
+  select, confirm or input dialog) waits as a compact numbered list. Number keys pick, the
   number after the last option types an Other answer, Enter goes on or
   answers, Shift+Tab goes back. Three ways out stay apart: Skip question (S)
   leaves one question of several unanswered, Decline answers none and the
@@ -2252,8 +2253,12 @@ doesn't show.
   Other field, Answer and Skip. `conversation.answer {session, request,
   answers}` answers it from a script: `answers` maps each question's id
   (claude: the question text) to the picked labels or typed text, for example
-  `{"Which database?": ["Postgres"]}`. pi has no question tool; its extension
-  prompts are still declined. An interrupted turn ends with an "Interrupted"
+  `{"Which database?": ["Postgres"]}`. An ACP agent's form elicitation
+  (`elicitation/create`) and a pi extension's select, confirm and input dialogs
+  are the same card, a tool named `ask_person`: an elicitation's question ids
+  are its form fields' names, a pi dialog's is `answer` (confirm takes Yes or
+  No). Decline sends the agent decline, Stop cancels. pi's editor dialogs are
+  still declined, and ktrlr offers no URL elicitation. An interrupted turn ends with an "Interrupted"
   divider (an `event` item of kind `interrupted`). A command of the agent's
   own (`/compact`, `/context`) shows as a command row (kind `slash`) with
   what it printed; `/clear` adds a "Context cleared" divider (kind `cleared`)

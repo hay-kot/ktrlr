@@ -15,6 +15,11 @@ use crate::{Effect, Layer, Op, Spec, Validate};
 
 const TOOLSET: &str = "sessions";
 
+/// The tool item an adapter makes for an agent's own ask channel that has no tool of its own (ACP elicitation, pi's
+/// dialogs). Its input is codex's request_user_input shape: `{"questions": [{"id", "header", "question", "options",
+/// "multiSelect", "isOther"}]}`, plus keys only the adapter reads back.
+pub const QUESTION_TOOL: &str = "ask_person";
+
 /// The session prop that holds a session's agent view. Absent means `terminal`.
 pub const VIEW_PROP: &str = "ktrlr.view";
 
