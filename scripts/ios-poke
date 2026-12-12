@@ -11,6 +11,15 @@
 set -eu
 cd "$(dirname "$0")/.."
 
+# A ktrl other than the installed one runs its own daemon. On the real app home it would replace the installed daemon that the
+# desktop app uses (it did once, from an agent terminal that inherited KTRLR_APP_HOME), so it needs a scratch home.
+real_home="$HOME/.config/ktrlr"
+if [ -n "${KTRLR_POKE_KTRL:-}" ]; then
+  case "${KTRLR_APP_HOME:-$real_home}" in
+    "$real_home"|"$real_home/") echo "ios-poke: KTRLR_POKE_KTRL needs KTRLR_APP_HOME set to a scratch home, not $real_home" >&2; exit 2 ;;
+  esac
+fi
+
 daemon_port=${KTRLR_POKE_DAEMON_PORT:-7781}
 core_port=${KTRLR_POKE_CORE_PORT:-7782}
 bundle=app.ktrlr.ios
