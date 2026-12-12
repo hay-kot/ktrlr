@@ -23,3 +23,7 @@
 /ios/KtrlrCore/.build
 /ios/build
 xcuserdata/
+# The mod runtime writes these typings into each mod it loads, and scripts/dev-mods
+# points a dev home at this checkout's mods.
+/defaults/mods/*/gpui-kit.d.ts
+/defaults/mods/*/jsconfig.json
