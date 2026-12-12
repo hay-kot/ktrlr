@@ -34,14 +34,19 @@ struct Composer: View {
     @State private var showFiles = false
     @State private var photoSelection: [PhotosPickerItem] = []
 
+    /// Draws the focused card without a focus, for the snapshot test: a hosted view in a unit test never gets the keyboard.
+    var alwaysExpanded = false
+
     private static let buttonSize: CGFloat = 36
     private static let controlsHeight: CGFloat = 44
+    private static let chipHeight: CGFloat = 32
+    private static let edge: CGFloat = 16
     static let thumbSize: CGFloat = 56
 
     private var hasText: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var hasAttachments: Bool { !tray.isEmpty }
     private var action: ComposerAction { .primary(working: working, hasText: hasText, hasAttachments: hasAttachments) }
-    private var expanded: Bool { focused || hasText || hasAttachments || tray.loading > 0 }
+    private var expanded: Bool { alwaysExpanded || focused || hasText || hasAttachments || tray.loading > 0 }
 
     private var canAct: Bool {
         switch action {
@@ -55,10 +60,11 @@ struct Composer: View {
         return agent.isEmpty ? "Message" : "Message \(agent)"
     }
 
-    private var corner: CGFloat { expanded ? 26 : 24 }
+    private var corner: CGFloat { expanded ? 28 : 26 }
 
     var body: some View {
-        // One text field in both shapes: swapping views would drop its focus. The round button floats over its trailing corner.
+        // One text field in both shapes: swapping views would drop its focus. The round button floats over the card's trailing
+        // corner and the controls row reserves its place, so it never changes parent.
         VStack(alignment: .leading, spacing: 0) {
             if hasAttachments || tray.loading > 0 { attachmentRow }
             TextField(placeholder, text: $text, axis: .vertical)
@@ -68,21 +74,27 @@ struct Composer: View {
                 .submitLabel(.return)
                 .accessibilityIdentifier("chat-composer")
                 .foregroundStyle(theme.color("foreground"))
+                .frame(minHeight: expanded ? 52 : 0, alignment: .topLeading)
                 .padding(.leading, 18)
                 .padding(.trailing, expanded ? 18 : 18 + Self.controlsHeight)
-                .padding(.top, 14)
-                .padding(.bottom, expanded ? 14 + Self.controlsHeight - 8 : 14)
+                .padding(.top, 16)
+                .padding(.bottom, expanded ? 6 : 16)
+            if expanded {
+                chips
+                    .transition(.opacity.combined(with: .offset(y: 8)))
+            }
         }
-            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
-            .overlay(alignment: .bottomLeading) { if expanded { chips } }
-            .overlay(alignment: .bottomTrailing) { primaryButton.padding(expanded ? 8 : 4) }
+            .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
+            .overlay(alignment: .bottomTrailing) { primaryButton.padding(expanded ? 8 : 6) }
             .background(theme.color("raised"), in: RoundedRectangle(cornerRadius: corner, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: corner, style: .continuous).stroke(theme.color("panel_border"), lineWidth: 0.5))
             .shadow(color: theme.color("shadow").opacity(0.18), radius: 10, y: 3)
-            .animation(.snappy(duration: 0.2), value: expanded)
             .opacity(enabled ? 1 : 0.55)
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
+            // The one animation: the card, text area, controls row and round button all follow `expanded` on one timeline, close to
+            // the keyboard's own duration, so nothing arrives ahead of the rest.
+            .animation(.smooth(duration: 0.3), value: expanded)
             .photosPicker(isPresented: $showPhotos, selection: $photoSelection, matching: .images)
             .onChange(of: photoSelection) { _, picked in
                 guard !picked.isEmpty else { return }
@@ -121,15 +133,21 @@ struct Composer: View {
         .scrollClipDisabled()
     }
 
-    /// The controls row's chips. They sit left of the round button and shrink their text before they reach it.
+    /// The controls row: + first, then the chips, which scroll sideways on a narrow phone instead of cutting their words, and room for
+    /// the round button after them.
     private var chips: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 10) {
             plusButton
-            if pickers.showsModel { modelChip }
-            if pickers.showsMode { modeChip }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    if pickers.showsModel { modelChip }
+                    if pickers.showsMode { modeChip }
+                }
+            }
+            .scrollBounceBehavior(.basedOnSize)
         }
-        .padding(.leading, 10)
-        .padding(.trailing, 8 + Self.controlsHeight)
+        .padding(.leading, Self.edge - 2)
+        .padding(.trailing, 8 + Self.controlsHeight + 6)
         .frame(height: Self.controlsHeight)
         .padding(.bottom, 8)
         .disabled(!enabled || changing)
@@ -146,7 +164,7 @@ struct Composer: View {
             Image(systemName: "plus")
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(theme.color("dim"))
-                .frame(width: 30, height: 30)
+                .frame(width: Self.chipHeight, height: Self.chipHeight)
                 .background(theme.color("surface"), in: Circle())
         }
         .disabled(sending)
@@ -202,14 +220,14 @@ struct Composer: View {
     }
 
     private func chipLabel(_ words: String, tone: String) -> some View {
-        HStack(spacing: 4) {
-            Text(words).lineLimit(1)
+        HStack(spacing: 6) {
+            Text(words).lineLimit(1).fixedSize()
             Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold))
         }
         .font(.footnote.weight(.medium))
         .foregroundStyle(theme.color(tone))
-        .padding(.horizontal, 10)
-        .frame(height: 30)
+        .padding(.horizontal, 14)
+        .frame(height: Self.chipHeight)
         .background(theme.color("surface"), in: Capsule())
     }
 

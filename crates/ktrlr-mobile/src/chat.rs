@@ -528,7 +528,7 @@ fn effort_label(level: &str) -> String {
     chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
 }
 
-/// A listed model's name: its label, or for an alias whose label does not name its model ("Default (recommended)") the label's first
+/// A listed model's name in the menu: its label, or for an alias whose label does not name its model ("Default (recommended)") the label's first
 /// words with the model the agent says it runs: "Default (Opus 5.5)".
 fn choice_label(choice: &Value) -> Option<String> {
     let label = choice["label"].as_str()?;
@@ -538,17 +538,20 @@ fn choice_label(choice: &Value) -> Option<String> {
     })
 }
 
-/// The model chip's words. Empty with no listed models: the agent cannot change its model, so the phone shows no chip.
+/// The model chip's words, short enough for a phone: the model's name ("Opus 5.5"; an alias like claude's "default" says the model it
+/// runs) and the effort only when one is set and it is not "default". Empty with no listed models: the agent cannot change its
+/// model, so the phone shows no chip.
 fn model_label(meta: &Value) -> String {
     if model_choices(meta).is_empty() {
         return String::new();
     }
-    let name = match (current_choice(meta).and_then(choice_label), meta["model"].as_str()) {
-        (Some(label), _) => label,
+    let choice = current_choice(meta);
+    let name = match (choice, meta["model"].as_str()) {
+        (Some(c), _) => c["runs"].as_str().or_else(|| c["label"].as_str()).unwrap_or("Model").to_owned(),
         (None, Some(model)) => model.to_owned(),
         (None, None) => "Model".to_owned(),
     };
-    match meta["effort"].as_str() {
+    match meta["effort"].as_str().filter(|e| !e.is_empty() && *e != "default") {
         Some(effort) => format!("{name} \u{b7} {}", effort_label(effort)),
         None => name,
     }
@@ -558,7 +561,24 @@ fn mode_label(meta: &Value) -> String {
     if meta["modes"].as_array().is_none_or(Vec::is_empty) {
         return String::new();
     }
-    meta["mode"].as_str().map_or_else(|| "Default mode".to_owned(), |m| mode_info(meta, m).label)
+    meta["mode"].as_str().map_or_else(|| "Default".to_owned(), |m| short_mode(m, &mode_info(meta, m).label))
+}
+
+/// The mode chip's one short word. The daemon sends no short form, so the known modes use this table next to the desktop's labels, and
+/// an unknown mode keeps the daemon's label. The menu keeps the full labels.
+fn short_mode(mode: &str, label: &str) -> String {
+    match mode {
+        "default" => "Default",
+        "acceptEdits" => "Accept edits",
+        "plan" => "Plan",
+        "auto" => "Auto",
+        "dontAsk" => "Don't ask",
+        "bypassPermissions" => "Bypass",
+        "read-only" => "Read only",
+        "full-access" => "Full access",
+        _ => label,
+    }
+    .to_owned()
 }
 
 /// How the view's agent shows `mode`: the daemon's `mode_info` entry, else the table the desktop keeps for a daemon older than the field.
@@ -829,6 +849,10 @@ mod tests {
         assert_eq!(v.efforts.iter().map(|e| (e.value.as_str(), e.label.as_str())).collect::<Vec<_>>(), [("low", "Low"), ("high", "High"), ("xhigh", "Extra high")]);
         let haiku = view(vec![], json!({"model": "haiku", "models": claude_meta()["models"].clone()}), 60);
         assert_eq!((haiku.model_label.as_str(), haiku.efforts.is_empty()), ("Haiku 4", true), "a model with no effort levels offers none");
+        let default = view(vec![], json!({"model": "default", "models": claude_meta()["models"].clone()}), 60);
+        assert_eq!((default.model_label.as_str(), default.models[2].label.as_str()), ("Opus 5.5", "Default (Opus 5.5)"), "the chip names the model an alias runs; the menu keeps the alias");
+        let effort_default = view(vec![], json!({"model": "default", "effort": "default", "models": claude_meta()["models"].clone()}), 60);
+        assert_eq!(effort_default.model_label, "Opus 5.5", "the default effort adds no words");
         let unlisted = view(vec![], json!({"model": "gpt-9", "models": claude_meta()["models"].clone()}), 60);
         assert_eq!((unlisted.model_label.as_str(), unlisted.model_value), ("gpt-9", None));
         let none = view(vec![], json!({"view": "conversation", "agent": "pi", "model": "x/y"}), 60);
@@ -844,12 +868,17 @@ mod tests {
         let mut sent = claude_meta();
         sent["mode"] = json!("bypassPermissions");
         sent["mode_info"] = json!([{"value": "bypassPermissions", "label": "YOLO", "hint": "no checks", "cycles": false, "risky": true}]);
-        let v = view(vec![], sent, 60);
-        assert_eq!((v.mode_label.as_str(), v.mode_risky, v.modes[2].hint.as_str()), ("YOLO", true, "no checks"));
+        let v = view(vec![], sent.clone(), 60);
+        assert_eq!((v.mode_label.as_str(), v.mode_risky, v.modes[2].hint.as_str()), ("Bypass", true, "no checks"), "a known mode gets its short word, the menu keeps the daemon's label");
+        assert_eq!(v.modes[2].label, "YOLO");
+        sent["mode"] = json!("sandboxed");
+        sent["modes"] = json!(["sandboxed"]);
+        sent["mode_info"] = json!([{"value": "sandboxed", "label": "Sandboxed", "hint": "", "cycles": false, "risky": false}]);
+        assert_eq!(view(vec![], sent, 60).mode_label, "Sandboxed", "an unknown mode keeps the daemon's label");
         let codex = view(vec![], json!({"agent": "codex", "mode": "auto", "modes": ["read-only", "auto"]}), 60);
         assert_eq!((codex.mode_label.as_str(), codex.modes[1].hint.as_str()), ("Auto", "edits the workspace, asks for more"));
         let unset = view(vec![], json!({"agent": "claude", "modes": ["default"]}), 60);
-        assert_eq!(unset.mode_label, "Default mode");
+        assert_eq!(unset.mode_label, "Default");
         assert!(view(vec![], json!({"agent": "pi"}), 60).mode_label.is_empty(), "pi has no modes and no chip");
     }
 
