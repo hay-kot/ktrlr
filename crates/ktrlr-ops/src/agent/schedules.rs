@@ -102,6 +102,44 @@ impl Op for ScheduleList {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct SchedulePreviewIn {
+    /// The machine whose clock and time zone the times follow: local, or a machine's name from machine.list. Default: local.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub machine: Option<String>,
+    /// A five-field cron expression or an alias such as @daily, as a workspace manifest's schedule takes it.
+    #[arg(long)]
+    pub cron: String,
+}
+
+impl Validate for SchedulePreviewIn {}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SchedulePreviewOut {
+    /// The next times the expression comes due on the machine, at most three. Empty when it does not parse.
+    pub next: Vec<Timestamp>,
+    /// Why the expression does not parse, as the scheduler would refuse it. Absent when it parses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+pub struct SchedulePreview;
+
+impl Op for SchedulePreview {
+    const SPEC: Spec = Spec {
+        name: "schedule.preview",
+        effect: Effect::Read,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Check a cron expression and list when it would come due on a machine",
+        guidance: "Parses the expression as the scheduler does and answers the next three times it comes due on the machine, in that machine's time zone. \
+                   An expression that does not parse answers no times and an error that says why, so an editor can show it next to the field. Saves nothing.",
+    };
+    type In = SchedulePreviewIn;
+    type Out = SchedulePreviewOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct ScheduleRef {
     /// The workspace's id: <machine>/workspace/<key>, as workspace.list shows it.
     #[arg(long)]

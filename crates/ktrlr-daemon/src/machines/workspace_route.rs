@@ -21,7 +21,7 @@ pub(super) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
         "workspace.list" => list(inner, caller, params),
         "schedule.list" => schedule_list(inner, caller, params),
         "workspace.show" | "workspace.update" | "workspace.delete" | "schedule.pause" | "schedule.resume" | "schedule.run" => by_id(inner, method, params),
-        "workspace.library" | "workspace.create" | "workspace.add" => by_machine(inner, method, params),
+        "workspace.library" | "workspace.create" | "workspace.add" | "schedule.preview" => by_machine(inner, method, params),
         _ => Routed::Here(params),
     }
 }

@@ -398,6 +398,7 @@ impl Catalog {
                 info::<agent::schedules::SchedulePause>(),
                 info::<agent::schedules::ScheduleResume>(),
                 info::<agent::schedules::ScheduleRun>(),
+                info::<agent::schedules::SchedulePreview>(),
                 info::<agent::drive::DriveShow>(),
                 info::<agent::drive::DrivePath>(),
                 info::<agent::drive::DriveInit>(),

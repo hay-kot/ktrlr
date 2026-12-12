@@ -3865,6 +3865,19 @@ fn a_paused_or_disabled_schedule_does_not_fire_and_a_resume_makes_up_nothing() {
 }
 
 #[test]
+fn a_schedule_preview_lists_the_next_times_or_says_why_the_cron_does_not_parse() {
+    let h = schedule_harness(DAILY);
+    let mut conn = h.conn();
+    let weekdays = conn.call("schedule.preview", json!({"cron": "0 9 * * 1-5"})).unwrap();
+    assert_eq!(weekdays["next"].as_array().map(Vec::len), Some(3));
+    assert!(weekdays.get("error").is_none());
+    let bad = conn.call("schedule.preview", json!({"machine": "local", "cron": "0 9 * *"})).unwrap();
+    assert_eq!(bad["next"], json!([]));
+    assert!(bad["error"].as_str().is_some_and(|e| e.contains("5 fields")), "{bad}");
+    assert!(conn.call("schedule.preview", json!({"machine": "box", "cron": "@daily"})).is_err(), "box is no linked machine");
+}
+
+#[test]
 fn a_job_switch_stops_a_schedule_live_and_an_added_folders_schedule_starts_off() {
     let h = schedule_harness(DAILY);
     let mut conn = h.conn();

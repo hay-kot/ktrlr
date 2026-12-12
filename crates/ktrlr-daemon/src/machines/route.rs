@@ -128,6 +128,7 @@ const READS: &[&str] = &[
     "diff.locate",
     "branch.list",
     "schedule.list",
+    "schedule.preview",
     "drive.projects",
     "drive.list",
     "drive.read",

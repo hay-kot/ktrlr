@@ -50924,6 +50924,65 @@
       "toolset": "workspaces"
     },
     {
+      "effect": "read",
+      "guidance": "Parses the expression as the scheduler does and answers the next three times it comes due on the machine, in that machine's time zone. An expression that does not parse answers no times and an error that says why, so an editor can show it next to the field. Saves nothing.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "cron": {
+            "description": "A five-field cron expression or an alias such as @daily, as a workspace manifest's schedule takes it.",
+            "type": "string"
+          },
+          "machine": {
+            "description": "The machine whose clock and time zone the times follow: local, or a machine's name from machine.list. Default: local.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "cron"
+        ],
+        "title": "SchedulePreviewIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "schedule.preview",
+      "output_schema": {
+        "$defs": {
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "error": {
+            "description": "Why the expression does not parse, as the scheduler would refuse it. Absent when it parses.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "next": {
+            "description": "The next times the expression comes due on the machine, at most three. Empty when it does not parse.",
+            "items": {
+              "$ref": "#/$defs/Timestamp"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "next"
+        ],
+        "title": "SchedulePreviewOut",
+        "type": "object"
+      },
+      "summary": "Check a cron expression and list when it would come due on a machine",
+      "toolset": "workspaces"
+    },
+    {
       "effect": "write",
       "guidance": "The schedule fires again at its next due time. Times that came due while it was paused are not made up. Answer with the schedule as schedule.list shows it. Resuming a schedule that is not paused changes nothing.",
       "input_schema": {

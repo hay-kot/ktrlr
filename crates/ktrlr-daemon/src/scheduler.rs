@@ -21,7 +21,10 @@ use jiff::ZonedDateTime;
 use jiff::tz::TimeZone;
 use ktrlr_kernel::Timestamp;
 use ktrlr_kernel::cron::{Cron, LOOKBACK, clock_text, missed};
-use ktrlr_ops::agent::schedules::{NEXT_TIMES, ScheduleLast, ScheduleList, ScheduleListIn, ScheduleListOut, ScheduleListRow, SchedulePause, ScheduleRef, ScheduleResume, ScheduleRun, ScheduleRunOut};
+use ktrlr_ops::agent::schedules::{
+    NEXT_TIMES, ScheduleLast, ScheduleList, ScheduleListIn, ScheduleListOut, ScheduleListRow, SchedulePause, SchedulePreview, SchedulePreviewIn, SchedulePreviewOut, ScheduleRef, ScheduleResume,
+    ScheduleRun, ScheduleRunOut,
+};
 use ktrlr_ops::agent::workspaces::WorkspaceId;
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
@@ -385,6 +388,17 @@ fn set_paused(inner: &Arc<Inner>, input: &ScheduleRef, paused: bool) -> Result<S
     Ok(row(inner, &source, &schedule, state.as_ref(), &now))
 }
 
+fn preview(inner: &Arc<Inner>, input: &SchedulePreviewIn) -> Result<SchedulePreviewOut, RpcError> {
+    if let Some(machine) = input.machine.as_deref().filter(|m| *m != LOCAL) {
+        return Err(RpcError::new(ErrorKind::Invalid, format!("this daemon serves machine {LOCAL}, not {machine:?}")).hint("the hub forwards a schedule preview to its machine"));
+    }
+    let now = (inner.options.clock)();
+    Ok(match Cron::parse(&input.cron) {
+        Ok(cron) => SchedulePreviewOut { next: cron.upcoming(&now, NEXT_TIMES).iter().map(|next| Timestamp(next.timestamp().as_second().saturating_mul(1_000_000_000))).collect(), error: None },
+        Err(error) => SchedulePreviewOut { next: Vec::new(), error: Some(error) },
+    })
+}
+
 /// Run now. A second run in the same minute as the last fire is refused, so a double click starts one chat.
 fn run_now(inner: &Arc<Inner>, input: &ScheduleRef) -> Result<ScheduleRunOut, RpcError> {
     let _turn = lock(&inner.scheduler.turn);
@@ -403,4 +417,5 @@ pub fn schedule_handlers(router: &mut Router) {
     router.bind_free::<SchedulePause>(|inner, _, input| set_paused(inner, &input, true));
     router.bind_free::<ScheduleResume>(|inner, _, input| set_paused(inner, &input, false));
     router.bind_free::<ScheduleRun>(|inner, _, input| run_now(inner, &input));
+    router.bind_free::<SchedulePreview>(|inner, _, input| preview(inner, &input));
 }
