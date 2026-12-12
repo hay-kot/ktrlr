@@ -13084,6 +13084,7 @@ fn real_ask(program: &str) {
         assert!(view["error"].is_null(), "{program}: {view}");
         assert!(view["status"] != "idle" || Instant::now() < deadline - Duration::from_secs(200), "{program} finished its turn without asking: {view}");
         assert!(Instant::now() < deadline, "{program} never asked: {view}");
+        // timing: a real agent takes minutes, longer than test_support's PATIENCE, so this polls on its own 240 s deadline
         std::thread::sleep(Duration::from_millis(300));
     };
     eprintln!("{program}: a question card arrived: {question}");
@@ -13096,6 +13097,7 @@ fn real_ask(program: &str) {
             break view;
         }
         assert!(Instant::now() < deadline, "{program} never went on after the answer: {view}");
+        // timing: a real agent takes minutes, longer than test_support's PATIENCE, so this polls on its own 240 s deadline
         std::thread::sleep(Duration::from_millis(300));
     };
     let said: String = done["items"].as_array().unwrap().iter().filter(|i| i["kind"] == "assistant").filter_map(|i| i["text"].as_str()).collect::<Vec<_>>().join(" ");

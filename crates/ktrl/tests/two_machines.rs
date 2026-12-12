@@ -3269,6 +3269,20 @@ fn two_machines_schedule_list() {
 }
 
 #[test]
+fn two_machines_schedule_preview() {
+    let f = Scheduled::new();
+    let local = &f.machines.local;
+    let there = local.json(&["schedule", "preview", "--cron", "0 9 * * 1-5", "--machine", REMOTE]);
+    assert_eq!(there["next"].as_array().map(Vec::len), Some(3), "{there}");
+    assert!(there.get("error").is_none(), "{there}");
+    let bad = local.json(&["schedule", "preview", "--cron", "0 9 * *", "--machine", REMOTE]);
+    assert_eq!(bad["next"], json!([]), "{bad}");
+    assert!(bad["error"].as_str().is_some_and(|e| e.contains("5 fields")), "box's parser says why: {bad}");
+    assert_eq!(local.json(&["schedule", "preview", "--cron", "@daily"])["next"].as_array().map(Vec::len), Some(3));
+    assert_eq!(local.run(&["schedule", "preview", "--cron", "@daily", "--machine", "nowhere"]).status.code(), Some(3));
+}
+
+#[test]
 fn two_machines_tag_a_workspace_and_its_schedule_on_the_machine_that_keeps_them() {
     let f = Scheduled::new();
     let (local, remote) = (&f.machines.local, &f.machines.remote);
