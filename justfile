@@ -10,7 +10,7 @@ cargo := nice + " cargo"
 # The daemon, CLI and their crates: headless, tested on every OS.
 ktrl_pkgs := "-p ktrlr-proto -p ktrlr-tasks -p ktrlr-memories -p ktrlr-drive -p ktrlr-sessions -p ktrlr-ops -p ktrlr-client -p ktrlr-daemon -p ktrl"
 # Domain library crates the daemon links later, and Ktrlr Cloud's server: headless, tested on every OS.
-lib_pkgs := "-p ktrlr-core-client -p ktrlr-workspaces -p ktrlr-cloud-proto -p ktrlr-cloud-server -p ktrlr-plugins -p ktrlr-inbox -p ktrlr-kernel -p ktrlr-flows -p ktrlr-gitdiff -p ktrlr-reviews -p ktrlr-runs -p ktrlr-spawn -p ktrlr-config-watch -p ktrlr-test-support"
+lib_pkgs := "-p ktrlr-core-client -p ktrlr-workspaces -p ktrlr-cloud-proto -p ktrlr-cloud-server -p ktrlr-plugins -p ktrlr-inbox -p ktrlr-kernel -p ktrlr-flows -p ktrlr-gitdiff -p ktrlr-reviews -p ktrlr-runs -p ktrlr-spawn -p ktrlr-config-watch -p ktrlr-test-support -p ktrlr-table"
 
 default:
     @just --list
@@ -53,6 +53,10 @@ cargo *args: git-setup
 
 notices:
     bun scripts/notices.ts
+
+# The CSV table's speed and memory on generated files (crates/table/benches/table.rs). `just table-bench 1k,100k` runs some sizes.
+table-bench sizes="": git-setup
+    KTRLR_TABLE_BENCH="{{sizes}}" {{cargo}} bench -p ktrlr-table --bench table
 
 # The tests against a real machine over ssh (crates/ktrl/tests/box_ssh.rs). Needs `scripts/box up` first; never part of `just test`.
 [unix]

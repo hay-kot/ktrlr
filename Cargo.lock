@@ -5112,6 +5112,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ktrlr-table"
+version = "0.1.0"
+dependencies = [
+ "memchr",
+ "tempfile",
+]
+
+[[package]]
 name = "ktrlr-tasks"
 version = "0.1.0"
 dependencies = [

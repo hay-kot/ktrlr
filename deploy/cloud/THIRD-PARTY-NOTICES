@@ -3,7 +3,7 @@ Ktrlr Cloud image third-party notices
 Regenerate with just notices. See licenses/README.md.
 
 Input-SHA256: e3a95060abf967bb5af36c271ab3dcdf7af8712fba4e7fe41f8c0a7a1d859f3c Cargo.lock
-Input-SHA256: 1443e66ee3b604cea3828f4932319064b5f3afcc271fc73f68728a12c7f3d231 Cargo.toml
+Input-SHA256: a9e68c2f8057040dd857bd7503b77ab69a601ad9d070a93f0a04a8532876bd33 Cargo.toml
 Input-SHA256: c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4 LICENSE
 Input-SHA256: e5e56b793839774266243b8dd89c618f2962f098a2076757a5f2839c27eaaabd assets/fonts/OFL.txt
 Input-SHA256: e084d0f9f28a946e19852828c5983fb67034311c11759468e4ecd709ac340324 crates/cloud-proto/Cargo.toml

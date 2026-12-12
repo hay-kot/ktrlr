@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/ghostty-sys", "crates/cloud-proto", "crates/cloud-server", "crates/config-watch", "crates/drive", "crates/flows", "crates/gitdiff", "crates/inbox", "crates/kernel", "crates/ktrlr-shell", "crates/ktrl", "crates/ktrlr-client", "crates/ktrlr-daemon", "crates/ktrlr-ops", "crates/ktrlr-proto", "crates/memories", "crates/plugins", "crates/reviews", "crates/runs", "crates/sessions", "crates/spawn", "crates/tasks", "crates/test-support", "crates/workspaces"]
+members = ["crates/ghostty-sys", "crates/cloud-proto", "crates/cloud-server", "crates/config-watch", "crates/drive", "crates/flows", "crates/gitdiff", "crates/inbox", "crates/kernel", "crates/ktrlr-shell", "crates/ktrl", "crates/ktrlr-client", "crates/ktrlr-daemon", "crates/ktrlr-ops", "crates/ktrlr-proto", "crates/memories", "crates/plugins", "crates/reviews", "crates/runs", "crates/sessions", "crates/spawn", "crates/table", "crates/tasks", "crates/test-support", "crates/workspaces"]
 exclude = ["crates/ktrlr-shell/rquickjs-compat", "vendor/gpui-kit", "vendor/gpui-pre", "vendor/gpui-pre-wgpu", "vendor/gpui-pre-apple", "vendor/gpui-pre-linux", "vendor/gpui-pre-macos", "vendor/gpui-pre-windows", "vendor/quickjs-jit-runtime", "vendor/zed-xim", "vendor/xim-ctext"]
 resolver = "2"
 

@@ -166,6 +166,8 @@ const ALLOWED_DEPS: &[(&str, &[&str])] = &[
     ("ktrlr-kernel", &[]),
     ("ktrlr-tasks", &["ktrlr-kernel"]),
     ("ktrlr-flows", &[]),
+    // Delimited text tables read in place: a leaf the daemon's Drive ops use.
+    ("ktrlr-table", &[]),
     ("ktrlr-drive", DOMAIN),
     ("ktrlr-workspaces", DOMAIN),
     ("ktrlr-plugins", DOMAIN),
