@@ -106,11 +106,11 @@ fn mcp_tools_follow_protocol_version() {
     let old = mcp::tools(&catalog, "2024-11-05");
     assert_eq!(old.len(), catalog.iter().count());
     for tool in &old {
-        assert!(tool.get("outputSchema").is_none() && tool.get("title").is_none());
+        assert!(tool.get("title").is_none());
     }
     let new = mcp::tools(&catalog, "2025-06-18");
+    assert!(new.iter().all(|t| t.get("outputSchema").is_none()), "no tool carries an output schema");
     let create = new.iter().find(|t| t["name"] == "task_create").unwrap();
-    assert!(create["outputSchema"].is_object());
     assert_eq!(create["title"], "Create a task or an epic");
     assert_eq!(create["annotations"]["readOnlyHint"], false);
     assert_eq!(new.iter().find(|t| t["name"] == "task_list").unwrap()["annotations"]["readOnlyHint"], true);

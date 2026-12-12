@@ -2,7 +2,7 @@ use serde_json::{Value, json};
 
 use crate::{Catalog, Effect, OpInfo};
 
-/// Only this version has `title`, `outputSchema` and `structuredContent`.
+/// Only this version has `title` and `structuredContent`.
 const STRUCTURED_VERSION: &str = "2025-06-18";
 
 fn description(op: &OpInfo) -> String {
@@ -13,6 +13,10 @@ fn description(op: &OpInfo) -> String {
 }
 
 /// The `tools/list` entries for the catalog.
+///
+/// No tool carries an `outputSchema`: across the catalog they were about 213k
+/// tokens that no agent needs to pick a tool, and MCP allows `structuredContent`
+/// without one. Output shapes live in `api/ktrl-ops.json`.
 pub fn tools(catalog: &Catalog, protocol_version: &str) -> Vec<Value> {
     let structured = protocol_version == STRUCTURED_VERSION;
     catalog
@@ -26,7 +30,6 @@ pub fn tools(catalog: &Catalog, protocol_version: &str) -> Vec<Value> {
             });
             if structured {
                 tool["title"] = json!(op.spec.summary);
-                tool["outputSchema"] = (op.output_schema)();
             }
             tool
         })

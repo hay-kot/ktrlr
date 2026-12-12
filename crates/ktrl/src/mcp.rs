@@ -181,7 +181,7 @@ mod tests {
         assert_eq!(names_of(tools), tasks_tool_names());
         for tool in tools {
             assert!(tool["inputSchema"].is_object(), "{tool}");
-            assert!(tool["outputSchema"].is_object(), "{tool}");
+            assert!(tool.get("outputSchema").is_none(), "{tool}");
             assert!(tool["title"].is_string(), "{tool}");
         }
 
@@ -193,6 +193,21 @@ mod tests {
             assert!(tool.get("outputSchema").is_none(), "{tool}");
             assert!(tool.get("title").is_none(), "{tool}");
         }
+    }
+
+    fn tools_list_bytes(catalog: Catalog) -> usize {
+        let replies = run(catalog, &[initialize(LATEST_VERSION), request(2, "tools/list", json!({}))]);
+        replies[1]["result"].to_string().len()
+    }
+
+    /// No tokenizer runs in tests, so the budget is bytes of `tools/list` JSON. The
+    /// full list was 352 KB without output schemas and 1.24 MB with them, so this
+    /// fails if they come back while leaving room for new ops.
+    #[test]
+    fn the_full_tool_list_stays_within_its_byte_budget() {
+        const BUDGET: usize = 512 * 1024;
+        let bytes = tools_list_bytes(Catalog::all());
+        assert!(bytes <= BUDGET, "tools/list for every op is {bytes} bytes, over the {BUDGET} budget");
     }
 
     #[test]

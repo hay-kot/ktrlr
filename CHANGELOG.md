@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### CLI
+
+#### Improvements
+
+- `ktrl mcp` no longer sends an output schema with each tool. They made up about 213k tokens of every tools list and agents do not need them to pick a tool. Tool calls still return structured results, and `api/ktrl-ops.json` keeps every op's output shape.
+
 ## [0.1.277] - 2026-12-12
 
 ### Drive
