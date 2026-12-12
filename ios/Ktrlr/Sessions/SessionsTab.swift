@@ -12,17 +12,19 @@ struct LooseTerminalRef: Hashable {
 
 struct SessionsTab: View {
     @Environment(HubStore.self) private var store
+    @Environment(AppNavigation.self) private var nav
     @State private var chip = SessionChip.all
 
     var body: some View {
-        NavigationStack {
+        @Bindable var nav = nav
+        NavigationStack(path: $nav.sessionsPath) {
             content
                 .navigationTitle("Sessions")
                 .navigationBarTitleDisplayMode(.inline)
                 .linkCapsule()
-                .navigationDestination(for: SessionRef.self) { SessionScreen(id: $0.id) }
+                .navigationDestination(for: SessionRef.self) { SessionScreen(id: $0.id).id($0.id) }
                 .navigationDestination(for: LooseTerminalRef.self) { terminal in
-                    TerminalPage(title: terminal.name) { cols, rows, listener in
+                    TerminalPage(title: terminal.name, address: terminal.address) { cols, rows, listener in
                         try await store.openTerminal(address: terminal.address, cols: cols, rows: rows, listener: listener)
                     }
                 }

@@ -18,7 +18,10 @@ struct TerminalScreen: UIViewRepresentable {
 
 /// The screen with its title, a dark ground and no tab bar.
 struct TerminalPage: View {
+    @Environment(AppNavigation.self) private var nav
     let title: String
+    /// The terminal's address, so the banner knows the person is looking at it.
+    var address: String?
     let open: TerminalView.Open
 
     var body: some View {
@@ -29,5 +32,7 @@ struct TerminalPage: View {
             // The title and back button follow the colour scheme; the ground is dark in both.
             .toolbarColorScheme(.dark, for: .navigationBar)
             .toolbar(.hidden, for: .tabBar)
+            .onAppear { if let address { nav.terminalAppeared(address) } }
+            .onDisappear { if let address { nav.terminalDisappeared(address) } }
     }
 }

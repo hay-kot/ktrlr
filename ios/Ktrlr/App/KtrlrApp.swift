@@ -4,6 +4,8 @@ import SwiftUI
 @main
 struct KtrlrApp: App {
     @State private var store = HubStore(factory: KtrlrApp.hubFactory)
+    @State private var navigation = AppNavigation()
+    @State private var banners = BannerCenter()
     @Environment(\.scenePhase) private var scenePhase
 
     /// The hub the app connects to. Until Add a device exists, only the debug poke build has one.
@@ -18,6 +20,8 @@ struct KtrlrApp: App {
         WindowGroup {
             RootTabs()
                 .environment(store)
+                .environment(navigation)
+                .environment(banners)
                 .task { store.start() }
         }
         .onChange(of: scenePhase) { _, phase in
@@ -28,16 +32,18 @@ struct KtrlrApp: App {
     }
 }
 
-enum AppTab {
-    case needsYou, sessions, machines, settings
-}
-
 struct RootTabs: View {
     @Environment(HubStore.self) private var store
-    @State private var selection = AppTab.needsYou
+    @Environment(AppNavigation.self) private var nav
+    @Environment(BannerCenter.self) private var banners
+
+    private var bannerInput: BannerInput {
+        BannerInput(hasLiveData: store.pushedSnapshots > 0, items: store.bannerItems, sessions: store.bannerSessions, location: nav.location)
+    }
 
     var body: some View {
-        TabView(selection: $selection) {
+        @Bindable var nav = nav
+        TabView(selection: $nav.selection) {
             Tab("Needs you", systemImage: "exclamationmark.bubble", value: AppTab.needsYou) {
                 NeedsYouTab()
             }
@@ -54,8 +60,10 @@ struct RootTabs: View {
         }
         .onAppear {
             // With a hub to look at, the app opens on its sessions.
-            if store.hasHub { selection = .sessions }
+            if store.hasHub { nav.selection = .sessions }
         }
+        .overlay(alignment: .top) { BannerHost() }
+        .onChange(of: bannerInput, initial: true) { _, input in banners.update(input) }
     }
 }
 

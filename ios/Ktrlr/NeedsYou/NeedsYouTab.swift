@@ -12,9 +12,9 @@ struct NeedsYouTab: View {
                 .navigationTitle("Needs you")
                 .navigationBarTitleDisplayMode(.large)
                 .linkCapsule()
-                .navigationDestination(for: SessionRef.self) { SessionScreen(id: $0.id) }
+                .navigationDestination(for: SessionRef.self) { SessionScreen(id: $0.id).id($0.id) }
                 .navigationDestination(for: LooseTerminalRef.self) { terminal in
-                    TerminalPage(title: terminal.name) { cols, rows, listener in
+                    TerminalPage(title: terminal.name, address: terminal.address) { cols, rows, listener in
                         try await store.openTerminal(address: terminal.address, cols: cols, rows: rows, listener: listener)
                     }
                 }

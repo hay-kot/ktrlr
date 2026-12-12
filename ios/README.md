@@ -51,6 +51,14 @@ The app side is `ios/Ktrlr/Session`: `ChatStore` (what the screen holds between 
 
 `ios/KtrlrUITests/ChatUITests.swift` drives it against a scratch hub whose sessions run a made-up claude (a shell script that speaks stream-json: a transcript with a long edit, a permission request, a turn that never ends). It needs the poke variables and `TEST_RUNNER_POKE_CHAT_SESSION`, `_ASK_SESSION`, `_SLOW_SESSION` and `_TERMINAL_SESSION` (session names); it skips itself without them.
 
+## Banners
+
+`ios/Ktrlr/Banner` shows a banner over every screen (a root overlay, above the tabs and the pushed screens). A new Needs you item gets a banner with the session, machine and question, and the same one-tap options as the Needs you row (`AnswerOptionButton` is the one button both use, so they share `HubStore.answer` and its states). Tapping the top of the banner opens the session or terminal, or the Needs you tab for an item with neither. A swipe up dismisses it (VoiceOver has a Dismiss action), it hides itself after 12 s unless a finger is on it (3 times longer with VoiceOver on), and the next queued question follows; "+N more" opens the Needs you tab. A session that goes from working to idle or done gets a smaller banner with no buttons, 5 s long, and a tap opens the session. A shown banner gives a haptic and a VoiceOver announcement, and with Reduce Motion on it fades instead of sliding. There are no local or push notifications: the banner shows only while the app is open.
+
+`BannerPolicy` decides when a banner shows. It is a pure Swift struct (tested in `BannerPolicyTests`) and not Rust, because what it reads that no snapshot holds is the screen the person is on, which `AppNavigation` tracks: the selected tab and the session or terminal on screen. The first snapshot pushed over a live link only sets the baseline, so the cached copy and the items found at launch never show. After that an item id shows once while it stays in the list, never on the Needs you tab, never for the session or terminal on screen, and a queued banner leaves when its item is answered elsewhere or the person opens what it is about. Questions come before finished turns, and at most three finished turns wait.
+
+`ios/KtrlrUITests/BannerUITests.swift` drives it against a scratch hub whose agents act when the test creates files (`go-1`, `go-2`, `go-3` in `TEST_RUNNER_POKE_BANNER_DIR`); it needs `TEST_RUNNER_POKE_BANNER_ONE`, `_TWO`, `_THREE` and `_DONE` (session names) besides the poke variables.
+
 ## Layout
 
 `crates/ktrlr-mobile` is its own cargo workspace with its own `Cargo.lock` and `target/`, listed in the root `exclude`. It builds with the `mobile` profile (size-optimized, stripped).

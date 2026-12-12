@@ -12,6 +12,8 @@ final class HubStore {
     private(set) var link: LinkState
     /// What happened to the answer sent for a Needs you item, by item id. Gone once the item is.
     private(set) var answerStates: [String: AnswerState] = [:]
+    /// How many snapshots the hub pushed to this store. Zero means the snapshot is still the cached copy from the last run.
+    private(set) var pushedSnapshots = 0
     let hasHub: Bool
     private let client: HubClient?
     private let relay = HubRelay()
@@ -114,6 +116,7 @@ final class HubStore {
 
     fileprivate func apply(snapshot: Snapshot) {
         self.snapshot = snapshot
+        pushedSnapshots += 1
         let ids = Set(snapshot.needsYou.map(\.id))
         answerStates = answerStates.filter { ids.contains($0.key) }
     }

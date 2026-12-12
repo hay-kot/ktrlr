@@ -11,6 +11,7 @@ enum SessionView: Equatable {
 /// runs the conversation, Terminal otherwise. The terminal attaches only while it is the view on screen.
 struct SessionScreen: View {
     @Environment(HubStore.self) private var store
+    @Environment(AppNavigation.self) private var nav
     @Environment(\.theme) private var theme
     let id: String
     @State private var choice: SessionView?
@@ -37,7 +38,11 @@ struct SessionScreen: View {
             chat.attach(session: id, hub: store)
             if store.isLive { await chat.open() }
         }
-        .onDisappear { chat.close() }
+        .onAppear { nav.sessionAppeared(id) }
+        .onDisappear {
+            nav.sessionDisappeared(id)
+            chat.close()
+        }
     }
 
     private var isChat: Bool {

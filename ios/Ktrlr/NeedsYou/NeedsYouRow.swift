@@ -21,7 +21,7 @@ struct NeedsYouRow: View {
                 .font(.body)
                 .fixedSize(horizontal: false, vertical: true)
             ForEach(answerable, id: \.offset) { index, option in
-                optionButton(index: index, option: option)
+                AnswerOptionButton(item: item, index: index, option: option, style: .row)
             }
             if !unanswerable.isEmpty {
                 Text(unanswerable.map(\.label).joined(separator: " \u{00b7} "))
@@ -53,43 +53,6 @@ struct NeedsYouRow: View {
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
-        }
-    }
-
-    private func optionButton(index: Int, option: NeedsYouOption) -> some View {
-        Button {
-            Task { await store.answer(item, option: index) }
-        } label: {
-            HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(option.label)
-                        .font(.body.weight(.medium))
-                        .multilineTextAlignment(.leading)
-                    if let detail = option.detail {
-                        Text(detail)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.leading)
-                    }
-                }
-                Spacer(minLength: 0)
-                if case .sending(let chosen) = state, chosen == index {
-                    ProgressView()
-                } else if case .sent(let chosen) = state, chosen == index {
-                    Image(systemName: "checkmark")
-                }
-            }
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-        }
-        .buttonStyle(.bordered)
-        .disabled(!store.canWrite || isBusy)
-        .accessibilityIdentifier("needs-option-\(item.id)-\(index + 1)")
-    }
-
-    private var isBusy: Bool {
-        switch state {
-        case .sending, .sent, .elsewhere: true
-        case .failed, nil: false
         }
     }
 
@@ -136,6 +99,74 @@ struct NeedsYouRow: View {
             Text("Answer it in the desktop app.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// One tap on an option of an item: the button of a Needs you row and of the banner, so both send through `HubStore.answer` and
+/// show the same states.
+struct AnswerOptionButton: View {
+    enum Style {
+        case row
+        /// In the banner, one under the other.
+        case banner
+        /// In the banner, side by side: the label stays on one line, so the row does not fit when the words are long.
+        case bannerInline
+    }
+
+    @Environment(HubStore.self) private var store
+    let item: NeedsYouItem
+    let index: Int
+    let option: NeedsYouOption
+    let style: Style
+
+    private var state: AnswerState? { store.answerStates[item.id] }
+
+    var body: some View {
+        Button {
+            Task { await store.answer(item, option: index) }
+        } label: {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(option.label)
+                        .font(style == .row ? .body.weight(.medium) : .subheadline.weight(.medium))
+                        .multilineTextAlignment(.leading)
+                        .lineLimit(lineLimit)
+                        .fixedSize(horizontal: style == .bannerInline, vertical: false)
+                    if style == .row, let detail = option.detail {
+                        Text(detail)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.leading)
+                    }
+                }
+                Spacer(minLength: 0)
+                if case .sending(let chosen) = state, chosen == index {
+                    ProgressView()
+                } else if case .sent(let chosen) = state, chosen == index {
+                    Image(systemName: "checkmark")
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: style == .bannerInline ? .center : .leading)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(style == .row ? .regular : .small)
+        .disabled(!store.canWrite || isBusy)
+        .accessibilityIdentifier("\(style == .row ? "needs-option" : "banner-option")-\(item.id)-\(index + 1)")
+    }
+
+    private var lineLimit: Int? {
+        switch style {
+        case .row: nil
+        case .banner: 2
+        case .bannerInline: 1
+        }
+    }
+
+    private var isBusy: Bool {
+        switch state {
+        case .sending, .sent, .elsewhere: true
+        case .failed, nil: false
         }
     }
 }
