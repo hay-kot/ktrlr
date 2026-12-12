@@ -47,6 +47,7 @@ struct KtrlrApp: App {
                 .environment(navigation)
                 .environment(banners)
                 .environment(lock)
+                .appearanceRoot()
                 .onAppear { lock.showCover() }
                 .task { store.start() }
         }

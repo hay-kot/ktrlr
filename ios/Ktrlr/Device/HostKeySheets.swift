@@ -15,6 +15,7 @@ struct TrustSheet: View {
                     Text("\(host) has not been seen before. Check that this fingerprint is the hub's: `ssh-keygen -lf /etc/ssh/ssh_host_*_key.pub` on the hub prints it.")
                         .font(.subheadline)
                 }
+                .themedRows()
                 Section("Host key") {
                     LabeledContent("Type", value: offer.hostKey.algorithm)
                     Text(offer.hostKey.sha256)
@@ -22,6 +23,7 @@ struct TrustSheet: View {
                         .textSelection(.enabled)
                         .accessibilityIdentifier("trust-fingerprint")
                 }
+                .themedRows()
                 Section("Key exchange") {
                     HStack {
                         Text(offer.kex).font(.callout.monospaced())
@@ -29,6 +31,7 @@ struct TrustSheet: View {
                         KexChip(postQuantum: offer.postQuantum)
                     }
                 }
+                .themedRows()
                 Section {
                     Button("Trust and connect", action: trust)
                         .fontWeight(.semibold)
@@ -38,7 +41,9 @@ struct TrustSheet: View {
                 } footer: {
                     Text("Ktrlr remembers this key. If the hub ever offers another, the connection stops.")
                 }
+                .themedRows()
             }
+            .themedList()
             .navigationTitle("Trust this hub?")
             .navigationBarTitleDisplayMode(.inline)
         }
@@ -67,18 +72,21 @@ struct ChangedKeySheet: View {
                     Text("The hub now offers a different key than the one you trusted. The hub may have been reinstalled, or someone may be intercepting the connection. Ktrlr sent nothing to it.")
                         .font(.subheadline)
                 }
+                .themedRows()
                 Section("Trusted key") {
                     Text(HostKeyFingerprint.sha256(openssh: pinned) ?? "unknown")
                         .font(.callout.monospaced())
                         .textSelection(.enabled)
                         .accessibilityIdentifier("changed-pinned")
                 }
+                .themedRows()
                 Section("Key it offers now") {
                     Text(offered.sha256)
                         .font(.callout.monospaced())
                         .textSelection(.enabled)
                         .accessibilityIdentifier("changed-offered")
                 }
+                .themedRows()
                 Section {
                     if let remove {
                         Button("Remove device", role: .destructive, action: remove)
@@ -89,7 +97,9 @@ struct ChangedKeySheet: View {
                 } footer: {
                     Text("To use this hub again, remove the device and add it again, and check the new fingerprint on the hub first.")
                 }
+                .themedRows()
             }
+            .themedList()
             .navigationTitle("Host key changed")
             .navigationBarTitleDisplayMode(.inline)
         }

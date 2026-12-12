@@ -48,8 +48,10 @@ struct RoutesScreen: View {
                 } footer: {
                     Text("The app uses the first route whose rule fits the network it is on, and does not dial the others. All routes must show the same host key.")
                 }
+                .themedRows()
             }
         }
+        .themedList()
         .navigationTitle("Routes")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { EditButton().accessibilityIdentifier("routes-edit") }
@@ -117,6 +119,7 @@ struct RouteEditor: View {
                         .autocorrectionDisabled()
                         .accessibilityIdentifier("route-user")
                 }
+                .themedRows()
                 Section {
                     RuleEditor(rule: $draft.rule, idPrefix: "route")
                 } header: {
@@ -124,7 +127,9 @@ struct RouteEditor: View {
                 } footer: {
                     Text("Reading the Wi-Fi name needs a permission this build does not have yet. Until then every route that may fit is tried in order.")
                 }
+                .themedRows()
             }
+            .themedList()
             .navigationTitle(isNew ? "Add a route" : "Edit route")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

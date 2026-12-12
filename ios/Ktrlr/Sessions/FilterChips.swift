@@ -122,7 +122,7 @@ struct FilterChips: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
             .foregroundStyle(active ? theme.color("accent_foreground") : Color.primary)
-            .background(active ? theme.color("accent") : Color(.secondarySystemFill), in: Capsule())
+            .background(active ? theme.color("accent") : theme.color("raised"), in: Capsule())
         }
         .accessibilityIdentifier("filter-menu")
         .accessibilityAddTraits(active ? .isSelected : [])
@@ -154,7 +154,7 @@ struct FilterChips: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
             .foregroundStyle(selected ? theme.color("accent_foreground") : Color.primary)
-            .background(selected ? theme.color("accent") : Color(.secondarySystemFill), in: Capsule())
+            .background(selected ? theme.color("accent") : theme.color("raised"), in: Capsule())
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier(value.identifier)

@@ -2370,23 +2370,39 @@ fn every_theme_hovers_a_floating_control_with_an_opaque_fill() {
     }
 }
 
-/// hive and hive-light as the iOS app reads them (`ios/Ktrlr/Generated/ThemeTokens.swift`): every resolved token, `#rrggbb` or `#rrggbbaa`.
+/// Every theme the desktop ships (the presets and `defaults/themes`) as the iOS app reads them
+/// (`ios/Ktrlr/Generated/ThemeTokens.swift`): its name, whether its ground is light, and every resolved token, `#rrggbb` or
+/// `#rrggbbaa`. The phone lists these and never computes a token itself.
 #[test]
 fn swift_theme_table_is_current() {
     use crate::swift_gen::{header, quote};
+    let mut shipped: Vec<&(&str, &str)> = THEMES.iter().filter(|(name, _)| !PRESETS.contains(name)).collect();
+    shipped.sort_unstable();
+    let presets = PRESETS.iter().map(|name| (name.to_string(), palette(name).unwrap()));
+    // The shipped text, not themes/<name>.json: the test must not depend on what this machine installed.
+    let files = shipped.into_iter().map(|(name, text)| (name.to_string(), parse_theme_file(name, text).unwrap()));
+    let themes: Vec<(String, (Palette, BTreeMap<String, String>))> = presets.chain(files).collect();
+
     let mut out = header("src/settings.rs", "swift_theme_table_is_current");
-    out.push_str("\nenum ThemeTokens {\n");
-    for (name, property) in [("hive", "hive"), ("hive-light", "hiveLight")] {
-        let (palette, overrides) = palette(name).unwrap();
-        out.push_str(&format!("    static let {property}: [String: String] = [\n"));
+    out.push_str("\nstruct ThemeDefinition: Sendable {\n    let name: String\n    let isLight: Bool\n    let tokens: [String: String]\n}\n\nenum ThemeTokens {\n");
+    let property = |name: &str| {
+        let mut words = name.split('-');
+        let first = words.next().unwrap_or_default().to_string();
+        words.fold(first, |acc, word| acc + &word[..1].to_uppercase() + &word[1..])
+    };
+    for (name, (palette, overrides)) in &themes {
+        out.push_str(&format!(
+            "    static let {}: ThemeDefinition = ThemeDefinition(\n        name: {},\n        isLight: {},\n        tokens: [\n",
+            property(name),
+            quote(name),
+            is_light(palette.background)
+        ));
         for (token, value) in resolve(&palette, &overrides) {
-            out.push_str(&format!("        {}: {},\n", quote(&token), quote(&value)));
+            out.push_str(&format!("            {}: {},\n", quote(&token), quote(&value)));
         }
-        out.push_str("    ]\n");
-        if name == "hive" {
-            out.push('\n');
-        }
+        out.push_str("        ])\n\n");
     }
-    out.push_str("}\n");
+    let list: Vec<String> = themes.iter().map(|(name, _)| property(name)).collect();
+    out.push_str(&format!("    static let all: [ThemeDefinition] = [{}]\n}}\n", list.join(", ")));
     crate::swift_gen::assert_current("ios/Ktrlr/Generated/ThemeTokens.swift", &out);
 }

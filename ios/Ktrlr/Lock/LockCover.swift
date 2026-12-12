@@ -3,6 +3,7 @@ import SwiftUI
 /// Covers the whole app while it is locked or not active: no hub data is drawn under it.
 struct LockCover: View {
     let lock: AppLock
+    @Environment(\.theme) private var theme
 
     var body: some View {
         VStack(spacing: 20) {
@@ -34,7 +35,7 @@ struct LockCover: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(.systemBackground))
+        .background(theme.color("background"))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("lock-cover")
     }

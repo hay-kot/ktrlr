@@ -9,6 +9,7 @@ struct NeedsYouTab: View {
     var body: some View {
         NavigationStack {
             content
+                .themedList()
                 .navigationTitle("Needs you")
                 .navigationBarTitleDisplayMode(.inline)
                 .linkCapsule()
@@ -50,6 +51,7 @@ struct NeedsYouTab: View {
                     }
                     .accessibilityElement(children: .combine)
                 }
+                .themedRows()
             }
         }
         .listStyle(.insetGrouped)

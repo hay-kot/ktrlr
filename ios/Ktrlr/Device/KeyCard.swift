@@ -29,6 +29,7 @@ struct KeyCard: View {
         } footer: {
             Text("The hub lets this iPhone in when its authorized_keys has this line. The key is made on this iPhone (\(keys.kindDescription)). Its private half never leaves it.")
         }
+        .themedRows()
         Section {
             Text(keys.addCommand)
                 .font(.caption.monospaced())
@@ -45,6 +46,7 @@ struct KeyCard: View {
         } footer: {
             Text("Run this in a shell on the hub, as the user you connect with. A hub that signs you in another way, such as Tailscale SSH, needs no key.")
         }
+        .themedRows()
     }
 
     private func copy(_ text: String, as kind: Copied) {
@@ -69,6 +71,7 @@ struct DeviceKeyScreen: View {
                 ContentUnavailableView("No key", systemImage: "key", description: Text("This iPhone could not make or read its key."))
             }
         }
+        .themedList()
         .navigationTitle("This iPhone's key")
         .navigationBarTitleDisplayMode(.inline)
     }

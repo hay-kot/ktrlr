@@ -24,8 +24,8 @@ final class StatusTableTests: XCTestCase {
     func testBlockedRanksAboveEverythingAndEachStatusHasATheme() {
         XCTAssertEqual(StatusTable.agent["blocked"]?.rank, 4)
         for entry in StatusTable.agent.values {
-            XCTAssertNotNil(ThemeTokens.hive[entry.token], "hive has \(entry.token)")
-            XCTAssertNotNil(ThemeTokens.hiveLight[entry.token], "hive-light has \(entry.token)")
+            XCTAssertNotNil(ThemeTokens.hive.tokens[entry.token], "hive has \(entry.token)")
+            XCTAssertNotNil(ThemeTokens.hiveLight.tokens[entry.token], "hive-light has \(entry.token)")
         }
     }
 

@@ -37,8 +37,10 @@ struct SettingsScreen: View {
                         } header: {
                             Text("Device")
                         }
+                        .themedRows()
                     }
                 }
+                AppearanceSection()
                 Section {
                     Picker("Lock after", selection: $lock.lockAfter) {
                         ForEach(LockAfter.allCases) { Text($0.title).tag($0) }
@@ -49,6 +51,7 @@ struct SettingsScreen: View {
                 } footer: {
                     Text("Face ID or the passcode unlocks Ktrlr after this long in the background. It always asks on a fresh launch.")
                 }
+                .themedRows()
                 #if DEBUG
                 Section {
                     TextField("Wi-Fi name", text: $debugSSID, prompt: Text("empty uses the real network"))
@@ -61,11 +64,14 @@ struct SettingsScreen: View {
                 } footer: {
                     Text("The simulator has no Wi-Fi. A name here picks the routes as if the phone were on that network.")
                 }
+                .themedRows()
                 #endif
                 Section("About") {
                     LabeledContent("Core", value: version())
                 }
+                .themedRows()
             }
+            .themedList()
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .confirmationDialog("Remove \(removing?.name ?? "this device")?", isPresented: removingShown, titleVisibility: .visible, presenting: removing) { device in
@@ -96,6 +102,7 @@ struct SettingsScreen: View {
         } footer: {
             Text("The hub is the machine that runs ktrl. This iPhone reaches it over ssh.")
         }
+        .themedRows()
     }
 
     private var removingShown: Binding<Bool> {

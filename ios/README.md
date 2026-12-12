@@ -15,7 +15,7 @@ Run them in this order from the repo root.
 3. `just ios-build` or `just ios-test` builds the app, or runs the unit tests, on the iPhone 17 Pro simulator. Output goes to `ios/build/`.
 4. `just ios-shot [screen] [out.png]` launches the built app on the simulator and saves a screenshot, by default to `/var/tmp/ktrlr-ios-<screen>.png`. The simulator stays booted; `xcrun simctl shutdown booted` stops it.
 
-`just ios-tables` regenerates `ios/Ktrlr/Generated/` (the status words and hive / hive-light tokens, taken from `src/status.rs` and `src/settings.rs`); the tests `swift_status_table_is_current` and `swift_theme_table_is_current` fail while the checked-in files are stale. `just mobile-test` runs the Rust tests of the core. None of these recipes is part of `just build` or `just test`.
+`just ios-tables` regenerates `ios/Ktrlr/Generated/` (the status words and the tokens of every theme the desktop ships, each with its name and whether it is light, taken from `src/status.rs` and `src/settings.rs`); the tests `swift_status_table_is_current` and `swift_theme_table_is_current` fail while the checked-in files are stale. `just mobile-test` runs the Rust tests of the core. None of these recipes is part of `just build` or `just test`.
 
 ## Poke build
 
@@ -97,6 +97,14 @@ The app tells the core the network at launch, on foreground and when NWPathMonit
 The app lock (`ios/Ktrlr/Lock`) covers the app with Face ID, Touch ID or the device passcode (`LAContext`, `.deviceOwnerAuthentication`). It locks on every launch and after the app was in the background longer than Settings > Security > Lock after (Immediately, 1 min, 5 min, 15 min, Never; default 1 min; Never keeps an app that is still in memory unlocked, a fresh launch still asks). The cover is its own window above sheets, and it also shows whenever the app is inactive, so the app switcher snapshot is the cover. Banners do not show under it. `LockPolicy` holds the timing and has table tests. On a device the Secure Enclave key is made with `.userPresence` and signs with the unlocked `LAContext`, so one unlock covers the connect; a key made before the lock has no access control and keeps working unprompted (a new key would need adding to the hub again). In debug builds the lock is off unless `KTRLR_LOCK` is set, so the poke bridge and the other UI tests are not covered: `real` uses Face ID or the passcode, `stub` an authenticator that succeeds when Unlock is tapped, `stub-fail` one that refuses. `ios/KtrlrUITests/LockUITests.swift` runs with `stub` and needs no hub.
 
 The simulator has no Wi-Fi: in debug builds `KTRLR_DEBUG_SSID=<name>` or `KTRLR_DEBUG_NETWORK=wifi|cellular|wired|offline` sets the network, and Settings has a Debug network field for the Wi-Fi name. `ios/KtrlrUITests/RoutesUITests.swift` runs a two-route device against two `demo_hub`s that share one host key (its comment lists the `TEST_RUNNER_ROUTES_*` variables). Devices saved before routes load as one route that every network uses.
+
+## Appearance
+
+Settings > Appearance sets the Mode (System, Light, Dark) and one theme for each half: a dark theme and a light theme, chosen from the desktop's shipped themes (`ThemeTokens.all`, split by `isLight`). System follows the iPhone and uses the dark or the light theme to match. The choices persist with `@AppStorage` (`appearance.mode`, `appearance.darkTheme`, `appearance.lightTheme`); a name that is no longer shipped or sits in the wrong half falls back to hive or hive-light (`Appearance`, tested in `AppearanceTests`).
+
+`AppearanceRoot` (`ios/Ktrlr/Theme/Appearance.swift`) applies the choice to a window root: `preferredColorScheme`, the `theme` environment value, and the accent as tint. The app's window and the lock cover's own window both use it, so sheets, banners and the cover follow it. Screens put lists and forms on the theme's ground with `themedList()`, and each list section on the `raised` token with `themedRows()` (SwiftUI has no list-wide row fill, so a new section asks for it).
+
+The terminal is still hive dark in every theme: the Rust core draws it with its own copy of the hive palette (`terminal.rs`, `hive_dark`), so a terminal screen keeps the hive dark ground. Theming it needs the core to take a palette when a terminal opens.
 
 ## Layout
 

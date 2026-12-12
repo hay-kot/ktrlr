@@ -45,10 +45,12 @@ struct AddDeviceFlow: View {
                 } footer: {
                     Text("The machine that runs ktrl and reaches your other machines. A Tailscale name works like any other host.")
                 }
+                .themedRows()
                 secondAddressSection
                 KeyCard(keys: model.keys)
                 connectSection
             }
+            .themedList()
             .navigationTitle("Add a device")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -116,6 +118,7 @@ struct AddDeviceFlow: View {
         } footer: {
             Text("A hub with a home address and a Tailscale name: the app picks the address that fits the network it is on, and does not dial the others.")
         }
+        .themedRows()
     }
 
     private var addedDevice: Device? {
@@ -140,6 +143,7 @@ struct AddDeviceFlow: View {
         } footer: {
             status
         }
+        .themedRows()
     }
 
     private var connectTitle: String {

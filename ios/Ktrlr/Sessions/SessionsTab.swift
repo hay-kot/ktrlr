@@ -19,6 +19,7 @@ struct SessionsTab: View {
         @Bindable var nav = nav
         NavigationStack(path: $nav.sessionsPath) {
             content
+                .themedList()
                 .navigationTitle("Sessions")
                 .navigationBarTitleDisplayMode(.inline)
                 .linkCapsule()
@@ -80,6 +81,7 @@ struct SessionsTab: View {
                 } header: {
                     BandHeader(band: band, machines: store.snapshot.machines)
                 }
+                .themedRows()
                 .opacity(band.kind == .offlineMachine || !store.isLive ? 0.55 : 1)
             }
             if !loose.isEmpty {
@@ -92,6 +94,7 @@ struct SessionsTab: View {
                         .disabled(!store.canWrite)
                     }
                 }
+                .themedRows()
                 .opacity(store.isLive ? 1 : 0.55)
             }
             if bands.isEmpty && loose.isEmpty {

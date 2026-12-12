@@ -206,8 +206,8 @@ final class LockWindow {
         guard let scene = scenes.first(where: { $0.activationState != .unattached }) ?? scenes.first else { return nil }
         let window = UIWindow(windowScene: scene)
         window.windowLevel = .alert + 1
-        let host = UIHostingController(rootView: LockCover(lock: lock))
-        host.view.backgroundColor = .systemBackground
+        let host = UIHostingController(rootView: LockCover(lock: lock).appearanceRoot())
+        host.view.backgroundColor = .clear
         window.rootViewController = host
         return window
     }

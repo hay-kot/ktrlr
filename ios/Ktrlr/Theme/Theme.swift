@@ -1,15 +1,27 @@
 import SwiftUI
 
-/// The desktop app's resolved theme tokens (hive and hive-light, generated in `ThemeTokens.swift`) as SwiftUI colours. A view names
-/// a token and never writes a literal colour.
-struct Theme: Sendable {
+/// One of the desktop app's resolved themes (generated in `ThemeTokens.swift`) as SwiftUI colours. A view names a token and never
+/// writes a literal colour.
+struct Theme: Sendable, Equatable {
+    let name: String
+    let isLight: Bool
     let tokens: [String: String]
 
-    static let hive = Theme(tokens: ThemeTokens.hive)
-    static let hiveLight = Theme(tokens: ThemeTokens.hiveLight)
+    init(_ definition: ThemeDefinition) {
+        name = definition.name
+        isLight = definition.isLight
+        tokens = definition.tokens
+    }
 
-    static func resolved(for scheme: ColorScheme) -> Theme {
-        scheme == .dark ? .hive : .hiveLight
+    static let all: [Theme] = ThemeTokens.all.map(Theme.init)
+    static let hive = named("hive") ?? Theme(ThemeTokens.hive)
+    static let hiveLight = named("hive-light") ?? Theme(ThemeTokens.hiveLight)
+
+    static var dark: [Theme] { all.filter { !$0.isLight } }
+    static var light: [Theme] { all.filter(\.isLight) }
+
+    static func named(_ name: String) -> Theme? {
+        all.first { $0.name == name }
     }
 
     func color(_ token: String) -> Color {
@@ -30,7 +42,14 @@ extension Color {
     }
 }
 
+private struct ThemeKey: EnvironmentKey {
+    static let defaultValue = Theme.hive
+}
+
 extension EnvironmentValues {
-    /// The theme that matches the colour scheme.
-    var theme: Theme { Theme.resolved(for: colorScheme) }
+    /// The theme the person picked for the colour scheme on screen; `AppearanceRoot` sets it for every window.
+    var theme: Theme {
+        get { self[ThemeKey.self] }
+        set { self[ThemeKey.self] = newValue }
+    }
 }

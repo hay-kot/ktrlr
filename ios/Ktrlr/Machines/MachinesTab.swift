@@ -8,6 +8,7 @@ struct MachinesTab: View {
     var body: some View {
         NavigationStack {
             content
+                .themedList()
                 .navigationTitle("Machines")
                 .navigationBarTitleDisplayMode(.inline)
                 .linkCapsule()
@@ -34,6 +35,7 @@ struct MachinesTab: View {
                 } footer: {
                     Text("Add and remove machines on the desktop. The phone talks to the hub only; the hub reaches the rest.")
                 }
+                .themedRows()
             }
             .listStyle(.insetGrouped)
             .refreshable { await store.refresh() }

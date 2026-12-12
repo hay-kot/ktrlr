@@ -29,10 +29,10 @@ struct SessionScreen: View {
                 ContentUnavailableView("This session ended", systemImage: "terminal")
             }
         }
-        .background(isChat ? theme.color("background") : Theme.hive.color("background"))
+        .background(showsTerminal ? Theme.hive.color("background") : theme.color("background"))
         .navigationTitle(session?.name ?? "Session")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarColorScheme(isChat ? nil : .dark, for: .navigationBar)
+        .toolbarColorScheme(showsTerminal ? .dark : nil, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
         .toolbar {
             if isChat && chat.view?.inChatView == true {
@@ -48,6 +48,13 @@ struct SessionScreen: View {
             nav.sessionDisappeared(id)
             chat.close()
         }
+    }
+
+    /// The core draws terminals in hive dark whatever the app theme is, so a terminal sits on that ground in light and dark alike.
+    private var showsTerminal: Bool {
+        guard let session else { return false }
+        if case .terminal(let index) = effective(session) { return session.terminals.indices.contains(index) }
+        return false
     }
 
     private var isChat: Bool {
@@ -87,7 +94,6 @@ struct SessionScreen: View {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ContentUnavailableView("No terminal", systemImage: "terminal", description: Text(noTerminalReason(session)))
-                        .environment(\.colorScheme, .dark)
                 }
             }
         }
