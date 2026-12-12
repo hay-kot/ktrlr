@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.280] - 2026-12-12
+
 ### Notifications
 
 #### Improvements
@@ -17,7 +19,7 @@
 #### Improvements
 
 - A CSV or TSV table scrolls and moves by whole rows and columns: the top row and the first column shown never show cut in half, with a trackpad, a wheel, the scrollbar or the keys.
-- Sorting a large CSV or TSV table is faster and uses less memory: 10 million rows sort by a number column in under a second. A sort or filter asked for again while it builds no longer stays on "Sorting..." for ever.
+- Sorting a large CSV or TSV table is faster and uses less memory: 10 million rows sort by a number column in about 1.6 seconds, down from 4.2. A sort or filter asked for again while it builds no longer stays on "Sorting..." for ever.
 
 #### Fixes
 
