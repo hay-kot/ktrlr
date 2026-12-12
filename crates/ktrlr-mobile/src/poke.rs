@@ -24,6 +24,7 @@ impl CoreStreams for TcpCore {
             shutdown: Box::new(move || {
                 let _ = closer.shutdown(Shutdown::Both);
             }),
+            explain: None,
         })
     }
 }

@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### CLI
+
+#### Features
+
+- [CLI only] `ktrl core stdio` relays stdin and stdout to this machine's herdr-core in ktrlr's core session, so a client that reaches the machine over ssh, such as the iPhone app, can show its terminals. Try it: `ktrl core stdio`
+
 ## [0.1.288] - 2026-12-12
 
 ### Chats

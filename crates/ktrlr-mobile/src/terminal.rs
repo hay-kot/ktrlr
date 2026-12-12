@@ -190,6 +190,11 @@ pub struct Terminal {
 impl Terminal {
     /// Attaches to `address` and starts the actor. Blocks until the core answers the attach.
     pub fn open(core: Arc<Core>, address: &str, cols: u16, rows: u16, listener: Arc<dyn TerminalListener>) -> Result<Terminal, String> {
+        Terminal::open_leased(core, Arc::new(()), address, cols, rows, listener)
+    }
+
+    /// `open`, with something that must outlive the terminal: the hub's lease on the core channel, which closes the channel when it drops.
+    pub(crate) fn open_leased(core: Arc<Core>, lease: Arc<dyn std::any::Any + Send + Sync>, address: &str, cols: u16, rows: u16, listener: Arc<dyn TerminalListener>) -> Result<Terminal, String> {
         let (events, inbox) = mpsc::channel();
         let (ready_tx, ready) = mpsc::channel();
         let address = address.to_owned();
@@ -200,6 +205,7 @@ impl Terminal {
                 Ok(mut actor) => {
                     let _ = ready_tx.send(Ok(()));
                     actor.run(inbox);
+                    drop(lease);
                 }
                 Err(error) => {
                     let _ = ready_tx.send(Err(error));

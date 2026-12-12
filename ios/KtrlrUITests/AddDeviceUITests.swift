@@ -36,9 +36,8 @@ final class AddDeviceUITests: XCTestCase {
         return app
     }
 
-    func testAddTheDemoHubTrustItAndLandOnItsSessions() throws {
-        let hub = try hub()
-        continueAfterFailure = false
+    /// Adds the demo hub the way a person does: trust the host key, add the app's key to the hub, connect. Ends on the Sessions tab.
+    private func addTheDemoHub(_ hub: Hub) throws -> XCUIApplication {
         let app = launch([:])
 
         // First launch: nothing to show yet, and a way to start.
@@ -72,26 +71,40 @@ final class AddDeviceUITests: XCTestCase {
         try save(app, hub.shots, "trust-sheet.png")
         app.buttons["trust-confirm"].tap()
 
-        // The hub does not know the key yet: the form says so and keeps the key in reach.
+        // A hub that does not know the key yet refuses it: the form says so and keeps the key in reach. A hub that has the key from an
+        // earlier run (the app's key is kept across launches) lets the device in at once.
         let status = app.descendants(matching: .any)["add-device-status"]
-        XCTAssertTrue(status.waitForExistence(timeout: 60), "the refusal is explained")
-        XCTAssertTrue(status.label.contains("not on the hub yet"), status.label)
-        _ = scrollTo(app.buttons["copy-command"], in: app)
-        try save(app, hub.shots, "copy-key.png")
-        app.buttons["copy-key"].tap()
-        XCTAssertTrue(app.buttons["copy-key"].label.contains("Copied"), "Copy key says it copied")
-
-        // The person adds the key on the hub (here: the test appends it to the demo hub's file).
-        let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: hub.authorized))
-        try handle.seekToEnd()
-        try handle.write(contentsOf: Data((line + "\n").utf8))
-        try handle.close()
-
-        connect(app)
         let sessions = app.buttons["session-\(hub.session)"]
+        var refused = false
+        for _ in 0..<18 where !sessions.exists && !refused {
+            refused = status.waitForExistence(timeout: 5)
+        }
+        if refused {
+            XCTAssertTrue(status.label.contains("not on the hub yet"), status.label)
+            _ = scrollTo(app.buttons["copy-command"], in: app)
+            try save(app, hub.shots, "copy-key.png")
+            app.buttons["copy-key"].tap()
+            XCTAssertTrue(app.buttons["copy-key"].label.contains("Copied"), "Copy key says it copied")
+
+            // The person adds the key on the hub (here: the test appends it to the demo hub's file).
+            let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: hub.authorized))
+            try handle.seekToEnd()
+            try handle.write(contentsOf: Data((line + "\n").utf8))
+            try handle.close()
+
+            connect(app)
+        }
         XCTAssertTrue(sessions.waitForExistence(timeout: 90), "the demo sessions show on the Sessions tab")
         XCTAssertTrue(app.navigationBars["Sessions"].exists)
         try save(app, hub.shots, "add-device-sessions.png")
+
+        return app
+    }
+
+    func testAddTheDemoHubTrustItAndLandOnItsSessions() throws {
+        let hub = try hub()
+        continueAfterFailure = false
+        let app = try addTheDemoHub(hub)
 
         app.tabBars.buttons["Settings"].tap()
         let state = app.staticTexts["device-link-state"]
@@ -101,6 +114,35 @@ final class AddDeviceUITests: XCTestCase {
         try save(app, hub.shots, "settings-devices.png")
         XCTAssertTrue(app.buttons["settings-remove-device"].exists)
         XCTAssertTrue(app.buttons["settings-copy-key"].exists || app.staticTexts["Copy key again"].exists)
+    }
+
+    /// Opens the demo hub's terminal over ssh (the third exec channel, `ktrl core stdio`) and types into it.
+    /// Needs TEST_RUNNER_ADD_DEVICE_TERMINAL too: the name of the terminal the hub lists.
+    func testOpenTheDemoHubsTerminalOverSshAndTypeIntoIt() throws {
+        let hub = try hub()
+        guard let name = ProcessInfo.processInfo.environment["ADD_DEVICE_TERMINAL"] else { throw XCTSkip("needs TEST_RUNNER_ADD_DEVICE_TERMINAL") }
+        continueAfterFailure = false
+        let app = try addTheDemoHub(hub)
+
+        let row = app.buttons["terminal-\(name)"]
+        var swipes = 0
+        while !row.waitForExistence(timeout: 5) && swipes < 12 {
+            app.swipeUp()
+            swipes += 1
+        }
+        XCTAssertTrue(row.exists, "the hub's terminal is listed, and not faded")
+        XCTAssertTrue(row.isEnabled)
+        row.tap()
+
+        XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 30), "the terminal screen opens")
+        let terminal = app.descendants(matching: .any)["terminal"]
+        try waitForText("pick one", in: terminal)
+        terminal.tap()
+        let two = app.buttons["key-2"]
+        XCTAssertTrue(two.waitForExistence(timeout: 30), "the key row shows with the keyboard")
+        two.tap()
+        try waitForText("you picked 2", in: terminal)
+        try save(app, hub.shots, "ssh-terminal.png")
     }
 
     func testAChangedHostKeyBlocksWithNoWayToTrustIt() throws {
@@ -163,6 +205,12 @@ final class AddDeviceUITests: XCTestCase {
     private func waitFor(_ element: XCUIElement, _ predicate: String, _ message: String) throws {
         let expectation = expectation(for: NSPredicate(format: predicate), evaluatedWith: element)
         XCTAssertEqual(XCTWaiter().wait(for: [expectation], timeout: 60), .completed, message)
+    }
+
+    /// The terminal's visible text is its accessibility value; the wait ends when it holds the text.
+    private func waitForText(_ text: String, in terminal: XCUIElement) throws {
+        let holdsText = expectation(for: NSPredicate(format: "value CONTAINS %@", text), evaluatedWith: terminal)
+        XCTAssertEqual(XCTWaiter().wait(for: [holdsText], timeout: 60), .completed, "the terminal shows \(text)")
     }
 
     private func save(_ app: XCUIApplication, _ directory: String, _ name: String) throws {

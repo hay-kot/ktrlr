@@ -4,7 +4,7 @@
 #   scripts/ios-demo-hub             (or: just ios-demo-hub)
 #
 # Builds examples/demo_hub and ktrl, makes three scratch sessions and one question (a `ktrl ask`) in a scratch home, and serves
-# them over ssh on 127.0.0.1 with a made-up host key. In the app: Add a device, host 127.0.0.1, the port printed below, user demo.
+# them, and a made-up terminal (`bash demo-terminal.sh`) through `ktrl core stdio`, over ssh on 127.0.0.1 with a made-up host key. In the app: Add a device, host 127.0.0.1, the port printed below, user demo.
 # Trust the host key (the printed fingerprint is the one to expect), copy the app's key and append it to the printed authorized_keys
 # file, then connect. Ctrl-c stops the hub and its scratch daemon.
 #

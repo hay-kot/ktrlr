@@ -36,9 +36,6 @@ final class HubStore {
 
     var hasHub: Bool { client != nil }
 
-    /// Terminals need `ktrl core stdio` on the hub, which the ssh link does not use yet.
-    var terminalsSupported: Bool { !viaSsh }
-
     /// The pinned and offered host keys when the hub's key is not the one the person trusted. The link stays shut until the device is removed.
     var changedHostKey: (pinned: String, offered: HostKey)? {
         if case .hostKeyChanged(let pinned, let offered) = connectIssue { (pinned, offered) } else { nil }

@@ -59,6 +59,13 @@ pub(crate) fn pinned_hc() -> PathBuf {
     })
 }
 
+/// `hc connect` of the pinned herdr-core, in the app's core session: what `ktrl core stdio` runs for a client on another machine.
+pub fn core_connect_command() -> Command {
+    let mut command = Command::new(pinned_hc());
+    command.arg("connect").env("HC_SESSION", core_client::pin::session_name());
+    command
+}
+
 type Connect = Box<dyn Fn() -> Result<Arc<Core>, RpcError> + Send + Sync>;
 
 /// The pinned herdr-core, in the app's core session (`HC_SESSION`, from

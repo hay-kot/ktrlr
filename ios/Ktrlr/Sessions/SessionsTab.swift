@@ -94,17 +94,11 @@ struct SessionsTab: View {
             if !loose.isEmpty {
                 Section("Terminals") {
                     ForEach(loose, id: \.address) { terminal in
-                        if store.terminalsSupported {
-                            NavigationLink(value: LooseTerminalRef(address: terminal.address, name: terminal.name)) {
-                                LooseTerminalRow(terminal: terminal)
-                            }
-                            .accessibilityIdentifier("terminal-\(terminal.name)")
-                            .disabled(!store.canWrite)
-                        } else {
-                            LooseTerminalRow(terminal: terminal, note: "Terminals over ssh come next")
-                                .opacity(0.55)
-                                .accessibilityIdentifier("terminal-\(terminal.name)")
+                        NavigationLink(value: LooseTerminalRef(address: terminal.address, name: terminal.name)) {
+                            LooseTerminalRow(terminal: terminal)
                         }
+                        .accessibilityIdentifier("terminal-\(terminal.name)")
+                        .disabled(!store.canWrite)
                     }
                 }
                 .opacity(store.isLive ? 1 : 0.55)

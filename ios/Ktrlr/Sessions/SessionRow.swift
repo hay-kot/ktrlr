@@ -77,8 +77,6 @@ struct MachineChip: View {
 /// A terminal that no session owns.
 struct LooseTerminalRow: View {
     let terminal: LooseTerminal
-    /// Why the row cannot be opened, shown under the name.
-    var note: String?
 
     var body: some View {
         HStack(spacing: 12) {
@@ -87,11 +85,6 @@ struct LooseTerminalRow: View {
                 Text(terminal.name)
                     .font(.body.weight(.medium))
                     .lineLimit(1)
-                if let note {
-                    Text(note)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
             }
             Spacer(minLength: 8)
             if terminal.machine != "local" {

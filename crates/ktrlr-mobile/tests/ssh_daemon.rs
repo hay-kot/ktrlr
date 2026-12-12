@@ -2,59 +2,18 @@
 //! daemon. Each test waits on what the listener hears or the server counts, never on a sleep.
 
 mod support;
+use support::scripted_daemon::ScriptedDaemon;
 use support::ssh_server::{self, Exec, ExecResult, Running, Spec};
 
 use ktrlr_mobile::hub::{Hub, HubListener, HubOptions, LinkState};
 use ktrlr_mobile::model::Snapshot;
 use ktrlr_mobile::signer::{KeySigner, SoftwareSigner, authorized_keys_line};
 use ktrlr_mobile::ssh::{ConnectOutcome, ConnectStep, REMOTE_DAEMON_COMMAND, SshLinks, SshTarget};
-use ktrlr_proto::reply;
 use russh::kex;
-use serde_json::{Value, json};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
-
-/// The daemon's replies to the reads of a first snapshot, by method.
-fn answer(method: &str) -> Value {
-    match method {
-        "hello" => json!({"generation": ktrlr_proto::GENERATION, "version": "9.9.9", "methods": [], "features": []}),
-        "events.subscribe" => json!({"seq": 1, "snapshot": {"machine": "local"}}),
-        "session.list" => json!({"sessions": [{"id": "local/s-1", "name": "api work", "machine": "local", "kind": "code", "state": "active", "status": "working", "repo": "acme/api",
-            "tags": [], "updated_at": "2026-12-11T09:41:00Z", "terminals": []}], "machines": [{"name": "local", "state": "connected"}]}),
-        "machine.list" => json!({"machines": [{"name": "local", "link": "connected"}]}),
-        "terminal.list" => json!({"terminals": []}),
-        "ask.list" => json!({"asks": []}),
-        "notification.list" => json!({"notifications": []}),
-        other => panic!("unexpected call {other}"),
-    }
-}
-
-struct FakeDaemon;
-
-impl Exec for FakeDaemon {
-    fn exec(&self, command: &str) -> ExecResult {
-        assert_eq!(command, REMOTE_DAEMON_COMMAND, "the phone runs the one command the plan names");
-        let (ours, theirs) = tokio::io::duplex(64 * 1024);
-        let (read, mut write) = tokio::io::split(theirs);
-        tokio::spawn(async move {
-            let mut lines = BufReader::new(read).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                let request: Value = serde_json::from_str(&line).unwrap();
-                let result = answer(request["method"].as_str().unwrap());
-                let mut out = serde_json::to_vec(&reply(request["id"].clone(), Ok(result))).unwrap();
-                out.push(b'\n');
-                if write.write_all(&out).await.is_err() {
-                    return;
-                }
-            }
-        });
-        let (read, write) = tokio::io::split(ours);
-        ExecResult::Run(Box::new(read), Box::new(write))
-    }
-}
 
 /// Answers every exec with an exit status, as a shell does when the program is missing.
 struct NoKtrl;
@@ -83,7 +42,7 @@ async fn rig_with(kex: Option<Vec<kex::Name>>, exec: Arc<dyn Exec>, authorize_de
 }
 
 async fn rig() -> Rig {
-    rig_with(None, Arc::new(FakeDaemon), true).await
+    rig_with(None, Arc::new(ScriptedDaemon), true).await
 }
 
 impl Rig {
@@ -194,7 +153,7 @@ async fn a_changed_host_key_is_refused_before_any_credentials_are_sent() {
 
 #[tokio::test]
 async fn a_key_the_hub_does_not_know_is_refused_with_the_line_to_copy() {
-    let rig = rig_with(None, Arc::new(FakeDaemon), false).await;
+    let rig = rig_with(None, Arc::new(ScriptedDaemon), false).await;
     let (hub, _heard) = hub(rig.links(rig.pinned()));
     let outcome = hub.connect().await;
     let ConnectOutcome::KeyRefused { public_key_line } = outcome else { panic!("{outcome:?}") };
@@ -211,7 +170,7 @@ async fn the_hybrid_kex_is_used_when_the_hub_offers_it_and_the_next_best_when_it
         ("curve25519", vec![kex::CURVE25519, kex::EXTENSION_SUPPORT_AS_SERVER], "curve25519-sha256", false),
     ];
     for (label, offered, negotiated, post_quantum) in cases {
-        let rig = rig_with(Some(offered), Arc::new(FakeDaemon), true).await;
+        let rig = rig_with(Some(offered), Arc::new(ScriptedDaemon), true).await;
         let (hub, _heard) = hub(rig.links(rig.pinned()));
         let outcome = hub.connect().await;
         let ConnectOutcome::Connected { kex, post_quantum: pq, .. } = outcome else { panic!("{label}: {outcome:?}") };

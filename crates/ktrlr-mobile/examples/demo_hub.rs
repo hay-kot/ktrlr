@@ -1,10 +1,10 @@
 //! A made-up hub for the simulator: an ssh server on localhost with a made-up host key, serving `ktrl daemon stdio` of a scratch
-//! daemon. The app connects to it as to a real hub, so Add a device, the trust sheet and Needs you can run end to end.
+//! daemon and `ktrl core stdio` of the scratch core session, which holds one made-up terminal (a key menu) for the app to open. The app connects to it as to a real hub, so Add a device, the trust sheet and Needs you can run end to end.
 //!
 //!   demo_hub [--port N] [--home DIR] [--hc-session NAME] [--ktrl PATH] [--authorize 'ecdsa-sha2-nistp256 AAAA...']
 //!
 //! Defaults: a random port on 127.0.0.1, home /var/tmp/ktrlr-ios-demo-hub, core session ktrlr-demo-hub, `ktrl` from PATH
-//! (or KTRLR_DEMO_KTRL). The daemon runs with KTRLR_APP_HOME and KTRLR_HC_SESSION set to those, never your own, and exits with
+//! (or KTRLR_DEMO_KTRL), `hc` from KTRLR_HC or the app's pinned one. The daemon runs with KTRLR_APP_HOME and KTRLR_HC_SESSION set to those, never your own, and exits with
 //! this process. Keys that may log in: every `--authorize` line, the demo test key (`<home>/ssh/test-key.pkcs8`, made on first run), and
 //! whatever lines are in `<home>/ssh/authorized_keys`, read again at each attempt: append the key the app shows under "copy key".
 //! The host key is the same on every run; its fingerprint is printed. Ctrl-c stops it.
@@ -12,14 +12,16 @@
 #[path = "../tests/support/mod.rs"]
 mod support;
 
+use core_client::types::{Labels, RunSpec};
+use core_client::{ConnectOptions, Core};
 use ktrlr_mobile::signer::{SoftwareSigner, authorized_keys_line, public_key};
-use ktrlr_mobile::ssh::REMOTE_DAEMON_COMMAND;
+use ktrlr_mobile::ssh::{REMOTE_CORE_COMMAND, REMOTE_DAEMON_COMMAND};
 use russh::keys::ssh_key::PublicKey;
 use std::path::PathBuf;
-use std::process::Stdio;
 use std::sync::Arc;
+use std::time::Duration;
+use support::ktrl_process::KtrlProcess;
 use support::ssh_server::{self, Exec, ExecResult, Spec};
-use tokio::process::Command;
 
 /// The made-up host key's seed: it is public, and only this demo trusts it.
 const DEMO_HOST_SEED: u8 = 0x42;
@@ -28,37 +30,45 @@ fn flag(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|at| args.get(at + 1).cloned())
 }
 
-struct ScratchDaemon {
-    ktrl: String,
-    home: PathBuf,
-    hc_session: String,
+struct ScratchHub {
+    process: KtrlProcess,
 }
 
-impl Exec for ScratchDaemon {
+impl Exec for ScratchHub {
     fn exec(&self, command: &str) -> ExecResult {
-        if command != REMOTE_DAEMON_COMMAND {
-            return ExecResult::Exit { code: 127, stderr: format!("demo_hub only serves the app's ktrl daemon stdio, not {command:?}\n") };
+        match command {
+            REMOTE_DAEMON_COMMAND => self.process.run(&["daemon", "stdio"]),
+            REMOTE_CORE_COMMAND => self.process.run(&["core", "stdio"]),
+            other => ExecResult::Exit { code: 127, stderr: format!("demo_hub only serves the app's ktrl daemon stdio and ktrl core stdio, not {other:?}\n") },
         }
-        let child = Command::new(&self.ktrl)
-            .args(["daemon", "stdio"])
-            .env("KTRLR_APP_HOME", &self.home)
-            .env("KTRLR_HC_SESSION", &self.hc_session)
-            .env("KTRLR_DAEMON_EXIT_WITH", std::process::id().to_string())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn();
-        match child {
-            Ok(mut child) => {
-                let stdin = child.stdin.take().unwrap();
-                let stdout = child.stdout.take().unwrap();
-                tokio::spawn(async move {
-                    let _ = child.wait().await;
-                });
-                ExecResult::Run(Box::new(stdout), Box::new(stdin))
-            }
-            Err(error) => ExecResult::Exit { code: 127, stderr: format!("cannot start {}: {error}\n", self.ktrl) },
-        }
+    }
+}
+
+/// A made-up terminal in the scratch core session, for the app to open: a menu that takes one key and says what it got.
+const DEMO_TERMINAL: &str = r#"
+printf 'demo-hub terminal\n\n1. Review the diff\n2. Run the tests\n3. Ship it\n\npick one: '
+while read -r -n1 choice; do
+  printf '\nyou picked %s\n\npick one: ' "$choice"
+done
+"#;
+
+/// The terminal's script file, so the core names it "bash demo-terminal.sh".
+const DEMO_TERMINAL_FILE: &str = "demo-terminal.sh";
+
+/// Starts the demo terminal when the scratch session has none, as a scratch core client that ends again at once: the terminal lives in the core.
+fn start_demo_terminal(hc: &std::path::Path, session: &str, home: &std::path::Path) {
+    let script = home.join(DEMO_TERMINAL_FILE);
+    std::fs::write(&script, DEMO_TERMINAL).expect("the demo terminal's script is written");
+    let mut command = std::process::Command::new(hc);
+    command.env("HC_SESSION", session);
+    let core =
+        Core::connect(command, ConnectOptions { hello_timeout: Some(Duration::from_secs(60)) }).expect("the scratch core answers (run the ktrlr app once to unpack herdr-core, or set KTRLR_HC)");
+    let mut labels = Labels::new();
+    labels.insert("ktrlr.demo".into(), "hub-terminal".into());
+    if core.list(&labels, false).expect("the scratch core lists its terminals").is_empty() {
+        let mut spec = RunSpec::new(vec!["bash".into(), script.display().to_string()]);
+        spec.labels = labels;
+        core.run(&spec).expect("the demo terminal starts");
     }
 }
 
@@ -68,6 +78,18 @@ async fn main() {
     let home = PathBuf::from(flag(&args, "--home").unwrap_or_else(|| "/var/tmp/ktrlr-ios-demo-hub".into()));
     let hc_session = flag(&args, "--hc-session").unwrap_or_else(|| "ktrlr-demo-hub".into());
     let ktrl = flag(&args, "--ktrl").or_else(|| std::env::var("KTRLR_DEMO_KTRL").ok()).unwrap_or_else(|| "ktrl".into());
+    let hc = std::env::var_os("KTRLR_HC").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").expect("HOME is set")).join(".local/share/ktrlr/bin/hc"));
+    let app_home = home.join("app");
+    let process = KtrlProcess {
+        ktrl: ktrl.into(),
+        env: vec![
+            ("KTRLR_APP_HOME", app_home.into_os_string()),
+            ("KTRLR_HC_SESSION", hc_session.clone().into()),
+            ("KTRLR_HC", hc.clone().into_os_string()),
+            ("KTRLR_DAEMON_EXIT_WITH", std::process::id().to_string().into()),
+        ],
+        ended: Default::default(),
+    };
     let ssh_dir = home.join("ssh");
     std::fs::create_dir_all(&ssh_dir).expect("the demo home is writable");
 
@@ -89,8 +111,9 @@ async fn main() {
         std::fs::write(&authorized_file, "").expect("authorized_keys is written");
     }
 
+    start_demo_terminal(&hc, &hc_session, &home);
     let host_key = ssh_server::host_key(DEMO_HOST_SEED);
-    let spec = Spec { host_key: host_key.clone(), authorized, authorized_file: Some(authorized_file.clone()), kex: None, exec: Arc::new(ScratchDaemon { ktrl, home: home.join("app"), hc_session }) };
+    let spec = Spec { host_key: host_key.clone(), authorized, authorized_file: Some(authorized_file.clone()), kex: None, exec: Arc::new(ScratchHub { process }) };
     let bind = format!("127.0.0.1:{}", flag(&args, "--port").unwrap_or_else(|| "0".into()));
     let server = ssh_server::start(spec, &bind).await;
 

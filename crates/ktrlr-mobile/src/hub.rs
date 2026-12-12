@@ -76,16 +76,24 @@ impl Default for HubOptions {
     }
 }
 
-struct CoreLink {
-    core: Arc<Core>,
-    shutdown: Option<Box<dyn FnOnce() + Send>>,
+/// The terminal channel to the hub's core. Each open terminal holds the lease, and the hub only a `Weak`, so the channel closes when
+/// its last terminal does (or at `stop`, or when the core ends it) and the next terminal opens a new one.
+pub(crate) struct CoreLease {
+    pub(crate) core: Arc<Core>,
+    shutdown: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
-impl CoreLink {
-    fn close(mut self) {
-        if let Some(shutdown) = self.shutdown.take() {
+impl CoreLease {
+    fn close(&self) {
+        if let Some(shutdown) = self.shutdown.lock().unwrap().take() {
             shutdown();
         }
+    }
+}
+
+impl Drop for CoreLease {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
@@ -104,7 +112,7 @@ pub(crate) struct Inner {
     state: Mutex<State>,
     wake: Notify,
     evidence: Mutex<Evidence>,
-    core: Mutex<Option<CoreLink>>,
+    core: Mutex<std::sync::Weak<CoreLease>>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     pub(crate) conversations: crate::conversation::Registry,
 }
@@ -130,7 +138,7 @@ impl Hub {
             state: Mutex::new(state),
             wake: Notify::new(),
             evidence: Mutex::new(Evidence::default()),
-            core: Mutex::new(None),
+            core: Mutex::new(std::sync::Weak::new()),
             task: Mutex::new(None),
             conversations: Default::default(),
         };
@@ -183,8 +191,8 @@ impl Hub {
         }
         let inner = self.inner.clone();
         let terminal = tokio::task::spawn_blocking(move || {
-            let core = inner.core_link()?;
-            Terminal::open(core, &address, cols, rows, listener).map_err(|message| HubError::Failed { kind: "unavailable".into(), message })
+            let lease = inner.core_link()?;
+            Terminal::open_leased(lease.core.clone(), lease, &address, cols, rows, listener).map_err(|message| HubError::Failed { kind: "unavailable".into(), message })
         })
         .await
         .map_err(|e| HubError::unavailable(e.to_string()))??;
@@ -226,8 +234,8 @@ impl Inner {
         if let Some(task) = self.task.lock().unwrap().take() {
             task.abort();
         }
-        if let Some(core) = self.core.lock().unwrap().take() {
-            core.close();
+        if let Some(lease) = self.core.lock().unwrap().upgrade() {
+            lease.close();
         }
         self.state.lock().unwrap().client = None;
         if notify {
@@ -256,24 +264,26 @@ impl Inner {
         self.listener.on_snapshot(snapshot);
     }
 
-    fn core_link(&self) -> Result<Arc<Core>, HubError> {
+    fn core_link(&self) -> Result<Arc<CoreLease>, HubError> {
         let mut slot = self.core.lock().unwrap();
-        if let Some(link) = slot.as_ref().filter(|link| !link.core.is_closed()) {
-            return Ok(link.core.clone());
+        if let Some(lease) = slot.upgrade().filter(|lease| !lease.core.is_closed()) {
+            return Ok(lease);
         }
-        if let Some(old) = slot.take() {
+        if let Some(old) = slot.upgrade() {
             old.close();
         }
         let cores = self.cores.as_ref().ok_or_else(|| HubError::Failed { kind: "unsupported".into(), message: "this hub link has no terminal channel".into() })?;
-        let CoreStream { reader, writer, shutdown } = cores.open().map_err(|e| HubError::unavailable(format!("cannot reach the hub's terminals: {e}")))?;
+        let CoreStream { reader, writer, shutdown, explain } = cores.open().map_err(|e| HubError::unavailable(format!("cannot reach the hub's terminals: {e}")))?;
         match Core::connect_stream(reader, writer, ConnectOptions { hello_timeout: Some(Duration::from_secs(15)) }) {
             Ok(core) => {
-                *slot = Some(CoreLink { core: core.clone(), shutdown: Some(shutdown) });
-                Ok(core)
+                let lease = Arc::new(CoreLease { core, shutdown: Mutex::new(Some(shutdown)) });
+                *slot = Arc::downgrade(&lease);
+                Ok(lease)
             }
             Err(error) => {
+                let why = explain.map(|explain| explain()).filter(|why| !why.is_empty()).map_or_else(|| error.to_string(), |why| format!("{why} ({error})"));
                 shutdown();
-                Err(HubError::unavailable(format!("the hub's terminals did not answer: {error}")))
+                Err(HubError::unavailable(format!("the hub's terminals did not answer: {why}")))
             }
         }
     }

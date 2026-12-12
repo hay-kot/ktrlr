@@ -81,7 +81,6 @@ final class HubStoreTests: XCTestCase {
             hub.listener = listener
             return hub
         }
-        XCTAssertFalse(store.terminalsSupported)
         store.start()
         await flush()
         while hub.connects == 0 { await Task.yield() }

@@ -7,7 +7,7 @@
 use crate::hub::{Hub, HubListener, HubOptions};
 use crate::rpc::RpcClient;
 use crate::signer::{KeySigner, KeySignerAuth, public_key};
-use crate::transport::{BoxWrite, Link, LinkFactory, Transport};
+use crate::transport::{BoxWrite, CoreStream, CoreStreams, Link, LinkFactory, Transport};
 use russh::client::{self, Handle, Handler, Msg};
 use russh::keys::PublicKeyOrCertificate;
 use russh::keys::ssh_key::{Algorithm, HashAlg, PublicKey};
@@ -20,7 +20,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
-use tokio::io::{AsyncWrite, AsyncWriteExt, DuplexStream};
+use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream};
 use tokio::net::TcpStream;
 use tokio::sync::watch;
 use tokio::time::timeout;
@@ -37,10 +37,21 @@ const KEX_ORDER: &[kex::Name] = &[
     kex::EXTENSION_OPENSSH_STRICT_KEX_AS_CLIENT,
 ];
 
-/// The command each channel runs. sshd hands it to the login shell, which may not be POSIX (fish), so `sh` runs the script. It finds
+macro_rules! remote_ktrl {
+    ($($subcommand:literal)+) => {
+        concat!(
+            r#"sh -c 'k="$HOME/.local/share/ktrlr/bin/ktrl"; [ -x "$k" ] || k=$(ls -1t "$HOME"/.local/share/ktrlr/bin/ktrl-* 2>/dev/null | head -n 1); [ -x "$k" ] || k="$HOME/.local/bin/ktrl"; [ -x "$k" ] || k=$(command -v ktrl) || { echo "ktrl is not installed on this machine" >&2; exit 127; }; exec "$k" "#,
+            $($subcommand,)+ "'"
+        )
+    };
+}
+
+/// The command of each RPC channel (`ktrl daemon stdio`). sshd hands it to the login shell, which may not be POSIX (fish), so `sh` runs the script. It finds
 /// `ktrl` where the desktop puts it (`~/.local/share/ktrlr/bin`, unversioned or the newest `ktrl-<version>`), then the link in
 /// `~/.local/bin`, then PATH, and exits 127 when there is none.
-pub const REMOTE_DAEMON_COMMAND: &str = r#"sh -c 'k="$HOME/.local/share/ktrlr/bin/ktrl"; [ -x "$k" ] || k=$(ls -1t "$HOME"/.local/share/ktrlr/bin/ktrl-* 2>/dev/null | head -n 1); [ -x "$k" ] || k="$HOME/.local/bin/ktrl"; [ -x "$k" ] || k=$(command -v ktrl) || { echo "ktrl is not installed on this machine" >&2; exit 127; }; exec "$k" daemon stdio'"#;
+pub const REMOTE_DAEMON_COMMAND: &str = remote_ktrl!("daemon stdio");
+/// The terminal channel's command (`ktrl core stdio`), found the same way.
+pub const REMOTE_CORE_COMMAND: &str = remote_ktrl!("core stdio");
 
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(10);
 const TCP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -302,6 +313,25 @@ impl SshSession {
 
     /// Runs `command` on a new channel. The link is the command's stdin and stdout; `ExecReport` says how it ended.
     pub async fn open_exec(&self, command: &str) -> io::Result<(Link, Arc<ExecReport>)> {
+        let ExecParts { source, writer, half, report } = self.open_channel(command).await?;
+        Ok((Link { read: Box::new(source), write: Box::new(ExecWrite { writer, _close: CloseOnDrop::new(half) }) as BoxWrite }, report))
+    }
+
+    /// Runs `command` on a new channel as blocking streams, for core-client's threads, with the closer that ends it from outside.
+    async fn open_core_stream(&self, command: &str) -> io::Result<(CoreStream, Arc<ExecReport>)> {
+        let runtime = tokio::runtime::Handle::current();
+        let ExecParts { source, writer, half, report } = self.open_channel(command).await?;
+        let closer = CloseOnDrop::new(half.clone());
+        let stream = CoreStream {
+            reader: Box::new(BlockingRead { runtime: runtime.clone(), source }),
+            writer: Box::new(BlockingWrite { runtime, writer, _close: CloseOnDrop::new(half) }),
+            shutdown: Box::new(move || drop(closer)),
+            explain: None,
+        };
+        Ok((stream, report))
+    }
+
+    async fn open_channel(&self, command: &str) -> io::Result<ExecParts> {
         let channel = timeout(EXEC_TIMEOUT, self.handle.channel_open_session())
             .await
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "the hub did not open a channel in time"))?
@@ -312,8 +342,15 @@ impl SshSession {
         let report = Arc::new(ExecReport::new());
         tokio::spawn(pump(read, sink, report.clone()));
         let writer: Pin<Box<dyn AsyncWrite + Send>> = Box::pin(write.make_writer());
-        Ok((Link { read: Box::new(source), write: Box::new(ExecWrite { writer, _close: CloseOnDrop(Some(write)) }) as BoxWrite }, report))
+        Ok(ExecParts { source, writer, half: Arc::new(write), report })
     }
+}
+
+struct ExecParts {
+    source: DuplexStream,
+    writer: Pin<Box<dyn AsyncWrite + Send>>,
+    half: Arc<ChannelWriteHalf<Msg>>,
+    report: Arc<ExecReport>,
 }
 
 /// How a channel's command ended, for the error a person reads when a link fails.
@@ -392,16 +429,53 @@ async fn pump(mut read: ChannelReadHalf, mut sink: DuplexStream, report: Arc<Exe
     report.finished.send_replace(true);
 }
 
-/// Closes the channel when the link's writer goes away, so a dropped RPC client does not leave its command running.
-struct CloseOnDrop(Option<ChannelWriteHalf<Msg>>);
+/// Closes the channel when the last handle on it goes away, so a dropped RPC client or a closed terminal channel does not leave its
+/// command running. It holds the runtime because the drop can come from any thread, such as core-client's writer thread.
+struct CloseOnDrop {
+    half: Arc<ChannelWriteHalf<Msg>>,
+    runtime: tokio::runtime::Handle,
+}
+
+impl CloseOnDrop {
+    fn new(half: Arc<ChannelWriteHalf<Msg>>) -> CloseOnDrop {
+        CloseOnDrop { half, runtime: tokio::runtime::Handle::current() }
+    }
+}
 
 impl Drop for CloseOnDrop {
     fn drop(&mut self) {
-        if let (Some(half), Ok(runtime)) = (self.0.take(), tokio::runtime::Handle::try_current()) {
-            runtime.spawn(async move {
-                let _ = half.close().await;
-            });
-        }
+        let half = self.half.clone();
+        self.runtime.spawn(async move {
+            let _ = half.close().await;
+        });
+    }
+}
+
+/// An exec channel as blocking `Read`, for threads that are not in the runtime.
+struct BlockingRead {
+    runtime: tokio::runtime::Handle,
+    source: DuplexStream,
+}
+
+impl io::Read for BlockingRead {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.runtime.block_on(self.source.read(buf))
+    }
+}
+
+struct BlockingWrite {
+    runtime: tokio::runtime::Handle,
+    writer: Pin<Box<dyn AsyncWrite + Send>>,
+    _close: CloseOnDrop,
+}
+
+impl io::Write for BlockingWrite {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.runtime.block_on(self.writer.write(buf))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.runtime.block_on(self.writer.flush())
     }
 }
 
@@ -539,6 +613,47 @@ impl LinkFactory for SshLinks {
     }
 }
 
+/// The terminal channel: a third exec channel, `ktrl core stdio`, on the live session. The hub opens it on a blocking thread, on first terminal.
+impl CoreStreams for SshLinks {
+    fn open(&self) -> io::Result<CoreStream> {
+        let runtime = tokio::runtime::Handle::try_current().map_err(io::Error::other)?;
+        let explain_runtime = runtime.clone();
+        runtime.block_on(async {
+            let session = self.live().await.map_err(|outcome| io::Error::other(outcome.describe()))?;
+            match session.open_core_stream(REMOTE_CORE_COMMAND).await {
+                Ok((mut stream, report)) => {
+                    stream.explain = Some(Box::new(move || explain_exit(&explain_runtime, &report)));
+                    Ok(stream)
+                }
+                Err(error) => {
+                    self.forget(&session).await;
+                    Err(error)
+                }
+            }
+        })
+    }
+}
+
+/// What a channel that ended early says about why: its stderr and exit status, once they have arrived. Empty when it said nothing.
+fn explain_exit(runtime: &tokio::runtime::Handle, report: &ExecReport) -> String {
+    runtime.block_on(async {
+        let _ = timeout(EXIT_STATUS_WAIT, report.finished()).await;
+    });
+    let stderr = report.stderr();
+    match (report.exit_status(), stderr.is_empty()) {
+        (Some(127), _) => {
+            if stderr.is_empty() {
+                "ktrl is not installed on the hub".into()
+            } else {
+                stderr
+            }
+        }
+        (Some(code), true) => format!("ktrl core stdio exited with {code}; the hub's ktrl may be too old for terminals"),
+        (Some(code), false) => format!("ktrl core stdio exited with {code}: {stderr}"),
+        (None, _) => stderr,
+    }
+}
+
 /// Opens a channel on a session that has just authenticated and says hello to the daemon on it. This is what separates a hub that
 /// is up from one that has no `ktrl` (or one this app cannot talk to).
 pub async fn preflight(session: &Arc<SshSession>) -> Result<(), ConnectOutcome> {
@@ -585,7 +700,7 @@ pub async fn connect(links: &SshLinks) -> ConnectOutcome {
 impl Hub {
     /// A hub over ssh links the caller built, with its own timing: the tests use it to retry at once.
     pub fn over_ssh_with(links: Arc<SshLinks>, listener: Arc<dyn HubListener>, cache: Option<PathBuf>, options: HubOptions) -> Arc<Hub> {
-        let hub = Hub::new_with(links.clone(), None, listener, cache, options);
+        let hub = Hub::new_with(links.clone(), Some(links.clone()), listener, cache, options);
         hub.ssh.set(links).ok().expect("a new hub has no ssh link yet");
         hub
     }
@@ -594,7 +709,7 @@ impl Hub {
 #[uniffi::export]
 impl Hub {
     /// A hub over ssh to `config`'s host. Nothing connects until `connect`. `cache_path` is where the last snapshot persists.
-    /// Terminals need `ktrl core stdio` on the hub (slice 4) and are unsupported on this hub until then.
+    /// Terminals open a third exec channel running `ktrl core stdio` when the first one is opened, and close it with the last.
     #[uniffi::constructor]
     pub fn over_ssh(config: DeviceConfig, signer: Arc<dyn KeySigner>, cache_path: Option<String>, listener: Arc<dyn HubListener>) -> Arc<Hub> {
         Hub::over_ssh_with(Arc::new(SshLinks::new(SshTarget::from(&config), signer)), listener, cache_path.map(PathBuf::from), HubOptions::default())

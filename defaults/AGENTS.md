@@ -4271,6 +4271,11 @@ unavailable (exit 5) with the reason and both paths.
   it always lists `op_search` (find any op by words or name, with its input
   schema) and `op_call` (call any op by name), so every op is one search away.
   `ktrl ops` prints every op with its schemas.
+- `ktrl core stdio` relays stdin and stdout to this machine's herdr-core
+  (`hc connect`, the framed protocol) in ktrlr's core session, honouring
+  `KTRLR_HC` and `KTRLR_HC_SESSION`. It ends when either side closes. The
+  iPhone app runs it as a second exec channel over ssh to show terminals; it
+  adds no op and the daemon is not involved.
 - `ktrl daemon status`, `ktrl daemon stop`. The daemon writes `daemon.log`
   in its data folder (`ktrl daemon paths` names it) as plain text: failed,
   refused and slow ops, session and run starts and ends, plugin changes,

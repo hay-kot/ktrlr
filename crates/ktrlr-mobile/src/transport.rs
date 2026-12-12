@@ -67,6 +67,8 @@ pub struct CoreStream {
     pub writer: Box<dyn io::Write + Send>,
     /// Ends the stream so a reader blocked on it returns.
     pub shutdown: Box<dyn FnOnce() + Send>,
+    /// Why the channel ended early (the hub's stderr and exit status), asked for when the handshake fails. Blocking.
+    pub explain: Option<Box<dyn FnOnce() -> String + Send>>,
 }
 
 /// Opens the terminal channel to the hub's core. Blocking: the hub calls it on a blocking thread.
