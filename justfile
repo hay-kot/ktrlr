@@ -121,11 +121,14 @@ pre-release: test docs-check
 # `cargo +toolchain` also wins over RUSTUP_TOOLCHAIN. Never `fmt --all`: that reaches the excluded vendor crates.
 rustfmt_toolchain := "1.100.1"
 
+# The iOS core is outside the workspace, so `cargo fmt` skips it and it gets a call of its own.
 fmt: git-setup
     {{cargo}} +{{rustfmt_toolchain}} fmt
+    {{cargo}} +{{rustfmt_toolchain}} fmt --manifest-path crates/ktrlr-mobile/Cargo.toml
 
 fmt-check: git-setup
     {{cargo}} +{{rustfmt_toolchain}} fmt --check
+    {{cargo}} +{{rustfmt_toolchain}} fmt --check --manifest-path crates/ktrlr-mobile/Cargo.toml
 
 build: git-setup
     {{cargo}} build --locked --workspace
@@ -260,7 +263,15 @@ cloud-image tag="ktrlr-cloud:dev":
 # The iOS core's Rust tests. The crate has its own workspace, so `just test` does not run them.
 [unix]
 mobile-test: git-setup
+    # tests/ssh_terminal.rs runs the repo's ktrl (core stdio), which just trim deletes.
+    {{cargo}} build -p ktrl
     {{cargo}} test --manifest-path crates/ktrlr-mobile/Cargo.toml
+
+# Regenerates the Swift status and theme tables in ios/Ktrlr/Generated from src/status.rs and src/settings.rs (scripts/ios-tables).
+# The tests swift_status_table_is_current and swift_theme_table_is_current fail when the checked-in files are stale.
+[unix]
+ios-tables:
+    sh scripts/ios-tables
 
 # Builds the Rust core for iOS and packages the xcframework and Swift bindings in ios/KtrlrCore (scripts/ios-core).
 [unix]
@@ -272,15 +283,20 @@ ios-core:
 ios-project:
     cd ios && xcodegen generate
 
-# Builds the iOS app for the simulator into ios/build. Run `just ios-core` first.
+# Builds the iOS app for the simulator into ios/build. Run `just ios-core` first. KTRLR_SIM picks the simulator (UDID or name).
 [unix]
 ios-build:
-    {{nice}} xcodebuild build -project ios/Ktrlr.xcodeproj -scheme Ktrlr -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -derivedDataPath ios/build
+    {{nice}} xcodebuild build -project ios/Ktrlr.xcodeproj -scheme Ktrlr -destination "$(sh scripts/ios-sim destination)" -derivedDataPath ios/build
 
-# Runs the iOS unit tests on the simulator. Run `just ios-core` first.
+# Runs the iOS unit tests on the simulator. Run `just ios-core` first. KTRLR_SIM picks the simulator (UDID or name).
 [unix]
 ios-test:
-    {{nice}} xcodebuild test -project ios/Ktrlr.xcodeproj -scheme Ktrlr -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -derivedDataPath ios/build
+    {{nice}} xcodebuild test -project ios/Ktrlr.xcodeproj -scheme Ktrlr -destination "$(sh scripts/ios-sim destination)" -derivedDataPath ios/build
+
+# Builds, signs and installs the app on a paired iPhone (scripts/ios-device). Needs your team ID in KTRLR_IOS_TEAM or ios/.team.
+[unix]
+ios-device:
+    sh scripts/ios-device
 
 # The poke build: builds the core and the app, then runs the app on the simulator against your local hub through a localhost
 # bridge. Typing goes into the real terminal. ctrl-c stops the bridge (scripts/ios-poke).
@@ -288,7 +304,12 @@ ios-test:
 ios-poke:
     sh scripts/ios-poke
 
-# Launches the built app on the iPhone 17 Pro simulator and saves a screenshot (default /var/tmp/ktrlr-ios-<screen>.png).
+# A made-up ssh hub on 127.0.0.1 with scratch sessions, for trying Add a device in the simulator (scripts/ios-demo-hub). ctrl-c stops it.
+[unix]
+ios-demo-hub:
+    sh scripts/ios-demo-hub
+
+# Launches the built app on the iPhone 17 Pro simulator (KTRLR_SIM overrides) and saves a screenshot (default /var/tmp/ktrlr-ios-<screen>.png).
 # The simulator stays booted; `xcrun simctl shutdown booted` stops it. Run `just ios-build` first.
 [unix]
 ios-shot screen="tabs" out="":

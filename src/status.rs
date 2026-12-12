@@ -751,6 +751,41 @@ mod tests {
         assert_eq!(PrState::parse("open", "approved"), Some(PrState::Open));
     }
 
+    /// The status words of every family as the iOS app reads them (`ios/Ktrlr/Generated/StatusTable.swift`).
+    fn render_swift_status_table() -> String {
+        use crate::swift_gen::{header, quote};
+        let spec = spec();
+        let mut out = header("src/status.rs", "swift_status_table_is_current");
+        out.push_str(
+            "\nstruct StatusEntry: Sendable {\n    let word: String\n    /// The theme token its mark is drawn in.\n    let token: String\n    let label: String?\n    let tone: String?\n    let rank: Int?\n}\n\nenum StatusTable {\n",
+        );
+        for (family, entries) in spec.as_object().unwrap() {
+            out.push_str(&format!("    static let {family}: [String: StatusEntry] = [\n"));
+            for (word, entry) in entries.as_object().unwrap() {
+                let text = |key: &str| entry.get(key).and_then(|v| v.as_str()).map_or("nil".to_owned(), quote);
+                let rank = entry.get("rank").and_then(|v| v.as_u64()).map_or("nil".to_owned(), |r| r.to_string());
+                out.push_str(&format!("        {}: StatusEntry(word: {}, token: {}, label: {}, tone: {}, rank: {rank}),\n", quote(word), quote(word), text("token"), text("label"), text("tone")));
+            }
+            out.push_str("    ]\n");
+        }
+        let agent_words = ["working", "blocked", "error", "done", "idle"].map(|word| (word, AgentStatus::parse(word).unwrap().as_str()));
+        out.push_str("\n    /// An agent's status word from the daemon and the status it shows as (`AgentStatus::parse`): an error needs the person like a block.\n    static let agentWords: [String: String] = [\n");
+        for (word, status) in agent_words {
+            out.push_str(&format!("        {}: {},\n", quote(word), quote(status)));
+        }
+        out.push_str("    ]\n\n    /// A machine's link state word from `machine.list` and the link it shows as (`Link::parse`): every state but connecting and connected is offline.\n    static let linkWords: [String: String] = [\n");
+        for word in ["connecting", "connected", "offline", "incompatible", "identity_changed", "needs_login", "host_key", "not_installed"] {
+            out.push_str(&format!("        {}: {},\n", quote(word), quote(Link::parse(word).as_str())));
+        }
+        out.push_str("    ]\n}\n");
+        out
+    }
+
+    #[test]
+    fn swift_status_table_is_current() {
+        crate::swift_gen::assert_current("ios/Ktrlr/Generated/StatusTable.swift", &render_swift_status_table());
+    }
+
     #[test]
     fn the_mod_table_has_every_family_and_word() {
         let spec = spec();

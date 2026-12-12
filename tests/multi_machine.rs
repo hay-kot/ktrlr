@@ -386,6 +386,7 @@ const DISK_AND_PROCESS: &[(&str, &str)] = &[
     ("src/renames.rs", "home-only: rewrites the app home's own layouts and layout clicks after a rename, with a backup beside them"),
     ("src/process_cwd.rs", "home-only: cwd of a local terminal's process"),
     ("src/programs.rs", "app state: programs.json"),
+    ("src/swift_gen.rs", "test-only: checks (and under KTRLR_UPDATE_SWIFT rewrites) the generated Swift tables in this checkout's ios/"),
     ("src/record.rs", "home-only: records this window"),
     ("src/remote_shell.rs", "home-only: scratch shells for tests of remote terminals"),
     ("src/settings.rs", "app state: settings, themes, fonts"),

@@ -86,6 +86,8 @@ mod sound;
 mod spawn;
 mod sprites;
 mod status;
+#[cfg(test)]
+mod swift_gen;
 mod tab_label;
 mod tasks_view;
 mod terminal;
