@@ -88,6 +88,8 @@ ktrl session ship login-limit --reset
 
 Edits to `daemon.json` apply at once.
 
+To change one session's settings in the app, right-click the session (or click its ⋮) and pick **Ship settings...**. Each change applies at once and marks the key **This session**. **Use defaults** drops the session's own keys.
+
 ### Open the pull request
 
 With `open` on `ask` or `auto`, the branch picker shows **Open pull request** under Push and Catch up. It is faded, with the reason, until the branch is committed and pushed. Click it to open the dialog:

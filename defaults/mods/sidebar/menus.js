@@ -1,6 +1,6 @@
 import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { agents, closeOverlay, daemonCall, daemonMachines, keys, machines, notify, props, run, shared, spaces, window, shell, SectionLabel } from "ktrlr";
+import { agents, closeOverlay, daemonCall, daemonMachines, keys, machines, notify, openOverlay, props, run, shared, spaces, window, shell, SectionLabel } from "ktrlr";
 import { formatShortcut } from "ktrlr-ui";
 import { coreMachines, PALETTE, markFill } from "./spaces.js";
 import { canAuto, groupedSections, isAuto, moveSection, moveTarget, sidebarSections, toggleAuto, toggleSection } from "./sections.js";
@@ -207,6 +207,7 @@ export class SidebarMenu {
         ? { label: "Unpin", icon: "pin-off", action: () => { closeOverlay(props().overlay); run("pin.remove", { session: id }); } }
         : { label: "Pin", icon: "pin", action: () => { closeOverlay(props().overlay); run("pin.add", { session: id }); } }] : []),
       ...this.switchItem(),
+      ...this.shipItem(),
       ...this.actionItems(),
       ...lifecycleItems(this.sessionState(), command, this.options.chat === true, this.refuses()),
       this.reopenItem(),
@@ -221,6 +222,17 @@ export class SidebarMenu {
     if (!state || ["creating", "failed"].includes(state) || this.refuses().includes("session.switch")) return [];
     const disabled = state === "active" ? undefined : "Start the session first";
     return [{ label: "Switch agent...", icon: "arrow-left-right", command: "session.switch", disabled, action: () => { closeOverlay(props().overlay); run("session.switch", { session: id }); } }];
+  }
+
+  // How ktrlr opens and watches the session's pull request (the ship-settings dialog). Sessions only: a chat has no branch.
+  shipItem() {
+    const { space: id } = this.options;
+    const state = this.sessionState();
+    if (!state || this.options.chat === true || ["creating", "failed"].includes(state)) return [];
+    return [{ label: "Ship settings...", icon: "git-merge", action: () => {
+      closeOverlay(props().overlay);
+      openOverlay({ mod: "ship-settings", kind: "dialog", props: { session: id } });
+    } }];
   }
 
   // The app's browser-style undo for a close (tab.reopen), faded while nothing was closed.

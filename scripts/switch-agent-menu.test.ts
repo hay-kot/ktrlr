@@ -15,7 +15,7 @@ async function sidebarMenu(options: Record<string, unknown>) {
   const bindings: Record<string, unknown> = {
     div: () => ({}), image: () => ({}), svg: () => ({}), shell: () => shellStub(), h_flex: () => ({}), v_flex: () => ({}), ScrollHandle: {},
     agents: () => [], closeOverlay() {}, shared: () => null, daemonCall: async () => ({ ok: true, result: { actions: [] } }), keys: () => [], machines: () => [], props: () => ({}),
-    run: (...args: unknown[]) => ran.push(args), spaces: () => [], window: () => ({ platform: "linux" }),
+    run: (...args: unknown[]) => ran.push(args), openOverlay: (o: unknown) => ran.push(["openOverlay", o]), spaces: () => [], window: () => ({ platform: "linux" }),
     coreMachines: async () => [], PALETTE: [], markFill: () => "",
     formatShortcut: (await loadUi()).formatShortcut,
     moveSection() {}, moveTarget: () => null, sidebarSections: () => [], toggleSection() {},
@@ -89,4 +89,13 @@ test("a conversation pane of a session's own agent offers Switch agent in its ri
 test("a conversation pane the app says cannot switch, and a pane with the feature off, have no Switch agent", async () => {
   expect((await paneItems({ pane: "p2", view: "conversation", conversation: "conversation", switch_agent: false })).some(i => i[1] === "session.switch")).toBe(false);
   expect((await paneItems({ pane: "p2", view: "conversation", conversation: "conversation", switch_agent: true }, false)).some(i => i[1] === "session.switch")).toBe(false);
+});
+
+test("a session's menu offers Ship settings, which opens its dialog; a chat's does not", async () => {
+  const { menu, ran } = await sidebarMenu({ menu: "space", space: "box/s-1", state: "stopped", refuses: [] });
+  const item = (menu.spaceItems() as Item[]).find(i => i.label === "Ship settings...")!;
+  item.action!();
+  expect(ran).toEqual([["openOverlay", { mod: "ship-settings", kind: "dialog", props: { session: "box/s-1" } }]]);
+  const chat = await sidebarMenu({ menu: "space", space: "s-2", state: "active", chat: true, refuses: ["session.switch"] });
+  expect((chat.menu.spaceItems() as Item[]).some(i => i.label === "Ship settings...")).toBe(false);
 });

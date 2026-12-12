@@ -3905,7 +3905,8 @@ unavailable (exit 5) with the reason and both paths.
   arrives, or it turns conflicting: `notify` raises a notification, `agent` types a request into
   the session's agent (at most `max_fix_rounds` per pull request, then a notification), and
   `catch_up` runs `branch sync` and hands a clash to the agent. When such a request reaches you,
-  fix and push; do not reply on GitHub.
+  fix and push; do not reply on GitHub. In the app, a session's menu has Ship settings..., the
+  `ship-settings` dialog, which makes the same calls for that session.
 - `ktrl pr draft <session> --title <title> [--body <markdown>]` hands ktrlr the pull request title
   and body you wrote for the session's branch, when the person asks you to draft one: they read
   and edit it before it opens. Write the title like the repo's recent commit subjects and the
