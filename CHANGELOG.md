@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.292] - 2026-12-12
+
 ### Sessions
 
 #### Improvements
@@ -12,7 +14,7 @@
 
 #### Improvements
 
-- A codex agent in Conversation View keeps running when the daemon restarts too. A turn in flight finishes in the view, and a message sent after the restart goes to the same codex. ACP agents still end with the daemon.
+- A codex agent in Conversation View keeps running when the daemon restarts too. A turn in flight finishes in the view, and a message sent after the restart goes to the same codex.
 - ACP agents in Conversation View (gemini, copilot, opencode) keep running when the daemon restarts as well. The session they opened stays open, a turn in flight finishes in the view, and the next message goes to the same process.
 - A claude or pi agent that has run in Conversation View for a long time comes back faster after a daemon restart: the daemon reads its earlier turns from the agent's own history instead of replaying everything the agent printed.
 
