@@ -58,6 +58,7 @@ private final class BarButton: UIButton {
     var title: String?
     var symbol: String?
     var armed = false { didSet { setNeedsUpdateConfiguration() } }
+    var emphasized = false { didSet { setNeedsUpdateConfiguration() } }
     var palette = KeyBar.Palette.fallback { didSet { setNeedsUpdateConfiguration() } }
 
     init() {
@@ -66,9 +67,11 @@ private final class BarButton: UIButton {
             var configuration = UIButton.Configuration.plain()
             configuration.title = title
             configuration.image = symbol.flatMap { UIImage(systemName: $0) }
-            configuration.baseForegroundColor = armed ? palette.accentInk : palette.ink
-            configuration.background.backgroundColor = armed ? palette.accent : nil
+            configuration.baseForegroundColor = armed ? palette.accentInk : emphasized ? palette.accent : palette.ink
+            // Explicitly clear, not nil: nil lets iOS 26 fill each key with the system tint, which drew every key as a blue blob.
+            configuration.background.backgroundColor = armed ? palette.accent : .clear
             configuration.background.cornerRadius = 14
+            configuration.background.visualEffect = nil
             configuration.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 2, bottom: 4, trailing: 2)
             configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
                 var attributes = attributes
@@ -76,6 +79,7 @@ private final class BarButton: UIButton {
                 return attributes
             }
             self.configuration = configuration
+            tintColor = configuration.baseForegroundColor
         }
         setNeedsUpdateConfiguration()
     }
@@ -229,6 +233,7 @@ final class KeyAccessoryBar: UIInputView, UIScrollViewDelegate {
 
     private func buildActions() {
         let enter = actionButton(id: "key-enter", symbol: "return", label: "Enter") { [unowned self] in send(KeyBarLayout.enter) }
+        (enter as? BarButton)?.emphasized = true
         let keyboard = keyboardButton
         keyboard.accessibilityIdentifier = "key-keyboard"
         keyboard.addAction(UIAction { [unowned self] _ in onToggleKeyboard() }, for: .touchUpInside)
