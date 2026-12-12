@@ -2448,7 +2448,8 @@ The sidebar's + opens the new-session dialog on its Chats segment.
 - A chat that started a new conversation because it could not resume shows
   "Started fresh" in its row, with the daemon's reason in the tooltip.
 - Workspace editor (the `workspace` view kind, opened as a tab): `workspace.open
-  {id}` shows a workspace (an id from `ktrl workspace list`) with its name,
+  {id, schedule?}` shows a workspace (an id from `ktrl workspace list`; `schedule`,
+  a schedule id, unfolds that schedule and scrolls to it) with its name,
   command (an agent preset from `workspace.library`, or Custom, and the command
   text), MCP server and skill package checklists from that machine's library,
   context and problems. It opens as the tab "<name> settings"; its header is a

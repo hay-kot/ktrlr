@@ -8722,6 +8722,12 @@ impl AppWindow {
             "workspace.open" => {
                 let Some(id) = Self::owned(a, "id") else { return self.fail("workspace.open needs id") };
                 let r = self.open_workspace(Some(&id), json!({ "workspace": id }), window, cx);
+                if let (Ok(opened), Some(schedule)) = (&r, Self::owned(a, "schedule")) {
+                    let pane = opened["pane"].as_str().unwrap_or_default();
+                    if let Some((editor, _)) = self.workspace_views.get(pane) {
+                        editor.clone().update(cx, |view, cx| view.open_schedule(&schedule, window, cx));
+                    }
+                }
                 self.answer(r);
             }
             "workspace.new" => {

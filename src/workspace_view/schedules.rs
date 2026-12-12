@@ -576,6 +576,31 @@ impl WorkspaceView {
         })
     }
 
+    /// Scrolls the page so the schedule's row sits near the top. It measures at paint time, when the row's place is
+    /// known, and runs once.
+    fn reveal(&self, key: u64) -> impl IntoElement {
+        let scroll = self.scroll.clone();
+        let reveal = self.reveal_schedule.clone();
+        gpui::canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                if reveal.get() != Some(key) {
+                    return;
+                }
+                reveal.set(None);
+                let view = scroll.bounds();
+                let offset = scroll.offset();
+                let y = (offset.y - (bounds.top() - view.top() - z(12.0))).clamp(-scroll.max_offset().y, px(0.0));
+                scroll.set_offset(point(offset.x, y));
+                window.refresh();
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+    }
+
     pub(super) fn schedule_section(&self, window: &Window, cx: &mut Context<Self>) -> Section {
         let quiet = |text: String| div().text_size(z(tokens::text::BODY)).text_color(c("dim")).child(text);
         let specs = self.schedule_specs(cx);
@@ -592,7 +617,8 @@ impl WorkspaceView {
                 let problems = edit.problems(&specs, cx);
                 let saved_spec = saved.iter().find(|s| edit.saved && s.id == value(&edit.id, cx));
                 let row = self.schedule_list_row(edit, &problems, saved_spec, cx);
-                div().flex().flex_col().child(row).when(edit.open, |d| d.child(self.schedule_panel(edit, &problems, window, cx))).into_any_element()
+                let reveal = (self.reveal_schedule.get() == Some(edit.key)).then(|| self.reveal(edit.key));
+                div().relative().flex().flex_col().child(row).when(edit.open, |d| d.child(self.schedule_panel(edit, &problems, window, cx))).children(reveal).into_any_element()
             })
             .collect();
         let list = (!rows.is_empty()).then(|| ui::setting::card(rows));

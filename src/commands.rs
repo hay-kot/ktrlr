@@ -222,8 +222,8 @@ pub const COMMANDS: &[Command] = &[
     ),
     cmd(
         "workspace.open",
-        &[req("id")],
-        "Open an agent workspace (an id from `ktrl workspace list`, like `local/workspace/homelab`) in an editor tab: name, command, MCP servers, skill packages, context and problems, saved with Save through the daemon. A tab that shows it already is shown instead. An external workspace shows read-only.",
+        &[req("id"), opt("schedule")],
+        "Open an agent workspace (an id from `ktrl workspace list`, like `local/workspace/homelab`) in an editor tab: name, command, MCP servers, skill packages, context and problems, saved with Save through the daemon. A tab that shows it already is shown instead. An external workspace shows read-only. schedule (a schedule id from its manifest) unfolds that schedule's editor in the Schedules section.",
     ),
     cmd(
         "workspace.new",

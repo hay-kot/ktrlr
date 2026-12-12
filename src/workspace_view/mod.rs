@@ -33,7 +33,7 @@ fn machine_of(workspace: &str) -> &str {
     workspace.split('/').next().unwrap_or(workspace)
 }
 
-pub use data::{Backend, DaemonBackend, Detail, Form, Library, NoDaemon, Schedule, ScheduleSpec};
+pub use data::{Backend, DaemonBackend, Detail, Form, Library, NoDaemon, Schedule};
 
 use crate::daemon::LOCAL_MACHINE;
 use crate::new_session::{Failure, machine_items};
@@ -164,6 +164,10 @@ pub struct WorkspaceView {
     /// The same for a schedule action: its op, its input without the key, and the key.
     schedule_unanswered: Option<(String, Value, String)>,
     schedule_edits: Vec<ScheduleEdit>,
+    /// A schedule `workspace.open` asked to show unfolded, held until the manifest's schedules load.
+    schedule_to_open: Option<String>,
+    /// The schedule to scroll to on the next paint, once its row has a place on screen.
+    reveal_schedule: std::rc::Rc<std::cell::Cell<Option<u64>>>,
     next_schedule_key: u64,
     schedules: Vec<Schedule>,
     schedules_load: Load,
@@ -263,6 +267,8 @@ impl WorkspaceView {
             unanswered: None,
             schedule_unanswered: None,
             schedule_edits: Vec::new(),
+            schedule_to_open: None,
+            reveal_schedule: Default::default(),
             next_schedule_key: 0,
             schedules: Vec::new(),
             schedules_load: Load::Loading,
@@ -474,6 +480,20 @@ impl WorkspaceView {
         );
     }
 
+    /// Unfolds the schedule with this id, now or once the manifest has loaded.
+    pub fn open_schedule(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.detail.is_none() {
+            self.schedule_to_open = Some(id.to_owned());
+            return;
+        }
+        let key = self.schedule_edits.iter().find(|e| e.saved && e.id.read(cx).value().trim() == id).map(|e| e.key);
+        let Some(key) = key else { return };
+        if !self.schedule_edits.iter().any(|e| e.key == key && e.open) {
+            self.toggle_schedule(key, window, cx);
+        }
+        self.reveal_schedule.set(Some(key));
+    }
+
     /// Whether the edit differs from what the daemon last sent.
     fn dirty(&self, cx: &App) -> bool {
         self.mode == Mode::Edit && self.detail.as_ref().is_some_and(|d| data::update_input(d, &self.form(cx)).is_some())
@@ -510,6 +530,9 @@ impl WorkspaceView {
         self.skills = detail.skills.clone();
         self.schedule_edits = detail.schedules.iter().map(|spec| self.new_schedule_edit(spec, true, window, cx)).collect();
         self.detail = Some(detail);
+        if let Some(id) = self.schedule_to_open.take() {
+            self.open_schedule(&id, window, cx);
+        }
         self.sync_preset(cx);
     }
 
@@ -1259,8 +1282,9 @@ fn preset_item(preset: &data::Preset) -> SelectItem {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
+    use super::data::ScheduleSpec;
     use super::data::{McpOption, PackageOption, Preset};
-    use super::{Backend, Check, Detail, Failure, Field, Library, Mode, Pick, Schedule, ScheduleSpec, Target, WorkspaceView, checks, preset_item};
+    use super::{Backend, Check, Detail, Failure, Field, Library, Mode, Pick, Schedule, Target, WorkspaceView, checks, preset_item};
     use crate::ui::Icon;
     use gpui::{AppContext as _, Bounds, Context, Entity, Focusable as _, IntoElement, ParentElement as _, Pixels, Render, Styled as _, TestAppContext, VisualTestContext, Window, div, px, size};
     use serde_json::{Value, json};
@@ -1933,6 +1957,19 @@ mod tests {
         assert_eq!(previews.lock().unwrap().last().cloned(), Some(("box".to_owned(), "30 18 * * 1".to_owned())), "the workspace's machine says when it comes due");
         type_into(cx, &view, |v| v.schedule_edits[0].at.clone(), "7pm");
         assert!(!cx.read(|cx| view.read(cx).ready(cx)), "a time that does not parse blocks Save");
+    }
+
+    #[gpui::test]
+    fn open_schedule_unfolds_that_schedule_once_the_manifest_loads(cx: &mut TestAppContext) {
+        let backend = Fake { specs: vec![spec("daily"), spec("weekly")], ..Fake::default() };
+        let (view, cx) = open(cx, backend, edit("local/workspace/ops"));
+        view.update_in(cx, |v, window, cx| {
+            v.detail = None;
+            v.open_schedule("weekly", window, cx);
+            v.load_detail(window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| view.read(cx).schedule_edits.iter().map(|e| e.open).collect::<Vec<_>>()), vec![false, true]);
     }
 
     #[gpui::test]
