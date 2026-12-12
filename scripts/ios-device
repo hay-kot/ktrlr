@@ -5,13 +5,18 @@
 #
 # KTRLR_IOS_TEAM is the team ID to sign with; without it the script reads ios/.team (gitignored), so a person's team never
 # lands in the public repo. KTRLR_DEVICE picks the iPhone (a UDID or a name); default: the first paired physical iPhone.
-# A free personal team's profile lasts 7 days: run this again to re-sign.
+# KTRLR_IOS_BUNDLE_ID (or the gitignored ios/.bundle-id) overrides the app ID: an app ID belongs to the first team that
+# registers it, so a second team needs its own. A free personal team's profile lasts 7 days: run this again to re-sign.
 set -eu
 cd "$(dirname "$0")/.."
 
 team=${KTRLR_IOS_TEAM:-}
 [ -n "$team" ] || [ ! -f ios/.team ] || team=$(tr -d '[:space:]' < ios/.team)
 [ -n "$team" ] || { echo "ios-device: set KTRLR_IOS_TEAM or write your team ID to ios/.team" >&2; exit 1; }
+
+bundle=${KTRLR_IOS_BUNDLE_ID:-}
+[ -n "$bundle" ] || [ ! -f ios/.bundle-id ] || bundle=$(tr -d '[:space:]' < ios/.bundle-id)
+bundle=${bundle:-app.ktrlr.ios}
 
 devices=$(mktemp)
 trap 'rm -f "$devices"' EXIT
@@ -27,8 +32,8 @@ udid=$(jq -r --arg want "$want" '
 just ios-core
 nice -n 10 xcodebuild build -project ios/Ktrlr.xcodeproj -scheme Ktrlr -configuration Debug \
   -destination "platform=iOS,id=$udid" -derivedDataPath ios/build-device -allowProvisioningUpdates \
-  DEVELOPMENT_TEAM="$team" CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Automatic
+  DEVELOPMENT_TEAM="$team" PRODUCT_BUNDLE_IDENTIFIER="$bundle" CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Automatic
 
 app=ios/build-device/Build/Products/Debug-iphoneos/Ktrlr.app
 xcrun devicectl device install app --device "$udid" "$app"
-xcrun devicectl device process launch --device "$udid" app.ktrlr.ios || echo "ios-device: installed; open Ktrlr on the phone (unlock it, and trust the developer in Settings > General > VPN & Device Management the first time)"
+xcrun devicectl device process launch --device "$udid" "$bundle" || echo "ios-device: installed; open Ktrlr on the phone (unlock it, and trust the developer in Settings > General > VPN & Device Management the first time)"

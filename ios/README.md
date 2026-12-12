@@ -19,7 +19,7 @@ Run them in this order from the repo root.
 
 ## On a real iPhone
 
-`just ios-device` (`scripts/ios-device`) builds the core and the app for `aarch64-apple-ios`, signs it with your development team through Xcode's automatic signing, and installs and launches it on the first paired iPhone (`KTRLR_DEVICE` picks another, by UDID or name). The team ID comes from `KTRLR_IOS_TEAM` or the gitignored `ios/.team`, so no one's team lands in the repo. The phone needs Developer Mode on, and the first launch needs the developer trusted in Settings > General > VPN & Device Management. A free personal team's profile lasts 7 days; run the recipe again to re-sign. Output goes to `ios/build-device/`. The poke bridge listens on this Mac's loopback only, so a phone connects through Add a device over ssh.
+`just ios-device` (`scripts/ios-device`) builds the core and the app for `aarch64-apple-ios`, signs it with your development team through Xcode's automatic signing, and installs and launches it on the first paired iPhone (`KTRLR_DEVICE` picks another, by UDID or name). The team ID comes from `KTRLR_IOS_TEAM` or the gitignored `ios/.team`, so no one's team lands in the repo. An app ID belongs to the first team that registers it, so a second team sets its own with `KTRLR_IOS_BUNDLE_ID` or the gitignored `ios/.bundle-id` (default `app.ktrlr.ios`). The phone needs Developer Mode on, and the first launch needs the developer trusted in Settings > General > VPN & Device Management. A free personal team's profile lasts 7 days; run the recipe again to re-sign. Output goes to `ios/build-device/`. The poke bridge listens on this Mac's loopback only, so a phone connects through Add a device over ssh.
 
 ## Poke build
 
